@@ -1,0 +1,123 @@
+//// Test support: a listener that refuses. It takes a tab's amounts up to
+//// 50 and refuses larger ones; nobody is owed its refusal.
+
+import canton.{type Decision, Accept, Decider, Refuse}
+import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
+import canton/storage.{type Storage}
+import gleam/int
+import gleam/list
+import gleam/string
+import support/tabs
+
+pub type Command {
+  Take(tab: String, amount: Int)
+}
+
+pub type Change {
+  Took(Int)
+}
+
+pub type Refusal {
+  TooMuch(amount: Int)
+}
+
+pub fn inbox(name: String) -> Inbox(Command) {
+  contract.inbox(
+    of: contract.name(name),
+    version: 1,
+    codec: commands(),
+    key: fn(command: Command) { contract.partition(command.tab) },
+  )
+}
+
+pub fn commands() -> Codec(Command) {
+  Codec(
+    encode: fn(command: Command) {
+      "take|" <> command.tab <> "|" <> int.to_string(command.amount)
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["take", tab, n] ->
+          case int.parse(n) {
+            Ok(n) -> Ok(Take(tab, n))
+            Error(Nil) -> Error(DecodeError("not a number: " <> n))
+          }
+        _ -> Error(DecodeError("not a command: " <> text))
+      }
+    },
+  )
+}
+
+pub fn refusals() -> Codec(Refusal) {
+  Codec(
+    encode: fn(refusal: Refusal) {
+      "too-much|" <> int.to_string(refusal.amount)
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["too-much", n] ->
+          case int.parse(n) {
+            Ok(n) -> Ok(TooMuch(n))
+            Error(Nil) -> Error(DecodeError("not a number: " <> n))
+          }
+        _ -> Error(DecodeError("not a refusal: " <> text))
+      }
+    },
+  )
+}
+
+pub fn initial() -> List(Int) {
+  []
+}
+
+pub fn decider() -> canton.Decider(List(Int), Command, Change, Refusal) {
+  Decider(decide:, evolve:)
+}
+
+pub fn decide(
+  _taken: List(Int),
+  command: Command,
+) -> Decision(Command, Change, Refusal) {
+  case command.amount > 50 {
+    True -> Refuse(TooMuch(command.amount))
+    False -> Accept([Took(command.amount)], [])
+  }
+}
+
+pub fn evolve(taken: List(Int), change: Change) -> List(Int) {
+  let Took(amount) = change
+  list.append(taken, [amount])
+}
+
+/// A picky listener named `name`, hearing `topic`: by default what the tab
+/// context `source` added (`tabs.added(source)`).
+pub fn definition(
+  name: String,
+  topic: Topic(#(String, Int)),
+  storage: Storage(List(Int), Command, Change),
+) -> canton.Definition(List(Int), Command, Refusal) {
+  canton.context(
+    name: contract.name(name),
+    decider: decider(),
+    storage:,
+    initial: initial(),
+    accepts: inbox(name),
+    refusals: refusals(),
+    hears: [canton.on_fact(topic, fn(fact) { Take(fact.0, fact.1) })],
+  )
+}
+
+/// The tabs' `added` topic of `source`, with a codec that reads no body:
+/// what a listener whose decoding is broken hears.
+pub fn unreadable(source: String) -> Topic(#(String, Int)) {
+  let readable = tabs.added(source)
+  contract.topic(
+    of: contract.name(source),
+    kind: contract.topic_kind(readable),
+    version: contract.topic_version(readable),
+    codec: Codec(..contract.topic_codec(readable), decode: fn(text) {
+      Error(DecodeError("cannot read: " <> text))
+    }),
+    about: contract.topic_about(readable),
+  )
+}

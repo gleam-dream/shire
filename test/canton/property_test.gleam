@@ -98,7 +98,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
         memory.storage(tabs.initial(), tabs.decider()),
       ))
     let assert Ok(system) = system.start(plan, on: backend)
-    let ctx = system.get(system, handle)
+    let assert Ok(ctx) = system.get(system, handle)
     let written = fn() {
       list.map(partitions, fn(tab) {
         let assert Ok(snapshot) =

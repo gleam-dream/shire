@@ -40,7 +40,8 @@ fn start_with(storage: Storage(Tab, Command, Change)) -> Started {
   let #(plan, handle) =
     system.system() |> system.add(tabs.definition("tabs", storage))
   let assert Ok(system) = system.start(plan, on: backend)
-  Started(system.get(system, handle), backend, clock)
+  let assert Ok(tabs) = system.get(system, handle)
+  Started(tabs, backend, clock)
 }
 
 fn start() -> Started {
@@ -278,7 +279,7 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
       holds.definition(memory.storage(holds.initial(), holds.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
-  let limits = system.get(system, handle)
+  let assert Ok(limits) = system.get(system, handle)
   assert system.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
   let assert Ok(before) = system.read(limits, contract.partition("a"))
   assert system.send(limits, id("c2"), holds.Expire("a", "h1")) == Applied
@@ -309,7 +310,7 @@ pub fn an_answer_outside_an_ask_is_refused_at_the_turn_test() {
       holds.definition(memory.storage(holds.initial(), holds.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
-  let limits = system.get(system, handle)
+  let assert Ok(limits) = system.get(system, handle)
   assert system.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
   let assert NotWritten(Crashed(_)) =
     system.send(limits, id("c2"), holds.Place("a", "h1", 10))
@@ -356,8 +357,8 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
       tabs.definition("b", memory.storage(tabs.initial(), tabs.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
-  let a = system.get(system, a)
-  let b = system.get(system, b)
+  let assert Ok(a) = system.get(system, a)
+  let assert Ok(b) = system.get(system, b)
   assert system.send(a, id("c1"), Open("t1")) == Applied
   // The same id in the other context is neither a duplicate nor a
   // conflict, and the other context's state is its own.
@@ -377,7 +378,7 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
       memory.storage(tabs.initial(), tabs.decider()),
     ))
   let assert Ok(started) = system.start(plan, on: backend)
-  let elsewhere = system.get(started, handle)
+  let assert Ok(elsewhere) = system.get(started, handle)
   assert system.send(elsewhere, id("c1"), Open("t1")) == Applied
   let assert Ok(before) =
     memory.snapshot(

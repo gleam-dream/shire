@@ -9,6 +9,7 @@ import canton/contract.{
 }
 import canton/storage.{type Storage}
 import gleam/int
+import gleam/list
 import gleam/string
 import gleam/time/duration
 
@@ -64,7 +65,16 @@ pub fn added(name: String) -> Topic(#(String, Int)) {
       encode: fn(fact: #(String, Int)) {
         fact.0 <> "|" <> int.to_string(fact.1)
       },
-      decode: fn(_) { Error(DecodeError("not read in these tests")) },
+      decode: fn(text) {
+        case string.split(text, "|") {
+          [tab, amount] ->
+            case int.parse(amount) {
+              Ok(amount) -> Ok(#(tab, amount))
+              Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
+            }
+          _ -> Error(DecodeError("not an added fact: " <> text))
+        }
+      },
     ),
     about: fn(fact: #(String, Int)) { contract.partition(fact.0) },
   )
@@ -215,6 +225,16 @@ pub fn definition(
   name: String,
   storage: Storage(Tab, Command, Change),
 ) -> canton.Definition(Tab, Command, Refusal) {
+  hearing(name, storage, [])
+}
+
+/// A tab context that also hears what the tab contexts named in `sources`
+/// added, as its own additions: for wiring plans of any shape.
+pub fn hearing(
+  name: String,
+  storage: Storage(Tab, Command, Change),
+  sources: List(String),
+) -> canton.Definition(Tab, Command, Refusal) {
   canton.context(
     name: contract.name(name),
     decider: decider(),
@@ -222,6 +242,8 @@ pub fn definition(
     initial: initial(),
     accepts: inbox(name),
     refusals: refusals(),
-    hears: [],
+    hears: list.map(sources, fn(source) {
+      canton.on_fact(added(source), fn(fact) { Add(fact.0, fact.1) })
+    }),
   )
 }
