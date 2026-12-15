@@ -395,6 +395,69 @@ fn pog_int() {
   decode.success(value)
 }
 
+// Reading a store's contents grows with its lines, not with its lines
+// times its partitions: reconciliation reads every context's contents.
+
+pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "wide")
+  let backend = on([store(pool, schema)])
+  let partitions = 2000
+  let done = process.new_subject()
+  list.each(eight(), fn(worker) {
+    process.spawn(fn() {
+      list.each(
+        list.repeat(Nil, partitions / 8) |> list.index_map(fn(_, i) { i }),
+        fn(i) {
+          let key = "p" <> string.inspect(worker * { partitions / 8 } + i)
+          let id = contract.id("fill-" <> key)
+          let assert Ok(_) =
+            backend.turn(contract.name("tabs"), contract.partition(key), fn(_) {
+              #(
+                backend.Commit(
+                  record: backend.Record(
+                    id:,
+                    digest: "",
+                    outcome: backend.WasApplied,
+                  ),
+                  lines: [
+                    backend.Line(
+                      id,
+                      backend.Fact(
+                        of: contract.name("tabs"),
+                        kind: "filled",
+                        version: 1,
+                        about: contract.partition(key),
+                        body: "",
+                      ),
+                    ),
+                  ],
+                  timers: [],
+                ),
+                dynamic.nil(),
+              )
+            })
+          Nil
+        },
+      )
+      process.send(done, Nil)
+    })
+  })
+  list.each(eight(), fn(_) {
+    let assert Ok(Nil) = process.receive(done, 60_000)
+  })
+  let started = monotonic_ms()
+  let assert Ok(contents) = backend.contents(contract.name("tabs"), None)
+  let took = monotonic_ms() - started
+  assert list.length(contents) == partitions
+  assert list.all(contents, fn(one) { list.length(one.lines) == 1 })
+  assert took < 1000
+}
+
+fn eight() -> List(Int) {
+  [0, 1, 2, 3, 4, 5, 6, 7]
+}
+
 // A lost commit.
 
 pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
