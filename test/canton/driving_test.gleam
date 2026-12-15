@@ -317,3 +317,36 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
   assert watch.parked == 0
   let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "mirror")
 }
+
+// Round trips.
+
+/// A delivery to a listener on Postgres: the line read, BEGIN, the lock
+/// with its guard, the recorded check, the state loaded and saved, the
+/// record written with the place moved in the same statement, COMMIT.
+pub fn a_delivery_costs_eight_round_trips_test() {
+  use _ <- rig.on_postgres()
+  let assert Ok(admin) = rig.database()
+  let #(port, proxy) = proxy_start(rig.port())
+  let pool = rig.pool_on(port, user: "canton", size: 2)
+  let stores =
+    list.map(["ledger", "book", "tabs", "a"], fn(name) {
+      let schema = rig.fresh_schema("trips_" <> name)
+      let assert Ok(Nil) = postgres.install(admin, schema)
+      postgres.store(contract.name(name), pool, schema)
+    })
+  let assert Ok(backend) = postgres.backend(stores, fn() { t0() })
+  let #(_, one, tabs) = started(rig.Postgres, backend)
+  add(tabs, "t1")
+  let assert Ok(_) = system.settle(one)
+  let assert Applied(Nil) =
+    system.send(tabs, contract.id("again"), origin.a_test(), tabs.Add("t1", 2))
+  let work =
+    Deliver(
+      contract.name("a"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 4),
+    )
+  assert list.contains(pending(one, 100), work)
+  let before = proxy_sent(proxy)
+  assert system.perform(one, work) == Settled
+  assert proxy_sent(proxy) - before == 8
+}

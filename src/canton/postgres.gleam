@@ -777,6 +777,11 @@ fn in_transaction(
       // of its statements failed and the error was swallowed, the
       // transaction is aborted and these fail too, so it is never
       // reported as committed.
+      // The place moves in the statement that writes the record.
+      let passing = case entry.guard {
+        backend.Delivering(line:, ..) -> Some(line)
+        _ -> None
+      }
       use _ <- result.try(write_record(
         conn,
         store.schema,
@@ -785,6 +790,7 @@ fn in_transaction(
         record,
         written,
         lines,
+        passing,
       ))
       let root = root_key(backend.root_of(store.context, partition, record))
       use _ <- result.try(
@@ -792,7 +798,6 @@ fn in_transaction(
           change_timer(conn, store.schema, partition, change, root)
         }),
       )
-      use _ <- result.try(pass())
       Ok(carried)
     }
   }
@@ -875,6 +880,7 @@ fn write_record(
   record: Record,
   written: Int,
   lines: List(Line),
+  passing: Option(LineId),
 ) -> Result(Nil, Stop) {
   let #(answer, refusal) = case record.outcome {
     backend.WasApplied(answer) -> #(Some(answer), None)
@@ -925,6 +931,30 @@ fn write_record(
           list.flat_map(rows, fn(row) { row.1 }),
         ]),
       )
+    }
+  }
+  // The reader's place passes the line delivered, as a statement of its
+  // own put before the rest: `WITH passed AS (UPDATE ...)`.
+  let #(sql, values) = case passing {
+    None -> #(sql, values)
+    Some(line) -> {
+      let #(update, passed) = pass_place(line)
+      let n = list.length(values)
+      let update =
+        update
+        |> string.replace("{places}", table(schema, "canton_places"))
+        |> string.replace("$1", "{line source}")
+        |> string.replace("$2", "{line partition}")
+        |> string.replace("$3", "{line seq}")
+        |> string.replace("{line source}", "$" <> int.to_string(n + 1))
+        |> string.replace("{line partition}", "$" <> int.to_string(n + 2))
+        |> string.replace("{line seq}", "$" <> int.to_string(n + 3))
+      let sql = case string.starts_with(sql, "WITH ") {
+        True ->
+          "WITH passed AS (" <> update <> "), " <> string.drop_start(sql, 5)
+        False -> "WITH passed AS (" <> update <> ") " <> sql
+      }
+      #(sql, list.append(values, passed))
     }
   }
   list.fold(values, pog.query(sql), pog.parameter)
