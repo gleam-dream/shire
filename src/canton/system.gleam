@@ -62,8 +62,6 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
-    /// The context the definition's inbox belongs to.
-    inbox_of: Name,
     /// The facts it hears, in the order its definition lists them.
     heard: List(Heard),
     /// Run a fact it hears, of the body given, as its command under the
@@ -130,8 +128,6 @@ pub type Problem {
   UnknownContext(owner: Name, listener: Name, kind: String)
   /// More than one context of the plan has this name.
   DuplicateName(Name)
-  /// `context` accepts commands through an inbox of the context `inbox_of`.
-  ForeignInbox(context: Name, inbox_of: Name)
   /// `listener` hears `owner`'s topic `kind` at `version` more than once,
   /// so which hearing a fact becomes is ambiguous.
   HeardTwice(listener: Name, owner: Name, kind: String, version: Int)
@@ -180,13 +176,12 @@ pub fn add(
       }
     })
   let rules = canton.definition_rules(definition)
+  let inbox_version = canton.definition_version(definition)
   let hearings = canton.definition_hears(definition)
-  let accepts = canton.definition_accepts(definition)
   let member =
     Member(
       slot:,
       name:,
-      inbox_of: contract.inbox_name(accepts),
       heard:,
       hear: fn(backend, id, heard, body) {
         let found =
@@ -211,13 +206,13 @@ pub fn add(
         }
       },
       take: fn(backend, id, version, body) {
-        case version == contract.inbox_version(accepts) {
+        case version == inbox_version {
           False ->
             NotWritten(Undecodable(
               "a tell at version "
               <> int.to_string(version)
               <> " for an inbox at version "
-              <> int.to_string(contract.inbox_version(accepts)),
+              <> int.to_string(inbox_version),
             ))
           True ->
             case rescue(fn() { rules.commands.decode(body) }) {
@@ -302,13 +297,6 @@ fn problems(members: List(Member)) -> List(Problem) {
     }).1
     |> list.reverse
     |> list.map(DuplicateName)
-  let foreign =
-    list.filter_map(members, fn(member) {
-      case member.inbox_of == member.name {
-        True -> Error(Nil)
-        False -> Ok(ForeignInbox(member.name, member.inbox_of))
-      }
-    })
   let twice =
     list.flat_map(members, fn(member) {
       list.fold(member.heard, #([], []), fn(acc, heard) {
@@ -332,7 +320,7 @@ fn problems(members: List(Member)) -> List(Problem) {
         }
       })
     })
-  list.flatten([duplicates, foreign, twice, unknown, cycles(members)])
+  list.flatten([duplicates, twice, unknown, cycles(members)])
 }
 
 /// The circles of the fact graph: each strongly connected set of contexts

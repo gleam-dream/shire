@@ -3,7 +3,7 @@
 import canton/contract
 import canton/memory
 import canton/system.{
-  Cycle, DuplicateName, Edge, ForeignInbox, HeardTwice, LongestPauseBelowPause,
+  Cycle, DuplicateName, Edge, HeardTwice, LongestPauseBelowPause,
   MaxAttemptsBelowOne, NotOfThisSystem, Options, PauseNotPositive,
   UnknownContext,
 }
@@ -163,24 +163,6 @@ pub fn two_contexts_with_one_name_are_refused_test() {
     == Ok([DuplicateName(name("tabs"))])
 }
 
-pub fn a_context_that_accepts_through_another_inbox_is_refused_test() {
-  let #(plan, _) =
-    system.system() |> system.add(counter_as("counter", "elsewhere"))
-  let #(plan, _) = system.add(plan, tabs.definition("tabs", tab_store()))
-  assert system.start(plan, on: backend()) |> result_error
-    == Ok([ForeignInbox(context: name("counter"), inbox_of: name("elsewhere"))])
-}
-
-/// A counter named `name`, accepting through the inbox of `inbox_of`.
-fn counter_as(name: String, inbox_of: String) {
-  counter.definition_with_inbox(
-    name,
-    "tabs",
-    counter_store(name),
-    counter.inbox(inbox_of),
-  )
-}
-
 pub fn a_topic_heard_twice_is_refused_test() {
   let #(plan, _) =
     system.system() |> system.add(tabs.definition("tabs", tab_store()))
@@ -221,7 +203,11 @@ pub fn every_problem_is_reported_together_test() {
   let #(plan, _) =
     system.system() |> system.add(tabs.hearing("a", tab_store(), ["a", "a"]))
   let #(plan, _) = system.add(plan, tabs.definition("a", tab_store()))
-  let #(plan, _) = system.add(plan, counter_as("counter", "elsewhere"))
+  let #(plan, _) =
+    system.add(
+      plan,
+      counter.definition("counter", "tabs", counter_store("counter")),
+    )
   let #(plan, _) =
     system.add(
       plan,
@@ -232,7 +218,6 @@ pub fn every_problem_is_reported_together_test() {
   assert problems
     == [
       DuplicateName(name("a")),
-      ForeignInbox(context: name("counter"), inbox_of: name("elsewhere")),
       HeardTwice(
         listener: name("a"),
         owner: name("a"),

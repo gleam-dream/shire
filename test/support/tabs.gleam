@@ -11,6 +11,8 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
+import support/codecs
+import support/ledger
 
 pub type Tab {
   Tab(open: Bool, total: Int)
@@ -44,12 +46,14 @@ pub type Refusal {
 
 // The contract.
 
-pub fn inbox(name: String) -> Inbox(Command) {
+pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
     version: 1,
-    codec: commands(),
+    commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
+    answers: codecs.nothing(),
+    refusals: refusals(),
   )
 }
 
@@ -74,16 +78,6 @@ pub fn added(name: String) -> Topic(#(String, Int)) {
       },
     ),
     about: fn(fact: #(String, Int)) { contract.partition(fact.0) },
-  )
-}
-
-/// Another context's inbox, which a tab tells and asks.
-pub fn ledger() -> Inbox(String) {
-  contract.inbox(
-    of: contract.name("ledger"),
-    version: 3,
-    codec: text(),
-    key: fn(_) { contract.partition("book") },
   )
 }
 
@@ -153,10 +147,6 @@ pub fn refusals() -> Codec(Refusal) {
   )
 }
 
-fn text() -> Codec(String) {
-  Codec(encode: fn(text) { text }, decode: Ok)
-}
-
 // The rules.
 
 pub fn initial() -> Tab {
@@ -178,7 +168,7 @@ pub fn decide(
     Add(_, amount) if amount <= 0 -> Refuse(NotPositive(amount))
     Add(name, amount) ->
       Accept([Added(amount)], [
-        canton.tell(ledger(), name),
+        canton.tell(ledger.inbox(), name),
         canton.announce(added("tabs"), #(name, amount)),
         canton.arm("remind", duration.hours(1), Remind(name)),
       ])
@@ -187,7 +177,7 @@ pub fn decide(
     Close(name) ->
       Accept([Closed], [
         canton.disarm("remind"),
-        canton.ask(ledger(), name),
+        canton.ask(ledger.inbox(), name),
         canton.call(printer(), tab.total),
       ])
     Boom(_) -> panic as "decide crashed"
@@ -221,12 +211,10 @@ pub fn hearing(
   sources: List(String),
 ) -> canton.Definition(Tab, Command, Refusal) {
   canton.context(
-    name: contract.name(name),
     decider: decider(),
     storage:,
-    initial: initial(),
     accepts: inbox(name),
-    refusals: refusals(),
+    answer: codecs.no_answer,
     hears: list.map(sources, fn(source) {
       canton.on_fact(added(source), fn(fact) { Add(fact.0, fact.1) })
     }),

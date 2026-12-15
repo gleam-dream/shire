@@ -10,11 +10,15 @@ import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
 
 /// What `decide` said, with what it needs to be written: the changes are
-/// held by `apply`, which folds `evolve` over the state as loaded and saves.
+/// held by `apply`, which folds `evolve` over the state as loaded and saves,
+/// and by `answer`.
 pub type Decided(command, refusal) {
   Accepted(
     apply: fn(Turn) -> Result(Nil, SaveError),
     effects: List(Effect(command)),
+    /// The answer to the command, as the inbox's codec writes it: computed
+    /// only when someone asked.
+    answer: fn() -> String,
   )
   Refused(refusal: refusal)
   Deferred(reason: String)

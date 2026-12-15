@@ -1,8 +1,8 @@
 //// A context's contract: the handles others use to talk to it. A contract
 //// lives in a package of its own per context, depended on by whoever talks
-//// to that context: the commands it accepts (`Inbox`), the facts it
-//// announces (`Topic`), what an ask of it is answered with (`Answers`), and
-//// the outside systems a context calls (`Outside`). Each handle carries the
+//// to that context: the commands it accepts, what it answers and what it
+//// refuses with (`Inbox`), the facts it announces (`Topic`), and the
+//// outside systems a context calls (`Outside`). Each handle carries the
 //// `Codec` its messages are written with.
 ////
 //// Functions marked internal read a handle for the library and its
@@ -67,50 +67,76 @@ pub type DecodeError {
   DecodeError(reason: String)
 }
 
-/// The commands a context accepts. A command names its own partition
-/// through its inbox, so a caller cannot send it to the wrong partition.
-pub opaque type Inbox(command) {
+/// What a context accepts, what it answers an accepted command with when it
+/// was asked, and what it refuses with. A command names its own partition
+/// through its inbox, so a caller cannot send it to the wrong partition;
+/// and an asker reads the answer and the refusal with the codecs the inbox
+/// carries, so it cannot pair an inbox with the wrong answer type.
+pub opaque type Inbox(command, answer, refusal) {
   Inbox(
     of: Name,
     version: Int,
-    codec: Codec(command),
+    commands: Codec(command),
     key: fn(command) -> Partition,
+    answers: Codec(answer),
+    refusals: Codec(refusal),
   )
 }
 
-/// The inbox of the context `of`, at `version`, whose commands are written
-/// with `codec` and belong to the partition `key` names.
+/// The inbox of the context `of`, at `version`: its commands are written
+/// with `commands` and belong to the partition `key` names; its answers are
+/// written with `answers` and its refusals with `refusals`.
 pub fn inbox(
   of of: Name,
   version version: Int,
-  codec codec: Codec(command),
+  commands commands: Codec(command),
   key key: fn(command) -> Partition,
-) -> Inbox(command) {
-  Inbox(of:, version:, codec:, key:)
+  answers answers: Codec(answer),
+  refusals refusals: Codec(refusal),
+) -> Inbox(command, answer, refusal) {
+  Inbox(of:, version:, commands:, key:, answers:, refusals:)
 }
 
 /// Internal: the context an inbox belongs to.
 @internal
-pub fn inbox_name(inbox: Inbox(command)) -> Name {
+pub fn inbox_name(inbox: Inbox(command, answer, refusal)) -> Name {
   inbox.of
 }
 
 /// Internal: an inbox's version.
 @internal
-pub fn inbox_version(inbox: Inbox(command)) -> Int {
+pub fn inbox_version(inbox: Inbox(command, answer, refusal)) -> Int {
   inbox.version
 }
 
-/// Internal: an inbox's codec.
+/// Internal: the codec of an inbox's commands.
 @internal
-pub fn inbox_codec(inbox: Inbox(command)) -> Codec(command) {
-  inbox.codec
+pub fn inbox_commands(
+  inbox: Inbox(command, answer, refusal),
+) -> Codec(command) {
+  inbox.commands
 }
 
 /// Internal: the partition each command of an inbox belongs to.
 @internal
-pub fn inbox_key(inbox: Inbox(command)) -> fn(command) -> Partition {
+pub fn inbox_key(
+  inbox: Inbox(command, answer, refusal),
+) -> fn(command) -> Partition {
   inbox.key
+}
+
+/// Internal: the codec of an inbox's answers.
+@internal
+pub fn inbox_answers(inbox: Inbox(command, answer, refusal)) -> Codec(answer) {
+  inbox.answers
+}
+
+/// Internal: the codec of an inbox's refusals.
+@internal
+pub fn inbox_refusals(
+  inbox: Inbox(command, answer, refusal),
+) -> Codec(refusal) {
+  inbox.refusals
 }
 
 /// A kind of fact a context announces.
@@ -164,31 +190,6 @@ pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
 @internal
 pub fn topic_about(topic: Topic(fact)) -> fn(fact) -> Partition {
   topic.about
-}
-
-/// What an ask is answered with, or refused with.
-pub opaque type Answers(answer, refusal) {
-  Answers(answer: Codec(answer), refusal: Codec(refusal))
-}
-
-/// Answers written with `answer`, and refusals written with `refusal`.
-pub fn answers(
-  answer answer: Codec(answer),
-  refusal refusal: Codec(refusal),
-) -> Answers(answer, refusal) {
-  Answers(answer:, refusal:)
-}
-
-/// Internal: the codec of an answer.
-@internal
-pub fn answers_answer(answers: Answers(answer, refusal)) -> Codec(answer) {
-  answers.answer
-}
-
-/// Internal: the codec of a refusal of an ask.
-@internal
-pub fn answers_refusal(answers: Answers(answer, refusal)) -> Codec(refusal) {
-  answers.refusal
 }
 
 /// A system outside the library that a context calls with an `input` and

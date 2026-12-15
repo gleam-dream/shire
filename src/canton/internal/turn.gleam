@@ -170,7 +170,7 @@ fn in_turn(
               Refused(refusal),
             )
           }
-        Ok(Accepted(apply, effects)) ->
+        Ok(Accepted(apply:, effects:, ..)) ->
           case written(backend, rules, partition, id, effects) {
             Error(unwritten) -> #(Rollback, NotWritten(unwritten))
             Ok(#(lines, timers)) ->

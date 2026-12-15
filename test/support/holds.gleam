@@ -1,11 +1,12 @@
 //// Test support: a limit with holds. An account has a limit; a hold takes
 //// part of it until it is confirmed (used) or expires. One partition per
-//// account.
+//// account. The same commands come from a surface or from an ask: placing
+//// a hold answers what was placed, and an over-limit hold is refused with
+//// what is available.
 
 import canton.{type Decision, Accept, Decider, Refuse}
 import canton/contract.{
-  type Answers, type Codec, type Inbox, type Name, type Topic, Codec,
-  DecodeError,
+  type Codec, type Inbox, type Name, type Topic, Codec, DecodeError,
 }
 import canton/storage.{type Storage}
 import gleam/dict.{type Dict}
@@ -41,20 +42,49 @@ pub type Refusal {
   NoSuchHold
 }
 
+/// What an accepted command answers whoever asked it.
+pub type Answer {
+  /// The hold placed, and how much it holds.
+  HoldPlaced(hold: String, amount: Int)
+  /// Anything else that was accepted.
+  Done
+}
+
 // The contract.
 
 pub fn name() -> Name {
   contract.name("holds")
 }
 
-pub fn inbox() -> Inbox(Command) {
-  contract.inbox(of: name(), version: 1, codec: commands(), key: fn(command) {
-    contract.partition(command.account)
-  })
+pub fn inbox() -> Inbox(Command, Answer, Refusal) {
+  contract.inbox(
+    of: name(),
+    version: 1,
+    commands: commands(),
+    key: fn(command) { contract.partition(command.account) },
+    answers: answers(),
+    refusals: refusals(),
+  )
 }
 
-pub fn placed() -> Answers(Nil, Refusal) {
-  contract.answers(answer: nothing(), refusal: refusals())
+pub fn answers() -> Codec(Answer) {
+  Codec(
+    encode: fn(answer) {
+      case answer {
+        HoldPlaced(hold, amount) ->
+          join(["hold-placed", hold, int.to_string(amount)])
+        Done -> "done"
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["hold-placed", hold, amount] ->
+          number(amount, fn(amount) { HoldPlaced(hold, amount) })
+        ["done"] -> Ok(Done)
+        _ -> Error(DecodeError("not an answer: " <> text))
+      }
+    },
+  )
 }
 
 pub fn hold_ended() -> Topic(String) {
@@ -109,10 +139,6 @@ pub fn refusals() -> Codec(Refusal) {
       }
     },
   )
-}
-
-fn nothing() -> Codec(Nil) {
-  Codec(encode: fn(_) { "" }, decode: fn(_) { Ok(Nil) })
 }
 
 fn text() -> Codec(String) {
@@ -194,16 +220,22 @@ pub fn available(state: State) -> Int {
   dict.fold(state.holds, state.limit, fn(left, _, hold) { left - hold.amount })
 }
 
+/// What an accepted command answers: the hold it placed, if any.
+pub fn answer(_command: Command, changes: List(Change)) -> Answer {
+  case changes {
+    [Placed(hold, amount)] -> HoldPlaced(hold, amount)
+    _ -> Done
+  }
+}
+
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Refusal) {
   canton.context(
-    name: name(),
-    decider: Decider(decide:, evolve:),
+    decider: decider(),
     storage:,
-    initial: State(0, dict.new()),
     accepts: inbox(),
-    refusals: refusals(),
+    answer:,
     hears: [],
   )
 }

@@ -7,6 +7,7 @@ import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/string
+import support/codecs
 import support/tabs
 
 pub type Command {
@@ -21,12 +22,14 @@ pub type Refusal {
   TooMuch(amount: Int)
 }
 
-pub fn inbox(name: String) -> Inbox(Command) {
+pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
     version: 1,
-    codec: commands(),
+    commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
+    answers: codecs.nothing(),
+    refusals: refusals(),
   )
 }
 
@@ -97,12 +100,10 @@ pub fn definition(
   storage: Storage(List(Int), Command, Change),
 ) -> canton.Definition(List(Int), Command, Refusal) {
   canton.context(
-    name: contract.name(name),
     decider: decider(),
     storage:,
-    initial: initial(),
     accepts: inbox(name),
-    refusals: refusals(),
+    answer: codecs.no_answer,
     hears: [canton.on_fact(topic, fn(fact) { Take(fact.0, fact.1) })],
   )
 }

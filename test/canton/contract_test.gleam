@@ -37,13 +37,18 @@ pub fn an_inbox_names_the_partition_of_each_command_test() {
     contract.inbox(
       of: contract.name("tabs"),
       version: 2,
-      codec: command_codec(),
+      commands: command_codec(),
       key: key,
+      answers: Codec(encode: int.to_string, decode: fn(_) { Ok(0) }),
+      refusals: Codec(encode: fn(_) { "no" }, decode: fn(_) { Ok(Nil) }),
     )
   assert contract.inbox_key(inbox)(Add("t7", 1)) == contract.partition("t7")
   assert contract.inbox_name(inbox) == contract.name("tabs")
   assert contract.inbox_version(inbox) == 2
-  assert { contract.inbox_codec(inbox).encode }(Add("t7", 3)) == "t7/3"
+  assert { contract.inbox_commands(inbox).encode }(Add("t7", 3)) == "t7/3"
+  // The inbox carries what it answers and refuses with.
+  assert { contract.inbox_answers(inbox).encode }(42) == "42"
+  assert { contract.inbox_refusals(inbox).decode }("no") == Ok(Nil)
 }
 
 pub fn a_codec_decodes_with_a_typed_error_test() {

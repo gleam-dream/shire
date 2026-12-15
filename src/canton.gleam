@@ -1,8 +1,8 @@
 //// What an author writes a context's rules with: a `Decider` (pure
 //// `decide` and `evolve`), the `Decision`s it answers and the `Effect`s
 //// they ask for, and a `Definition` that puts the rules together with a
-//// `Storage` (see `canton/storage`), a contract (see `canton/contract`) and
-//// what the context hears from others. Every outcome of a command is an
+//// `Storage` (see `canton/storage`), the inbox it accepts commands through
+//// (see `canton/contract`), what it answers, and what it hears from others. Every outcome of a command is an
 //// `Answer`.
 ////
 //// Running contexts is `canton/system`'s: a plan of definitions, started
@@ -10,8 +10,8 @@
 //// timers.
 
 import canton/contract.{
-  type Answers, type Codec, type Inbox, type Name, type Outside, type Partition,
-  type Topic, type Uncertain,
+  type Inbox, type Name, type Outside, type Partition, type Topic,
+  type Uncertain,
 }
 import canton/internal/effect
 import canton/internal/rules
@@ -64,27 +64,33 @@ pub fn announce(topic: Topic(fact), fact: fact) -> Effect(command) {
 }
 
 /// Tell another context to do something; no answer comes back.
-pub fn tell(to: Inbox(other), command: other) -> Effect(command) {
+pub fn tell(
+  to: Inbox(other, answer, refusal),
+  command: other,
+) -> Effect(command) {
   let #(name, version, partition, body) = addressed(to, command)
   Effect(effect.Tell(to: name, version:, partition:, body:))
 }
 
 /// Ask another context. Its answer comes back as the command the context
 /// declared for this inbox (`on_answer`).
-pub fn ask(to: Inbox(other), command: other) -> Effect(command) {
+pub fn ask(
+  to: Inbox(other, answer, refusal),
+  command: other,
+) -> Effect(command) {
   let #(name, version, partition, body) = addressed(to, command)
   Effect(effect.Ask(to: name, version:, partition:, body:))
 }
 
 fn addressed(
-  inbox: Inbox(other),
+  inbox: Inbox(other, answer, refusal),
   command: other,
 ) -> #(contract.Name, Int, contract.Partition, String) {
   #(
     contract.inbox_name(inbox),
     contract.inbox_version(inbox),
     contract.inbox_key(inbox)(command),
-    contract.inbox_codec(inbox).encode(command),
+    contract.inbox_commands(inbox).encode(command),
   )
 }
 
@@ -141,30 +147,30 @@ pub type NotWritten {
 
 // A context.
 
-/// A context as defined, before it is started: its name, its rules and its
-/// storage, the commands it accepts and how its refusals are written, and
-/// what it hears from others.
+/// A context as defined, before it is started: its rules, its storage, the
+/// inbox it accepts commands through (which names it), what it answers an
+/// accepted command with, and what it hears from others.
 pub opaque type Definition(state, command, refusal) {
   Definition(
     name: Name,
-    initial: state,
-    accepts: Inbox(command),
+    version: Int,
     hears: List(Hearing(command)),
     rules: rules.Rules(state, command, refusal),
   )
 }
 
-/// Define a context. `initial` is the state of a partition nothing was
-/// written to.
+/// Define a context. Its name is its inbox's. `answer` is what an accepted
+/// command answers whoever asked it: a pure function of the command and the
+/// changes it was accepted with, sent only when someone asked. A refusal
+/// reaches an asker as the same typed refusal a direct caller gets.
 pub fn context(
-  name name: Name,
   decider decider: Decider(state, command, change, refusal),
   storage storage: Storage(state, command, change),
-  initial initial: state,
-  accepts accepts: Inbox(command),
-  refusals refusals: Codec(refusal),
+  accepts accepts: Inbox(command, answer, refusal),
+  answer answer: fn(command, List(change)) -> answer,
   hears hears: List(Hearing(command)),
 ) -> Definition(state, command, refusal) {
+  let answers = contract.inbox_answers(accepts)
   let decide = fn(state, command) {
     case decider.decide(state, command) {
       Defer(reason) -> rules.Deferred(reason)
@@ -178,19 +184,21 @@ pub fn context(
             storage.save(turn, state, changes)
           },
           effects: list.map(effects, effect_data),
+          answer: fn() { answers.encode(answer(command, changes)) },
         )
     }
   }
+  let name = contract.inbox_name(accepts)
   let rules =
     rules.Rules(
       name:,
-      commands: contract.inbox_codec(accepts),
+      commands: contract.inbox_commands(accepts),
       key: contract.inbox_key(accepts),
-      refusals:,
+      refusals: contract.inbox_refusals(accepts),
       load: storage.load,
       decide:,
     )
-  Definition(name:, initial:, accepts:, hears:, rules:)
+  Definition(name:, version: contract.inbox_version(accepts), hears:, rules:)
 }
 
 /// Internal: a definition's name.
@@ -201,12 +209,13 @@ pub fn definition_name(
   definition.name
 }
 
-/// Internal: the inbox a definition accepts commands through.
+/// Internal: the version of the inbox a definition accepts commands
+/// through.
 @internal
-pub fn definition_accepts(
+pub fn definition_version(
   definition: Definition(state, command, refusal),
-) -> Inbox(command) {
-  definition.accepts
+) -> Int {
+  definition.version
 }
 
 /// Internal: what a definition hears, as the library reads it.
@@ -253,8 +262,7 @@ pub fn on_fact(
 /// partition that asked, what it asked, and what came back. Stored, but
 /// not yet delivered: asks are not routed yet.
 pub fn on_answer(
-  to: Inbox(other),
-  answers: Answers(answer, refusal),
+  to: Inbox(other, answer, refusal),
   as_command: fn(Partition, other, Result(answer, refusal)) -> command,
 ) -> Hearing(command) {
   Hearing(
@@ -262,13 +270,12 @@ pub fn on_answer(
       to: contract.inbox_name(to),
       version: contract.inbox_version(to),
       as_command: fn(partition, asked, came) {
-        use asked <- result.try(contract.inbox_codec(to).decode(asked))
+        use asked <- result.try(contract.inbox_commands(to).decode(asked))
         use came <- result.map(case came {
           Ok(answer) ->
-            contract.answers_answer(answers).decode(answer) |> result.map(Ok)
+            contract.inbox_answers(to).decode(answer) |> result.map(Ok)
           Error(refusal) ->
-            contract.answers_refusal(answers).decode(refusal)
-            |> result.map(Error)
+            contract.inbox_refusals(to).decode(refusal) |> result.map(Error)
         })
         as_command(partition, asked, came)
       },

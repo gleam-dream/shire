@@ -10,6 +10,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
+import support/codecs
 import support/tabs
 
 pub type State {
@@ -31,12 +32,14 @@ pub type Refusal {
   Never
 }
 
-pub fn inbox(name: String) -> Inbox(Command) {
+pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
     version: 1,
-    codec: commands(),
+    commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
+    answers: codecs.nothing(),
+    refusals: refusals(),
   )
 }
 
@@ -137,23 +140,11 @@ pub fn definition(
   source: String,
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Refusal) {
-  definition_with_inbox(name, source, storage, inbox(name))
-}
-
-/// The same, accepting commands through `accepts`.
-pub fn definition_with_inbox(
-  name: String,
-  source: String,
-  storage: Storage(State, Command, Change),
-  accepts: Inbox(Command),
-) -> canton.Definition(State, Command, Refusal) {
   canton.context(
-    name: contract.name(name),
     decider: decider(name),
     storage:,
-    initial: initial(),
-    accepts:,
-    refusals: refusals(),
+    accepts: inbox(name),
+    answer: codecs.no_answer,
     hears: [
       canton.on_fact(tabs.added(source), fn(fact) { Count(fact.0, fact.1) }),
     ],
