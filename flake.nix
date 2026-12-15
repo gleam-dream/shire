@@ -38,6 +38,7 @@
             gleam
             beam29Packages.erlang
             beam29Packages.rebar3
+            postgresql_17
           ];
         };
 
