@@ -396,3 +396,31 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
     system.read(world.holds, contract.partition("a"))
   assert dict.get(placed, "o3") == Ok(holds.Held(30))
 }
+
+pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
+  let clock = memory.clock(at: t0())
+  let backend = memory.backend(clock)
+  let #(plan, orders_handle) =
+    system.system()
+    |> system.add(
+      orders.misrouted(memory.storage(orders.initial(), orders.decider())),
+    )
+  let #(plan, holds_handle) =
+    system.add(
+      plan,
+      holds.definition(memory.storage(holds.initial(), holds.decider())),
+    )
+  let world = on(Plan(plan, orders_handle, holds_handle), backend, clock)
+  assert system.send(
+      world.holds,
+      contract.id("limit"),
+      holds.SetLimit("a", 100),
+    )
+    == Applied
+  start(world, "o1", 30)
+  assert system.perform(world.system, ask("o1")) == Settled
+  let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
+    system.perform(world.system, answer(1))
+  assert order(world, "o1") == orders.Waiting("a", 30)
+  assert order(world, "elsewhere") == orders.New
+}

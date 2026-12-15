@@ -168,3 +168,21 @@ pub fn deaf(
     hears: [],
   )
 }
+
+/// The same rules, whose hearing makes every answer a command of the order
+/// "elsewhere": an answer must come back to the partition that asked.
+pub fn misrouted(
+  storage: Storage(State, Command, Change),
+) -> canton.Definition(State, Command, Refusal) {
+  canton.context(
+    decider: decider(),
+    storage:,
+    accepts: inbox(),
+    answer: codecs.no_answer,
+    hears: [
+      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
+        Answered("elsewhere", came)
+      }),
+    ],
+  )
+}
