@@ -341,12 +341,17 @@ crashes), options that make no sense.
 - A listing never hides a store failure behind an empty list.
 - **Copies.** Any number of copies of a system may run on one backend.
   `pending` claims what it offers, a place or a timer, for this copy until
-  the claim's lease lapses; another copy is offered it only then. Claims
+  the claim's lease lapses; another copy is offered it only then. Listing
+  is taking: a process that only watches reads `watch`, not `pending`. Claims
   divide the work and never decide an outcome: two copies that perform
   one piece at once still apply it once, through the derived ids and the
   place moved in the commit. A copy that dies holds its work back for at
-  most one lease. Claims are written in the store; nothing in the core
-  sleeps or keeps a process.
+  most one lease. A claim is never extended, by listing again or
+  otherwise; a lease that lapsed in a copy's hands is offered to the other
+  copies at once and back to that copy only a lease later. So work
+  claimed by a copy that cannot finish it is offered to others after at
+  most one lease, whatever that copy does. Claims are written in the
+  store; nothing in the core sleeps or keeps a process.
 - Work that waits, tried again after a pause, is not offered until the
   pause is over; `next_wake` reads, from indexes, when the earliest such
   thing falls due.

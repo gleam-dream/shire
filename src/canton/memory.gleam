@@ -810,8 +810,6 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       actor.continue(state)
     }
     ClaimFor(reader, places, timers, claim, reply) -> {
-      let held =
-        Schedule(..free(), holder: Some(claim.holder), lease: Some(claim.until))
       let #(state, lines) =
         list.fold(places, #(state, []), fn(acc, one) {
           let #(state, lines) = acc
@@ -830,11 +828,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                     Place(
                       ..place,
                       head: Some(head),
-                      schedule: Schedule(
-                        ..place.schedule,
-                        holder: held.holder,
-                        lease: held.lease,
-                      ),
+                      schedule: claimed(place.schedule, claim),
                     )
                   #(
                     State(
@@ -877,11 +871,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                     schedules: dict.insert(
                       state.schedules,
                       key,
-                      Schedule(
-                        ..schedule,
-                        holder: held.holder,
-                        lease: held.lease,
-                      ),
+                      claimed(schedule, claim),
                     ),
                   ),
                   [timer, ..fired],
@@ -940,9 +930,15 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let later = fn(at: Timestamp) {
         timestamp.compare(at, claim.now) == order.Gt
       }
+      // When claimed work not offered to this copy now will be.
       let others = fn(schedule: Schedule) {
         case schedule.holder, schedule.lease {
           Some(holder), Some(lease) if holder != claim.holder -> [lease]
+          Some(_), Some(lease) ->
+            case later(lease) {
+              True -> []
+              False -> [timestamp.add(lease, span(claim))]
+            }
           _, _ -> []
         }
       }
@@ -1104,17 +1100,41 @@ fn behind(place: Place) -> Bool {
 }
 
 /// Whether work so scheduled is offered to the claim's copy at its time.
+/// A claim is the holder's until its lease, which it never extends; once
+/// lapsed, the work is offered to every other copy at once, and to the
+/// holder that let it lapse only one lease later.
 fn offered_now(schedule: Schedule, claim: Claim) -> Bool {
+  let reached = fn(at) { timestamp.compare(at, claim.now) != order.Gt }
   !schedule.parked
   && case schedule.wait {
-    Some(wait) -> timestamp.compare(wait, claim.now) != order.Gt
+    Some(wait) -> reached(wait)
     None -> True
   }
   && case schedule.holder, schedule.lease {
-    Some(holder), _ if holder == claim.holder -> True
-    _, Some(lease) -> timestamp.compare(lease, claim.now) != order.Gt
+    Some(holder), Some(lease) if holder == claim.holder ->
+      !reached(lease) || reached(timestamp.add(lease, span(claim)))
+    _, Some(lease) -> reached(lease)
     _, None -> True
   }
+}
+
+/// The length of a claim's lease.
+fn span(claim: Claim) -> Duration {
+  timestamp.difference(claim.now, claim.until)
+}
+
+/// The schedule claimed for the claim's copy: a live claim of its own
+/// keeps its lease; any other gets the claim's.
+fn claimed(schedule: Schedule, claim: Claim) -> Schedule {
+  let lease = case schedule.holder, schedule.lease {
+    Some(holder), Some(lease) if holder == claim.holder ->
+      case timestamp.compare(lease, claim.now) {
+        order.Gt -> lease
+        _ -> claim.until
+      }
+    _, _ -> claim.until
+  }
+  Schedule(..schedule, holder: Some(claim.holder), lease: Some(lease))
 }
 
 fn mark_of(line: KeptLine) -> Mark {

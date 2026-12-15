@@ -14,8 +14,12 @@ are in [design.md](design.md).
   offers to a copy for `Options.claim` (30 seconds by default); the other
   copies take other work. Throughput rises with copies while the store has
   room.
-- A copy that dies holds back the work it claimed for at most one claim.
-  Nobody has to do anything: the next copy to look takes it over. A
+- A copy that dies, or lives and cannot finish its work (its store
+  connections broken, say), holds back the work it claimed for at most
+  one claim: a claim is never extended. Nobody has to do anything: the
+  next copy to look takes it over.
+- Calling `pending` takes work. A health check, a dashboard or an audit
+  that wants to know whether work is waiting reads `system.watch`. A
   shorter claim hands work over sooner, and must stay longer than the
   slowest piece of work, an outside call included, or two copies perform
   it at once. That is safe (it applies once) but wasted.

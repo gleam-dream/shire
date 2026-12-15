@@ -318,6 +318,86 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
   let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "mirror")
 }
 
+// Work a copy cannot finish.
+
+/// Steps of five seconds, up to `steps`: at each, `stuck` acts first, then
+/// `healthy` lists what it is offered. Whether `healthy` was offered every
+/// piece of `work` by then.
+fn offered_within(
+  clock: memory.Clock,
+  stuck: fn() -> Nil,
+  healthy: System(Origin),
+  work: List(Work),
+  steps: Int,
+) -> Bool {
+  case steps {
+    0 -> False
+    _ -> {
+      memory.advance(clock, duration.seconds(5))
+      stuck()
+      let theirs = pending(healthy, 100)
+      case list.all(work, list.contains(theirs, _)) {
+        True -> True
+        False -> offered_within(clock, stuck, healthy, work, steps - 1)
+      }
+    }
+  }
+}
+
+pub fn a_copy_that_lists_and_never_performs_loses_its_claims_within_a_lease_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let #(plan, one, tabs) = started(rig, backend)
+  let assert Ok(two) = system.start(plan, on: backend)
+  list.each(["t1", "t2"], add(tabs, _))
+  let mine = pending(one, 100)
+  assert mine != []
+  assert pending(two, 100) == []
+  // One keeps listing, as an observer polling `pending` would, and never
+  // performs: the other is offered its work once the claim's lease (30 s)
+  // has run, however often one lists.
+  let listing = fn() {
+    let _ = pending(one, 100)
+    Nil
+  }
+  assert offered_within(clock, listing, two, mine, 7)
+  list.each(mine, fn(work) {
+    assert system.perform(two, work) == Settled
+  })
+}
+
+pub fn a_copy_whose_every_turn_fails_loses_its_claims_within_a_lease_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let #(plan, two, tabs) = started(rig, backend)
+  // A copy that reads, and whose every write fails: its turns, and the
+  // tracks that would let its claims go.
+  let down = fn() { backend.StoreDown("this copy cannot write") }
+  let failing =
+    backend.Backend(
+      ..backend,
+      turn: fn(_, _, _, _) { Error(down()) },
+      keep_track: fn(_, _) { Error(down()) },
+      advance: fn(_, _) { Error(down()) },
+    )
+  let assert Ok(one) = system.start(plan, on: failing)
+  list.each(["t1", "t2"], add(tabs, _))
+  let mine = pending(one, 100)
+  assert mine != []
+  let trying = fn() {
+    list.each(pending(one, 100), fn(work) {
+      let _ = system.perform(one, work)
+      Nil
+    })
+  }
+  assert offered_within(clock, trying, two, mine, 7)
+  list.each(mine, fn(work) {
+    assert system.perform(two, work) == Settled
+  })
+}
+
 // Round trips.
 
 /// A delivery to a listener on Postgres: the line read, BEGIN, the lock

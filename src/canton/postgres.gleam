@@ -1338,8 +1338,12 @@ fn query_failed(error: pog.QueryError) -> Failure {
 }
 
 /// Who may be given a place or a timer row at `$now` by the holder
-/// `$holder`, as SQL over its columns prefixed by `p`.
-fn offered_sql(p: String, now: String, holder: String) -> String {
+/// `$holder` of the claim `claim`, as SQL over its columns prefixed by
+/// `p`. A claim is its holder's until its lease, which it never extends;
+/// once lapsed, the work is offered to every other copy at once, and to
+/// the holder that let it lapse only one lease later.
+fn offered_sql(p: String, now: String, holder: String, claim: Claim) -> String {
+  let span = lease_span(claim)
   "NOT "
   <> p
   <> "parked AND ("
@@ -1350,15 +1354,38 @@ fn offered_sql(p: String, now: String, holder: String) -> String {
   <> now
   <> ") AND ("
   <> p
-  <> "holder IS NULL OR "
+  <> "holder IS NULL OR ("
+  <> p
+  <> "holder <> "
+  <> holder
+  <> " AND "
   <> p
   <> "lease <= "
   <> now
-  <> " OR "
+  <> ") OR ("
   <> p
   <> "holder = "
   <> holder
-  <> ")"
+  <> " AND ("
+  <> p
+  <> "lease > "
+  <> now
+  <> " OR "
+  <> p
+  <> "lease + "
+  <> span
+  <> " <= "
+  <> now
+  <> ")))"
+}
+
+/// The length of a claim's lease, as an SQL interval literal.
+fn lease_span(claim: Claim) -> String {
+  let #(seconds, nanoseconds) =
+    timestamp.difference(claim.now, claim.until)
+    |> duration.to_seconds_and_nanoseconds
+  let micros = seconds * 1_000_000 + nanoseconds / 1000
+  "interval '" <> int.to_string(micros) <> " microseconds'"
 }
 
 /// One row of a survey, a note or a claim: a tag, two texts, two numbers
@@ -1414,7 +1441,7 @@ CROSS JOIN LATERAL (
     <> t("canton_places")
     <> " p
   WHERE p.source = s.source AND p.next <= p.upto AND "
-    <> offered_sql("p.", "$2", "$3")
+    <> offered_sql("p.", "$2", "$3", claim)
     <> "
   ORDER BY p.since, p.partition LIMIT $4) c
 UNION ALL
@@ -1424,7 +1451,7 @@ UNION ALL
     <> t("canton_timers")
     <> "
   WHERE status = 'armed' AND due <= $2 AND "
-    <> offered_sql("", "$2", "$3")
+    <> offered_sql("", "$2", "$3", claim)
     <> "
   ORDER BY due, partition, command LIMIT $4)",
   )
@@ -1588,7 +1615,7 @@ noted AS (
     since = CASE WHEN p.next > p.upto THEN excluded.since ELSE p.since END
   RETURNING p.*)
 SELECT 'p', source, partition, next, upto, " <> micros("since") <> " FROM noted
-WHERE next <= upto AND " <> offered_sql("", "$9", "$10") <> "
+WHERE next <= upto AND " <> offered_sql("", "$9", "$10", claim) <> "
 ORDER BY since, partition")
   |> pog.parameter(pog.array(
     pog.text,
@@ -1694,14 +1721,17 @@ fn claim_work(
 ) -> Result(#(List(LineId), List(TimerId)), Failure) {
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
-  UPDATE " <> t("canton_places") <> " p SET holder = $1, lease = $2, head = v.head
+  UPDATE " <> t("canton_places") <> " p SET holder = $1,
+    lease = CASE WHEN p.holder = $1 AND p.lease > $3 THEN p.lease ELSE $2 END,
+    head = v.head
   FROM unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[])
     AS v(source, partition, next, head)
   WHERE p.source = v.source AND p.partition = v.partition AND p.next = v.next
-    AND p.next <= p.upto AND " <> offered_sql("p.", "$3", "$1") <> "
+    AND p.next <= p.upto AND " <> offered_sql("p.", "$3", "$1", claim) <> "
   RETURNING 'p'::text, p.source, p.partition, v.head, 0::bigint),
 tm AS (
-  UPDATE " <> t("canton_timers") <> " t SET holder = $1, lease = $2
+  UPDATE " <> t("canton_timers") <> " t SET holder = $1,
+    lease = CASE WHEN t.holder = $1 AND t.lease > $3 THEN t.lease ELSE $2 END
   FROM unnest($8::text[], $9::text[], $10::bigint[])
     AS v(partition, command, generation)
   WHERE t.partition = v.partition AND t.command = v.command
@@ -1709,6 +1739,7 @@ tm AS (
     "t.",
     "$3",
     "$1",
+    claim,
   ) <> "
   RETURNING 't'::text, t.partition, t.command, t.generation, 0::bigint)
 SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
@@ -1956,14 +1987,17 @@ fn next_wake(
   stores: List(Store),
   claim: Claim,
 ) -> Result(Option(Timestamp), Failure) {
+  let span = lease_span(claim)
   list.try_map(stores, fn(store) {
     let t = table(store.schema, _)
     pog.query("SELECT " <> micros("min(w)") <> " FROM (
   (SELECT due FROM " <> t("canton_timers") <> " WHERE status = 'armed' AND NOT parked AND due > $1 ORDER BY due LIMIT 1)
   UNION ALL (SELECT wait FROM " <> t("canton_timers") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
   UNION ALL (SELECT lease FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
   UNION ALL (SELECT wait FROM " <> t("canton_places") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
   UNION ALL (SELECT lease FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
 ) AS w(w)")
     |> pog.parameter(pog.timestamp(claim.now))
     |> pog.parameter(pog.text(claim.holder))

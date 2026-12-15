@@ -164,7 +164,8 @@ pub type Backend {
     /// with its head, if it is still at the `next` given and is offered,
     /// and record the head on it; and each timer instance given, if it is
     /// still armed and offered. What was claimed. One statement in the
-    /// reader's store.
+    /// reader's store. A live claim of the holder's own keeps its lease:
+    /// a claim is never extended.
     claim: fn(Name, List(#(Candidate, Int)), List(TimerId), Claim) ->
       Result(#(List(LineId), List(TimerId)), Failure),
     /// Move the place of `reader` in the line's source partition past the
@@ -382,6 +383,14 @@ pub type Walked {
 
 /// Who takes the work `claim` gives, at what time, and until when no
 /// other copy is given it.
+///
+/// Offered means: not parked, its pause over, and either unclaimed, or
+/// claimed by another copy whose lease has lapsed, or claimed by this
+/// copy whose lease has not lapsed or lapsed one lease ago (the lease's
+/// length is `until - now`). A claim is never extended. So work claimed
+/// by a copy that cannot finish it is offered to others after at most one
+/// lease, whatever that copy does: lists it again, fails every turn, or
+/// dies.
 pub type Claim {
   Claim(holder: String, now: Timestamp, until: Timestamp)
 }
