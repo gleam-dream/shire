@@ -193,13 +193,14 @@ pub fn a_topic_heard_twice_is_refused_test() {
 }
 
 pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
+  use rig <- rig.each()
   let answered = fn(partition, _asked, came) {
     orders.Answered(contract.partition_text(partition), came)
   }
   let twice =
     canton.context(
       decider: orders.decider(),
-      storage: memory.storage(orders.initial(), orders.decider()),
+      storage: rig.storage(rig, orders.initial(), orders.decider()),
       accepts: orders.inbox(),
       answer: codecs.no_answer,
       hears: [
@@ -210,10 +211,10 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   let #(plan, _) =
     system.system()
     |> system.add(
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let #(plan, _) = system.add(plan, twice)
-  assert system.start(plan, on: backend()) |> result_error
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
       HeardTwice(
         listener: name("orders"),
@@ -223,13 +224,14 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
 }
 
 pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
+  use rig <- rig.each()
   let resulted = fn(partition, _input, came) {
     notices.Delivered(contract.partition_text(partition), came)
   }
   let twice =
     canton.context(
       decider: notices.decider(),
-      storage: memory.storage(notices.initial(), notices.decider()),
+      storage: rig.storage(rig, notices.initial(), notices.decider()),
       accepts: notices.inbox(),
       answer: codecs.no_answer,
       hears: [
@@ -240,7 +242,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   let #(plan, _) = system.system() |> system.add(twice)
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_id, text) { Ok(text) })
-  assert system.start(plan, on: backend()) |> result_error
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
       HeardTwice(listener: name("notices"), heard: Results(outside: "mailer")),
     ])
