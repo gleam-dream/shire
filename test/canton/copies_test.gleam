@@ -16,16 +16,18 @@ import support/counter
 import support/ledger
 import support/listing
 import support/picky
+import support/rig
 import support/tabs
 
 pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, counter_handle) =
     system.add(
@@ -33,7 +35,7 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let #(plan, _) =
@@ -42,11 +44,11 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let #(plan, ledger_handle) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
@@ -102,11 +104,12 @@ const processes = 8
 const each = 25
 
 pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
+  use rig <- rig.each()
   let backend =
-    memory.backend(memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, handle) =
     system.system()
-    |> system.add(ledger.definition(memory.storage([], ledger.decider())))
+    |> system.add(ledger.definition(rig.storage(rig, [], ledger.decider())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ledger) = system.get(started, handle)
   let finished = process.new_subject()
@@ -148,7 +151,8 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
     assert list.filter(entered, string.starts_with(_, prefix)) == entries(p)
   })
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      rig,
       of: backend,
       context: contract.name("ledger"),
       partition: contract.partition("book"),

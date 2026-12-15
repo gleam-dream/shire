@@ -17,6 +17,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/listing
 import support/notices
+import support/rig.{type Rig}
 
 fn t0() {
   timestamp.from_unix_seconds(1_000_000)
@@ -48,6 +49,7 @@ fn called(calls: Subject(#(Id, String))) -> List(#(Id, String)) {
 
 type World {
   World(
+    rig: Rig,
     plan: system.Plan,
     handle: system.Handle(notices.State, notices.Command, notices.Refusal),
     system: System,
@@ -59,6 +61,7 @@ type World {
 }
 
 fn on(
+  rig: Rig,
   plan: system.Plan,
   handle,
   backend: Backend,
@@ -73,23 +76,30 @@ fn on(
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(notices) = system.get(started, handle)
-  World(plan, handle, started, backend, clock, notices, calls)
+  World(rig, plan, handle, started, backend, clock, notices, calls)
 }
 
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let calls = process.new_subject()
   let #(plan, handle) =
     system.system()
     |> system.add(
-      notices.definition(memory.storage(notices.initial(), notices.decider())),
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let plan = system.performs(plan, notices.mailer(), with: mailer(calls))
   let clock = memory.clock(at: t0())
-  on(plan, handle, memory.backend(clock), clock, calls)
+  on(rig, plan, handle, rig.backend(rig, clock), clock, calls)
 }
 
 fn with(world: World, change: fn(Backend) -> Backend) -> World {
-  on(world.plan, world.handle, change(world.backend), world.clock, world.calls)
+  on(
+    world.rig,
+    world.plan,
+    world.handle,
+    change(world.backend),
+    world.clock,
+    world.calls,
+  )
 }
 
 fn send(world: World, notice: String, text: String) -> Nil {
@@ -114,7 +124,8 @@ fn notice(world: World, notice: String) -> notices.State {
 
 fn recorded(world: World, notice: String) -> Int {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: contract.name("notices"),
       partition: contract.partition(notice),
@@ -123,7 +134,8 @@ fn recorded(world: World, notice: String) -> Int {
 }
 
 pub fn a_call_is_performed_and_its_result_delivered_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "n1", "hello")
   assert listing.pending(world.system) == [call("n1")]
   assert system.perform(world.system, call("n1")) == Settled
@@ -136,7 +148,8 @@ pub fn a_call_is_performed_and_its_result_delivered_test() {
 }
 
 pub fn an_uncertain_result_reaches_the_rules_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "n2", "unsure")
   assert system.perform(world.system, call("n2")) == Settled
   assert notice(world, "n2") == notices.Unsure("no reply")
@@ -146,7 +159,8 @@ pub fn an_uncertain_result_reaches_the_rules_test() {
 }
 
 pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "n3", "crash")
   let assert Retrying(work.NotWritten(Crashed(_)), at:) =
     system.perform(world.system, call("n3"))
@@ -180,7 +194,8 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
 }
 
 pub fn a_call_performed_twice_applies_its_result_once_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "n4", "hello")
   // The result's turn does not commit: the call is performed again, at
   // least once more, always with the same id.
@@ -212,45 +227,49 @@ pub fn a_call_performed_twice_applies_its_result_once_test() {
 }
 
 pub fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem_test() {
+  use rig <- rig.each()
   let #(plan, _) =
     system.system()
     |> system.add(
-      notices.definition(memory.storage(notices.initial(), notices.decider())),
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
-  let backend = memory.backend(memory.clock(at: t0()))
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let assert Error(problems) = system.start(plan, on: backend)
   assert problems
     == [NoPerformer(context: contract.name("notices"), outside: "mailer")]
 }
 
 pub fn an_outside_performed_twice_is_a_start_problem_test() {
+  use rig <- rig.each()
   let calls = process.new_subject()
   let #(plan, _) =
     system.system()
     |> system.add(
-      notices.definition(memory.storage(notices.initial(), notices.decider())),
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let plan =
     plan
     |> system.performs(notices.mailer(), with: mailer(calls))
     |> system.performs(notices.mailer(), with: mailer(calls))
-  let backend = memory.backend(memory.clock(at: t0()))
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let assert Error(problems) = system.start(plan, on: backend)
   assert problems == [PerformedTwice(outside: "mailer")]
 }
 
 pub fn calling_an_outside_without_hearing_its_result_writes_nothing_test() {
-  let backend = memory.backend(memory.clock(at: t0()))
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
     |> system.add(
-      notices.deaf(memory.storage(notices.initial(), notices.decider())),
+      notices.deaf(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =
     system.send(deaf, contract.id("c1"), notices.Send("n1", "hello"))
-  assert memory.snapshot(
+  assert rig.snapshot(
+      rig,
       of: backend,
       context: contract.name("notices"),
       partition: contract.partition("n1"),

@@ -25,9 +25,16 @@ import support/notices
 import support/orders
 import support/picky
 import support/random.{type Random, Random, next, pick}
+import support/rig.{type Rig}
 import support/tabs
 
-const seeds = 30
+/// Seeds per backend: Postgres runs fewer, as each costs real round trips.
+fn seeds(rig: Rig) -> Int {
+  case rig {
+    rig.Memory -> 30
+    rig.Postgres -> 8
+  }
+}
 
 const commands = 30
 
@@ -67,13 +74,13 @@ fn mailer(
   }
 }
 
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, tabs) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, counter) =
     system.add(
@@ -81,7 +88,7 @@ fn world() -> World {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let #(plan, gate) =
@@ -91,7 +98,7 @@ fn world() -> World {
         "gate",
         "tabs",
         "counter",
-        memory.storage(gate.initial(), gate.decider()),
+        rig.storage(rig, gate.initial(), gate.decider()),
       ),
     )
   let #(plan, picky) =
@@ -100,25 +107,25 @@ fn world() -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let #(plan, ledger) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
   let #(plan, orders) =
     system.add(
       plan,
-      orders.definition(memory.storage(orders.initial(), orders.decider())),
+      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let #(plan, holds) =
     system.add(
       plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let #(plan, notices) =
     system.add(
       plan,
-      notices.definition(memory.storage(notices.initial(), notices.decider())),
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let plan = system.performs(plan, notices.mailer(), with: mailer)
   let options =
@@ -128,7 +135,7 @@ fn world() -> World {
       longest_pause: duration.seconds(30),
     )
   let assert Ok(started) =
-    system.start_with(plan, on: memory.backend(clock), options:)
+    system.start_with(plan, on: rig.backend(rig, clock), options:)
   let assert Ok(tabs) = system.get(started, tabs)
   let assert Ok(counter) = system.get(started, counter)
   let assert Ok(gate) = system.get(started, gate)
@@ -290,12 +297,13 @@ fn states(world: World) {
 }
 
 pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
+  use rig <- rig.each()
   let ends =
-    list.map(random.numbers(1, seeds), fn(seed) {
-      let ordered = world()
+    list.map(random.numbers(1, seeds(rig)), fn(seed) {
+      let ordered = world(rig)
       send_all(ordered, seed)
       in_order(ordered)
-      let shuffled = world()
+      let shuffled = world(rig)
       send_all(shuffled, seed)
       at_random(shuffled, seed)
       assert states(shuffled) == states(ordered)

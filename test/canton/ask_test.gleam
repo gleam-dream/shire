@@ -19,6 +19,7 @@ import gleam/time/timestamp
 import support/holds
 import support/listing
 import support/orders
+import support/rig.{type Rig}
 
 fn t0() {
   timestamp.from_unix_seconds(1_000_000)
@@ -34,6 +35,7 @@ type Plan {
 
 type World {
   World(
+    rig: Rig,
     plan: Plan,
     system: System,
     backend: Backend,
@@ -43,21 +45,21 @@ type World {
   )
 }
 
-fn plan() -> Plan {
+fn plan(rig: Rig) -> Plan {
   let #(plan, orders) =
     system.system()
     |> system.add(
-      orders.definition(memory.storage(orders.initial(), orders.decider())),
+      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let #(plan, holds) =
     system.add(
       plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   Plan(plan, orders, holds)
 }
 
-fn on(plan: Plan, backend: Backend, clock: memory.Clock) -> World {
+fn on(rig: Rig, plan: Plan, backend: Backend, clock: memory.Clock) -> World {
   let options =
     system.Options(
       max_attempts: 2,
@@ -67,13 +69,13 @@ fn on(plan: Plan, backend: Backend, clock: memory.Clock) -> World {
   let assert Ok(started) = system.start_with(plan.plan, on: backend, options:)
   let assert Ok(orders) = system.get(started, plan.orders)
   let assert Ok(holds) = system.get(started, plan.holds)
-  World(plan, started, backend, clock, orders, holds)
+  World(rig, plan, started, backend, clock, orders, holds)
 }
 
 /// Orders and holds, with a limit of 100 on the account `a`.
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  let world = on(plan(), memory.backend(clock), clock)
+  let world = on(rig, plan(rig), rig.backend(rig, clock), clock)
   assert system.send(
       world.holds,
       contract.id("limit"),
@@ -104,7 +106,8 @@ fn ask_line(order: String) -> work.LineId {
 
 fn holds_lines(world: World) -> List(backend.Line) {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: holds.name(),
       partition: contract.partition("a"),
@@ -114,7 +117,8 @@ fn holds_lines(world: World) -> List(backend.Line) {
 
 fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: holds.name(),
       partition: contract.partition("a"),
@@ -124,7 +128,7 @@ fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
 
 /// The same world's contexts, on a backend that changes as `change` says.
 fn with(world: World, change: fn(Backend) -> Backend) -> World {
-  on(world.plan, change(world.backend), world.clock)
+  on(world.rig, world.plan, change(world.backend), world.clock)
 }
 
 /// A backend on which no reader's place moves: as if each delivery's
@@ -134,7 +138,8 @@ fn places_lost(backend: Backend) -> Backend {
 }
 
 pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", 30)
   assert list.contains(listing.pending(world.system), ask("o1"))
   assert system.perform(world.system, ask("o1")) == Settled
@@ -152,7 +157,8 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
 }
 
 pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o2", 500)
   // Owed an answer, the refusal settles: it is the answer.
   assert system.perform(world.system, ask("o2")) == Settled
@@ -171,7 +177,8 @@ pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
 }
 
 pub fn an_ask_delivered_twice_writes_one_answer_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", 30)
   start(world, "o2", 500)
   let lost = with(world, places_lost)
@@ -189,7 +196,8 @@ pub fn an_ask_delivered_twice_writes_one_answer_test() {
 }
 
 pub fn the_same_command_sent_directly_writes_no_answer_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   assert system.send(world.holds, contract.id("p1"), holds.Place("a", "h1", 30))
     == Applied
   assert system.send(
@@ -208,17 +216,19 @@ pub fn the_same_command_sent_directly_writes_no_answer_test() {
 }
 
 pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
-  let backend = memory.backend(memory.clock(at: t0()))
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
     |> system.add(
-      orders.deaf(memory.storage(orders.initial(), orders.decider())),
+      orders.deaf(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =
     system.send(deaf, contract.id("c1"), orders.Start("o1", "a", 30))
-  assert memory.snapshot(
+  assert rig.snapshot(
+      rig,
       of: backend,
       context: contract.name("orders"),
       partition: contract.partition("o1"),
@@ -227,7 +237,8 @@ pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
 }
 
 pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", 30)
   let crashing =
     with(world, fn(backend) {
@@ -256,11 +267,12 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
 }
 
 pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
-  let backend = memory.backend(memory.clock(at: t0()))
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
     |> system.add(
-      orders.definition(memory.storage(orders.initial(), orders.decider())),
+      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(alone) = system.get(started, handle)
@@ -289,7 +301,8 @@ fn answer(seq: Int) -> Work {
 
 fn order_snapshot(world: World, order: String) -> memory.Snapshot {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: contract.name("orders"),
       partition: contract.partition(order),
@@ -298,7 +311,8 @@ fn order_snapshot(world: World, order: String) -> memory.Snapshot {
 }
 
 pub fn an_answer_reaches_the_asker_as_its_own_command_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", 30)
   assert system.perform(world.system, ask("o1")) == Settled
   assert listing.pending(world.system) == [answer(1)]
@@ -311,7 +325,8 @@ pub fn an_answer_reaches_the_asker_as_its_own_command_test() {
 }
 
 pub fn a_refusal_reaches_the_asker_typed_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o2", 500)
   assert listing.settle(world.system) == 2
   assert order(world, "o2") == orders.Lost(holds.OverLimit(100))
@@ -319,7 +334,8 @@ pub fn a_refusal_reaches_the_asker_typed_test() {
 }
 
 pub fn an_answer_delivered_twice_applies_once_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", 30)
   assert system.perform(world.system, ask("o1")) == Settled
   let lost = with(world, places_lost)
@@ -354,7 +370,8 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
 }
 
 pub fn an_answer_to_an_ask_never_made_parks_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   // An ask the order never wrote.
   forge(world, "z", Answer(ask: ask_line("o9"), came: Ok("done")))
   let forged =
@@ -379,7 +396,8 @@ pub fn an_answer_to_an_ask_never_made_parks_test() {
 }
 
 pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o3", 30)
   memory.advance(world.clock, by: orders.deadline())
   let deadline =
@@ -402,19 +420,20 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
 }
 
 pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, orders_handle) =
     system.system()
     |> system.add(
-      orders.misrouted(memory.storage(orders.initial(), orders.decider())),
+      orders.misrouted(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let #(plan, holds_handle) =
     system.add(
       plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
-  let world = on(Plan(plan, orders_handle, holds_handle), backend, clock)
+  let world = on(rig, Plan(plan, orders_handle, holds_handle), backend, clock)
   assert system.send(
       world.holds,
       contract.id("limit"),

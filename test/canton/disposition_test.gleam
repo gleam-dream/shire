@@ -25,6 +25,7 @@ import support/gate
 import support/ledger
 import support/listing
 import support/picky
+import support/rig.{type Rig}
 import support/tabs
 
 fn t0() {
@@ -44,12 +45,12 @@ type Plan {
   )
 }
 
-fn plan() -> Plan {
+fn plan(rig: Rig) -> Plan {
   let #(plan, tabs) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, counter) =
     system.add(
@@ -57,7 +58,7 @@ fn plan() -> Plan {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let #(plan, gate) =
@@ -67,7 +68,7 @@ fn plan() -> Plan {
         "gate",
         "tabs",
         "counter",
-        memory.storage(gate.initial(), gate.decider()),
+        rig.storage(rig, gate.initial(), gate.decider()),
       ),
     )
   let #(plan, picky) =
@@ -76,16 +77,17 @@ fn plan() -> Plan {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let #(plan, _) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
   Plan(plan, tabs, counter, gate, picky)
 }
 
 type World {
   World(
+    rig: Rig,
     plan: Plan,
     system: System,
     backend: Backend,
@@ -106,6 +108,7 @@ fn options(max_attempts: Int) -> system.Options {
 }
 
 fn on(
+  rig: Rig,
   plan: Plan,
   backend: Backend,
   clock: memory.Clock,
@@ -117,14 +120,14 @@ fn on(
   let assert Ok(counter) = system.get(started, plan.counter)
   let assert Ok(gate) = system.get(started, plan.gate)
   let assert Ok(picky) = system.get(started, plan.picky)
-  World(plan, started, backend, clock, tabs, counter, gate, picky)
+  World(rig, plan, started, backend, clock, tabs, counter, gate, picky)
 }
 
 /// A world with tabs `t1` and `t2` open and the amounts given added, in
 /// order, as `add-<tab>-<i>`; nothing delivered yet.
-fn world(max_attempts: Int, amounts: List(#(String, Int))) -> World {
+fn world(rig: Rig, max_attempts: Int, amounts: List(#(String, Int))) -> World {
   let clock = memory.clock(at: t0())
-  let world = on(plan(), memory.backend(clock), clock, max_attempts)
+  let world = on(rig, plan(rig), rig.backend(rig, clock), clock, max_attempts)
   let send = fn(id, command) {
     assert system.send(world.tabs, contract.id(id), command) == Applied
   }
@@ -160,7 +163,7 @@ fn failing(
         }
       }
     })
-  on(world.plan, backend, world.clock, world_max_attempts)
+  on(world.rig, world.plan, backend, world.clock, world_max_attempts)
 }
 
 const world_max_attempts = 2
@@ -193,13 +196,15 @@ fn later(world: World) -> Nil {
 }
 
 pub fn applied_settles_test() {
-  let world = world(2, [#("t1", 5)])
+  use rig <- rig.each()
+  let world = world(rig, 2, [#("t1", 5)])
   assert system.perform(world.system, fact("picky", "t1", 1)) == Settled
   assert taken(world, "t1") == [5]
 }
 
 pub fn a_refusal_nobody_is_owed_parks_at_once_and_holds_only_its_partition_for_its_listener_test() {
-  let world = world(5, [#("t1", 60), #("t1", 7), #("t2", 8)])
+  use rig <- rig.each()
+  let world = world(rig, 5, [#("t1", 60), #("t1", 7), #("t2", 8)])
   assert system.perform(world.system, fact("picky", "t1", 1))
     == Parked(work.Refused("too-much|60"))
   let _ = listing.settle(world.system)
@@ -222,7 +227,8 @@ pub fn a_refusal_nobody_is_owed_parks_at_once_and_holds_only_its_partition_for_i
 }
 
 pub fn an_id_used_for_other_content_parks_at_once_test() {
-  let world = world(5, [#("t1", 5)])
+  use rig <- rig.each()
+  let world = world(rig, 5, [#("t1", 5)])
   let work = fact("picky", "t1", 1)
   // Someone sent the listener other content under the delivery's id.
   assert system.send(world.picky, system.id_of(work), picky.Take("t1", 1))
@@ -231,6 +237,7 @@ pub fn an_id_used_for_other_content_parks_at_once_test() {
 }
 
 pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
+  use rig <- rig.each()
   list.each(
     [
       #(LockNotTaken, work.NotWritten(Busy)),
@@ -242,7 +249,7 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
     ],
     fn(row) {
       let #(failure, why) = row
-      let world = world(world_max_attempts, [#("t1", 5)])
+      let world = world(rig, world_max_attempts, [#("t1", 5)])
       let down = failing(world, "picky", failure, False)
       let work = fact("picky", "t1", 1)
       // Many more tries than max_attempts, and never parked. The pause
@@ -276,7 +283,8 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
 }
 
 pub fn an_unknown_outcome_that_was_written_settles_once_test() {
-  let world = world(world_max_attempts, [#("t1", 5)])
+  use rig <- rig.each()
+  let world = world(rig, world_max_attempts, [#("t1", 5)])
   let lost =
     failing(world, "picky", OutcomeUnknown(CommitUnanswered("lost")), True)
   let work = fact("picky", "t1", 1)
@@ -288,7 +296,8 @@ pub fn an_unknown_outcome_that_was_written_settles_once_test() {
 }
 
 pub fn a_deferral_resolves_once_what_it_waits_for_arrives_test() {
-  let world = world(5, [#("t1", 5)])
+  use rig <- rig.each()
+  let world = world(rig, 5, [#("t1", 5)])
   let assert Retrying(why: work.NotWritten(Deferred(_)), ..) =
     system.perform(world.system, fact("gate", "t1", 1))
   // The counter counts, its fact reaches the gate; then the clock moves.
@@ -301,8 +310,9 @@ pub fn a_deferral_resolves_once_what_it_waits_for_arrives_test() {
 }
 
 pub fn counted_failures_park_exactly_at_max_attempts_test() {
+  use rig <- rig.each()
   // Deferred: the gate's count never comes while the counter crashes on 13.
-  let world = world(3, [#("t1", 13)])
+  let world = world(rig, 3, [#("t1", 13)])
   let work = fact("gate", "t1", 1)
   let assert Retrying(work.NotWritten(Deferred(_)), _) =
     system.perform(world.system, work)
@@ -329,7 +339,8 @@ pub fn counted_failures_park_exactly_at_max_attempts_test() {
 }
 
 pub fn tries_that_do_not_count_do_not_bring_parking_closer_test() {
-  let world = world(world_max_attempts, [#("t1", 13)])
+  use rig <- rig.each()
+  let world = world(rig, world_max_attempts, [#("t1", 13)])
   let busy = failing(world, "counter", LockNotTaken, False)
   let work = fact("counter", "t1", 1)
   list.each(list.repeat(Nil, 4), fn(_) {
@@ -346,7 +357,8 @@ pub fn tries_that_do_not_count_do_not_bring_parking_closer_test() {
 }
 
 pub fn a_parked_line_is_retried_by_a_person_test() {
-  let world = world(1, [#("t1", 13), #("t1", 4)])
+  use rig <- rig.each()
+  let world = world(rig, 1, [#("t1", 13), #("t1", 4)])
   let work = fact("counter", "t1", 1)
   let assert Parked(_) = system.perform(world.system, work)
   assert system.retry(world.system, fact("counter", "t1", 2))
@@ -360,7 +372,8 @@ pub fn a_parked_line_is_retried_by_a_person_test() {
 }
 
 pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
-  let world = world(1, [#("t1", 60), #("t1", 7)])
+  use rig <- rig.each()
+  let world = world(rig, 1, [#("t1", 60), #("t1", 7)])
   let work = fact("picky", "t1", 1)
   let assert Parked(_) = system.perform(world.system, work)
   later(world)
@@ -399,7 +412,8 @@ fn arm(world: World, command: String) -> Work {
 }
 
 pub fn timers_follow_the_same_rule_test() {
-  let world = world(1, [])
+  use rig <- rig.each()
+  let world = world(rig, 1, [])
   // A refused timer command parks at once.
   let refused = arm(world, "open|t1")
   assert system.perform(world.system, refused)
@@ -441,11 +455,12 @@ fn only_skips(world: World, skip_fails: Bool) -> World {
         }
       },
     )
-  on(world.plan, backend, world.clock, world_max_attempts)
+  on(world.rig, world.plan, backend, world.clock, world_max_attempts)
 }
 
 pub fn a_skip_moves_the_place_and_records_who_and_why_in_one_operation_test() {
-  let world = world(1, [#("t1", 60), #("t1", 7)])
+  use rig <- rig.each()
+  let world = world(rig, 1, [#("t1", 60), #("t1", 7)])
   let work = fact("picky", "t1", 1)
   let assert Parked(_) = system.perform(world.system, work)
   // A skip that fails leaves everything as it was: parked, held.
@@ -468,7 +483,8 @@ pub fn a_skip_moves_the_place_and_records_who_and_why_in_one_operation_test() {
 }
 
 pub fn a_timer_skip_spends_it_in_the_same_operation_test() {
-  let world = world(1, [])
+  use rig <- rig.each()
+  let world = world(rig, 1, [])
   let unreadable = arm(world, "garbage")
   let assert Parked(_) = system.perform(world.system, unreadable)
   let skipping = only_skips(world, False)

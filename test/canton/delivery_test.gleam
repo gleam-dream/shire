@@ -12,6 +12,7 @@ import gleam/time/timestamp
 import support/counter
 import support/listing
 import support/picky
+import support/rig.{type Rig}
 import support/tabs
 
 pub type World {
@@ -30,12 +31,12 @@ fn t0() {
 }
 
 /// tabs, a counter and a picky listener, both hearing what tabs added.
-fn world_on(backend: Backend, clock: memory.Clock) -> World {
+fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, counter_handle) =
     system.add(
@@ -43,7 +44,7 @@ fn world_on(backend: Backend, clock: memory.Clock) -> World {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let #(plan, picky_handle) =
@@ -52,7 +53,7 @@ fn world_on(backend: Backend, clock: memory.Clock) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
@@ -62,9 +63,9 @@ fn world_on(backend: Backend, clock: memory.Clock) -> World {
   World(started, backend, clock, tabs, counter, picky)
 }
 
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  world_on(memory.backend(clock), clock)
+  world_on(rig, rig.backend(rig, clock), clock)
 }
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
@@ -96,7 +97,8 @@ fn line(partition: String, seq: Int) -> work.LineId {
 }
 
 pub fn a_fact_reaches_every_listener_once_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   // The tab's turn wrote a tell (line 1) and a fact (line 2): only the
@@ -121,9 +123,10 @@ pub fn a_fact_reaches_every_listener_once_test() {
 }
 
 pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
-  let first = world_on(backend, clock)
+  let backend = rig.backend(rig, clock)
+  let first = world_on(rig, backend, clock)
   send(first, "c1", tabs.Open("t1"))
   send(first, "c2", tabs.Add("t1", 5))
   send(first, "c3", tabs.Add("t1", 6))
@@ -133,7 +136,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, late_handle) =
     system.add(
@@ -141,7 +144,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
       picky.definition(
         "late",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let assert Ok(second) = system.start(plan, on: backend)
@@ -155,7 +158,8 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
 }
 
 pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
-  let backend = memory.backend(memory.clock(at: t0()))
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let other_version =
     contract.topic(
       of: contract.name("tabs"),
@@ -168,7 +172,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, _) =
     system.add(
@@ -176,7 +180,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
       picky.definition(
         "v2",
         other_version,
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
@@ -187,13 +191,14 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
 }
 
 pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, _) =
     system.add(
@@ -201,7 +206,7 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
       picky.definition(
         "broken",
         picky.unreadable("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let options = system.Options(..system.defaults(), max_attempts: 2)
@@ -222,7 +227,8 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
 }
 
 pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let work = Deliver(contract.name("picky"), line("t1", 2))

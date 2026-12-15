@@ -19,18 +19,19 @@ import support/holds
 import support/notices
 import support/orders
 import support/picky
+import support/rig.{type Rig}
 import support/tabs
 
-fn backend() {
-  memory.backend(memory.clock(at: timestamp.from_unix_seconds(0)))
+fn backend(rig: Rig) {
+  rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
 }
 
-fn tab_store() {
-  memory.storage(tabs.initial(), tabs.decider())
+fn tab_store(rig: Rig) {
+  rig.storage(rig, tabs.initial(), tabs.decider())
 }
 
-fn counter_store(name: String) {
-  memory.storage(counter.initial(), counter.decider(name))
+fn counter_store(rig: Rig, name: String) {
+  rig.storage(rig, counter.initial(), counter.decider(name))
 }
 
 fn name(text: String) {
@@ -38,13 +39,13 @@ fn name(text: String) {
 }
 
 /// tabs -> counter, tabs -> gate, counter -> gate, tabs -> picky.
-fn wired() -> system.Plan {
+fn wired(rig: Rig) -> system.Plan {
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store()))
+    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", counter_store("counter")),
+      counter.definition("counter", "tabs", counter_store(rig, "counter")),
     )
   let #(plan, _) =
     system.add(
@@ -53,7 +54,7 @@ fn wired() -> system.Plan {
         "gate",
         "tabs",
         "counter",
-        memory.storage(gate.initial(), gate.decider()),
+        rig.storage(rig, gate.initial(), gate.decider()),
       ),
     )
   let #(plan, _) =
@@ -62,14 +63,15 @@ fn wired() -> system.Plan {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   plan
 }
 
 pub fn the_edges_are_the_union_of_the_hearings_test() {
-  assert system.edges(wired())
+  use rig <- rig.each()
+  assert system.edges(wired(rig))
     == [
       Edge(
         owner: name("tabs"),
@@ -96,17 +98,18 @@ pub fn the_edges_are_the_union_of_the_hearings_test() {
         listener: name("picky"),
       ),
     ]
-  let assert Ok(_) = system.start(wired(), on: backend())
+  let assert Ok(_) = system.start(wired(rig), on: backend(rig))
 }
 
 pub fn a_handle_of_another_plan_is_not_got_test() {
+  use rig <- rig.each()
   let #(plan, handle) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store()))
+    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
   // A branch of the same plan, without the context.
   let #(other, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store()))
-  let assert Ok(started) = system.start(plan, on: backend())
-  let assert Ok(other) = system.start(other, on: backend())
+    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+  let assert Ok(started) = system.start(plan, on: backend(rig))
+  let assert Ok(other) = system.start(other, on: backend(rig))
   let assert Ok(_) = system.get(started, handle)
   assert system.get(other, handle) |> result_error
     == Ok(NotOfThisSystem(name("tabs")))
@@ -114,9 +117,9 @@ pub fn a_handle_of_another_plan_is_not_got_test() {
   let #(grown, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", counter_store("counter")),
+      counter.definition("counter", "tabs", counter_store(rig, "counter")),
     )
-  let assert Ok(grown) = system.start(grown, on: backend())
+  let assert Ok(grown) = system.start(grown, on: backend(rig))
   let assert Ok(_) = system.get(grown, handle)
 }
 
@@ -128,31 +131,34 @@ fn result_error(result: Result(a, e)) -> Result(e, Nil) {
 }
 
 pub fn a_cycle_of_fact_edges_is_refused_test() {
+  use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(), ["b"]))
-  let #(plan, _) = system.add(plan, tabs.hearing("b", tab_store(), ["c"]))
-  let #(plan, _) = system.add(plan, tabs.hearing("c", tab_store(), ["a"]))
-  let #(plan, _) = system.add(plan, tabs.hearing("d", tab_store(), ["a"]))
-  assert system.start(plan, on: backend()) |> result_error
+    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["b"]))
+  let #(plan, _) = system.add(plan, tabs.hearing("b", tab_store(rig), ["c"]))
+  let #(plan, _) = system.add(plan, tabs.hearing("c", tab_store(rig), ["a"]))
+  let #(plan, _) = system.add(plan, tabs.hearing("d", tab_store(rig), ["a"]))
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([Cycle(through: [name("a"), name("b"), name("c")])])
 }
 
 pub fn a_context_that_hears_itself_is_a_cycle_test() {
+  use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(), ["a"]))
-  assert system.start(plan, on: backend()) |> result_error
+    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["a"]))
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([Cycle(through: [name("a")])])
 }
 
 pub fn a_topic_whose_owner_is_not_in_the_plan_is_refused_test() {
+  use rig <- rig.each()
   let #(plan, _) =
     system.system()
     |> system.add(counter.definition(
       "counter",
       "nowhere",
-      counter_store("counter"),
+      counter_store(rig, "counter"),
     ))
-  assert system.start(plan, on: backend()) |> result_error
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
       UnknownContext(
         owner: name("nowhere"),
@@ -163,19 +169,21 @@ pub fn a_topic_whose_owner_is_not_in_the_plan_is_refused_test() {
 }
 
 pub fn two_contexts_with_one_name_are_refused_test() {
+  use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store()))
-  let #(plan, _) = system.add(plan, tabs.definition("tabs", tab_store()))
-  assert system.start(plan, on: backend()) |> result_error
+    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+  let #(plan, _) = system.add(plan, tabs.definition("tabs", tab_store(rig)))
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([DuplicateName(name("tabs"))])
 }
 
 pub fn a_topic_heard_twice_is_refused_test() {
+  use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store()))
+    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
   let #(plan, _) =
-    system.add(plan, tabs.hearing("again", tab_store(), ["tabs", "tabs"]))
-  assert system.start(plan, on: backend()) |> result_error
+    system.add(plan, tabs.hearing("again", tab_store(rig), ["tabs", "tabs"]))
+  assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
       HeardTwice(
         listener: name("again"),
@@ -239,13 +247,14 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
 }
 
 pub fn options_out_of_range_are_refused_test() {
+  use rig <- rig.each()
   let options =
     Options(
       max_attempts: 0,
       pause: duration.seconds(0),
       longest_pause: duration.seconds(-1),
     )
-  assert system.start_with(system.system(), on: backend(), options:)
+  assert system.start_with(system.system(), on: backend(rig), options:)
     |> result_error
     == Ok([
       MaxAttemptsBelowOne(0),
@@ -259,21 +268,23 @@ pub fn options_out_of_range_are_refused_test() {
 }
 
 pub fn every_problem_is_reported_together_test() {
+  use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(), ["a", "a"]))
-  let #(plan, _) = system.add(plan, tabs.definition("a", tab_store()))
+    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["a", "a"]))
+  let #(plan, _) = system.add(plan, tabs.definition("a", tab_store(rig)))
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", counter_store("counter")),
+      counter.definition("counter", "tabs", counter_store(rig, "counter")),
     )
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("lost", "nowhere", counter_store("lost")),
+      counter.definition("lost", "nowhere", counter_store(rig, "lost")),
     )
   let options = Options(..system.defaults(), max_attempts: 0)
-  let assert Error(problems) = system.start_with(plan, on: backend(), options:)
+  let assert Error(problems) =
+    system.start_with(plan, on: backend(rig), options:)
   assert problems
     == [
       DuplicateName(name("a")),
@@ -297,7 +308,8 @@ pub fn every_problem_is_reported_together_test() {
 }
 
 pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
-  let inner = backend()
+  use rig <- rig.each()
+  let inner = backend(rig)
   let uninstalled =
     backend.Backend(..inner, installation: fn(context) {
       case contract.name_text(context) {
@@ -307,11 +319,11 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
         _ -> Ok(backend.Installed)
       }
     })
-  assert system.start(wired(), on: uninstalled)
+  assert system.start(wired(rig), on: uninstalled)
     == Error([
       NotInstalled(name("counter"), expected: 1, found: None),
       NotInstalled(name("gate"), expected: 1, found: Some(2)),
       StoreUnavailable(name("picky"), "refused"),
     ])
-  let assert Ok(_) = system.start(wired(), on: inner)
+  let assert Ok(_) = system.start(wired(rig), on: inner)
 }

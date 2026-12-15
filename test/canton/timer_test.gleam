@@ -13,10 +13,12 @@ import gleam/time/timestamp
 import support/counter
 import support/holds
 import support/listing
+import support/rig.{type Rig}
 import support/tabs
 
 type World {
   World(
+    rig: Rig,
     system: System,
     backend: backend.Backend,
     clock: memory.Clock,
@@ -29,14 +31,14 @@ fn t0() {
   timestamp.from_unix_seconds(1_000_000)
 }
 
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, counter_handle) =
     system.add(
@@ -44,13 +46,13 @@ fn world() -> World {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(counter) = system.get(started, counter_handle)
-  World(started, backend, clock, tabs, counter)
+  World(rig, started, backend, clock, tabs, counter)
 }
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
@@ -82,7 +84,8 @@ fn timers(
   context: String,
 ) -> List(#(String, backend.TimerStatus)) {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: contract.name(context),
       partition: contract.partition("t1"),
@@ -91,7 +94,8 @@ fn timers(
 }
 
 pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   assert fires(world) == []
@@ -108,7 +112,8 @@ pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
 }
 
 pub fn a_replaced_timer_never_fires_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   memory.advance(world.clock, by: duration.minutes(10))
@@ -123,7 +128,8 @@ pub fn a_replaced_timer_never_fires_test() {
 }
 
 pub fn a_disarmed_timer_never_fires_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   send(world, "c3", tabs.Close("t1"))
@@ -149,7 +155,8 @@ fn summarized(world: World) -> counter.State {
 }
 
 pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let _ = listing.settle(world.system)
@@ -161,7 +168,8 @@ pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
 }
 
 pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let _ = listing.settle(world.system)
@@ -179,7 +187,8 @@ pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
 }
 
 pub fn a_timer_that_fires_late_changes_nothing_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let _ = listing.settle(world.system)
@@ -193,7 +202,8 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
 }
 
 pub fn settle_ends_with_timers_waiting_on_the_clock_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let performed = listing.settle(world.system)
@@ -206,7 +216,8 @@ pub fn settle_ends_with_timers_waiting_on_the_clock_test() {
 }
 
 pub fn a_timer_armed_again_after_it_fired_is_another_instance_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   memory.advance(world.clock, by: duration.hours(1))
@@ -221,12 +232,13 @@ pub fn a_timer_armed_again_after_it_fired_is_another_instance_test() {
 }
 
 pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.system()
     |> system.add(
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)
@@ -241,7 +253,8 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
     Fire(TimerId(holds.name(), contract.partition("a"), hold, generation))
   }
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      rig,
       of: backend,
       context: holds.name(),
       partition: contract.partition("a"),

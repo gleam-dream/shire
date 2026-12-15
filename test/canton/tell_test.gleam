@@ -11,6 +11,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/timestamp
 import support/ledger
+import support/rig.{type Rig}
 import support/tabs
 
 fn line(partition: String, seq: Int) -> work.LineId {
@@ -33,14 +34,14 @@ fn to(reader: String, partition: String, seq: Int) -> Work {
 }
 
 /// The tabs, and the ledgers named `ledgers`.
-fn start(ledgers: List(String)) {
+fn start(rig: Rig, ledgers: List(String)) {
   let backend =
-    memory.backend(memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, tabs_handle) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, handles) =
     list.fold(ledgers, #(plan, []), fn(acc, name) {
@@ -48,7 +49,7 @@ fn start(ledgers: List(String)) {
       let #(plan, handle) =
         system.add(
           plan,
-          ledger.named(name, memory.storage([], ledger.decider())),
+          ledger.named(name, rig.storage(rig, [], ledger.decider())),
         )
       #(plan, [#(name, handle), ..handles])
     })
@@ -68,7 +69,8 @@ fn start(ledgers: List(String)) {
 }
 
 pub fn a_tell_reaches_the_context_it_addresses_once_test() {
-  let #(started, tabs, entries) = start(["ledger"])
+  use rig <- rig.each()
+  let #(started, tabs, entries) = start(rig, ["ledger"])
   assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
   assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
   assert system.send(tabs, contract.id("c3"), tabs.Add("t1", 6)) == Applied
@@ -82,7 +84,8 @@ pub fn a_tell_reaches_the_context_it_addresses_once_test() {
 }
 
 pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
-  let #(started, tabs, entries) = start(["x", "y"])
+  use rig <- rig.each()
+  let #(started, tabs, entries) = start(rig, ["x", "y"])
   let copy = fn(id, to, entry) {
     assert system.send(tabs, contract.id(id), tabs.Copy("t1", to, entry))
       == Applied
@@ -104,7 +107,8 @@ pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
 }
 
 pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test() {
-  let #(started, tabs, entries) = start(["y"])
+  use rig <- rig.each()
+  let #(started, tabs, entries) = start(rig, ["y"])
   let copy = fn(id, to, entry) {
     assert system.send(tabs, contract.id(id), tabs.Copy("t1", to, entry))
       == Applied

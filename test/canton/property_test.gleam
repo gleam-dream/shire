@@ -11,13 +11,20 @@ import gleam/int
 import gleam/list
 import gleam/time/timestamp
 import support/random.{type Random, Random, next, pick}
+import support/rig.{type Rig}
 import support/tabs.{
   type Command, type Refusal, type Tab, Add, Close, Open, Remind,
 }
 
 const partitions = ["t1", "t2", "t3"]
 
-const seeds = 60
+/// Seeds per backend: Postgres runs fewer, as each costs real round trips.
+fn seeds(rig: Rig) -> Int {
+  case rig {
+    rig.Memory -> 60
+    rig.Postgres -> 10
+  }
+}
 
 const length = 40
 
@@ -69,24 +76,26 @@ fn unwrap(result: Result(a, Nil), default: a) -> a {
 }
 
 pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_test() {
-  int.range(from: 1, to: seeds + 1, with: [], run: fn(acc, seed) {
+  use rig <- rig.each()
+  int.range(from: 1, to: seeds(rig) + 1, with: [], run: fn(acc, seed) {
     [seed, ..acc]
   })
   |> list.each(fn(seed) {
     let backend =
-      memory.backend(memory.clock(at: timestamp.from_unix_seconds(0)))
+      rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
     let #(plan, handle) =
       system.system()
       |> system.add(tabs.definition(
         "tabs",
-        memory.storage(tabs.initial(), tabs.decider()),
+        rig.storage(rig, tabs.initial(), tabs.decider()),
       ))
     let assert Ok(system) = system.start(plan, on: backend)
     let assert Ok(ctx) = system.get(system, handle)
     let written = fn() {
       list.map(partitions, fn(tab) {
         let assert Ok(snapshot) =
-          memory.snapshot(
+          rig.snapshot(
+            rig,
             of: backend,
             context: contract.name("tabs"),
             partition: contract.partition(tab),

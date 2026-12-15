@@ -5,12 +5,13 @@ import canton/memory
 import canton/system.{StoreError}
 import gleam/time/timestamp
 import support/counter
+import support/rig.{type Rig}
 import support/tabs
 
-/// A system of tabs heard by a counter, on a memory backend whose reads of
+/// A system of tabs heard by a counter, on a backend whose reads of
 /// the system's bookkeeping all fail.
-fn down() -> system.System {
-  let inner = memory.backend(memory.clock(at: timestamp.from_unix_seconds(0)))
+fn down(rig: Rig) -> system.System {
+  let inner = rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
   let failure = StoreDown("the store is away")
   let backend =
     Backend(
@@ -20,15 +21,15 @@ fn down() -> system.System {
       set_aside: fn() { Error(failure) },
       unread: fn(_, _) { Error(failure) },
     )
-  start(backend)
+  start(rig, backend)
 }
 
-fn start(backend: Backend) -> system.System {
+fn start(rig: Rig, backend: Backend) -> system.System {
   let #(plan, _) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, _) =
     system.add(
@@ -36,7 +37,7 @@ fn start(backend: Backend) -> system.System {
       counter.definition(
         "counter",
         "tabs",
-        memory.storage(counter.initial(), counter.decider("counter")),
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
       ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
@@ -44,7 +45,8 @@ fn start(backend: Backend) -> system.System {
 }
 
 pub fn every_listing_surfaces_a_store_failure_test() {
-  let started = down()
+  use rig <- rig.each()
+  let started = down(rig)
   let error = StoreError("the store is away")
   assert system.pending(started) == Error(error)
   assert system.settle(started) == Error(error)
@@ -54,8 +56,12 @@ pub fn every_listing_surfaces_a_store_failure_test() {
 }
 
 pub fn a_store_that_answers_lists_nothing_when_there_is_nothing_test() {
+  use rig <- rig.each()
   let started =
-    start(memory.backend(memory.clock(at: timestamp.from_unix_seconds(0))))
+    start(
+      rig,
+      rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0))),
+    )
   assert system.pending(started) == Ok([])
   assert system.settle(started) == Ok(0)
   assert system.parked(started) == Ok([])
