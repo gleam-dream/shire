@@ -1,0 +1,667 @@
+//// The simulation, over five systems of different shapes, each with its
+//// invariants, through many seeds with every fault on: a projection
+//// hearing two sources; a checkout asking the holds, waiting, and giving
+//// up on a deadline; an approval calling an outside model and handing to
+//// a person; a chain of three contexts telling each other a bounded
+//// number of times; and one hot partition many sources tell.
+////
+//// The default run takes `seeds()` seeds per scenario. Set the variable
+//// `CANTON_SEEDS` to run more: `CANTON_SEEDS=5000 gleam test`.
+
+import canton/backend.{type Backend}
+import canton/contract.{type Partition}
+import canton/memory
+import canton/simulation.{type Scenario}
+import canton/system.{type Context}
+import canton/work
+import canton/workflow.{type Run, Ended}
+import gleam/dict
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/result
+import gleam/string
+import gleam/time/duration
+import support/approval
+import support/chain
+import support/checkout
+import support/flows
+import support/holds
+import support/ledger
+import support/meter
+import support/picky
+import support/projection
+
+/// Seeds per scenario: `CANTON_SEEDS`, or 150.
+pub fn seeds() -> Int {
+  case getenv("CANTON_SEEDS") |> result.try(int.parse) {
+    Ok(n) -> n
+    Error(Nil) -> 150
+  }
+}
+
+const budget = 4000
+
+fn options() -> system.Options {
+  system.Options(
+    max_attempts: 3,
+    pause: duration.seconds(1),
+    longest_pause: duration.seconds(30),
+  )
+}
+
+fn parts(keys: List(String)) -> List(Partition) {
+  list.map(keys, contract.partition)
+}
+
+fn get(started: system.System, handle) {
+  let assert Ok(ctx) = system.get(started, handle)
+  ctx
+}
+
+fn start(plan: system.Plan, backend: Backend) -> system.System {
+  let assert Ok(started) =
+    system.start_with(plan, on: backend, options: options())
+  started
+}
+
+/// The states of `partitions` of a context.
+fn states(
+  ctx: Context(state, command, refusal),
+  keys: List(String),
+) -> system.View(List(#(Partition, state))) {
+  system.view(of: ctx, partitions: parts(keys), by: system.read)
+}
+
+/// Run every seed; fail on the first failure, with how to run it again.
+pub fn check(name: String, build: fn(Backend) -> Scenario) -> Nil {
+  let seeds = seeds()
+  let began = monotonic_microseconds()
+  case
+    simulation.check(
+      build,
+      seeds: list.index_map(list.repeat(Nil, seeds), fn(_, index) { index + 1 }),
+      faults: simulation.every_fault(),
+      budget:,
+    )
+  {
+    Ok(passed) -> {
+      assert passed == seeds
+      let took = int.max(monotonic_microseconds() - began, 1)
+      case getenv("CANTON_SEEDS") {
+        Ok(_) ->
+          io.println(
+            "\n"
+            <> name
+            <> ": "
+            <> int.to_string(seeds)
+            <> " seeds in "
+            <> int.to_string(took / 1000)
+            <> " ms, "
+            <> int.to_string(seeds * 1_000_000 / took)
+            <> " seeds per second",
+          )
+        Error(Nil) -> Nil
+      }
+    }
+    Error(failed) -> panic as simulation.describe(failed)
+  }
+}
+
+// (a) A projection hearing facts from two sources.
+
+const tab_keys = ["t1", "t2"]
+
+pub fn projection_build(backend: Backend) -> Scenario {
+  let #(plan, east) =
+    system.system()
+    |> system.add(meter.definition(
+      "east",
+      memory.storage(meter.initial(), meter.decider("east")),
+    ))
+  let #(plan, west) =
+    system.add(
+      plan,
+      meter.definition(
+        "west",
+        memory.storage(meter.initial(), meter.decider("west")),
+      ),
+    )
+  let #(plan, seen) =
+    system.add(
+      plan,
+      projection.definition(memory.storage(
+        projection.initial(),
+        projection.decider(),
+      )),
+    )
+  let #(plan, fussy) =
+    system.add(
+      plan,
+      picky.definition(
+        "picky",
+        meter.moved("east"),
+        memory.storage(picky.initial(), picky.decider()),
+      ),
+    )
+  let #(plan, book) =
+    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+  let started = start(plan, backend)
+  let east = get(started, east)
+  let west = get(started, west)
+  let seen = get(started, seen)
+  let fussy = get(started, fussy)
+  let book = get(started, book)
+  let adds = [
+    #(east, "t1", 5),
+    #(west, "t1", 7),
+    #(east, "t2", 60),
+    #(west, "t2", 3),
+    #(east, "t1", 12),
+    #(west, "t1", 55),
+    #(east, "t2", 8),
+    #(west, "t2", 9),
+    #(east, "t1", 70),
+    #(west, "t1", 1),
+  ]
+  let script =
+    list.flatten([
+      list.index_map(adds, fn(add, index) {
+        let #(ctx, tab, amount) = add
+        simulation.send(
+          ctx,
+          "add-" <> int.to_string(index),
+          meter.Read(tab, amount),
+        )
+      }),
+      [simulation.advance(by: duration.hours(2))],
+    ])
+  let sums =
+    system.both(
+      system.both(states(east, tab_keys), states(west, tab_keys)),
+      states(seen, tab_keys),
+    )
+  let compare = fn(exact: Bool) {
+    fn(read) {
+      let #(#(east, west), seen) = read
+      list.zip(list.zip(east, west), seen)
+      |> list.filter_map(fn(one) {
+        let #(#(#(partition, east), #(_, west)), #(_, seen)) = one
+        let seen: projection.State = seen
+        let east: meter.Meter = east
+        let west: meter.Meter = west
+        let ok = case exact {
+          True -> seen.east == east.total && seen.west == west.total
+          False -> seen.east <= east.total && seen.west <= west.total
+        }
+        case ok {
+          True -> Error(Nil)
+          False ->
+            Ok(
+              contract.partition_text(partition)
+              <> ": heard "
+              <> string.inspect(seen)
+              <> " of east "
+              <> int.to_string(east.total)
+              <> ", west "
+              <> int.to_string(west.total),
+            )
+        }
+      })
+    }
+  }
+  let sorted = fn(ctx, partition) {
+    system.read(ctx, partition) |> result.map(list.sort(_, string.compare))
+  }
+  simulation.scenario(started, script)
+  |> simulation.always(system.invariant(
+    named: "the projection is never ahead of its sources",
+    over: sums,
+    check: compare(False),
+  ))
+  |> simulation.finally(system.invariant(
+    named: "the projection heard all of both sources",
+    over: sums,
+    check: compare(True),
+  ))
+  |> simulation.expect_parked(fn(parked) {
+    case parked.work, parked.why {
+      work.Deliver(reader, _), work.Refused(_) ->
+        reader == contract.name("picky")
+      _, _ -> False
+    }
+  })
+  // The picky listener is not insensitive to order: a refused reading
+  // holds back the readings after it, and a reading sent again after a
+  // failure may land after one sent later.
+  |> simulation.always(
+    system.invariant(
+      named: "the picky listener takes no reading over 50",
+      over: system.view(of: fussy, partitions: parts(tab_keys), by: system.read),
+      check: fn(taken) {
+        list.filter_map(taken, fn(one) {
+          let #(partition, amounts) = one
+          case list.any(amounts, fn(amount) { amount > 50 }) {
+            True -> Ok(contract.partition_text(partition) <> " took too much")
+            False -> Error(Nil)
+          }
+        })
+      },
+    ),
+  )
+  |> simulation.order_insensitive(system.both(
+    sums,
+    system.view(of: book, partitions: parts(["book"]), by: sorted),
+  ))
+}
+
+pub fn a_projection_hearing_two_sources_test() {
+  check("projection", projection_build)
+}
+
+// (b) The holds, asked by a checkout that waits and gives up.
+
+const accounts = ["acc1", "acc2"]
+
+const orders = ["o1", "o2", "o3", "o4", "o5", "o6"]
+
+pub fn checkout_build(backend: Backend) -> Scenario {
+  checkout_scenario(backend).0
+}
+
+/// The checkout scenario, and its checkout context.
+pub fn checkout_scenario(backend: Backend) {
+  let #(plan, out) =
+    system.system()
+    |> system.add(
+      checkout.definition(memory.storage(
+        checkout.initial(),
+        workflow.decider(checkout.flow()),
+      )),
+    )
+  let #(plan, held) =
+    system.add(
+      plan,
+      holds.definition(memory.storage(holds.initial(), holds.decider())),
+    )
+  let started = start(plan, backend)
+  let out = get(started, out)
+  let held = get(started, held)
+  let started_orders = [
+    #("o1", "acc1", 8, 10, True),
+    #("o2", "acc1", 9, 40, True),
+    #("o3", "acc1", 6, 20, False),
+    #("o4", "acc2", 12, 10, True),
+    #("o5", "acc2", 10, 60, True),
+    #("o6", "acc2", 3, 5, False),
+  ]
+  let script =
+    list.flatten([
+      list.map(accounts, fn(account) {
+        simulation.send(held, "limit-" <> account, holds.SetLimit(account, 20))
+      }),
+      list.flat_map(started_orders, fn(one) {
+        let #(order, account, amount, minutes, pays) = one
+        [
+          simulation.send(
+            out,
+            "start-" <> order,
+            checkout.Start(order, account, amount, minutes),
+          ),
+          ..case pays {
+            True -> [
+              simulation.insist(out, "pay-" <> order, checkout.Pay(order)),
+            ]
+            False -> []
+          }
+        ]
+      }),
+      [simulation.advance(by: duration.minutes(3))],
+    ])
+  let runs = states(out, orders)
+  let accounts_view = states(held, accounts)
+  let where =
+    dict.from_list(list.map(started_orders, fn(one) { #(one.0, one.1) }))
+  let scenario =
+    simulation.scenario(started, script)
+    |> simulation.always(
+      system.invariant(
+        named: "an account never holds more than its limit",
+        over: accounts_view,
+        check: fn(accounts) {
+          list.filter_map(accounts, fn(one) {
+            let #(partition, state) = one
+            case holds.available(state) >= 0 {
+              True -> Error(Nil)
+              False ->
+                Ok(contract.partition_text(partition) <> " is over its limit")
+            }
+          })
+        },
+      ),
+    )
+    |> simulation.always(flows.deadlines_armed(out, parts(orders)))
+    |> simulation.between_steps(
+      named: "an order that ended stays as it ended",
+      over: runs,
+      check: flows.ends_once,
+    )
+    |> simulation.finally(
+      system.invariant(
+        named: "every order ends paid, refused or given up, its hold used or released accordingly",
+        over: system.both(runs, accounts_view),
+        check: fn(both) {
+          let #(runs, accounts) = both
+          list.filter_map(runs, fn(one) {
+            let #(partition, run) = one
+            let order = contract.partition_text(partition)
+            let assert Ok(account) = dict.get(where, order)
+            let assert Ok(state) =
+              list.key_find(accounts, contract.partition(account))
+            let hold = dict.get(state.holds, order)
+            let fine = case run.standing, run.state, hold {
+              Ended, checkout.Paid(amount), Ok(holds.Used(used)) ->
+                used == amount
+              // The hold expired before the payment's confirmation reached
+              // it: the confirmation is refused and parked.
+              Ended, checkout.Paid(_), Error(Nil) -> True
+              Ended, checkout.Lost(_), Error(Nil) -> True
+              Ended, checkout.GaveUp, Error(Nil) -> True
+              Ended, checkout.Expired, Error(Nil) -> True
+              _, _, _ -> False
+            }
+            case fine {
+              True -> Error(Nil)
+              False ->
+                Ok(
+                  order
+                  <> ": "
+                  <> string.inspect(run)
+                  <> " with hold "
+                  <> string.inspect(hold),
+                )
+            }
+          })
+        },
+      ),
+    )
+    |> simulation.expect_parked(fn(parked) {
+      case parked.work, parked.why {
+        work.Deliver(reader, _), work.Refused(_) ->
+          reader == contract.name("holds")
+        _, _ -> False
+      }
+    })
+  #(scenario, out)
+}
+
+pub fn a_checkout_asking_holds_with_deadlines_test() {
+  check("checkout", checkout_build)
+}
+
+// (c) An approval calling an outside model, handing to a person.
+
+const approvals = ["a1", "a2", "a3", "a4", "a5", "a6"]
+
+/// The model approves "fine", is unsure of "unsure", never answers
+/// "never", and doubts anything else.
+fn model(id: contract.Id, subject: String) {
+  case subject {
+    "never" -> panic as "the model never answers"
+    _ -> approval.model_says(id, subject)
+  }
+}
+
+pub fn approval_build(backend: Backend) -> Scenario {
+  let #(plan, handle) =
+    system.system()
+    |> system.add(
+      approval.definition(memory.storage(
+        approval.initial(),
+        workflow.decider(approval.flow()),
+      )),
+    )
+  let plan = system.performs(plan, approval.model(), with: model)
+  let started = start(plan, backend)
+  let ctx = get(started, handle)
+  let subjects = ["fine", "unsure", "never", "maybe", "fine", "never"]
+  let script =
+    list.flatten([
+      list.map(list.zip(approvals, subjects), fn(one) {
+        simulation.send(ctx, "open-" <> one.0, approval.Open(one.0, one.1))
+      }),
+      [simulation.advance(by: duration.minutes(2)), simulation.retry_parked()],
+      list.index_map(approvals, fn(one, index) {
+        simulation.insist(
+          ctx,
+          "verdict-" <> one,
+          approval.Verdict(one, "ana", index % 2 == 0),
+        )
+      }),
+      [simulation.skip_parked(by: "ana", because: "the model is down")],
+    ])
+  let runs = states(ctx, approvals)
+  simulation.scenario(started, script)
+  |> simulation.always(flows.deadlines_armed(ctx, parts(approvals)))
+  |> simulation.between_steps(
+    named: "an approval ends once",
+    over: runs,
+    check: flows.ends_once,
+  )
+  |> simulation.finally(
+    system.invariant(named: "every approval ends", over: runs, check: fn(runs) {
+      list.filter_map(runs, fn(one) {
+        let #(partition, run): #(
+          Partition,
+          Run(approval.State, approval.Command),
+        ) = one
+        case run.standing, run.state {
+          Ended, approval.Approved(_) | Ended, approval.Rejected(_) ->
+            Error(Nil)
+          _, _ ->
+            Ok(
+              contract.partition_text(partition) <> ": " <> string.inspect(run),
+            )
+        }
+      })
+    }),
+  )
+  |> simulation.expect_parked(fn(parked) {
+    case parked.work {
+      work.Perform(_) -> True
+      _ -> False
+    }
+  })
+}
+
+pub fn an_approval_with_an_outside_model_and_a_person_test() {
+  check("approval", approval_build)
+}
+
+// (d) A chain: a tells b, b announces, c hears and tells a back.
+
+const chains = [#("x", 4), #("y", 3), #("z", 5)]
+
+pub fn chain_build(backend: Backend) -> Scenario {
+  let #(plan, a) = system.system() |> system.add(chain.a(chain.storage()))
+  let #(plan, b) = system.add(plan, chain.b(chain.storage()))
+  let #(plan, c) = system.add(plan, chain.c(chain.storage()))
+  let started = start(plan, backend)
+  let a = get(started, a)
+  let b = get(started, b)
+  let c = get(started, c)
+  let keys = list.map(chains, fn(one) { one.0 })
+  let script =
+    list.map(chains, fn(one) {
+      simulation.send(a, "begin-" <> one.0, chain.Link(one.0, 1, one.1))
+    })
+  let all =
+    system.both(states(a, keys), system.both(states(b, keys), states(c, keys)))
+  let shape = fn(at_end: Bool) {
+    fn(all) {
+      let #(a, #(b, c)) = all
+      list.zip(chains, list.zip(a, list.zip(b, c)))
+      |> list.filter_map(fn(one) {
+        let #(#(key, bound), #(#(_, a), #(#(_, b), #(_, c)))) = one
+        let counting = fn(taken: List(Int)) {
+          taken == list.index_map(taken, fn(_, index) { index + 1 })
+        }
+        let la = list.length(a)
+        let lb = list.length(b)
+        let lc = list.length(c)
+        let ok =
+          counting(a)
+          && counting(b)
+          && counting(c)
+          && lb <= la
+          && lc <= lb
+          && la <= lc + 1
+          && la <= bound
+          && case at_end {
+            True -> la == bound && lc == bound
+            False -> True
+          }
+        case ok {
+          True -> Error(Nil)
+          False -> Ok(key <> ": " <> string.inspect(#(a, b, c)))
+        }
+      })
+    }
+  }
+  simulation.scenario(started, script)
+  |> simulation.always(system.invariant(
+    named: "each link is taken once, in order, after the one before",
+    over: all,
+    check: shape(False),
+  ))
+  |> simulation.finally(system.invariant(
+    named: "every chain reaches its bound",
+    over: all,
+    check: shape(True),
+  ))
+  |> simulation.order_insensitive(all)
+}
+
+pub fn a_chain_telling_back_a_bounded_number_of_times_test() {
+  check("chain", chain_build)
+}
+
+// (e) A hot partition: one ledger partition many sources tell.
+
+pub fn hot_build(backend: Backend) -> Scenario {
+  let #(plan, north) =
+    system.system()
+    |> system.add(meter.definition(
+      "north",
+      memory.storage(meter.initial(), meter.decider("north")),
+    ))
+  let #(plan, south) =
+    system.add(
+      plan,
+      meter.definition(
+        "south",
+        memory.storage(meter.initial(), meter.decider("south")),
+      ),
+    )
+  let #(plan, book) =
+    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+  let started = start(plan, backend)
+  let north = get(started, north)
+  let south = get(started, south)
+  let book = get(started, book)
+  let script =
+    list.flatten([
+      list.flat_map([1, 2, 3, 4, 5, 6], fn(i) {
+        let n = int.to_string(i)
+        let tab = case i % 2 {
+          0 -> "t1"
+          _ -> "t2"
+        }
+        [
+          simulation.attempt(north, "north-add-" <> n, meter.Read(tab, 1)),
+          simulation.attempt(south, "south-add-" <> n, meter.Read("t1", 1)),
+          simulation.attempt(book, "direct-" <> n, "direct-" <> n),
+        ]
+      }),
+      [
+        simulation.send(book, "direct-bad", "bad"),
+        // A partition of its own: the refused entry it tells holds back
+        // the lines after it in its partition.
+        simulation.send(north, "north-note", meter.Note("notes", "bad")),
+      ],
+    ])
+  let all =
+    system.both(
+      system.both(states(north, tab_keys), states(south, tab_keys)),
+      system.view(of: book, partitions: parts(["book"]), by: fn(ctx, p) {
+        system.read(ctx, p) |> result.map(list.sort(_, string.compare))
+      }),
+    )
+  let entries = fn(exact: Bool) {
+    fn(all) {
+      let #(#(north, south), book) = all
+      let assert [#(_, entries)] = book
+      let counted = fn(entry) { list.count(entries, fn(one) { one == entry }) }
+      let tabs_wrong =
+        list.zip(north, south)
+        |> list.filter_map(fn(one) {
+          let #(#(partition, north), #(_, south)) = one
+          let tab = contract.partition_text(partition)
+          let north: meter.Meter = north
+          let south: meter.Meter = south
+          let added = north.total + south.total
+          let ok = case exact {
+            True -> counted(tab) == added
+            False -> counted(tab) <= added
+          }
+          case ok {
+            True -> Error(Nil)
+            False ->
+              Ok(
+                tab
+                <> ": "
+                <> int.to_string(counted(tab))
+                <> " entries of "
+                <> int.to_string(added)
+                <> " added",
+              )
+          }
+        })
+      let twice =
+        list.filter(list.unique(entries), fn(entry) {
+          string.starts_with(entry, "direct-") && counted(entry) > 1
+        })
+        |> list.map(fn(entry) { entry <> " entered more than once" })
+      list.append(tabs_wrong, twice)
+    }
+  }
+  simulation.scenario(started, script)
+  |> simulation.always(system.invariant(
+    named: "the ledger holds no entry it was not told, nor any twice",
+    over: all,
+    check: entries(False),
+  ))
+  |> simulation.finally(system.invariant(
+    named: "the ledger holds every entry it was told",
+    over: all,
+    check: entries(True),
+  ))
+  |> simulation.expect_parked(fn(parked) {
+    case parked.work, parked.why {
+      work.Deliver(reader, _), work.Refused(_) ->
+        reader == contract.name("ledger")
+      _, _ -> False
+    }
+  })
+  |> simulation.order_insensitive(all)
+}
+
+pub fn a_hot_partition_told_by_many_test() {
+  check("hot", hot_build)
+}
+
+@external(erlang, "support_ffi", "getenv")
+fn getenv(name: String) -> Result(String, Nil)
+
+@external(erlang, "support_ffi", "monotonic_microseconds")
+fn monotonic_microseconds() -> Int
