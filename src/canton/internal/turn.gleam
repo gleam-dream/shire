@@ -10,7 +10,8 @@ import canton.{
 }
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Session,
-  type TimerChange, Commit, Line, Record, Rollback, WasApplied, WasRefused,
+  type TimerChange, Armed, Commit, Line, Record, Rollback, WasApplied,
+  WasRefused,
 }
 import canton/contract.{type DecodeError, type Id, type Partition}
 import canton/internal/effect.{type Effect}
@@ -20,9 +21,11 @@ import canton/internal/rules.{
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
+import canton/work.{type TimerId}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/order
 import gleam/result
 import gleam/time/timestamp
 
@@ -36,6 +39,72 @@ const timer_of_another_partition =
 
 const topic_of_another_context =
   "a fact was announced on a topic another context owns"
+
+/// What firing a timer did.
+pub type Fired(refusal) {
+  /// The timer's key is not armed by this arming, or it is not due by the
+  /// backend's clock: nothing ran.
+  Moot
+  /// Its command ran, with this answer.
+  Ran(answer: Answer(refusal))
+}
+
+/// Fire `timer`, under `id`, in a turn of its partition: only if, read in
+/// that turn under the partition's lock, its key is still armed by the
+/// same arming and due by the backend's clock. Its command is the one
+/// stored when it was armed.
+pub fn fire(
+  backend: Backend,
+  rules: Rules(state, command, refusal),
+  timer: TimerId,
+  id: Id,
+) -> Fired(refusal) {
+  let now = backend.now()
+  let ran =
+    backend.turn(rules.name, timer.partition, fn(session) {
+      let #(ending, fired) = case session.timer(timer.key) {
+        Error(failure) -> #(Rollback, Ran(failed(failure)))
+        Ok(Some(row)) if row.status == Armed && row.cause == timer.armed_by ->
+          case timestamp.compare(row.due, now) {
+            order.Gt -> #(Rollback, Moot)
+            _ -> fire_armed(backend, rules, session, timer, id, row.body)
+          }
+        Ok(_) -> #(Rollback, Moot)
+      }
+      #(ending, to_dynamic(fired))
+    })
+  case ran {
+    Ok(fired) -> from_dynamic(fired)
+    Error(failure) -> Ran(failed(failure))
+  }
+}
+
+fn fire_armed(
+  backend: Backend,
+  rules: Rules(state, command, refusal),
+  session: Session,
+  timer: TimerId,
+  id: Id,
+  body: String,
+) -> #(Ending, Fired(refusal)) {
+  case rescue(fn() { rules.commands.decode(body) }) {
+    Error(reason) -> #(Rollback, Ran(NotWritten(Crashed(reason))))
+    Ok(Error(error)) -> #(Rollback, Ran(undecodable(error)))
+    Ok(Ok(command)) -> {
+      let #(ending, answer) =
+        in_turn(
+          backend,
+          rules,
+          session,
+          timer.partition,
+          id,
+          digest(body),
+          command,
+        )
+      #(ending, Ran(answer))
+    }
+  }
+}
 
 /// Run `command`, under `id`, in a turn of its partition.
 pub fn run(

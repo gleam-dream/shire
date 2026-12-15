@@ -26,14 +26,16 @@ import canton.{
   type Answer, type Definition, Applied, Busy, Conflict, Crashed, NotWritten,
   Refused, Unavailable, Undecodable, Unknown,
 }
-import canton/backend.{type Backend, type Failure, type Head, Facts, Head, Tells}
+import canton/backend.{
+  type Backend, type Due, type Failure, type Head, Facts, Head, Tells,
+}
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/internal/rules.{type Rules, OnFact}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type LineId, type Track, type Why, type Work, Deliver, Fire, Listener,
-  NoSuchContext, Teller, TimerId, Track,
+  type LineId, type TimerId, type Track, type Why, type Work, Deliver, Fire,
+  Listener, NoSuchContext, Teller, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -70,6 +72,8 @@ type Member {
     /// Run a command told to it, of the body given at the inbox version
     /// given, under the id given.
     take: fn(Backend, Id, Int, String) -> Answer(String),
+    /// Fire one of its timers under the id given.
+    fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
   )
 }
 
@@ -223,6 +227,12 @@ pub fn add(
                 turn.run(backend, rules, id, command)
                 |> written_with(rules.refusals)
             }
+        }
+      },
+      fire: fn(backend, timer, id) {
+        case turn.fire(backend, rules, timer, id) {
+          turn.Moot -> turn.Moot
+          turn.Ran(answer) -> turn.Ran(written_with(answer, rules.refusals))
         }
       },
     )
@@ -517,7 +527,14 @@ pub fn pending(system: System) -> List(Work) {
     list.flat_map(system.members, fn(member) {
       heads(Teller, member.name, Tells)
     })
-  list.append(facts, tells)
+  let timers =
+    list.flat_map(system.members, fn(member) {
+      system.backend.due(member.name, now)
+      |> result.unwrap([])
+      |> list.filter(fn(due: Due) { offered(due.track, now) })
+      |> list.map(fn(due: Due) { Fire(due.timer) })
+    })
+  list.flatten([facts, tells, timers])
 }
 
 /// The owners a member hears facts of, each once.
@@ -610,7 +627,22 @@ pub fn perform(system: System, work: Work) -> Done {
         Ok(_) -> Stale
       }
     }
-    Fire(_) -> Stale
+    Fire(timer) -> {
+      use member <- found(member(system, timer.of))
+      case system.backend.track(work) {
+        Error(failure) -> store_failed(failure)
+        Ok(track) -> {
+          use <- bool.guard(!offered(track, now), Stale)
+          case member.fire(system.backend, timer, id_of(work)) {
+            turn.Moot -> Stale
+            turn.Ran(answer) ->
+              conclude(system, work, track, answer, fn() {
+                system.backend.spend(timer)
+              })
+          }
+        }
+      }
+    }
   }
 }
 
