@@ -123,9 +123,17 @@ fn timed(body: fn() -> a) -> #(a, Int) {
 }
 
 /// The time of a driver on the bench: the backends' manual clock, which
-/// stands still, and the runtime's timers.
+/// `tick` moves with the wall clock, and the runtime's timers.
 fn bench_time(clock: memory.Clock) -> driver.Time {
   driver.Time(..driver.real_time(), now: fn() { memory.now(clock) })
+}
+
+/// Move the manual clock on as real time passes, every 50 ms, for ever:
+/// work tried again after a pause comes due.
+fn tick(clock: memory.Clock) -> Nil {
+  process.sleep(50)
+  memory.advance(clock, duration.milliseconds(50))
+  tick(clock)
 }
 
 // 1. The flow end to end.
@@ -202,6 +210,7 @@ fn flow_run(orders: Int, copies: Int) {
         )
       started.data
     })
+  let ticker = process.spawn(fn() { tick(clock) })
   let began = monotonic_us()
   // The feeder opens every order, as fast as one caller can.
   let opened =
@@ -227,6 +236,7 @@ fn flow_run(orders: Int, copies: Int) {
       driver.stop(one, 60_000)
       status
     })
+  process.kill(ticker)
   let trips = proxy_sent(proxy) - before
   let latency =
     dict.to_list(posted)
