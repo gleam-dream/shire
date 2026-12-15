@@ -1,13 +1,22 @@
 //// Two systems started from one plan on one backend stand for two copies
 //// of a service; and turns of one partition from many processes.
+////
+//// Copies do not claim work: two copies may perform the same piece at
+//// once. Each piece still applies once, by the id its turn runs under; the
+//// cost is the second copy's turn, which finds that id recorded and runs
+//// no rules, an outside call performed twice, and a try that is not
+//// counted. The racing tests below pin all three.
 
 import canton.{Applied}
+import canton/backend.{type Backend, Backend}
 import canton/contract
 import canton/memory
-import canton/system.{Settled, Stale}
+import canton/system.{type System, Retrying, Settled, Stale}
+import canton/work.{type Work, Deliver, LineId, Perform, Track}
 import gleam/erlang/process
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
 import gleam/time/duration
@@ -15,6 +24,7 @@ import gleam/time/timestamp
 import support/counter
 import support/ledger
 import support/listing
+import support/notices
 import support/picky
 import support/rig
 import support/tabs
@@ -158,4 +168,217 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
       partition: contract.partition("book"),
     )
   assert list.length(snapshot.recorded) == processes * each
+}
+
+// Two copies racing on one piece of work.
+
+type Count
+
+@external(erlang, "canton_test_ffi", "count_new")
+fn count_new() -> Count
+
+@external(erlang, "canton_test_ffi", "count_up")
+fn count_up(count: Count) -> Int
+
+@external(erlang, "canton_test_ffi", "count_of")
+fn count_of(count: Count) -> Int
+
+/// One way to hold a copy still in the middle of a piece of work: the
+/// first time it is reached, it sends on `reached` the subject it waits on
+/// to go on.
+type Hold {
+  Hold(times: Count, reached: process.Subject(process.Subject(Nil)))
+}
+
+fn hold() -> Hold {
+  Hold(count_new(), process.new_subject())
+}
+
+/// Run `then`, first holding still if this is the first time.
+fn held(hold: Hold, then: fn() -> a) -> a {
+  case count_up(hold.times) {
+    1 -> {
+      let go = process.new_subject()
+      process.send(hold.reached, go)
+      let assert Ok(Nil) = process.receive(go, 10_000)
+      then()
+    }
+    _ -> then()
+  }
+}
+
+/// `inner`, with every turn of `context` counted, and the first `advance`
+/// and the first `keep_track` held.
+fn racing(
+  inner: Backend,
+  context: String,
+  turns: Count,
+  advance: Hold,
+  keep_track: Hold,
+) -> Backend {
+  Backend(
+    ..inner,
+    turn: fn(name, partition, work) {
+      case name == contract.name(context) {
+        True -> count_up(turns)
+        False -> 0
+      }
+      inner.turn(name, partition, work)
+    },
+    advance: fn(reader, line) {
+      held(advance, fn() { inner.advance(reader, line) })
+    },
+    keep_track: fn(work, track) {
+      held(keep_track, fn() { inner.keep_track(work, track) })
+    },
+  )
+}
+
+/// Copy one performs `work` in a process of its own and is held at
+/// `hold`; then copy two performs it to the end; then copy one goes on.
+/// What each copy's performance did, one's first.
+fn race(
+  one: System,
+  two: System,
+  work: Work,
+  hold: Hold,
+) -> #(system.Done, system.Done) {
+  let done = process.new_subject()
+  process.spawn(fn() { process.send(done, system.perform(one, work)) })
+  let assert Ok(go) = process.receive(hold.reached, 10_000)
+  let second = system.perform(two, work)
+  process.send(go, Nil)
+  let assert Ok(first) = process.receive(done, 10_000)
+  #(first, second)
+}
+
+pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
+  let turns = count_new()
+  let advance = hold()
+  let backend =
+    racing(rig.backend(rig, clock), "counter", turns, advance, hold())
+  let #(plan, tabs_handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, counter_handle) =
+    system.add(
+      plan,
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, counter.initial(), counter.decider("counter")),
+      ),
+    )
+  let assert Ok(one) = system.start(plan, on: backend)
+  let assert Ok(two) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(one, tabs_handle)
+  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  let work =
+    Deliver(
+      contract.name("counter"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 2),
+    )
+  assert list.contains(listing.pending(one), work)
+  // Copy one's turn commits and it is held before its place moves; copy
+  // two, seeing the same line next, delivers it too.
+  assert race(one, two, work, advance) == #(Settled, Settled)
+  // Two turns ran; the second found the line's id recorded and ran no
+  // rules: the counter saw 5 once.
+  assert count_of(turns) == 2
+  let assert Ok(counter) = system.get(two, counter_handle)
+  assert system.read(counter, contract.partition("t1"))
+    == Ok(counter.State(seen: [5], summarized: 0))
+  assert !list.contains(listing.pending(one), work)
+  assert backend.track(work) == Ok(None)
+}
+
+pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
+  let backend = rig.backend(rig, clock)
+  let calls = count_new()
+  let performing = hold()
+  let #(plan, notices_handle) =
+    system.system()
+    |> system.add(
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
+    )
+  let plan =
+    system.performs(plan, notices.mailer(), with: fn(_, text) {
+      let call = count_up(calls)
+      held(performing, fn() {
+        Ok("receipt-" <> int.to_string(call) <> ":" <> text)
+      })
+    })
+  let assert Ok(one) = system.start(plan, on: backend)
+  let assert Ok(two) = system.start(plan, on: backend)
+  let assert Ok(notices) = system.get(one, notices_handle)
+  assert system.send(notices, contract.id("n1"), notices.Send("n1", "hi"))
+    == Applied
+  let work =
+    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  assert listing.pending(one) == [work]
+  // Copy one is held inside the mailer; copy two, finding no result
+  // recorded, calls the mailer too, and its result applies.
+  assert race(one, two, work, performing) == #(Settled, Settled)
+  // The mailer was called twice; the result applied once, the second's.
+  assert count_of(calls) == 2
+  assert system.read(notices, contract.partition("n1"))
+    == Ok(notices.Sent("receipt-2:hi"))
+  assert listing.pending(one) == []
+}
+
+pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
+  let keep_track = hold()
+  let backend =
+    racing(rig.backend(rig, clock), "mirror", count_new(), hold(), keep_track)
+  let #(plan, tabs_handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, tabs.initial(), tabs.decider()),
+    ))
+  // The mirror hears what tabs added, as its own additions to a tab it
+  // never opened: deferred on every try.
+  let #(plan, _) =
+    system.add(
+      plan,
+      tabs.hearing("mirror", rig.storage(rig, tabs.initial(), tabs.decider()), [
+        "tabs",
+      ]),
+    )
+  let assert Ok(one) = system.start(plan, on: backend)
+  let assert Ok(two) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(one, tabs_handle)
+  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  let work =
+    Deliver(
+      contract.name("mirror"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 2),
+    )
+  assert list.contains(listing.pending(one), work)
+  // Both copies try it, are deferred, and record their try from the same
+  // track they read: one try is counted, though two ran.
+  let assert #(Retrying(..), Retrying(..)) = race(one, two, work, keep_track)
+  let assert Ok(Some(Track(
+    tries: 1,
+    counted: 1,
+    retry_at: Some(_),
+    last: Some(work.NotWritten(canton.Deferred(_))),
+    status: work.Open,
+  ))) = backend.track(work)
+  // A try not counted only delays parking: it never parks early, and the
+  // line is still offered once its pause is over.
+  memory.advance(clock, by: duration.minutes(1))
+  assert list.contains(listing.pending(one), work)
+  assert listing.parked(one) == []
 }

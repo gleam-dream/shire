@@ -2,7 +2,8 @@
 -export([getenv/1, port_open/2, remember/2, recall/1, new_table/0, table_put/3,
          table_get/2, table_values/1, encode_term/1, decode_term/1,
          labelled/2, say/1, identity/1, spawn_holder/1, monotonic_ms/0,
-         proxy_start/1, proxy_arm/2, proxy_sent/1, free_port/0]).
+         proxy_start/1, proxy_arm/2, proxy_sent/1, free_port/0,
+         count_new/0, count_up/1, count_of/1]).
 
 %% An environment variable, if set.
 getenv(Name) ->
@@ -232,3 +233,8 @@ free_port() ->
     {ok, Port} = inet:port(Listen),
     gen_tcp:close(Listen),
     Port.
+
+%% A count any process may add to, without a process of its own.
+count_new() -> atomics:new(1, [{signed, false}]).
+count_up(Count) -> atomics:add_get(Count, 1, 1).
+count_of(Count) -> atomics:get(Count, 1).

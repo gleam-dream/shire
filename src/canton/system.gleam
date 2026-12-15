@@ -159,7 +159,9 @@ type Performer {
 /// is delivered to the partition that called as the command its context's
 /// `on_result` makes of it. A call is performed at least once: if what
 /// performs it crashes, or its result's turn does not commit, it is
-/// performed again; once its result's turn committed, it is not.
+/// performed again; once its result's turn committed, it is not. Two
+/// copies of a system may perform one call at once: the result whose turn
+/// commits first applies, and the other is dropped.
 pub fn performs(
   plan: Plan,
   outside: Outside(input, output),
@@ -975,7 +977,9 @@ pub fn perform(system: System, work: Work) -> Done {
 /// Perform a call and run its result's turn, under the call's id: unless
 /// that turn already committed, as when its bookkeeping was lost, in which
 /// case the call is not performed again and the turn's recorded answer
-/// stands.
+/// stands. If another performance's result committed while this one was
+/// performed (two copies performed the call at once), this result is
+/// dropped and that one's answer stands: the call has one result.
 fn call_outside(
   system: System,
   member: Member,
@@ -985,28 +989,36 @@ fn call_outside(
   input: String,
 ) -> Answer(String) {
   let id = id_of(work)
-  case system.backend.recorded(call.of, call.partition, id) {
-    Error(failure) -> answer_of_failure(failure)
-    Ok(Some(backend.Record(outcome: backend.WasApplied, ..))) -> Applied
-    Ok(Some(backend.Record(outcome: backend.WasRefused(refusal), ..))) ->
-      Refused(refusal)
-    Ok(None) ->
-      case list.find(system.performers, fn(one) { one.outside == outside }) {
-        Error(Nil) -> NotWritten(Crashed(no_performer))
-        Ok(performer) ->
+  let recorded = fn(otherwise) {
+    case system.backend.recorded(call.of, call.partition, id) {
+      Error(failure) -> answer_of_failure(failure)
+      Ok(Some(backend.Record(outcome: backend.WasApplied, ..))) -> Applied
+      Ok(Some(backend.Record(outcome: backend.WasRefused(refusal), ..))) ->
+        Refused(refusal)
+      Ok(None) -> otherwise()
+    }
+  }
+  use <- recorded
+  case list.find(system.performers, fn(one) { one.outside == outside }) {
+    Error(Nil) -> NotWritten(Crashed(no_performer))
+    Ok(performer) ->
+      case system.around(outside, call, fn() { performer.perform(id, input) }) {
+        Error(why) -> NotWritten(why)
+        Ok(came) ->
           case
-            system.around(outside, call, fn() { performer.perform(id, input) })
+            member.resulted(
+              system.backend,
+              id,
+              outside,
+              call.partition,
+              input,
+              came,
+            )
           {
-            Error(why) -> NotWritten(why)
-            Ok(came) ->
-              member.resulted(
-                system.backend,
-                id,
-                outside,
-                call.partition,
-                input,
-                came,
-              )
+            // Only a result of this call runs under its id: another
+            // result was recorded first.
+            Conflict -> recorded(fn() { Conflict })
+            answer -> answer
           }
       }
   }

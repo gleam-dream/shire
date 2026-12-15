@@ -40,9 +40,18 @@
 //// generation, status)` with a primary key on `(context, partition,
 //// command)`, where an arming is `INSERT ... ON CONFLICT DO UPDATE SET due
 //// = excluded.due, generation = timers.generation + 1, status =
-//// 'armed'`; `tracks(work, tries, counted, retry_at, last, status, ...)`. A step that several copies may take at once claims its
-//// row with `SELECT ... FOR UPDATE SKIP LOCKED` in its own transaction,
-//// so a second copy passes over that work instead of waiting on it.
+//// 'armed'`; `tracks(work, tries, counted, retry_at, last, status, ...)`.
+////
+//// ## Copies
+////
+//// Nothing is claimed: two copies of a service on one backend may take
+//// the same step at once. Each piece of work still applies once, by the
+//// id its turn runs under, and its bookkeeping only moves forward (a place
+//// never moves back, a timer's instance is spent once). What two copies
+//// at once cost is work done twice: the second copy's turn, which finds
+//// the id recorded and runs no rules; an outside call performed twice,
+//// whose second result is dropped; and a try recorded from the same track
+//// by both, so counted once, which delays parking and never hastens it.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition}
@@ -103,15 +112,11 @@ pub type Backend {
     /// o.partition, o.seq`.
     heads: fn(Reading, Option(Partition)) -> Result(List(Head), Failure),
     /// Move the place of the context `reader` in the line's source
-    /// partition past the line, never
-    /// back: the lines it passes are not offered to `reader` again. Its
+    /// partition past the line, never back: the lines it passes are not offered to `reader` again. Its
     /// own transaction, after the receiver's turn committed.
     ///
     /// Postgres: `INSERT INTO places ... ON CONFLICT DO UPDATE SET next =
-    /// greatest(places.next, excluded.next)`. A copy delivering a line
-    /// first claims the place's row (`FOR UPDATE SKIP LOCKED`) in this
-    /// transaction and holds it across the delivery, so two copies do not
-    /// deliver one partition's lines to one reader at once.
+    /// greatest(places.next, excluded.next)`.
     advance: fn(Name, LineId) -> Result(Nil, Failure),
     /// The line `id`, as committed, if there is one: how a reader finds
     /// the ask an answer answers.
@@ -124,8 +129,7 @@ pub type Backend {
     /// A read of what is committed.
     ///
     /// Postgres: `SELECT ... FROM timers LEFT JOIN tracks ... WHERE context
-    /// = $1 AND status = 'armed' AND due <= $2 ORDER BY due`. A copy firing
-    /// one claims its row `FOR UPDATE SKIP LOCKED` first.
+    /// = $1 AND status = 'armed' AND due <= $2 ORDER BY due`.
     due: fn(Name, Timestamp) -> Result(List(Due), Failure),
     /// Mark the timer fired, if this instance is still the armed one;
     /// otherwise do nothing. Its own transaction, after the fired turn
