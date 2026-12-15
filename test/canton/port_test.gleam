@@ -89,6 +89,27 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
     == [record("c1", WasApplied), record("c2", WasRefused("no"))]
 }
 
+pub fn an_id_is_recorded_per_partition_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(record: record("c1", WasApplied), lines: [], timers: [])
+    })
+  let assert Ok(_) =
+    backend.turn(tabs(), contract.partition("t2"), fn(session) {
+      assert session.recorded(contract.id("c1")) == Ok(None)
+      #(
+        Commit(record: record("c1", WasRefused("no")), lines: [], timers: []),
+        dynamic.nil(),
+      )
+    })
+  assert backend.recorded(tabs(), t1(), contract.id("c1"))
+    == Ok(Some(record("c1", WasApplied)))
+  assert backend.recorded(tabs(), contract.partition("t2"), contract.id("c1"))
+    == Ok(Some(record("c1", WasRefused("no"))))
+}
+
 pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))

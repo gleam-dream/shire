@@ -141,6 +141,23 @@ pub fn pool(user user: String, size size: Int) -> pog.Connection {
 }
 
 /// A new pool, as `pool`, through the port given (a proxy's).
+/// A pool to a port nothing listens on: every checkout fails.
+pub fn dead_pool() -> pog.Connection {
+  let config =
+    pog.default_config(pool_name: process.new_name("canton_test_pool"))
+    |> pog.host("127.0.0.1")
+    |> pog.port(free_port())
+    |> pog.database("canton_test")
+    |> pog.user("canton")
+    |> pog.pool_size(1)
+  let assert Ok(actor.Started(data: connection, ..)) =
+    spawn_holder(fn() { pog.start(config) })
+  connection
+}
+
+@external(erlang, "canton_test_ffi", "free_port")
+fn free_port() -> Int
+
 pub fn pool_on(port: Int, user user: String, size size: Int) -> pog.Connection {
   let name = process.new_name("canton_test_pool")
   let config =

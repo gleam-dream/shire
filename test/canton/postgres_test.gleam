@@ -329,6 +329,30 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
   assert system.read(watched, t1()) == Ok(Tab(open: True, total: 0))
 }
 
+pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let backend = on([store(rig.dead_pool(), schema)])
+  // The context's tables cannot even be checked.
+  let #(plan, _) =
+    system.system() |> system.add(tabs.definition("tabs", document()))
+  let assert Error([system.StoreUnavailable(context: _, reason: _)]) =
+    system.start(plan, on: backend)
+    |> result.map(fn(_) { Nil })
+  // A turn cannot begin: certainly not written.
+  assert backend.turn(contract.name("tabs"), t1(), fn(_) {
+      #(backend.Rollback, dynamic.nil())
+    })
+    |> result.map(fn(_) { Nil })
+    |> result.map_error(fn(failure) {
+      case failure {
+        backend.StoreDown(_) -> "store down"
+        _ -> "other"
+      }
+    })
+    == Error("store down")
+}
+
 /// A known limitation of pgo 0.20, not of this library: when the server
 /// closes an idle pooled connection, pgo has no handler for it and keeps
 /// the dead connection, so checkouts that get it fail. This test documents
