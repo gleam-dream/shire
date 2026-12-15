@@ -110,6 +110,18 @@ fn ask(
   |> result.map_error(StoreDown)
 }
 
+/// Stop the process that keeps a memory backend's data: everything it held
+/// is gone, and every operation on it after this fails as a store that is
+/// down. For a driver that makes many backends one after another, as the
+/// simulation does, so that they do not pile up.
+pub fn stop(backend: Backend) -> Result(Nil, NotMemory) {
+  use MemoryBackend(keeper) <- result.map(
+    memory_backend(backend.native) |> result.replace_error(NotMemory),
+  )
+  let _ = rescue(fn() { process.call_forever(keeper, Stop) })
+  Nil
+}
+
 /// What one partition of one context holds outside its storage: what is
 /// needed to check what its turns wrote.
 pub type Snapshot {
@@ -345,6 +357,7 @@ type Message {
     partition: Option(Partition),
     reply: Subject(List(backend.Contents)),
   )
+  Stop(reply: Subject(Nil))
   Down(process.Down)
 }
 
@@ -569,6 +582,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       })
       |> process.send(reply, _)
       actor.continue(state)
+    }
+    Stop(reply) -> {
+      process.send(reply, Nil)
+      actor.stop()
     }
     Down(process.ProcessDown(monitor:, ..)) ->
       dict.to_list(state.held)
