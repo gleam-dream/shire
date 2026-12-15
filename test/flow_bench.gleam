@@ -1,0 +1,960 @@
+//// Benchmarks of the reference flow and of the Postgres backend's reads,
+//// on the test database. Not a test: start the database
+//// (`sh scripts/test-db.sh start`), then run
+////
+////     BENCH=flow gleam run -m flow_bench
+////
+//// with BENCH one of `flow` (the flow end to end, 1, 2 and 4 copies),
+//// `hot` (one partition against the lock budget), `grow` (pending, heads
+//// and due as a source grows to 10,000 and 100,000 partitions, and a
+//// listener 100,000 lines behind), `fanout` (one fact to 1, 5 and 20
+//// listeners), `timers` (100,000 armed timers, 1% due) or `million` (a
+//// partition past 1,000,000 lines). Each runs three times and reports the
+//// spread; each works in schemas of its own and drops them at the end.
+//// For `flow`, ORDERS sets the orders per run (300) and SHARD=1 has each
+//// copy perform only the work of the partitions that hash to it.
+//// Run one at a time, and not beside the chaos run, which terminates
+//// connections.
+
+import canton.{Accept, Applied, Decider}
+import canton/backend
+import canton/contract.{type Name}
+import canton/memory
+import canton/postgres
+import canton/system.{type System}
+import canton/work
+import flow/app
+import flow/state
+import gleam/dict
+import gleam/dynamic
+import gleam/dynamic/decode
+import gleam/erlang/process
+import gleam/float
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/option.{None}
+import gleam/result
+import gleam/time/duration
+import pog
+import support/codecs
+import support/rig
+
+pub fn main() -> Nil {
+  let assert Ok(_) = rig.database()
+  let which = getenv("BENCH") |> result.unwrap("flow")
+  case which {
+    "flow" -> flow_bench()
+    "hot" -> hot_bench()
+    "grow" -> grow_bench()
+    "fanout" -> fanout_bench()
+    "timers" -> timers_bench()
+    "million" -> million_bench()
+    other -> io.println("no bench named " <> other)
+  }
+  drop_schemas()
+}
+
+// Measuring.
+
+pub type Stats {
+  Stats(n: Int, p50: Float, p99: Float, mean: Float)
+}
+
+fn stats(samples: List(Int)) -> Stats {
+  let sorted = list.sort(samples, int.compare)
+  let n = list.length(sorted)
+  let at = fn(q: Float) {
+    let i = int.min(n - 1, float.truncate(int.to_float(n) *. q))
+    case list.drop(sorted, i) {
+      [x, ..] -> int.to_float(x) /. 1000.0
+      [] -> 0.0
+    }
+  }
+  let sum = list.fold(sorted, 0, int.add)
+  Stats(
+    n,
+    at(0.5),
+    at(0.99),
+    int.to_float(sum) /. int.to_float(int.max(n, 1)) /. 1000.0,
+  )
+}
+
+fn ms(x: Float) -> String {
+  float.to_string(float.to_precision(x, 2)) <> " ms"
+}
+
+fn show(stats: Stats) -> String {
+  "p50 "
+  <> ms(stats.p50)
+  <> ", p99 "
+  <> ms(stats.p99)
+  <> " (n "
+  <> int.to_string(stats.n)
+  <> ")"
+}
+
+/// Three runs: the mean and the spread (lowest, highest) of a number.
+fn spread(name: String, unit: String, runs: List(Float)) -> Nil {
+  let lo = list.fold(runs, 1.0e18, float.min)
+  let hi = list.fold(runs, -1.0e18, float.max)
+  let mean = list.fold(runs, 0.0, float.add) /. int.to_float(list.length(runs))
+  io.println(
+    "  "
+    <> name
+    <> ": "
+    <> float.to_string(float.to_precision(mean, 2))
+    <> " "
+    <> unit
+    <> " (spread "
+    <> float.to_string(float.to_precision(lo, 2))
+    <> " to "
+    <> float.to_string(float.to_precision(hi, 2))
+    <> ")",
+  )
+}
+
+fn timed(body: fn() -> a) -> #(a, Int) {
+  let began = monotonic_us()
+  let done = body()
+  #(done, monotonic_us() - began)
+}
+
+// The copy loop: the first draft of a supervised driver.
+
+pub type Tally {
+  Tally(
+    pendings: Int,
+    pending_us: List(Int),
+    listed: List(Int),
+    performs: Int,
+    settled: Int,
+    stale: Int,
+    retrying: Int,
+    failed: Int,
+  )
+}
+
+fn empty() -> Tally {
+  Tally(0, [], [], 0, 0, 0, 0, 0)
+}
+
+/// Loop over `pending` and `perform` until `stop` says so: when nothing is
+/// pending, wait a little (a timer may come due, another copy may write).
+/// The work of one partition, as a driver can tell it apart.
+fn partition_of(one: work.Work) -> String {
+  case one {
+    work.Deliver(_, line) | work.Perform(line) ->
+      contract.name_text(line.of)
+      <> "/"
+      <> contract.partition_text(line.partition)
+    work.Fire(timer) ->
+      contract.name_text(timer.of)
+      <> "/"
+      <> contract.partition_text(timer.partition)
+  }
+}
+
+/// A copy that performs only the work `mine` keeps of what `pending`
+/// lists.
+fn drive_share(
+  system: System,
+  stop: fn() -> Bool,
+  tally: Tally,
+  mine: fn(work.Work) -> Bool,
+) -> Tally {
+  let drive = fn(system, stop, tally) { drive_share(system, stop, tally, mine) }
+  case stop() {
+    True -> tally
+    False -> {
+      let #(listed, took) = timed(fn() { system.pending(system) })
+      let tally =
+        Tally(..tally, pendings: tally.pendings + 1, pending_us: [
+          took,
+          ..tally.pending_us
+        ])
+      case listed {
+        Error(_) -> {
+          process.sleep(20)
+          drive(system, stop, Tally(..tally, failed: tally.failed + 1))
+        }
+        Ok([]) -> {
+          process.sleep(2)
+          drive(system, stop, tally)
+        }
+        Ok(works) -> {
+          let works = list.filter(works, mine)
+          let tally =
+            list.fold(
+              works,
+              Tally(..tally, listed: [list.length(works), ..tally.listed]),
+              fn(tally, one) {
+                let tally = Tally(..tally, performs: tally.performs + 1)
+                case system.perform(system, one) {
+                  system.Settled -> Tally(..tally, settled: tally.settled + 1)
+                  system.Stale -> Tally(..tally, stale: tally.stale + 1)
+                  system.Retrying(..) ->
+                    Tally(..tally, retrying: tally.retrying + 1)
+                  _ -> Tally(..tally, failed: tally.failed + 1)
+                }
+              },
+            )
+          drive(system, stop, tally)
+        }
+      }
+    }
+  }
+}
+
+// 1. The flow end to end.
+
+fn flow_bench() -> Nil {
+  let orders = getenv("ORDERS") |> result.try(int.parse) |> result.unwrap(300)
+  io.println(
+    "flow: "
+    <> int.to_string(orders)
+    <> " orders, 10 customers each with a series of their own, policy approves",
+  )
+  list.each([1, 2, 4], fn(copies) {
+    io.println(int.to_string(copies) <> " copies, a pool of 5 each:")
+    let runs = list.map([1, 2, 3], fn(_) { flow_run(orders, copies) })
+    spread("orders/s", "", list.map(runs, fn(r) { r.0 }))
+    spread("open p50", "ms", list.map(runs, fn(r) { r.1.p50 }))
+    spread("open p99", "ms", list.map(runs, fn(r) { r.1.p99 }))
+    spread("open-to-posted p50", "ms", list.map(runs, fn(r) { r.2.p50 }))
+    spread("open-to-posted p99", "ms", list.map(runs, fn(r) { r.2.p99 }))
+    spread("round trips per order", "", list.map(runs, fn(r) { r.3 }))
+    spread("turns settled per order", "", list.map(runs, fn(r) { r.4 }))
+    spread("pending calls per order", "", list.map(runs, fn(r) { r.5 }))
+    spread("pending p50", "ms", list.map(runs, fn(r) { r.6.p50 }))
+    spread("stale performs per order", "", list.map(runs, fn(r) { r.7 }))
+    spread("server connections", "", list.map(runs, fn(r) { r.8 }))
+  })
+}
+
+fn flow_run(orders: Int, copies: Int) {
+  let setup = rig.pool(user: "canton", size: 2)
+  let schemas =
+    list.map(app.names(), fn(name) {
+      let schema = rig.fresh_schema("bench_" <> contract.name_text(name))
+      let assert Ok(Nil) = postgres.install(setup, schema)
+      #(name, schema)
+    })
+  let #(port, proxy) = proxy_start(rig.port())
+  let clock = memory.clock(at: app.t0())
+  let tag = "bench" <> int.to_string(state.unique())
+  let #(plan, handles) = app.plan(rig.Postgres, tag, True)
+  let apps =
+    list.map(list.repeat(Nil, copies), fn(_) {
+      let pool = rig.pool_on(port, user: "canton", size: 5)
+      let stores =
+        list.map(schemas, fn(one) { postgres.store(one.0, pool, one.1) })
+      let assert Ok(backend) =
+        postgres.backend(stores, fn() { memory.now(clock) })
+      app.start(tag, rig.Postgres, clock, backend, plan, handles)
+    })
+  let assert [first, ..] = apps
+  let customers =
+    list.map(list.repeat(Nil, 10), fn(_) { Nil })
+    |> list.index_map(fn(_, i) { "cu" <> int.to_string(i) })
+  list.each(customers, fn(c) {
+    let assert Applied = app.set_limit(first, c, 1_000_000_000)
+  })
+  let before = proxy_sent(proxy)
+  let stop_key = #(tag, "stop")
+  state.put(stop_key, False)
+  let done = process.new_subject()
+  let shard = getenv("SHARD") == Ok("1")
+  list.index_map(apps, fn(copy, index) {
+    process.spawn(fn() {
+      let mine = case shard {
+        False -> fn(_) { True }
+        True -> fn(one) { erlang_phash2(partition_of(one), copies) == index }
+      }
+      let tally =
+        drive_share(
+          copy.system,
+          fn() { state.get(stop_key, False) },
+          empty(),
+          mine,
+        )
+      process.send(done, tally)
+    })
+  })
+  let began = monotonic_us()
+  // The feeder opens every order, as fast as one caller can.
+  let opened =
+    list.map(list.repeat(Nil, orders) |> list.index_map(fn(_, i) { i }), fn(i) {
+      let id = "o" <> int.to_string(i)
+      let customer = "cu" <> int.to_string(i % 10)
+      let #(answer, took) =
+        timed(fn() {
+          app.open_with(first, id, customer, customer, 10 + i % 90, 60)
+        })
+      let assert Applied = answer
+      #(id, customer, monotonic_us(), took)
+    })
+  let open_stats = stats(list.map(opened, fn(o) { o.3 }))
+  let at = dict.from_list(list.map(opened, fn(o) { #(o.0, o.2) }))
+  let connections = server_connections(setup)
+  // Watch the books: when each order is posted.
+  let posted = watch(first, customers, orders, dict.new())
+  let took = monotonic_us() - began
+  state.put(stop_key, True)
+  let tallies =
+    list.map(apps, fn(_) {
+      let assert Ok(t) = process.receive(done, 60_000)
+      t
+    })
+  let trips = proxy_sent(proxy) - before
+  let latency =
+    dict.to_list(posted)
+    |> list.map(fn(one) {
+      let assert Ok(opened_at) = dict.get(at, one.0)
+      one.1 - opened_at
+    })
+  let total =
+    list.fold(tallies, empty(), fn(a, t) {
+      Tally(
+        pendings: a.pendings + t.pendings,
+        pending_us: list.append(a.pending_us, t.pending_us),
+        listed: list.append(a.listed, t.listed),
+        performs: a.performs + t.performs,
+        settled: a.settled + t.settled,
+        stale: a.stale + t.stale,
+        retrying: a.retrying + t.retrying,
+        failed: a.failed + t.failed,
+      )
+    })
+  let per = fn(x: Int) { int.to_float(x) /. int.to_float(orders) }
+  #(
+    int.to_float(orders) *. 1_000_000.0 /. int.to_float(took),
+    open_stats,
+    stats(latency),
+    per(trips),
+    per(total.settled),
+    per(total.pendings),
+    stats(total.pending_us),
+    per(total.stale),
+    int.to_float(connections),
+  )
+}
+
+/// Wait until every order is posted, polling the books: when each was
+/// first seen posted.
+fn watch(s: app.App, customers, orders: Int, seen) {
+  case dict.size(seen) >= orders {
+    True -> seen
+    False -> {
+      process.sleep(10)
+      let now = monotonic_us()
+      let seen =
+        list.fold(customers, seen, fn(seen, c) {
+          case system.read(s.ledger, contract.partition(c)) {
+            Ok(books) ->
+              dict.fold(books.posted, seen, fn(seen, order, _) {
+                case dict.has_key(seen, order) {
+                  True -> seen
+                  False -> dict.insert(seen, order, now)
+                }
+              })
+            Error(_) -> seen
+          }
+        })
+      watch(s, customers, orders, seen)
+    }
+  }
+}
+
+fn server_connections(pool: pog.Connection) -> Int {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT count(*)::int FROM pg_stat_activity WHERE datname = 'canton_test'",
+    )
+    |> pog.returning(decode_int())
+    |> pog.execute(pool)
+  let assert [n] = returned.rows
+  n
+}
+
+fn decode_int() {
+  use n <- decode.field(0, decode.int)
+  decode.success(n)
+}
+
+// Shared: a counter context and a listener of its facts.
+
+fn counter_inbox(name: Name) {
+  contract.inbox(
+    of: name,
+    version: 1,
+    commands: rig.term(),
+    key: fn(c: #(String, Int)) { contract.partition(c.0) },
+    answers: codecs.nothing(),
+    refusals: codecs.nothing(),
+  )
+}
+
+fn counted() {
+  contract.topic(
+    of: contract.name("src"),
+    kind: "counted",
+    version: 1,
+    codec: rig.term(),
+    about: fn(c: #(String, Int)) { contract.partition(c.0) },
+  )
+}
+
+/// A counter on `name` that, when `announces`, announces each count, and
+/// when `arms` > 0, arms a timer that many seconds on.
+fn source(store, announces: Bool) {
+  let decider =
+    Decider(
+      decide: fn(_, c: #(String, Int)) {
+        Accept([1], case announces, c.1 {
+          _, n if n < 0 -> [canton.arm(duration.seconds(-n), #(c.0, 0))]
+          True, _ -> [canton.announce(counted(), c)]
+          False, _ -> []
+        })
+      },
+      evolve: fn(n, by) { n + by },
+    )
+  canton.context(
+    decider:,
+    storage: store(decider),
+    accepts: counter_inbox(contract.name("src")),
+    answer: codecs.no_answer,
+    hears: [],
+  )
+}
+
+fn listener(name: String, store) {
+  let decider =
+    Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
+  canton.context(
+    decider:,
+    storage: store(decider),
+    accepts: counter_inbox(contract.name(name)),
+    answer: codecs.no_answer,
+    hears: [canton.on_fact(counted(), fn(c: #(String, Int)) { #(c.0, c.1) })],
+  )
+}
+
+fn document(decider) {
+  postgres.document(codec: rig.term(), initial: 0, decider:)
+}
+
+/// A system of the source and `listeners` listeners, each context in a
+/// fresh schema: the system, the source, the backend.
+fn counters(pool, listeners: Int, clock: memory.Clock) {
+  let names = [
+    "src",
+    ..list.map(upto(listeners), fn(i) { "l" <> int.to_string(i) })
+  ]
+  let stores =
+    list.map(names, fn(name) {
+      let schema = rig.fresh_schema("bench_" <> name)
+      let assert Ok(Nil) = postgres.install(pool, schema)
+      postgres.store(contract.name(name), pool, schema)
+    })
+  let assert Ok(backend) = postgres.backend(stores, fn() { memory.now(clock) })
+  let #(plan, src) = system.system() |> system.add(source(document, True))
+  let plan =
+    list.fold(upto(listeners), plan, fn(plan, i) {
+      system.add(plan, listener("l" <> int.to_string(i), document)).0
+    })
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(src) = system.get(started, src)
+  #(started, src, backend, stores)
+}
+
+fn upto(n: Int) -> List(Int) {
+  int.range(from: n, to: 0, with: [], run: list.prepend)
+}
+
+/// Write `count` lines in partitions `p0`.. `p<partitions - 1>` of the
+/// source, through the backend's turns, from 20 processes at once.
+fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
+  let per = count / 20
+  let done = process.new_subject()
+  list.each(upto(20), fn(w) {
+    process.spawn(fn() {
+      list.each(upto(per), fn(i) {
+        let n = { w - 1 } * per + i
+        let key = "p" <> int.to_string(n % partitions)
+        let line =
+          backend.Fact(
+            of: contract.name("src"),
+            kind: case fact {
+              True -> "counted"
+              False -> "other"
+            },
+            version: 1,
+            about: contract.partition(key),
+            body: rig.term().encode(#(key, n)),
+          )
+        let id = contract.id("fill-" <> int.to_string(n))
+        let assert Ok(_) =
+          backend.turn(contract.name("src"), contract.partition(key), fn(_) {
+            #(
+              backend.Commit(
+                record: backend.Record(
+                  id:,
+                  digest: "",
+                  outcome: backend.WasApplied,
+                ),
+                lines: [backend.Line(id, line)],
+                timers: [],
+              ),
+              to_dynamic(Nil),
+            )
+          })
+        Nil
+      })
+      process.send(done, Nil)
+    })
+  })
+  list.each(upto(20), fn(_) {
+    let assert Ok(Nil) = process.receive(done, 3_600_000)
+  })
+}
+
+// 2. A hot partition.
+
+fn hot_bench() -> Nil {
+  io.println("hot: one partition, 50 processes, 40 turns each, no retry")
+  list.each([5, 50, 1000], fn(budget_ms) {
+    io.println("lock budget " <> int.to_string(budget_ms) <> " ms:")
+    let runs = list.map([1, 2, 3], fn(_) { hot_run(budget_ms) })
+    spread("busy rate", "%", list.map(runs, fn(r) { r.0 }))
+    spread("applied turns/s", "", list.map(runs, fn(r) { r.1 }))
+    spread("turn p50", "ms", list.map(runs, fn(r) { r.2.p50 }))
+    spread("turn p99", "ms", list.map(runs, fn(r) { r.2.p99 }))
+  })
+}
+
+fn hot_run(budget_ms: Int) {
+  let pool = rig.pool(user: "canton", size: 20)
+  let schema = rig.fresh_schema("bench_hot")
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let assert Ok(store) =
+    postgres.store(contract.name("src"), pool, schema)
+    |> postgres.lock_budget(duration.milliseconds(budget_ms))
+  let clock = memory.clock(at: app.t0())
+  let assert Ok(backend) = postgres.backend([store], fn() { memory.now(clock) })
+  let #(plan, src) = system.system() |> system.add(source(document, False))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(src) = system.get(started, src)
+  let done = process.new_subject()
+  let began = monotonic_us()
+  list.each(upto(50), fn(p) {
+    process.spawn(fn() {
+      let answers =
+        list.map(upto(40), fn(i) {
+          timed(fn() {
+            system.send(
+              src,
+              contract.id(int.to_string(p) <> "-" <> int.to_string(i)),
+              #("hot", i),
+            )
+          })
+        })
+      process.send(done, answers)
+    })
+  })
+  let answers =
+    list.flat_map(upto(50), fn(_) {
+      let assert Ok(a) = process.receive(done, 600_000)
+      a
+    })
+  let took = monotonic_us() - began
+  let busy =
+    list.count(answers, fn(a) { a.0 == canton.NotWritten(canton.Busy) })
+  let applied = list.count(answers, fn(a) { a.0 == Applied })
+  #(
+    int.to_float(busy) *. 100.0 /. int.to_float(list.length(answers)),
+    int.to_float(applied) *. 1_000_000.0 /. int.to_float(took),
+    stats(list.map(answers, fn(a) { a.1 })),
+  )
+}
+
+// 3 and 4. A source growing to 10,000 and 100,000 partitions; a listener
+// far behind.
+
+fn grow_bench() -> Nil {
+  let pool = rig.pool(user: "canton", size: 20)
+  list.each([10_000, 100_000], fn(partitions) {
+    io.println(
+      "grow: "
+      <> int.to_string(partitions)
+      <> " partitions of one line each, one listener",
+    )
+    let clock = memory.clock(at: app.t0())
+    let #(started, _src, backend, stores) = counters(pool, 1, clock)
+    let #(_, filled) =
+      timed(fn() { fill(backend, partitions, partitions, True) })
+    io.println("  filled in " <> ms(int.to_float(filled) /. 1000.0))
+    // Behind: every line unread.
+    let #(listed, took) = timed(fn() { system.pending(started) })
+    let assert Ok(listed) = listed
+    io.println(
+      "  pending with the listener "
+      <> int.to_string(partitions)
+      <> " lines behind: "
+      <> int.to_string(list.length(listed))
+      <> " pieces of work listed in "
+      <> ms(int.to_float(took) /. 1000.0),
+    )
+    let reading =
+      backend.Reading(contract.name("l1"), contract.name("src"), [
+        #("counted", 1),
+      ])
+    let behind =
+      list.map([1, 2, 3], fn(_) {
+        let #(_, t) = timed(fn() { backend.heads(reading, None) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("heads, all behind", "ms", behind)
+    // Catch up: perform what is listed, page by page, timed.
+    let #(caught, took) = timed(fn() { catch_up(started, 0) })
+    io.println(
+      "  caught up "
+      <> int.to_string(caught)
+      <> " deliveries in "
+      <> ms(int.to_float(took) /. 1000.0)
+      <> ": "
+      <> int.to_string(caught * 1_000_000 / int.max(took, 1))
+      <> " per second, one driver",
+    )
+    // Caught up: what an idle pending costs at this size.
+    let idle =
+      list.map([1, 2, 3], fn(_) {
+        let #(_, t) = timed(fn() { system.pending(started) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("pending, caught up", "ms", idle)
+    let heads =
+      list.map([1, 2, 3], fn(_) {
+        let #(_, t) = timed(fn() { backend.heads(reading, None) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("heads, caught up", "ms", heads)
+    let due =
+      list.map([1, 2, 3], fn(_) {
+        let #(_, t) =
+          timed(fn() { backend.due(contract.name("src"), memory.now(clock)) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("due", "ms", due)
+    let parked =
+      list.map([1, 2, 3], fn(_) {
+        let #(_, t) = timed(fn() { system.parked(started) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("parked", "ms", parked)
+    let contents =
+      list.map([1], fn(_) {
+        let #(_, t) =
+          timed(fn() { backend.contents(contract.name("src"), None) })
+        int.to_float(t) /. 1000.0
+      })
+    spread("contents of the source (reconcile reads it)", "ms", contents)
+    explain_heads(pool, stores)
+  })
+}
+
+/// Perform everything pending until nothing is: how many settled.
+fn catch_up(started: System, settled: Int) -> Int {
+  let assert Ok(listed) = system.pending(started)
+  case listed {
+    [] -> settled
+    works ->
+      catch_up(
+        started,
+        list.fold(works, settled, fn(n, w) {
+          case system.perform(started, w) {
+            system.Settled -> n + 1
+            _ -> n
+          }
+        }),
+      )
+  }
+}
+
+/// The plan of the heads query as the backend runs it, for the listener
+/// over the source.
+fn explain_heads(pool: pog.Connection, stores) -> Nil {
+  let _ = stores
+  let assert Ok(rows) =
+    pog.query(
+      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_src' ORDER BY oid DESC LIMIT 1",
+    )
+    |> pog.returning({
+      use s <- decode.field(0, decode.string)
+      decode.success(s)
+    })
+    |> pog.execute(pool)
+  let assert [src] = rows.rows
+  let assert Ok(rows) =
+    pog.query(
+      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_l1' ORDER BY oid DESC LIMIT 1",
+    )
+    |> pog.returning({
+      use s <- decode.field(0, decode.string)
+      decode.success(s)
+    })
+    |> pog.execute(pool)
+  let assert [l1] = rows.rows
+  io.println("  plan (src " <> src <> ", reader " <> l1 <> "):")
+  let sql = heads_sql(src, l1)
+  let assert Ok(plan) =
+    pog.query("EXPLAIN (ANALYZE, BUFFERS) " <> sql)
+    |> pog.returning({
+      use s <- decode.field(0, decode.string)
+      decode.success(s)
+    })
+    |> pog.execute(pool)
+  list.each(plan.rows, fn(line) { io.println("    " <> line) })
+}
+
+// 5. Fan-out.
+
+fn fanout_bench() -> Nil {
+  let pool = rig.pool(user: "canton", size: 10)
+  list.each([1, 5, 20], fn(listeners) {
+    io.println(
+      "fanout: 200 facts to "
+      <> int.to_string(listeners)
+      <> " listener(s), one driver",
+    )
+    let runs =
+      list.map([1, 2, 3], fn(_) {
+        let clock = memory.clock(at: app.t0())
+        let #(started, src, _, _) = counters(pool, listeners, clock)
+        list.each(upto(200), fn(i) {
+          let assert Applied =
+            system.send(src, contract.id("f" <> int.to_string(i)), #(
+              "p" <> int.to_string(i % 20),
+              i,
+            ))
+        })
+        let #(n, took) = timed(fn() { catch_up(started, 0) })
+        let assert True = n == 200 * listeners
+        #(
+          int.to_float(n) *. 1_000_000.0 /. int.to_float(took),
+          int.to_float(took) /. 1000.0 /. 200.0,
+        )
+      })
+    spread("deliveries/s", "", list.map(runs, fn(r) { r.0 }))
+    spread("time per fact, all listeners", "ms", list.map(runs, fn(r) { r.1 }))
+  })
+}
+
+// 6. Armed timers.
+
+fn timers_bench() -> Nil {
+  let pool = rig.pool(user: "canton", size: 20)
+  io.println("timers: 100,000 armed over 100 minutes, the clock at 1% due")
+  let clock = memory.clock(at: app.t0())
+  let #(started, src, backend, _) = counters(pool, 0, clock)
+  let done = process.new_subject()
+  list.each(upto(20), fn(w) {
+    process.spawn(fn() {
+      list.each(upto(5000), fn(i) {
+        let n = { w - 1 } * 5000 + i
+        // A due time from 1 to 6000 seconds on.
+        let assert Applied =
+          system.send(src, contract.id("t" <> int.to_string(n)), #(
+            "p" <> int.to_string(n),
+            -{ 1 + n % 6000 },
+          ))
+      })
+      process.send(done, Nil)
+    })
+  })
+  list.each(upto(20), fn(_) {
+    let assert Ok(Nil) = process.receive(done, 3_600_000)
+  })
+  memory.advance(clock, duration.seconds(60))
+  let due =
+    list.map([1, 2, 3], fn(_) {
+      let #(found, t) =
+        timed(fn() { backend.due(contract.name("src"), memory.now(clock)) })
+      let assert Ok(found) = found
+      #(int.to_float(t) /. 1000.0, list.length(found))
+    })
+  spread(
+    "due ("
+      <> int.to_string({
+      let assert [#(_, n), ..] = due
+      n
+    })
+      <> " due)",
+    "ms",
+    list.map(due, fn(d) { d.0 }),
+  )
+  let pending =
+    list.map([1, 2, 3], fn(_) {
+      let #(_, t) = timed(fn() { system.pending(started) })
+      int.to_float(t) /. 1000.0
+    })
+  spread("pending", "ms", pending)
+  let #(fired, took) = timed(fn() { catch_up(started, 0) })
+  io.println(
+    "  fired "
+    <> int.to_string(fired)
+    <> " in "
+    <> ms(int.to_float(took) /. 1000.0),
+  )
+  let wakes =
+    list.map([1], fn(_) {
+      let #(_, t) = timed(fn() { system.wakes(started) })
+      int.to_float(t) /. 1000.0
+    })
+  spread("wakes (when the next timer is due)", "ms", wakes)
+}
+
+// 7. A partition past a million lines.
+
+fn million_bench() -> Nil {
+  let pool = rig.pool(user: "canton", size: 20)
+  let clock = memory.clock(at: app.t0())
+  let #(started, src, backend, _) = counters(pool, 1, clock)
+  let probe = fn(label: String) {
+    let turns =
+      list.map(upto(50), fn(i) {
+        let #(_, t) =
+          timed(fn() {
+            system.send(src, contract.id(label <> int.to_string(i)), #(
+              "probe",
+              i,
+            ))
+          })
+        t
+      })
+    let #(_, caught) = timed(fn() { catch_up(started, 0) })
+    let pendings =
+      list.map(upto(5), fn(_) { timed(fn() { system.pending(started) }).1 })
+    io.println(
+      "  "
+      <> label
+      <> ": turn "
+      <> show(stats(turns))
+      <> "; pending "
+      <> show(stats(pendings))
+      <> "; catch-up of 50 "
+      <> ms(int.to_float(caught) /. 1000.0),
+    )
+  }
+  io.println(
+    "million: one source, one listener caught up, lines added in batches",
+  )
+  probe("at 0")
+  list.each([100_000, 400_000, 500_000], fn(more) {
+    let #(_, t) = timed(fn() { bulk_fill(pool, more) })
+    io.println(
+      "  added "
+      <> int.to_string(more)
+      <> " lines in "
+      <> ms(int.to_float(t) /. 1000.0),
+    )
+    let #(n, t) = timed(fn() { catch_up(started, 0) })
+    io.println(
+      "  the listener caught up "
+      <> int.to_string(n)
+      <> " in "
+      <> ms(int.to_float(t) /. 1000.0),
+    )
+    probe("after " <> int.to_string(more))
+  })
+  let _ = backend
+  Nil
+}
+
+/// Add `count` fact lines straight into the source's outbox, over 1,000
+/// partitions: what a year of turns would leave.
+fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
+  let assert Ok(rows) =
+    pog.query(
+      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_src' ORDER BY oid DESC LIMIT 1",
+    )
+    |> pog.returning({
+      use s <- decode.field(0, decode.string)
+      decode.success(s)
+    })
+    |> pog.execute(pool)
+  let assert [src] = rows.rows
+  let body = rig.term().encode(#("x", 0))
+  let assert Ok(_) =
+    pog.query("INSERT INTO " <> src <> ".canton_partitions (partition)
+       SELECT 'b' || g FROM generate_series(1, 1000) g ON CONFLICT DO NOTHING")
+    |> pog.execute(pool)
+  let assert Ok(_) =
+    pog.query("INSERT INTO " <> src <> ".canton_outbox
+         (partition, seq, cause, kind, name, topic, version, about, body)
+       SELECT 'b' || (g % 1000), coalesce((SELECT max(seq) FROM " <> src <> ".canton_outbox WHERE partition = 'b' || (g % 1000)), 0) + g / 1000 + 1,
+              'bulk', 'fact', 'src', 'other', 1, 'b' || (g % 1000), $1
+       FROM generate_series(0, $2 - 1) g")
+    |> pog.parameter(pog.text(body))
+    |> pog.parameter(pog.int(count))
+    |> pog.execute(pool)
+  Nil
+}
+
+// Cleaning up.
+
+/// Drop every schema the benchmarks made in this run.
+fn drop_schemas() -> Nil {
+  let pool = rig.pool(user: "canton", size: 1)
+  let assert Ok(rows) =
+    pog.query(
+      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_%'",
+    )
+    |> pog.returning({
+      use s <- decode.field(0, decode.string)
+      decode.success(s)
+    })
+    |> pog.execute(pool)
+  list.each(rows.rows, fn(schema) {
+    let _ =
+      pog.query("DROP SCHEMA " <> schema <> " CASCADE") |> pog.execute(pool)
+    Nil
+  })
+  io.println("dropped " <> int.to_string(list.length(rows.rows)) <> " schemas")
+}
+
+/// The backend's heads query over the source's outbox, its places read
+/// from the reader's table where the backend passes them as two arrays.
+fn heads_sql(src: String, reader: String) -> String {
+  "SELECT DISTINCT ON (o.partition) o.partition, o.seq FROM "
+  <> src
+  <> ".canton_outbox o LEFT JOIN (SELECT partition, next FROM "
+  <> reader
+  <> ".canton_places WHERE source = 'src') AS p(partition, next)
+  ON p.partition = o.partition
+WHERE o.seq >= coalesce(p.next, 1)
+  AND ((o.kind = 'fact' AND (o.topic, o.version) IN
+          (SELECT k, v FROM unnest(ARRAY['counted'], ARRAY[1]) AS f(k, v)))
+    OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = 'l1'))
+ORDER BY o.partition, o.seq"
+}
+
+@external(erlang, "erlang", "phash2")
+fn erlang_phash2(term: a, range: Int) -> Int
+
+@external(erlang, "canton_test_ffi", "getenv")
+fn getenv(name: String) -> Result(String, Nil)
+
+@external(erlang, "flow_ffi", "monotonic_us")
+fn monotonic_us() -> Int
+
+@external(erlang, "canton_test_ffi", "identity")
+fn to_dynamic(a: a) -> dynamic.Dynamic
+
+type Proxy
+
+@external(erlang, "canton_test_ffi", "proxy_start")
+fn proxy_start(target: Int) -> #(Int, Proxy)
+
+@external(erlang, "canton_test_ffi", "proxy_sent")
+fn proxy_sent(proxy: Proxy) -> Int
