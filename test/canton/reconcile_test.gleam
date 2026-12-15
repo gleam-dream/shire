@@ -1,7 +1,8 @@
 //// The reconciliation alone: a system run to rest reconciles clean, with
 //// the work set aside for a person listed apart, and each kind of
 //// violation is found when its situation is written straight through the
-//// backend's port, past the system that would never write it.
+//// backend's port, past the system that would never write it. Every test
+//// runs on each backend.
 
 import canton.{Applied}
 import canton/backend.{
@@ -24,6 +25,7 @@ import support/listing
 import support/notices
 import support/orders
 import support/picky
+import support/rig.{type Rig}
 import support/tabs
 
 fn t0() {
@@ -46,16 +48,16 @@ type World {
 /// Tabs heard by a counter and a picky listener, telling a ledger; orders
 /// asking holds; notices calling a mailer. The tab "bad" cannot be read
 /// back by the counter's storage.
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, tabs) =
     system.system()
     |> system.add(tabs.definition(
       "tabs",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
-  let counted = memory.storage(counter.initial(), counter.decider("counter"))
+  let counted = rig.storage(rig, counter.initial(), counter.decider("counter"))
   let unreadable_bad =
     storage.Storage(..counted, load: fn(turn, need) {
       case contract.partition_text(storage.partition(turn)) {
@@ -71,25 +73,25 @@ fn world() -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        memory.storage(picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial(), picky.decider()),
       ),
     )
   let #(plan, _) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
   let #(plan, orders) =
     system.add(
       plan,
-      orders.definition(memory.storage(orders.initial(), orders.decider())),
+      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let #(plan, holds) =
     system.add(
       plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let #(plan, notices) =
     system.add(
       plan,
-      notices.definition(memory.storage(notices.initial(), notices.decider())),
+      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
@@ -164,7 +166,8 @@ fn busy(world: World) -> Nil {
 }
 
 pub fn a_system_at_rest_reconciles_clean_and_lists_what_is_aside_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   busy(world)
   // The counter crashes on 13 on every try, until it is parked.
   send(world.tabs, "o2", tabs.Open("t2"))
@@ -190,7 +193,8 @@ pub fn a_system_at_rest_reconciles_clean_and_lists_what_is_aside_test() {
 }
 
 pub fn a_line_passed_without_its_turn_is_lost_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
   // The counter's place moves past the fact, which it never applied.
@@ -203,7 +207,8 @@ pub fn a_line_passed_without_its_turn_is_lost_test() {
 }
 
 pub fn a_call_passed_without_its_result_is_lost_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.notices, "n1", notices.Send("n1", "hello"))
   let call = line("notices", "n1", 1)
   let assert Ok(Nil) = world.backend.advance(contract.name("notices"), call)
@@ -211,7 +216,8 @@ pub fn a_call_passed_without_its_result_is_lost_test() {
 }
 
 pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
   let ask = line("orders", "acc", 1)
@@ -227,7 +233,8 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
 }
 
 pub fn an_ask_answered_twice_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
   listing.settle(world.system)
@@ -254,7 +261,8 @@ pub fn an_ask_answered_twice_is_found_test() {
 }
 
 pub fn an_answer_with_no_ask_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   let nothing = line("orders", "acc", 7)
   commit(
     world,
@@ -270,7 +278,8 @@ pub fn an_answer_with_no_ask_is_found_test() {
 }
 
 pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
   let ask = line("orders", "acc", 1)
@@ -289,7 +298,8 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
 }
 
 pub fn a_timer_past_due_beyond_the_grace_is_overdue_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.holds, "p1", holds.Place("acc", "h1", 10))
   let expire =
@@ -311,7 +321,8 @@ pub fn a_timer_past_due_beyond_the_grace_is_overdue_test() {
 }
 
 pub fn a_timer_spent_without_its_firing_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   commit(
     world,
     "holds",
@@ -334,7 +345,8 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
 }
 
 pub fn a_skip_that_did_not_pass_the_line_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
   let work = Deliver(contract.name("counter"), line("tabs", "t1", 2))
@@ -348,7 +360,8 @@ pub fn a_skip_that_did_not_pass_the_line_is_found_test() {
 }
 
 pub fn a_line_nobody_reads_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "c1", tabs.Copy("t1", "nowhere", "e"))
   assert violations(world)
@@ -361,7 +374,8 @@ pub fn a_line_nobody_reads_is_found_test() {
 }
 
 pub fn a_broken_invariant_is_found_with_what_and_where_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   busy(world)
   let tabs_view =
     system.view(
@@ -410,7 +424,8 @@ pub fn a_broken_invariant_is_found_with_what_and_where_test() {
 }
 
 pub fn a_state_that_cannot_be_read_is_found_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   let view =
     system.view(
       of: world.counter,
