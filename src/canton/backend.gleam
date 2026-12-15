@@ -74,6 +74,13 @@ pub type Backend {
     /// The native handle for a query of a partition: it reads what is
     /// committed, takes no lock, and cannot write.
     query: fn(Name, Partition) -> Dynamic,
+    /// What a partition of a context recorded under an id, as committed,
+    /// outside any turn: how a call whose result already applied is not
+    /// performed again.
+    ///
+    /// Postgres: `SELECT ... FROM records WHERE (context, partition, id) =
+    /// ($1, $2, $3)`.
+    recorded: fn(Name, Partition, Id) -> Result(Option(Record), Failure),
     /// For each partition of the reading's source (or only the partition
     /// given), the first line at or after the reader's place there that
     /// the reader reads (`reads`), with what is recorded of its delivery to
@@ -233,16 +240,24 @@ pub type Message {
 }
 
 /// Whether a reading reads a message of its source: a fact of a kind it
-/// hears, or a line addressed to its reader (a tell, an ask, or the answer
-/// to one of its asks).
+/// hears, a line addressed to its reader (a tell, an ask, or the answer to
+/// one of its asks), or, from the reader's own partitions, a call it made.
 pub fn reads(reading: Reading, message: Message) -> Bool {
-  case addressee(message) {
-    Ok(to) -> to == reading.reader
-    Error(Nil) ->
-      case message {
-        Fact(kind:, version:, ..) -> kinds_contain(reading.kinds, kind, version)
-        _ -> False
-      }
+  case addressee(message), message {
+    Ok(to), _ -> to == reading.reader
+    Error(Nil), Fact(kind:, version:, ..) ->
+      kinds_contain(reading.kinds, kind, version)
+    Error(Nil), Call(..) -> reading.source == reading.reader
+    Error(Nil), _ -> False
+  }
+}
+
+/// The work of a line its reader reads: performing it, if it is a call;
+/// delivering it otherwise.
+pub fn work_of(reader: Name, line: Stored) -> Work {
+  case line.message {
+    Call(..) -> work.Perform(line.id)
+    _ -> work.Deliver(reader, line.id)
   }
 }
 
@@ -257,13 +272,11 @@ pub fn addressee(message: Message) -> Result(Name, Nil) {
 }
 
 /// Whether a message is one that none of the contexts `readers` can ever
-/// read: a line addressed to a context not among them. Calls are not made
-/// yet, so none of them is read.
+/// read: a line addressed to a context not among them.
 pub fn unread_by(readers: List(Name), message: Message) -> Bool {
-  case addressee(message), message {
-    Ok(to), _ -> !list.contains(readers, to)
-    Error(Nil), Call(..) -> True
-    Error(Nil), _ -> False
+  case addressee(message) {
+    Ok(to) -> !list.contains(readers, to)
+    Error(Nil) -> False
   }
 }
 

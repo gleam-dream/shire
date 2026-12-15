@@ -14,7 +14,7 @@ import canton/contract.{type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/work.{
   type LineId, type TimerId, type Track, type Work, Deliver, Fire, LineId, Open,
-  TimerId,
+  Perform, TimerId,
 }
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -79,6 +79,9 @@ pub fn backend(clock: Clock) -> Backend {
     },
     query: fn(context, partition) {
       to_dynamic(MemoryTurn(keeper, context, partition, None))
+    },
+    recorded: fn(context, partition, id) {
+      ask(keeper, Recorded(#(context, partition), id, _))
     },
     heads: fn(reading, partition) { ask(keeper, Heads(reading, partition, _)) },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
@@ -459,7 +462,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             line.id.seq >= place && backend.reads(reading, line.message)
           })
           |> result.map(fn(line) {
-            let work = Deliver(reading.reader, line.id)
+            let work = backend.work_of(reading.reader, line)
             Head(line:, track: track_of(state, work))
           })
         })
@@ -521,6 +524,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, Nil)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
+        Perform(call) -> move_place(state, call.of, call)
         Fire(timer) -> spend_timer(state, timer)
       }
       actor.continue(record_track(state, work, track))

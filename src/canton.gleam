@@ -303,9 +303,14 @@ pub fn on_answer(
   )
 }
 
-/// The result of an outside call, as this context's own command: the
-/// partition that called, what it called with, and what came back.
-/// Stored, but not yet delivered: outside calls are not made yet.
+/// The result of a call of `outside`, as this context's own command: the
+/// partition that called, what it called with, and what came back, an
+/// output or the outside's uncertainty, which the rules decide the meaning
+/// of. The command must belong to the partition that called, and runs
+/// there under the call's id; it is not refusable: a refusal of it is
+/// parked for a person. Declaring it is what lets this context call
+/// `outside`, and a system starts only if someone performs it
+/// (`system.performs`).
 pub fn on_result(
   outside: Outside(input, output),
   as_command: fn(Partition, input, Result(output, Uncertain)) -> command,

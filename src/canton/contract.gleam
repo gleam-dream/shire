@@ -54,6 +54,10 @@ pub opaque type Id {
   /// The id of the delivery of the `seq`th line of `partition` of `of` to
   /// the context `reader`.
   Delivery(reader: Name, of: Name, partition: Partition, seq: Int)
+  /// The id of the `seq`th line of `partition` of `of`, a call of an
+  /// outside system: what its performer is given, and what the turn of its
+  /// result runs under.
+  Calling(of: Name, partition: Partition, seq: Int)
   /// The id of the firing of an instance of a timer: the `generation`th
   /// arming of the timer of `command` in `partition` of `of`.
   Firing(of: Name, partition: Partition, command: String, generation: Int)
@@ -73,6 +77,11 @@ pub fn id_key(id: Id) -> String {
     Delivery(reader:, of:, partition:, seq:) ->
       "canton:delivery:"
       <> field(reader.text)
+      <> field(of.text)
+      <> field(partition.key)
+      <> int.to_string(seq)
+    Calling(of:, partition:, seq:) ->
+      "canton:call:"
       <> field(of.text)
       <> field(partition.key)
       <> int.to_string(seq)
@@ -100,6 +109,16 @@ pub fn delivery_id(
   seq seq: Int,
 ) -> Id {
   Delivery(reader:, of:, partition:, seq:)
+}
+
+/// Internal: the id of a call of an outside system.
+@internal
+pub fn call_id(
+  of of: Name,
+  partition partition: Partition,
+  seq seq: Int,
+) -> Id {
+  Calling(of:, partition:, seq:)
 }
 
 /// Internal: the id of the firing of an instance of a timer.

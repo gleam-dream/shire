@@ -23,19 +23,21 @@
 //// so a line delivered twice applies once.
 
 import canton.{
-  type Answer, type Definition, Applied, Busy, Conflict, Crashed, NotWritten,
-  Refused, Unavailable, Undecodable, Unknown,
+  type Answer, type Definition, type NotWritten, Applied, Busy, Conflict,
+  Crashed, NotWritten, Refused, Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{
   type Backend, type Due, type Failure, type Head, type Reading, Head, Reading,
 }
-import canton/contract.{type Codec, type Id, type Name, type Partition}
-import canton/internal/rules.{type Rules, OnAnswer, OnFact}
+import canton/contract.{
+  type Codec, type Id, type Name, type Outside, type Partition, type Uncertain,
+}
+import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
   type LineId, type TimerId, type Track, type Why, type Work, Deliver, Fire,
-  TimerId, Track,
+  Perform, TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -51,7 +53,7 @@ import gleam/time/timestamp.{type Timestamp}
 /// The contexts a system will start with.
 pub opaque type Plan {
   /// Its members, the last added first.
-  Plan(members: List(Member))
+  Plan(members: List(Member), performers: List(Performer))
 }
 
 /// A context of a plan, with the author's types erased to what a system
@@ -81,6 +83,19 @@ type Member {
       String,
       Result(String, String),
     ) -> Answer(String),
+    /// The outside systems whose results it hears.
+    results: List(String),
+    /// Run the result of a call of the outside given as the command its
+    /// hearing makes of it, under the id given: of the partition that
+    /// called, its input, and what came back, as written.
+    resulted: fn(
+      Backend,
+      Id,
+      String,
+      Partition,
+      String,
+      Result(String, Uncertain),
+    ) -> Answer(String),
     /// Fire one of its timers under the id given.
     fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
   )
@@ -95,9 +110,61 @@ pub opaque type Handle(state, command, refusal) {
   Handle(slot: Int, name: Name, rules: Rules(state, command, refusal))
 }
 
-/// A started system: its contexts on one backend.
+/// A started system: its contexts on one backend, and who performs the
+/// outside calls they make.
 pub opaque type System {
-  System(backend: Backend, members: List(Member), options: Options)
+  System(
+    backend: Backend,
+    members: List(Member),
+    performers: List(Performer),
+    options: Options,
+  )
+}
+
+/// Who performs the calls of one outside system, with the outside's types
+/// erased to the text its codecs write.
+type Performer {
+  Performer(
+    outside: String,
+    /// Perform a call, of the input written as given, with the call's id:
+    /// its output as written, or the outside's uncertainty; or why there
+    /// is no result (the input did not decode, or the performer crashed).
+    perform: fn(Id, String) -> Result(Result(String, Uncertain), NotWritten),
+  )
+}
+
+/// Say who performs the calls of `outside`: `with` is given the call's own
+/// id, the same on every attempt, for the outside's idempotency, and the
+/// call's input. It runs outside any turn, and its result, certain or not,
+/// is delivered to the partition that called as the command its context's
+/// `on_result` makes of it. A call is performed at least once: if what
+/// performs it crashes, or its result's turn does not commit, it is
+/// performed again; once its result's turn committed, it is not.
+pub fn performs(
+  plan: Plan,
+  outside: Outside(input, output),
+  with perform: fn(Id, input) -> Result(output, Uncertain),
+) -> Plan {
+  let inputs = contract.outside_input(outside)
+  let outputs = contract.outside_output(outside)
+  let performer =
+    Performer(outside: contract.outside_called(outside), perform: fn(id, body) {
+      case rescue(fn() { inputs.decode(body) }) {
+        Error(reason) -> Error(Crashed(reason))
+        Ok(Error(error)) -> Error(Undecodable(error.reason))
+        Ok(Ok(input)) ->
+          case rescue(fn() { perform(id, input) }) {
+            Error(reason) -> Error(Crashed(reason))
+            Ok(Error(uncertain)) -> Ok(Error(uncertain))
+            Ok(Ok(output)) ->
+              case rescue(fn() { outputs.encode(output) }) {
+                Error(reason) -> Error(Crashed(reason))
+                Ok(written) -> Ok(Ok(written))
+              }
+          }
+      }
+    })
+  Plan(..plan, performers: [performer, ..plan.performers])
 }
 
 /// A started context.
@@ -148,6 +215,11 @@ pub type Problem {
   PauseNotPositive(given: Duration)
   /// The option `longest_pause` is shorter than `pause`.
   LongestPauseBelowPause(pause: Duration, longest: Duration)
+  /// `context` hears the results of the outside `outside`, which nobody
+  /// performs (`performs`).
+  NoPerformer(context: Name, outside: String)
+  /// More than one performer was given for the outside `outside`.
+  PerformedTwice(outside: String)
   /// The context's tables are not installed at the version its code
   /// expects. Reported by backends that install tables; none does yet.
   NotInstalled(context: Name, expected: Int, found: Option(Int))
@@ -168,7 +240,7 @@ pub type GetError {
 
 /// A plan with no context yet.
 pub fn system() -> Plan {
-  Plan(members: [])
+  Plan(members: [], performers: [])
 }
 
 /// Add a context to a plan. The handle gets the context from any system
@@ -258,6 +330,27 @@ pub fn add(
             )
         }
       },
+      results: rules.calls,
+      resulted: fn(backend, id, outside, partition, input, came) {
+        let found =
+          list.find_map(hearings, fn(hearing) {
+            case hearing {
+              OnResult(outside: heard, as_command:) if heard == outside ->
+                Ok(as_command)
+              _ -> Error(Nil)
+            }
+          })
+        case found {
+          Error(Nil) -> NotWritten(Crashed(no_result_hearing))
+          Ok(as_command) ->
+            run(
+              backend,
+              id,
+              fn() { as_command(partition, input, came) },
+              turn.Back(partition),
+            )
+        }
+      },
       fire: fn(backend, timer, id) {
         case turn.fire(backend, rules, timer, id) {
           turn.Moot -> turn.Moot
@@ -265,10 +358,17 @@ pub fn add(
         }
       },
     )
-  #(Plan(members: [member, ..plan.members]), Handle(slot:, name:, rules:))
+  #(
+    Plan(..plan, members: [member, ..plan.members]),
+    Handle(slot:, name:, rules:),
+  )
 }
 
 const no_answer_hearing = "the context has no hearing for this answer"
+
+const no_result_hearing = "the context has no hearing for this result"
+
+const no_performer = "nobody performs this outside"
 
 const no_hearing = "the context has no hearing for this fact"
 
@@ -314,10 +414,46 @@ pub fn start_with(
   options options: Options,
 ) -> Result(System, List(Problem)) {
   let members = list.reverse(plan.members)
-  case list.append(problems(members), option_problems(options)) {
-    [] -> Ok(System(backend:, members:, options:))
+  let performers = list.reverse(plan.performers)
+  let found =
+    list.flatten([
+      problems(members),
+      performer_problems(members, performers),
+      option_problems(options),
+    ])
+  case found {
+    [] -> Ok(System(backend:, members:, performers:, options:))
     problems -> Error(problems)
   }
+}
+
+/// Each outside a context hears results of and nobody performs, and each
+/// outside performed more than once.
+fn performer_problems(
+  members: List(Member),
+  performers: List(Performer),
+) -> List(Problem) {
+  let performed = list.map(performers, fn(performer) { performer.outside })
+  let unperformed =
+    list.flat_map(members, fn(member) {
+      list.filter_map(member.results, fn(outside) {
+        case list.contains(performed, outside) {
+          True -> Error(Nil)
+          False -> Ok(NoPerformer(context: member.name, outside:))
+        }
+      })
+    })
+  let twice =
+    list.fold(performed, #([], []), fn(acc, outside) {
+      let #(seen, twice) = acc
+      case list.contains(seen, outside), list.contains(twice, outside) {
+        True, False -> #(seen, [outside, ..twice])
+        _, _ -> #([outside, ..seen], twice)
+      }
+    }).1
+    |> list.reverse
+    |> list.map(PerformedTwice)
+  list.append(unperformed, twice)
 }
 
 fn problems(members: List(Member)) -> List(Problem) {
@@ -520,6 +656,8 @@ pub fn id_of(work: Work) -> Id {
         partition: line.partition,
         seq: line.seq,
       )
+    Perform(call) ->
+      contract.call_id(of: call.of, partition: call.partition, seq: call.seq)
     Fire(TimerId(of:, partition:, command:, generation:)) ->
       contract.firing_id(of:, partition:, command:, generation:)
   }
@@ -537,7 +675,9 @@ pub fn pending(system: System) -> Result(List(Work), StoreError) {
           system.backend.heads(reading(reader, source.name), None)
           |> result.map(fn(heads) {
             list.filter(heads, fn(head: Head) { offered(head.track, now) })
-            |> list.map(fn(head: Head) { Deliver(reader.name, head.line.id) })
+            |> list.map(fn(head: Head) {
+              backend.work_of(reader.name, head.line)
+            })
           })
         })
       }),
@@ -671,6 +811,33 @@ pub fn perform(system: System, work: Work) -> Done {
         Ok(_) -> Stale
       }
     }
+    Perform(call) -> {
+      use member <- found(member(system, call.of))
+      let heads =
+        system.backend.heads(reading(member, call.of), Some(call.partition))
+      case heads {
+        Error(failure) -> store_failed(failure)
+        Ok([
+          Head(
+            line: backend.Stored(
+              id:,
+              message: backend.Call(outside:, body:),
+              ..,
+            ),
+            track:,
+          ),
+        ])
+          if id == call
+        -> {
+          use <- bool.guard(!offered(track, now), Stale)
+          let answer = call_outside(system, member, work, call, outside, body)
+          conclude(system, work, track, answer, False, fn() {
+            system.backend.advance(call.of, call)
+          })
+        }
+        Ok(_) -> Stale
+      }
+    }
     Fire(timer) -> {
       use member <- found(member(system, timer.of))
       case system.backend.track(work) {
@@ -687,6 +854,54 @@ pub fn perform(system: System, work: Work) -> Done {
         }
       }
     }
+  }
+}
+
+/// Perform a call and run its result's turn, under the call's id: unless
+/// that turn already committed, as when its bookkeeping was lost, in which
+/// case the call is not performed again and the turn's recorded answer
+/// stands.
+fn call_outside(
+  system: System,
+  member: Member,
+  work: Work,
+  call: LineId,
+  outside: String,
+  input: String,
+) -> Answer(String) {
+  let id = id_of(work)
+  case system.backend.recorded(call.of, call.partition, id) {
+    Error(failure) -> answer_of_failure(failure)
+    Ok(Some(backend.Record(outcome: backend.WasApplied, ..))) -> Applied
+    Ok(Some(backend.Record(outcome: backend.WasRefused(refusal), ..))) ->
+      Refused(refusal)
+    Ok(None) ->
+      case list.find(system.performers, fn(one) { one.outside == outside }) {
+        Error(Nil) -> NotWritten(Crashed(no_performer))
+        Ok(performer) ->
+          case performer.perform(id, input) {
+            Error(why) -> NotWritten(why)
+            Ok(came) ->
+              member.resulted(
+                system.backend,
+                id,
+                outside,
+                call.partition,
+                input,
+                came,
+              )
+          }
+      }
+  }
+}
+
+/// The answer a turn gives when the store fails it.
+fn answer_of_failure(failure: Failure) -> Answer(String) {
+  case failure {
+    backend.LockNotTaken -> NotWritten(Busy)
+    backend.StoreDown(_) -> NotWritten(Unavailable)
+    backend.OutcomeUnknown(reason) -> Unknown(reason)
+    backend.TurnCrashed(reason) -> NotWritten(Crashed(reason))
   }
 }
 
@@ -895,6 +1110,7 @@ fn set_aside(system: System) -> Result(List(#(Work, Track)), StoreError) {
 fn is_of(system: System, work: Work) -> Bool {
   let name = case work {
     Deliver(reader, _) -> reader
+    Perform(call) -> call.of
     Fire(timer) -> timer.of
   }
   result.is_ok(member(system, name))
@@ -950,8 +1166,6 @@ pub type Unrouted {
   AskUnread(line: LineId, to: Name)
   /// An answer for `to`, which is not in the system: no context reads it.
   AnswerUnread(line: LineId, to: Name)
-  /// A call of the outside system `outside`: calls are not made yet.
-  CallNotMade(line: LineId, outside: String)
 }
 
 /// Every line of this system's contexts that nobody reads, by context in
@@ -967,8 +1181,7 @@ pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
           backend.Tell(to:, ..) -> Ok(TellUnread(stored.id, to))
           backend.Ask(to:, ..) -> Ok(AskUnread(stored.id, to))
           backend.Answer(ask:, ..) -> Ok(AnswerUnread(stored.id, ask.of))
-          backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
-          backend.Fact(..) -> Error(Nil)
+          backend.Fact(..) | backend.Call(..) -> Error(Nil)
         }
       }),
     )
