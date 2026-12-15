@@ -117,9 +117,15 @@ pub opaque type Turn
 
 `load` of a partition that holds nothing returns the initial state: the
 storage owns it, and nothing else is given one. `canton/memory.storage`
-holds states as values for any decider. `canton/testing.storage_conforms`
-checks an author's storage against the decider: after any sequence of
-commands, `load` equals the fold of `evolve`.
+holds states as values for any decider; `canton/postgres.document` keeps a
+partition's state as one row.
+
+`canton/testing.storage_conforms(storage:, decider:, initial:, commands:,
+on:, context:, partition:) -> Result(Nil, Mismatch)` checks an author's
+storage against the decider on a real backend. After each command, a
+`Whole` load must equal the fold of `evolve`. A `For(command)` load may
+hold less than the whole state, so it is checked by what it makes the
+rules decide: the decision must be the one the whole state gives.
 
 ## 4. A context
 
@@ -167,6 +173,7 @@ pub type Answer(refusal) {
   Unknown(why: Unknown)
 }
 pub type NotWritten { Deferred(reason: String)  Busy  Unavailable  Crashed(reason: String)  Undecodable(reason: String) }
+pub type Unknown { CommitUnanswered(detail: String) }
 ```
 
 One answer type. Whether a refusal is an outcome follows from how the
@@ -185,32 +192,49 @@ pub fn performs(plan: Plan, outside: Outside(input, output),
   with: fn(Id, input) -> Result(output, Uncertain)) -> Plan
 pub fn edges(plan: Plan) -> List(Edge)
 pub fn start(plan: Plan, on: Backend) -> Result(System, List(Problem))
+pub fn start_with(plan: Plan, on: Backend, options: Options) -> Result(System, List(Problem))
 pub fn get(system: System, handle: Handle(s, c, r)) -> Result(Context(s, c, r), GetError)
 
 pub fn send(ctx: Context(s, command, refusal), id: Id, command: command) -> Answer(refusal)
 pub fn read(ctx: Context(state, c, r), partition: Partition) -> Result(state, LoadError)
+/// The timers a partition has armed, with when each is due.
+pub fn armed(ctx: Context(s, command, r), partition: Partition) -> Result(List(Armed(command)), LoadError)
 
 pub fn pending(system: System) -> Result(List(Work), StoreError)
 pub fn perform(system: System, work: Work) -> Done
 pub fn settle(system: System) -> Result(Int, StoreError)
 
 pub fn parked(system: System) -> Result(List(ParkedWork), StoreError)
+pub fn skipped(system: System) -> Result(List(SkippedWork), StoreError)
+pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError)
 pub fn retry(system: System, work: Work) -> Result(Nil, AsideError)
 pub fn skip(system: System, work: Work, by: String, because: String) -> Result(Nil, AsideError)
+
+pub fn reconcile(system: System, grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 ```
 
+`Options` are `max_attempts`, `pause` and `longest_pause`. A start reports
+every `Problem` at once: a fact cycle, two contexts with one name, a
+hearing for a context that is not there, one thing heard twice, an outside
+nobody performs or performed twice, tables not installed, a store that does
+not answer, options that make no sense.
+
 - A context reads each source partition's lines in order: the facts it
-  hears and the lines addressed to it (tells, asks, answers). Each reading
-  context keeps its own place per source partition, so parked work holds
-  back only the later lines of that partition for that reader. A new
-  listener starts from the beginning.
+  hears and the lines addressed to it (tells, asks, answers), and its own
+  calls. Each reading context keeps its own place per source partition, so
+  parked work holds back only the later lines of that partition for that
+  reader. A new listener starts from the beginning.
 - A delivery's turn commits in the receiver's partition under an id derived
-  from the line and the reader; the reader's place moves in a later
-  transaction. A crash between the two is safe, because the turn finds its
-  id recorded.
+  from the line and the reader; the reader's place moves in a later write.
+  A crash between the two is safe, because the turn finds its id recorded.
+- An ask is answered in the receiver's own commit. An answer whose ask the
+  reader never made is parked at once.
 - An outside call is performed outside any transaction, then its result is
   delivered as a command to the partition that called. It may be performed
-  more than once; its result applies once.
+  more than once; the first result committed stands, and applies once.
+- A timer instance is its partition, its command and a generation that
+  rises on every arming. A firing runs only if its instance is still the
+  armed one, checked under the partition's lock.
 - One rule decides what becomes of any delivery, timer or result:
 
   | Answer                                           | Owed an answer | Becomes                                    |
@@ -224,8 +248,21 @@ pub fn skip(system: System, work: Work, by: String, because: String) -> Result(N
 - A person's skip moves the place and records who and why in one
   transaction.
 - A listing never hides a store failure behind an empty list.
+- **Copies.** Any number of copies of a system may run on one backend.
+  Nothing is claimed: two copies may do the same piece of work, and its
+  outcome applies once, through the derived ids. A second copy costs
+  duplicated turns and reads, never a wrong result.
 - A fact cycle is refused at start. Contexts that tell each other forever
   are not detected: a driver bounds its steps.
+
+The reconciliation reads only. Its `Report` holds the violations and,
+apart from them, what is parked, skipped or still being tried: work with a
+person is not a violation. A `Violation` names exactly what and where: a
+line lost; a result lost; an ask unanswered, or answered twice; an answer
+without its ask; a timer overdue past the grace, or spent without having
+fired; a skip that did not pass; a line nobody reads; a state that does
+not load; a broken business invariant. An `Invariant` is a named check
+over a `View` of the states of the partitions the caller names.
 
 ## 6. A workflow
 
@@ -237,29 +274,60 @@ pub type Next(state, command) {
   Wait(state: state, within: Duration, timeout: command, effects: List(Effect(command)))
   End(state: state, effects: List(Effect(command)))
 }
+pub type Run(state, command) { Run(state: state, standing: Standing(command)) }
+pub type Standing(command) { NotStarted  Waiting(within: Duration, timeout: command)  Ended }
+pub fn not_started(workflow) -> Run(state, command)
 pub fn decider(workflow: Workflow(state, command, refusal))
-  -> Decider(Run(state), command, Moved(state), refusal)
+  -> Decider(Run(state, command), command, Moved(state, command), refusal)
 ```
 
-A wait cannot be built without its deadline and the command the deadline
-fires. A workflow is a decider; there is no second runtime. A deadline
-armed by an earlier move never reaches `step`. A current deadline that
-`step` refuses is armed again, never forgotten.
+- A wait cannot be built without its deadline and the command the deadline
+  fires. A workflow is a decider; there is no second runtime. The storage
+  of a workflow's context is given `not_started(workflow)`.
+- A run records the timeout it waits on, so it can tell its own deadline
+  from any other command and a screen can show it (`system.armed` gives
+  when it is due).
+- Entering a wait arms its deadline after the step's own effects; leaving
+  it disarms it. After the end nothing of the run's is armed.
+- A deadline armed by an earlier move never reaches `step`, even when both
+  waits name the same timeout: the earlier instance is no longer the armed
+  one.
+- A current deadline that `step` refuses is armed again, never forgotten.
+- A command that leaves the run in the same wait does not restart the
+  deadline; the deadline firing into the same wait does.
+- After the end every command is accepted and changes nothing (see Open).
 
 ## 7. Backends and testing
 
-- `canton/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`.
-- `canton/postgres`: one transaction per turn under the partition row's
-  lock. "Busy" comes from a lock timeout set inside the lock statement; a
-  client-side deadline, below the pool's own checkout limit, bounds an
-  overrun; a lost commit reply is `Unknown`.
-- `canton/simulation`: a seeded scheduler over `pending` and `perform` on
-  the memory backend and its clock. It chooses the order, repeats work,
-  drops and delays, crashes between a turn and its bookkeeping, and makes
-  outside calls answer uncertain. The reconciliation runs after every run,
-  and a failure replays from its seed.
-- `system.reconcile(system, invariants)`: every line has an outcome or is
-  with a person, and each context's own invariants hold.
+- `canton/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`,
+  `stop`.
+- `canton/postgres`: a store per context (its pool and its schema; a
+  context may have its own database). One transaction per turn under the
+  partition row's lock. Each context's role needs grants on its own schema
+  only; reading a source goes through the source's own store. The
+  library's tables are migration text an application applies
+  (`migrations(schema)`); a start refuses tables that are missing or at
+  another version.
+  - "Busy" is exact: the lock timeout is set inside the lock statement.
+  - An overrun after the lock is bounded by the pool's own checkout limit;
+    there is no watchdog process.
+  - Whether the commit was sent decides the answer: any failure before it
+    is certain (nothing written); a commit sent and unanswered is
+    `Unknown`.
+  - Outside a turn, a bookkeeping write that fails may have been done;
+    each is idempotent, so doing it again is safe.
+- `canton/simulation`: a seeded scheduler over `pending` and `perform`, on
+  the memory backend and its manual clock by default (`run_on` takes
+  another backend). It chooses the order, repeats work, performs stale
+  work, resends commands, advances the clock, and injects the failures a
+  real backend produces: a lost commit, a lost commit reply, a refused
+  turn, failed reads, bookkeeping lost or done with its answer lost, and
+  outside calls that answer uncertain, crash, or are performed twice. A
+  script is the outside world as data: commands, clock advances, a
+  person's retries and skips. After the script the run must come to rest;
+  then the reconciliation and the scenario's invariants are checked. A
+  failure carries its seed and its trace, replays exactly, and can be
+  shrunk.
 - Decision points and job queues are integration packages outside the core.
 
 ## 8. What is refused by design
@@ -274,8 +342,12 @@ armed by an earlier move never reaches `step`. A current deadline that
 
 ## 9. Open
 
-1. `Unknown(why)`: its variants are settled with the Postgres backend,
-   where the cases are concrete.
+1. After a workflow ends, a direct caller's command answers `Applied`
+   though nothing happened. A stricter shape may exist.
 2. `Defer`: kept while a listener that waits for another fact needs it.
-3. Relay throughput and backpressure: the benchmarks decide.
-4. The name.
+3. A supervised driver over `pending` and `perform` is not built.
+4. Relay throughput, backpressure and retention: the benchmarks decide.
+5. A system reads every member's store itself: contexts split across
+   services are not supported.
+6. The pool library keeps a dead connection after the server closes one.
+7. The name.
