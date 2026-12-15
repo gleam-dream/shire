@@ -1,0 +1,221 @@
+//// Delivering facts to the contexts that hear them, step by step.
+
+import canton.{Applied}
+import canton/backend.{type Backend}
+import canton/contract
+import canton/memory
+import canton/system.{type Context, type System, Retrying, Settled, Stale}
+import canton/work.{type Work, Deliver, LineId, Listener}
+import gleam/list
+import gleam/time/duration
+import gleam/time/timestamp
+import support/counter
+import support/picky
+import support/tabs
+
+pub type World {
+  World(
+    system: System,
+    backend: Backend,
+    clock: memory.Clock,
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
+    counter: Context(counter.State, counter.Command, counter.Refusal),
+    picky: Context(List(Int), picky.Command, picky.Refusal),
+  )
+}
+
+fn t0() {
+  timestamp.from_unix_seconds(1_000_000)
+}
+
+/// tabs, a counter and a picky listener, both hearing what tabs added.
+fn world_on(backend: Backend, clock: memory.Clock) -> World {
+  let #(plan, tabs_handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, counter_handle) =
+    system.add(
+      plan,
+      counter.definition(
+        "counter",
+        "tabs",
+        memory.storage(counter.initial(), counter.decider("counter")),
+      ),
+    )
+  let #(plan, picky_handle) =
+    system.add(
+      plan,
+      picky.definition(
+        "picky",
+        tabs.added("tabs"),
+        memory.storage(picky.initial(), picky.decider()),
+      ),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(counter) = system.get(started, counter_handle)
+  let assert Ok(picky) = system.get(started, picky_handle)
+  World(started, backend, clock, tabs, counter, picky)
+}
+
+fn world() -> World {
+  let clock = memory.clock(at: t0())
+  world_on(memory.backend(clock), clock)
+}
+
+fn send(world: World, id: String, command: tabs.Command) -> Nil {
+  assert system.send(world.tabs, contract.id(id), command) == Applied
+  Nil
+}
+
+fn counted(world: World, tab: String) -> List(Int) {
+  let assert Ok(state) = system.read(world.counter, contract.partition(tab))
+  state.seen
+}
+
+fn taken(world: World, tab: String) -> List(Int) {
+  let assert Ok(taken) = system.read(world.picky, contract.partition(tab))
+  taken
+}
+
+fn heard_by(work: List(Work), name: String) -> List(Work) {
+  list.filter(work, fn(work) {
+    case work {
+      Deliver(Listener(listener), _) -> listener == contract.name(name)
+      _ -> False
+    }
+  })
+}
+
+fn line(partition: String, seq: Int) -> work.LineId {
+  LineId(contract.name("tabs"), contract.partition(partition), seq)
+}
+
+pub fn a_fact_reaches_every_listener_once_test() {
+  let world = world()
+  send(world, "c1", tabs.Open("t1"))
+  send(world, "c2", tabs.Add("t1", 5))
+  // The tab's turn wrote a tell (line 1) and a fact (line 2): only the
+  // fact is offered to its listeners.
+  let pending = system.pending(world.system)
+  assert heard_by(pending, "counter")
+    == [Deliver(Listener(contract.name("counter")), line("t1", 2))]
+  assert heard_by(pending, "picky")
+    == [Deliver(Listener(contract.name("picky")), line("t1", 2))]
+  let work = Deliver(Listener(contract.name("counter")), line("t1", 2))
+  assert system.perform(world.system, work) == Settled
+  // Performed again, it is stale: nothing runs twice.
+  assert system.perform(world.system, work) == Stale
+  assert counted(world, "t1") == [5]
+  assert heard_by(system.pending(world.system), "counter") == []
+  send(world, "c3", tabs.Add("t1", 7))
+  let _ = system.settle(world.system)
+  assert counted(world, "t1") == [5, 7]
+  assert taken(world, "t1") == [5, 7]
+  assert heard_by(system.pending(world.system), "counter") == []
+  assert heard_by(system.pending(world.system), "picky") == []
+}
+
+pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
+  let clock = memory.clock(at: t0())
+  let backend = memory.backend(clock)
+  let first = world_on(backend, clock)
+  send(first, "c1", tabs.Open("t1"))
+  send(first, "c2", tabs.Add("t1", 5))
+  send(first, "c3", tabs.Add("t1", 6))
+  let _ = system.settle(first.system)
+  // A second system on the same backend, with one more listener.
+  let #(plan, _) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, late_handle) =
+    system.add(
+      plan,
+      picky.definition(
+        "late",
+        tabs.added("tabs"),
+        memory.storage(picky.initial(), picky.decider()),
+      ),
+    )
+  let assert Ok(second) = system.start(plan, on: backend)
+  let assert Ok(late) = system.get(second, late_handle)
+  assert heard_by(system.pending(second), "late")
+    == [Deliver(Listener(contract.name("late")), line("t1", 2))]
+  let _ = system.settle(second)
+  assert system.read(late, contract.partition("t1")) == Ok([5, 6])
+  // The first listeners heard each fact once.
+  assert counted(first, "t1") == [5, 6]
+}
+
+pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
+  let backend = memory.backend(memory.clock(at: t0()))
+  let other_version =
+    contract.topic(
+      of: contract.name("tabs"),
+      kind: "added",
+      version: 2,
+      codec: contract.topic_codec(tabs.added("tabs")),
+      about: contract.topic_about(tabs.added("tabs")),
+    )
+  let #(plan, tabs_handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, _) =
+    system.add(
+      plan,
+      picky.definition(
+        "v2",
+        other_version,
+        memory.storage(picky.initial(), picky.decider()),
+      ),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  assert heard_by(system.pending(started), "v2") == []
+}
+
+pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
+  let clock = memory.clock(at: t0())
+  let backend = memory.backend(clock)
+  let #(plan, tabs_handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, _) =
+    system.add(
+      plan,
+      picky.definition(
+        "broken",
+        picky.unreadable("tabs"),
+        memory.storage(picky.initial(), picky.decider()),
+      ),
+    )
+  let options = system.Options(..system.defaults(), max_attempts: 2)
+  let assert Ok(started) = system.start_with(plan, on: backend, options:)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  let work = Deliver(Listener(contract.name("broken")), line("t1", 2))
+  let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
+    system.perform(started, work)
+  // Not offered again until the clock passes the pause.
+  assert heard_by(system.pending(started), "broken") == []
+  assert system.perform(started, work) == Stale
+  memory.advance(clock, by: duration.minutes(10))
+  let assert system.Parked(work.NotWritten(canton.Undecodable(_))) =
+    system.perform(started, work)
+  assert heard_by(system.pending(started), "broken") == []
+}

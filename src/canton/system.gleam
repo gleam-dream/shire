@@ -4,19 +4,48 @@
 //// A plan's fact edges are derived, never declared: a context that hears a
 //// topic (`canton.on_fact`) listens to the topic's owner. `edges` shows
 //// them all in one place.
+////
+//// ## Stepping
+////
+//// What a committed turn owes others (its outbox lines) and its timers are
+//// performed step by step: `pending` lists every piece of work that could
+//// run now, `perform` runs one, and `settle` performs until nothing is
+//// pending. Nothing here spawns a process, sleeps, or reads a wall clock:
+//// whether a timer is due and when a try is repeated come from the
+//// backend's clock. A piece of work is data (`canton/work`): a caller may
+//// perform any element of `pending`, in any order, and the same one more
+//// than once; performing what is no longer pending runs nothing.
+////
+//// A line is offered to a reader only when it is the next line of its
+//// partition that the reader has not delivered: order within a partition
+//// is kept, and partitions are independent. Each delivery runs as the
+//// receiver's command under an id derived from the line and its reader
+//// (`id_of`), so a line delivered twice applies once.
 
-import canton.{type Answer, type Definition}
-import canton/backend.{type Backend}
-import canton/contract.{type Id, type Name, type Partition}
+import canton.{
+  type Answer, type Definition, Applied, Busy, Conflict, Crashed, NotWritten,
+  Refused, Unavailable, Undecodable, Unknown,
+}
+import canton/backend.{type Backend, type Failure, type Head, Facts, Head}
+import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/internal/rules.{type Rules, OnFact}
 import canton/internal/turn
 import canton/storage.{type LoadError}
+import canton/work.{
+  type Track, type Why, type Work, Deliver, Fire, Listener, Teller, TimerId,
+  Track,
+}
+import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
+import gleam/order
+import gleam/result
 import gleam/set.{type Set}
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 
 /// The contexts a system will start with.
 pub opaque type Plan {
@@ -35,6 +64,9 @@ type Member {
     inbox_of: Name,
     /// The facts it hears, in the order its definition lists them.
     heard: List(Heard),
+    /// Run a fact it hears, of the body given, as its command under the
+    /// id given. The answer's refusal is as its codec writes it.
+    hear: fn(Backend, Id, Heard, String) -> Answer(String),
   )
 }
 
@@ -140,17 +172,58 @@ pub fn add(
         _ -> Error(Nil)
       }
     })
+  let rules = canton.definition_rules(definition)
+  let hearings = canton.definition_hears(definition)
   let member =
     Member(
       slot:,
       name:,
       inbox_of: contract.inbox_name(canton.definition_accepts(definition)),
       heard:,
+      hear: fn(backend, id, heard, body) {
+        let found =
+          list.find_map(hearings, fn(hearing) {
+            case hearing {
+              OnFact(of:, kind:, version:, as_command:)
+                if Heard(of, kind, version) == heard
+              -> Ok(as_command)
+              _ -> Error(Nil)
+            }
+          })
+        case found {
+          Error(Nil) -> NotWritten(Crashed(no_hearing))
+          Ok(as_command) ->
+            case rescue(fn() { as_command(body) }) {
+              Error(reason) -> NotWritten(Crashed(reason))
+              Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
+              Ok(Ok(command)) ->
+                turn.run(backend, rules, id, command)
+                |> written_with(rules.refusals)
+            }
+        }
+      },
     )
-  #(
-    Plan(members: [member, ..plan.members]),
-    Handle(slot:, name:, rules: canton.definition_rules(definition)),
-  )
+  #(Plan(members: [member, ..plan.members]), Handle(slot:, name:, rules:))
+}
+
+const no_hearing = "the context has no hearing for this fact"
+
+/// An answer, with its refusal as `codec` writes it.
+fn written_with(
+  answer: Answer(refusal),
+  codec: Codec(refusal),
+) -> Answer(String) {
+  case answer {
+    Applied -> Applied
+    Conflict -> Conflict
+    NotWritten(why) -> NotWritten(why)
+    Unknown(reason) -> Unknown(reason)
+    Refused(refusal) ->
+      case rescue(fn() { codec.encode(refusal) }) {
+        Ok(text) -> Refused(text)
+        Error(reason) -> NotWritten(Crashed(reason))
+      }
+  }
 }
 
 /// The plan's fact edges, in the order the listeners were added and, for
@@ -351,5 +424,297 @@ pub fn read(
   turn.read(ctx.backend, ctx.rules, partition)
 }
 
+// Stepping.
+
+/// What performing a piece of work did.
+pub type Done {
+  /// It ran and settled: the line moved on, or the timer fired.
+  Settled
+  /// It ran and did not settle; it is offered again once the backend's
+  /// clock reaches `at`.
+  Retrying(why: Why, at: Timestamp)
+  /// It ran and was parked for a person: it is not offered again until
+  /// a person retries it.
+  Parked(why: Why)
+  /// Nothing ran: the work is not pending any more. It was done, or is
+  /// parked, or waits for the clock, or names what no longer exists.
+  Stale
+  /// The store did not answer while the work was read or recorded. The
+  /// work is as it was, and is offered again.
+  StoreFailed(reason: String)
+}
+
+/// The id the turn of a piece of work runs under: derived from the work
+/// alone, so performing it twice, from any copy, applies it once. A
+/// caller must not send its own commands under ids of this form.
+pub fn id_of(work: Work) -> Id {
+  let field = fn(text) {
+    int.to_string(bit_array.byte_size(bit_array.from_string(text)))
+    <> ":"
+    <> text
+  }
+  let line = fn(line: work.LineId) {
+    field(contract.name_text(line.of))
+    <> field(contract.partition_text(line.partition))
+    <> int.to_string(line.seq)
+  }
+  contract.id(case work {
+    Deliver(Listener(name), of) ->
+      "canton:deliver:" <> field(contract.name_text(name)) <> line(of)
+    Deliver(Teller, of) -> "canton:tell:" <> line(of)
+    Fire(TimerId(of:, partition:, key:, armed_by:)) ->
+      "canton:timer:"
+      <> field(contract.name_text(of))
+      <> field(contract.partition_text(partition))
+      <> field(key)
+      <> field(contract.id_text(armed_by))
+  })
+}
+
+/// Every piece of work that could run now: each line that is the next
+/// one of its partition a reader has not delivered, and each due timer,
+/// except what is parked or waits for the clock. A part the store does not
+/// answer for is left out, and offered on a later call.
+pub fn pending(system: System) -> List(Work) {
+  let now = system.backend.now()
+  list.flat_map(system.members, fn(member) {
+    owners(member)
+    |> list.flat_map(fn(owner) {
+      let reader = Listener(member.name)
+      system.backend.heads(reader, owner, None, Facts(kinds(member, owner)))
+      |> result.unwrap([])
+      |> list.filter(fn(head: Head) { offered(head.track, now) })
+      |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
+    })
+  })
+}
+
+/// The owners a member hears facts of, each once.
+fn owners(member: Member) -> List(Name) {
+  list.map(member.heard, fn(heard) { heard.owner }) |> list.unique
+}
+
+/// The kinds and versions of `owner`'s facts a member hears.
+fn kinds(member: Member, owner: Name) -> List(#(String, Int)) {
+  list.filter_map(member.heard, fn(heard) {
+    case heard.owner == owner {
+      True -> Ok(#(heard.kind, heard.version))
+      False -> Error(Nil)
+    }
+  })
+}
+
+/// Whether work with this track is offered at `now`.
+fn offered(track: Option(Track), now: Timestamp) -> Bool {
+  case track {
+    None -> True
+    Some(Track(status: work.Open, retry_at: None, ..)) -> True
+    Some(Track(status: work.Open, retry_at: Some(at), ..)) ->
+      timestamp.compare(at, now) != order.Gt
+    Some(_) -> False
+  }
+}
+
+/// Perform one piece of work, if it is still pending.
+pub fn perform(system: System, work: Work) -> Done {
+  let now = system.backend.now()
+  case work {
+    Deliver(Listener(name) as reader, line) -> {
+      use member <- found(member(system, name))
+      let kinds = kinds(member, line.of)
+      use <- bool.guard(kinds == [], Stale)
+      let heads =
+        system.backend.heads(
+          reader,
+          line.of,
+          Some(line.partition),
+          Facts(kinds),
+        )
+      case heads {
+        Error(failure) -> store_failed(failure)
+        Ok([Head(line: stored, track:)]) if stored.id == line -> {
+          use <- bool.guard(!offered(track, now), Stale)
+          case stored.message {
+            backend.Fact(of:, kind:, version:, body:, ..) -> {
+              let answer =
+                member.hear(
+                  system.backend,
+                  id_of(work),
+                  Heard(of, kind, version),
+                  body,
+                )
+              conclude(system, work, track, answer, fn() {
+                system.backend.advance(reader, line)
+              })
+            }
+            _ -> Stale
+          }
+        }
+        Ok(_) -> Stale
+      }
+    }
+    _ -> Stale
+  }
+}
+
+fn member(system: System, name: Name) -> Result(Member, Nil) {
+  list.find(system.members, fn(member) { member.name == name })
+}
+
+fn found(member: Result(Member, Nil), then: fn(Member) -> Done) -> Done {
+  case member {
+    Ok(member) -> then(member)
+    Error(Nil) -> Stale
+  }
+}
+
+fn store_failed(failure: Failure) -> Done {
+  StoreFailed(case failure {
+    backend.LockNotTaken -> "the lock was not taken"
+    backend.StoreDown(reason) -> reason
+    backend.OutcomeUnknown(reason) -> reason
+    backend.TurnCrashed(reason) -> reason
+  })
+}
+
+/// What a relay or a timer does with an answer.
+type Disposition {
+  /// Done with it: the line moves on, the timer is spent.
+  Settle
+  /// Try it again later. `counted`: this try counts towards parking.
+  Again(why: Why, counted: Bool)
+  /// Set it aside for a person.
+  Park(why: Why)
+}
+
+/// The one rule, for deliveries and timers alike, from the receiver's
+/// answer, whether an answer is owed to whoever sent the work, and the
+/// counted tries before this one:
+///
+/// | answer                                      | owed  | then                          |
+/// | ------------------------------------------- | ----- | ----------------------------- |
+/// | `Applied`                                   | any   | settled                       |
+/// | `Refused`, `Conflict`                       | yes   | settled: the answer carries it |
+/// | `Refused`, `Conflict`                       | no    | parked at once                |
+/// | `NotWritten(Busy)`, `NotWritten(Unavailable)`, `Unknown` | any | tried again later, never parked |
+/// | `NotWritten(Deferred)`, `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
+///
+/// No answer is owed in this slice: asks are not routed yet.
+fn disposition(
+  answer: Answer(String),
+  owed owed: Bool,
+  counted counted: Int,
+  max_attempts max_attempts: Int,
+) -> Disposition {
+  case answer {
+    Applied -> Settle
+    Refused(_) | Conflict if owed -> Settle
+    Refused(refusal) -> Park(work.Refused(refusal))
+    Conflict -> Park(work.Conflict)
+    NotWritten(Busy as why) | NotWritten(Unavailable as why) ->
+      Again(work.NotWritten(why), counted: False)
+    Unknown(reason) -> Again(work.Unknown(reason), counted: False)
+    NotWritten(why) ->
+      case counted + 1 >= max_attempts {
+        True -> Park(work.NotWritten(why))
+        False -> Again(work.NotWritten(why), counted: True)
+      }
+  }
+}
+
+/// Act on an answer to a piece of work: settle it with `settle`, or
+/// record that it is to be tried again or parked.
+fn conclude(
+  system: System,
+  work: Work,
+  track: Option(Track),
+  answer: Answer(String),
+  settle: fn() -> Result(Nil, Failure),
+) -> Done {
+  let before = option.unwrap(track, Track(0, 0, None, None, work.Open))
+  let disposition =
+    disposition(
+      answer,
+      owed: False,
+      counted: before.counted,
+      max_attempts: system.options.max_attempts,
+    )
+  case disposition {
+    Settle ->
+      case settle() {
+        Ok(Nil) -> Settled
+        Error(failure) -> store_failed(failure)
+      }
+    Again(why, counted) -> {
+      let tries = before.tries + 1
+      let at = timestamp.add(system.backend.now(), pause(system.options, tries))
+      let counted = case counted {
+        True -> before.counted + 1
+        False -> before.counted
+      }
+      let track = Track(tries, counted, Some(at), Some(why), work.Open)
+      case system.backend.keep_track(work, track) {
+        Ok(Nil) -> Retrying(why, at)
+        Error(failure) -> store_failed(failure)
+      }
+    }
+    Park(why) -> park(system, work, before, why)
+  }
+}
+
+fn park(system: System, work: Work, before: Track, why: Why) -> Done {
+  let since = system.backend.now()
+  let counted = case why {
+    work.NotWritten(Busy) | work.NotWritten(Unavailable) | work.Unknown(_) ->
+      before.counted
+    _ -> before.counted + 1
+  }
+  let track =
+    Track(before.tries + 1, counted, None, Some(why), work.Parked(why, since))
+  case system.backend.keep_track(work, track) {
+    Ok(Nil) -> Parked(why)
+    Error(failure) -> store_failed(failure)
+  }
+}
+
+/// The pause before the try after `tries` tries: `pause`, doubled for
+/// each try after the first, never longer than `longest_pause`.
+fn pause(options: Options, tries: Int) -> Duration {
+  let longest = nanoseconds(options.longest_pause)
+  let grown =
+    list.fold(
+      list.repeat(Nil, int.max(tries - 1, 0)),
+      nanoseconds(options.pause),
+      fn(pause, _) { int.min(pause * 2, longest) },
+    )
+  duration.nanoseconds(int.min(grown, longest))
+}
+
+/// Perform pending work until nothing is pending, and say how many pieces
+/// were performed. Each piece is performed at most once per call: work
+/// that is tried again later waits for the backend's clock, which does not
+/// move inside a call unless something else moves it. So `settle` ends
+/// once the work the rules cause is finite: a cycle of facts is refused at
+/// start, but rules that tell each other forever are not detected.
+pub fn settle(system: System) -> Int {
+  settle_from(system, set.new(), 0)
+}
+
+fn settle_from(system: System, performed: Set(Work), count: Int) -> Int {
+  let next =
+    pending(system)
+    |> list.find(fn(work) { !set.contains(performed, work) })
+  case next {
+    Error(Nil) -> count
+    Ok(work) -> {
+      let _ = perform(system, work)
+      settle_from(system, set.insert(performed, work), count + 1)
+    }
+  }
+}
+
 @external(erlang, "canton_ffi", "unique")
 fn unique() -> Int
+
+@external(erlang, "canton_ffi", "rescue")
+fn rescue(work: fn() -> a) -> Result(a, String)
