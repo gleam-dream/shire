@@ -68,6 +68,9 @@ type Member {
     /// Run a fact it hears, of the body given, as its command under the
     /// id given. The answer's refusal is as its codec writes it.
     hear: fn(Backend, Id, Fact, String) -> Answer(String),
+    /// The partition a fact it hears, of the body given, is its command
+    /// of; nothing if the fact does not become a command.
+    heard_in: fn(Fact, String) -> Result(Partition, Nil),
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
     take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(String),
@@ -316,6 +319,22 @@ pub fn add(
           Ok(as_command) ->
             run(backend, id, fn() { as_command(body) }, turn.Plain)
         }
+      },
+      heard_in: fn(heard, body) {
+        list.find_map(hearings, fn(hearing) {
+          case hearing {
+            OnFact(of:, kind:, version:, as_command:)
+              if Fact(of, kind, version) == heard
+            -> Ok(as_command)
+            _ -> Error(Nil)
+          }
+        })
+        |> result.try(fn(as_command) {
+          case rescue(fn() { as_command(body) |> result.map(rules.key) }) {
+            Ok(Ok(partition)) -> Ok(partition)
+            _ -> Error(Nil)
+          }
+        })
       },
       take: fn(backend, id, version, body, arrival) {
         case version == inbox_version {
@@ -1290,6 +1309,417 @@ fn settle_from(
       settle_from(system, set.insert(performed, work), count + 1)
     }
   }
+}
+
+// The reconciliation.
+
+/// A read of what some partitions of a context hold, for an invariant to
+/// check: run each time it is looked at, never kept.
+pub opaque type View(a) {
+  View(look: fn() -> Result(a, Unseen))
+}
+
+/// Why a view could not be read: the context and partition whose read
+/// failed, and how.
+pub type Unseen {
+  Unseen(context: Name, partition: Partition, error: LoadError)
+}
+
+/// What `read` gives for each of `partitions` of a context, in that order:
+/// `system.read` for their states, `system.armed` for their timers, or any
+/// read of the same shape.
+pub fn view(
+  of ctx: Context(state, command, refusal),
+  partitions partitions: List(Partition),
+  by read: fn(Context(state, command, refusal), Partition) ->
+    Result(a, LoadError),
+) -> View(List(#(Partition, a))) {
+  View(look: fn() {
+    list.try_map(partitions, fn(partition) {
+      case read(ctx, partition) {
+        Ok(seen) -> Ok(#(partition, seen))
+        Error(error) -> Error(Unseen(ctx.rules.name, partition, error))
+      }
+    })
+  })
+}
+
+/// Two views read together, as one: for an invariant over two contexts,
+/// or over the states and the timers of one.
+pub fn both(first: View(a), second: View(b)) -> View(#(a, b)) {
+  View(look: fn() {
+    use a <- result.try(first.look())
+    use b <- result.map(second.look())
+    #(a, b)
+  })
+}
+
+/// Read a view now.
+pub fn look(view: View(a)) -> Result(a, Unseen) {
+  view.look()
+}
+
+/// One of a context's own invariants: a name, and a check of what a view
+/// reads that says each thing that is wrong, naming where.
+pub opaque type Invariant {
+  Invariant(name: String, check: fn() -> Result(List(String), Unseen))
+}
+
+/// An invariant named `name`: `check` is given what `over` reads and
+/// answers what is wrong, one text per thing, naming where (as `"order
+/// o1: paid, its hold not used"`); nothing when it holds.
+pub fn invariant(
+  named name: String,
+  over view: View(a),
+  check check: fn(a) -> List(String),
+) -> Invariant {
+  Invariant(name:, check: fn() { view.look() |> result.map(check) })
+}
+
+/// Check one invariant now: what it finds wrong, or that a state it reads
+/// cannot be read. A store that does not answer is the error.
+pub fn check(invariant: Invariant) -> Result(List(Violation), StoreError) {
+  case invariant.check() {
+    Ok(wrong) -> Ok(list.map(wrong, Broken(invariant.name, _)))
+    Error(Unseen(context:, partition:, error: storage.Unreadable(reason))) ->
+      Ok([StateUnreadable(context:, partition:, reason:)])
+    Error(Unseen(error: storage.LoadFailed(reason), ..)) ->
+      Error(StoreError(reason))
+  }
+}
+
+/// Something that fell through: each names exactly what, and where.
+pub type Violation {
+  /// `reader` is past `line`, which it reads, and no turn of it recorded
+  /// the line's delivery, and no person skipped it: the line is lost.
+  LineLost(reader: Name, line: LineId)
+  /// The calling context is past its call `call`, and its result's turn is
+  /// not recorded, and no person skipped it.
+  ResultLost(call: LineId)
+  /// The ask `ask` was delivered, its receiver's turn recorded, and no
+  /// answer line answers it.
+  Unanswered(ask: LineId)
+  /// More than one answer line, `answers`, answers the ask `ask`.
+  AnsweredTwice(ask: LineId, answers: List(LineId))
+  /// The answer line `answer` answers no ask its writer took: the line it
+  /// names is not an ask of the writer's partition, or the ask's delivery
+  /// is not recorded, or another turn than that delivery wrote it.
+  AnswerWithoutAsk(answer: LineId)
+  /// The timer instance `timer`, due at `due`, is armed past its due time
+  /// by more than the grace, and nobody set it aside.
+  TimerOverdue(timer: TimerId, due: Timestamp)
+  /// The timer instance `timer` is spent, and its firing is not recorded,
+  /// and no person skipped it.
+  TimerSpent(timer: TimerId)
+  /// `work` is recorded as skipped by a person, and it was not passed
+  /// over: its line is still its reader's next, or its timer still armed.
+  SkipNotPassed(work: Work)
+  /// A line nobody can read.
+  NobodyReads(line: Unrouted)
+  /// A state an invariant reads does not decode.
+  StateUnreadable(context: Name, partition: Partition, reason: String)
+  /// The invariant `invariant` does not hold: `detail` is what its check
+  /// said is wrong.
+  Broken(invariant: String, detail: String)
+}
+
+/// A piece of work that did not settle and is tried again once the clock
+/// reaches `again_at`: after `tries` tries, the last for `why`.
+pub type TryingWork {
+  TryingWork(
+    work: Work,
+    why: Option(Why),
+    tries: Int,
+    again_at: Option(Timestamp),
+  )
+}
+
+/// What the reconciliation found: what fell through, and apart from it
+/// the work with a person (parked or skipped) and the work being tried
+/// again, none of which is a violation.
+pub type Report {
+  Report(
+    violations: List(Violation),
+    parked: List(ParkedWork),
+    skipped: List(SkippedWork),
+    trying: List(TryingWork),
+  )
+}
+
+/// Check, reading only, that nothing fell through: every line a context
+/// reads and has passed has its turn recorded or was skipped by a person;
+/// every ask delivered has one answer, and every answer an ask; no timer
+/// is armed past its due time by more than `grace` unless set aside, and
+/// none was spent without its firing; nobody's skip left its work in
+/// place; every line has a reader; and every one of `invariants` holds.
+/// Work parked, skipped or being tried again is listed apart. A store that
+/// does not answer is the error.
+pub fn reconcile(
+  system: System,
+  grace: Duration,
+  invariants: List(Invariant),
+) -> Result(Report, StoreError) {
+  let now = system.backend.now()
+  use contents <- result.try(
+    list.try_map(system.members, fn(member) {
+      system.backend.contents(member.name, None)
+      |> result.map(fn(contents) { #(member, contents) })
+    })
+    |> result.map_error(store_error),
+  )
+  use lines <- result.try(
+    list.try_map(system.members, fn(reader) {
+      list.try_map(contents, fn(source) {
+        reader_checks(system, reader, source.0, source.1)
+      })
+      |> result.map(list.flatten)
+    })
+    |> result.map(list.flatten),
+  )
+  let violations = list.flat_map(lines, fn(found) { found.0 })
+  let trying = list.flat_map(lines, fn(found) { found.1 })
+  use asks <- result.try(ask_checks(system, contents))
+  use timers <- result.try(
+    list.try_map(contents, fn(one) {
+      timer_checks(system, one.0, one.1, now, grace)
+    })
+    |> result.map(list.flatten),
+  )
+  let timer_violations = list.flat_map(timers, fn(found) { found.0 })
+  let timer_trying = list.flat_map(timers, fn(found) { found.1 })
+  use unrouted <- result.try(unrouted(system))
+  use broken <- result.try(
+    list.try_map(invariants, check) |> result.map(list.flatten),
+  )
+  use parked <- result.try(parked(system))
+  use skipped <- result.map(skipped(system))
+  Report(
+    violations: list.flatten([
+      violations,
+      asks,
+      timer_violations,
+      list.map(unrouted, NobodyReads),
+      broken,
+    ]),
+    parked:,
+    skipped:,
+    trying: list.append(trying, timer_trying),
+  )
+}
+
+/// What `reader` reads of `source`: each line it passed with no outcome,
+/// each skip that left its line in place, and each head being tried again.
+fn reader_checks(
+  system: System,
+  reader: Member,
+  source: Member,
+  contents: List(backend.Contents),
+) -> Result(List(#(List(Violation), List(TryingWork))), StoreError) {
+  let reading = reading(reader, source.name)
+  use heads <- result.try(
+    system.backend.heads(reading, None) |> result.map_error(store_error),
+  )
+  let at =
+    list.map(heads, fn(head: Head) {
+      #(head.line.id.partition, head.line.id.seq)
+    })
+    |> dict.from_list
+  let of_heads =
+    list.map(heads, fn(head: Head) {
+      let work = backend.work_of(reader.name, head.line)
+      case head.track {
+        Some(Track(status: work.Skipped(..), ..)) -> #(
+          [SkipNotPassed(work)],
+          [],
+        )
+        Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
+          if tries > 0
+        -> #([], [TryingWork(work, last, tries, retry_at)])
+        _ -> #([], [])
+      }
+    })
+  use passed <- result.map(
+    list.flat_map(contents, fn(one) {
+      list.filter(one.lines, fn(line) {
+        backend.reads(reading, line.message)
+        && case dict.get(at, one.partition) {
+          Ok(next) -> line.id.seq < next
+          Error(Nil) -> True
+        }
+      })
+    })
+    |> list.try_map(fn(line) { outcome(system, reader, line) }),
+  )
+  [#(list.filter_map(passed, option.to_result(_, Nil)), []), ..of_heads]
+}
+
+/// The violation, if any, of a line `reader` passed: none when its
+/// delivery's turn is recorded, or a person skipped it.
+fn outcome(
+  system: System,
+  reader: Member,
+  line: backend.Stored,
+) -> Result(Option(Violation), StoreError) {
+  let work = backend.work_of(reader.name, line)
+  use track <- result.try(
+    system.backend.track(work) |> result.map_error(store_error),
+  )
+  let lost = case line.message {
+    backend.Call(..) -> ResultLost(line.id)
+    _ -> LineLost(reader.name, line.id)
+  }
+  case track {
+    Some(Track(status: work.Skipped(..), ..)) -> Ok(None)
+    _ -> {
+      let partition = case line.message {
+        backend.Fact(of:, kind:, version:, body:, ..) ->
+          reader.heard_in(Fact(of, kind, version), body)
+        backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
+          Ok(partition)
+        backend.Answer(ask:, ..) -> Ok(ask.partition)
+        backend.Call(..) -> Ok(line.id.partition)
+      }
+      case partition {
+        Error(Nil) -> Ok(Some(lost))
+        Ok(partition) ->
+          case system.backend.recorded(reader.name, partition, id_of(work)) {
+            Error(failure) -> Error(store_error(failure))
+            Ok(Some(_)) -> Ok(None)
+            Ok(None) -> Ok(Some(lost))
+          }
+      }
+    }
+  }
+}
+
+/// Each ask delivered with no answer or with more than one, and each
+/// answer that answers no ask its writer took.
+fn ask_checks(
+  system: System,
+  contents: List(#(Member, List(backend.Contents))),
+) -> Result(List(Violation), StoreError) {
+  let lines =
+    list.flat_map(contents, fn(one) {
+      list.flat_map(one.1, fn(partition) { partition.lines })
+    })
+  let by_id = list.map(lines, fn(line) { #(line.id, line) }) |> dict.from_list
+  let answers =
+    list.fold(list.reverse(lines), dict.new(), fn(answers, line) {
+      case line.message {
+        backend.Answer(ask:, ..) ->
+          dict.upsert(answers, ask, fn(found) {
+            [line.id, ..option.unwrap(found, [])]
+          })
+        _ -> answers
+      }
+    })
+  let names = list.map(system.members, fn(member) { member.name })
+  let delivered = fn(to: Name, partition: Partition, ask: LineId) {
+    system.backend.recorded(to, partition, id_of(Deliver(to, ask)))
+    |> result.map(option.is_some)
+    |> result.map_error(store_error)
+  }
+  list.try_map(lines, fn(line) {
+    case line.message {
+      backend.Ask(to:, partition:, ..) ->
+        case list.contains(names, to) {
+          False -> Ok([])
+          True -> {
+            use was <- result.map(delivered(to, partition, line.id))
+            case was, dict.get(answers, line.id) {
+              False, _ | True, Ok([_]) -> []
+              True, Ok([_, _, ..] as twice) -> [AnsweredTwice(line.id, twice)]
+              True, _ -> [Unanswered(line.id)]
+            }
+          }
+        }
+      backend.Answer(ask:, ..) -> {
+        let writer = line.id.of
+        let here = line.id.partition
+        case dict.get(by_id, ask) {
+          Ok(backend.Stored(message: backend.Ask(to:, partition:, ..), ..))
+            if to == writer && partition == here
+          -> {
+            use was <- result.map(delivered(writer, here, ask))
+            case was && line.cause == id_of(Deliver(writer, ask)) {
+              True -> []
+              False -> [AnswerWithoutAsk(line.id)]
+            }
+          }
+          _ -> Ok([AnswerWithoutAsk(line.id)])
+        }
+      }
+      _ -> Ok([])
+    }
+  })
+  |> result.map(list.flatten)
+}
+
+/// Each timer of a context's partitions armed past its due time by more
+/// than `grace` and not set aside, each spent without its firing, and
+/// each due one being tried again.
+fn timer_checks(
+  system: System,
+  member: Member,
+  contents: List(backend.Contents),
+  now: Timestamp,
+  grace: Duration,
+) -> Result(List(#(List(Violation), List(TryingWork))), StoreError) {
+  list.flat_map(contents, fn(one) {
+    list.map(one.timers, fn(timer) {
+      #(
+        TimerId(member.name, one.partition, timer.command, timer.generation),
+        timer,
+      )
+    })
+  })
+  |> list.try_map(fn(one) {
+    let #(id, timer) = one
+    let work = Fire(id)
+    let due = timestamp.compare(timer.due, now) != order.Gt
+    let late =
+      timestamp.compare(timestamp.add(timer.due, grace), now) == order.Lt
+    case timer.status {
+      backend.Disarmed -> Ok(#([], []))
+      backend.Armed if !due -> Ok(#([], []))
+      backend.Armed -> {
+        use track <- result.map(
+          system.backend.track(work) |> result.map_error(store_error),
+        )
+        let trying = case track {
+          Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
+            if tries > 0
+          -> [TryingWork(work, last, tries, retry_at)]
+          _ -> []
+        }
+        case track {
+          Some(Track(status: work.Parked(..), ..)) -> #([], [])
+          Some(Track(status: work.Skipped(..), ..)) -> #(
+            [SkipNotPassed(work)],
+            [],
+          )
+          _ if late -> #([TimerOverdue(id, timer.due)], trying)
+          _ -> #([], trying)
+        }
+      }
+      backend.Fired -> {
+        use track <- result.try(
+          system.backend.track(work) |> result.map_error(store_error),
+        )
+        case track {
+          Some(Track(status: work.Skipped(..), ..)) -> Ok(#([], []))
+          _ ->
+            case
+              system.backend.recorded(member.name, one.0.partition, id_of(work))
+            {
+              Error(failure) -> Error(store_error(failure))
+              Ok(Some(_)) -> Ok(#([], []))
+              Ok(None) -> Ok(#([TimerSpent(id)], []))
+            }
+        }
+      }
+    }
+  })
 }
 
 @external(erlang, "canton_ffi", "unique")
