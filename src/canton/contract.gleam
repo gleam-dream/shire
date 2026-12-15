@@ -10,6 +10,8 @@
 
 import gleam/bit_array
 import gleam/int
+import gleam/result
+import gleam/string
 
 /// A context's name. Two handles of one context carry the same name.
 pub opaque type Name {
@@ -92,6 +94,58 @@ pub fn id_key(id: Id) -> String {
       <> field(command)
       <> int.to_string(generation)
   }
+}
+
+/// Internal: the id whose key (`id_key`) is `key`, for a store that keeps
+/// ids by their keys.
+@internal
+pub fn id_from_key(key: String) -> Result(Id, Nil) {
+  let read = case key {
+    "id:" <> text -> Ok(Given(text))
+    "canton:delivery:" <> rest -> {
+      use #(reader, rest) <- result.try(take_field(rest))
+      use #(of, rest) <- result.try(take_field(rest))
+      use #(partition, rest) <- result.try(take_field(rest))
+      use seq <- result.map(int.parse(rest))
+      Delivery(Name(reader), Name(of), Partition(partition), seq)
+    }
+    "canton:call:" <> rest -> {
+      use #(of, rest) <- result.try(take_field(rest))
+      use #(partition, rest) <- result.try(take_field(rest))
+      use seq <- result.map(int.parse(rest))
+      Calling(Name(of), Partition(partition), seq)
+    }
+    "canton:firing:" <> rest -> {
+      use #(of, rest) <- result.try(take_field(rest))
+      use #(partition, rest) <- result.try(take_field(rest))
+      use #(command, rest) <- result.try(take_field(rest))
+      use generation <- result.map(int.parse(rest))
+      Firing(Name(of), Partition(partition), command, generation)
+    }
+    _ -> Error(Nil)
+  }
+  // Only a key written by `id_key`: one id, one key.
+  use id <- result.try(read)
+  case id_key(id) == key {
+    True -> Ok(id)
+    False -> Error(Nil)
+  }
+}
+
+/// The first field of a key, and the rest of it.
+fn take_field(text: String) -> Result(#(String, String), Nil) {
+  use #(size, rest) <- result.try(string.split_once(text, ":"))
+  use size <- result.try(int.parse(size))
+  let bytes = bit_array.from_string(rest)
+  use field <- result.try(bit_array.slice(bytes, 0, size))
+  use rest <- result.try(bit_array.slice(
+    bytes,
+    size,
+    bit_array.byte_size(bytes) - size,
+  ))
+  use field <- result.try(bit_array.to_string(field))
+  use rest <- result.map(bit_array.to_string(rest))
+  #(field, rest)
 }
 
 /// A text as a field of a key: its length in bytes, then itself, so the

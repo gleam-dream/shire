@@ -1,5 +1,6 @@
 import canton/contract.{type Partition, Codec, DecodeError}
 import gleam/int
+import gleam/list
 import gleam/result
 
 type Command {
@@ -74,4 +75,35 @@ pub fn a_topic_names_the_partition_a_fact_is_about_test() {
   assert contract.topic_version(topic) == 1
   assert contract.topic_name(topic) == contract.name("tabs")
   assert contract.topic_about(topic)(Add("t2", 1)) == contract.partition("t2")
+}
+
+pub fn an_id_is_read_back_from_its_key_test() {
+  let ids = [
+    contract.id("c1"),
+    contract.id(""),
+    contract.id("canton:call:1:a1:b7"),
+    contract.delivery_id(
+      reader: contract.name("x:y"),
+      of: contract.name("tabs"),
+      partition: contract.partition("t:1"),
+      seq: 12,
+    ),
+    contract.call_id(
+      of: contract.name("é"),
+      partition: contract.partition(""),
+      seq: 3,
+    ),
+    contract.firing_id(
+      of: contract.name("tabs"),
+      partition: contract.partition("t1"),
+      command: "remind|t1",
+      generation: 2,
+    ),
+  ]
+  list.each(ids, fn(id) {
+    assert contract.id_from_key(contract.id_key(id)) == Ok(id)
+  })
+  assert contract.id_from_key("nonsense") == Error(Nil)
+  assert contract.id_from_key("canton:call:3:abc") == Error(Nil)
+  assert contract.id_from_key("canton:call:9:abc1") == Error(Nil)
 }
