@@ -1,0 +1,19 @@
+# Install the hooks with `lefthook install` (lefthook is provided by the
+# flake devShell). Commit from inside the dev shell so `gleam` is on PATH.
+#
+# The pre-commit hook formats only STAGED files via `nix fmt` and re-stages
+# the results (stage_fixed: true), so a commit is always formatted; unstaged
+# hunks of a partially-staged file are left untouched. It then builds with
+# warnings as errors and runs the tests. The commands run in order.
+pre-commit:
+  piped: true
+  commands:
+    1_format:
+      # treefmt (via `nix fmt`) accepts explicit file paths; lefthook passes
+      # the staged files in {staged_files}.
+      run: nix fmt -- {staged_files}
+      stage_fixed: true
+    2_build:
+      run: gleam build --warnings-as-errors
+    3_test:
+      run: gleam test

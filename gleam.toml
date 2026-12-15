@@ -1,0 +1,13 @@
+name = "canton"
+version = "0.0.0"
+target = "erlang"
+gleam = ">= 1.18.0"
+licenses = ["Apache-2.0"]
+description = "Isolated contexts for Gleam: pure decide/evolve rules per partition, one transaction per command under a partition lock, a transactional outbox, timers, workflows and reconciliation, on Postgres or an in-memory twin for deterministic simulation testing."
+repository = { type = "github", user = "gleam-dream", repo = "canton" }
+
+[dependencies]
+gleam_stdlib = ">= 0.70.0 and < 2.0.0"
+
+[dev-dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"
