@@ -1,0 +1,1539 @@
+//// Deterministic simulation testing: a seeded scheduler that runs a
+//// system on the memory backend and its manual clock, with faults
+//// injected around the backend, and checks at the end that nothing fell
+//// through. A failure carries its seed and the trace of every choice and
+//// every fault, as data, and replays exactly from it.
+////
+//// ## Faults
+////
+//// The backend is a record of functions, so faults are a wrapper around
+//// any backend (`faulty`), with nothing in the core changed: a fault
+//// armed with `inject` is injected into the next operation it matches,
+//// and `injected` says which were. A turn can commit and lose its reply,
+//// or be refused before it writes; bookkeeping after a turn (a place, a
+//// timer's spending, a track) and every read can fail; and through
+//// `calls`, an outside call can be performed and its answer lost, crash
+//// after it was performed, or be performed twice.
+////
+//// ## A run
+////
+//// A `Scenario` is a system started on the backend the run gives, and a
+//// script: the outside world's inputs as data, commands sent with their
+//// ids, clock advances, and a person's retries and skips of parked work.
+//// The scheduler interleaves the script, in its order, with pending work
+//// in any order, and performs work twice, performs stale work, sends a
+//// command again under the same id, and moves the clock, so timers fire
+//// early or late against deliveries; and it injects faults at the rates
+//// given. Then the run quiesces: faults off, the rest of the script sent,
+//// the clock moved past every pause and deadline armed, and the pending
+//// work drained, until nothing waits; and the reconciliation and the
+//// scenario's checks run. Each step costs one of the budget, so a system
+//// that never settles ends the run as a `Runaway`.
+////
+//// ## Determinism
+////
+//// Every choice comes from the seed, through a generator written here, and
+//// is kept in the trace; the clock is the memory backend's manual clock;
+//// nothing reads the wall clock, sleeps, spawns, or depends on the order
+//// of an unordered structure. The same seed gives the same trace, and
+//// `replay` reruns a failed run's trace exactly.
+
+import canton.{
+  type Answer, Applied, Conflict, Crashed, NotWritten, Refused, Unknown,
+}
+import canton/backend.{type Backend, Backend, LockNotTaken, StoreDown}
+import canton/contract.{type Id, type Name, type Partition, Uncertain}
+import canton/memory
+import canton/system.{
+  type Context, type Invariant, type ParkedWork, type StoreError, type System,
+  type TryingWork, type Unseen, type View, type Violation,
+}
+import canton/work.{type LineId, type Work}
+import gleam/bool
+import gleam/dict.{type Dict}
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/order
+import gleam/result
+import gleam/set.{type Set}
+import gleam/string
+import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
+
+// Faults.
+
+/// A backend operation other than a turn that a fault can fail.
+pub type Operation {
+  Heads
+  Advance
+  Line
+  Due
+  Spend
+  Track
+  KeepTrack
+  PassOver
+  SetAside
+  Unread
+  Recorded
+  Contents
+}
+
+/// One fault, injected into the next operation it matches.
+pub type Fault {
+  /// The next turn commits, and its reply is lost: it answers that its
+  /// outcome is unknown.
+  LoseReply
+  /// The next turn is refused before it writes anything: the partition's
+  /// lock is not taken (`busy`), or else the store does not answer.
+  RefuseTurn(busy: Bool)
+  /// The next `operation` fails before it writes anything, as a store
+  /// that does not answer: after a turn, it is a crash between the turn
+  /// and its bookkeeping.
+  Fail(operation: Operation)
+  /// The next outside call is performed, and its answer lost: it answers
+  /// uncertain.
+  AnswerUncertain
+  /// The next outside call is performed, and what performs it crashes
+  /// before it answers. Taken only on a call none of whose tries counted
+  /// yet, so injected crashes alone never park a call.
+  CrashAfterPerforming
+  /// The next outside call is performed twice, and answers as the second
+  /// time.
+  PerformTwice
+}
+
+/// The hand that injects faults into a backend wrapped by `faulty`.
+pub opaque type Faulty {
+  Faulty(cell: Cell, inner: Backend)
+}
+
+type Cell
+
+/// What the hand holds: the faults armed, those injected, and each call
+/// performed after its result was recorded.
+type Hand {
+  Hand(armed: List(Fault), injected: List(Fault), again: List(LineId))
+}
+
+/// A backend that behaves as `backend` except for the faults armed in it
+/// through the hand it comes with. Only the process that wraps it may use
+/// it; `close` lets the hand go.
+pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
+  let faulty = Faulty(new_cell(Hand([], [], [])), backend)
+  let wrapped =
+    Backend(
+      native: backend.native,
+      now: backend.now,
+      turn: fn(context, partition, work) {
+        case take(faulty, is_turn) {
+          Some(LoseReply) ->
+            case backend.turn(context, partition, work) {
+              Ok(_) -> Error(backend.OutcomeUnknown(lost_reply))
+              Error(failure) -> Error(failure)
+            }
+          Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)
+          Some(_) -> Error(StoreDown(injected_failure))
+          None -> backend.turn(context, partition, work)
+        }
+      },
+      query: backend.query,
+      recorded: fn(context, partition, id) {
+        fails(faulty, Recorded, fn() {
+          backend.recorded(context, partition, id)
+        })
+      },
+      heads: fn(reading, partition) {
+        fails(faulty, Heads, fn() { backend.heads(reading, partition) })
+      },
+      advance: fn(reader, line) {
+        fails(faulty, Advance, fn() { backend.advance(reader, line) })
+      },
+      line: fn(id) { fails(faulty, Line, fn() { backend.line(id) }) },
+      due: fn(context, at) {
+        fails(faulty, Due, fn() { backend.due(context, at) })
+      },
+      spend: fn(timer) { fails(faulty, Spend, fn() { backend.spend(timer) }) },
+      track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
+      keep_track: fn(work, track) {
+        fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })
+      },
+      pass_over: fn(work, track) {
+        fails(faulty, PassOver, fn() { backend.pass_over(work, track) })
+      },
+      set_aside: fn() { fails(faulty, SetAside, backend.set_aside) },
+      unread: fn(source, readers) {
+        fails(faulty, Unread, fn() { backend.unread(source, readers) })
+      },
+      contents: fn(context, partition) {
+        fails(faulty, Contents, fn() { backend.contents(context, partition) })
+      },
+    )
+  #(wrapped, faulty)
+}
+
+/// `run`, unless a fault armed fails `operation` first.
+fn fails(
+  faulty: Faulty,
+  operation: Operation,
+  run: fn() -> Result(a, backend.Failure),
+) -> Result(a, backend.Failure) {
+  case take(faulty, fn(fault) { fault == Fail(operation) }) {
+    Some(_) -> Error(StoreDown(injected_failure))
+    None -> run()
+  }
+}
+
+const injected_failure = "injected: the store did not answer"
+
+const lost_reply = "injected: the commit's reply was lost"
+
+fn is_turn(fault: Fault) -> Bool {
+  case fault {
+    LoseReply | RefuseTurn(..) -> True
+    _ -> False
+  }
+}
+
+/// Arm `faults`, each for the next operation it matches, after those
+/// armed already.
+pub fn inject(faulty: Faulty, faults: List(Fault)) -> Nil {
+  let hand = cell_get(faulty.cell)
+  cell_set(faulty.cell, Hand(..hand, armed: list.append(hand.armed, faults)))
+}
+
+/// The faults injected since the last call, in the order they were
+/// injected. Those armed and not injected are dropped.
+pub fn injected(faulty: Faulty) -> List(Fault) {
+  let hand = cell_get(faulty.cell)
+  cell_set(faulty.cell, Hand(..hand, armed: [], injected: []))
+  list.reverse(hand.injected)
+}
+
+/// The calls performed, since the last call, after their result was
+/// recorded.
+fn performed_again(faulty: Faulty) -> List(LineId) {
+  let hand = cell_get(faulty.cell)
+  cell_set(faulty.cell, Hand(..hand, again: []))
+  list.reverse(hand.again)
+}
+
+/// Let the hand go. The wrapped backend must not be used after.
+pub fn close(faulty: Faulty) -> Nil {
+  cell_drop(faulty.cell)
+}
+
+/// Take the first armed fault that `matches`, as injected.
+fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
+  let hand = cell_get(faulty.cell)
+  case list.split_while(hand.armed, fn(fault) { !matches(fault) }) {
+    #(_, []) -> None
+    #(before, [fault, ..after]) -> {
+      cell_set(
+        faulty.cell,
+        Hand(..hand, armed: list.append(before, after), injected: [
+          fault,
+          ..hand.injected
+        ]),
+      )
+      Some(fault)
+    }
+  }
+}
+
+/// The system with its outside calls performed through the hand: an
+/// answer lost, a crash after performing, a call performed twice. A call
+/// performed after its result was recorded, which the system never
+/// should do, is noted for the run that holds the hand.
+pub fn calls(system: System, faulty: Faulty) -> System {
+  system.around_calls(system, fn(_outside, call, perform) {
+    let inner = faulty.inner
+    let id = system.id_of(work.Perform(call))
+    case inner.recorded(call.of, call.partition, id) {
+      Ok(Some(_)) -> {
+        let hand = cell_get(faulty.cell)
+        cell_set(faulty.cell, Hand(..hand, again: [call, ..hand.again]))
+      }
+      _ -> Nil
+    }
+    let uncounted = case inner.track(work.Perform(call)) {
+      Ok(Some(track)) -> track.counted == 0
+      _ -> True
+    }
+    let fault =
+      take(faulty, fn(fault) {
+        case fault {
+          AnswerUncertain | PerformTwice -> True
+          CrashAfterPerforming -> uncounted
+          _ -> False
+        }
+      })
+    case fault {
+      Some(AnswerUncertain) -> {
+        let _ = perform()
+        Ok(Error(Uncertain("injected: the answer was lost")))
+      }
+      Some(CrashAfterPerforming) -> {
+        let _ = perform()
+        Error(Crashed("injected: crashed after performing"))
+      }
+      Some(_) -> {
+        let _ = perform()
+        perform()
+      }
+      None -> perform()
+    }
+  })
+}
+
+// Rates.
+
+/// How often each kind of fault is injected: the chance, in percent, that
+/// a step arms one of the kind.
+pub type Faults {
+  Faults(
+    /// A turn's reply lost after it committed.
+    lost_replies: Int,
+    /// A turn refused before it writes: busy, or the store down.
+    refused_turns: Int,
+    /// Bookkeeping after a turn fails: a place, a timer's spending, a
+    /// track.
+    bookkeeping: Int,
+    /// A read fails.
+    reads: Int,
+    /// An outside call answers uncertain, crashes after performing, or is
+    /// performed twice.
+    outside: Int,
+  )
+}
+
+/// No fault at all.
+pub fn no_faults() -> Faults {
+  Faults(
+    lost_replies: 0,
+    refused_turns: 0,
+    bookkeeping: 0,
+    reads: 0,
+    outside: 0,
+  )
+}
+
+/// Every kind of fault, often.
+pub fn every_fault() -> Faults {
+  Faults(
+    lost_replies: 10,
+    refused_turns: 10,
+    bookkeeping: 10,
+    reads: 10,
+    outside: 20,
+  )
+}
+
+// The script.
+
+/// One input from the outside world.
+pub opaque type Input {
+  /// A command sent to `context`'s partition by `sender`, under `id` or,
+  /// when a person insists past a refusal, a fresh id after it.
+  Send(
+    context: Name,
+    partition: Result(Partition, Nil),
+    id: String,
+    sender: Sender,
+    send: fn(Id) -> Answer(String),
+  )
+  /// The clock moves on.
+  Move(by: Duration)
+  /// A person retries one piece of parked work.
+  RetryParked
+  /// A person skips one piece of parked work.
+  SkipParked(by: String, because: String)
+}
+
+/// Who sends a command, and what they do with its answer.
+type Sender {
+  /// Sends again, under the same id, until the answer is certain: told
+  /// nothing was written, or that the outcome is not known. A refusal is
+  /// final.
+  Keeps
+  /// The same, except that told nothing was written, it may give up.
+  MayGiveUp
+  /// Sends until it is applied: refused, sends again under a fresh id.
+  Insists
+}
+
+/// A caller sends `command` under the id `id`, and again under the same
+/// id, later, until its answer is certain: told nothing was written, or
+/// that the outcome is not known. A refusal is final.
+pub fn send(
+  ctx: Context(state, command, refusal),
+  id: String,
+  command: command,
+) -> Input {
+  sending(ctx, id, command, Keeps)
+}
+
+/// A caller who sends as `send` does, except that told nothing was
+/// written, it may give up: whatever it gave up on must never be written.
+pub fn attempt(
+  ctx: Context(state, command, refusal),
+  id: String,
+  command: command,
+) -> Input {
+  sending(ctx, id, command, MayGiveUp)
+}
+
+/// A person sends `command` until it is applied: refused, they send it
+/// again later under a fresh id (`id`, then `id~2`, `id~3`, ...), as one
+/// who acts when the work is theirs. They never give up.
+pub fn insist(
+  ctx: Context(state, command, refusal),
+  id: String,
+  command: command,
+) -> Input {
+  sending(ctx, id, command, Insists)
+}
+
+fn sending(
+  ctx: Context(state, command, refusal),
+  id: String,
+  command: command,
+  sender: Sender,
+) -> Input {
+  let #(context, partition) = system.address(ctx, command)
+  Send(context:, partition:, id:, sender:, send: fn(id) {
+    system.send(ctx, id, command) |> written
+  })
+}
+
+/// The clock moves on by `by`.
+pub fn advance(by by: Duration) -> Input {
+  Move(by:)
+}
+
+/// A person retries one piece of the work parked then, if there is any.
+pub fn retry_parked() -> Input {
+  RetryParked
+}
+
+/// A person skips one piece of the work parked then, if there is any.
+pub fn skip_parked(by by: String, because because: String) -> Input {
+  SkipParked(by:, because:)
+}
+
+fn written(answer: Answer(refusal)) -> Answer(String) {
+  case answer {
+    Applied -> Applied
+    Refused(refusal) -> Refused(string.inspect(refusal))
+    Conflict -> Conflict
+    NotWritten(why) -> NotWritten(why)
+    Unknown(why) -> Unknown(why)
+  }
+}
+
+// The scenario.
+
+/// A system to simulate, its script, and what is checked of it.
+pub opaque type Scenario {
+  Scenario(
+    system: System,
+    script: List(Input),
+    always: List(Invariant),
+    finally: List(Invariant),
+    watches: List(Watch),
+    expected: fn(ParkedWork) -> Bool,
+    same: Option(fn() -> Result(String, Unseen)),
+  )
+}
+
+/// A check between what a view read at one step and what it reads at the
+/// next.
+type Watch {
+  Watch(name: String, next: fn() -> Result(#(List(String), Watch), Unseen))
+}
+
+/// A system started on the backend a run gives, and its script. Nothing
+/// is expected parked at the end, and nothing else is checked until
+/// added.
+pub fn scenario(system: System, script: List(Input)) -> Scenario {
+  Scenario(
+    system:,
+    script:,
+    always: [],
+    finally: [],
+    watches: [],
+    expected: fn(_) { False },
+    same: None,
+  )
+}
+
+/// An invariant that holds after every step, faults and all, and at the
+/// end.
+pub fn always(scenario: Scenario, invariant: Invariant) -> Scenario {
+  Scenario(..scenario, always: list.append(scenario.always, [invariant]))
+}
+
+/// An invariant that holds at the end, once the run quiesced: that every
+/// order ended, say.
+pub fn finally(scenario: Scenario, invariant: Invariant) -> Scenario {
+  Scenario(..scenario, finally: list.append(scenario.finally, [invariant]))
+}
+
+/// A check of how what `view` reads may change from one step to the next:
+/// `check` is given it before and after, and says what is wrong.
+pub fn between_steps(
+  scenario: Scenario,
+  named name: String,
+  over view: View(a),
+  check check: fn(a, a) -> List(String),
+) -> Scenario {
+  let watch = watching(name, view, check, None)
+  Scenario(..scenario, watches: list.append(scenario.watches, [watch]))
+}
+
+fn watching(
+  name: String,
+  view: View(a),
+  check: fn(a, a) -> List(String),
+  before: Option(a),
+) -> Watch {
+  Watch(name:, next: fn() {
+    use now <- result.map(system.look(view))
+    let wrong = case before {
+      None -> []
+      Some(before) -> check(before, now)
+    }
+    #(wrong, watching(name, view, check, Some(now)))
+  })
+}
+
+/// The work parked at the end that the script expects: anything else
+/// parked then fails the run.
+pub fn expect_parked(
+  scenario: Scenario,
+  expected: fn(ParkedWork) -> Bool,
+) -> Scenario {
+  Scenario(..scenario, expected:)
+}
+
+/// Declare the scenario insensitive to order: at the end, what `view`
+/// reads equals what it reads after a run of the same script in order,
+/// without faults, each input followed by all the work it causes. The run
+/// in order sends no command a caller of this run gave up on, and takes
+/// no person's retry or skip.
+pub fn order_insensitive(scenario: Scenario, view: View(a)) -> Scenario {
+  Scenario(
+    ..scenario,
+    same: Some(fn() { system.look(view) |> result.map(string.inspect) }),
+  )
+}
+
+// Traces and outcomes.
+
+/// One step of a run: what the scheduler did, the faults it armed, and
+/// those injected.
+pub type Step {
+  Step(action: Action, armed: List(Fault), injected: List(Fault))
+}
+
+/// What the scheduler did in one step.
+pub type Action {
+  /// The script's input `index`, counted from 0, in the script's order. A
+  /// caller's send gives up if told nothing was written when `gives_up`;
+  /// a person's retry or skip takes `parked`, if anything was parked.
+  Input(index: Int, gives_up: Bool, parked: Option(Work))
+  /// Perform a piece of pending work.
+  Perform(work: Work)
+  /// Perform again a piece of work seen pending before: done, stale, or
+  /// still pending.
+  Again(work: Work)
+  /// Send again a command whose outcome is not known yet, or that a
+  /// person insists on, as the caller would.
+  Resend(index: Int, gives_up: Bool)
+  /// Send again, under the same id, a command already answered: it must
+  /// answer as the first time.
+  Repeat(index: Int)
+  /// Move the clock on.
+  Tick(by: Duration)
+}
+
+/// Why a run failed.
+pub type Problem {
+  /// The reconciliation, or an invariant, found it.
+  Violated(violation: Violation)
+  /// A check between steps found it.
+  Changed(check: String, detail: String)
+  /// Work parked at the end that the script did not expect.
+  ParkedAtEnd(parked: ParkedWork)
+  /// Work still tried again at the end, with faults off and the clock past
+  /// every pause.
+  TryingAtEnd(trying: TryingWork)
+  /// A command whose outcome its sender never learned.
+  NeverAnswered(context: Name, id: String)
+  /// A caller was told nothing was written, gave up, and it was written.
+  WrittenThoughNotWritten(context: Name, id: String)
+  /// A caller was told `told`, and the record of its id says otherwise.
+  NotAsTold(context: Name, id: String, told: Answer(String))
+  /// The same command, sent again under the same id, answered otherwise.
+  AnsweredOtherwise(
+    context: Name,
+    id: String,
+    first: Answer(String),
+    again: Answer(String),
+  )
+  /// A command was answered as a conflict, though its id was only ever
+  /// used for it.
+  Conflicted(context: Name, id: String)
+  /// An outside call was performed after its result was recorded.
+  PerformedAfterResult(call: LineId)
+  /// The end differs from that of the run of the same script in order.
+  NotAsInOrder(in_order: String, simulated: String)
+  /// The steps ran out before the run quiesced.
+  Runaway(budget: Int)
+  /// The store did not answer a read the run needs, with faults off.
+  StoreFailed(error: StoreError)
+  /// A view could not be read.
+  Unreadable(unseen: Unseen)
+}
+
+/// A run that passed.
+pub type Passed {
+  Passed(
+    seed: Int,
+    /// The steps taken, the quiescence's included.
+    steps: Int,
+    /// The faults injected.
+    injected: Int,
+    /// The work parked at the end, as the script expected.
+    parked: Int,
+    /// Every choice and fault of the run, in order.
+    trace: List(Step),
+  )
+}
+
+/// A run that failed: how to run it again, at which step it failed, what
+/// failed, and every choice and fault up to then.
+pub type Failed {
+  Failed(
+    seed: Int,
+    faults: Faults,
+    budget: Int,
+    /// The steps taken when it failed, the quiescence's included.
+    step: Int,
+    problems: List(Problem),
+    trace: List(Step),
+  )
+}
+
+/// One line that says what failed and how to run it again.
+pub fn describe(failed: Failed) -> String {
+  let first = case failed.problems {
+    [problem, ..] -> string.inspect(problem)
+    [] -> "nothing"
+  }
+  "seed "
+  <> int.to_string(failed.seed)
+  <> " failed at step "
+  <> int.to_string(failed.step)
+  <> " of "
+  <> int.to_string(list.length(failed.trace))
+  <> " scheduled: "
+  <> first
+  <> "; run it again with simulation.run(build, seed: "
+  <> int.to_string(failed.seed)
+  <> ", faults: "
+  <> string.inspect(failed.faults)
+  <> ", budget: "
+  <> int.to_string(failed.budget)
+  <> ")"
+}
+
+// Running.
+
+/// Run a scenario once: `build` starts its system on the backend given
+/// and gives its script; `seed` makes every choice; `faults` says how
+/// often each fault is injected; `budget` bounds the steps.
+pub fn run(
+  build: fn(Backend) -> Scenario,
+  seed seed: Int,
+  faults faults: Faults,
+  budget budget: Int,
+) -> Result(Passed, Failed) {
+  execute(build, seed, faults, budget, Seeded(random(seed)))
+}
+
+/// Run a failed run again, making exactly the choices and injecting
+/// exactly the faults its trace holds, then quiescing as any run does.
+pub fn replay(
+  build: fn(Backend) -> Scenario,
+  failed: Failed,
+) -> Result(Passed, Failed) {
+  execute(
+    build,
+    failed.seed,
+    failed.faults,
+    failed.budget,
+    Replaying(failed.trace),
+  )
+}
+
+/// Run a scenario with each of `seeds`, until one fails: how many passed,
+/// or the first that failed.
+pub fn check(
+  build: fn(Backend) -> Scenario,
+  seeds seeds: List(Int),
+  faults faults: Faults,
+  budget budget: Int,
+) -> Result(Int, Failed) {
+  list.try_fold(seeds, 0, fn(passed, seed) {
+    run(build, seed:, faults:, budget:) |> result.map(fn(_) { passed + 1 })
+  })
+}
+
+/// Make a failed run smaller while it still fails: drop every fault, then
+/// the steps after the one it failed at, then halves of what is left of
+/// its trace, then each fault on its own. A bonus for reading a failure;
+/// the result replays as any failure does.
+pub fn shrink(build: fn(Backend) -> Scenario, failed: Failed) -> Failed {
+  let attempt = fn(failed: Failed, trace: List(Step)) {
+    case replay(build, Failed(..failed, trace:)) {
+      Error(smaller) -> smaller
+      Ok(_) -> failed
+    }
+  }
+  let failed =
+    attempt(
+      failed,
+      list.map(failed.trace, fn(step) { Step(..step, armed: [], injected: []) }),
+    )
+  let failed = shorter(failed, list.length(failed.trace) / 2, attempt)
+  list.index_fold(failed.trace, failed, fn(failed, step, index) {
+    case step.armed {
+      [] -> failed
+      _ ->
+        case list.length(failed.trace) > index {
+          False -> failed
+          True ->
+            attempt(
+              failed,
+              list.index_map(failed.trace, fn(one, at) {
+                case at == index {
+                  True -> Step(..one, armed: [], injected: [])
+                  False -> one
+                }
+              }),
+            )
+        }
+    }
+  })
+}
+
+fn shorter(
+  failed: Failed,
+  drop: Int,
+  attempt: fn(Failed, List(Step)) -> Failed,
+) -> Failed {
+  case drop {
+    0 -> failed
+    _ -> {
+      let length = list.length(failed.trace)
+      let smaller = attempt(failed, list.take(failed.trace, length - drop))
+      case list.length(smaller.trace) < length {
+        True -> shorter(smaller, list.length(smaller.trace) / 2, attempt)
+        False -> shorter(failed, drop / 2, attempt)
+      }
+    }
+  }
+}
+
+/// Where the choices come from: the seed, or a trace being replayed.
+type Source {
+  Seeded(Random)
+  Replaying(List(Step))
+}
+
+/// What a run holds that does not change.
+type Sim {
+  Sim(
+    system: System,
+    inner: Backend,
+    clock: memory.Clock,
+    faulty: Faulty,
+    scenario: Scenario,
+    script: Dict(Int, Input),
+    inputs: Int,
+    faults: Faults,
+    budget: Int,
+  )
+}
+
+/// What a run has done so far.
+type State {
+  State(
+    /// The steps taken, of the budget.
+    steps: Int,
+    /// The script's next input.
+    next: Int,
+    /// The steps scheduled, the last first.
+    trace: List(Step),
+    /// Commands whose sender is to send them again, by the script's
+    /// input.
+    outstanding: List(#(Int, Owed)),
+    /// The commands answered for good, the last first.
+    told: List(Told),
+    /// Work seen pending, the last seen first, without repeats.
+    seen: List(Work),
+    watches: List(Watch),
+    /// The faults injected.
+    injected: Int,
+  )
+}
+
+/// A command its sender is to send again: under the id of `attempt`,
+/// and whether an earlier send of that id may have been written, which
+/// keeps its sender from giving up on it.
+type Owed {
+  Owed(attempt: Int, in_doubt: Bool)
+}
+
+/// The outcome a sender took as final, of an input's attempt.
+type Told {
+  Told(index: Int, id: String, answer: Answer(String))
+}
+
+type Stop =
+  #(State, List(Problem))
+
+/// The first time the clock of every run reads.
+fn t0() -> Timestamp {
+  timestamp.from_unix_seconds(1_700_000_000)
+}
+
+/// How many times the quiescence moves the clock to the next pause or
+/// deadline.
+const rounds = 40
+
+/// How much work seen pending a run remembers to perform again.
+const remembered = 64
+
+fn execute(
+  build: fn(Backend) -> Scenario,
+  seed: Int,
+  faults: Faults,
+  budget: Int,
+  source: Source,
+) -> Result(Passed, Failed) {
+  let #(sim, state) = begin(build, faults, budget)
+  let ran = {
+    use state <- result.try(chaos(sim, state, source))
+    use state <- result.try(quiesce(sim, state))
+    end(sim, state, build)
+  }
+  let parked = case ran, system.parked(sim.system) {
+    Ok(_), Ok(parked) -> list.length(parked)
+    _, _ -> 0
+  }
+  finish(sim)
+  case ran {
+    Ok(state) ->
+      Ok(Passed(
+        seed:,
+        steps: state.steps,
+        injected: state.injected,
+        parked:,
+        trace: list.reverse(state.trace),
+      ))
+    Error(#(state, problems)) ->
+      Error(Failed(
+        seed:,
+        faults:,
+        budget:,
+        step: state.steps,
+        problems:,
+        trace: list.reverse(state.trace),
+      ))
+  }
+}
+
+fn begin(
+  build: fn(Backend) -> Scenario,
+  faults: Faults,
+  budget: Int,
+) -> #(Sim, State) {
+  let clock = memory.clock(at: t0())
+  let inner = memory.backend(clock)
+  let #(wrapped, faulty) = faulty(inner)
+  let scenario = build(wrapped)
+  let sim =
+    Sim(
+      system: calls(scenario.system, faulty),
+      inner:,
+      clock:,
+      faulty:,
+      scenario:,
+      script: list.index_map(scenario.script, fn(input, index) {
+        #(index, input)
+      })
+        |> dict.from_list,
+      inputs: list.length(scenario.script),
+      faults:,
+      budget:,
+    )
+  #(sim, State(0, 0, [], [], [], [], scenario.watches, 0))
+}
+
+fn finish(sim: Sim) -> Nil {
+  let _ = memory.stop(sim.inner)
+  close(sim.faulty)
+}
+
+// The scheduled part, with faults.
+
+fn chaos(sim: Sim, state: State, source: Source) -> Result(State, Stop) {
+  case source {
+    Replaying([]) -> Ok(state)
+    Replaying([step, ..rest]) -> {
+      use state <- result.try(take_step(sim, state, step.action, step.armed))
+      chaos(sim, state, Replaying(rest))
+    }
+    Seeded(random) -> {
+      use <- bool.guard(
+        state.steps >= sim.budget,
+        Error(#(state, [Runaway(sim.budget)])),
+      )
+      use pending <- result.try(listed(state, system.pending(sim.system)))
+      let state = State(..state, seen: remember(state.seen, pending))
+      case state.next >= sim.inputs && pending == [] {
+        True -> Ok(state)
+        False -> {
+          use #(action, random) <- result.try(choose(
+            sim,
+            state,
+            pending,
+            random,
+          ))
+          let #(armed, random) = arm(sim.faults, random)
+          use state <- result.try(take_step(sim, state, action, armed))
+          chaos(sim, state, Seeded(random))
+        }
+      }
+    }
+  }
+}
+
+fn listed(state: State, listing: Result(a, StoreError)) -> Result(a, Stop) {
+  result.map_error(listing, fn(error) { #(state, [StoreFailed(error)]) })
+}
+
+fn remember(seen: List(Work), pending: List(Work)) -> List(Work) {
+  list.fold(pending, seen, fn(seen, work) {
+    case list.contains(seen, work) {
+      True -> seen
+      False -> [work, ..seen]
+    }
+  })
+  |> list.take(remembered)
+}
+
+/// The next action, by weight among those possible now.
+fn choose(
+  sim: Sim,
+  state: State,
+  pending: List(Work),
+  random: Random,
+) -> Result(#(Action, Random), Stop) {
+  let scripted = state.next < sim.inputs
+  let told = list.filter(state.told, fn(told) { repeatable(told.answer) })
+  let kinds =
+    [
+      #(4, scripted, "input"),
+      #(8, pending != [], "perform"),
+      #(1, state.seen != [], "again"),
+      #(2, state.outstanding != [], "resend"),
+      #(1, told != [], "repeat"),
+      #(1, scripted, "tick"),
+    ]
+    |> list.filter_map(fn(kind) {
+      case kind.1 {
+        True -> Ok(#(kind.0, kind.2))
+        False -> Error(Nil)
+      }
+    })
+  let #(kind, random) = weighted(random, kinds)
+  case kind {
+    "input" -> {
+      let #(gives_up, random) = below(random, 3)
+      case dict.get(sim.script, state.next) {
+        Ok(RetryParked) | Ok(SkipParked(..)) -> {
+          use parked <- result.map(listed(state, system.parked(sim.system)))
+          case parked {
+            [] -> #(Input(state.next, False, None), random)
+            _ -> {
+              let #(one, random) = pick(random, parked)
+              #(Input(state.next, False, Some(one.work)), random)
+            }
+          }
+        }
+        _ -> Ok(#(Input(state.next, gives_up == 0, None), random))
+      }
+    }
+    "perform" -> {
+      let #(work, random) = pick(random, pending)
+      Ok(#(Perform(work), random))
+    }
+    "again" -> {
+      let #(work, random) = pick(random, state.seen)
+      Ok(#(Again(work), random))
+    }
+    "resend" -> {
+      let #(one, random) = pick(random, state.outstanding)
+      let #(gives_up, random) = below(random, 3)
+      Ok(#(Resend(one.0, gives_up == 0), random))
+    }
+    "repeat" -> {
+      let #(one, random) = pick(random, told)
+      Ok(#(Repeat(one.index), random))
+    }
+    _ -> {
+      let #(by, random) = pick(random, ticks())
+      Ok(#(Tick(by), random))
+    }
+  }
+}
+
+fn ticks() -> List(Duration) {
+  [
+    duration.seconds(1),
+    duration.seconds(10),
+    duration.minutes(1),
+    duration.minutes(5),
+    duration.minutes(30),
+    duration.hours(2),
+    duration.hours(50),
+  ]
+}
+
+/// Whether an answer taken as final can be asked for again and must
+/// come back the same.
+fn repeatable(answer: Answer(String)) -> Bool {
+  case answer {
+    Applied | Refused(_) -> True
+    _ -> False
+  }
+}
+
+/// The faults one step arms, by the rates.
+fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
+  let kinds = [
+    #(faults.lost_replies, [LoseReply]),
+    #(faults.refused_turns, [RefuseTurn(True), RefuseTurn(False)]),
+    #(faults.bookkeeping, [Fail(Advance), Fail(Spend), Fail(KeepTrack)]),
+    #(faults.reads, [
+      Fail(Heads),
+      Fail(Line),
+      Fail(Due),
+      Fail(Track),
+      Fail(Recorded),
+      Fail(SetAside),
+      Fail(PassOver),
+    ]),
+    #(faults.outside, [AnswerUncertain, CrashAfterPerforming, PerformTwice]),
+  ]
+  list.fold(kinds, #([], random), fn(acc, kind) {
+    let #(armed, random) = acc
+    let #(roll, random) = below(random, 100)
+    case roll < kind.0 {
+      False -> #(armed, random)
+      True -> {
+        let #(fault, random) = pick(random, kind.1)
+        #(list.append(armed, [fault]), random)
+      }
+    }
+  })
+}
+
+/// Take one step: arm its faults, act, and check what holds after every
+/// step.
+fn take_step(
+  sim: Sim,
+  state: State,
+  action: Action,
+  armed: List(Fault),
+) -> Result(State, Stop) {
+  inject(sim.faulty, armed)
+  let #(state, problems) = act(sim, state, action)
+  let injected = injected(sim.faulty)
+  let state =
+    State(
+      ..state,
+      steps: state.steps + 1,
+      trace: [Step(action, armed, injected), ..state.trace],
+      injected: state.injected + list.length(injected),
+    )
+  let again = performed_again(sim.faulty) |> list.map(PerformedAfterResult)
+  use #(state, held) <- result.try(holds(sim, state))
+  case list.flatten([problems, again, held]) {
+    [] -> Ok(state)
+    problems -> Error(#(state, problems))
+  }
+}
+
+/// What is wrong after a step: an invariant that does not hold, or a
+/// change between steps that should not be.
+fn holds(sim: Sim, state: State) -> Result(#(State, List(Problem)), Stop) {
+  use broken <- result.try(
+    list.try_map(sim.scenario.always, system.check)
+    |> result.map(list.flatten)
+    |> listed(state, _),
+  )
+  let watched =
+    list.map(state.watches, fn(watch) {
+      case watch.next() {
+        Ok(#(wrong, next)) -> #(next, list.map(wrong, Changed(watch.name, _)))
+        Error(unseen) -> #(watch, [Unreadable(unseen)])
+      }
+    })
+  let state = State(..state, watches: list.map(watched, fn(one) { one.0 }))
+  Ok(#(
+    state,
+    list.append(
+      list.map(broken, Violated),
+      list.flat_map(watched, fn(one) { one.1 }),
+    ),
+  ))
+}
+
+/// Do what an action says.
+fn act(sim: Sim, state: State, action: Action) -> #(State, List(Problem)) {
+  case action {
+    Input(index:, gives_up:, parked:) -> {
+      let state = State(..state, next: index + 1)
+      case dict.get(sim.script, index) {
+        Ok(Send(..)) -> sent(sim, state, index, Owed(1, False), gives_up, False)
+        Ok(Move(by:)) -> {
+          memory.advance(sim.clock, by:)
+          #(state, [])
+        }
+        Ok(RetryParked) -> {
+          case parked {
+            Some(work) -> {
+              let _ = system.retry(sim.system, work)
+              Nil
+            }
+            None -> Nil
+          }
+          #(state, [])
+        }
+        Ok(SkipParked(by:, because:)) -> {
+          case parked {
+            Some(work) -> {
+              let _ = system.skip(sim.system, work, by:, because:)
+              Nil
+            }
+            None -> Nil
+          }
+          #(state, [])
+        }
+        Error(Nil) -> #(state, [])
+      }
+    }
+    Perform(work) | Again(work) -> {
+      let _ = system.perform(sim.system, work)
+      #(state, [])
+    }
+    Resend(index:, gives_up:) ->
+      case list.key_find(state.outstanding, index) {
+        Ok(owed) -> sent(sim, state, index, owed, gives_up, False)
+        Error(Nil) -> #(state, [])
+      }
+    Repeat(index:) -> repeated(sim, state, index)
+    Tick(by:) -> {
+      memory.advance(sim.clock, by:)
+      #(state, [])
+    }
+  }
+}
+
+/// The id of an input's attempt: its own, then a fresh one after each
+/// refusal a person insists past.
+fn attempt_id(id: String, attempt: Int) -> String {
+  case attempt {
+    1 -> id
+    _ -> id <> "~" <> int.to_string(attempt)
+  }
+}
+
+/// Send an input's attempt, and act on its answer as its sender would:
+/// one who may give up does so if `gives_up`, and a person takes a
+/// refusal as final when the system is `at_rest`.
+fn sent(
+  sim: Sim,
+  state: State,
+  index: Int,
+  owed: Owed,
+  gives_up: Bool,
+  at_rest: Bool,
+) -> #(State, List(Problem)) {
+  let Owed(attempt:, in_doubt:) = owed
+  case dict.get(sim.script, index) {
+    Ok(Send(context:, id:, sender:, send:, ..)) -> {
+      let id = attempt_id(id, attempt)
+      let answer = send(contract.id(id))
+      let state =
+        State(
+          ..state,
+          outstanding: list.filter(state.outstanding, fn(one) { one.0 != index }),
+        )
+      let again = fn(owed) {
+        State(
+          ..state,
+          outstanding: list.append(state.outstanding, [#(index, owed)]),
+        )
+      }
+      let told = fn(answer) {
+        State(..state, told: [Told(index, id, answer), ..state.told])
+      }
+      case answer {
+        Applied -> #(told(answer), [])
+        Refused(_) if sender == Insists && !at_rest -> #(
+          again(Owed(attempt + 1, False)),
+          [],
+        )
+        Refused(_) -> #(told(answer), [])
+        Conflict -> #(state, [Conflicted(context, id)])
+        Unknown(_) -> #(again(Owed(attempt, True)), [])
+        NotWritten(_) if gives_up && sender == MayGiveUp && !in_doubt -> #(
+          told(answer),
+          [],
+        )
+        NotWritten(_) -> #(again(owed), [])
+      }
+    }
+    _ -> #(state, [])
+  }
+}
+
+/// Send again, under the same id, a command already answered for good:
+/// unless the store fails it now, it answers as the first time.
+fn repeated(sim: Sim, state: State, index: Int) -> #(State, List(Problem)) {
+  case
+    list.find(state.told, fn(told) {
+      told.index == index && repeatable(told.answer)
+    }),
+    dict.get(sim.script, index)
+  {
+    Ok(told), Ok(Send(context:, send:, ..)) -> {
+      let again = send(contract.id(told.id))
+      case again {
+        NotWritten(_) | Unknown(_) -> #(state, [])
+        _ if again == told.answer -> #(state, [])
+        _ -> #(state, [AnsweredOtherwise(context, told.id, told.answer, again)])
+      }
+    }
+    _, _ -> #(state, [])
+  }
+}
+
+// Quiescence, without faults.
+
+fn quiesce(sim: Sim, state: State) -> Result(State, Stop) {
+  inject(sim.faulty, [])
+  use state <- result.try(rest_of_script(sim, state))
+  settle_rounds(sim, state, 0)
+}
+
+/// Send the inputs the schedule did not reach, in order, each followed by
+/// all the work it causes. A person's retry or skip takes the first work
+/// parked.
+fn rest_of_script(sim: Sim, state: State) -> Result(State, Stop) {
+  case state.next < sim.inputs {
+    False -> Ok(state)
+    True -> {
+      use parked <- result.try(listed(state, system.parked(sim.system)))
+      let parked = list.first(parked) |> option.from_result
+      let #(state, problems) =
+        act(
+          sim,
+          state,
+          Input(state.next, False, option.map(parked, fn(one) { one.work })),
+        )
+      use <- bool.guard(problems != [], Error(#(state, problems)))
+      use state <- result.try(drain(sim, state))
+      rest_of_script(sim, state)
+    }
+  }
+}
+
+fn settle_rounds(sim: Sim, state: State, round: Int) -> Result(State, Stop) {
+  use state <- result.try(drain(sim, state))
+  use state <- result.try(resend_all(sim, state, False))
+  use state <- result.try(drain(sim, state))
+  use #(state, problems) <- result.try(holds(sim, state))
+  use <- bool.guard(problems != [], Error(#(state, problems)))
+  use <- bool.guard(round >= rounds, Ok(state))
+  use wake <- result.try(listed(state, system.wakes(sim.system)))
+  case wake {
+    None ->
+      case list.any(state.outstanding, fn(one) { insists(sim, one.0) }) {
+        False -> Ok(state)
+        // Nothing will change by itself any more: a person still refused
+        // now takes the refusal as final.
+        True -> {
+          use state <- result.try(resend_all(sim, state, True))
+          settle_rounds(sim, state, round + 1)
+        }
+      }
+    Some(at) -> {
+      case timestamp.compare(at, memory.now(sim.clock)) {
+        order.Gt -> memory.set(sim.clock, to: at)
+        _ -> Nil
+      }
+      settle_rounds(sim, state, round + 1)
+    }
+  }
+}
+
+/// Whether the input `index` is sent by a person who insists.
+fn insists(sim: Sim, index: Int) -> Bool {
+  case dict.get(sim.script, index) {
+    Ok(Send(sender: Insists, ..)) -> True
+    _ -> False
+  }
+}
+
+/// Send again, once, every command whose sender still waits on it; when
+/// `at_rest`, a person refused takes the refusal as final.
+fn resend_all(sim: Sim, state: State, at_rest: Bool) -> Result(State, Stop) {
+  list.try_fold(state.outstanding, state, fn(state, one) {
+    let #(state, problems) = sent(sim, state, one.0, one.1, False, at_rest)
+    case problems {
+      [] -> Ok(State(..state, steps: state.steps + 1))
+      _ -> Error(#(state, problems))
+    }
+  })
+}
+
+/// Perform pending work until nothing is pending, each piece at most once.
+fn drain(sim: Sim, state: State) -> Result(State, Stop) {
+  drain_from(sim, state, set.new())
+}
+
+fn drain_from(sim: Sim, state: State, done: Set(Work)) -> Result(State, Stop) {
+  use <- bool.guard(
+    state.steps >= sim.budget,
+    Error(#(state, [Runaway(sim.budget)])),
+  )
+  use pending <- result.try(listed(state, system.pending(sim.system)))
+  case list.find(pending, fn(work) { !set.contains(done, work) }) {
+    Error(Nil) -> Ok(state)
+    Ok(work) -> {
+      let _ = system.perform(sim.system, work)
+      let state = State(..state, steps: state.steps + 1)
+      case performed_again(sim.faulty) {
+        [] -> drain_from(sim, state, set.insert(done, work))
+        again -> Error(#(state, list.map(again, PerformedAfterResult)))
+      }
+    }
+  }
+}
+
+// The end.
+
+fn end(
+  sim: Sim,
+  state: State,
+  build: fn(Backend) -> Scenario,
+) -> Result(State, Stop) {
+  let scenario = sim.scenario
+  use report <- result.try(listed(
+    state,
+    system.reconcile(
+      sim.system,
+      duration.seconds(0),
+      list.append(scenario.always, scenario.finally),
+    ),
+  ))
+  let unexpected =
+    list.filter(report.parked, fn(parked) { !scenario.expected(parked) })
+  let unanswered =
+    list.filter_map(state.outstanding, fn(one) {
+      case dict.get(sim.script, one.0) {
+        Ok(Send(context:, id:, ..)) ->
+          Ok(NeverAnswered(context, attempt_id(id, { one.1 }.attempt)))
+        _ -> Error(Nil)
+      }
+    })
+  use told <- result.try(told_checks(sim, state))
+  use same <- result.try(same_as_in_order(sim, state, build))
+  case
+    list.flatten([
+      list.map(report.violations, Violated),
+      list.map(unexpected, ParkedAtEnd),
+      list.map(report.trying, TryingAtEnd),
+      unanswered,
+      told,
+      same,
+    ])
+  {
+    [] -> Ok(state)
+    problems -> Error(#(state, problems))
+  }
+}
+
+/// Each command whose record says otherwise than its sender was told.
+fn told_checks(sim: Sim, state: State) -> Result(List(Problem), Stop) {
+  list.reverse(state.told)
+  |> list.try_map(fn(told) {
+    case dict.get(sim.script, told.index) {
+      Ok(Send(context:, partition: Ok(partition), ..)) -> {
+        let recorded =
+          sim.inner.recorded(context, partition, contract.id(told.id))
+        case recorded, told.answer {
+          Error(failure), _ ->
+            Error(
+              #(state, [StoreFailed(system.StoreError(string.inspect(failure)))]),
+            )
+          Ok(Some(backend.Record(outcome: backend.WasApplied, ..))), Applied
+          | Ok(Some(backend.Record(outcome: backend.WasRefused(_), ..))),
+            Refused(_)
+          | Ok(None), NotWritten(_)
+          -> Ok([])
+          Ok(Some(_)), NotWritten(_) ->
+            Ok([WrittenThoughNotWritten(context, told.id)])
+          _, answer -> Ok([NotAsTold(context, told.id, answer)])
+        }
+      }
+      _ -> Ok([])
+    }
+  })
+  |> result.map(list.flatten)
+}
+
+/// For a scenario insensitive to order: whether its end is that of the
+/// same script run in order without faults.
+fn same_as_in_order(
+  sim: Sim,
+  state: State,
+  build: fn(Backend) -> Scenario,
+) -> Result(List(Problem), Stop) {
+  case sim.scenario.same {
+    None -> Ok([])
+    Some(look) -> {
+      use simulated <- result.try(seen(state, look))
+      let gave_up =
+        list.filter_map(state.told, fn(told) {
+          case told.answer {
+            NotWritten(_) -> Ok(told.index)
+            _ -> Error(Nil)
+          }
+        })
+      case in_order(build, sim.budget, gave_up) {
+        Error(problems) -> Ok(problems)
+        Ok(expected) if expected == simulated -> Ok([])
+        Ok(expected) -> Ok([NotAsInOrder(in_order: expected, simulated:)])
+      }
+    }
+  }
+}
+
+fn seen(
+  state: State,
+  look: fn() -> Result(String, Unseen),
+) -> Result(String, Stop) {
+  look() |> result.map_error(fn(unseen) { #(state, [Unreadable(unseen)]) })
+}
+
+/// The end of the same script run in order, without faults, skipping the
+/// inputs given and every person's retry or skip.
+fn in_order(
+  build: fn(Backend) -> Scenario,
+  budget: Int,
+  skipping: List(Int),
+) -> Result(String, List(Problem)) {
+  let #(sim, state) = begin(build, no_faults(), budget)
+  let ran = {
+    use state <- result.try(
+      list.index_map(sim.scenario.script, fn(_, index) { index })
+      |> list.filter(fn(index) {
+        sim.inputs > 0 && !list.contains(skipping, index)
+      })
+      |> list.try_fold(state, fn(state, index) {
+        case dict.get(sim.script, index) {
+          Ok(RetryParked) | Ok(SkipParked(..)) -> Ok(state)
+          _ -> {
+            let #(state, problems) = act(sim, state, Input(index, False, None))
+            use <- bool.guard(problems != [], Error(#(state, problems)))
+            drain(sim, state)
+          }
+        }
+      }),
+    )
+    let state = State(..state, next: sim.inputs)
+    use state <- result.try(settle_rounds(sim, state, 0))
+    case sim.scenario.same {
+      Some(look) -> seen(state, look)
+      None -> Ok("")
+    }
+  }
+  finish(sim)
+  result.map_error(ran, fn(stop) { stop.1 })
+}
+
+// The generator: a 64-bit linear congruential one, all in integers, so
+// it gives the same numbers on every run.
+
+type Random {
+  Random(state: Int)
+}
+
+fn random(seed: Int) -> Random {
+  next(Random(int.bitwise_exclusive_or(seed, 0x5DEECE66D)))
+}
+
+fn next(random: Random) -> Random {
+  Random(int.bitwise_and(
+    random.state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407,
+    0xFFFFFFFFFFFFFFFF,
+  ))
+}
+
+/// A number from 0 to `n` - 1.
+fn below(random: Random, n: Int) -> #(Int, Random) {
+  let random = next(random)
+  #(int.bitwise_shift_right(random.state, 33) % int.max(n, 1), random)
+}
+
+fn pick(random: Random, from: List(a)) -> #(a, Random) {
+  let #(index, random) = below(random, list.length(from))
+  let assert Ok(one) = list.drop(from, index) |> list.first
+    as "picked from an empty list"
+  #(one, random)
+}
+
+fn weighted(random: Random, from: List(#(Int, a))) -> #(a, Random) {
+  let total = list.fold(from, 0, fn(total, one) { total + one.0 })
+  let #(roll, random) = below(random, total)
+  let assert Ok(one) =
+    list.fold_until(from, #(roll, Error(Nil)), fn(acc, one) {
+      case acc.0 < one.0 {
+        True -> list.Stop(#(0, Ok(one.1)))
+        False -> list.Continue(#(acc.0 - one.0, Error(Nil)))
+      }
+    }).1
+    as "weighted from an empty list"
+  #(one, random)
+}
+
+// Foreign functions.
+
+@external(erlang, "canton_ffi", "term_cell")
+fn new_cell(value: Hand) -> Cell
+
+@external(erlang, "canton_ffi", "term_get")
+fn cell_get(cell: Cell) -> Hand
+
+@external(erlang, "canton_ffi", "term_set")
+fn cell_set(cell: Cell, value: Hand) -> Nil
+
+@external(erlang, "canton_ffi", "term_drop")
+fn cell_drop(cell: Cell) -> Nil

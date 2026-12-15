@@ -1,0 +1,204 @@
+//// The fault wrapper around a backend: each fault armed is injected into
+//// the next operation it matches, and reported as injected; nothing else
+//// changes.
+
+import canton.{Applied, Busy, Crashed, NotWritten, Unavailable, Unknown}
+import canton/backend.{type Backend}
+import canton/contract
+import canton/memory
+import canton/simulation.{
+  Advance, AnswerUncertain, CrashAfterPerforming, Fail, Heads, LoseReply,
+  PerformTwice, RefuseTurn,
+}
+import canton/system.{type Context, type System, Settled, StoreFailed}
+import canton/work.{Deliver, LineId, Perform}
+import gleam/erlang/process
+import gleam/list
+import gleam/option
+import gleam/time/duration
+import gleam/time/timestamp
+import support/counter
+import support/ledger
+import support/listing
+import support/notices
+import support/tabs
+
+type World {
+  World(
+    system: System,
+    inner: Backend,
+    clock: memory.Clock,
+    faulty: simulation.Faulty,
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
+    counter: Context(counter.State, counter.Command, counter.Refusal),
+    notices: Context(notices.State, notices.Command, notices.Refusal),
+    mailed: process.Subject(String),
+  )
+}
+
+fn world() -> World {
+  let clock = memory.clock(at: timestamp.from_unix_seconds(0))
+  let inner = memory.backend(clock)
+  let #(wrapped, faulty) = simulation.faulty(inner)
+  let mailed = process.new_subject()
+  let #(plan, tabs) =
+    system.system()
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, counter) =
+    system.add(
+      plan,
+      counter.definition(
+        "counter",
+        "tabs",
+        memory.storage(counter.initial(), counter.decider("counter")),
+      ),
+    )
+  let #(plan, _) =
+    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+  let #(plan, notices) =
+    system.add(
+      plan,
+      notices.definition(memory.storage(notices.initial(), notices.decider())),
+    )
+  let plan =
+    system.performs(plan, notices.mailer(), with: fn(_, text) {
+      process.send(mailed, text)
+      Ok("receipt:" <> text)
+    })
+  let assert Ok(started) = system.start(plan, on: wrapped)
+  let started = simulation.calls(started, faulty)
+  let assert Ok(tabs) = system.get(started, tabs)
+  let assert Ok(counter) = system.get(started, counter)
+  let assert Ok(notices) = system.get(started, notices)
+  World(started, inner, clock, faulty, tabs, counter, notices, mailed)
+}
+
+fn recorded(world: World, context: String, partition: String, id: String) {
+  let assert Ok(found) =
+    world.inner.recorded(
+      contract.name(context),
+      contract.partition(partition),
+      contract.id(id),
+    )
+  found
+}
+
+fn mailed(world: World) -> Int {
+  list.length(drain(world.mailed, []))
+}
+
+fn drain(subject, got) {
+  case process.receive(subject, 0) {
+    Ok(one) -> drain(subject, [one, ..got])
+    Error(Nil) -> got
+  }
+}
+
+pub fn a_lost_reply_commits_and_answers_unknown_test() {
+  let world = world()
+  simulation.inject(world.faulty, [LoseReply])
+  let assert Unknown(_) =
+    system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+  assert simulation.injected(world.faulty) == [LoseReply]
+  let assert option.Some(_) = recorded(world, "tabs", "t1", "o1")
+  // Asked again under the same id, it answers as the first time.
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert simulation.injected(world.faulty) == []
+}
+
+pub fn a_refused_turn_writes_nothing_test() {
+  let world = world()
+  simulation.inject(world.faulty, [RefuseTurn(busy: True)])
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+    == NotWritten(Busy)
+  simulation.inject(world.faulty, [RefuseTurn(busy: False)])
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+    == NotWritten(Unavailable)
+  assert simulation.injected(world.faulty)
+    == [RefuseTurn(busy: True), RefuseTurn(busy: False)]
+  assert recorded(world, "tabs", "t1", "o1") == option.None
+}
+
+pub fn a_crash_between_a_turn_and_its_bookkeeping_delivers_again_once_test() {
+  let world = world()
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(world.tabs, contract.id("a1"), tabs.Add("t1", 5))
+    == Applied
+  let fact =
+    Deliver(
+      contract.name("counter"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 2),
+    )
+  simulation.inject(world.faulty, [Fail(Advance)])
+  let assert StoreFailed(_) = system.perform(world.system, fact)
+  assert simulation.injected(world.faulty) == [Fail(Advance)]
+  // Its turn committed; the place did not move, so it is offered again,
+  // and applies once.
+  assert list.contains(listing.pending(world.system), fact)
+  assert system.perform(world.system, fact) == Settled
+  let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
+  assert state.seen == [5]
+}
+
+pub fn a_failed_read_is_a_store_failure_test() {
+  let world = world()
+  simulation.inject(world.faulty, [Fail(Heads)])
+  let assert Error(_) = system.pending(world.system)
+  assert simulation.injected(world.faulty) == [Fail(Heads)]
+  let assert Ok(_) = system.pending(world.system)
+}
+
+pub fn an_outside_performed_twice_and_unsure_test() {
+  let world = world()
+  assert system.send(world.notices, contract.id("n1"), notices.Send("n1", "hi"))
+    == Applied
+  let call =
+    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  simulation.inject(world.faulty, [AnswerUncertain])
+  assert system.perform(world.system, call) == Settled
+  assert mailed(world) == 1
+  let assert Ok(notices.Unsure(_)) =
+    system.read(world.notices, contract.partition("n1"))
+  assert system.send(world.notices, contract.id("n2"), notices.Send("n2", "hi"))
+    == Applied
+  let call =
+    Perform(LineId(contract.name("notices"), contract.partition("n2"), 1))
+  simulation.inject(world.faulty, [PerformTwice])
+  assert system.perform(world.system, call) == Settled
+  assert mailed(world) == 2
+  assert system.read(world.notices, contract.partition("n2"))
+    == Ok(notices.Sent("receipt:hi"))
+  assert simulation.injected(world.faulty) == [AnswerUncertain, PerformTwice]
+}
+
+pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
+  let world = world()
+  assert system.send(world.notices, contract.id("n1"), notices.Send("n1", "hi"))
+    == Applied
+  let call =
+    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  simulation.inject(world.faulty, [CrashAfterPerforming])
+  let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
+    system.perform(world.system, call)
+  assert mailed(world) == 1
+  assert simulation.injected(world.faulty) == [CrashAfterPerforming]
+  // A second injected crash on the same call is not taken: injected
+  // crashes alone never park a call.
+  simulation.inject(world.faulty, [CrashAfterPerforming])
+  memory.advance(world.clock, by: duration.minutes(1))
+  assert system.perform(world.system, call) == Settled
+  assert simulation.injected(world.faulty) == []
+}
+
+pub fn a_fault_not_injected_is_dropped_test() {
+  let world = world()
+  simulation.inject(world.faulty, [Fail(Advance)])
+  assert simulation.injected(world.faulty) == []
+  // Dropped: it no longer applies.
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  listing.settle(world.system)
+  assert simulation.injected(world.faulty) == []
+}

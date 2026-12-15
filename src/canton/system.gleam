@@ -126,8 +126,20 @@ pub opaque type System {
     members: List(Member),
     performers: List(Performer),
     options: Options,
+    /// What every outside call is performed through: given the outside,
+    /// the call's line and the performance, it performs it.
+    around: Around,
   )
 }
+
+/// A performance of an outside call: the outside's answer as written, or
+/// why there is none.
+type Performed =
+  Result(Result(String, Uncertain), NotWritten)
+
+/// What an outside call is performed through.
+type Around =
+  fn(String, LineId, fn() -> Performed) -> Performed
 
 /// Who performs the calls of one outside system, with the outside's types
 /// erased to the text its codecs write.
@@ -137,7 +149,7 @@ type Performer {
     /// Perform a call, of the input written as given, with the call's id:
     /// its output as written, or the outside's uncertainty; or why there
     /// is no result (the input did not decode, or the performer crashed).
-    perform: fn(Id, String) -> Result(Result(String, Uncertain), NotWritten),
+    perform: fn(Id, String) -> Performed,
   )
 }
 
@@ -463,7 +475,16 @@ pub fn start_with(
       installation_problems(backend, members),
     ])
   case found {
-    [] -> Ok(System(backend:, members:, performers:, options:))
+    [] ->
+      Ok(
+        System(
+          backend:,
+          members:,
+          performers:,
+          options:,
+          around: fn(_, _, perform) { perform() },
+        ),
+      )
     problems -> Error(problems)
   }
 }
@@ -973,7 +994,9 @@ fn call_outside(
       case list.find(system.performers, fn(one) { one.outside == outside }) {
         Error(Nil) -> NotWritten(Crashed(no_performer))
         Ok(performer) ->
-          case performer.perform(id, input) {
+          case
+            system.around(outside, call, fn() { performer.perform(id, input) })
+          {
             Error(why) -> NotWritten(why)
             Ok(came) ->
               member.resulted(
@@ -1309,6 +1332,103 @@ fn settle_from(
       settle_from(system, set.insert(performed, work), count + 1)
     }
   }
+}
+
+// For drivers of a system: the simulation.
+
+/// Internal: the context a command of a started context goes to, and the
+/// partition it belongs to, if its key does not crash.
+@internal
+pub fn address(
+  ctx: Context(state, command, refusal),
+  command: command,
+) -> #(Name, Result(Partition, Nil)) {
+  #(
+    ctx.rules.name,
+    rescue(fn() { ctx.rules.key(command) }) |> result.replace_error(Nil),
+  )
+}
+
+/// Internal: the system with each of its outside calls performed through
+/// `around`, which is given the outside, the call's line and the
+/// performance, and answers in its place.
+@internal
+pub fn around_calls(
+  system: System,
+  around: fn(
+    String,
+    LineId,
+    fn() -> Result(Result(String, Uncertain), NotWritten),
+  ) -> Result(Result(String, Uncertain), NotWritten),
+) -> System {
+  let before = system.around
+  System(..system, around: fn(outside, call, perform) {
+    around(outside, call, fn() { before(outside, call, perform) })
+  })
+}
+
+/// Internal: when, after now, the earliest work that is not pending now
+/// becomes pending by the clock alone: the end of a pause of work tried
+/// again, or the due time of an armed timer. Nothing, if no work waits on
+/// the clock.
+@internal
+pub fn wakes(system: System) -> Result(Option(Timestamp), StoreError) {
+  {
+    use retries <- result.try(
+      every(system.members, fn(reader) {
+        every(system.members, fn(source) {
+          system.backend.heads(reading(reader, source.name), None)
+          |> result.map(
+            list.filter_map(_, fn(head: Head) {
+              case head.track {
+                Some(Track(status: work.Open, retry_at: Some(at), ..)) -> Ok(at)
+                _ -> Error(Nil)
+              }
+            }),
+          )
+        })
+      }),
+    )
+    use timers <- result.map(
+      every(system.members, fn(member) {
+        use contents <- result.try(system.backend.contents(member.name, None))
+        list.flat_map(contents, fn(one) {
+          list.filter_map(one.timers, fn(timer) {
+            case timer.status {
+              backend.Armed ->
+                Ok(#(
+                  TimerId(
+                    member.name,
+                    one.partition,
+                    timer.command,
+                    timer.generation,
+                  ),
+                  timer.due,
+                ))
+              _ -> Error(Nil)
+            }
+          })
+        })
+        |> list.try_map(fn(one) {
+          let #(timer, due) = one
+          use track <- result.map(system.backend.track(Fire(timer)))
+          case track {
+            Some(Track(status: work.Open, retry_at: Some(at), ..)) -> [at]
+            Some(Track(status: work.Open, ..)) | None -> [due]
+            Some(_) -> []
+          }
+        })
+        |> result.map(list.flatten)
+      }),
+    )
+    let now = system.backend.now()
+    list.append(retries, timers)
+    |> list.filter(fn(at) { timestamp.compare(at, now) == order.Gt })
+    |> list.sort(timestamp.compare)
+    |> list.first
+    |> option.from_result
+  }
+  |> result.map_error(store_error)
 }
 
 // The reconciliation.
