@@ -4,64 +4,27 @@
 //// record, and commit. Anything that fails or crashes before the commit
 //// writes nothing.
 
+import canton.{
+  type Answer, type NotWritten, Applied, Conflict, Crashed, Deferred, NotWritten,
+  Refused, Unavailable, Undecodable, Unknown,
+}
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Session,
   type TimerChange, Commit, Line, Record, Rollback, WasApplied, WasRefused,
 }
-import canton/contract.{
-  type Codec, type DecodeError, type Id, type Name, type Partition,
-}
+import canton/contract.{type DecodeError, type Id, type Partition}
 import canton/internal/effect.{type Effect}
+import canton/internal/rules.{
+  type Decided, type Rules, Accepted, Deferred as Waits, Refused as Declined,
+}
 import canton/storage.{
-  type LoadError, type Need, type SaveError, type Turn, For, LoadFailed,
-  Unreadable, Whole,
+  type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/time/timestamp
-
-/// What `decide` said, with what it needs to be written: the changes are
-/// held by `apply`, which folds `evolve` over the state as loaded and saves.
-pub type Decided(command, refusal) {
-  Accepted(
-    apply: fn(Turn) -> Result(Nil, SaveError),
-    effects: List(Effect(command)),
-  )
-  Refused(refusal: refusal)
-  Deferred(reason: String)
-}
-
-/// A context's turn, as the turn reads it.
-pub type Rules(state, command, refusal) {
-  Rules(
-    name: Name,
-    commands: Codec(command),
-    key: fn(command) -> Partition,
-    refusals: Codec(refusal),
-    load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    decide: fn(state, command) -> Decided(command, refusal),
-  )
-}
-
-/// What a turn answers.
-pub type Outcome(refusal) {
-  WasAppliedNow
-  WasRefusedNow(refusal: refusal)
-  IdConflict
-  NothingWritten(why: Unwritten)
-  OutcomeUnknown(reason: String)
-}
-
-/// Why a turn wrote nothing.
-pub type Unwritten {
-  NotYet(reason: String)
-  PartitionBusy
-  StoreUnavailable
-  CrashedWith(reason: String)
-  DoesNotDecode(reason: String)
-}
 
 /// Why the rules ask for something a turn cannot do. Each is a defect of
 /// the rules, and the same command does it again.
@@ -77,13 +40,13 @@ pub fn run(
   rules: Rules(state, command, refusal),
   id: Id,
   command: command,
-) -> Outcome(refusal) {
+) -> Answer(refusal) {
   let addressed =
     rescue(fn() {
       #(rules.key(command), digest(rules.commands.encode(command)))
     })
   case addressed {
-    Error(reason) -> NothingWritten(CrashedWith(reason))
+    Error(reason) -> NotWritten(Crashed(reason))
     Ok(#(partition, digest)) -> {
       let ran =
         backend.turn(rules.name, partition, fn(session) {
@@ -107,16 +70,16 @@ fn in_turn(
   id: Id,
   digest: String,
   command: command,
-) -> #(Ending, Outcome(refusal)) {
+) -> #(Ending, Answer(refusal)) {
   case session.recorded(id) {
     Error(failure) -> #(Rollback, failed(failure))
-    Ok(Some(record)) if record.digest != digest -> #(Rollback, IdConflict)
-    Ok(Some(Record(outcome: WasApplied, ..))) -> #(Rollback, WasAppliedNow)
+    Ok(Some(record)) if record.digest != digest -> #(Rollback, Conflict)
+    Ok(Some(Record(outcome: WasApplied, ..))) -> #(Rollback, Applied)
     Ok(Some(Record(outcome: WasRefused(text), ..))) ->
       case rescue(fn() { rules.refusals.decode(text) }) {
-        Ok(Ok(refusal)) -> #(Rollback, WasRefusedNow(refusal))
+        Ok(Ok(refusal)) -> #(Rollback, Refused(refusal))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
-        Error(reason) -> #(Rollback, NothingWritten(CrashedWith(reason)))
+        Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
       }
     Ok(None) -> {
       let turn =
@@ -128,32 +91,29 @@ fn in_turn(
         )
       let record = fn(outcome) { Record(id:, digest:, outcome:) }
       case decide(rules, turn, command) {
-        Error(unwritten) -> #(Rollback, NothingWritten(unwritten))
-        Ok(Deferred(reason)) -> #(Rollback, NothingWritten(NotYet(reason)))
-        Ok(Refused(refusal)) ->
+        Error(unwritten) -> #(Rollback, NotWritten(unwritten))
+        Ok(Waits(reason)) -> #(Rollback, NotWritten(Deferred(reason)))
+        Ok(Declined(refusal)) ->
           case rescue(fn() { rules.refusals.encode(refusal) }) {
-            Error(reason) -> #(Rollback, NothingWritten(CrashedWith(reason)))
+            Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
             Ok(text) -> #(
               Commit(record: record(WasRefused(text)), lines: [], timers: []),
-              WasRefusedNow(refusal),
+              Refused(refusal),
             )
           }
         Ok(Accepted(apply, effects)) ->
           case written(backend, rules, partition, id, effects) {
-            Error(unwritten) -> #(Rollback, NothingWritten(unwritten))
+            Error(unwritten) -> #(Rollback, NotWritten(unwritten))
             Ok(#(lines, timers)) ->
               case rescue(fn() { apply(turn) }) {
-                Error(reason) -> #(
-                  Rollback,
-                  NothingWritten(CrashedWith(reason)),
-                )
+                Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
                 Ok(Error(storage.SaveFailed(_))) -> #(
                   Rollback,
-                  NothingWritten(StoreUnavailable),
+                  NotWritten(Unavailable),
                 )
                 Ok(Ok(Nil)) -> #(
                   Commit(record: record(WasApplied), lines:, timers:),
-                  WasAppliedNow,
+                  Applied,
                 )
               }
           }
@@ -166,22 +126,22 @@ fn decide(
   rules: Rules(state, command, refusal),
   turn: Turn,
   command: command,
-) -> Result(Decided(command, refusal), Unwritten) {
+) -> Result(Decided(command, refusal), NotWritten) {
   use state <- result.try(load(rules, turn, For(command)))
   rescue(fn() { rules.decide(state, command) })
-  |> result.map_error(CrashedWith)
+  |> result.map_error(Crashed)
 }
 
 fn load(
   rules: Rules(state, command, refusal),
   turn: Turn,
   need: Need(command),
-) -> Result(state, Unwritten) {
+) -> Result(state, NotWritten) {
   case rescue(fn() { rules.load(turn, need) }) {
     Ok(Ok(state)) -> Ok(state)
-    Ok(Error(LoadFailed(_))) -> Error(StoreUnavailable)
-    Ok(Error(Unreadable(reason))) -> Error(DoesNotDecode(reason))
-    Error(reason) -> Error(CrashedWith(reason))
+    Ok(Error(LoadFailed(_))) -> Error(Unavailable)
+    Ok(Error(Unreadable(reason))) -> Error(Undecodable(reason))
+    Error(reason) -> Error(Crashed(reason))
   }
 }
 
@@ -192,7 +152,7 @@ fn written(
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
-) -> Result(#(List(Line), List(TimerChange)), Unwritten) {
+) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
   let now = backend.now()
   list.try_fold(effects, #([], []), fn(written, effect) {
     let #(lines, timers) = written
@@ -207,15 +167,15 @@ fn written(
       effect.Ask(to, version, partition, body) ->
         line(backend.Ask(to:, version:, partition:, body:))
       effect.Call(outside, body) -> line(backend.Call(outside:, body:))
-      effect.Answer(_) -> Error(CrashedWith(answer_outside_an_ask))
+      effect.Answer(_) -> Error(Crashed(answer_outside_an_ask))
       effect.Disarm(key) -> Ok(#(lines, [backend.Disarm(key:), ..timers]))
       effect.Arm(key, after, command) ->
         case
           rescue(fn() { #(rules.key(command), rules.commands.encode(command)) })
         {
-          Error(reason) -> Error(CrashedWith(reason))
+          Error(reason) -> Error(Crashed(reason))
           Ok(#(its, _)) if its != partition ->
-            Error(CrashedWith(timer_of_another_partition))
+            Error(Crashed(timer_of_another_partition))
           Ok(#(_, body)) -> {
             let due = timestamp.add(now, after)
             let arm = backend.Arm(key:, due:, body:, cause: id)
@@ -248,16 +208,16 @@ pub fn read(
   }
 }
 
-fn undecodable(error: DecodeError) -> Outcome(refusal) {
-  NothingWritten(DoesNotDecode(error.reason))
+fn undecodable(error: DecodeError) -> Answer(refusal) {
+  NotWritten(Undecodable(error.reason))
 }
 
-fn failed(failure: Failure) -> Outcome(refusal) {
+fn failed(failure: Failure) -> Answer(refusal) {
   case failure {
-    backend.LockNotTaken -> NothingWritten(PartitionBusy)
-    backend.StoreDown(_) -> NothingWritten(StoreUnavailable)
-    backend.OutcomeUnknown(reason) -> OutcomeUnknown(reason)
-    backend.TurnCrashed(reason) -> NothingWritten(CrashedWith(reason))
+    backend.LockNotTaken -> NotWritten(canton.Busy)
+    backend.StoreDown(_) -> NotWritten(Unavailable)
+    backend.OutcomeUnknown(reason) -> Unknown(reason)
+    backend.TurnCrashed(reason) -> NotWritten(Crashed(reason))
   }
 }
 

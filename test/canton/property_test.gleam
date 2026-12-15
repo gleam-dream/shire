@@ -5,6 +5,7 @@
 import canton.{type Answer, Accept, Applied, Defer, NotWritten, Refuse, Refused}
 import canton/contract
 import canton/memory
+import canton/system
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -91,13 +92,13 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
     let backend =
       memory.backend(memory.clock(at: timestamp.from_unix_seconds(0)))
     let #(plan, handle) =
-      canton.system()
-      |> canton.add(tabs.definition(
+      system.system()
+      |> system.add(tabs.definition(
         "tabs",
         memory.storage(tabs.initial(), tabs.decider()),
       ))
-    let assert Ok(system) = canton.start(plan, on: backend)
-    let ctx = canton.get(system, handle)
+    let assert Ok(system) = system.start(plan, on: backend)
+    let ctx = system.get(system, handle)
     let written = fn() {
       list.map(partitions, fn(tab) {
         let assert Ok(snapshot) =
@@ -106,7 +107,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
             context: contract.name("tabs"),
             partition: contract.partition(tab),
           )
-        #(snapshot, canton.read(ctx, contract.partition(tab)))
+        #(snapshot, system.read(ctx, contract.partition(tab)))
       })
     }
     let sequence =
@@ -122,16 +123,16 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
         let #(decided, states) = acc
         let #(id, command) = sent
         let #(expected, states) = model(states, command)
-        let answer = canton.send(ctx, id, command)
+        let answer = system.send(ctx, id, command)
         assert answer == expected
         // The same command again, at once: the same answer, nothing new.
         let before = written()
-        assert canton.send(ctx, id, command) == answer
+        assert system.send(ctx, id, command) == answer
         assert written() == before
         #([#(id, command, answer), ..decided], states)
       })
     list.each(partitions, fn(tab) {
-      assert canton.read(ctx, contract.partition(tab))
+      assert system.read(ctx, contract.partition(tab))
         == Ok(dict.get(states, tab) |> unwrap(tabs.initial()))
     })
     // Every decided command again, later: the same answers, nothing new.
@@ -141,7 +142,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
       case answer {
         NotWritten(_) -> Nil
         _ -> {
-          assert canton.send(ctx, id, command) == answer
+          assert system.send(ctx, id, command) == answer
           Nil
         }
       }

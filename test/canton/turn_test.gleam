@@ -1,8 +1,8 @@
 //// One command's turn, on the memory backend.
 
 import canton.{
-  type Context, Applied, Conflict, Crashed, Deferred, NotWritten, Refused,
-  Unavailable, Undecodable,
+  Applied, Conflict, Crashed, Deferred, NotWritten, Refused, Unavailable,
+  Undecodable,
 }
 import canton/backend.{
   type Backend, Armed, Ask, Call, Disarmed, Fact, Line, Tell, Timer, WasApplied,
@@ -11,6 +11,7 @@ import canton/backend.{
 import canton/contract
 import canton/memory
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
+import canton/system.{type Context}
 import gleam/dict
 import gleam/list
 import gleam/time/duration
@@ -37,9 +38,9 @@ fn start_with(storage: Storage(Tab, Command, Change)) -> Started {
   let clock = memory.clock(at: t0())
   let backend = memory.backend(clock)
   let #(plan, handle) =
-    canton.system() |> canton.add(tabs.definition("tabs", storage))
-  let assert Ok(system) = canton.start(plan, on: backend)
-  Started(canton.get(system, handle), backend, clock)
+    system.system() |> system.add(tabs.definition("tabs", storage))
+  let assert Ok(system) = system.start(plan, on: backend)
+  Started(system.get(system, handle), backend, clock)
 }
 
 fn start() -> Started {
@@ -71,7 +72,7 @@ fn outcomes(snapshot: memory.Snapshot) -> List(#(String, backend.Outcome)) {
 }
 
 fn read(started: Started, partition: String) -> Tab {
-  let assert Ok(tab) = canton.read(started.tabs, contract.partition(partition))
+  let assert Ok(tab) = system.read(started.tabs, contract.partition(partition))
   tab
 }
 
@@ -103,46 +104,46 @@ fn failing_load(error: storage.LoadError) -> Storage(Tab, Command, Change) {
 
 pub fn a_command_is_applied_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert read(started, "t1") == Tab(open: True, total: 0)
   assert outcomes(snapshot(started, "t1")) == [#("c1", WasApplied)]
 }
 
 pub fn a_refusal_is_recorded_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Open("t1")) == Refused(AlreadyOpen)
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Open("t1")) == Refused(AlreadyOpen)
   assert outcomes(snapshot(started, "t1"))
     == [#("c1", WasApplied), #("c2", WasRefused("already-open"))]
 }
 
 pub fn a_duplicate_of_an_applied_command_runs_nothing_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
-  assert canton.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   assert snapshot(started, "t1") == before
   assert read(started, "t1") == Tab(open: True, total: 5)
 }
 
 pub fn a_duplicate_of_a_refused_command_answers_the_same_refusal_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", -1))
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", -1))
     == Refused(NotPositive(-1))
   let before = snapshot(started, "t1")
-  assert canton.send(started.tabs, id("c2"), Add("t1", -1))
+  assert system.send(started.tabs, id("c2"), Add("t1", -1))
     == Refused(NotPositive(-1))
   assert snapshot(started, "t1") == before
 }
 
 pub fn an_id_used_for_other_content_is_a_conflict_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
-  assert canton.send(started.tabs, id("c2"), Add("t1", 6)) == Conflict
+  assert system.send(started.tabs, id("c2"), Add("t1", 6)) == Conflict
   assert snapshot(started, "t1") == before
   assert read(started, "t1") == Tab(open: True, total: 5)
 }
@@ -150,10 +151,10 @@ pub fn an_id_used_for_other_content_is_a_conflict_test() {
 pub fn a_deferred_command_writes_nothing_and_is_decided_later_test() {
   let started = start()
   let assert NotWritten(Deferred(_)) =
-    canton.send(started.tabs, id("c1"), Add("t1", 5))
+    system.send(started.tabs, id("c1"), Add("t1", 5))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
-  assert canton.send(started.tabs, id("c2"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c1"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c2"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Add("t1", 5)) == Applied
   assert read(started, "t1") == Tab(open: True, total: 5)
 }
 
@@ -162,29 +163,29 @@ pub fn a_crash_writes_nothing_test() {
     start_with(crashing_save(memory.storage(tabs.initial(), tabs.decider())))
   // The first turn crashes in its save: nothing of it stays.
   let assert NotWritten(Crashed(_)) =
-    canton.send(started.tabs, id("c1"), Open("t1"))
+    system.send(started.tabs, id("c1"), Open("t1"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
   assert read(started, "t1") == tabs.initial()
 
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
   let state = read(started, "t1")
   let assert NotWritten(Crashed(_)) =
-    canton.send(started.tabs, id("c3"), Boom("t1"))
+    system.send(started.tabs, id("c3"), Boom("t1"))
   let assert NotWritten(Crashed(_)) =
-    canton.send(started.tabs, id("c4"), Explode("t1"))
+    system.send(started.tabs, id("c4"), Explode("t1"))
   assert snapshot(started, "t1") == before
   assert read(started, "t1") == state
   // The partition is not left locked.
-  assert canton.send(started.tabs, id("c5"), Add("t1", 1)) == Applied
+  assert system.send(started.tabs, id("c5"), Add("t1", 1)) == Applied
 }
 
 pub fn a_failed_save_writes_nothing_test() {
   let started =
     start_with(failing_save(memory.storage(tabs.initial(), tabs.decider())))
-  assert canton.send(started.tabs, id("c1"), Open("t1"))
+  assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Unavailable)
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
   assert read(started, "t1") == tabs.initial()
@@ -192,19 +193,19 @@ pub fn a_failed_save_writes_nothing_test() {
 
 pub fn a_failed_load_writes_nothing_test() {
   let started = start_with(failing_load(Unreadable("a bad row")))
-  assert canton.send(started.tabs, id("c1"), Open("t1"))
+  assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Undecodable("a bad row"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
   let started = start_with(failing_load(LoadFailed("no answer")))
-  assert canton.send(started.tabs, id("c1"), Open("t1"))
+  assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Unavailable)
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
 }
 
 pub fn effects_are_written_with_the_id_that_caused_them_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let snapshot = snapshot(started, "t1")
   assert snapshot.lines
     == [
@@ -242,18 +243,18 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
 
 pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   // Disarming a key that was never armed does nothing.
-  assert canton.send(started.tabs, id("c2"), Close("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Close("t1")) == Applied
   assert snapshot(started, "t1").timers == []
-  assert canton.send(started.tabs, id("c3"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c4"), Add("t1", 5)) == Applied
+  assert system.send(started.tabs, id("c3"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c4"), Add("t1", 5)) == Applied
   memory.advance(started.clock, by: duration.minutes(10))
-  assert canton.send(started.tabs, id("c5"), Add("t1", 2)) == Applied
+  assert system.send(started.tabs, id("c5"), Add("t1", 2)) == Applied
   let later = timestamp.add(t0(), duration.minutes(70))
   assert snapshot(started, "t1").timers
     == [Timer("remind", later, "remind|t1", id("c5"), Armed)]
-  assert canton.send(started.tabs, id("c6"), Close("t1")) == Applied
+  assert system.send(started.tabs, id("c6"), Close("t1")) == Applied
   let snapshot = snapshot(started, "t1")
   assert snapshot.timers
     == [Timer("remind", later, "remind|t1", id("c5"), Disarmed)]
@@ -272,16 +273,16 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   let clock = memory.clock(at: t0())
   let backend = memory.backend(clock)
   let #(plan, handle) =
-    canton.system()
-    |> canton.add(
+    system.system()
+    |> system.add(
       holds.definition(memory.storage(holds.initial(), holds.decider())),
     )
-  let assert Ok(system) = canton.start(plan, on: backend)
-  let limits = canton.get(system, handle)
-  assert canton.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
-  let assert Ok(before) = canton.read(limits, contract.partition("a"))
-  assert canton.send(limits, id("c2"), holds.Expire("a", "h1")) == Applied
-  assert canton.read(limits, contract.partition("a")) == Ok(before)
+  let assert Ok(system) = system.start(plan, on: backend)
+  let limits = system.get(system, handle)
+  assert system.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
+  let assert Ok(before) = system.read(limits, contract.partition("a"))
+  assert system.send(limits, id("c2"), holds.Expire("a", "h1")) == Applied
+  assert system.read(limits, contract.partition("a")) == Ok(before)
   let assert Ok(snapshot) =
     memory.snapshot(
       of: backend,
@@ -294,73 +295,73 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
 
 pub fn an_answer_outside_an_ask_is_refused_at_the_turn_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   let before = snapshot(started, "t1")
   let assert NotWritten(Crashed(_)) =
-    canton.send(started.tabs, id("c2"), Reply("t1"))
+    system.send(started.tabs, id("c2"), Reply("t1"))
   assert snapshot(started, "t1") == before
 
   // The paper's hold answers its placing, so from a surface it is refused.
   let backend = memory.backend(memory.clock(at: t0()))
   let #(plan, handle) =
-    canton.system()
-    |> canton.add(
+    system.system()
+    |> system.add(
       holds.definition(memory.storage(holds.initial(), holds.decider())),
     )
-  let assert Ok(system) = canton.start(plan, on: backend)
-  let limits = canton.get(system, handle)
-  assert canton.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
+  let assert Ok(system) = system.start(plan, on: backend)
+  let limits = system.get(system, handle)
+  assert system.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
   let assert NotWritten(Crashed(_)) =
-    canton.send(limits, id("c2"), holds.Place("a", "h1", 10))
-  assert canton.read(limits, contract.partition("a"))
+    system.send(limits, id("c2"), holds.Place("a", "h1", 10))
+  assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.new()))
 }
 
 pub fn a_timer_cannot_fire_in_another_partition_test() {
   let started = start()
   let assert NotWritten(Crashed(_)) =
-    canton.send(started.tabs, id("c1"), Stray("t1", "t2"))
+    system.send(started.tabs, id("c1"), Stray("t1", "t2"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
 }
 
 pub fn read_sees_what_send_applied_test() {
   let started = start()
   assert read(started, "t1") == tabs.initial()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
-  assert canton.send(started.tabs, id("c2"), Add("t1", 4)) == Applied
-  assert canton.send(started.tabs, id("c3"), Remind("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c2"), Add("t1", 4)) == Applied
+  assert system.send(started.tabs, id("c3"), Remind("t1")) == Applied
   assert read(started, "t1") == Tab(open: True, total: 4)
 }
 
 pub fn two_partitions_do_not_see_each_other_test() {
   let started = start()
-  assert canton.send(started.tabs, id("c1"), Open("t1")) == Applied
+  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert read(started, "t2") == tabs.initial()
   let assert NotWritten(Deferred(_)) =
-    canton.send(started.tabs, id("c2"), Add("t2", 5))
+    system.send(started.tabs, id("c2"), Add("t2", 5))
   assert snapshot(started, "t2") == memory.Snapshot([], [], [])
 }
 
 pub fn two_contexts_on_one_backend_are_isolated_test() {
   let backend = memory.backend(memory.clock(at: t0()))
   let #(plan, a) =
-    canton.system()
-    |> canton.add(tabs.definition(
+    system.system()
+    |> system.add(tabs.definition(
       "a",
       memory.storage(tabs.initial(), tabs.decider()),
     ))
   let #(plan, b) =
-    canton.add(
+    system.add(
       plan,
       tabs.definition("b", memory.storage(tabs.initial(), tabs.decider())),
     )
-  let assert Ok(system) = canton.start(plan, on: backend)
-  let a = canton.get(system, a)
-  let b = canton.get(system, b)
-  assert canton.send(a, id("c1"), Open("t1")) == Applied
+  let assert Ok(system) = system.start(plan, on: backend)
+  let a = system.get(system, a)
+  let b = system.get(system, b)
+  assert system.send(a, id("c1"), Open("t1")) == Applied
   // The same id in the other context is neither a duplicate nor a
   // conflict, and the other context's state is its own.
-  let assert NotWritten(Deferred(_)) = canton.send(b, id("c1"), Add("t1", 5))
-  assert canton.read(b, t1()) == Ok(tabs.initial())
-  assert canton.read(a, t1()) == Ok(Tab(open: True, total: 0))
+  let assert NotWritten(Deferred(_)) = system.send(b, id("c1"), Add("t1", 5))
+  assert system.read(b, t1()) == Ok(tabs.initial())
+  assert system.read(a, t1()) == Ok(Tab(open: True, total: 0))
 }

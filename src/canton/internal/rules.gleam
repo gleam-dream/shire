@@ -1,0 +1,58 @@
+//// A context's rules as the library runs them, with the author's types
+//// erased to what a turn needs. `canton` builds them from a definition;
+//// the turn and the system read them. This module imports nothing that
+//// needs `canton`'s own types, so both can import it.
+
+import canton/contract.{
+  type Codec, type DecodeError, type Name, type Partition, type Uncertain,
+}
+import canton/internal/effect.{type Effect}
+import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
+
+/// What `decide` said, with what it needs to be written: the changes are
+/// held by `apply`, which folds `evolve` over the state as loaded and saves.
+pub type Decided(command, refusal) {
+  Accepted(
+    apply: fn(Turn) -> Result(Nil, SaveError),
+    effects: List(Effect(command)),
+  )
+  Refused(refusal: refusal)
+  Deferred(reason: String)
+}
+
+/// A context's turn, as the turn reads it.
+pub type Rules(state, command, refusal) {
+  Rules(
+    name: Name,
+    commands: Codec(command),
+    key: fn(command) -> Partition,
+    refusals: Codec(refusal),
+    load: fn(Turn, Need(command)) -> Result(state, LoadError),
+    decide: fn(state, command) -> Decided(command, refusal),
+  )
+}
+
+/// Something a context hears from others, with every message still in the
+/// text its codec wrote.
+pub type Hearing(command) {
+  /// A fact of `of`'s topic `kind` at `version`.
+  OnFact(
+    of: Name,
+    kind: String,
+    version: Int,
+    as_command: fn(String) -> Result(command, DecodeError),
+  )
+  /// The answer to an ask of `to`'s inbox at `version`.
+  OnAnswer(
+    to: Name,
+    version: Int,
+    as_command: fn(Partition, String, Result(String, String)) ->
+      Result(command, DecodeError),
+  )
+  /// The result of a call of the outside system `outside`.
+  OnResult(
+    outside: String,
+    as_command: fn(Partition, String, Result(String, Uncertain)) ->
+      Result(command, DecodeError),
+  )
+}
