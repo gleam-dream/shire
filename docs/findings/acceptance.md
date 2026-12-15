@@ -36,3 +36,572 @@ own gleam project, and would not run in the pre-commit `gleam test`, so it
 would rot. Nothing in `test/flow/` reaches into the library's internals:
 it uses only the public modules, as an application would, so it reads as
 an example all the same.
+
+## The 54 cases
+
+All 54 cases are ported under `test/acceptance/`, run on both backends
+through the rig unless marked Postgres, driven by `settle`, `pending` and
+`perform` and the manual clock. Real time appears only where the case is
+about real processes (a copy killed mid-turn, a pool killed, two copies at
+once). A case the library cannot pass is a `pending` test
+(`test/flow/expect.gleam`): it passes while its body fails, and fails the
+day the body passes. 49 pass (eight of them where canton deliberately
+answers otherwise than the reference, noted), 4 are pending, and one passes
+in part with its remainder pending.
+
+| #   | Case                                       | Test                                                                                             | Result                                                                                                                                                                                                 |
+| --- | ------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | the policy approves                        | `act_test.the_policy_approves_and_the_order_is_issued_test`                                      | passes                                                                                                                                                                                                 |
+| 2   | a person approves above the policy         | `a_person_approves_above_the_policy_test`                                                        | passes                                                                                                                                                                                                 |
+| 3   | a person approves through a model outage   | `a_person_approves_through_a_model_outage_test`                                                  | passes                                                                                                                                                                                                 |
+| 4   | a refusal before the verdict               | `a_refusal_before_the_verdict_ends_the_order_refused_test`                                       | passes                                                                                                                                                                                                 |
+| 5   | two orders racing for the last credit      | `two_orders_racing_for_the_last_credit_test`, `two_orders_racing_leave_the_numbers_gapless_test` | passes; which order holds number 1 depends on the order the takes ran in, so it is asserted as "the gap is reused", not as `Issued(1)`                                                                 |
+| 6   | a start that asks for nothing              | `a_start_that_asks_for_nothing_is_refused_test`                                                  | passes                                                                                                                                                                                                 |
+| 7   | a person declines                          | `a_person_declines_and_every_hold_is_released_test`                                              | passes                                                                                                                                                                                                 |
+| 8   | a hold expiring during the person's wait   | `a_hold_expiring_during_the_persons_wait_lapses_the_verdict_test`                                | passes                                                                                                                                                                                                 |
+| 9   | a receiver down past a deadline            | `a_receiver_down_past_a_deadline_lapses_the_decision_test`                                       | passes                                                                                                                                                                                                 |
+| 10  | a hold ended before the policy approves    | `a_hold_ended_before_the_policy_approves_lapses_the_decision_test`                               | passes                                                                                                                                                                                                 |
+| 11  | a limit lowered mid-order                  | `a_limit_lowered_mid_order_lapses_the_decision_test`                                             | passes                                                                                                                                                                                                 |
+| 12  | a confirm refused, retried                 | `a_confirm_refused_after_approval_is_retried_by_a_person_test`                                   | passes                                                                                                                                                                                                 |
+| 13  | a confirm refused, abandoned               | `a_confirm_refused_after_approval_is_abandoned_by_a_person_test`                                 | passes                                                                                                                                                                                                 |
+| 14  | the same word at two waits                 | `the_same_word_at_two_waits_is_two_answers_test`                                                 | passes                                                                                                                                                                                                 |
+| 15  | the number stays held                      | `the_number_stays_held_while_its_order_lives_test`                                               | passes; the reference ends every hold first, so the credit's expiry is performed before its confirm by hand (`pending` then `perform`)                                                                 |
+| 16  | an uncertain issue asked again             | `an_uncertain_issue_is_asked_again_under_its_key_test`                                           | passes                                                                                                                                                                                                 |
+| 17  | an uncertain issue asked again by a person | `an_uncertain_issue_asked_again_by_a_person_is_issued_once_test`                                 | passes                                                                                                                                                                                                 |
+| 18  | an uncertain issue recorded issued         | `an_uncertain_issue_recorded_issued_ends_issued_test`                                            | passes                                                                                                                                                                                                 |
+| 19  | an uncertain issue recorded never issued   | `an_uncertain_issue_recorded_never_issued_is_abandoned_test`                                     | passes                                                                                                                                                                                                 |
+| 20  | an abandon while uncertain is refused      | `an_abandon_while_the_issue_is_uncertain_is_refused_test`                                        | passes                                                                                                                                                                                                 |
+| 21  | a refused issue abandoned                  | `a_refused_issue_is_abandoned_by_a_person_test`                                                  | passes                                                                                                                                                                                                 |
+| 22  | a refused issue retried                    | `a_refused_issue_retried_by_a_person_is_issued_test`                                             | passes                                                                                                                                                                                                 |
+| 23  | notify down for long                       | `notify_down_for_long_never_undoes_the_order_test`                                               | passes                                                                                                                                                                                                 |
+| 24  | a duplicate command                        | `delivery_test.a_duplicate_command_is_one_order_test`                                            | passes; differs: the same id with other content answers `Conflict`, not a refusal                                                                                                                      |
+| 25  | the same id, other content                 | `the_same_id_with_other_content_is_a_conflict_test`                                              | passes; `Conflict`, as above                                                                                                                                                                           |
+| 26  | a fact said again; a changed one set aside | `a_fact_said_again_is_heard_once_and_a_changed_one_parked_test`                                  | passes; differs: the listener's own refusal parks the changed fact (`Refused`, not a library conflict), and a person's retry is taken (`Ok`) and parks it again, where the reference refuses the retry |
+| 27  | a fact set aside holds its identity        | `a_fact_parked_holds_the_later_lines_behind_it_test`                                             | passes; differs by design: the later line waits behind the parked one (per-partition order), never parked itself                                                                                       |
+| 28  | content that does not match its id         | `a_line_whose_content_does_not_match_its_id_is_parked_test` (Postgres)                           | **pending**: no line carries a digest of its content; a line changed in the table is delivered as it now reads (asserted)                                                                              |
+| 29  | a lost commit                              | `a_lost_commit_is_unknown_and_asking_again_is_one_order_test`                                    | passes, for a lost reply and a lost commit, through `simulation.faulty` on both backends                                                                                                               |
+| 30  | the database down                          | `the_store_down_is_never_a_no_test`                                                              | passes; differs: `NotWritten(Unavailable)` (certain), where the reference says unknown or not yet                                                                                                      |
+| 31  | a crash before the commit                  | `a_crash_before_the_commit_keeps_nothing_test`                                                   | passes: the caller is killed while its turn hangs in its storage's load                                                                                                                                |
+| 32  | a crash after the commit                   | `a_crash_after_the_commit_loses_nothing_test`                                                    | passes                                                                                                                                                                                                 |
+| 33  | a crash mid-flight                         | `a_crash_mid_flight_loses_and_doubles_nothing_test`                                              | passes: the driving process is killed mid-delivery                                                                                                                                                     |
+| 34  | a repeated failure set aside and retried   | `a_repeated_failure_is_parked_after_its_tries_and_retried_test`                                  | passes; differs: a command on the broken state answers `NotWritten(Undecodable)` (certain), where the reference says unknown                                                                           |
+| 35  | skipping an ask answers its sender         | `skipping_an_ask_answers_its_sender_with_a_refusal_test`                                         | **pending**: a skip writes no answer; the asker waits for ever and the library's checks report nothing (bug 1)                                                                                         |
+| 36  | a reply nobody asked for                   | `a_reply_nobody_asked_for_is_parked_test`                                                        | passes in part (parked as `NoSuchAsk`, skipped, the order goes on); **pending**: the reconciliation keeps naming it `AnswerWithoutAsk` after the person's skip, so it is never clean again (bug 2)     |
+| 37  | a receiver that is down                    | `a_receiver_that_is_down_is_waited_for_never_parked_test`                                        | passes; differs: listed as work being tried again, not a violation past a grace                                                                                                                        |
+| 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: canton has no deliverer; the application's loop is killed mid-turn twelve times in turn in every context                                                                                       |
+| 39  | the pools die                              | `the_flow_recovers_after_its_pool_dies_test` (Postgres)                                          | passes when the application supervises its pool under a name; canton holds no pool                                                                                                                     |
+| 40  | two copies                                 | `two_copies_lose_no_update_test`                                                                 | passes                                                                                                                                                                                                 |
+| 41  | a new listener catches up                  | `listener_test.a_new_listener_catches_up_test`                                                   | passes                                                                                                                                                                                                 |
+| 42  | books off                                  | `reconcile_test.books_other_than_the_charge_are_caught_test`                                     | passes                                                                                                                                                                                                 |
+| 43  | credit off                                 | `credit_used_other_than_its_holds_is_caught_test`                                                | passes; "used other than its holds" cannot exist (used is the sum of its holds), so a hold's amount is changed instead                                                                                 |
+| 44  | a number off                               | `a_number_not_its_holds_is_caught_test`                                                          | passes                                                                                                                                                                                                 |
+| 45  | a hold outliving its order                 | `a_hold_outliving_its_order_is_caught_test`                                                      | passes                                                                                                                                                                                                 |
+| 46  | a second authorization outside             | `a_second_authorization_outside_is_caught_test`                                                  | passes                                                                                                                                                                                                 |
+| 47  | waiting with no deadline                   | `an_order_waiting_with_no_deadline_is_caught_test`                                               | passes (the deadline disarmed by an injected turn)                                                                                                                                                     |
+| 48  | issued by no order                         | `an_order_issued_by_no_order_is_caught_test`                                                     | passes                                                                                                                                                                                                 |
+| 49  | a line to nobody                           | `a_line_to_a_context_nobody_runs_is_caught_test`                                                 | passes                                                                                                                                                                                                 |
+| 50  | a fact of an undeclared kind               | `a_fact_of_an_undeclared_kind_is_caught_test`                                                    | **pending, cannot be expressed**: a context declares what it hears, never what it announces                                                                                                            |
+| 51  | within its grace, not judged               | `an_order_within_its_grace_is_not_judged_test`                                                   | **pending, cannot be expressed**: the grace covers the library's lines and timers; an application invariant is judged at once                                                                          |
+| 52  | a timer fired twice                        | `timer_test.a_timer_fired_twice_applies_once_test`                                               | passes; the second firing is `Stale`. The person's wait is a quarter hour, inside the holds' half hour, as the reference's milliseconds are                                                            |
+| 53  | a timer fired late                         | `a_timer_fired_late_changes_nothing_test`                                                        | passes                                                                                                                                                                                                 |
+| 54  | a timer whose turn cannot run              | `a_timer_whose_turn_cannot_run_goes_to_a_person_test`                                            | passes                                                                                                                                                                                                 |
+
+## Friction log
+
+Each item: what I wanted to write, what I had to write, and what it costs
+(an invalid state the types allow, or boilerplate). No helper layer hides
+any of it in `test/flow/`; where a helper belongs in the library, the item
+says so. The ten that cost the most come first.
+
+1. **A workflow that ends swallows the answers still owed to it.** I
+   wanted the order to end the moment a part refused. An ended run accepts
+   every command with no change, so an answer still in flight (a hold
+   granted after the refusal) is taken and dropped, and the hold leaks for
+   good (numbers never expire). I had to keep the run in `Holding` until
+   all three answers are in (`Got`/`Asked`/`Denied` per part), and only
+   then end. Invalid state allowed: `End` with asks outstanding. The
+   library knows which asks a run has outstanding; `End` with any
+   outstanding should be refused by the workflow module, or the run should
+   stay open to them.
+2. **Every wait needs a deadline, even one that means nothing.** Waiting
+   for an answer from a receiver that is down, or for a person, has no
+   business deadline. I had to give each such wait a heartbeat (a minute,
+   a day) whose firing restates the same wait. The simulation cannot then
+   bring an insisting person to rest: `wakes` never returns nothing while
+   any heartbeat is armed, so a scripted person who insists is never
+   answered (`NeverAnswered`) and I had to script a person as three spaced
+   visits instead. A `Wait` with no deadline, or a deadline the run marks
+   as a heartbeat that `wakes` and the quiescence skip, would remove both.
+3. **"Nothing changes" has no name.** About a third of `order.step` is
+   `stay(state)`: restating `Wait(state, within, timeout, [])` with the
+   stage's own deadline, which I had to recompute per stage (`wait/2`). A
+   `Stay` in `Next` that keeps the armed deadline would remove it, and the
+   chance of restating it wrong.
+4. **An answer cannot read the state.** `answer(command, changes)`: a
+   numbers take asked again changes nothing, so its answer cannot say
+   which number the order already holds. I had to emit the same `Taken`
+   change again and make `evolve` treat it as a no-op. Invalid state
+   allowed: an answer that differs between the first ask and its repeat.
+   `answer` should be given the state after the changes.
+5. **An outside call's id is per line, not per request.** The issuer
+   needs one idempotency key across the tries of one request, and a new
+   one for a person's retry. Each `call` gets a fresh id, so I carry the
+   key (`order#attempt`) and the try number in the input, and match the
+   result on both to tell a stale try's answer from the current one.
+   `call` could take a key, and `on_result` could say which try answered.
+6. **No decision point.** The model's recommendation, the policy, the
+   person, the lapse, the record of what was decided: all are hand-written
+   states of the order (`Deciding`, `Approving`), and "what was decided"
+   is read back from the order's state (`app.decision`). This is by
+   design outside the core; it is the largest block of hand-written code
+   in the flow, and the one most likely to be written differently by each
+   application.
+7. **Answers from one inbox come back as one command.** `on_answer` is
+   one hearing per inbox, so the hold, the confirm and the take all come
+   back as `CreditCame(asked, came)` and the step dispatches on `asked`.
+   Every clause has to restate which ask it expects
+   (`CreditCame(asked: credit.Confirm(..), ..)`), and a clause that forgets
+   takes another ask's answer.
+8. **A listener dedupes facts itself.** The library delivers each line
+   once; the same fact on two lines is two deliveries. The ledger and the
+   points keep the order id and amount they posted and refuse a changed
+   repeat, which parks it. Every listener of every fact needs this. A
+   topic could declare the fact's identity (`about` already names its
+   partition) and the library dedupe by it.
+9. **Three codecs per inbox, one per topic, two per outside.** Every
+   contract repeats `rig.term()` (a test shortcut) six or seven times;
+   a real application writes each by hand. No derived codec exists.
+10. **Waiting for parts in parallel is bookkeeping.** `Holding` carries a
+    `Got(a)` per part and `gathered` reads all three. A join ("ask these
+    three, step when all have answered, with what each said") is the
+    commonest orchestration and has no help.
+11. **`system.armed` hides the generation.** To check that a firing that
+    comes twice arms the deadline once, I had to read `backend.contents`
+    for the timer rows.
+12. **An invariant over an outside system needs a context to hang on.**
+    `system.view` takes a context; the issuer's record is not one, so the
+    view is over the orders' context with a read that ignores it.
+13. **The deadlines-armed invariant is test support.** Every workflow
+    needs "a run that waits has its deadline armed"; it lives in
+    `test/support/flows.gleam`. It belongs in `canton/workflow`.
+14. **No hook to stop a turn mid-way.** To kill a copy mid-turn I wrapped
+    each storage (`flow/switch.gleam`) so a load can hang and tell the
+    test. The simulation's faults act on the backend's operations only.
+15. **The simulation's clock jumps are fixed.** Ticks go up to fifty
+    hours, so a flow whose holds last half an hour lapses nearly every
+    order before its verdict (99% at first). I had to give the scenario
+    three-day holds. Ticks scaled to the scenario would keep its real
+    durations.
+16. **`NotWritten(Unavailable)` carries no reason.** A store that does not
+    answer says nothing about why; `Crashed` and `Undecodable` do.
+17. **Starting on a dead pool takes the pool's checkout timeout per
+    context.** `system.start` checks each context's installation through
+    the pool: with seven contexts on a dead pool it waits well past five
+    seconds before it answers.
+18. **pog exits on a pool whose name is not registered.** Canton rescues
+    it; an application querying the same pool must too.
+
+## Bugs found
+
+1. **Reading a Postgres store's contents was quadratic** (fixed). Every
+   partition re-sorted and filtered every line of the store, so
+   `backend.contents`, which reconciliation reads for every context, took
+   49 s at 10,000 partitions and would have taken over an hour at 100,000.
+   Failing test first: `postgres_test.contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test`
+   (2,000 partitions: 1.7 s, over its 1 s bound); fix: group the lines and
+   timers once per read (`src/canton/postgres.gleam`, `contents`). Now
+   76 ms at 10,000 and 1 s at 100,000.
+2. **Skipping an ask leaves its asker waiting for ever** (pending:
+   `delivery_test.skipping_an_ask_answers_its_sender_with_a_refusal_test`).
+   `system.skip` on an ask writes no answer; the asking run waits until its
+   own deadline, if it has one, and the library's reconciliation reports
+   nothing. Not fixed: what answer a skip should write (a refusal the
+   asker's inbox can decode) is a design decision.
+3. **A reply nobody asked for stays a violation after a person skips it**
+   (pending: `delivery_test.a_reply_nobody_asked_for_is_parked_test`).
+   Reconciliation keeps naming the skipped answer `AnswerWithoutAsk`, so
+   the system cannot be reconciled clean again without editing the table.
+4. **Copies duplicate each other's turns** (benchmark 1). Not a
+   correctness defect (the record dedupes), but with N copies each order
+   costs N times the turns, and throughput falls as copies are added.
+5. **No line carries a digest of its content** (pending:
+   `delivery_test.a_line_whose_content_does_not_match_its_id_is_parked_test`,
+   Postgres). A line altered in the table is delivered as it now reads.
+6. **pgo 0.20 does not heal connections the server closed while idle**
+   (a dependency; measured under Chaos). Every other query on them fails,
+   for as long as measured.
+
+## Where canton answers otherwise, by design
+
+The reference and canton disagree on these, and canton's answer follows
+its own design (`docs/design.md`); the tests assert canton's:
+
+- the same command id with other content is `Conflict`, not a refusal;
+- the database down is `NotWritten(Unavailable)`, certain, not unknown;
+- a command on state that does not decode is `NotWritten(Undecodable)`,
+  certain, not unknown;
+- a fact changed and said again is parked by the listener's own refusal,
+  and a person's retry is taken and parks it again, where the reference
+  refuses the retry;
+- a line behind a parked one waits behind it (per-partition order), and
+  is never parked itself;
+- a receiver that is down shows as work being tried again, not as a
+  violation past a grace.
+
+## The flow under simulation
+
+`test/flow/scenario.gleam` is the flow as a `canton/simulation` scenario:
+seven orders from two customers racing for credit and for numbers of one
+series, a limit lowered while they run, a payment method declined and
+honoured again a minute later, and a person who comes by three times, five
+minutes apart, to decline one order, approve another above the policy,
+retry or abandon every confirm that was refused and ask the issuer again
+about every uncertain issue; then the parked work is retried. Holds last
+three days, because the scheduler's clock jumps reach fifty hours (friction
+15).
+
+Checked after every step: credit never over its limit, an issued number is
+its order's, what is confirmed is never undone but by a person, the issuer
+authorized each order at most once, every waiting run has its deadline
+armed, and an order that ended stays ended. Checked at the end, after
+quiescence: all of those, plus every number used once or released, every
+order holding its money where its outcome says, posted equals charged
+equals credit used per customer (over orders that ended), each listener
+applied each order once, and the library's own reconciliation clean.
+
+The default `gleam test` runs eight seeds
+(`simulation_test.the_flow_holds_under_every_fault_test`;
+`CANTON_FLOW_SEEDS=n` for more). The long run is
+`FIRST=1 SEEDS=1250 gleam run -m flow_simulate`, four batches side by side:
+
+| Seeds  | Faults          | Failed | Orders |
+| ------ | --------------- | ------ | ------ |
+| 1–5000 | `every_fault()` | 0      | 35,000 |
+
+How the 35,000 orders ended, which shows the run reaches every branch the
+faults can reach:
+
+| Outcome                                    | Orders |
+| ------------------------------------------ | -----: |
+| issued                                     |  7,053 |
+| refused by credit                          |  8,747 |
+| refused by payment                         |  1,271 |
+| declined by the person                     |  1,151 |
+| lapsed: a hold expired                     |  7,167 |
+| lapsed: the method was declined            |  3,294 |
+| lapsed: the limit was lowered              |    772 |
+| left with a person after a refused confirm |  5,545 |
+
+No order was left in flight, with the issuer uncertain, or with a refused
+issue: uncertain answers (injected under `outside`) were all settled by the
+order's own tries under its key or by the person's "ask again". Before the
+holds were lengthened, 4,000 seeds also passed, with nearly every order
+lapsed; that run says little, and is why the hold length matters.
+
+## Chaos on real Postgres
+
+`test/flow_chaos.gleam`, run as
+
+    CHAOS_SEED=2 gleam run -m flow_chaos
+
+starts three copies of the flow, each its own OS process (`erl` with
+`CHAOS_ROLE=copy`) with a pool of four through the repository's test proxy,
+looping over `pending` and `perform` on the wall clock. A caller in the
+coordinator opens 120 orders through the proxy while a fault plan drawn
+from the seed runs for 40 seconds and logs each fault as it injects it:
+
+| Fault      | What it does                                                                    |
+| ---------- | ------------------------------------------------------------------------------- |
+| KillCopy   | `kill -9` one copy, wherever it is (mid-turn, mid-delivery), and start it again |
+| KillAll    | `kill -9` every copy, and start them again                                      |
+| Terminate  | `pg_terminate_backend` on 30% of the run's backends                             |
+| DropAll    | `pg_terminate_backend` on every backend of the run                              |
+| Stall      | lock the orders' and the credit's records for 1.5 s                             |
+| LoseReply  | the next commit through the proxy reaches the server; its reply is lost         |
+| LoseCommit | the next commit through the proxy never reaches the server                      |
+
+Then every copy is restarted, the run waits until nothing is pending for
+two seconds, the copies are stopped, and the audit reads straight from the
+database: reconciliation with every business invariant (settled), each
+caller's answer against what is visible, and each `Unknown` asked again
+with the same content. The order of faults is the seed's; their timing
+against the copies' turns is the machine's, so a seed is a plan, not a
+replay.
+
+| Seed | Faults (kill copy / kill all / terminate / drop all / stall / lose reply / lose commit) | Applied | Not written | Unknown | Violations | Parked | Applied but not visible | Not written but visible |
+| ---- | --------------------------------------------------------------------------------------- | ------: | ----------: | ------: | ---------: | -----: | ----------------------: | ----------------------: |
+| 2    | 11 / 5 / 7 / 4 / 6 / 4 / 4                                                              |     109 |           9 |       2 |          0 |      0 |                       0 |                       0 |
+| 3    | 13 / 7 / 9 / 3 / 4 / 8 / 8                                                              |     101 |          16 |       3 |          0 |      0 |                       0 |                       0 |
+| 4    | 11 / 7 / 9 / 5 / 4 / 4 / 6                                                              |     109 |           9 |       2 |          0 |      0 |                       0 |                       0 |
+| 5    | 3 / 8 / 14 / 4 / 5 / 4 / 8                                                              |      79 |          38 |       3 |          0 |      0 |                       0 |                       0 |
+| 6    | 7 / 2 / 10 / 4 / 7 / 5 / 3                                                              |     114 |           6 |       0 |          0 |      0 |                       0 |                       0 |
+
+Every `Unknown` resolved when asked again: in seed 5, o16 had been written
+and asking again answered `Applied` from its record; o52 and o62 had not,
+and asking again applied them. (Seeds 2 to 4 asked again with other
+content, before the audit was corrected: the written ones answered
+`Conflict`, the others a refusal of the content, which also tells them
+apart.) Every `NotWritten` was certain: none of those orders is visible.
+Seed 5's row is its second run, which printed the ids; its first gave 75
+applied, 41 not written, 4 unknown, and was as clean. Seed 1 (40 orders, 15 s, a smoke run) was also clean.
+
+**What the copy loop needed.**
+
+- _Backoff._ `pending` and `perform` fail with `StoreFailed` while the
+  database drops connections; the loop sleeps 10 ms doubling to 500 ms on
+  failure and resets on success. 71 failure streaks over five seeds lasted
+  2 to 9 ms (p50 2 ms, p99 9 ms), 2.5 failures on average: a busy copy
+  sees each dead connection once.
+- _Starting._ `system.start` checks every context's tables through the
+  pool and fails when the database is dropping connections; a copy must
+  retry its own start. It is the only call whose failure is a crash of the
+  driver rather than a value.
+- _Wake-ups._ Nothing wakes a copy: no notification of a new line, a timer
+  coming due or a retry's pause ending. The loop polls `pending` every
+  5 ms, slowing to 200 ms while idle. Each poll costs the full `pending`
+  (below, about 30 ms of database time at 10,000 partitions, and growing).
+- _Knowing a timer is due._ `pending` lists a timer only when it is due by
+  the backend's clock, so a copy on the wall clock needs no clock of its
+  own, but it can only find out by polling. `system.wakes` (when the next
+  timer or retry comes due) is internal: a copy cannot sleep until then.
+- _Sharing the work._ Every copy gets the same list from `pending` and
+  performs all of it. See the flow benchmark: copies duplicate each
+  other's turns.
+
+**The pgo dead-connection problem, measured.** After the server closes a
+pool's idle connections (`CHAOS_ROLE=probe gleam run -m flow_chaos`), pgo
+0.20 fails every other query on them, and never heals while measured:
+
+| Pool | Queries (100 ms apart) |                                   Failed | Last failure |
+| ---: | ---------------------- | ---------------------------------------: | -----------: |
+|    1 | 120                    |                                       60 |    at 11.9 s |
+|    4 | 120                    | 60 (four failed, four passed, repeating) |    at 11.6 s |
+
+This is why, in seed 5, the caller's mostly idle pool answered 38 of 120
+sends `NotWritten(Unavailable)` scattered over the whole run, while the
+busy copies' streaks lasted milliseconds. Canton answers it correctly (a
+certain "not written"), but an application must retry a send, and a pool
+that saw the server close its connections must be replaced, not trusted
+to heal. The cheapest cure is outside canton: a pgo that reconnects on
+`tcp_closed` in every state, or a pool restarted by the application on the
+first `ConnectionUnavailable`.
+
+## Benchmarks
+
+`test/flow_bench.gleam`, on the private test cluster (Postgres 17, a
+laptop, everything local), each benchmark three runs, reported as the mean
+and the low–high spread over the runs:
+
+    BENCH=flow|hot|grow|fanout|timers|million gleam run -m flow_bench
+
+Round trips are counted by the test proxy that the copies' pools go
+through (one per message a connection sends, as pgo waits for each
+answer). Every benchmark works in fresh schemas and drops them at the end.
+
+### 1. The full flow with 1, 2 and 4 copies
+
+300 orders per run from ten customers, each with a series of its own; the
+policy approves every order (all under its limit), so each order runs the
+whole happy path: a number, a credit hold and a payment hold asked in
+parallel, the model asked, three confirms, the issuer called, and the fact
+`issued` heard by the ledger, the notifier and the points. A feeder opens
+orders as fast as one caller can while the copies drive; an order is done
+when the ledger has posted it. Each copy has a pool of five.
+
+As the library is today, every copy performs everything `pending` lists:
+
+| Copies | Orders/s         | Open p50 / p99 | Open to posted p50 / p99 | Round trips per order | Turns settled per order | Stale performs per order |
+| -----: | ---------------- | -------------- | ------------------------ | --------------------- | ----------------------- | ------------------------ |
+|      1 | 19.7 (15.8–22.2) | 1.6 / 4.1 ms   | 11.6 / 15.4 s            | 296 (292–303)         | 18.0                    | 0.0                      |
+|      2 | 17.7 (17.1–18.5) | 1.8 / 4.0 ms   | 12.8 / 16.8 s            | 462 (459–467)         | 33.6 (32.9–34.4)        | 1.9                      |
+|      4 | 11.3 (10.0–13.4) | 2.2 / 21.9 ms  | 20.2 / 26.5 s            | 814 (807–818)         | 66.9 (66.6–67.5)        | 4.4                      |
+
+With each copy performing only the work of the partitions that hash to it
+(`SHARD=1`, a filter in the driver over what `pending` lists):
+
+| Copies | Orders/s         | Open to posted p50 / p99 | Round trips per order | Turns settled per order | `pending` p50 |
+| -----: | ---------------- | ------------------------ | --------------------- | ----------------------- | ------------- |
+|      1 | 24.1 (23.7–24.7) | 9.2 / 12.3 s             | 290 (289–291)         | 18.0                    | 28.9 ms       |
+|      2 | 30.4 (25.4–33.0) | 7.2 / 9.5 s              | 314 (312–319)         | 18.0                    | 34.3 ms       |
+|      4 | 38.0 (37.2–38.5) | 5.6 / 7.2 s              | 377 (376–377)         | 18.0                    | 42.6 ms       |
+
+(The "open to posted" latency is queueing: the feeder opens 300 orders in
+a few hundred milliseconds, far faster than they are worked. Connections:
+five per copy by construction; the bench's server count includes pools of
+earlier runs in the same process, which it does not close, so it is not
+reported.)
+
+**Against the reference's ~75 acts/s.** Reading an act as one order run
+end to end, canton does about a third of it with one copy, and half with
+four sharded copies. The difference is
+round trips. One copy settles 18 turns per order at about 290–296 round
+trips. A trivial turn is seven round trips (`gleam run -m canton_bench`:
+7.0; 4.0 for a repeated command answered from its record), so the turns
+themselves are about 126. The rest is driving. `perform` reads the head of
+its partition again before it acts (one `heads` per piece of work). It
+advances the reader's place after the turn in a round trip of its own.
+And `pending` sends the reader's places as arrays and scans every source's
+outbox, at 29–43 ms a call here, growing with the copies and with the
+table (see 3). One copy at 24 orders/s is about 7,000 round trips a
+second. To reach 75 orders/s at this cost would take about 22,000 a
+second; the cheaper route is fewer round trips per turn (one statement
+for the record check, the outbox and the timers) and a `perform` that
+trusts the `pending` it came from.
+
+**Bottleneck: copies duplicate each other's work.** Evidence: unsharded,
+turns settled per order grow with the copies (18.0, 33.6, 66.9) while the
+orders are the same; throughput falls (19.7, 17.7, 11.3). Cause: `pending`
+returns the same list to every copy, and `perform` checks the head before
+acting but takes no claim, so two copies that read the same head both
+deliver; the second is answered from the receiver's record (`Settled`,
+not `Stale`), after a whole turn's round trips. Smallest change: give
+`pending` the driver's share (`pending(system, share: #(index, of))`,
+filtering partitions by a stable hash inside the backend's `heads` and
+`due` queries), which the sharded run above shows scales (24.1, 30.4,
+38.0 with 1, 2, 4 copies, 18 turns per order throughout). A claim per
+partition (`FOR UPDATE SKIP LOCKED` on the reader's place) would also fix
+it without a fixed share, at one more round trip per piece of work.
+
+### 2. A hot partition against the lock budget
+
+50 processes each sending 40 commands to one partition, no retry:
+
+| Lock budget | Busy rate         | Applied turns/s | Turn p50 / p99 |
+| ----------: | ----------------- | --------------- | -------------- |
+|        5 ms | 31.4% (19.1–50.3) | 659 (490–802)   | 46 / 120 ms    |
+|       50 ms | 0.0%              | 544 (487–578)   | 77 / 251 ms    |
+|     1000 ms | 0.0%              | 894 (659–1049)  | 48 / 166 ms    |
+
+One partition serializes at roughly 550–900 turns a second, about a
+millisecond a turn. With 50 waiters, a 5 ms budget refuses a third of the
+turns as `Busy` (certain, not written); from 50 ms nothing is refused, and
+the waiting shows in p99 instead. The spread between runs is wide (a
+laptop). Not a defect: the budget does what it says. A driver retrying
+`Busy` needs its own backoff; the library offers none for `send`.
+
+### 3. 10,000 and 100,000 partitions
+
+A source with one line in each of N partitions (`fact` lines filled by raw
+backend turns from 20 processes) and one listener. Times are the mean of
+three calls (spread in brackets) unless one call is shown:
+
+| Read                                                                  |        10,000 |          100,000 | Grows  |
+| --------------------------------------------------------------------- | ------------: | ---------------: | ------ |
+| `pending`, the listener all behind (one call; lists N pieces of work) |         70 ms |           758 ms | with N |
+| `heads`, all behind                                                   | 60 ms (58–64) | 675 ms (662–697) | with N |
+| `pending`, caught up (lists nothing)                                  | 32 ms (31–33) | 351 ms (342–358) | with N |
+| `heads`, caught up (returns nothing)                                  | 28 ms (26–28) | 320 ms (310–329) | with N |
+| `due`                                                                 |        0.4 ms |           0.3 ms | flat   |
+| `parked`                                                              |        0.6 ms |           0.8 ms | flat   |
+| `contents` of the source (what reconciliation reads)                  |         76 ms |         1,023 ms | with N |
+
+**The query that degrades first is `heads`**, and with it `pending`,
+which calls it for every reader and source; it costs as much when the
+reader is caught up as when it is all behind. `heads` makes two round
+trips: it reads all the reader's places for the source into the client
+(N rows), then sends them back as two arrays and joins them against the
+source's whole outbox, keeping the first line at or after each place
+(`DISTINCT ON (o.partition)`). The plan of the same query with the places
+joined in the database instead of shipped (at 100,000, caught up):
+
+```
+Unique (actual time=43.687..43.689 rows=0)
+  -> Sort  Sort Key: o.partition, o.seq
+    -> Hash Left Join  Hash Cond: (o.partition = canton_places.partition)
+         Filter: (o.seq >= COALESCE(canton_places.next, 1))
+         Rows Removed by Filter: 100000
+       -> Seq Scan on canton_outbox o (rows=100000)
+       -> Hash -> Seq Scan on canton_places (rows=100000)
+Execution Time: 43.731 ms
+```
+
+Every line of the source and every place is read to find that nothing is
+new; the 44 ms of the plan grows to 320 ms with the N places shipped out
+and back. Cause: a reader's progress is kept per partition, and nothing
+says which partitions have lines past their place. Smallest change: number
+the outbox's lines with one sequence per store (a `bigserial`, indexed),
+and keep per reader and source the highest number it has scanned; `heads`
+then reads only lines above that mark, plus the partitions the reader has
+not finished (kept in its places, a partial index on `behind`). Caught up
+costs one index probe; behind costs what is behind. With it, the places
+need not leave the database, removing the second round trip and the
+arrays: the reader's places and the source's outbox are in different
+schemas only by convention, and in one database the join can be done
+there (stores on different pools would keep today's path).
+
+`contents` was quadratic before this work: at 10,000 partitions it took
+49 s (every partition re-sorted and filtered every line of the store), so
+reconciliation of a modest store took minutes. Fixed, test first (see Bugs
+found); it now grows with the lines.
+
+### 4. A listener 100,000 lines behind
+
+Caught up by one driver looping over `pending` and `perform` (on the
+100,000-partition source above, one line each): 100,000 deliveries in
+122.5 s, **816 deliveries a second** (779 at 10,000). Each delivery is a
+`perform`: a `heads` of its one partition, the listener's turn, and the
+place advanced.
+
+`pending` returns an unbounded list: all 100,000 pieces of work, in 758
+ms, as one Gleam list. There is no limit and no page; a driver that can
+only perform a thousand before `pending` is worth calling again pays for
+the whole list each time, and while far behind each call costs more than
+a second of work at this rate. See Backpressure below.
+
+### Backpressure
+
+A driver cannot bound what it takes from `pending`: `system.pending`
+takes no limit, `backend.heads` takes none, and the SQL has no `LIMIT`.
+Far behind, `pending` costs O(lines behind + partitions + places) and
+returns one piece of work per partition behind, all of them (758 ms and
+100,000 items at 100,000 behind). Slicing the list afterwards saves
+nothing of the cost.
+
+Smallest port change: `heads(reading, partition, at_most: Int, after:
+Option(Partition))`, a `LIMIT` and a keyset cursor on the partition the
+`DISTINCT ON` already orders by, so a driver takes at most n heads and
+resumes after the last partition it saw; and `pending(system, at_most:)`
+dividing n across its readers and sources (round robin, so one far-behind
+reader does not starve the rest), with `due` given the same limit
+(`ORDER BY due LIMIT n`). Combined with the share of benchmark 1, a copy
+asks for only as much of its own share as it can perform before asking
+again.
+
+### Operational reads
+
+**Lag per reader per source.** Obtained today only by counting the
+`Deliver` work `pending` lists per reader and source. That counts
+partitions behind, not lines behind (a partition 1,000 lines behind
+counts once), and costs a full `pending`: 351 ms caught up, 758 ms behind,
+at 100,000. The exact lag needs `contents` of the source (1 s at 100,000
+lines, everything read) against the reader's places, which no public read
+returns (`backend.contents` gives lines and timers, not places). A cheap
+read is missing: per reader and source, `count(*)` of the outbox lines at
+or past their places (or, with the per-store sequence above, the source's
+highest number minus the reader's mark, one row read).
+
+**Count of parked work.** `system.parked` lists every parked piece of work
+with why, tries and since: 0.6–0.8 ms at 10,000 and 100,000 partitions,
+flat, as it reads only the parked rows. Cheap enough; no dedicated count
+is needed while parked work is rare. The count of work _being retried_
+(`trying`) comes only from `reconcile`, which reads every context's
+contents: seconds at 100,000 lines.
+
+### Two versions side by side
+
+Not built; judged against what exists.
+
+- **A topic.** Expressible. A hearing names the topic's kind and version
+  (`on_fact` with a contract at a version), and the start check keys
+  `HeardTwice` by owner, kind and version, so a listener may hear version
+  1 and version 2 of one topic through two hearings during an upgrade,
+  and the announcer may announce either. The memory backend can test it:
+  announce both, assert the listener applied each once.
+- **An inbox.** Not expressible. A context has one inbox at one version
+  (`definition_version`); a tell or an ask written at another version is
+  taken as `NotWritten(Undecodable("a line at version 1 for an inbox at
+version 2"))` and so parks after its tries. An upgrade must drain the
+  inbox first, or run the new version as another context. The answers
+  side is versioned (`on_answer` keys by inbox and version), so an asker
+  can hear answers of both versions; the inbox itself cannot take both.
+  A test can show the parking; it cannot show both versions taken.
