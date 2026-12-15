@@ -85,8 +85,8 @@ in part with its remainder pending.
 | 32  | a crash after the commit                   | `a_crash_after_the_commit_loses_nothing_test`                                                    | passes                                                                                                                                                                                                 |
 | 33  | a crash mid-flight                         | `a_crash_mid_flight_loses_and_doubles_nothing_test`                                              | passes: the driving process is killed mid-delivery                                                                                                                                                     |
 | 34  | a repeated failure set aside and retried   | `a_repeated_failure_is_parked_after_its_tries_and_retried_test`                                  | passes; differs: a command on the broken state answers `NotWritten(Undecodable)` (certain), where the reference says unknown                                                                           |
-| 35  | skipping an ask answers its sender         | `skipping_an_ask_answers_its_sender_with_a_refusal_test`                                         | **pending**: a skip writes no answer; the asker waits for ever and the library's checks report nothing (bug 1)                                                                                         |
-| 36  | a reply nobody asked for                   | `a_reply_nobody_asked_for_is_parked_test`                                                        | passes in part (parked as `NoSuchAsk`, skipped, the order goes on); **pending**: the reconciliation keeps naming it `AnswerWithoutAsk` after the person's skip, so it is never clean again (bug 2)     |
+| 35  | skipping an ask answers its sender         | `skipping_an_ask_answers_its_sender_with_a_refusal_test`                                         | passes (closed by the revision: a skip answers the asker `PassedOver`)                                                                                                                                 |
+| 36  | a reply nobody asked for                   | `a_reply_nobody_asked_for_is_parked_test`                                                        | passes (closed by the revision: a skipped answer counts as having its ask)                                                                                                                             |
 | 37  | a receiver that is down                    | `a_receiver_that_is_down_is_waited_for_never_parked_test`                                        | passes; differs: listed as work being tried again, not a violation past a grace                                                                                                                        |
 | 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: canton has no deliverer; the application's loop is killed mid-turn twelve times in turn in every context                                                                                       |
 | 39  | the pools die                              | `the_flow_recovers_after_its_pool_dies_test` (Postgres)                                          | passes when the application supervises its pool under a name; canton holds no pool                                                                                                                     |
@@ -132,12 +132,13 @@ says so. The ten that cost the most come first.
    answered (`NeverAnswered`) and I had to script a person as three spaced
    visits instead. A `Wait` with no deadline, or a deadline the run marks
    as a heartbeat that `wakes` and the quiescence skip, would remove both.
-3. **"Nothing changes" has no name.** About a third of `order.step` is
+3. **"Nothing changes" has no name.** (Closed by the revision: `Stay`.) About a third of `order.step` is
    `stay(state)`: restating `Wait(state, within, timeout, [])` with the
    stage's own deadline, which I had to recompute per stage (`wait/2`). A
    `Stay` in `Next` that keeps the armed deadline would remove it, and the
    chance of restating it wrong.
-4. **An answer cannot read the state.** `answer(command, changes)`: a
+4. **An answer cannot read the state.** (Closed by the revision: `answer`
+   is given the state after the changes.) `answer(command, changes)`: a
    numbers take asked again changes nothing, so its answer cannot say
    which number the order already holds. I had to emit the same `Taken`
    change again and make `evolve` treat it as a no-op. Invalid state
@@ -211,14 +212,15 @@ says so. The ten that cost the most come first.
    (2,000 partitions: 1.7 s, over its 1 s bound); fix: group the lines and
    timers once per read (`src/canton/postgres.gleam`, `contents`). Now
    76 ms at 10,000 and 1 s at 100,000.
-2. **Skipping an ask leaves its asker waiting for ever** (pending:
+2. **Skipping an ask leaves its asker waiting for ever** (closed by the
+   revision; was pending:
    `delivery_test.skipping_an_ask_answers_its_sender_with_a_refusal_test`).
    `system.skip` on an ask writes no answer; the asking run waits until its
    own deadline, if it has one, and the library's reconciliation reports
    nothing. Not fixed: what answer a skip should write (a refusal the
    asker's inbox can decode) is a design decision.
 3. **A reply nobody asked for stays a violation after a person skips it**
-   (pending: `delivery_test.a_reply_nobody_asked_for_is_parked_test`).
+   (closed by the revision; was pending: `delivery_test.a_reply_nobody_asked_for_is_parked_test`).
    Reconciliation keeps naming the skipped answer `AnswerWithoutAsk`, so
    the system cannot be reconciled clean again without editing the table.
 4. **Copies duplicate each other's turns** (benchmark 1). Not a
