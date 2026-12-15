@@ -658,12 +658,16 @@ fn found(member: Result(Member, Nil), then: fn(Member) -> Done) -> Done {
 }
 
 fn store_failed(failure: Failure) -> Done {
-  StoreFailed(case failure {
+  StoreFailed(describe(failure))
+}
+
+fn describe(failure: Failure) -> String {
+  case failure {
     backend.LockNotTaken -> "the lock was not taken"
     backend.StoreDown(reason) -> reason
     backend.OutcomeUnknown(reason) -> reason
     backend.TurnCrashed(reason) -> reason
-  })
+  }
 }
 
 /// What a relay or a timer does with an answer.
@@ -778,6 +782,121 @@ fn pause(options: Options, tries: Int) -> Duration {
       fn(pause, _) { int.min(pause * 2, longest) },
     )
   duration.nanoseconds(int.min(grown, longest))
+}
+
+// Parked work, for a person.
+
+/// A piece of work set aside for a person: what and where (the work names
+/// its context, partition and line or timer), why, after how many tries,
+/// and since when.
+pub type ParkedWork {
+  ParkedWork(work: Work, why: Why, tries: Int, since: Timestamp)
+}
+
+/// A piece of work a person passed over: who, why, and when.
+pub type SkippedWork {
+  SkippedWork(work: Work, by: String, because: String, at: Timestamp)
+}
+
+/// Why a person's retry or skip did nothing.
+pub type AsideError {
+  /// The work is not parked, or not of this system's contexts.
+  NotParked(work: Work)
+  /// The store did not answer; nothing was recorded.
+  Unrecorded(reason: String)
+}
+
+/// The work of this system's contexts that is parked, in the order it was
+/// parked. A parked line holds the later lines of its partition for its
+/// reader only. If the store does not answer, the list is empty.
+pub fn parked(system: System) -> List(ParkedWork) {
+  set_aside(system)
+  |> list.filter_map(fn(one) {
+    case one {
+      #(work, Track(tries:, status: work.Parked(why:, since:), ..)) ->
+        Ok(ParkedWork(work:, why:, tries:, since:))
+      _ -> Error(Nil)
+    }
+  })
+}
+
+/// The work of this system's contexts that a person skipped, in the order
+/// it was skipped.
+pub fn skipped(system: System) -> List(SkippedWork) {
+  set_aside(system)
+  |> list.filter_map(fn(one) {
+    case one {
+      #(work, Track(status: work.Skipped(by:, because:, at:), ..)) ->
+        Ok(SkippedWork(work:, by:, because:, at:))
+      _ -> Error(Nil)
+    }
+  })
+}
+
+fn set_aside(system: System) -> List(#(Work, Track)) {
+  system.backend.set_aside()
+  |> result.unwrap([])
+  |> list.filter(fn(one) { is_of(system, one.0) })
+}
+
+/// Whether a piece of work belongs to one of this system's contexts.
+fn is_of(system: System, work: Work) -> Bool {
+  let name = case work {
+    Deliver(Listener(name), _) -> name
+    Deliver(Teller, line) -> line.of
+    Fire(timer) -> timer.of
+  }
+  result.is_ok(member(system, name))
+}
+
+/// A person's retry of parked work: its tries are counted afresh and it is
+/// offered again at once.
+pub fn retry(system: System, work: Work) -> Result(Nil, AsideError) {
+  use track <- parked_track(system, work)
+  system.backend.keep_track(work, Track(0, 0, None, track.last, work.Open))
+  |> result.map_error(fn(failure) { Unrecorded(describe(failure)) })
+}
+
+/// A person's skip of parked work, with who skipped it and why: a line is
+/// passed over by its reader, whose place moves past it; a timer is spent
+/// and never fires. The skip is recorded (`skipped`).
+pub fn skip(
+  system: System,
+  work: Work,
+  by by: String,
+  because because: String,
+) -> Result(Nil, AsideError) {
+  use track <- parked_track(system, work)
+  let passed = case work {
+    Deliver(reader, line) -> system.backend.advance(reader, line)
+    Fire(timer) -> system.backend.spend(timer)
+  }
+  // Passed over first, recorded second, in two transactions: a crash
+  // between them leaves it listed as parked though passed over, which a
+  // retry or skip then settles. The other order would leave a line held
+  // by a skip, and never offered again.
+  use Nil <- result.try(
+    passed |> result.map_error(fn(failure) { Unrecorded(describe(failure)) }),
+  )
+  let at = system.backend.now()
+  system.backend.keep_track(
+    work,
+    Track(..track, retry_at: None, status: work.Skipped(by:, because:, at:)),
+  )
+  |> result.map_error(fn(failure) { Unrecorded(describe(failure)) })
+}
+
+fn parked_track(
+  system: System,
+  work: Work,
+  then: fn(Track) -> Result(Nil, AsideError),
+) -> Result(Nil, AsideError) {
+  use <- bool.guard(!is_of(system, work), Error(NotParked(work)))
+  case system.backend.track(work) {
+    Error(failure) -> Error(Unrecorded(describe(failure)))
+    Ok(Some(Track(status: work.Parked(..), ..) as track)) -> then(track)
+    Ok(_) -> Error(NotParked(work))
+  }
 }
 
 /// An outbox line this system writes but does not deliver yet: asks,

@@ -147,6 +147,10 @@ pub fn snapshot(
 /// A storage for any decider, holding each partition's state as a value in
 /// the memory backend: `save` folds the decider's `evolve` over the state
 /// as loaded. Only a memory backend's turns can load or save it.
+///
+/// Each call makes a store of its own: two systems on one backend share a
+/// context's state only when they share this storage, as two systems
+/// started from one plan do.
 pub fn storage(
   initial: state,
   decider: Decider(state, command, change, refusal),
