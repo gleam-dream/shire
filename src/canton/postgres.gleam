@@ -72,8 +72,8 @@ import canton/backend.{
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
-  Fire, LineId, Perform, Root, TimerId, Track,
+  type LineId, type Root, type Track, type Why, type Work, Deliver, Fire, LineId,
+  Perform, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -267,11 +267,6 @@ pub fn backend(
       use <- guarded
       use store <- result.try(running(stores, context))
       due(store, at)
-    },
-    spend: fn(timer) {
-      use <- guarded
-      use store <- result.try(running(stores, timer.of))
-      spend(store.connection, store.schema, timer)
     },
     track: fn(work) {
       use <- guarded
@@ -895,6 +890,8 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(command))
+    backend.Spend(command:, generation:) ->
+      spend_timer(partition, command, generation) |> query_in(schema)
   }
   pog.execute(query, conn)
   |> result.replace(Nil)
@@ -1213,15 +1210,20 @@ ON CONFLICT (source, partition) DO UPDATE SET next = greatest(p.next, excluded.n
   )
 }
 
-/// Spend a timer's instance if it is still the armed one.
-fn spend_timer(timer: TimerId) -> #(String, List(pog.Value)) {
+/// Spend the instance `generation` of the timer of `command` if it is
+/// still the armed one.
+fn spend_timer(
+  partition: Partition,
+  command: String,
+  generation: Int,
+) -> #(String, List(pog.Value)) {
   #(
     "UPDATE {timers} SET status = 'fired'
 WHERE partition = $1 AND command = $2 AND generation = $3 AND status = 'armed'",
     [
-      pog.text(contract.partition_text(timer.partition)),
-      pog.text(timer.command),
-      pog.int(timer.generation),
+      pog.text(contract.partition_text(partition)),
+      pog.text(command),
+      pog.int(generation),
     ],
   )
 }
@@ -1402,18 +1404,6 @@ fn due(store: Store, at: Timestamp) -> Result(List(Due), Failure) {
   })
 }
 
-fn spend(
-  conn: pog.Connection,
-  schema: Schema,
-  timer: TimerId,
-) -> Result(Nil, Failure) {
-  spend_timer(timer)
-  |> query_in(schema)
-  |> pog.execute(conn)
-  |> result.replace(Nil)
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
-}
-
 // Tracks.
 
 const track_columns =
@@ -1533,7 +1523,7 @@ fn pass_over(
   let passing = case work {
     Deliver(_, line) -> move_place(line)
     Perform(call) -> move_place(call)
-    Fire(timer) -> spend_timer(timer)
+    Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
   }
   let done =
     pog.transaction(store.connection, fn(conn) {

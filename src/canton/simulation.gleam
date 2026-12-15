@@ -11,7 +11,7 @@
 //// armed with `inject` is injected into the next operation it matches,
 //// and `injected` says which were. A turn can commit and lose its reply,
 //// lose its commit, or be refused before it writes; bookkeeping after a
-//// turn (a place, a timer's spending, a track, a skip) can fail before it
+//// turn (a place, a track, a skip) can fail before it
 //// is written or lose its answer after; every read can fail; and through
 //// `calls`, an outside call can be performed and its answer lost, crash
 //// after it was performed, or be performed twice.
@@ -70,7 +70,6 @@ pub type Operation {
   Advance
   Line
   Due
-  Spend
   Track
   KeepTrack
   PassOver
@@ -99,7 +98,7 @@ pub type Fault {
   /// The next `operation` is done, and its answer lost: it fails as a
   /// store that does not answer, though what it writes was written, as a
   /// single statement does whose reply never came. Of an operation that
-  /// writes (`Advance`, `Spend`, `KeepTrack`, `PassOver`); of a read, it
+  /// writes (`Advance`, `KeepTrack`, `PassOver`); of a read, it
   /// is `Fail`.
   LoseAnswer(operation: Operation)
   /// The next outside call is performed, and its answer lost: it answers
@@ -182,7 +181,6 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       due: fn(context, at) {
         fails(faulty, Due, fn() { backend.due(context, at) })
       },
-      spend: fn(timer) { fails(faulty, Spend, fn() { backend.spend(timer) }) },
       track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
       keep_track: fn(work, track) {
         fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })
@@ -339,7 +337,7 @@ pub type Faults {
     /// A turn refused before it writes: busy, or the store down.
     refused_turns: Int,
     /// Bookkeeping after a turn fails, before it is written or with its
-    /// answer lost after: a place, a timer's spending, a track, a skip.
+    /// answer lost after: a place, a track, a skip.
     bookkeeping: Int,
     /// A read fails.
     reads: Int,
@@ -1117,10 +1115,8 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
     #(faults.refused_turns, [RefuseTurn(True), RefuseTurn(False)]),
     #(faults.bookkeeping, [
       Fail(Advance),
-      Fail(Spend),
       Fail(KeepTrack),
       LoseAnswer(Advance),
-      LoseAnswer(Spend),
       LoseAnswer(KeepTrack),
       LoseAnswer(PassOver),
     ]),

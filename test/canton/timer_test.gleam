@@ -41,7 +41,10 @@ fn t0() {
 
 fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  let backend = rig.backend(rig, clock)
+  world_on(rig, rig.backend(rig, clock), clock)
+}
+
+fn world_on(rig: Rig, backend: backend.Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
@@ -170,30 +173,6 @@ pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
   assert summarized(world) == counter.State(seen: [5], summarized: 1)
 }
 
-pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
-  use rig <- rig.each()
-  let world = world(rig)
-  send(world, "c1", tabs.Open("t1"))
-  send(world, "c2", tabs.Add("t1", 5))
-  let _ = listing.settle(world.system)
-  memory.advance(world.clock, by: duration.hours(1))
-  // As if a copy fired it and crashed before it marked the timer spent:
-  // the turn ran under the timer's id.
-  let fire = summary(1)
-  assert system.send(
-      world.counter,
-      system.id_of(fire),
-      origin.a_test(),
-      counter.Summarize("t1"),
-    )
-    == Applied(Nil)
-  assert summarized(world).summarized == 1
-  assert system.perform(world.system, fire) == Settled
-  assert system.perform(world.system, fire) == Stale
-  assert summarized(world) == counter.State(seen: [5], summarized: 1)
-  assert timers(world, "counter") == [#("summarize|t1", Fired)]
-}
-
 pub fn a_timer_that_fires_late_changes_nothing_test() {
   use rig <- rig.each()
   let world = world(rig)
@@ -311,3 +290,44 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Used(10))])))
 }
+
+// `armed` means "will fire".
+
+pub fn a_timer_whose_firing_committed_is_not_armed_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let inner = rig.backend(rig, clock)
+  let lose = count_new()
+  // Once `lose` is up, every turn of the tabs commits and its answer is
+  // lost: nothing after the commit is written.
+  let backend =
+    backend.Backend(..inner, turn: fn(name, partition, work) {
+      let ran = inner.turn(name, partition, work)
+      case name == contract.name("tabs") && count_of(lose) > 0 {
+        True -> Error(backend.OutcomeUnknown(canton.CommitUnanswered("lost")))
+        False -> ran
+      }
+    })
+  let world = world_on(rig, backend, clock)
+  send(world, "c1", tabs.Open("t1"))
+  send(world, "c2", tabs.Add("t1", 5))
+  let assert Ok([_]) = system.armed(world.tabs, contract.partition("t1"))
+  memory.advance(world.clock, by: duration.hours(1))
+  let _ = count_up(lose)
+  let assert system.Retrying(_, _) = system.perform(world.system, reminder(1))
+  // The firing committed: whatever is still to be written, it will not
+  // fire again.
+  assert system.armed(world.tabs, contract.partition("t1")) == Ok([])
+  assert fires(world) == []
+}
+
+type Count
+
+@external(erlang, "canton_test_ffi", "count_new")
+fn count_new() -> Count
+
+@external(erlang, "canton_test_ffi", "count_up")
+fn count_up(count: Count) -> Int
+
+@external(erlang, "canton_test_ffi", "count_of")
+fn count_of(count: Count) -> Int

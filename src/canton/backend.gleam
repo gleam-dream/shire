@@ -30,8 +30,9 @@
 //// A crash between 1 and 2 leaves the place where it was, so the line is
 //// delivered again: the receiver finds the id recorded and answers as
 //// the first time, without running anything, and 2 is written then. A
-//// crash during 2 is the same. Firing a timer is the same, with
-//// `spend` as 2; the id a timer fires under is its instance's own.
+//// crash during 2 is the same. Firing a timer has no 2: its turn spends
+//// the timer's instance in its own commit (`Spend`), so a timer whose
+//// firing committed is never offered again, and is not armed.
 ////
 //// ## On Postgres
 ////
@@ -138,14 +139,6 @@ pub type Backend {
     /// Postgres: `SELECT ... FROM timers LEFT JOIN tracks ... WHERE context
     /// = $1 AND status = 'armed' AND due <= $2 ORDER BY due`.
     due: fn(Name, Timestamp) -> Result(List(Due), Failure),
-    /// Mark the timer fired, if this instance is still the armed one;
-    /// otherwise do nothing. Its own transaction, after the fired turn
-    /// committed.
-    ///
-    /// Postgres: `UPDATE timers SET status = 'fired' WHERE context = $1
-    /// AND partition = $2 AND command = $3 AND generation = $4 AND status
-    /// = 'armed'`.
-    spend: fn(TimerId) -> Result(Nil, Failure),
     /// What is recorded of the tries of a piece of work, if anything.
     ///
     /// Postgres: `SELECT ... FROM tracks WHERE work = $1`.
@@ -157,7 +150,7 @@ pub type Backend {
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the
-    /// timer's instance, as `spend` does), write the answer owed, if the
+    /// timer's instance, as a `Spend` change does), write the answer owed, if the
     /// line is an ask, and record its track, which says who skipped it and
     /// why. All are written or none.
     ///
@@ -376,6 +369,11 @@ pub type TimerChange {
   /// Disarm the timer of `command`. Disarming a command that has no timer
   /// does nothing.
   Disarm(command: String)
+  /// Spend the instance `generation` of the timer of `command`: mark it
+  /// fired, if it is still the armed one; otherwise do nothing. A firing's
+  /// turn spends its instance first, so that the instance is fired exactly
+  /// when its command's turn committed.
+  Spend(command: String, generation: Int)
 }
 
 /// A timer row of a partition: the command it fires, when, its last

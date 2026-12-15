@@ -1115,10 +1115,10 @@ pub fn perform(system: System(origin), work: Work) -> Done {
           use <- bool.guard(!offered(track, now), Stale)
           case member.fire(on(system), timer, id_of(work)) {
             turn.Moot -> Stale
+            // The turn spent the timer's instance in its own commit:
+            // nothing is left to write.
             turn.Ran(answer) ->
-              conclude(system, work, track, answer, False, fn() {
-                system.backend.spend(timer)
-              })
+              conclude(system, work, track, answer, False, fn() { Ok(Nil) })
           }
         }
       }

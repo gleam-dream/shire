@@ -168,6 +168,16 @@ fn fire_armed(
           None,
           backend.Derived(root),
         )
+      // A firing that commits spends its instance in the same commit,
+      // first, so that the command it arms again is a new instance.
+      let ending = case ending {
+        Commit(record:, lines:, timers:) ->
+          Commit(record:, lines:, timers: [
+            backend.Spend(command: timer.command, generation: timer.generation),
+            ..timers
+          ])
+        Rollback -> Rollback
+      }
       #(ending, Ran(answer))
     }
   }

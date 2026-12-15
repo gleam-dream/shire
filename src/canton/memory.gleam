@@ -89,7 +89,6 @@ pub fn backend(clock: Clock) -> Backend {
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
     due: fn(context, at) { ask(keeper, DueAt(context, at, _)) },
-    spend: fn(timer) { ask(keeper, Spend(timer, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
     pass_over: fn(work, track, owed) {
@@ -349,7 +348,6 @@ type Message {
   Advance(reader: Name, line: LineId, reply: Subject(Nil))
   LineOf(id: LineId, reply: Subject(Option(Stored)))
   DueAt(context: Name, at: Timestamp, reply: Subject(List(Due)))
-  Spend(timer: TimerId, reply: Subject(Nil))
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
   PassOver(
@@ -541,10 +539,6 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, due)
       actor.continue(state)
     }
-    Spend(timer, reply) -> {
-      process.send(reply, Nil)
-      actor.continue(spend_timer(state, timer))
-    }
     TrackOf(work, reply) -> {
       process.send(reply, track_of(state, work))
       actor.continue(state)
@@ -710,6 +704,12 @@ fn change_timer(
         Ok(timer) ->
           dict.insert(timers, command, Timer(..timer, status: Disarmed))
         Error(Nil) -> timers
+      }
+    backend.Spend(command, generation) ->
+      case dict.get(timers, command) {
+        Ok(timer) if timer.status == Armed && timer.generation == generation ->
+          dict.insert(timers, command, Timer(..timer, status: Fired))
+        _ -> timers
       }
   }
 }

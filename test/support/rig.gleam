@@ -263,10 +263,6 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(name)
       now().due(name, at)
     },
-    spend: fn(timer) {
-      ensure(timer.of)
-      now().spend(timer)
-    },
     track: fn(work) {
       ensure(owner(work))
       now().track(work)

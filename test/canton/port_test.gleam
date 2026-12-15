@@ -3,8 +3,8 @@
 
 import canton/backend.{
   type Ending, type Reading, type Session, Arm, Armed, Commit, Disarm, Disarmed,
-  Fired, Line, Reading, Record, Rollback, Tell, Timer, TurnCrashed, WasApplied,
-  WasRefused,
+  Fired, Line, Reading, Record, Rollback, Spend, Tell, Timer, TurnCrashed,
+  WasApplied, WasRefused,
 }
 import canton/contract
 import canton/memory
@@ -394,9 +394,18 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
       Rollback
     })
   // Spent as another instance: nothing. As its own: it no longer fires.
-  let assert Ok(Nil) = backend.spend(TimerId(..k, generation: 2))
+  let spend = fn(id, generation) {
+    let assert Ok(_) =
+      run(backend, fn(_) {
+        Commit(record: record(id, WasApplied("")), lines: [], timers: [
+          Spend(command: "k", generation:),
+        ])
+      })
+    Nil
+  }
+  spend("f2", 2)
   let assert Ok([_]) = backend.due(tabs(), soon)
-  let assert Ok(Nil) = backend.spend(k)
+  spend("f1", 1)
   let assert Ok([]) = backend.due(tabs(), soon)
   let assert Ok([j]) = backend.due(tabs(), later)
   assert j.timer.command == "j"

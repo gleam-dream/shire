@@ -450,8 +450,8 @@ pub fn timers_follow_the_same_rule_test() {
   assert system.perform(world.system, unreadable) == Stale
 }
 
-/// The same world's contexts, on a backend whose places, timers and tracks
-/// can be moved only by a person's skip, in one operation; and if
+/// The same world's contexts, on a backend whose places and tracks can be
+/// moved only by a person's skip, in one operation; and if
 /// `skip_fails`, not even by that.
 fn only_skips(world: World, skip_fails: Bool) -> World {
   let inner = world.backend
@@ -460,7 +460,6 @@ fn only_skips(world: World, skip_fails: Bool) -> World {
     Backend(
       ..inner,
       advance: fn(_, _) { Error(failure) },
-      spend: fn(_) { Error(failure) },
       keep_track: fn(_, _) { Error(failure) },
       pass_over: fn(work, track, owed) {
         case skip_fails {

@@ -386,7 +386,22 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
       "expire|acc|h1",
       1,
     )
-  let assert Ok(Nil) = world.backend.spend(timer)
+  // Spent by a commit that records another id than its firing's.
+  commit(
+    world,
+    "holds",
+    "acc",
+    Commit(
+      record: Record(
+        contract.id("not-the-firing"),
+        "d",
+        WasApplied(""),
+        backend.Direct("a forger|it forges"),
+      ),
+      lines: [],
+      timers: [backend.Spend("expire|acc|h1", 1)],
+    ),
+  )
   assert violations(world) == [system.TimerSpent(timer)]
 }
 
