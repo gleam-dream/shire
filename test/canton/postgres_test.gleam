@@ -22,6 +22,7 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import support/origin.{type Origin}
 import support/picky
 import support/rig
 import support/tabs.{type Change, type Command, type Refusal, type Tab, Tab}
@@ -58,9 +59,10 @@ fn document() -> Storage(Tab, Command, Change) {
 fn tabs_on(
   backend: Backend,
   storage: Storage(Tab, Command, Change),
-) -> Context(Tab, Command, Refusal) {
+) -> Context(Tab, Command, Refusal, Origin) {
   let #(plan, handle) =
-    system.system() |> system.add(tabs.definition("tabs", storage))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", storage))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
   tabs
@@ -158,7 +160,8 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   use pool <- rig.on_postgres()
   let schema = rig.fresh_schema("tabs")
   let #(plan, handle) =
-    system.system() |> system.add(tabs.definition("tabs", document()))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", document()))
   let backend = on([store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
@@ -166,7 +169,8 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
-  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
   // Installing again changes nothing.
   let assert Ok(Nil) = postgres.install(pool, schema)
   assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
@@ -210,14 +214,16 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
   let tabs = tabs_on(on([store(pool, schema)]), document())
-  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
   // Its tables exist: the second application is refused as a whole.
   let assert Error(pog.TransactionRolledBack(pog.PostgresqlError(
     code: "42P07",
     ..,
   ))) = migrate(pool, schema)
   assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
-  assert system.send(tabs, id("c2"), tabs.Add("t1", 2)) == Applied
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 2))
+    == Applied
 }
 
 // The lock.
@@ -229,7 +235,8 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
     postgres.lock_budget(store(pool, schema), duration.milliseconds(200))
   let backend = on([budgeted])
   let tabs = tabs_on(backend, document())
-  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
   let before = snapshot(backend, "t1")
   // Another session holds the partition's row lock until told.
   let held = process.new_subject()
@@ -252,14 +259,16 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
   })
   let assert Ok(release) = process.receive(held, 2000)
   let started = monotonic_ms()
-  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == NotWritten(Busy)
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == NotWritten(Busy)
   let waited = monotonic_ms() - started
   assert waited >= 200 && waited < 1000
   assert snapshot(backend, "t1") == before
   process.send(release, Nil)
   let assert Ok(_) = process.receive(held, 2000)
   // Once it is free, the same command applies.
-  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == Applied
   assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 5))
 }
 
@@ -298,11 +307,12 @@ pub fn a_statement_error_in_the_storage_aborts_the_whole_turn_test() {
     let schema = installed(pool, "tabs")
     let backend = on([store(pool, schema)])
     let tabs = tabs_on(backend, running("SELECT 1 / 0", swallow))
-    assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+    assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+      == Applied
     let before = snapshot(backend, "t1")
     // The addition would write a record, a tell, a fact and a timer: an
     // error its storage hid still aborts all of them.
-    assert system.send(tabs, id("c2"), tabs.Add("t1", 5))
+    assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
       == NotWritten(Unavailable)
     assert snapshot(backend, "t1") == before
     assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
@@ -320,10 +330,11 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
       backend,
       running("SELECT pg_terminate_backend(pg_backend_pid())", True),
     )
-  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
   let watch = on([store(pool, schema)])
   let before = snapshot(watch, "t1")
-  assert system.send(tabs, id("c2"), tabs.Add("t1", 5))
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == NotWritten(Unavailable)
   assert snapshot(watch, "t1") == before
   let watched = tabs_on(watch, document())
@@ -336,7 +347,8 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
   let backend = on([store(rig.dead_pool(), schema)])
   // The context's tables cannot even be checked.
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", document()))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", document()))
   let assert Error([system.StoreUnavailable(context: _, reason: _)]) =
     system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
@@ -419,6 +431,7 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                     id:,
                     digest: "",
                     outcome: backend.WasApplied,
+                    source: backend.Direct("a test|it fills"),
                   ),
                   lines: [
                     backend.Line(
@@ -464,7 +477,8 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
   let direct = tabs_on(on([store(pool, schema)]), document())
-  assert system.send(direct, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(direct, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
 
   // The commit reaches the server; its reply never comes back.
   let #(port, arm) = proxy_start(rig.port())
@@ -475,10 +489,11 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
     )
   proxy_arm(arm, ReplyLost)
   let assert Unknown(CommitUnanswered(_)) =
-    system.send(proxied, id("c2"), tabs.Add("t1", 5))
+    system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
   // It was written: asking again answers so, and runs nothing.
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
-  assert system.send(direct, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(direct, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == Applied
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
 
   // The commit itself never reaches the server: the same answer.
@@ -490,10 +505,11 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
     )
   proxy_arm(arm, CommitLost)
   let assert Unknown(CommitUnanswered(_)) =
-    system.send(proxied, id("c3"), tabs.Add("t1", 7))
+    system.send(proxied, id("c3"), origin.a_test(), tabs.Add("t1", 7))
   // It was not written: asking again runs it, once.
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
-  assert system.send(direct, id("c3"), tabs.Add("t1", 7)) == Applied
+  assert system.send(direct, id("c3"), origin.a_test(), tabs.Add("t1", 7))
+    == Applied
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 12))
 }
 
@@ -503,7 +519,8 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
   let direct = tabs_on(on([store(pool, schema)]), document())
-  assert system.send(direct, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(direct, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
   let before = snapshot(on([store(pool, schema)]), "t1")
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
@@ -514,12 +531,14 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
   // The driver crashes reading the reply to the turn's first statement,
   // the partition's lock: long before any commit was sent.
   proxy_arm(arm, RowGarbled)
-  assert system.send(proxied, id("c2"), tabs.Add("t1", 5))
+  assert system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == NotWritten(Unavailable)
   // Certainly nothing was written; the same id then applies, once.
   assert snapshot(on([store(pool, schema)]), "t1") == before
-  assert system.send(direct, id("c2"), tabs.Add("t1", 5)) == Applied
-  assert system.send(proxied, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(direct, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == Applied
+  assert system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == Applied
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
 }
 
@@ -601,7 +620,8 @@ fn through_roles(
     )
   let assert Ok(backend) = backend
   let #(plan, tabs_handle) =
-    system.system() |> system.add(tabs.definition("tabs", document()))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", document()))
   let #(plan, picky_handle) =
     system.add(
       plan,
@@ -627,7 +647,9 @@ fn through_roles(
   )
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(picky) = system.get(started, picky_handle)
-  let sent = fn(id, command) { system.send(tabs, contract.id(id), command) }
+  let sent = fn(id, command) {
+    system.send(tabs, contract.id(id), origin.a_test(), command)
+  }
   use <- check(sent("o1", tabs.Open("t1")) == Applied, "open")
   use <- check(sent("a1", tabs.Add("t1", 5)) == Applied, "add")
   use <- check(sent("a1", tabs.Add("t1", 5)) == Applied, "add again")

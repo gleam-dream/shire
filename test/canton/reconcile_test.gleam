@@ -24,6 +24,7 @@ import support/ledger
 import support/listing
 import support/notices
 import support/orders
+import support/origin.{type Origin}
 import support/picky
 import support/rig.{type Rig}
 import support/tabs
@@ -34,14 +35,14 @@ fn t0() {
 
 type World {
   World(
-    system: System,
+    system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
-    orders: Context(orders.State, orders.Command, orders.Refusal),
-    holds: Context(holds.State, holds.Command, holds.Refusal),
-    notices: Context(notices.State, notices.Command, notices.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
+    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
+    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
   )
 }
 
@@ -52,7 +53,7 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, tabs) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -112,8 +113,8 @@ fn world(rig: Rig) -> World {
   World(started, backend, clock, tabs, counter, orders, holds, notices)
 }
 
-fn send(ctx: Context(s, c, r), id: String, command: c) -> Nil {
-  assert system.send(ctx, contract.id(id), command) == Applied
+fn send(ctx: Context(s, c, r, Origin), id: String, command: c) -> Nil {
+  assert system.send(ctx, contract.id(id), origin.a_test(), command) == Applied
   Nil
 }
 
@@ -227,7 +228,16 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
     world,
     "holds",
     "acc",
-    Commit(record: Record(delivery, "d", WasApplied), lines: [], timers: []),
+    Commit(
+      record: Record(
+        delivery,
+        "d",
+        WasApplied,
+        backend.Direct("a forger|it forges"),
+      ),
+      lines: [],
+      timers: [],
+    ),
   )
   assert violations(world) == [system.Unanswered(ask)]
 }
@@ -246,7 +256,12 @@ pub fn an_ask_answered_twice_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(contract.id("again"), "d", WasApplied),
+      record: Record(
+        contract.id("again"),
+        "d",
+        WasApplied,
+        backend.Direct("a forger|it forges"),
+      ),
       lines: [Line(delivery, Answer(ask:, came: Ok("done")))],
       timers: [],
     ),
@@ -269,7 +284,12 @@ pub fn an_answer_with_no_ask_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(contract.id("stray"), "d", WasApplied),
+      record: Record(
+        contract.id("stray"),
+        "d",
+        WasApplied,
+        backend.Direct("a forger|it forges"),
+      ),
       lines: [Line(contract.id("stray"), Answer(ask: nothing, came: Ok("x")))],
       timers: [],
     ),
@@ -289,7 +309,12 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(contract.id("other"), "d", WasApplied),
+      record: Record(
+        contract.id("other"),
+        "d",
+        WasApplied,
+        backend.Direct("a forger|it forges"),
+      ),
       lines: [Line(contract.id("other"), Answer(ask:, came: Ok("done")))],
       timers: [],
     ),
@@ -328,7 +353,12 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(contract.id("arm"), "d", WasApplied),
+      record: Record(
+        contract.id("arm"),
+        "d",
+        WasApplied,
+        backend.Direct("a forger|it forges"),
+      ),
       lines: [],
       timers: [Arm("expire|acc|h1", t0())],
     ),

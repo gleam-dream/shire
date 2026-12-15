@@ -31,6 +31,7 @@ import gleam/result
 import gleam/string
 import gleam/time/duration
 import pog
+import support/origin.{type Origin}
 import support/random
 import support/rig
 
@@ -171,7 +172,12 @@ type Streak {
   Streak(since: Int, failures: Int, settled: Int)
 }
 
-fn loop(system: System, name: String, streak: Streak, idle: Int) -> Nil {
+fn loop(
+  system: System(Origin),
+  name: String,
+  streak: Streak,
+  idle: Int,
+) -> Nil {
   case system.pending(system) {
     Error(error) -> {
       let streak = failed(streak)

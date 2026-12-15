@@ -5,28 +5,29 @@ import canton/system.{
   type ParkedWork, type SkippedWork, type System, type Unrouted,
 }
 import canton/work.{type Work}
+import support/origin.{type Origin}
 
-pub fn pending(system: System) -> List(Work) {
+pub fn pending(system: System(Origin)) -> List(Work) {
   let assert Ok(pending) = system.pending(system)
   pending
 }
 
-pub fn settle(system: System) -> Int {
+pub fn settle(system: System(Origin)) -> Int {
   let assert Ok(performed) = system.settle(system)
   performed
 }
 
-pub fn parked(system: System) -> List(ParkedWork) {
+pub fn parked(system: System(Origin)) -> List(ParkedWork) {
   let assert Ok(parked) = system.parked(system)
   parked
 }
 
-pub fn skipped(system: System) -> List(SkippedWork) {
+pub fn skipped(system: System(Origin)) -> List(SkippedWork) {
   let assert Ok(skipped) = system.skipped(system)
   skipped
 }
 
-pub fn unrouted(system: System) -> List(Unrouted) {
+pub fn unrouted(system: System(Origin)) -> List(Unrouted) {
   let assert Ok(unrouted) = system.unrouted(system)
   unrouted
 }

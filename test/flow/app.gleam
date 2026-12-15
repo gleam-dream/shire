@@ -30,6 +30,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp
 import pog
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 
 pub type Handles {
@@ -59,20 +60,23 @@ pub type App {
     rig: Rig,
     clock: memory.Clock,
     backend: Backend,
-    plan: Plan,
+    plan: Plan(Origin),
     handles: Handles,
-    system: System,
+    system: System(Origin),
     orders: invariants.Orders,
-    numbers: Context(numbers.State, numbers.Command, numbers.Refusal),
-    credit: Context(credit.State, credit.Command, credit.Refusal),
-    payment: Context(payment.State, payment.Command, payment.Refusal),
-    ledger: Context(ledger.State, ledger.Command, ledger.Refusal),
+    numbers: Context(numbers.State, numbers.Command, numbers.Refusal, Origin),
+    credit: Context(credit.State, credit.Command, credit.Refusal, Origin),
+    payment: Context(payment.State, payment.Command, payment.Refusal, Origin),
+    ledger: Context(ledger.State, ledger.Command, ledger.Refusal, Origin),
     notifier: Context(
       Run(notifier.State, notifier.Command),
       notifier.Command,
       notifier.Refusal,
+      Origin,
     ),
-    points: Option(Context(points.State, points.Command, points.Refusal)),
+    points: Option(
+      Context(points.State, points.Command, points.Refusal, Origin),
+    ),
   )
 }
 
@@ -92,7 +96,11 @@ pub fn t0() -> timestamp.Timestamp {
 }
 
 /// The flow's plan, every storage of the rig behind a switch under `tag`.
-pub fn plan(rig: Rig, tag: String, with_points: Bool) -> #(Plan, Handles) {
+pub fn plan(
+  rig: Rig,
+  tag: String,
+  with_points: Bool,
+) -> #(Plan(Origin), Handles) {
   plan_holding(rig, tag, with_points, duration.minutes(hold_minutes))
 }
 
@@ -102,7 +110,7 @@ pub fn plan_holding(
   tag: String,
   with_points: Bool,
   hold_for: Duration,
-) -> #(Plan, Handles) {
+) -> #(Plan(Origin), Handles) {
   plan_issuing(rig, tag, with_points, hold_for, outside.issuer_does(tag))
 }
 
@@ -114,9 +122,9 @@ pub fn plan_issuing(
   hold_for: Duration,
   issuer: fn(contract.Id, outside.Issue) ->
     Result(outside.Issued, contract.Uncertain),
-) -> #(Plan, Handles) {
+) -> #(Plan(Origin), Handles) {
   let #(plan, orders) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       order.definition(switch.wrap(
         rig.storage(rig, order.initial(), workflow.decider(order.flow())),
@@ -200,9 +208,9 @@ pub fn plan_issuing(
 pub fn add_points(
   rig: Rig,
   tag: String,
-  plan: Plan,
+  plan: Plan(Origin),
   handles: Handles,
-) -> #(Plan, Handles) {
+) -> #(Plan(Origin), Handles) {
   let #(plan, points) =
     system.add(
       plan,
@@ -284,13 +292,19 @@ pub fn set_limit(
 
 /// Set a limit under the command id `id`.
 pub fn set_limit_as(app: App, id: String, customer: String, limit: Int) {
-  system.send(app.credit, contract.id(id), credit.SetLimit(customer, limit))
+  system.send(
+    app.credit,
+    contract.id(id),
+    origin.a_test(),
+    credit.SetLimit(customer, limit),
+  )
 }
 
 pub fn honour_method(app: App, customer: String) {
   system.send(
     app.payment,
     contract.id("honour:" <> customer <> ":" <> int.to_string(state.unique())),
+    origin.a_test(),
     payment.HonourMethod(customer),
   )
 }
@@ -329,6 +343,7 @@ pub fn decline_method(app: App, customer: String) {
   system.send(
     app.payment,
     contract.id("decline:" <> customer <> ":" <> int.to_string(state.unique())),
+    origin.a_test(),
     payment.DeclineMethod(customer),
   )
 }
@@ -350,13 +365,14 @@ pub fn open_with(
   system.send(
     app.orders,
     contract.id("open:" <> id),
+    origin.a_test(),
     order.Open(id, series, customer, amount, wait_minutes),
   )
 }
 
 /// A person's command to order `id`, under the given id text.
 pub fn word(app: App, said: String, command: order.Command) {
-  system.send(app.orders, contract.id(said), command)
+  system.send(app.orders, contract.id(said), origin.a_test(), command)
 }
 
 pub fn approve(app: App, id: String) {
@@ -469,7 +485,10 @@ pub fn reconcile(app: App, scope: invariants.Scope) -> system.Report {
   report
 }
 
-fn get(started: System, handle: Handle(s, c, r)) -> Context(s, c, r) {
+fn get(
+  started: System(Origin),
+  handle: Handle(s, c, r),
+) -> Context(s, c, r, Origin) {
   let assert Ok(ctx) = system.get(started, handle)
   ctx
 }
@@ -610,6 +629,7 @@ pub fn inject(
             id:,
             digest: cause,
             outcome: backend.WasApplied,
+            source: backend.Direct("a forger|it injects"),
           ),
           lines: list.map(lines, backend.Line(id, _)),
           timers:,

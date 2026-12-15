@@ -286,7 +286,7 @@ fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
 /// answer lost, a crash after performing, a call performed twice. A call
 /// performed after its result was recorded, which the system never
 /// should do, is noted for the run that holds the hand.
-pub fn calls(system: System, faulty: Faulty) -> System {
+pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
   system.around_calls(system, fn(_outside, call, perform) {
     let inner = faulty.inner
     let id = system.id_of(work.Perform(call))
@@ -407,43 +407,47 @@ type Sender {
 /// id, later, until its answer is certain: told nothing was written, or
 /// that the outcome is not known. A refusal is final.
 pub fn send(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   id: String,
+  origin: origin,
   command: command,
 ) -> Input {
-  sending(ctx, id, command, Keeps)
+  sending(ctx, id, origin, command, Keeps)
 }
 
 /// A caller who sends as `send` does, except that told nothing was
 /// written, it may give up: whatever it gave up on must never be written.
 pub fn attempt(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   id: String,
+  origin: origin,
   command: command,
 ) -> Input {
-  sending(ctx, id, command, MayGiveUp)
+  sending(ctx, id, origin, command, MayGiveUp)
 }
 
 /// A person sends `command` until it is applied: refused, they send it
 /// again later under a fresh id (`id`, then `id~2`, `id~3`, ...), as one
 /// who acts when the work is theirs. They never give up.
 pub fn insist(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   id: String,
+  origin: origin,
   command: command,
 ) -> Input {
-  sending(ctx, id, command, Insists)
+  sending(ctx, id, origin, command, Insists)
 }
 
 fn sending(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   id: String,
+  origin: origin,
   command: command,
   sender: Sender,
 ) -> Input {
   let #(context, partition) = system.address(ctx, command)
   Send(context:, partition:, id:, sender:, send: fn(id) {
-    system.send(ctx, id, command) |> written
+    system.send(ctx, id, origin, command) |> written
   })
 }
 
@@ -475,9 +479,9 @@ fn written(answer: Answer(refusal)) -> Answer(String) {
 // The scenario.
 
 /// A system to simulate, its script, and what is checked of it.
-pub opaque type Scenario {
+pub opaque type Scenario(origin) {
   Scenario(
-    system: System,
+    system: System(origin),
     script: List(Input),
     always: List(Invariant),
     finally: List(Invariant),
@@ -496,7 +500,10 @@ type Watch {
 /// A system started on the backend a run gives, and its script. Nothing
 /// is expected parked at the end, and nothing else is checked until
 /// added.
-pub fn scenario(system: System, script: List(Input)) -> Scenario {
+pub fn scenario(
+  system: System(origin),
+  script: List(Input),
+) -> Scenario(origin) {
   Scenario(
     system:,
     script:,
@@ -510,24 +517,30 @@ pub fn scenario(system: System, script: List(Input)) -> Scenario {
 
 /// An invariant that holds after every step, faults and all, and at the
 /// end.
-pub fn always(scenario: Scenario, invariant: Invariant) -> Scenario {
+pub fn always(
+  scenario: Scenario(origin),
+  invariant: Invariant,
+) -> Scenario(origin) {
   Scenario(..scenario, always: list.append(scenario.always, [invariant]))
 }
 
 /// An invariant that holds at the end, once the run quiesced: that every
 /// order ended, say.
-pub fn finally(scenario: Scenario, invariant: Invariant) -> Scenario {
+pub fn finally(
+  scenario: Scenario(origin),
+  invariant: Invariant,
+) -> Scenario(origin) {
   Scenario(..scenario, finally: list.append(scenario.finally, [invariant]))
 }
 
 /// A check of how what `view` reads may change from one step to the next:
 /// `check` is given it before and after, and says what is wrong.
 pub fn between_steps(
-  scenario: Scenario,
+  scenario: Scenario(origin),
   named name: String,
   over view: View(a),
   check check: fn(a, a) -> List(String),
-) -> Scenario {
+) -> Scenario(origin) {
   let watch = watching(name, view, check, None)
   Scenario(..scenario, watches: list.append(scenario.watches, [watch]))
 }
@@ -551,9 +564,9 @@ fn watching(
 /// The work parked at the end that the script expects: anything else
 /// parked then fails the run.
 pub fn expect_parked(
-  scenario: Scenario,
+  scenario: Scenario(origin),
   expected: fn(ParkedWork) -> Bool,
-) -> Scenario {
+) -> Scenario(origin) {
   Scenario(..scenario, expected:)
 }
 
@@ -562,7 +575,10 @@ pub fn expect_parked(
 /// without faults, each input followed by all the work it causes. The run
 /// in order sends no command a caller of this run gave up on, and takes
 /// no person's retry or skip.
-pub fn order_insensitive(scenario: Scenario, view: View(a)) -> Scenario {
+pub fn order_insensitive(
+  scenario: Scenario(origin),
+  view: View(a),
+) -> Scenario(origin) {
   Scenario(
     ..scenario,
     same: Some(fn() { system.look(view) |> result.map(string.inspect) }),
@@ -695,7 +711,7 @@ pub fn describe(failed: Failed) -> String {
 /// and gives its script; `seed` makes every choice; `faults` says how
 /// often each fault is injected; `budget` bounds the steps.
 pub fn run(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   seed seed: Int,
   faults faults: Faults,
   budget budget: Int,
@@ -709,7 +725,7 @@ pub fn run(
 /// as the backend it runs on; the memory backend is the one a run is made
 /// for, and the only one a run stops when it ends.
 pub fn run_on(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   on make: fn(memory.Clock) -> Backend,
   seed seed: Int,
   faults faults: Faults,
@@ -721,7 +737,7 @@ pub fn run_on(
 /// Run a failed run again, making exactly the choices and injecting
 /// exactly the faults its trace holds, then quiescing as any run does.
 pub fn replay(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   failed: Failed,
 ) -> Result(Passed, Failed) {
   execute(
@@ -737,7 +753,7 @@ pub fn replay(
 /// Run a scenario with each of `seeds`, until one fails: how many passed,
 /// or the first that failed.
 pub fn check(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   seeds seeds: List(Int),
   faults faults: Faults,
   budget budget: Int,
@@ -751,7 +767,10 @@ pub fn check(
 /// the steps after the one it failed at, then halves of what is left of
 /// its trace, then each fault on its own. A bonus for reading a failure;
 /// the result replays as any failure does.
-pub fn shrink(build: fn(Backend) -> Scenario, failed: Failed) -> Failed {
+pub fn shrink(
+  build: fn(Backend) -> Scenario(origin),
+  failed: Failed,
+) -> Failed {
   let attempt = fn(failed: Failed, trace: List(Step)) {
     case replay(build, Failed(..failed, trace:)) {
       Error(smaller) -> smaller
@@ -810,15 +829,15 @@ type Source {
 }
 
 /// What a run holds that does not change.
-type Sim {
+type Sim(origin) {
   Sim(
-    system: System,
+    system: System(origin),
     /// What makes a backend on a clock: the run's, and the run in order's.
     make: fn(memory.Clock) -> Backend,
     inner: Backend,
     clock: memory.Clock,
     faulty: Faulty,
-    scenario: Scenario,
+    scenario: Scenario(origin),
     script: Dict(Int, Input),
     inputs: Int,
     faults: Faults,
@@ -876,7 +895,7 @@ const rounds = 40
 const remembered = 64
 
 fn execute(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   make: fn(memory.Clock) -> Backend,
   seed: Int,
   faults: Faults,
@@ -916,11 +935,11 @@ fn execute(
 }
 
 fn begin(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   make: fn(memory.Clock) -> Backend,
   faults: Faults,
   budget: Int,
-) -> #(Sim, State) {
+) -> #(Sim(origin), State) {
   let clock = memory.clock(at: t0())
   let inner = make(clock)
   let #(wrapped, faulty) = faulty(inner)
@@ -944,14 +963,18 @@ fn begin(
   #(sim, State(0, 0, [], [], [], [], scenario.watches, 0))
 }
 
-fn finish(sim: Sim) -> Nil {
+fn finish(sim: Sim(origin)) -> Nil {
   let _ = memory.stop(sim.inner)
   close(sim.faulty)
 }
 
 // The scheduled part, with faults.
 
-fn chaos(sim: Sim, state: State, source: Source) -> Result(State, Stop) {
+fn chaos(
+  sim: Sim(origin),
+  state: State,
+  source: Source,
+) -> Result(State, Stop) {
   case source {
     Replaying([]) -> Ok(state)
     Replaying([step, ..rest]) -> {
@@ -999,7 +1022,7 @@ fn remember(seen: List(Work), pending: List(Work)) -> List(Work) {
 
 /// The next action, by weight among those possible now.
 fn choose(
-  sim: Sim,
+  sim: Sim(origin),
   state: State,
   pending: List(Work),
   random: Random,
@@ -1125,7 +1148,7 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
 /// Take one step: arm its faults, act, and check what holds after every
 /// step.
 fn take_step(
-  sim: Sim,
+  sim: Sim(origin),
   state: State,
   action: Action,
   armed: List(Fault),
@@ -1150,7 +1173,10 @@ fn take_step(
 
 /// What is wrong after a step: an invariant that does not hold, or a
 /// change between steps that should not be.
-fn holds(sim: Sim, state: State) -> Result(#(State, List(Problem)), Stop) {
+fn holds(
+  sim: Sim(origin),
+  state: State,
+) -> Result(#(State, List(Problem)), Stop) {
   use broken <- result.try(
     list.try_map(sim.scenario.always, system.check)
     |> result.map(list.flatten)
@@ -1174,7 +1200,11 @@ fn holds(sim: Sim, state: State) -> Result(#(State, List(Problem)), Stop) {
 }
 
 /// Do what an action says.
-fn act(sim: Sim, state: State, action: Action) -> #(State, List(Problem)) {
+fn act(
+  sim: Sim(origin),
+  state: State,
+  action: Action,
+) -> #(State, List(Problem)) {
   case action {
     Input(index:, gives_up:, parked:) -> {
       let state = State(..state, next: index + 1)
@@ -1237,7 +1267,7 @@ fn attempt_id(id: String, attempt: Int) -> String {
 /// one who may give up does so if `gives_up`, and a person takes a
 /// refusal as final when the system is `at_rest`.
 fn sent(
-  sim: Sim,
+  sim: Sim(origin),
   state: State,
   index: Int,
   owed: Owed,
@@ -1285,7 +1315,11 @@ fn sent(
 
 /// Send again, under the same id, a command already answered for good:
 /// unless the store fails it now, it answers as the first time.
-fn repeated(sim: Sim, state: State, index: Int) -> #(State, List(Problem)) {
+fn repeated(
+  sim: Sim(origin),
+  state: State,
+  index: Int,
+) -> #(State, List(Problem)) {
   case
     list.find(state.told, fn(told) {
       told.index == index && repeatable(told.answer)
@@ -1306,7 +1340,7 @@ fn repeated(sim: Sim, state: State, index: Int) -> #(State, List(Problem)) {
 
 // Quiescence, without faults.
 
-fn quiesce(sim: Sim, state: State) -> Result(State, Stop) {
+fn quiesce(sim: Sim(origin), state: State) -> Result(State, Stop) {
   inject(sim.faulty, [])
   use state <- result.try(rest_of_script(sim, state))
   settle_rounds(sim, state, 0)
@@ -1315,7 +1349,7 @@ fn quiesce(sim: Sim, state: State) -> Result(State, Stop) {
 /// Send the inputs the schedule did not reach, in order, each followed by
 /// all the work it causes. A person's retry or skip takes the first work
 /// parked.
-fn rest_of_script(sim: Sim, state: State) -> Result(State, Stop) {
+fn rest_of_script(sim: Sim(origin), state: State) -> Result(State, Stop) {
   case state.next < sim.inputs {
     False -> Ok(state)
     True -> {
@@ -1334,7 +1368,11 @@ fn rest_of_script(sim: Sim, state: State) -> Result(State, Stop) {
   }
 }
 
-fn settle_rounds(sim: Sim, state: State, round: Int) -> Result(State, Stop) {
+fn settle_rounds(
+  sim: Sim(origin),
+  state: State,
+  round: Int,
+) -> Result(State, Stop) {
   use state <- result.try(drain(sim, state))
   use state <- result.try(resend_all(sim, state, False))
   use state <- result.try(drain(sim, state))
@@ -1364,7 +1402,7 @@ fn settle_rounds(sim: Sim, state: State, round: Int) -> Result(State, Stop) {
 }
 
 /// Whether the input `index` is sent by a person who insists.
-fn insists(sim: Sim, index: Int) -> Bool {
+fn insists(sim: Sim(origin), index: Int) -> Bool {
   case dict.get(sim.script, index) {
     Ok(Send(sender: Insists, ..)) -> True
     _ -> False
@@ -1373,7 +1411,11 @@ fn insists(sim: Sim, index: Int) -> Bool {
 
 /// Send again, once, every command whose sender still waits on it; when
 /// `at_rest`, a person refused takes the refusal as final.
-fn resend_all(sim: Sim, state: State, at_rest: Bool) -> Result(State, Stop) {
+fn resend_all(
+  sim: Sim(origin),
+  state: State,
+  at_rest: Bool,
+) -> Result(State, Stop) {
   list.try_fold(state.outstanding, state, fn(state, one) {
     let #(state, problems) = sent(sim, state, one.0, one.1, False, at_rest)
     case problems {
@@ -1384,11 +1426,15 @@ fn resend_all(sim: Sim, state: State, at_rest: Bool) -> Result(State, Stop) {
 }
 
 /// Perform pending work until nothing is pending, each piece at most once.
-fn drain(sim: Sim, state: State) -> Result(State, Stop) {
+fn drain(sim: Sim(origin), state: State) -> Result(State, Stop) {
   drain_from(sim, state, set.new())
 }
 
-fn drain_from(sim: Sim, state: State, done: Set(Work)) -> Result(State, Stop) {
+fn drain_from(
+  sim: Sim(origin),
+  state: State,
+  done: Set(Work),
+) -> Result(State, Stop) {
   use <- bool.guard(
     state.steps >= sim.budget,
     Error(#(state, [Runaway(sim.budget)])),
@@ -1410,9 +1456,9 @@ fn drain_from(sim: Sim, state: State, done: Set(Work)) -> Result(State, Stop) {
 // The end.
 
 fn end(
-  sim: Sim,
+  sim: Sim(origin),
   state: State,
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
 ) -> Result(State, Stop) {
   let scenario = sim.scenario
   use report <- result.try(listed(
@@ -1451,7 +1497,7 @@ fn end(
 }
 
 /// Each command whose record says otherwise than its sender was told.
-fn told_checks(sim: Sim, state: State) -> Result(List(Problem), Stop) {
+fn told_checks(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
   list.reverse(state.told)
   |> list.try_map(fn(told) {
     case dict.get(sim.script, told.index) {
@@ -1482,9 +1528,9 @@ fn told_checks(sim: Sim, state: State) -> Result(List(Problem), Stop) {
 /// For a scenario insensitive to order: whether its end is that of the
 /// same script run in order without faults.
 fn same_as_in_order(
-  sim: Sim,
+  sim: Sim(origin),
   state: State,
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
 ) -> Result(List(Problem), Stop) {
   case sim.scenario.same {
     None -> Ok([])
@@ -1516,7 +1562,7 @@ fn seen(
 /// The end of the same script run in order, without faults, skipping the
 /// inputs given and every person's retry or skip.
 fn in_order(
-  build: fn(Backend) -> Scenario,
+  build: fn(Backend) -> Scenario(origin),
   make: fn(memory.Clock) -> Backend,
   budget: Int,
   skipping: List(Int),

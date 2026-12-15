@@ -19,6 +19,7 @@ import gleam/time/timestamp
 import support/holds
 import support/listing
 import support/orders
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 
 fn t0() {
@@ -27,7 +28,7 @@ fn t0() {
 
 type Plan {
   Plan(
-    plan: system.Plan,
+    plan: system.Plan(Origin),
     orders: system.Handle(orders.State, orders.Command, orders.Refusal),
     holds: system.Handle(holds.State, holds.Command, holds.Refusal),
   )
@@ -37,17 +38,17 @@ type World {
   World(
     rig: Rig,
     plan: Plan,
-    system: System,
+    system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    orders: Context(orders.State, orders.Command, orders.Refusal),
-    holds: Context(holds.State, holds.Command, holds.Refusal),
+    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
+    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
   )
 }
 
 fn plan(rig: Rig) -> Plan {
   let #(plan, orders) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
@@ -79,6 +80,7 @@ fn world(rig: Rig) -> World {
   assert system.send(
       world.holds,
       contract.id("limit"),
+      origin.a_test(),
       holds.SetLimit("a", 100),
     )
     == Applied
@@ -89,6 +91,7 @@ fn start(world: World, order: String, amount: Int) -> Nil {
   assert system.send(
       world.orders,
       contract.id("start-" <> order),
+      origin.a_test(),
       orders.Start(order, "a", amount),
     )
     == Applied
@@ -198,11 +201,17 @@ pub fn an_ask_delivered_twice_writes_one_answer_test() {
 pub fn the_same_command_sent_directly_writes_no_answer_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert system.send(world.holds, contract.id("p1"), holds.Place("a", "h1", 30))
+  assert system.send(
+      world.holds,
+      contract.id("p1"),
+      origin.a_test(),
+      holds.Place("a", "h1", 30),
+    )
     == Applied
   assert system.send(
       world.holds,
       contract.id("p2"),
+      origin.a_test(),
       holds.Place("a", "h2", 500),
     )
     == Refused(holds.OverLimit(70))
@@ -219,14 +228,19 @@ pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       orders.deaf(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =
-    system.send(deaf, contract.id("c1"), orders.Start("o1", "a", 30))
+    system.send(
+      deaf,
+      contract.id("c1"),
+      origin.a_test(),
+      orders.Start("o1", "a", 30),
+    )
   assert rig.snapshot(
       rig,
       of: backend,
@@ -270,13 +284,18 @@ pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(alone) = system.get(started, handle)
-  assert system.send(alone, contract.id("c1"), orders.Start("o1", "a", 30))
+  assert system.send(
+      alone,
+      contract.id("c1"),
+      origin.a_test(),
+      orders.Start("o1", "a", 30),
+    )
     == Applied
   assert listing.pending(started) == []
   assert listing.unrouted(started)
@@ -359,7 +378,12 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
     world.backend.turn(holds.name(), contract.partition(partition), fn(_) {
       #(
         backend.Commit(
-          record: backend.Record(cause, "d", WasApplied),
+          record: backend.Record(
+            cause,
+            "d",
+            WasApplied,
+            backend.Direct("a forger|it forges"),
+          ),
           lines: [Line(cause:, message:)],
           timers: [],
         ),
@@ -424,7 +448,7 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, orders_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       orders.misrouted(rig.storage(rig, orders.initial(), orders.decider())),
     )
@@ -437,6 +461,7 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
   assert system.send(
       world.holds,
       contract.id("limit"),
+      origin.a_test(),
       holds.SetLimit("a", 100),
     )
     == Applied

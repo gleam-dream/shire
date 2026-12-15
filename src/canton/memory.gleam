@@ -437,18 +437,21 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             Rollback -> state
             Commit(record, lines, timers) -> {
               let before = kept(state, key)
+              let root = backend.root_of(key.0, key.1, record)
               let #(stored, written) =
                 list.fold(lines, #(before.lines, before.written), fn(acc, line) {
                   let seq = acc.1 + 1
                   let id = LineId(of: key.0, partition: key.1, seq:)
-                  #([Stored(id, line.cause, line.message), ..acc.0], seq)
+                  #([Stored(id, line.cause, root, line.message), ..acc.0], seq)
                 })
               let after =
                 Kept(
                   recorded: dict.insert(before.recorded, record.id, record),
                   lines: stored,
                   written:,
-                  timers: list.fold(timers, before.timers, change_timer),
+                  timers: list.fold(timers, before.timers, fn(timers, change) {
+                    change_timer(timers, change, root)
+                  }),
                   values: dict.merge(before.values, held.staged),
                 )
               State(..state, kept: dict.insert(state.kept, key, after))
@@ -661,6 +664,7 @@ fn track_of(state: State, work: Work) -> Option(Track) {
 fn change_timer(
   timers: Dict(String, Timer),
   change: TimerChange,
+  root: work.Root,
 ) -> Dict(String, Timer) {
   case change {
     backend.Arm(command, due) -> {
@@ -671,7 +675,7 @@ fn change_timer(
       dict.insert(
         timers,
         command,
-        Timer(command:, due:, generation:, status: Armed),
+        Timer(command:, due:, generation:, status: Armed, root:),
       )
     }
     backend.Disarm(command) ->

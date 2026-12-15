@@ -17,6 +17,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/listing
 import support/notices
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 
 fn t0() {
@@ -50,19 +51,19 @@ fn called(calls: Subject(#(Id, String))) -> List(#(Id, String)) {
 type World {
   World(
     rig: Rig,
-    plan: system.Plan,
+    plan: system.Plan(Origin),
     handle: system.Handle(notices.State, notices.Command, notices.Refusal),
-    system: System,
+    system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    notices: Context(notices.State, notices.Command, notices.Refusal),
+    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
     calls: Subject(#(Id, String)),
   )
 }
 
 fn on(
   rig: Rig,
-  plan: system.Plan,
+  plan: system.Plan(Origin),
   handle,
   backend: Backend,
   clock: memory.Clock,
@@ -82,7 +83,7 @@ fn on(
 fn world(rig: Rig) -> World {
   let calls = process.new_subject()
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
@@ -106,6 +107,7 @@ fn send(world: World, notice: String, text: String) -> Nil {
   assert system.send(
       world.notices,
       contract.id("send-" <> notice),
+      origin.a_test(),
       notices.Send(notice, text),
     )
     == Applied
@@ -183,6 +185,7 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   assert system.send(
       world.notices,
       contract.id("again-n3"),
+      origin.a_test(),
       notices.Send("n3", "hello"),
     )
     == Applied
@@ -229,7 +232,7 @@ pub fn a_call_performed_twice_applies_its_result_once_test() {
 pub fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
@@ -243,7 +246,7 @@ pub fn an_outside_performed_twice_is_a_start_problem_test() {
   use rig <- rig.each()
   let calls = process.new_subject()
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
@@ -260,14 +263,19 @@ pub fn calling_an_outside_without_hearing_its_result_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       notices.deaf(rig.storage(rig, notices.initial(), notices.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =
-    system.send(deaf, contract.id("c1"), notices.Send("n1", "hello"))
+    system.send(
+      deaf,
+      contract.id("c1"),
+      origin.a_test(),
+      notices.Send("n1", "hello"),
+    )
   assert rig.snapshot(
       rig,
       of: backend,

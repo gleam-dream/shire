@@ -34,6 +34,7 @@ import support/flows
 import support/holds
 import support/ledger
 import support/meter
+import support/origin.{type Origin}
 import support/picky
 import support/projection
 import support/rig.{type Rig}
@@ -60,12 +61,12 @@ fn parts(keys: List(String)) -> List(Partition) {
   list.map(keys, contract.partition)
 }
 
-fn get(started: system.System, handle) {
+fn get(started: system.System(Origin), handle) {
   let assert Ok(ctx) = system.get(started, handle)
   ctx
 }
 
-fn start(plan: system.Plan, backend: Backend) -> system.System {
+fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
   let assert Ok(started) =
     system.start_with(plan, on: backend, options: options())
   started
@@ -73,14 +74,14 @@ fn start(plan: system.Plan, backend: Backend) -> system.System {
 
 /// The states of `partitions` of a context.
 fn states(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   keys: List(String),
 ) -> system.View(List(#(Partition, state))) {
   system.view(of: ctx, partitions: parts(keys), by: system.read)
 }
 
 /// Run every seed; fail on the first failure, with how to run it again.
-pub fn check(name: String, build: fn(Backend) -> Scenario) -> Nil {
+pub fn check(name: String, build: fn(Backend) -> Scenario(Origin)) -> Nil {
   let seeds = seeds()
   let began = monotonic_microseconds()
   case
@@ -118,9 +119,9 @@ pub fn check(name: String, build: fn(Backend) -> Scenario) -> Nil {
 
 const tab_keys = ["t1", "t2"]
 
-pub fn projection_build(store: Backend) -> Scenario {
+pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let #(plan, east) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(meter.definition(
       "east",
       memory.storage(meter.initial(), meter.decider("east")),
@@ -177,6 +178,7 @@ pub fn projection_build(store: Backend) -> Scenario {
         simulation.send(
           ctx,
           "add-" <> int.to_string(index),
+          origin.a_test(),
           meter.Read(tab, amount),
         )
       }),
@@ -315,14 +317,14 @@ const accounts = ["acc1", "acc2"]
 
 const orders = ["o1", "o2", "o3", "o4", "o5", "o6"]
 
-pub fn checkout_build(backend: Backend) -> Scenario {
+pub fn checkout_build(backend: Backend) -> Scenario(Origin) {
   checkout_scenario(backend).0
 }
 
 /// The checkout scenario, and its checkout context.
 pub fn checkout_scenario(backend: Backend) {
   let #(plan, out) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       checkout.definition(memory.storage(
         checkout.initial(),
@@ -348,7 +350,12 @@ pub fn checkout_scenario(backend: Backend) {
   let script =
     list.flatten([
       list.map(accounts, fn(account) {
-        simulation.send(held, "limit-" <> account, holds.SetLimit(account, 20))
+        simulation.send(
+          held,
+          "limit-" <> account,
+          origin.a_test(),
+          holds.SetLimit(account, 20),
+        )
       }),
       list.flat_map(started_orders, fn(one) {
         let #(order, account, amount, minutes, pays) = one
@@ -356,11 +363,17 @@ pub fn checkout_scenario(backend: Backend) {
           simulation.send(
             out,
             "start-" <> order,
+            origin.a_test(),
             checkout.Start(order, account, amount, minutes),
           ),
           ..case pays {
             True -> [
-              simulation.insist(out, "pay-" <> order, checkout.Pay(order)),
+              simulation.insist(
+                out,
+                "pay-" <> order,
+                origin.a_test(),
+                checkout.Pay(order),
+              ),
             ]
             False -> []
           }
@@ -462,9 +475,9 @@ fn model(id: contract.Id, subject: String) {
   }
 }
 
-pub fn approval_build(backend: Backend) -> Scenario {
+pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       approval.definition(memory.storage(
         approval.initial(),
@@ -478,7 +491,12 @@ pub fn approval_build(backend: Backend) -> Scenario {
   let script =
     list.flatten([
       list.map(list.zip(approvals, subjects), fn(one) {
-        simulation.send(ctx, "open-" <> one.0, approval.Open(one.0, one.1))
+        simulation.send(
+          ctx,
+          "open-" <> one.0,
+          origin.a_test(),
+          approval.Open(one.0, one.1),
+        )
       }),
       [simulation.advance(by: duration.minutes(2)), simulation.retry_parked()],
       // Nobody gives a verdict for days: the reminders run out, and the
@@ -488,6 +506,7 @@ pub fn approval_build(backend: Backend) -> Scenario {
         simulation.insist(
           ctx,
           "verdict-" <> one,
+          origin.a_test(),
           approval.Verdict(one, "ana", index % 2 == 0),
         )
       }),
@@ -535,17 +554,19 @@ pub fn an_approval_with_an_outside_model_and_a_person_test() {
 
 const chains = [#("x", 4), #("y", 3), #("z", 5)]
 
-pub fn chain_build(backend: Backend) -> Scenario {
+pub fn chain_build(backend: Backend) -> Scenario(Origin) {
   chain_on(rig.Memory)(backend)
 }
 
 /// The chain, its states kept by the rig's storage.
-pub fn chain_on(rig: Rig) -> fn(Backend) -> Scenario {
+pub fn chain_on(rig: Rig) -> fn(Backend) -> Scenario(Origin) {
   fn(backend) { chain_scenario(rig, backend) }
 }
 
-fn chain_scenario(rig: Rig, backend: Backend) -> Scenario {
-  let #(plan, a) = system.system() |> system.add(chain.a(chain.storage(rig)))
+fn chain_scenario(rig: Rig, backend: Backend) -> Scenario(Origin) {
+  let #(plan, a) =
+    system.system(origins: origin.codec())
+    |> system.add(chain.a(chain.storage(rig)))
   let #(plan, b) = system.add(plan, chain.b(chain.storage(rig)))
   let #(plan, c) = system.add(plan, chain.c(chain.storage(rig)))
   let started = start(plan, backend)
@@ -555,7 +576,12 @@ fn chain_scenario(rig: Rig, backend: Backend) -> Scenario {
   let keys = list.map(chains, fn(one) { one.0 })
   let script =
     list.map(chains, fn(one) {
-      simulation.send(a, "begin-" <> one.0, chain.Link(one.0, 1, one.1))
+      simulation.send(
+        a,
+        "begin-" <> one.0,
+        origin.a_test(),
+        chain.Link(one.0, 1, one.1),
+      )
     })
   let all =
     system.both(states(a, keys), system.both(states(b, keys), states(c, keys)))
@@ -636,9 +662,9 @@ pub fn a_scenario_runs_the_same_on_postgres_test() {
 
 // (e) A hot partition: one ledger partition many sources tell.
 
-pub fn hot_build(backend: Backend) -> Scenario {
+pub fn hot_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, north) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(meter.definition(
       "north",
       memory.storage(meter.initial(), meter.decider("north")),
@@ -666,16 +692,36 @@ pub fn hot_build(backend: Backend) -> Scenario {
           _ -> "t2"
         }
         [
-          simulation.attempt(north, "north-add-" <> n, meter.Read(tab, 1)),
-          simulation.attempt(south, "south-add-" <> n, meter.Read("t1", 1)),
-          simulation.attempt(book, "direct-" <> n, "direct-" <> n),
+          simulation.attempt(
+            north,
+            "north-add-" <> n,
+            origin.a_test(),
+            meter.Read(tab, 1),
+          ),
+          simulation.attempt(
+            south,
+            "south-add-" <> n,
+            origin.a_test(),
+            meter.Read("t1", 1),
+          ),
+          simulation.attempt(
+            book,
+            "direct-" <> n,
+            origin.a_test(),
+            "direct-" <> n,
+          ),
         ]
       }),
       [
-        simulation.send(book, "direct-bad", "bad"),
+        simulation.send(book, "direct-bad", origin.a_test(), "bad"),
         // A partition of its own: the refused entry it tells holds back
         // the lines after it in its partition.
-        simulation.send(north, "north-note", meter.Note("notes", "bad")),
+        simulation.send(
+          north,
+          "north-note",
+          origin.a_test(),
+          meter.Note("notes", "bad"),
+        ),
       ],
     ])
   let all =

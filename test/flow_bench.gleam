@@ -38,6 +38,7 @@ import gleam/result
 import gleam/time/duration
 import pog
 import support/codecs
+import support/origin.{type Origin}
 import support/rig
 
 pub fn main() -> Nil {
@@ -158,7 +159,7 @@ fn partition_of(one: work.Work) -> String {
 /// A copy that performs only the work `mine` keeps of what `pending`
 /// lists.
 fn drive_share(
-  system: System,
+  system: System(Origin),
   stop: fn() -> Bool,
   tally: Tally,
   mine: fn(work.Work) -> Bool,
@@ -458,7 +459,8 @@ fn counters(pool, listeners: Int, clock: memory.Clock) {
       postgres.store(contract.name(name), pool, schema)
     })
   let assert Ok(backend) = postgres.backend(stores, fn() { memory.now(clock) })
-  let #(plan, src) = system.system() |> system.add(source(document, True))
+  let #(plan, src) =
+    system.system(origins: origin.codec()) |> system.add(source(document, True))
   let plan =
     list.fold(upto(listeners), plan, fn(plan, i) {
       system.add(plan, listener("l" <> int.to_string(i), document)).0
@@ -502,6 +504,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                   id:,
                   digest: "",
                   outcome: backend.WasApplied,
+                  source: backend.Direct("a bench|it fills"),
                 ),
                 lines: [backend.Line(id, line)],
                 timers: [],
@@ -542,7 +545,9 @@ fn hot_run(budget_ms: Int) {
     |> postgres.lock_budget(duration.milliseconds(budget_ms))
   let clock = memory.clock(at: app.t0())
   let assert Ok(backend) = postgres.backend([store], fn() { memory.now(clock) })
-  let #(plan, src) = system.system() |> system.add(source(document, False))
+  let #(plan, src) =
+    system.system(origins: origin.codec())
+    |> system.add(source(document, False))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(src) = system.get(started, src)
   let done = process.new_subject()
@@ -555,6 +560,7 @@ fn hot_run(budget_ms: Int) {
             system.send(
               src,
               contract.id(int.to_string(p) <> "-" <> int.to_string(i)),
+              origin.a_test(),
               #("hot", i),
             )
           })
@@ -664,7 +670,7 @@ fn grow_bench() -> Nil {
 }
 
 /// Perform everything pending until nothing is: how many settled.
-fn catch_up(started: System, settled: Int) -> Int {
+fn catch_up(started: System(Origin), settled: Int) -> Int {
   let assert Ok(listed) = system.pending(started)
   case listed {
     [] -> settled
@@ -733,10 +739,12 @@ fn fanout_bench() -> Nil {
         let #(started, src, _, _) = counters(pool, listeners, clock)
         list.each(upto(200), fn(i) {
           let assert Applied =
-            system.send(src, contract.id("f" <> int.to_string(i)), #(
-              "p" <> int.to_string(i % 20),
-              i,
-            ))
+            system.send(
+              src,
+              contract.id("f" <> int.to_string(i)),
+              origin.a_test(),
+              #("p" <> int.to_string(i % 20), i),
+            )
         })
         let #(n, took) = timed(fn() { catch_up(started, 0) })
         let assert True = n == 200 * listeners
@@ -764,10 +772,12 @@ fn timers_bench() -> Nil {
         let n = { w - 1 } * 5000 + i
         // A due time from 1 to 6000 seconds on.
         let assert Applied =
-          system.send(src, contract.id("t" <> int.to_string(n)), #(
-            "p" <> int.to_string(n),
-            -{ 1 + n % 6000 },
-          ))
+          system.send(
+            src,
+            contract.id("t" <> int.to_string(n)),
+            origin.a_test(),
+            #("p" <> int.to_string(n), -{ 1 + n % 6000 }),
+          )
       })
       process.send(done, Nil)
     })
@@ -825,10 +835,12 @@ fn million_bench() -> Nil {
       list.map(upto(50), fn(i) {
         let #(_, t) =
           timed(fn() {
-            system.send(src, contract.id(label <> int.to_string(i)), #(
-              "probe",
-              i,
-            ))
+            system.send(
+              src,
+              contract.id(label <> int.to_string(i)),
+              origin.a_test(),
+              #("probe", i),
+            )
           })
         t
       })

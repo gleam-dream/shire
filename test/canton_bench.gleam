@@ -16,6 +16,7 @@ import gleam/list
 import gleam/string
 import gleam/time/timestamp
 import support/codecs
+import support/origin
 import support/rig
 
 const turns = 4000
@@ -88,7 +89,7 @@ fn counter(pool, schema) {
   let decider =
     Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       canton.context(
         decider:,
@@ -135,7 +136,7 @@ fn numbers(to: Int) -> List(Int) {
 
 /// Send until it applies: a lock not taken in time answers Busy.
 fn send(count, id, partition) -> Nil {
-  case system.send(count, id, partition) {
+  case system.send(count, id, origin.a_test(), partition) {
     Applied -> Nil
     canton.NotWritten(canton.Busy) -> send(count, id, partition)
     other -> panic as { "the bench's turn answered " <> string.inspect(other) }

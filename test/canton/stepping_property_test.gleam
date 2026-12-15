@@ -23,6 +23,7 @@ import support/ledger
 import support/listing
 import support/notices
 import support/orders
+import support/origin.{type Origin}
 import support/picky
 import support/random.{type Random, Random, next, pick}
 import support/rig.{type Rig}
@@ -45,16 +46,16 @@ const rounds = 15
 
 type World {
   World(
-    system: System,
+    system: System(Origin),
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
-    gate: Context(gate.State, gate.Command, gate.Refusal),
-    picky: Context(List(Int), picky.Command, picky.Refusal),
-    ledger: Context(List(String), String, ledger.Refusal),
-    orders: Context(orders.State, orders.Command, orders.Refusal),
-    holds: Context(holds.State, holds.Command, holds.Refusal),
-    notices: Context(notices.State, notices.Command, notices.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    gate: Context(gate.State, gate.Command, gate.Refusal, Origin),
+    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
+    ledger: Context(List(String), String, ledger.Refusal, Origin),
+    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
+    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
+    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
   )
 }
 
@@ -77,7 +78,7 @@ fn mailer(
 fn world(rig: Rig) -> World {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, tabs) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -180,6 +181,7 @@ fn send_all(world: World, seed: Int) -> Nil {
       system.send(
         world.holds,
         contract.id("limit-" <> order),
+        origin.a_test(),
         holds.SetLimit(order, 50),
       )
     Nil
@@ -193,28 +195,50 @@ fn send_all(world: World, seed: Int) -> Nil {
         let #(order, random) = pick(random, orders_used)
         let #(amount, random) = next(random, 100)
         let _ =
-          system.send(world.orders, id, orders.Start(order, order, amount))
+          system.send(
+            world.orders,
+            id,
+            origin.a_test(),
+            orders.Start(order, order, amount),
+          )
         random
       }
       // A notice calls the mailer, which may be unsure or crash.
       8 | 9 -> {
         let #(notice, random) = pick(random, notices_used)
         let #(text, random) = pick(random, ["hello", "unsure", "crash"])
-        let _ = system.send(world.notices, id, notices.Send(notice, text))
+        let _ =
+          system.send(
+            world.notices,
+            id,
+            origin.a_test(),
+            notices.Send(notice, text),
+          )
         random
       }
       _ -> {
         let #(command, random) = command(random)
-        let _ = system.send(world.tabs, id, command)
+        let _ = system.send(world.tabs, id, origin.a_test(), command)
         random
       }
     }
   })
   // Every tab opened, so the gate and the counters have something to do.
   list.each(tabs_used, fn(tab) {
-    let _ = system.send(world.tabs, contract.id("open-" <> tab), tabs.Open(tab))
     let _ =
-      system.send(world.tabs, contract.id("add-" <> tab), tabs.Add(tab, 9))
+      system.send(
+        world.tabs,
+        contract.id("open-" <> tab),
+        origin.a_test(),
+        tabs.Open(tab),
+      )
+    let _ =
+      system.send(
+        world.tabs,
+        contract.id("add-" <> tab),
+        origin.a_test(),
+        tabs.Add(tab, 9),
+      )
     Nil
   })
 }

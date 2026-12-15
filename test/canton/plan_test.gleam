@@ -18,6 +18,7 @@ import support/gate
 import support/holds
 import support/notices
 import support/orders
+import support/origin.{type Origin}
 import support/picky
 import support/rig.{type Rig}
 import support/tabs
@@ -39,9 +40,10 @@ fn name(text: String) {
 }
 
 /// tabs -> counter, tabs -> gate, counter -> gate, tabs -> picky.
-fn wired(rig: Rig) -> system.Plan {
+fn wired(rig: Rig) -> system.Plan(Origin) {
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", tab_store(rig)))
   let #(plan, _) =
     system.add(
       plan,
@@ -104,10 +106,12 @@ pub fn the_edges_are_the_union_of_the_hearings_test() {
 pub fn a_handle_of_another_plan_is_not_got_test() {
   use rig <- rig.each()
   let #(plan, handle) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", tab_store(rig)))
   // A branch of the same plan, without the context.
   let #(other, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", tab_store(rig)))
   let assert Ok(started) = system.start(plan, on: backend(rig))
   let assert Ok(other) = system.start(other, on: backend(rig))
   let assert Ok(_) = system.get(started, handle)
@@ -133,7 +137,8 @@ fn result_error(result: Result(a, e)) -> Result(e, Nil) {
 pub fn a_cycle_of_fact_edges_is_refused_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["b"]))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.hearing("a", tab_store(rig), ["b"]))
   let #(plan, _) = system.add(plan, tabs.hearing("b", tab_store(rig), ["c"]))
   let #(plan, _) = system.add(plan, tabs.hearing("c", tab_store(rig), ["a"]))
   let #(plan, _) = system.add(plan, tabs.hearing("d", tab_store(rig), ["a"]))
@@ -144,7 +149,8 @@ pub fn a_cycle_of_fact_edges_is_refused_test() {
 pub fn a_context_that_hears_itself_is_a_cycle_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["a"]))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.hearing("a", tab_store(rig), ["a"]))
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([Cycle(through: [name("a")])])
 }
@@ -152,7 +158,7 @@ pub fn a_context_that_hears_itself_is_a_cycle_test() {
 pub fn a_topic_whose_owner_is_not_in_the_plan_is_refused_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(counter.definition(
       "counter",
       "nowhere",
@@ -171,7 +177,8 @@ pub fn a_topic_whose_owner_is_not_in_the_plan_is_refused_test() {
 pub fn two_contexts_with_one_name_are_refused_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", tab_store(rig)))
   let #(plan, _) = system.add(plan, tabs.definition("tabs", tab_store(rig)))
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([DuplicateName(name("tabs"))])
@@ -180,7 +187,8 @@ pub fn two_contexts_with_one_name_are_refused_test() {
 pub fn a_topic_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.definition("tabs", tab_store(rig)))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", tab_store(rig)))
   let #(plan, _) =
     system.add(plan, tabs.hearing("again", tab_store(rig), ["tabs", "tabs"]))
   assert system.start(plan, on: backend(rig)) |> result_error
@@ -209,7 +217,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
       ],
     )
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
@@ -239,7 +247,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
         canton.on_result(notices.mailer(), resulted),
       ],
     )
-  let #(plan, _) = system.system() |> system.add(twice)
+  let #(plan, _) = system.system(origins: origin.codec()) |> system.add(twice)
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_id, text) { Ok(text) })
   assert system.start(plan, on: backend(rig)) |> result_error
@@ -256,7 +264,11 @@ pub fn options_out_of_range_are_refused_test() {
       pause: duration.seconds(0),
       longest_pause: duration.seconds(-1),
     )
-  assert system.start_with(system.system(), on: backend(rig), options:)
+  assert system.start_with(
+      system.system(origins: origin.codec()),
+      on: backend(rig),
+      options:,
+    )
     |> result_error
     == Ok([
       MaxAttemptsBelowOne(0),
@@ -272,7 +284,8 @@ pub fn options_out_of_range_are_refused_test() {
 pub fn every_problem_is_reported_together_test() {
   use rig <- rig.each()
   let #(plan, _) =
-    system.system() |> system.add(tabs.hearing("a", tab_store(rig), ["a", "a"]))
+    system.system(origins: origin.codec())
+    |> system.add(tabs.hearing("a", tab_store(rig), ["a", "a"]))
   let #(plan, _) = system.add(plan, tabs.definition("a", tab_store(rig)))
   let #(plan, _) =
     system.add(

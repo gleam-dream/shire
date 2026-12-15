@@ -36,8 +36,8 @@ import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type LineId, type TimerId, type Track, type Why, type Work, Deliver, Fire,
-  Perform, TimerId, Track,
+  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
+  Fire, Perform, TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -50,10 +50,16 @@ import gleam/set.{type Set}
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 
-/// The contexts a system will start with.
-pub opaque type Plan {
+/// The contexts a system will start with, and the codec of the origin
+/// every direct command is sent with: the application's own account of
+/// who sent a command and why.
+pub opaque type Plan(origin) {
   /// Its members, the last added first.
-  Plan(members: List(Member), performers: List(Performer))
+  Plan(
+    members: List(Member),
+    performers: List(Performer),
+    origins: Codec(origin),
+  )
 }
 
 /// A context of a plan, with the author's types erased to what a system
@@ -66,8 +72,9 @@ type Member {
     /// The facts it hears, in the order its definition lists them.
     heard: List(Fact),
     /// Run a fact it hears, of the body given, as its command under the
-    /// id given. The answer's refusal is as its codec writes it.
-    hear: fn(Backend, Id, Fact, String) -> Answer(String),
+    /// id given, as having come of the root given. The answer's refusal is
+    /// as its codec writes it.
+    hear: fn(Backend, Id, Fact, String, Root) -> Answer(String),
     /// The partition a fact it hears, of the body given, is its command
     /// of; nothing if the fact does not become a command.
     heard_in: fn(Fact, String) -> Result(Partition, Nil),
@@ -77,7 +84,7 @@ type Member {
     /// Run the answer to an ask of the inbox given (its context and
     /// version) as the command its hearing makes of it, under the id
     /// given: of the partition that asked, what it asked, and what came
-    /// back, as written.
+    /// back, as written; as having come of the root given.
     answered: fn(
       Backend,
       Id,
@@ -85,6 +92,7 @@ type Member {
       Partition,
       String,
       Result(String, String),
+      Root,
     ) -> Answer(String),
     /// The inboxes, each at its version, whose answers it hears, in the
     /// order its definition lists them.
@@ -94,7 +102,8 @@ type Member {
     results: List(String),
     /// Run the result of a call of the outside given as the command its
     /// hearing makes of it, under the id given: of the partition that
-    /// called, its input, and what came back, as written.
+    /// called, its input, and what came back, as written; as having come
+    /// of the root given.
     resulted: fn(
       Backend,
       Id,
@@ -102,6 +111,7 @@ type Member {
       Partition,
       String,
       Result(String, Uncertain),
+      Root,
     ) -> Answer(String),
     /// Fire one of its timers under the id given.
     fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
@@ -118,13 +128,14 @@ pub opaque type Handle(state, command, refusal) {
   Handle(slot: Int, name: Name, rules: Rules(state, command, refusal))
 }
 
-/// A started system: its contexts on one backend, and who performs the
-/// outside calls they make.
-pub opaque type System {
+/// A started system: its contexts on one backend, who performs the
+/// outside calls they make, and the codec of its commands' origins.
+pub opaque type System(origin) {
   System(
     backend: Backend,
     members: List(Member),
     performers: List(Performer),
+    origins: Codec(origin),
     options: Options,
     /// What every outside call is performed through: given the outside,
     /// the call's line and the performance, it performs it.
@@ -163,10 +174,10 @@ type Performer {
 /// copies of a system may perform one call at once: the result whose turn
 /// commits first applies, and the other is dropped.
 pub fn performs(
-  plan: Plan,
+  plan: Plan(origin),
   outside: Outside(input, output),
   with perform: fn(Id, input) -> Result(output, Uncertain),
-) -> Plan {
+) -> Plan(origin) {
   let inputs = contract.outside_input(outside)
   let outputs = contract.outside_output(outside)
   let performer =
@@ -189,9 +200,13 @@ pub fn performs(
   Plan(..plan, performers: [performer, ..plan.performers])
 }
 
-/// A started context.
-pub opaque type Context(state, command, refusal) {
-  Context(rules: Rules(state, command, refusal), backend: Backend)
+/// A started context, sent commands with origins of the system's type.
+pub opaque type Context(state, command, refusal, origin) {
+  Context(
+    rules: Rules(state, command, refusal),
+    backend: Backend,
+    origins: Codec(origin),
+  )
 }
 
 /// How a started system treats work that did not settle.
@@ -275,17 +290,18 @@ pub type GetError {
   NotOfThisSystem(context: Name)
 }
 
-/// A plan with no context yet.
-pub fn system() -> Plan {
-  Plan(members: [], performers: [])
+/// A plan with no context yet, whose direct commands are sent with
+/// origins written with `origins`.
+pub fn system(origins origins: Codec(origin)) -> Plan(origin) {
+  Plan(members: [], performers: [], origins:)
 }
 
 /// Add a context to a plan. The handle gets the context from any system
 /// started from this plan or from a plan grown from it.
 pub fn add(
-  plan: Plan,
+  plan: Plan(origin),
   definition: Definition(state, command, refusal),
-) -> #(Plan, Handle(state, command, refusal)) {
+) -> #(Plan(origin), Handle(state, command, refusal)) {
   let slot = unique()
   let name = canton.definition_name(definition)
   let heard =
@@ -318,7 +334,7 @@ pub fn add(
       slot:,
       name:,
       heard:,
-      hear: fn(backend, id, heard, body) {
+      hear: fn(backend, id, heard, body, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -331,7 +347,7 @@ pub fn add(
         case found {
           Error(Nil) -> NotWritten(Crashed(no_hearing))
           Ok(as_command) ->
-            run(backend, id, fn() { as_command(body) }, turn.Plain)
+            run(backend, id, fn() { as_command(body) }, turn.Delivered(root))
         }
       },
       heard_in: fn(heard, body) {
@@ -363,7 +379,7 @@ pub fn add(
             run(backend, id, fn() { rules.commands.decode(body) }, arrival)
         }
       },
-      answered: fn(backend, id, inbox, partition, asked, came) {
+      answered: fn(backend, id, inbox, partition, asked, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -379,13 +395,13 @@ pub fn add(
               backend,
               id,
               fn() { as_command(partition, asked, came) },
-              turn.Back(partition),
+              turn.Back(partition, root),
             )
         }
       },
       answers: rules.asks,
       results: rules.calls,
-      resulted: fn(backend, id, outside, partition, input, came) {
+      resulted: fn(backend, id, outside, partition, input, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -401,7 +417,7 @@ pub fn add(
               backend,
               id,
               fn() { as_command(partition, input, came) },
-              turn.Back(partition),
+              turn.Back(partition, root),
             )
         }
       },
@@ -446,7 +462,7 @@ fn written_with(
 
 /// The plan's fact edges, in the order the listeners were added and, for
 /// each, the order its hearings are listed.
-pub fn edges(plan: Plan) -> List(Edge) {
+pub fn edges(plan: Plan(origin)) -> List(Edge) {
   list.reverse(plan.members)
   |> list.flat_map(fn(member) {
     list.map(member.heard, fn(heard) {
@@ -456,17 +472,20 @@ pub fn edges(plan: Plan) -> List(Edge) {
 }
 
 /// Start a plan's contexts on a backend, with the `defaults` options.
-pub fn start(plan: Plan, on backend: Backend) -> Result(System, List(Problem)) {
+pub fn start(
+  plan: Plan(origin),
+  on backend: Backend,
+) -> Result(System(origin), List(Problem)) {
   start_with(plan, on: backend, options: defaults())
 }
 
 /// Start a plan's contexts on a backend, after checking the plan and the
 /// options. Every problem found is reported together.
 pub fn start_with(
-  plan: Plan,
+  plan: Plan(origin),
   on backend: Backend,
   options options: Options,
-) -> Result(System, List(Problem)) {
+) -> Result(System(origin), List(Problem)) {
   let members = list.reverse(plan.members)
   let performers = list.reverse(plan.performers)
   let found =
@@ -483,6 +502,7 @@ pub fn start_with(
           backend:,
           members:,
           performers:,
+          origins: plan.origins,
           options:,
           around: fn(_, _, perform) { perform() },
         ),
@@ -680,27 +700,41 @@ fn nanoseconds(duration: Duration) -> Int {
 /// the system was not started from gets nothing: the system would run a
 /// context it never checked.
 pub fn get(
-  system: System,
+  system: System(origin),
   handle: Handle(state, command, refusal),
-) -> Result(Context(state, command, refusal), GetError) {
+) -> Result(Context(state, command, refusal, origin), GetError) {
   case list.any(system.members, fn(member) { member.slot == handle.slot }) {
-    True -> Ok(Context(rules: handle.rules, backend: system.backend))
+    True ->
+      Ok(Context(
+        rules: handle.rules,
+        backend: system.backend,
+        origins: system.origins,
+      ))
     False -> Error(NotOfThisSystem(handle.name))
   }
 }
 
-/// One command, in a turn of its partition.
+/// One command, sent with its `origin` (who sent it and why), in a turn of
+/// its partition. The origin is recorded with the command, in the same
+/// commit, and is the origin of everything that comes of it. Sending an id
+/// again answers from its record, whatever origin is sent with the
+/// repeat: the origin is not part of the command's content.
 pub fn send(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   id: Id,
+  origin: origin,
   command: command,
 ) -> Answer(refusal) {
-  turn.run(ctx.backend, ctx.rules, id, command, turn.Plain)
+  case rescue(fn() { ctx.origins.encode(origin) }) {
+    Error(reason) -> NotWritten(Crashed(reason))
+    Ok(origin) ->
+      turn.run(ctx.backend, ctx.rules, id, command, turn.Direct(origin))
+  }
 }
 
 /// A query: the partition's state as committed, outside any turn.
 pub fn read(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   partition: Partition,
 ) -> Result(state, LoadError) {
   turn.read(ctx.backend, ctx.rules, partition)
@@ -716,7 +750,7 @@ pub type Armed(command) {
 /// commands as written: what a workflow run waits on, and until when. A
 /// timer disarmed, fired or skipped is not armed.
 pub fn armed(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   partition: Partition,
 ) -> Result(List(Armed(command)), LoadError) {
   case ctx.backend.contents(ctx.rules.name, Some(partition)) {
@@ -731,6 +765,82 @@ pub fn armed(
           Error(reason) -> Error(storage.Unreadable(reason))
         }
       })
+  }
+}
+
+// Roots.
+
+/// Something whose root can be read: the record of a command, an outbox
+/// line, or an instance of a timer.
+pub type Traced {
+  /// The record of the command `id` in `partition` of the context `of`.
+  OfRecord(of: Name, partition: Partition, id: Id)
+  /// An outbox line.
+  OfLine(line: LineId)
+  /// An instance of a timer, while it is the timer's last arming.
+  OfTimer(timer: TimerId)
+}
+
+/// The direct command at the root of something: where it is recorded, and
+/// the origin it was sent with, who sent it and why.
+pub type Rooted(origin) {
+  Rooted(root: Root, origin: origin)
+}
+
+/// Why `root` read no root.
+pub type RootError {
+  /// Nothing is recorded or written there, or the timer was armed again
+  /// since that instance.
+  NothingThere
+  /// The store did not answer.
+  RootUnread(error: StoreError)
+  /// The root's origin did not decode with the plan's codec.
+  OriginUnreadable(reason: String)
+}
+
+/// The direct command at the root of a record, a line or a timer: every
+/// record of a delivery, a firing or a result, every line and every arming
+/// names the direct command it came of, whose record holds the origin it
+/// was sent with. A direct command is its own root.
+pub fn root(
+  system: System(origin),
+  of traced: Traced,
+) -> Result(Rooted(origin), RootError) {
+  let unread = fn(failure) { RootUnread(store_error(failure)) }
+  use root <- result.try(case traced {
+    OfRecord(of:, partition:, id:) ->
+      case system.backend.recorded(of, partition, id) {
+        Error(failure) -> Error(unread(failure))
+        Ok(None) -> Error(NothingThere)
+        Ok(Some(record)) -> Ok(backend.root_of(of, partition, record))
+      }
+    OfLine(line) ->
+      case system.backend.line(line) {
+        Error(failure) -> Error(unread(failure))
+        Ok(None) -> Error(NothingThere)
+        Ok(Some(stored)) -> Ok(stored.root)
+      }
+    OfTimer(timer) ->
+      case system.backend.contents(timer.of, Some(timer.partition)) {
+        Error(failure) -> Error(unread(failure))
+        Ok(contents) ->
+          list.flat_map(contents, fn(one) { one.timers })
+          |> list.find(fn(row) {
+            row.command == timer.command && row.generation == timer.generation
+          })
+          |> result.map(fn(row) { row.root })
+          |> result.replace_error(NothingThere)
+      }
+  })
+  case system.backend.recorded(root.of, root.partition, root.id) {
+    Error(failure) -> Error(unread(failure))
+    Ok(Some(backend.Record(source: backend.Direct(origin), ..))) ->
+      case rescue(fn() { system.origins.decode(origin) }) {
+        Ok(Ok(origin)) -> Ok(Rooted(root:, origin:))
+        Ok(Error(error)) -> Error(OriginUnreadable(error.reason))
+        Error(reason) -> Error(OriginUnreadable(reason))
+      }
+    Ok(_) -> Error(NothingThere)
   }
 }
 
@@ -783,7 +893,7 @@ pub fn id_of(work: Work) -> Id {
 /// Every piece of work that could run now: each line that is the next
 /// one of its partition a reader has not delivered, and each due timer,
 /// except what is parked or waits for the clock.
-pub fn pending(system: System) -> Result(List(Work), StoreError) {
+pub fn pending(system: System(origin)) -> Result(List(Work), StoreError) {
   let now = system.backend.now()
   {
     use lines <- result.try(
@@ -849,7 +959,7 @@ fn offered(track: Option(Track), now: Timestamp) -> Bool {
 }
 
 /// Perform one piece of work, if it is still pending.
-pub fn perform(system: System, work: Work) -> Done {
+pub fn perform(system: System(origin), work: Work) -> Done {
   let now = system.backend.now()
   case work {
     Deliver(reader, line) -> {
@@ -868,6 +978,7 @@ pub fn perform(system: System, work: Work) -> Done {
                   id_of(work),
                   Fact(of, kind, version),
                   body,
+                  stored.root,
                 ),
                 False,
               ))
@@ -878,7 +989,7 @@ pub fn perform(system: System, work: Work) -> Done {
                   id_of(work),
                   version,
                   body,
-                  turn.Plain,
+                  turn.Delivered(stored.root),
                 ),
                 False,
               ))
@@ -889,7 +1000,7 @@ pub fn perform(system: System, work: Work) -> Done {
                   id_of(work),
                   version,
                   body,
-                  turn.Asked(line),
+                  turn.Asked(line, stored.root),
                 ),
                 True,
               ))
@@ -910,6 +1021,7 @@ pub fn perform(system: System, work: Work) -> Done {
                       ask.partition,
                       body,
                       came,
+                      stored.root,
                     ),
                     False,
                   ))
@@ -938,6 +1050,7 @@ pub fn perform(system: System, work: Work) -> Done {
           Head(
             line: backend.Stored(
               id:,
+              root:,
               message: backend.Call(outside:, body:),
               ..,
             ),
@@ -947,7 +1060,8 @@ pub fn perform(system: System, work: Work) -> Done {
           if id == call
         -> {
           use <- bool.guard(!offered(track, now), Stale)
-          let answer = call_outside(system, member, work, call, outside, body)
+          let answer =
+            call_outside(system, member, work, call, outside, body, root)
           conclude(system, work, track, answer, False, fn() {
             system.backend.advance(call.of, call)
           })
@@ -981,12 +1095,13 @@ pub fn perform(system: System, work: Work) -> Done {
 /// performed (two copies performed the call at once), this result is
 /// dropped and that one's answer stands: the call has one result.
 fn call_outside(
-  system: System,
+  system: System(origin),
   member: Member,
   work: Work,
   call: LineId,
   outside: String,
   input: String,
+  root: Root,
 ) -> Answer(String) {
   let id = id_of(work)
   let recorded = fn(otherwise) {
@@ -1013,6 +1128,7 @@ fn call_outside(
               call.partition,
               input,
               came,
+              root,
             )
           {
             // Only a result of this call runs under its id: another
@@ -1034,7 +1150,7 @@ fn answer_of_failure(failure: Failure) -> Answer(String) {
   }
 }
 
-fn member(system: System, name: Name) -> Result(Member, Nil) {
+fn member(system: System(origin), name: Name) -> Result(Member, Nil) {
   list.find(system.members, fn(member) { member.name == name })
 }
 
@@ -1113,7 +1229,7 @@ fn disposition(
 /// Act on an answer to a piece of work: settle it with `settle`, or
 /// record that it is to be tried again or parked.
 fn conclude(
-  system: System,
+  system: System(origin),
   work: Work,
   track: Option(Track),
   answer: Answer(String),
@@ -1151,7 +1267,12 @@ fn conclude(
   }
 }
 
-fn park(system: System, work: Work, track: Option(Track), why: Why) -> Done {
+fn park(
+  system: System(origin),
+  work: Work,
+  track: Option(Track),
+  why: Why,
+) -> Done {
   let before = option.unwrap(track, Track(0, 0, None, None, work.Open))
   let since = system.backend.now()
   let counted = case why {
@@ -1205,7 +1326,7 @@ pub type AsideError {
 /// The work of this system's contexts that is parked, in the order it was
 /// parked. A parked line holds the later lines of its partition for its
 /// reader only.
-pub fn parked(system: System) -> Result(List(ParkedWork), StoreError) {
+pub fn parked(system: System(origin)) -> Result(List(ParkedWork), StoreError) {
   use set_aside <- result.map(set_aside(system))
   list.filter_map(set_aside, fn(one) {
     case one {
@@ -1218,7 +1339,9 @@ pub fn parked(system: System) -> Result(List(ParkedWork), StoreError) {
 
 /// The work of this system's contexts that a person skipped, in the order
 /// it was skipped.
-pub fn skipped(system: System) -> Result(List(SkippedWork), StoreError) {
+pub fn skipped(
+  system: System(origin),
+) -> Result(List(SkippedWork), StoreError) {
   use set_aside <- result.map(set_aside(system))
   list.filter_map(set_aside, fn(one) {
     case one {
@@ -1229,14 +1352,16 @@ pub fn skipped(system: System) -> Result(List(SkippedWork), StoreError) {
   })
 }
 
-fn set_aside(system: System) -> Result(List(#(Work, Track)), StoreError) {
+fn set_aside(
+  system: System(origin),
+) -> Result(List(#(Work, Track)), StoreError) {
   system.backend.set_aside()
   |> result.map(list.filter(_, fn(one) { is_of(system, one.0) }))
   |> result.map_error(store_error)
 }
 
 /// Whether a piece of work belongs to one of this system's contexts.
-fn is_of(system: System, work: Work) -> Bool {
+fn is_of(system: System(origin), work: Work) -> Bool {
   let name = case work {
     Deliver(reader, _) -> reader
     Perform(call) -> call.of
@@ -1247,7 +1372,7 @@ fn is_of(system: System, work: Work) -> Bool {
 
 /// A person's retry of parked work: its tries are counted afresh and it is
 /// offered again at once.
-pub fn retry(system: System, work: Work) -> Result(Nil, AsideError) {
+pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
   system.backend.keep_track(work, Track(0, 0, None, track.last, work.Open))
   |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
@@ -1258,7 +1383,7 @@ pub fn retry(system: System, work: Work) -> Result(Nil, AsideError) {
 /// and never fires. The skip is recorded (`skipped`) in the same
 /// operation: both happen or neither.
 pub fn skip(
-  system: System,
+  system: System(origin),
   work: Work,
   by by: String,
   because because: String,
@@ -1273,7 +1398,7 @@ pub fn skip(
 }
 
 fn parked_track(
-  system: System,
+  system: System(origin),
   work: Work,
   then: fn(Track) -> Result(Nil, AsideError),
 ) -> Result(Nil, AsideError) {
@@ -1300,7 +1425,7 @@ pub type Unrouted {
 /// Every line of this system's contexts that nobody reads, by context in
 /// the order they were added, then by partition and line. None of them is
 /// ever in `pending`.
-pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
+pub fn unrouted(system: System(origin)) -> Result(List(Unrouted), StoreError) {
   let readers = list.map(system.members, fn(member) { member.name })
   every(system.members, fn(member) {
     system.backend.unread(member.name, readers)
@@ -1327,12 +1452,12 @@ pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
 ///
 /// If the store does not answer which work is pending, `settle` stops and
 /// says so; the work performed before stays performed.
-pub fn settle(system: System) -> Result(Int, StoreError) {
+pub fn settle(system: System(origin)) -> Result(Int, StoreError) {
   settle_from(system, set.new(), 0)
 }
 
 fn settle_from(
-  system: System,
+  system: System(origin),
   performed: Set(Work),
   count: Int,
 ) -> Result(Int, StoreError) {
@@ -1352,7 +1477,7 @@ fn settle_from(
 /// partition it belongs to, if its key does not crash.
 @internal
 pub fn address(
-  ctx: Context(state, command, refusal),
+  ctx: Context(state, command, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
   #(
@@ -1366,13 +1491,13 @@ pub fn address(
 /// performance, and answers in its place.
 @internal
 pub fn around_calls(
-  system: System,
+  system: System(origin),
   around: fn(
     String,
     LineId,
     fn() -> Result(Result(String, Uncertain), NotWritten),
   ) -> Result(Result(String, Uncertain), NotWritten),
-) -> System {
+) -> System(origin) {
   let before = system.around
   System(..system, around: fn(outside, call, perform) {
     around(outside, call, fn() { before(outside, call, perform) })
@@ -1384,7 +1509,7 @@ pub fn around_calls(
 /// again, or the due time of an armed timer. Nothing, if no work waits on
 /// the clock.
 @internal
-pub fn wakes(system: System) -> Result(Option(Timestamp), StoreError) {
+pub fn wakes(system: System(origin)) -> Result(Option(Timestamp), StoreError) {
   {
     use retries <- result.try(
       every(system.members, fn(reader) {
@@ -1461,9 +1586,9 @@ pub type Unseen {
 /// `system.read` for their states, `system.armed` for their timers, or any
 /// read of the same shape.
 pub fn view(
-  of ctx: Context(state, command, refusal),
+  of ctx: Context(state, command, refusal, origin),
   partitions partitions: List(Partition),
-  by read: fn(Context(state, command, refusal), Partition) ->
+  by read: fn(Context(state, command, refusal, origin), Partition) ->
     Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {
   View(look: fn() {
@@ -1587,7 +1712,7 @@ pub type Report {
 /// Work parked, skipped or being tried again is listed apart. A store that
 /// does not answer is the error.
 pub fn reconcile(
-  system: System,
+  system: System(origin),
   grace: Duration,
   invariants: List(Invariant),
 ) -> Result(Report, StoreError) {
@@ -1642,7 +1767,7 @@ pub fn reconcile(
 /// What `reader` reads of `source`: each line it passed with no outcome,
 /// each skip that left its line in place, and each head being tried again.
 fn reader_checks(
-  system: System,
+  system: System(origin),
   reader: Member,
   source: Member,
   contents: List(backend.Contents),
@@ -1688,7 +1813,7 @@ fn reader_checks(
 /// The violation, if any, of a line `reader` passed: none when its
 /// delivery's turn is recorded, or a person skipped it.
 fn outcome(
-  system: System,
+  system: System(origin),
   reader: Member,
   line: backend.Stored,
 ) -> Result(Option(Violation), StoreError) {
@@ -1727,7 +1852,7 @@ fn outcome(
 /// Each ask delivered with no answer or with more than one, and each
 /// answer that answers no ask its writer took.
 fn ask_checks(
-  system: System,
+  system: System(origin),
   contents: List(#(Member, List(backend.Contents))),
 ) -> Result(List(Violation), StoreError) {
   let lines =
@@ -1791,7 +1916,7 @@ fn ask_checks(
 /// than `grace` and not set aside, each spent without its firing, and
 /// each due one being tried again.
 fn timer_checks(
-  system: System,
+  system: System(origin),
   member: Member,
   contents: List(backend.Contents),
   now: Timestamp,

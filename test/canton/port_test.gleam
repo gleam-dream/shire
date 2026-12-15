@@ -34,7 +34,17 @@ fn t1() {
 }
 
 fn record(id: String, outcome) {
-  Record(id: contract.id(id), digest: "d-" <> id, outcome:)
+  Record(
+    id: contract.id(id),
+    digest: "d-" <> id,
+    outcome:,
+    source: backend.Direct("origin of " <> id),
+  )
+}
+
+/// The root a commit of `record(id, _)` in `partition` of tabs names.
+fn root(partition: String, id: String) -> work.Root {
+  work.Root(tabs(), contract.partition(partition), contract.id(id))
 }
 
 fn run(
@@ -76,7 +86,13 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
       recorded: [record("c1", WasApplied)],
       lines: [line],
       timers: [
-        Timer(command: "remind|t1", due:, generation: 1, status: Armed),
+        Timer(
+          command: "remind|t1",
+          due:,
+          generation: 1,
+          status: Armed,
+          root: root("t1", "c1"),
+        ),
       ],
     )
   let assert Ok(_) =
@@ -132,7 +148,10 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   // Two commands are two timers; the same command again is the same
   // timer, armed a second time.
   assert snapshot(rig, backend).timers
-    == [Timer("a", late, 2, Armed), Timer("b", early, 1, Armed)]
+    == [
+      Timer("a", late, 2, Armed, root("t1", "c2")),
+      Timer("b", early, 1, Armed, root("t1", "c1")),
+    ]
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c3", WasApplied), lines: [], timers: [
@@ -140,7 +159,10 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
       ])
     })
   assert snapshot(rig, backend).timers
-    == [Timer("a", late, 2, Disarmed), Timer("b", early, 1, Armed)]
+    == [
+      Timer("a", late, 2, Disarmed, root("t1", "c2")),
+      Timer("b", early, 1, Armed, root("t1", "c1")),
+    ]
 }
 
 pub fn a_rolled_back_turn_writes_nothing_test() {
@@ -398,11 +420,24 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
       )
     })
   let t1_lines = [
-    backend.Stored(line_id("t1", 1), contract.id("c2"), tell("x", "2")),
+    backend.Stored(
+      line_id("t1", 1),
+      contract.id("c2"),
+      root("t1", "c2"),
+      tell("x", "2"),
+    ),
   ]
-  let t1_timers = [Timer("b", due, 1, Armed), Timer("k", due, 1, Armed)]
+  let t1_timers = [
+    Timer("b", due, 1, Armed, root("t1", "c2")),
+    Timer("k", due, 1, Armed, root("t1", "c2")),
+  ]
   let t2_lines = [
-    backend.Stored(line_id("t2", 1), contract.id("c1"), fact("a", "1")),
+    backend.Stored(
+      line_id("t2", 1),
+      contract.id("c1"),
+      root("t2", "c1"),
+      fact("a", "1"),
+    ),
   ]
   // A partition whose turns wrote only their records holds nothing here,
   // and is listed all the same.

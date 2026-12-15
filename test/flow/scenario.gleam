@@ -21,6 +21,7 @@ import gleam/list
 import gleam/string
 import gleam/time/duration
 import support/flows
+import support/origin.{type Origin}
 import support/rig
 
 pub const orders = [
@@ -35,7 +36,7 @@ pub const orders = [
 
 pub const customers = ["cu1", "cu2"]
 
-pub fn build(backend: Backend) -> Scenario {
+pub fn build(backend: Backend) -> Scenario(Origin) {
   let tag = "sim" <> int.to_string(state.unique())
   // Holds last three days: the scheduler moves the clock by up to two
   // days at a time, and holds of half an hour would lapse nearly every
@@ -57,23 +58,49 @@ pub fn build(backend: Backend) -> Scenario {
     simulation.send(
       s.orders,
       "open:" <> o.0,
+      origin.a_test(),
       order.Open(o.0, "A", o.1, o.2, 24 * 60),
     )
   }
   let script =
     list.flatten([
       [
-        simulation.send(s.credit, "limit:cu1", credit.SetLimit("cu1", 300)),
-        simulation.send(s.credit, "limit:cu2", credit.SetLimit("cu2", 100)),
+        simulation.send(
+          s.credit,
+          "limit:cu1",
+          origin.a_test(),
+          credit.SetLimit("cu1", 300),
+        ),
+        simulation.send(
+          s.credit,
+          "limit:cu2",
+          origin.a_test(),
+          credit.SetLimit("cu2", 100),
+        ),
       ],
       list.map(list.take(orders, 4), open),
       [simulation.advance(by: duration.seconds(30))],
       list.map(list.drop(orders, 4), open),
       [
-        simulation.send(s.credit, "lower:cu1", credit.SetLimit("cu1", 250)),
-        simulation.send(s.payment, "decline:cu2", payment.DeclineMethod("cu2")),
+        simulation.send(
+          s.credit,
+          "lower:cu1",
+          origin.a_test(),
+          credit.SetLimit("cu1", 250),
+        ),
+        simulation.send(
+          s.payment,
+          "decline:cu2",
+          origin.a_test(),
+          payment.DeclineMethod("cu2"),
+        ),
         simulation.advance(by: duration.minutes(1)),
-        simulation.send(s.payment, "honour:cu2", payment.HonourMethod("cu2")),
+        simulation.send(
+          s.payment,
+          "honour:cu2",
+          origin.a_test(),
+          payment.HonourMethod("cu2"),
+        ),
       ],
       // A person comes by every five minutes, three times, and answers whatever
       // wait an order is at; a word that does not fit is refused, and
@@ -87,11 +114,13 @@ pub fn build(backend: Backend) -> Scenario {
           simulation.send(
             s.orders,
             "decline:o7" <> at,
+            origin.a_test(),
             order.Decline("o7", "bia", "wrong customer"),
           ),
           simulation.send(
             s.orders,
             "approve:o2" <> at,
+            origin.a_test(),
             order.ApproveAnyway("o2", "ana"),
           ),
           ..list.flat_map(keys, fn(key) {
@@ -99,6 +128,7 @@ pub fn build(backend: Backend) -> Scenario {
               simulation.send(
                 s.orders,
                 "retry:" <> key <> at,
+                origin.a_test(),
                 order.Resolve(key, visit, case key {
                   // One order a person gives up rather than retries.
                   "o3" -> order.Abandon("ana", "given up")
@@ -108,6 +138,7 @@ pub fn build(backend: Backend) -> Scenario {
               simulation.send(
                 s.orders,
                 "again:" <> key <> at,
+                origin.a_test(),
                 order.AnswerIssue(key, visit, order.AskAgain("ana")),
               ),
             ]

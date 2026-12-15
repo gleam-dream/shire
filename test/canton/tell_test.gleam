@@ -11,6 +11,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/timestamp
 import support/ledger
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 import support/tabs
 
@@ -19,7 +20,7 @@ fn line(partition: String, seq: Int) -> work.LineId {
 }
 
 /// What `reader` is offered.
-fn read_by(system: System, reader: String) -> List(Work) {
+fn read_by(system: System(Origin), reader: String) -> List(Work) {
   let assert Ok(pending) = system.pending(system)
   list.filter(pending, fn(work) {
     case work {
@@ -38,7 +39,7 @@ fn start(rig: Rig, ledgers: List(String)) {
   let backend =
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -71,9 +72,22 @@ fn start(rig: Rig, ledgers: List(String)) {
 pub fn a_tell_reaches_the_context_it_addresses_once_test() {
   use rig <- rig.each()
   let #(started, tabs, entries) = start(rig, ["ledger"])
-  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
-  assert system.send(tabs, contract.id("c3"), tabs.Add("t1", 6)) == Applied
+  assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c2"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c3"),
+      origin.a_test(),
+      tabs.Add("t1", 6),
+    )
+    == Applied
   // One partition: its tells go in order, the first one first.
   assert read_by(started, "ledger") == [to("ledger", "t1", 1)]
   assert system.perform(started, to("ledger", "t1", 1)) == Settled
@@ -87,7 +101,12 @@ pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
   use rig <- rig.each()
   let #(started, tabs, entries) = start(rig, ["x", "y"])
   let copy = fn(id, to, entry) {
-    assert system.send(tabs, contract.id(id), tabs.Copy("t1", to, entry))
+    assert system.send(
+        tabs,
+        contract.id(id),
+        origin.a_test(),
+        tabs.Copy("t1", to, entry),
+      )
       == Applied
   }
   copy("c1", "x", "bad")
@@ -110,7 +129,12 @@ pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test(
   use rig <- rig.each()
   let #(started, tabs, entries) = start(rig, ["y"])
   let copy = fn(id, to, entry) {
-    assert system.send(tabs, contract.id(id), tabs.Copy("t1", to, entry))
+    assert system.send(
+        tabs,
+        contract.id(id),
+        origin.a_test(),
+        tabs.Copy("t1", to, entry),
+      )
       == Applied
   }
   copy("c1", "nowhere", "a")

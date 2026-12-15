@@ -57,7 +57,9 @@
 
 import canton
 import canton/contract.{type Id, type Name, type Partition}
-import canton/work.{type LineId, type TimerId, type Track, type Work}
+import canton/work.{
+  type LineId, type Root, type TimerId, type Track, type Work, Root,
+}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option}
@@ -217,16 +219,37 @@ pub type Session {
 /// How a turn ends.
 pub type Ending {
   /// Write the record, the lines in order and the timer changes in order,
-  /// with what storage wrote, and commit.
+  /// with what storage wrote, and commit. Each line and each arming names
+  /// the root of the record (`root_of`).
   Commit(record: Record, lines: List(Line), timers: List(TimerChange))
   /// Write nothing.
   Rollback
 }
 
 /// What a partition recorded for one command id: the digest of the
-/// command's encoding, and its outcome.
+/// command's encoding, its outcome, and where it came from.
 pub type Record {
-  Record(id: Id, digest: String, outcome: Outcome)
+  Record(id: Id, digest: String, outcome: Outcome, source: Source)
+}
+
+/// Where a recorded command came from.
+pub type Source {
+  /// Sent directly, with its origin as the plan's codec wrote it: it is
+  /// its own root.
+  Direct(origin: String)
+  /// Came of the direct command at `root`: a delivery, a firing or a
+  /// result.
+  Derived(root: Root)
+}
+
+/// The root of what a turn of `partition` of `context` commits under
+/// `record`: the record itself, when it is of a direct command, or the
+/// root it names. Every line and every arming the turn writes names it.
+pub fn root_of(context: Name, partition: Partition, record: Record) -> Root {
+  case record.source {
+    Direct(_) -> Root(of: context, partition:, id: record.id)
+    Derived(root) -> root
+  }
 }
 
 /// A recorded outcome.
@@ -242,9 +265,10 @@ pub type Line {
   Line(cause: Id, message: Message)
 }
 
-/// A line as committed, with its identity.
+/// A line as committed, with its identity and the direct command at its
+/// root.
 pub type Stored {
-  Stored(id: LineId, cause: Id, message: Message)
+  Stored(id: LineId, cause: Id, root: Root, message: Message)
 }
 
 /// A line offered to a reader, and what is recorded of its delivery to
@@ -341,9 +365,16 @@ pub type TimerChange {
 }
 
 /// A timer row of a partition: the command it fires, when, its last
-/// instance (the number of times it was armed), and whether it will fire.
+/// instance (the number of times it was armed), whether it will fire, and
+/// the direct command at the root of the turn that armed that instance.
 pub type Timer {
-  Timer(command: String, due: Timestamp, generation: Int, status: TimerStatus)
+  Timer(
+    command: String,
+    due: Timestamp,
+    generation: Int,
+    status: TimerStatus,
+    root: Root,
+  )
 }
 
 /// A due timer, offered to fire, and what is recorded of its firing.

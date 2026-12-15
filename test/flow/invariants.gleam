@@ -19,9 +19,10 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import support/flows
+import support/origin.{type Origin}
 
 pub type Orders =
-  Context(Run(order.State, order.Command), order.Command, order.Refusal)
+  Context(Run(order.State, order.Command), order.Command, order.Refusal, Origin)
 
 /// What the invariants read: the contexts, and the partitions of each.
 pub type Scope {
@@ -29,16 +30,19 @@ pub type Scope {
     /// What the outside issuer authorized, by key.
     authorizations: fn() -> Dict(String, outside.Issue),
     orders: Orders,
-    numbers: Context(numbers.State, numbers.Command, numbers.Refusal),
-    credit: Context(credit.State, credit.Command, credit.Refusal),
-    payment: Context(payment.State, payment.Command, payment.Refusal),
-    ledger: Context(ledger.State, ledger.Command, ledger.Refusal),
+    numbers: Context(numbers.State, numbers.Command, numbers.Refusal, Origin),
+    credit: Context(credit.State, credit.Command, credit.Refusal, Origin),
+    payment: Context(payment.State, payment.Command, payment.Refusal, Origin),
+    ledger: Context(ledger.State, ledger.Command, ledger.Refusal, Origin),
     notifier: Context(
       Run(notifier.State, notifier.Command),
       notifier.Command,
       notifier.Refusal,
+      Origin,
     ),
-    points: Option(Context(points.State, points.Command, points.Refusal)),
+    points: Option(
+      Context(points.State, points.Command, points.Refusal, Origin),
+    ),
     series: List(String),
     customers: List(String),
     order_keys: List(String),

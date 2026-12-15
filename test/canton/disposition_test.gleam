@@ -24,6 +24,7 @@ import support/counter
 import support/gate
 import support/ledger
 import support/listing
+import support/origin.{type Origin}
 import support/picky
 import support/rig.{type Rig}
 import support/tabs
@@ -37,7 +38,7 @@ fn t0() {
 /// every system started from it shares its contexts' storage.
 type Plan {
   Plan(
-    plan: system.Plan,
+    plan: system.Plan(Origin),
     tabs: system.Handle(tabs.Tab, tabs.Command, tabs.Refusal),
     counter: system.Handle(counter.State, counter.Command, counter.Refusal),
     gate: system.Handle(gate.State, gate.Command, gate.Refusal),
@@ -47,7 +48,7 @@ type Plan {
 
 fn plan(rig: Rig) -> Plan {
   let #(plan, tabs) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -89,13 +90,13 @@ type World {
   World(
     rig: Rig,
     plan: Plan,
-    system: System,
+    system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
-    gate: Context(gate.State, gate.Command, gate.Refusal),
-    picky: Context(List(Int), picky.Command, picky.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    gate: Context(gate.State, gate.Command, gate.Refusal, Origin),
+    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
   )
 }
 
@@ -129,7 +130,8 @@ fn world(rig: Rig, max_attempts: Int, amounts: List(#(String, Int))) -> World {
   let clock = memory.clock(at: t0())
   let world = on(rig, plan(rig), rig.backend(rig, clock), clock, max_attempts)
   let send = fn(id, command) {
-    assert system.send(world.tabs, contract.id(id), command) == Applied
+    assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
+      == Applied
   }
   send("open-t1", tabs.Open("t1"))
   send("open-t2", tabs.Open("t2"))
@@ -231,7 +233,12 @@ pub fn an_id_used_for_other_content_parks_at_once_test() {
   let world = world(rig, 5, [#("t1", 5)])
   let work = fact("picky", "t1", 1)
   // Someone sent the listener other content under the delivery's id.
-  assert system.send(world.picky, system.id_of(work), picky.Take("t1", 1))
+  assert system.send(
+      world.picky,
+      system.id_of(work),
+      origin.a_test(),
+      picky.Take("t1", 1),
+    )
     == Applied
   assert system.perform(world.system, work) == Parked(work.Conflict)
 }
@@ -402,9 +409,18 @@ fn arm(world: World, command: String) -> Work {
   let assert Ok(_) =
     world.backend.turn(contract.name("tabs"), contract.partition("t1"), fn(_) {
       #(
-        Commit(record: Record(cause, "d", WasApplied), lines: [], timers: [
-          Arm(command:, due: memory.now(world.clock)),
-        ]),
+        Commit(
+          record: Record(
+            cause,
+            "d",
+            WasApplied,
+            backend.Direct("a test|it arms"),
+          ),
+          lines: [],
+          timers: [
+            Arm(command:, due: memory.now(world.clock)),
+          ],
+        ),
         dynamic.nil(),
       )
     })

@@ -10,6 +10,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/time/timestamp
+import support/origin
 import support/random.{type Random, Random, next, pick}
 import support/rig.{type Rig}
 import support/tabs.{
@@ -84,7 +85,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
     let backend =
       rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
     let #(plan, handle) =
-      system.system()
+      system.system(origins: origin.codec())
       |> system.add(tabs.definition(
         "tabs",
         rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -116,11 +117,11 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
         let #(decided, states) = acc
         let #(id, command) = sent
         let #(expected, states) = model(states, command)
-        let answer = system.send(ctx, id, command)
+        let answer = system.send(ctx, id, origin.a_test(), command)
         assert answer == expected
         // The same command again, at once: the same answer, nothing new.
         let before = written()
-        assert system.send(ctx, id, command) == answer
+        assert system.send(ctx, id, origin.a_test(), command) == answer
         assert written() == before
         #([#(id, command, answer), ..decided], states)
       })
@@ -135,7 +136,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
       case answer {
         NotWritten(_) -> Nil
         _ -> {
-          assert system.send(ctx, id, command) == answer
+          assert system.send(ctx, id, origin.a_test(), command) == answer
           Nil
         }
       }

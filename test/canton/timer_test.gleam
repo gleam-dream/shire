@@ -13,17 +13,18 @@ import gleam/time/timestamp
 import support/counter
 import support/holds
 import support/listing
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 import support/tabs
 
 type World {
   World(
     rig: Rig,
-    system: System,
+    system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
   )
 }
 
@@ -35,7 +36,7 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -56,7 +57,8 @@ fn world(rig: Rig) -> World {
 }
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
-  assert system.send(world.tabs, contract.id(id), command) == Applied
+  assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
+    == Applied
   Nil
 }
 
@@ -177,7 +179,12 @@ pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
   // As if a copy fired it and crashed before it marked the timer spent:
   // the turn ran under the timer's id.
   let fire = summary(1)
-  assert system.send(world.counter, system.id_of(fire), counter.Summarize("t1"))
+  assert system.send(
+      world.counter,
+      system.id_of(fire),
+      origin.a_test(),
+      counter.Summarize("t1"),
+    )
     == Applied
   assert summarized(world).summarized == 1
   assert system.perform(world.system, fire) == Settled
@@ -193,7 +200,12 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
   send(world, "c2", tabs.Add("t1", 5))
   let _ = listing.settle(world.system)
   // The summary was made before its timer came due.
-  assert system.send(world.counter, contract.id("s1"), counter.Summarize("t1"))
+  assert system.send(
+      world.counter,
+      contract.id("s1"),
+      origin.a_test(),
+      counter.Summarize("t1"),
+    )
     == Applied
   let before = summarized(world)
   memory.advance(world.clock, by: duration.hours(3))
@@ -236,14 +248,15 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)
   let send = fn(id, command) {
-    assert system.send(limits, contract.id(id), command) == Applied
+    assert system.send(limits, contract.id(id), origin.a_test(), command)
+      == Applied
   }
   send("c1", holds.SetLimit("a", 100))
   send("c2", holds.Place("a", "h1", 10))
@@ -266,12 +279,22 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
         due: timestamp.add(t0(), duration.minutes(30)),
         generation: 1,
         status: Armed,
+        root: work.Root(
+          holds.name(),
+          contract.partition("a"),
+          contract.id("c2"),
+        ),
       ),
       backend.Timer(
         command: "expire|a|h2",
         due: timestamp.add(t0(), duration.minutes(31)),
         generation: 1,
         status: Armed,
+        root: work.Root(
+          holds.name(),
+          contract.partition("a"),
+          contract.id("c3"),
+        ),
       ),
     ]
   // Confirming h1 disarms its expiry by the command it fires.

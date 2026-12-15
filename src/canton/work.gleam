@@ -4,9 +4,17 @@
 //// again later. Also what is recorded of the tries of each piece of work.
 
 import canton
-import canton/contract.{type Name, type Partition}
+import canton/contract.{type Id, type Name, type Partition}
 import gleam/option.{type Option}
 import gleam/time/timestamp.{type Timestamp}
+
+/// Where a direct command is recorded: in `partition` of the context `of`,
+/// under the caller's id `id`. A direct command is the root of everything
+/// that comes of it: every record, line and timer names the direct
+/// command at its root, and the record of the root holds its origin.
+pub type Root {
+  Root(of: Name, partition: Partition, id: Id)
+}
 
 /// One piece of work.
 pub type Work {

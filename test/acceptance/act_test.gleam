@@ -22,6 +22,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
+import support/origin
 import support/rig.{type Rig}
 
 fn limited(s: App, limit: Int) -> Nil {
@@ -317,6 +318,7 @@ fn honour(s: App) {
   system.send(
     s.payment,
     contract.id("honour" <> int.to_string(expect.unique())),
+    origin.a_test(),
     payment.HonourMethod("cu"),
   )
 }
@@ -605,6 +607,7 @@ pub fn notify_down_for_long_never_undoes_the_order_test() {
     system.send(
       s.notifier,
       contract.id("resend"),
+      origin.a_test(),
       notifier.Resend("i1", 1, "ana"),
     )
   app.settle(s)

@@ -25,6 +25,7 @@ import support/counter
 import support/ledger
 import support/listing
 import support/notices
+import support/origin.{type Origin}
 import support/picky
 import support/rig
 import support/tabs
@@ -34,7 +35,7 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -63,7 +64,8 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
   let send = fn(id, command) {
-    assert system.send(tabs, contract.id(id), command) == Applied
+    assert system.send(tabs, contract.id(id), origin.a_test(), command)
+      == Applied
   }
   send("c1", tabs.Open("t1"))
   send("c2", tabs.Open("t2"))
@@ -118,7 +120,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
   let backend =
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(ledger.definition(rig.storage(rig, [], ledger.decider())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ledger) = system.get(started, handle)
@@ -134,7 +136,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
     process.spawn(fn() {
       let answers =
         list.map(entries(p), fn(entry) {
-          system.send(ledger, contract.id(entry), entry)
+          system.send(ledger, contract.id(entry), origin.a_test(), entry)
         })
       process.send(finished, #(p, answers))
     })
@@ -238,8 +240,8 @@ fn racing(
 /// `hold`; then copy two performs it to the end; then copy one goes on.
 /// What each copy's performance did, one's first.
 fn race(
-  one: System,
-  two: System,
+  one: System(Origin),
+  two: System(Origin),
   work: Work,
   hold: Hold,
 ) -> #(system.Done, system.Done) {
@@ -260,7 +262,7 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   let backend =
     racing(rig.backend(rig, clock), "counter", turns, advance, hold())
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -277,8 +279,15 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
-  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c2"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied
   let work =
     Deliver(
       contract.name("counter"),
@@ -305,7 +314,7 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
   let calls = count_new()
   let performing = hold()
   let #(plan, notices_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
     )
@@ -319,7 +328,12 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(notices) = system.get(one, notices_handle)
-  assert system.send(notices, contract.id("n1"), notices.Send("n1", "hi"))
+  assert system.send(
+      notices,
+      contract.id("n1"),
+      origin.a_test(),
+      notices.Send("n1", "hi"),
+    )
     == Applied
   let work =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
@@ -341,7 +355,7 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let backend =
     racing(rig.backend(rig, clock), "mirror", count_new(), hold(), keep_track)
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -358,8 +372,15 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
-  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c2"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied
   let work =
     Deliver(
       contract.name("mirror"),

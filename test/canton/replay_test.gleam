@@ -11,8 +11,9 @@ import canton/workflow.{Ended}
 import gleam/list
 import gleam/string
 import support/checkout
+import support/origin.{type Origin}
 
-fn run(build: fn(Backend) -> Scenario, seed: Int) {
+fn run(build: fn(Backend) -> Scenario(Origin), seed: Int) {
   simulation.run(build, seed:, faults: simulation.every_fault(), budget: 4000)
 }
 
@@ -64,7 +65,7 @@ pub fn every_fault_is_injected_and_none_without_faults_test() {
 
 /// The checkout, with an invariant that does not hold: no order is ever
 /// paid. Most seeds find a payment soon.
-fn never_paid(backend: Backend) -> Scenario {
+fn never_paid(backend: Backend) -> Scenario(Origin) {
   let #(scenario, out) = simulation_test.checkout_scenario(backend)
   simulation.always(
     scenario,

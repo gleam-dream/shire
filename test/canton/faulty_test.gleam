@@ -21,17 +21,18 @@ import support/counter
 import support/ledger
 import support/listing
 import support/notices
+import support/origin.{type Origin}
 import support/tabs
 
 type World {
   World(
-    system: System,
+    system: System(Origin),
     inner: Backend,
     clock: memory.Clock,
     faulty: simulation.Faulty,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
-    notices: Context(notices.State, notices.Command, notices.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
     mailed: process.Subject(String),
   )
 }
@@ -42,7 +43,7 @@ fn world() -> World {
   let #(wrapped, faulty) = simulation.faulty(inner)
   let mailed = process.new_subject()
   let #(plan, tabs) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       memory.storage(tabs.initial(), tabs.decider()),
@@ -101,11 +102,17 @@ pub fn a_lost_reply_commits_and_answers_unknown_test() {
   let world = world()
   simulation.inject(world.faulty, [LoseReply])
   let assert Unknown(_) =
-    system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+    system.send(world.tabs, contract.id("o1"), origin.a_test(), tabs.Open("t1"))
   assert simulation.injected(world.faulty) == [LoseReply]
   let assert option.Some(_) = recorded(world, "tabs", "t1", "o1")
   // Asked again under the same id, it answers as the first time.
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
   assert simulation.injected(world.faulty) == []
 }
 
@@ -113,20 +120,43 @@ pub fn a_lost_commit_writes_nothing_and_answers_unknown_test() {
   let world = world()
   simulation.inject(world.faulty, [LoseCommit])
   let assert Unknown(canton.CommitUnanswered(_)) =
-    system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+    system.send(world.tabs, contract.id("o1"), origin.a_test(), tabs.Open("t1"))
   assert simulation.injected(world.faulty) == [LoseCommit]
   assert recorded(world, "tabs", "t1", "o1") == option.None
   // Asked again under the same id, it runs, once.
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
   assert system.read(world.tabs, contract.partition("t1"))
     == Ok(tabs.Tab(open: True, total: 0))
 }
 
 pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
   let world = world()
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
-  assert system.send(world.tabs, contract.id("a1"), tabs.Add("t1", 5))
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("a1"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
     == Applied
   let fact =
     Deliver(
@@ -147,10 +177,20 @@ pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
 pub fn a_refused_turn_writes_nothing_test() {
   let world = world()
   simulation.inject(world.faulty, [RefuseTurn(busy: True)])
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
     == NotWritten(Busy)
   simulation.inject(world.faulty, [RefuseTurn(busy: False)])
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
     == NotWritten(Unavailable)
   assert simulation.injected(world.faulty)
     == [RefuseTurn(busy: True), RefuseTurn(busy: False)]
@@ -159,8 +199,19 @@ pub fn a_refused_turn_writes_nothing_test() {
 
 pub fn a_crash_between_a_turn_and_its_bookkeeping_delivers_again_once_test() {
   let world = world()
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
-  assert system.send(world.tabs, contract.id("a1"), tabs.Add("t1", 5))
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("a1"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
     == Applied
   let fact =
     Deliver(
@@ -188,7 +239,12 @@ pub fn a_failed_read_is_a_store_failure_test() {
 
 pub fn an_outside_performed_twice_and_unsure_test() {
   let world = world()
-  assert system.send(world.notices, contract.id("n1"), notices.Send("n1", "hi"))
+  assert system.send(
+      world.notices,
+      contract.id("n1"),
+      origin.a_test(),
+      notices.Send("n1", "hi"),
+    )
     == Applied
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
@@ -197,7 +253,12 @@ pub fn an_outside_performed_twice_and_unsure_test() {
   assert mailed(world) == 1
   let assert Ok(notices.Unsure(_)) =
     system.read(world.notices, contract.partition("n1"))
-  assert system.send(world.notices, contract.id("n2"), notices.Send("n2", "hi"))
+  assert system.send(
+      world.notices,
+      contract.id("n2"),
+      origin.a_test(),
+      notices.Send("n2", "hi"),
+    )
     == Applied
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n2"), 1))
@@ -211,7 +272,12 @@ pub fn an_outside_performed_twice_and_unsure_test() {
 
 pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
   let world = world()
-  assert system.send(world.notices, contract.id("n1"), notices.Send("n1", "hi"))
+  assert system.send(
+      world.notices,
+      contract.id("n1"),
+      origin.a_test(),
+      notices.Send("n1", "hi"),
+    )
     == Applied
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
@@ -233,7 +299,13 @@ pub fn a_fault_not_injected_is_dropped_test() {
   simulation.inject(world.faulty, [Fail(Advance)])
   assert simulation.injected(world.faulty) == []
   // Dropped: it no longer applies.
-  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied
   listing.settle(world.system)
   assert simulation.injected(world.faulty) == []
 }

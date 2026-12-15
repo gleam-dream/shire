@@ -19,26 +19,29 @@ import support/approval
 import support/checkout
 import support/holds
 import support/listing
+import support/origin.{type Origin}
 import support/random.{type Random, Random, next, pick}
 import support/rig.{type Rig}
 
 type World {
   World(
     rig: Rig,
-    system: System,
+    system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
     approval: Context(
       Run(approval.State, approval.Command),
       approval.Command,
       approval.Refusal,
+      Origin,
     ),
     checkout: Context(
       Run(checkout.State, checkout.Command),
       checkout.Command,
       checkout.Refusal,
+      Origin,
     ),
-    holds: Context(holds.State, holds.Command, holds.Refusal),
+    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
   )
 }
 
@@ -50,7 +53,7 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, approval_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(
       approval.definition(rig.storage(
         rig,
@@ -92,6 +95,7 @@ fn open(world: World, id: String, subject: String) -> Nil {
   assert system.send(
       world.approval,
       contract.id("open-" <> id),
+      origin.a_test(),
       approval.Open(id, subject),
     )
     == Applied
@@ -102,6 +106,7 @@ fn verdict(world: World, id: String, by: String, approve: Bool) -> Nil {
   assert system.send(
       world.approval,
       contract.id("verdict-" <> id),
+      origin.a_test(),
       approval.Verdict(id, by, approve),
     )
     == Applied
@@ -126,12 +131,14 @@ fn start(
   assert system.send(
       world.holds,
       contract.id("limit-" <> account),
+      origin.a_test(),
       holds.SetLimit(account, 10),
     )
     == Applied
   assert system.send(
       world.checkout,
       contract.id("start-" <> order),
+      origin.a_test(),
       checkout.Start(order, account, amount, minutes),
     )
     == Applied
@@ -142,6 +149,7 @@ fn pay(world: World, order: String) -> Nil {
   assert system.send(
       world.checkout,
       contract.id("pay-" <> order),
+      origin.a_test(),
       checkout.Pay(order),
     )
     == Applied

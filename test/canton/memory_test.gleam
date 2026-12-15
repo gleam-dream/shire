@@ -49,7 +49,12 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
     backend.turn(tabs(), t1(), fn(_) { #(ending, dynamic.nil()) })
   }
   let record =
-    Record(id: contract.id("c1"), digest: "d-c1", outcome: WasApplied)
+    Record(
+      id: contract.id("c1"),
+      digest: "d-c1",
+      outcome: WasApplied,
+      source: backend.Direct("a test|it commits"),
+    )
   let assert Ok(_) =
     run(Commit(record:, lines: [Line(contract.id("c1"), fact)], timers: []))
   assert memory.stop(backend) == Ok(Nil)

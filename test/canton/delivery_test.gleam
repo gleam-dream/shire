@@ -11,18 +11,19 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/listing
+import support/origin.{type Origin}
 import support/picky
 import support/rig.{type Rig}
 import support/tabs
 
 pub type World {
   World(
-    system: System,
+    system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: Context(counter.State, counter.Command, counter.Refusal),
-    picky: Context(List(Int), picky.Command, picky.Refusal),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
+    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
   )
 }
 
@@ -33,7 +34,7 @@ fn t0() {
 /// tabs, a counter and a picky listener, both hearing what tabs added.
 fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -69,7 +70,8 @@ fn world(rig: Rig) -> World {
 }
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
-  assert system.send(world.tabs, contract.id(id), command) == Applied
+  assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
+    == Applied
   Nil
 }
 
@@ -133,7 +135,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   let _ = listing.settle(first.system)
   // A second system on the same backend, with one more listener.
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -169,7 +171,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
       about: contract.topic_about(tabs.added("tabs")),
     )
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -185,8 +187,15 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
-  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c2"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied
   assert heard_by(listing.pending(started), "v2") == []
 }
 
@@ -195,7 +204,7 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),
@@ -212,8 +221,15 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let options = system.Options(..system.defaults(), max_attempts: 2)
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(tabs) = system.get(started, tabs_handle)
-  assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied
+  assert system.send(
+      tabs,
+      contract.id("c2"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied
   let work = Deliver(contract.name("broken"), line("t1", 2))
   let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
     system.perform(started, work)
@@ -243,7 +259,12 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
     fn(text) {
       assert contract.id(text) != derived
       assert contract.id_key(contract.id(text)) != contract.id_key(derived)
-      assert system.send(world.picky, contract.id(text), picky.Take("t1", 1))
+      assert system.send(
+          world.picky,
+          contract.id(text),
+          origin.a_test(),
+          picky.Take("t1", 1),
+        )
         == Applied
     },
   )

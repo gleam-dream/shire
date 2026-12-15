@@ -5,12 +5,13 @@ import canton/memory
 import canton/system.{StoreError}
 import gleam/time/timestamp
 import support/counter
+import support/origin.{type Origin}
 import support/rig.{type Rig}
 import support/tabs
 
 /// A system of tabs heard by a counter, on a backend whose reads of
 /// the system's bookkeeping all fail.
-fn down(rig: Rig) -> system.System {
+fn down(rig: Rig) -> system.System(Origin) {
   let inner = rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
   let failure = StoreDown("the store is away")
   let backend =
@@ -24,9 +25,9 @@ fn down(rig: Rig) -> system.System {
   start(rig, backend)
 }
 
-fn start(rig: Rig, backend: Backend) -> system.System {
+fn start(rig: Rig, backend: Backend) -> system.System(Origin) {
   let #(plan, _) =
-    system.system()
+    system.system(origins: origin.codec())
     |> system.add(tabs.definition(
       "tabs",
       rig.storage(rig, tabs.initial(), tabs.decider()),

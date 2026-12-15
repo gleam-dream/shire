@@ -21,7 +21,7 @@ import canton/internal/rules.{
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
-import canton/work.{type LineId, type TimerId}
+import canton/work.{type LineId, type Root, type TimerId}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -46,16 +46,31 @@ const call_without_hearing =
 const back_to_another_partition =
   "an answer or a result became a command of another partition than the one that asked or called"
 
-/// How a command came to its turn, which says whether an answer is owed
-/// and to which partition the command must belong.
+/// How a command came to its turn, which says where it came from, whether
+/// an answer is owed and to which partition the command must belong.
 pub type Arrival {
-  /// From a caller, a fact, a tell or a timer: no answer is owed.
-  Plain
-  /// From the ask written as the line `ask`: an answer is owed to it.
-  Asked(ask: LineId)
+  /// From a caller, sent with `origin` as the plan's codec wrote it: the
+  /// command is its own root.
+  Direct(origin: String)
+  /// From a fact or a tell that came of the direct command at `root`: no
+  /// answer is owed.
+  Delivered(root: Root)
+  /// From the ask written as the line `ask`, which came of `root`: an
+  /// answer is owed to it.
+  Asked(ask: LineId, root: Root)
   /// An answer to, or the result of, something the partition `to` asked
-  /// or called: the command must be of that partition.
-  Back(to: Partition)
+  /// or called, which came of `root`: the command must be of that
+  /// partition.
+  Back(to: Partition, root: Root)
+}
+
+/// Where a command that arrived so came from, as its record says.
+fn source(arrival: Arrival) -> backend.Source {
+  case arrival {
+    Direct(origin) -> backend.Direct(origin)
+    Delivered(root) | Asked(root:, ..) | Back(root:, ..) ->
+      backend.Derived(root)
+  }
 }
 
 /// What firing a timer did.
@@ -87,7 +102,16 @@ pub fn fire(
         ->
           case timestamp.compare(row.due, now) {
             order.Gt -> #(Rollback, Moot)
-            _ -> fire_armed(backend, rules, session, timer, id, row.command)
+            _ ->
+              fire_armed(
+                backend,
+                rules,
+                session,
+                timer,
+                id,
+                row.command,
+                row.root,
+              )
           }
         Ok(_) -> #(Rollback, Moot)
       }
@@ -106,6 +130,7 @@ fn fire_armed(
   timer: TimerId,
   id: Id,
   body: String,
+  root: Root,
 ) -> #(Ending, Fired(refusal)) {
   case rescue(fn() { rules.commands.decode(body) }) {
     Error(reason) -> #(Rollback, Ran(NotWritten(Crashed(reason))))
@@ -121,6 +146,7 @@ fn fire_armed(
           digest(body),
           command,
           None,
+          backend.Derived(root),
         )
       #(ending, Ran(answer))
     }
@@ -141,12 +167,12 @@ pub fn run(
     })
   case addressed, arrival {
     Error(reason), _ -> NotWritten(Crashed(reason))
-    Ok(#(partition, _)), Back(to:) if partition != to ->
+    Ok(#(partition, _)), Back(to:, ..) if partition != to ->
       NotWritten(Crashed(back_to_another_partition))
     Ok(#(partition, digest)), _ -> {
       let owed = case arrival {
-        Asked(ask:) -> Some(ask)
-        Plain | Back(..) -> None
+        Asked(ask:, ..) -> Some(ask)
+        Direct(..) | Delivered(..) | Back(..) -> None
       }
       let ran =
         backend.turn(rules.name, partition, fn(session) {
@@ -160,6 +186,7 @@ pub fn run(
               digest,
               command,
               owed,
+              source(arrival),
             )
           #(ending, to_dynamic(outcome))
         })
@@ -180,6 +207,7 @@ fn in_turn(
   digest: String,
   command: command,
   owed: Option(LineId),
+  source: backend.Source,
 ) -> #(Ending, Answer(refusal)) {
   // The answer owed to an ask, if any, as a line of this turn.
   let answering = fn(came) {
@@ -206,7 +234,7 @@ fn in_turn(
           native: session.native,
           writable: True,
         )
-      let record = fn(outcome) { Record(id:, digest:, outcome:) }
+      let record = fn(outcome) { Record(id:, digest:, outcome:, source:) }
       case decide(rules, turn, command) {
         Error(unwritten) -> #(Rollback, NotWritten(unwritten))
         Ok(Waits(reason)) -> #(Rollback, NotWritten(Deferred(reason)))

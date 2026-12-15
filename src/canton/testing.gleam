@@ -132,6 +132,7 @@ fn one(
                       id: contract.id("canton/testing " <> int.to_string(at)),
                       digest: "",
                       outcome: backend.WasApplied,
+                      source: backend.Direct(""),
                     ),
                     lines: [],
                     timers: [],
