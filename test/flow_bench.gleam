@@ -13,7 +13,10 @@
 //// spread; each works in schemas of its own and drops them at the end.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
 //// `canton/driver`, taking BATCH pieces of work at a time (100) and
-//// sleeping at most SLEEP milliseconds (5).
+//// sleeping at most SLEEP milliseconds (5); COPIES runs one number of
+//// copies (1, 2 and 4); RUNS sets the runs per number (3). Each run's
+//// pools stay open until the process ends: past about ten runs of four
+//// copies the bench runs out of sockets, so run 4 copies alone.
 //// Run one at a time, and not beside the chaos run, which terminates
 //// connections.
 
@@ -145,9 +148,17 @@ fn flow_bench() -> Nil {
     <> int.to_string(orders)
     <> " orders, 10 customers each with a series of their own, policy approves",
   )
-  list.each([1, 2, 4], fn(copies) {
+  let levels = case getenv("COPIES") |> result.try(int.parse) {
+    Ok(copies) -> [copies]
+    Error(Nil) -> [1, 2, 4]
+  }
+  list.each(levels, fn(copies) {
     io.println(int.to_string(copies) <> " copies, a pool of 5 each:")
-    let runs = list.map([1, 2, 3], fn(_) { flow_run(orders, copies) })
+    let runs =
+      list.map(
+        upto(getenv("RUNS") |> result.try(int.parse) |> result.unwrap(3)),
+        fn(_) { flow_run(orders, copies) },
+      )
     spread("orders/s", "", list.map(runs, fn(r) { r.0 }))
     spread("open p50", "ms", list.map(runs, fn(r) { r.1.p50 }))
     spread("open p99", "ms", list.map(runs, fn(r) { r.1.p99 }))

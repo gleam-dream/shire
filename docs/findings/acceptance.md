@@ -223,15 +223,27 @@ says so. The ten that cost the most come first.
    (closed by the revision; was pending: `delivery_test.a_reply_nobody_asked_for_is_parked_test`).
    Reconciliation keeps naming the skipped answer `AnswerWithoutAsk`, so
    the system cannot be reconciled clean again without editing the table.
-4. **Copies duplicate each other's turns** (benchmark 1). Not a
-   correctness defect (the record dedupes), but with N copies each order
-   costs N times the turns, and throughput falls as copies are added.
+4. **Copies duplicate each other's turns** (closed by the driving
+   slice: `pending` claims what it offers, so copies divide the work;
+   `driving_test.two_copies_divide_the_work_test`, and the flow bench
+   settles 18 turns per order at 1, 2 and 4 copies). Not a correctness
+   defect (the record dedupes), but with N copies each order cost N
+   times the turns, and throughput fell as copies were added.
 5. **No line carries a digest of its content** (pending:
    `delivery_test.a_line_whose_content_does_not_match_its_id_is_parked_test`,
    Postgres). A line altered in the table is delivered as it now reads.
 6. **pgo 0.20 does not heal connections the server closed while idle**
-   (a dependency; measured under Chaos). Every other query on them fails,
-   for as long as measured.
+   (a dependency; measured under Chaos; partly closed by the driving
+   slice). Every other query on them fails, for as long as measured.
+   pgo 0.20 and pog 4.1.0 are still the latest releases. A turn that
+   meets a closed connection at BEGIN or at its lock has sent nothing of
+   itself and is now tried once more on the next checkout
+   (`postgres_test.a_store_whose_idle_connection_the_server_closed_heals_test`:
+   five sends after the server closed the pool's one connection were all
+   `NotWritten(Unavailable)`, and are now all `Applied`). Reads outside a
+   turn are not cured: retrying one on the next checkout fails again, as
+   the pool keeps handing out the dead connection; a driver backs off and
+   reads again.
 
 ## Where canton answers otherwise, by design
 
@@ -688,3 +700,71 @@ those over a topic's readers is the line below which facts may go, once a
 topic declares that new listeners do not start from the beginning. Until
 then retention cannot be built for facts at all, and reading cost grows
 with history.
+
+## After the driving slice
+
+The same benchmarks after `pending` claims what it offers, a caught-up
+reader costs one probe, `canton/driver` runs each copy, and a delivery's
+place moves in its record's statement. Three runs each, mean and spread.
+The laptop was shared with other work throughout (load average 6 to 20),
+so throughput moves by a third between runs; round trips and turns do
+not.
+
+| Measure                                   | Before                 | After                                               |
+| ----------------------------------------- | ---------------------- | --------------------------------------------------- |
+| Flow, 1 copy: orders/s                    | 29.5 (29.1–29.9)       | 26.1 (20.5–32.4); 38.2 (34.2–43.1) on a quieter run |
+| Flow, 2 copies: orders/s                  | 19.9 (16.8–23.1)       | 42.9 (37.8–52.8); 55.6 (49.7–60.3) on a quieter run |
+| Flow, 4 copies: orders/s                  | 21.0 (20.1–22.1)       | 22.3 (15.1–29.1), each run alone, load 20           |
+| Flow, round trips per order (1 / 2 / 4)   | 285 / 457 / 772        | 216 / 216 / 246                                     |
+| Flow, turns settled per order (1 / 2 / 4) | 18.0 / 33.6 / 66.9     | 18.0 / 18.05 / 18.1                                 |
+| `pending`, 10k partitions, all behind     | 72.2 ms                | take of 100: 21.6 ms                                |
+| `pending`, 100k partitions, all behind    | 871.8 ms               | take of 100: 13.7 ms                                |
+| `pending`, 10k partitions, caught up      | 30.9 ms                | 2.4 ms                                              |
+| `pending`, 100k partitions, caught up     | 368.2 ms               | 1.1 ms                                              |
+| Listener 100,000 behind: caught up        | not measured whole     | 87.5 s, 1,142 deliveries/s, one driver              |
+| Fan-out 1 / 5 / 20: deliveries/s          | 550 / 931 / 859        | 1,121 / 1,267 / 1,172                               |
+| Next wake with 100,000 timers             | 9,465 ms (`wakes`)     | 0.97 ms (`next_wake`, an index probe)               |
+| `pending` p50 at 0 / 100k / 1M lines      | 1.1 / 25.4 / 98.6 ms   | 0.9 / 0.8 / 0.8 ms                                  |
+| Delivering 50 new lines at 0 / 100k / 1M  | 139 / 1,431 / 5,203 ms | 208 / 111 / 142 ms                                  |
+| Round trips: trivial turn / repeated      | 7.0 / 4.0              | 7.0 / 4.0                                           |
+| Round trips: a delivery that commits      | 9                      | 8                                                   |
+
+(The million bench's last step is 1,000,000 lines in all, reported as
+"after 500,000" added.) The plan of a caught-up survey at 100,000
+partitions is an index probe on the marks and the partial index of
+places behind (0.03 ms); before, it was a sequential scan of the outbox.
+
+Copies now divide the work: turns per order stay at 18 with 1, 2 and 4
+copies, and stale performs (a piece of work another copy took first)
+are under half a turn per order. Two copies beat one. Four did not beat
+two on this laptop: the database, the copies and the other load share
+its cores, and round trips per order rise from 216 to 246 as claims
+lapse and are retaken under that load. Not shown here: that four copies
+help on a database with cores of its own.
+
+### Chaos with the driver
+
+The chaos run with each copy a `canton/driver` (seeds 2 to 6, the same
+plans as above; timing is the machine's):
+
+| Seed | Faults injected | Applied | Not written | Unknown | Came to rest | Violations | Applied but not visible | Not written but visible |
+| ---- | --------------: | ------: | ----------: | ------: | ------------ | ---------: | ----------------------: | ----------------------: |
+| 2    |              40 |     107 |          10 |       3 | no           |         40 |                       0 |                       0 |
+| 3    |              52 |      91 |          22 |       7 | yes          |          0 |                       0 |                       0 |
+| 4    |              46 |     111 |           4 |       5 | yes          |          0 |                       0 |                       0 |
+| 5    |              46 |      75 |          37 |       8 | yes          |          0 |                       0 |                       0 |
+| 6    |              38 |     112 |           6 |       2 | no           |        107 |                       0 |                       0 |
+
+Every answer was true: nothing answered as applied is missing, nothing
+answered as not written is there, and every `Unknown` asked again was
+applied once. Seeds 3 to 5 came to rest and reconciled clean. Seeds 2
+and 6 did not come to rest within the audit's 180 s: their violations
+are work not done (orders in flight, timers overdue, lines unread), not
+work done wrong. In seed 6 the two pieces of work left trying were due
+again long before the audit, and no copy took them. Open: the likeliest
+cause is a copy whose pool hands out connections the server closed (the
+open half of finding 6): it still claims work with its reads but fails
+every turn, and as the claim's holder it is offered that work again
+before its claim lapses, so the other copies never take it. Not
+verified. In seed 2, one copy also failed to start: pog 4.1.0 crashes
+(`pog_ffi:convert_error(einval)`, no clause) when pgo answers `einval`.
