@@ -104,7 +104,9 @@ proxy_sent(Arm) -> atomics:get(Arm, 2).
 
 proxy_arm(Arm, reply_lost) -> atomics:put(Arm, 1, 1), nil;
 proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil;
-proxy_arm(Arm, row_garbled) -> atomics:put(Arm, 1, 3), nil.
+proxy_arm(Arm, row_garbled) -> atomics:put(Arm, 1, 3), nil;
+proxy_arm(Arm, dropping) -> atomics:put(Arm, 1, 4), nil;
+proxy_arm(Arm, passing) -> atomics:put(Arm, 1, 0), nil.
 
 proxy_accept(Listen, Target, Arm) ->
     {ok, Client} = gen_tcp:accept(Listen),
@@ -132,6 +134,9 @@ proxy_relay(Client, Server, Arm) ->
                     atomics:put(Arm, 1, 0),
                     gen_tcp:close(Client),
                     gen_tcp:close(Server);
+                {4, _} ->
+                    gen_tcp:close(Client),
+                    gen_tcp:close(Server);
                 _ ->
                     ok = gen_tcp:send(Server, Data),
                     proxy_relay(Client, Server, Arm)
@@ -151,7 +156,9 @@ proxy_relay(Client, Server, Arm) ->
 %% Armed with row_garbled: pass the server's messages on whole, until the
 %% first data row, which is replaced by one whose only value is three bytes
 %% long, a value no column the library reads has: the driver crashes
-%% decoding it. Then relay as before.
+%% decoding it. Then relay as before. Armed with dropping, it closes both
+%% sides of every connection at the next thing its client sends, until it
+%% is armed with passing.
 proxy_garble(Client, Server, Arm, <<Type, Length:32, Rest/binary>>)
   when byte_size(Rest) >= Length - 4 ->
     Size = Length - 4,

@@ -22,6 +22,7 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import support/ledger
 import support/origin.{type Origin}
 import support/picky
 import support/rig
@@ -31,9 +32,18 @@ fn t0() {
   timestamp.from_unix_seconds(1_000_000)
 }
 
-fn on(stores: List(postgres.Store)) -> Backend {
-  let assert Ok(backend) = postgres.backend(stores, fn() { t0() })
+/// A backend of `stores`, and of the ledger the tabs tell, installed
+/// afresh through `pool`.
+fn on(pool: pog.Connection, stores: List(postgres.Store)) -> Backend {
+  let ledger =
+    postgres.store(contract.name("ledger"), pool, installed(pool, "ledger"))
+  let assert Ok(backend) = postgres.backend([ledger, ..stores], fn() { t0() })
   backend
+}
+
+/// `plan` with the ledger the tabs tell.
+fn with_ledger(plan: system.Plan(Origin)) -> system.Plan(Origin) {
+  ledger.joins(plan, postgres.document(codec: rig.term(), initial: []))
 }
 
 fn installed(pool: pog.Connection, about: String) -> postgres.Schema {
@@ -58,6 +68,7 @@ fn tabs_on(
 ) -> Context(Tab, Command, Nil, Refusal, Origin) {
   let #(plan, handle) =
     system.system(origins: origin.codec())
+    |> with_ledger
     |> system.add(tabs.definition("tabs", storage))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -160,8 +171,9 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let schema = rig.fresh_schema("tabs")
   let #(plan, handle) =
     system.system(origins: origin.codec())
+    |> with_ledger
     |> system.add(tabs.definition("tabs", document()))
-  let backend = on([store(pool, schema)])
+  let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
     == Error([system.NotInstalled(contract.name("tabs"), 1, None)])
@@ -212,7 +224,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
-  let tabs = tabs_on(on([store(pool, schema)]), document())
+  let tabs = tabs_on(on(pool, [store(pool, schema)]), document())
   assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
   // Its tables exist: the second application is refused as a whole.
@@ -232,7 +244,7 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
   let schema = installed(pool, "tabs")
   let assert Ok(budgeted) =
     postgres.lock_budget(store(pool, schema), duration.milliseconds(200))
-  let backend = on([budgeted])
+  let backend = on(pool, [budgeted])
   let tabs = tabs_on(backend, document())
   assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
@@ -304,7 +316,7 @@ pub fn a_statement_error_in_the_storage_aborts_the_whole_turn_test() {
   use pool <- rig.on_postgres()
   list.each([True, False], fn(swallow) {
     let schema = installed(pool, "tabs")
-    let backend = on([store(pool, schema)])
+    let backend = on(pool, [store(pool, schema)])
     let tabs = tabs_on(backend, running("SELECT 1 / 0", swallow))
     assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
       == Applied(Nil)
@@ -323,7 +335,7 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
   let schema = installed(pool, "tabs")
   // A pool of its own: the killed connection stays in it (see below).
   let doomed = rig.pool(user: "canton", size: 1)
-  let backend = on([store(doomed, schema)])
+  let backend = on(pool, [store(doomed, schema)])
   let tabs =
     tabs_on(
       backend,
@@ -331,7 +343,7 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
     )
   assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
-  let watch = on([store(pool, schema)])
+  let watch = on(pool, [store(pool, schema)])
   let before = snapshot(watch, "t1")
   assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == NotWritten(Unavailable)
@@ -343,7 +355,7 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
 pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
-  let backend = on([store(rig.dead_pool(), schema)])
+  let backend = on(pool, [store(rig.dead_pool(), schema)])
   // The context's tables cannot even be checked.
   let #(plan, _) =
     system.system(origins: origin.codec())
@@ -412,7 +424,7 @@ fn pog_int() {
 pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "wide")
-  let backend = on([store(pool, schema)])
+  let backend = on(pool, [store(pool, schema)])
   let partitions = 2000
   let done = process.new_subject()
   list.each(eight(), fn(worker) {
@@ -470,12 +482,30 @@ fn eight() -> List(Int) {
   [0, 1, 2, 3, 4, 5, 6, 7]
 }
 
+// Starting while the database drops connections.
+
+pub fn a_system_starting_while_connections_drop_says_so_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let #(port, arm) = proxy_start(rig.port())
+  let dropping = rig.pool_on(port, user: "canton", size: 1)
+  proxy_arm(arm, Dropping)
+  let #(plan, _) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", document()))
+  let assert Error([system.StoreUnavailable(context:, reason: _)]) =
+    system.start(plan, on: on(pool, [store(dropping, schema)]))
+  assert context == contract.name("tabs")
+  // Let the pool connect again, so that it stops retrying.
+  proxy_arm(arm, Passing)
+}
+
 // A lost commit.
 
 pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
-  let direct = tabs_on(on([store(pool, schema)]), document())
+  let direct = tabs_on(on(pool, [store(pool, schema)]), document())
   assert system.send(direct, id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
 
@@ -483,7 +513,7 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
       document(),
     )
   proxy_arm(arm, ReplyLost)
@@ -499,7 +529,7 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
       document(),
     )
   proxy_arm(arm, CommitLost)
@@ -517,14 +547,14 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
 pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
-  let direct = tabs_on(on([store(pool, schema)]), document())
+  let direct = tabs_on(on(pool, [store(pool, schema)]), document())
   assert system.send(direct, id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
-  let before = snapshot(on([store(pool, schema)]), "t1")
+  let before = snapshot(on(pool, [store(pool, schema)]), "t1")
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
       document(),
     )
   // The driver crashes reading the reply to the turn's first statement,
@@ -533,7 +563,7 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
   assert system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == NotWritten(Unavailable)
   // Certainly nothing was written; the same id then applies, once.
-  assert snapshot(on([store(pool, schema)]), "t1") == before
+  assert snapshot(on(pool, [store(pool, schema)]), "t1") == before
   assert system.send(direct, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == Applied(Nil)
   assert system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
@@ -614,12 +644,14 @@ fn through_roles(
       [
         postgres.store(contract.name("tabs"), as_a, a),
         postgres.store(contract.name("picky"), as_b, b),
+        postgres.store(contract.name("ledger"), pool, installed(pool, "ledger")),
       ],
       fn() { memory.now(clock) },
     )
   let assert Ok(backend) = backend
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
+    |> with_ledger
     |> system.add(tabs.definition("tabs", document()))
   let #(plan, picky_handle) =
     system.add(
@@ -681,21 +713,11 @@ fn through_roles(
   use <- check(system.settle(started) |> result.is_ok, "fire")
   use <- check(system.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
   use <- check(system.pending(started) == Ok([]), "at rest")
-  // Only the tells to the ledger, which is not in the system, are unread.
   use report <- result.try(
     system.reconcile(started, duration.minutes(1), [])
     |> result.replace_error("reconcile"),
   )
-  use <- check(
-    list.all(report.violations, fn(violation) {
-      case violation {
-        system.NobodyReads(_) -> True
-        _ -> False
-      }
-    })
-      && list.length(report.violations) == 3,
-    "reconcile clean",
-  )
+  use <- check(report.violations == [], "reconcile clean")
   Ok(#(a, b))
 }
 
@@ -760,6 +782,8 @@ type Loss {
   ReplyLost
   CommitLost
   RowGarbled
+  Dropping
+  Passing
 }
 
 @external(erlang, "canton_test_ffi", "proxy_start")

@@ -63,7 +63,17 @@ fn flow_on(
   pool: pog.Connection,
   schemas: List(#(String, String)),
   tag: String,
-) {
+) -> app.App {
+  let assert Ok(app) = try_flow_on(pool, schemas, tag)
+  app
+}
+
+/// As `flow_on`, or the problems that kept it from starting.
+fn try_flow_on(
+  pool: pog.Connection,
+  schemas: List(#(String, String)),
+  tag: String,
+) -> Result(app.App, List(system.Problem)) {
   let stores =
     list.map(schemas, fn(one) {
       let assert Ok(schema) = postgres.schema(one.1)
@@ -78,7 +88,7 @@ fn flow_on(
       duration.minutes(30),
       issuer(pool),
     )
-  app.start(
+  app.try_start(
     tag,
     rig.Postgres,
     memory.clock(at: app.t0()),
@@ -148,11 +158,13 @@ fn copy() -> Nil {
 }
 
 /// Starting checks every context's tables through the pool; with the
-/// database dropping connections that can fail, so a copy tries again.
+/// database dropping connections that can fail, and says so: a copy tries
+/// again.
 fn start_copy_flow(pool, schemas, name: String, tries: Int) -> app.App {
-  case rescue(fn() { flow_on(pool, schemas, "copy") }) {
+  case try_flow_on(pool, schemas, "copy") {
     Ok(s) -> s
-    Error(why) -> {
+    Error(problems) -> {
+      let why = string.inspect(problems)
       say(
         "copy "
         <> name
@@ -730,9 +742,6 @@ fn proxy_start(target: Int) -> #(Int, Proxy)
 
 @external(erlang, "canton_test_ffi", "proxy_arm")
 fn proxy_arm(proxy: Proxy, how: Arming) -> Nil
-
-@external(erlang, "flow_ffi", "rescue")
-fn rescue(body: fn() -> a) -> Result(a, String)
 
 @external(erlang, "os", "system_time")
 fn os_time(unit: Atom) -> Int

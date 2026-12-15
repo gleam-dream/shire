@@ -27,6 +27,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp
 import pog
@@ -250,8 +251,24 @@ pub fn new_with(rig: Rig, with_points: Bool) -> App {
 
 /// Start `plan` on `backend`: a first start, a restart, or another copy.
 pub fn start(tag, rig, clock, backend, plan, handles: Handles) -> App {
-  let assert Ok(started) =
-    system.start_with(plan, on: backend, options: options())
+  let assert Ok(app) = try_start(tag, rig, clock, backend, plan, handles)
+  app
+}
+
+/// As `start`, or the problems that kept the system from starting.
+pub fn try_start(
+  tag,
+  rig,
+  clock,
+  backend,
+  plan,
+  handles: Handles,
+) -> Result(App, List(system.Problem)) {
+  use started <- result.map(system.start_with(
+    plan,
+    on: backend,
+    options: options(),
+  ))
   App(
     tag:,
     rig:,
