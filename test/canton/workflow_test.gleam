@@ -6,7 +6,7 @@
 import canton.{type Decision, Accept, Refuse}
 import canton/workflow.{
   type Moved, type Run, End, Ended, MovedToEnd, MovedToWait, NotStarted, Run,
-  Wait, Waiting, Workflow,
+  Stay, Wait, Waiting, Workflow,
 }
 import gleam/list
 import gleam/time/duration
@@ -31,6 +31,8 @@ type Command {
   LateAnswer
   /// A timer of the workflow's own.
   Remind(text: String)
+  /// Stays as the run stands, with an effect of its own.
+  Nudge
 }
 
 fn hour() {
@@ -47,6 +49,9 @@ fn step(
 ) -> Result(workflow.Next(String, Command), String) {
   case state, command {
     "new", Open -> Ok(Wait("open", hour(), Late, [own("opened")]))
+    "new", Nudge -> Ok(Stay([]))
+    "open", Nudge -> Ok(Stay([own("nudged")]))
+    "touched", Late -> Ok(Stay([own("again")]))
     "open", Poke -> Ok(Wait("open", hour(), Late, []))
     "open", Late -> Ok(Wait("open", hour(), Late, [own("late")]))
     "open", Touch -> Ok(Wait("touched", hour(), Late, []))
@@ -174,4 +179,19 @@ pub fn only_the_current_timeout_is_a_deadline_test() {
     == Accept([MovedToWait("answered", hour(), LateAnswer)], [
       canton.arm(hour(), LateAnswer),
     ])
+}
+
+// Staying.
+
+pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
+  assert decide(open(), Nudge) == Accept([], [own("nudged")])
+}
+
+pub fn a_stay_the_deadline_caused_arms_it_again_test() {
+  assert decide(Run("touched", Waiting(hour(), Late)), Late)
+    == Accept([], [own("again"), canton.arm(hour(), Late)])
+}
+
+pub fn a_stay_before_the_first_move_stays_not_started_test() {
+  assert decide(workflow.not_started(flow()), Nudge) == Accept([], [])
 }

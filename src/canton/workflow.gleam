@@ -15,9 +15,10 @@
 ////   it enters has the same timeout, whose new arming replaces it. After
 ////   an `End`, no deadline is armed.
 //// - A move is a step whose `Next` differs from the run as it stands, in
-////   state, duration or timeout. A step that leaves all three as they were
-////   is no move: nothing changes, and the deadline runs on from when it
-////   was armed. A step the deadline itself caused always restarts it.
+////   state, duration or timeout. A `Stay`, or a step that leaves all three
+////   as they were, is no move: nothing changes, and the deadline runs on
+////   from when it was armed. A step the deadline itself caused always
+////   restarts it.
 //// - The command equal to the current wait's `timeout` is the deadline,
 ////   whoever sends it. If `step` refuses it, the run stays in its wait and
 ////   the deadline is armed again with the same `within`: a wait is never
@@ -51,6 +52,7 @@
 import canton.{type Decider, type Effect, Accept, Decider, Refuse}
 import canton/internal/effect
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/time/duration.{type Duration}
 
 /// A workflow's rules: its `initial` state, and the `step` from a state and
@@ -74,6 +76,10 @@ pub type Next(state, command) {
   )
   /// End in `state`. Nothing reaches `step` after this.
   End(state: state, effects: List(Effect(command)))
+  /// Nothing changes: the run stays as it stands, in its wait with its
+  /// deadline running on from when it was armed (or not started), with
+  /// the step's own effects.
+  Stay(effects: List(Effect(command)))
 }
 
 /// A run of a workflow, as its storage keeps it: its state, and where it
@@ -163,15 +169,19 @@ fn moved(
 ) -> canton.Decision(command, Moved(state, command), refusal) {
   let #(change, effects) = case next {
     Wait(state:, within:, timeout:, effects:) -> #(
-      MovedToWait(state:, within:, timeout:),
+      Some(MovedToWait(state:, within:, timeout:)),
       effects,
     )
-    End(state:, effects:) -> #(MovedToEnd(state:), effects)
+    End(state:, effects:) -> #(Some(MovedToEnd(state:)), effects)
+    Stay(effects:) -> #(None, effects)
   }
-  let to = evolve(run, change)
-  let changes = case to == run {
-    True -> []
-    False -> [change]
+  let to = case change {
+    Some(change) -> evolve(run, change)
+    None -> run
+  }
+  let changes = case to == run, change {
+    False, Some(change) -> [change]
+    _, _ -> []
   }
   let deadline = case to == run && !fired, run.standing {
     // No move: the deadline runs on, unless the step's own effects touched

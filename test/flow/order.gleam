@@ -27,7 +27,7 @@ import canton/contract.{
   PassedOver, Refused,
 }
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, End, Wait, Workflow}
+import canton/workflow.{type Next, type Run, End, Stay, Wait, Workflow}
 import flow/credit
 import flow/numbers
 import flow/outside.{type Issue, type Recommendation, Issue, Recommend}
@@ -256,9 +256,9 @@ fn wait(state: State, effects: List(Effect(Command))) -> Next(State, Command) {
   }
 }
 
-/// Changes nothing: the run waits on as it stood.
-fn stay(state: State) -> Result(Next(State, Command), Refusal) {
-  Ok(wait(state, []))
+/// Changes nothing: the run waits on as it stands, its deadline running.
+fn stay() -> Result(Next(State, Command), Refusal) {
+  Ok(Stay([]))
 }
 
 fn done(outcome: Outcome, effects: List(Effect(Command))) {
@@ -316,7 +316,7 @@ pub fn step(
         }),
       )
     Holding(lapse: None, ..) as holding, HoldEnded(why:, ..) ->
-      stay(Holding(..holding, lapse: Some(why)))
+      Ok(wait(Holding(..holding, lapse: Some(why)), []))
 
     // The decision point.
     Deciding(order, number), Recommended(came:, ..) ->
@@ -421,12 +421,10 @@ pub fn step(
       }
 
     // The issue.
-    Issuing(order, number, attempt, try, waits) as issuing,
-      IssueCame(issue:, came:, ..)
-    ->
+    Issuing(order, number, attempt, try, waits), IssueCame(issue:, came:, ..) ->
       case issue.key == key(order, attempt), came, issue.try == try {
         // The answer to another request: a refused one, done with.
-        False, _, _ -> stay(issuing)
+        False, _, _ -> stay()
         True, Ok(outside.Authorized), _ -> issued_now(order, number)
         True, Ok(outside.IssueRefused(reason)), _ ->
           Ok(
@@ -444,20 +442,20 @@ pub fn step(
         True, Error(contract.Uncertain(reason)), True ->
           uncertain(order, number, attempt, try, waits, reason)
         // An uncertain answer of an earlier try: the current one answers.
-        True, Error(_), False -> stay(issuing)
+        True, Error(_), False -> stay()
       }
     Issuing(order, number, attempt, try, waits), Late(stage: "issue", ..) ->
       uncertain(order, number, attempt, try, waits, "no answer in time")
     Sleeping(order, number, attempt, try, waits), Wake(..) ->
       issue(order, number, attempt, try + 1, waits)
-    Sleeping(order:, number:, attempt:, ..) as waiting,
+    Sleeping(order:, number:, attempt:, ..),
       IssueCame(issue:, came: Ok(outside.Authorized), ..)
-    | Unsure(order:, number:, attempt:, ..) as waiting,
+    | Unsure(order:, number:, attempt:, ..),
       IssueCame(issue:, came: Ok(outside.Authorized), ..)
     ->
       case issue.key == key(order, attempt) {
         True -> issued_now(order, number)
-        False -> stay(waiting)
+        False -> stay()
       }
     Unsure(order, number, attempt, wait, _), AnswerIssue(wait: at, word:, ..) ->
       case at == wait, word {
@@ -492,7 +490,7 @@ pub fn step(
     // verdict, a deadline with nothing to do) changes nothing: never a
     // refusal, which would park what only arrived late.
     Done(_), _ -> Error(NotNow)
-    other, _ -> stay(other)
+    _, _ -> stay()
   }
 }
 
@@ -511,7 +509,8 @@ fn gathered(holding: State) -> Result(Next(State, Command), Refusal) {
   case holding {
     Holding(order, number, credit, payment, lapse) ->
       case number, credit, payment, lapse {
-        Asked, _, _, _ | _, Asked, _, _ | _, _, Asked, _ -> stay(holding)
+        Asked, _, _, _ | _, Asked, _, _ | _, _, Asked, _ ->
+          Ok(wait(holding, []))
         Denied(reason), _, _, _ ->
           done(RefusedBy("numbers", reason), release(order))
         _, Denied(reason), _, _ ->
@@ -529,7 +528,7 @@ fn gathered(holding: State) -> Result(Next(State, Command), Refusal) {
             ]),
           )
       }
-    other -> stay(other)
+    _ -> stay()
   }
 }
 

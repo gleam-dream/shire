@@ -47,8 +47,9 @@ fn within(wait: Int) {
   duration.minutes(wait + 1)
 }
 
-fn stay(state: State, effects: List(Effect(Command))) -> Next(State, Command) {
-  Wait(state, within(state.wait), Timeout(state.wait), effects)
+/// The same wait, restated in a new state: a move, on the same timeout.
+fn restated(state: State) -> Next(State, Command) {
+  Wait(state, within(state.wait), Timeout(state.wait), [])
 }
 
 fn step(
@@ -58,15 +59,17 @@ fn step(
   case command {
     Go(wait) ->
       Ok(Wait(State(state.moves + 1, wait), within(wait), Timeout(wait), []))
-    Stay -> Ok(stay(state, []))
-    Disarm(wait) -> Ok(stay(state, [canton.disarm(Timeout(wait))]))
+    Stay -> Ok(workflow.Stay([]))
+    Disarm(wait) -> Ok(workflow.Stay([canton.disarm(Timeout(wait))]))
+    // Before any move there is no timeout of its own to meddle with.
+    Rearm if state.moves == 0 -> Ok(workflow.Stay([]))
     Rearm ->
-      Ok(stay(state, [canton.arm(duration.minutes(1), Timeout(state.wait))]))
+      Ok(workflow.Stay([canton.arm(duration.minutes(1), Timeout(state.wait))]))
     // The rules refuse a deadline after an even number of moves.
     Timeout(wait) if wait == state.wait ->
       case int.is_even(state.moves) {
         True -> Error("not now")
-        False -> Ok(stay(State(..state, moves: state.moves + 1), []))
+        False -> Ok(restated(State(..state, moves: state.moves + 1)))
       }
     Timeout(_) -> Error("not this wait")
     // Before any move there is no timeout of its own to meddle with.
@@ -134,7 +137,10 @@ fn check(
           // ended or `step` refused its deadline.
           let expected = case run.standing, step(run.state, command) {
             Ended, _ -> run.state
-            _, Ok(next) -> next.state
+            _, Ok(workflow.Wait(state:, ..))
+            | _, Ok(workflow.End(state:, ..))
+            -> state
+            _, Ok(workflow.Stay(_)) -> run.state
             _, Error(_) -> run.state
           }
           assert after.state == expected

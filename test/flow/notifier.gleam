@@ -6,7 +6,7 @@
 import canton
 import canton/contract.{type Inbox, type Name, type Uncertain}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, End, Wait, Workflow}
+import canton/workflow.{type Next, type Run, End, Stay, Wait, Workflow}
 import flow/order
 import flow/outside.{type Delivered, Notice}
 import gleam/int
@@ -69,13 +69,11 @@ fn telling(order, customer, try) -> Next(State, Command) {
   ])
 }
 
+/// Changes nothing: the run waits on as it stands; before it began, or
+/// after it ended, nothing is expected.
 fn stay(state: State) -> Result(Next(State, Command), Refusal) {
   case state {
-    Telling(order:, ..) -> Ok(Wait(state, duration.minutes(1), Late(order), []))
-    Pausing(order:, try:, ..) ->
-      Ok(Wait(state, duration.seconds(try), Again(order), []))
-    WithPerson(order:, ..) ->
-      Ok(Wait(state, duration.hours(1), Late(order), []))
+    Telling(..) | Pausing(..) | WithPerson(..) -> Ok(Stay([]))
     New | Told(_) -> Error(NotNow)
   }
 }
