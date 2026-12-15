@@ -95,6 +95,9 @@ pub fn backend(clock: Clock) -> Backend {
     pass_over: fn(work, track) { ask(keeper, PassOver(work, track, _)) },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
+    contents: fn(context, partition) {
+      ask(keeper, ContentsOf(context, partition, _))
+    },
   )
 }
 
@@ -337,6 +340,11 @@ type Message {
   PassOver(work: Work, track: Track, reply: Subject(Nil))
   SetAside(reply: Subject(List(#(Work, Track))))
   Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
+  ContentsOf(
+    context: Name,
+    partition: Option(Partition),
+    reply: Subject(List(backend.Contents)),
+  )
   Down(process.Down)
 }
 
@@ -544,6 +552,20 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> list.flat_map(fn(one) {
         list.reverse({ one.1 }.lines)
         |> list.filter(fn(line) { backend.unread_by(readers, line.message) })
+      })
+      |> process.send(reply, _)
+      actor.continue(state)
+    }
+    ContentsOf(context, partition, reply) -> {
+      partitions_of(state, context, partition)
+      |> list.map(fn(one) {
+        let #(partition, kept) = one
+        backend.Contents(
+          partition:,
+          lines: list.reverse(kept.lines),
+          timers: dict.values(kept.timers)
+            |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+        )
       })
       |> process.send(reply, _)
       actor.continue(state)

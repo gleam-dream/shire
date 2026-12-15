@@ -403,6 +403,28 @@ pub fn a_paid_order_confirms_its_hold_test() {
   assert listing.parked(world.system) == []
 }
 
+pub fn a_run_shows_until_when_it_waits_test() {
+  let world = world()
+  start(world, "o5", "acc5", 5, 20)
+  // Asked for its hold: it waits five minutes for the answer.
+  assert system.armed(world.checkout, contract.partition("o5"))
+    == Ok([system.Armed(checkout.GiveUp("o5"), due(minutes(5)))])
+  later(world, minutes(1))
+  listing.settle(world.system)
+  // Held: the same timeout, armed again for the payment.
+  assert system.armed(world.checkout, contract.partition("o5"))
+    == Ok([system.Armed(checkout.GiveUp("o5"), due(minutes(21)))])
+  // The hold it took expires on its own deadline, in the holds.
+  assert system.armed(world.holds, contract.partition("acc5"))
+    == Ok([system.Armed(holds.Expire("acc5", "o5"), due(minutes(31)))])
+  pay(world, "o5")
+  listing.settle(world.system)
+  // Ended: nothing is armed, though the disarmed timer is still a row.
+  assert system.armed(world.checkout, contract.partition("o5")) == Ok([])
+  assert system.armed(world.holds, contract.partition("acc5")) == Ok([])
+  assert system.armed(world.checkout, contract.partition("none")) == Ok([])
+}
+
 pub fn a_refused_hold_ends_the_order_test() {
   let world = world()
   start(world, "o5", "acc5", 50, 20)

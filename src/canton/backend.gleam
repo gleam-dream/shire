@@ -167,6 +167,18 @@ pub type Backend {
     /// ('tell', 'ask', 'answer', 'call') AND (addressee IS NULL OR NOT
     /// addressee = ANY($2)) ORDER BY partition, seq`.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
+    /// What each partition of `context` that holds anything (or only the
+    /// partition given) holds outside its storage: its lines, in order, and
+    /// its timer rows, in the order of their commands; in the order of the
+    /// partitions' keys. A read of what is committed: for the
+    /// reconciliation, which checks every line and timer, and for a screen
+    /// that shows until when a partition waits.
+    ///
+    /// Postgres: `SELECT ... FROM outbox WHERE context = $1 [AND partition
+    /// = $2] ORDER BY partition, seq` and `SELECT ... FROM timers WHERE
+    /// context = $1 [AND partition = $2] ORDER BY partition, command`, in
+    /// one read-only transaction.
+    contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
   )
 }
 
@@ -176,6 +188,11 @@ pub type Installation {
   /// The tables are at version `found` (`None`: not there at all), and
   /// this backend expects `expected`.
   NotInstalled(expected: Int, found: Option(Int))
+}
+
+/// What one partition of a context holds outside its storage.
+pub type Contents {
+  Contents(partition: Partition, lines: List(Stored), timers: List(Timer))
 }
 
 /// One open turn, under its partition's lock.

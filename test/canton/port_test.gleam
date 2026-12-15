@@ -383,3 +383,34 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   let assert Ok(Nil) = backend.keep_track(two, open)
   assert backend.set_aside() == Ok([])
 }
+
+pub fn contents_are_every_partitions_lines_and_timers_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let due = timestamp.add(start(), duration.minutes(1))
+  commit_lines(backend, contract.partition("t2"), "c1", [fact("a", "1")])
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(
+        record: record("c2", WasApplied),
+        lines: [Line(contract.id("c2"), tell("x", "2"))],
+        timers: [Arm(command: "k", due:), Arm(command: "b", due:)],
+      )
+    })
+  let t1_lines = [
+    backend.Stored(line_id("t1", 1), contract.id("c2"), tell("x", "2")),
+  ]
+  let t1_timers = [Timer("b", due, 1, Armed), Timer("k", due, 1, Armed)]
+  let t2_lines = [
+    backend.Stored(line_id("t2", 1), contract.id("c1"), fact("a", "1")),
+  ]
+  assert backend.contents(tabs(), None)
+    == Ok([
+      backend.Contents(t1(), t1_lines, t1_timers),
+      backend.Contents(contract.partition("t2"), t2_lines, []),
+    ])
+  assert backend.contents(tabs(), Some(t1()))
+    == Ok([backend.Contents(t1(), t1_lines, t1_timers)])
+  assert backend.contents(tabs(), Some(contract.partition("none"))) == Ok([])
+  assert backend.contents(contract.name("other"), None) == Ok([])
+}

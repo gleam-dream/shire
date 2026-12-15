@@ -664,6 +664,34 @@ pub fn read(
   turn.read(ctx.backend, ctx.rules, partition)
 }
 
+/// A timer a partition has armed: the command it will fire, and when it is
+/// due by the backend's clock.
+pub type Armed(command) {
+  Armed(command: command, due: Timestamp)
+}
+
+/// The timers a partition has armed, as committed, in the order of their
+/// commands as written: what a workflow run waits on, and until when. A
+/// timer disarmed, fired or skipped is not armed.
+pub fn armed(
+  ctx: Context(state, command, refusal),
+  partition: Partition,
+) -> Result(List(Armed(command)), LoadError) {
+  case ctx.backend.contents(ctx.rules.name, Some(partition)) {
+    Error(failure) -> Error(storage.LoadFailed(describe(failure)))
+    Ok(contents) ->
+      list.flat_map(contents, fn(one) { one.timers })
+      |> list.filter(fn(timer) { timer.status == backend.Armed })
+      |> list.try_map(fn(timer) {
+        case rescue(fn() { ctx.rules.commands.decode(timer.command) }) {
+          Ok(Ok(command)) -> Ok(Armed(command:, due: timer.due))
+          Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
+          Error(reason) -> Error(storage.Unreadable(reason))
+        }
+      })
+  }
+}
+
 // Stepping.
 
 /// What performing a piece of work did.
