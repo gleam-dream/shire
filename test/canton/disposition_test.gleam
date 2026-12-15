@@ -21,6 +21,7 @@ import gleam/time/timestamp
 import support/counter
 import support/gate
 import support/ledger
+import support/listing
 import support/picky
 import support/tabs
 
@@ -172,7 +173,7 @@ fn fact(listener: String, tab: String, nth: Int) -> Work {
 }
 
 fn heard_by(world: World, listener: String) -> List(Work) {
-  list.filter(system.pending(world.system), fn(work) {
+  list.filter(listing.pending(world.system), fn(work) {
     case work {
       Deliver(Listener(name), _) -> name == contract.name(listener)
       _ -> False
@@ -199,13 +200,13 @@ pub fn a_refusal_nobody_is_owed_parks_at_once_and_holds_only_its_partition_for_i
   let world = world(5, [#("t1", 60), #("t1", 7), #("t2", 8)])
   assert system.perform(world.system, fact("picky", "t1", 1))
     == Parked(work.Refused("too-much|60"))
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   // The picky listener's t1 waits behind its parked line; its t2 and the
   // other listeners' t1 went on.
   assert taken(world, "t1") == []
   assert taken(world, "t2") == [8]
   assert heard_by(world, "picky") == []
-  assert system.parked(world.system)
+  assert listing.parked(world.system)
     == [
       ParkedWork(
         work: fact("picky", "t1", 1),
@@ -248,7 +249,7 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
             system.perform(down.system, work)
           assert seen == why
           // Not offered again before its time.
-          assert !list.contains(system.pending(down.system), work)
+          assert !list.contains(listing.pending(down.system), work)
           assert system.perform(down.system, work) == Stale
           memory.set(world.clock, to: at)
           timestamp.difference(now, at)
@@ -261,7 +262,7 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
           duration.seconds(8),
           duration.seconds(8),
         ]
-      assert system.parked(down.system) == []
+      assert listing.parked(down.system) == []
       // Once the receiver answers, it settles.
       assert system.perform(world.system, work) == Settled
       assert taken(world, "t1") == [5]
@@ -285,12 +286,12 @@ pub fn a_deferral_resolves_once_what_it_waits_for_arrives_test() {
   let assert Retrying(why: work.NotWritten(Deferred(_)), ..) =
     system.perform(world.system, fact("gate", "t1", 1))
   // The counter counts, its fact reaches the gate; then the clock moves.
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   later(world)
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   assert system.read(world.gate, contract.partition("t1"))
     == Ok(gate.State(counted: 1, passed: [5]))
-  assert system.parked(world.system) == []
+  assert listing.parked(world.system) == []
 }
 
 pub fn counted_failures_park_exactly_at_max_attempts_test() {
@@ -306,7 +307,7 @@ pub fn counted_failures_park_exactly_at_max_attempts_test() {
   let assert Parked(work.NotWritten(Deferred(_))) =
     system.perform(world.system, work)
   let assert [ParkedWork(work: parked, tries: 3, ..)] =
-    system.parked(world.system)
+    listing.parked(world.system)
   assert parked == work
 
   // Crashed: the counter crashes on 13.
@@ -335,7 +336,7 @@ pub fn tries_that_do_not_count_do_not_bring_parking_closer_test() {
   memory.set(world.clock, to: at)
   let assert Parked(work.NotWritten(Crashed(_))) =
     system.perform(world.system, work)
-  let assert [ParkedWork(tries: 6, ..)] = system.parked(world.system)
+  let assert [ParkedWork(tries: 6, ..)] = listing.parked(world.system)
 }
 
 pub fn a_parked_line_is_retried_by_a_person_test() {
@@ -345,11 +346,11 @@ pub fn a_parked_line_is_retried_by_a_person_test() {
   assert system.retry(world.system, fact("counter", "t1", 2))
     == Error(NotParked(fact("counter", "t1", 2)))
   assert system.retry(world.system, work) == Ok(Nil)
-  assert system.parked(world.system) == []
+  assert listing.parked(world.system) == []
   // Offered again at once, its tries counted afresh.
-  assert list.contains(system.pending(world.system), work)
+  assert list.contains(listing.pending(world.system), work)
   let assert Parked(_) = system.perform(world.system, work)
-  let assert [ParkedWork(tries: 1, ..)] = system.parked(world.system)
+  let assert [ParkedWork(tries: 1, ..)] = listing.parked(world.system)
 }
 
 pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
@@ -361,8 +362,8 @@ pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
     == Ok(Nil)
   assert system.skip(world.system, work, by: "ana", because: "again")
     == Error(NotParked(work))
-  assert system.parked(world.system) == []
-  assert system.skipped(world.system)
+  assert listing.parked(world.system) == []
+  assert listing.skipped(world.system)
     == [
       SkippedWork(
         work:,
@@ -371,7 +372,7 @@ pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
         at: timestamp.add(t0(), duration.minutes(1)),
       ),
     ]
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   assert taken(world, "t1") == [7]
 }
 
@@ -401,16 +402,16 @@ pub fn timers_follow_the_same_rule_test() {
   let unreadable = arm(world, "garbage")
   let assert Parked(work.NotWritten(Undecodable(_))) =
     system.perform(world.system, unreadable)
-  assert list.map(system.parked(world.system), fn(parked) { parked.work })
+  assert list.map(listing.parked(world.system), fn(parked) { parked.work })
     == [refused, unreadable]
-  assert system.pending(world.system) == []
+  assert listing.pending(world.system) == []
   // Retried, it is offered again; skipped, it is spent and never fires.
   assert system.retry(world.system, unreadable) == Ok(Nil)
-  assert system.pending(world.system) == [unreadable]
+  assert listing.pending(world.system) == [unreadable]
   let assert Parked(_) = system.perform(world.system, unreadable)
   assert system.skip(world.system, unreadable, by: "ana", because: "junk")
     == Ok(Nil)
-  assert system.pending(world.system) == []
+  assert listing.pending(world.system) == []
   assert system.retry(world.system, unreadable) == Error(NotParked(unreadable))
   assert system.perform(world.system, unreadable) == Stale
 }

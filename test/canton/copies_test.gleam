@@ -14,6 +14,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/ledger
+import support/listing
 import support/picky
 import support/tabs
 
@@ -62,8 +63,8 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   // whichever copy came first, and is stale on the other.
   let rounds =
     list.map(list.repeat(Nil, 6), fn(_) {
-      let pending = system.pending(one)
-      assert system.pending(two) == pending
+      let pending = listing.pending(one)
+      assert listing.pending(two) == pending
       let firsts =
         list.map(pending, fn(work) {
           let first = system.perform(one, work)
@@ -84,8 +85,8 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   assert list.all(list.flatten(rounds), fn(done) {
     done == Settled || done == Stale
   })
-  assert system.parked(one) == []
-  assert system.pending(one) == []
+  assert listing.parked(one) == []
+  assert listing.pending(one) == []
   let assert Ok(counter) = system.get(two, counter_handle)
   assert system.read(counter, contract.partition("t1"))
     == Ok(counter.State(seen: [5, 7], summarized: 2))

@@ -16,6 +16,7 @@ import gleam/time/timestamp
 import support/counter
 import support/gate
 import support/ledger
+import support/listing
 import support/picky
 import support/random.{type Random, Random, next, pick}
 import support/tabs
@@ -129,7 +130,7 @@ fn send_all(world: World, seed: Int) -> Nil {
 /// Drain in the order `pending` gives, one round at a time.
 fn in_order(world: World) -> Nil {
   list.each(random.numbers(1, rounds), fn(_) {
-    let _ = system.settle(world.system)
+    let _ = listing.settle(world.system)
     memory.advance(world.clock, by: duration.minutes(10))
   })
 }
@@ -150,7 +151,7 @@ fn drain(
   random: Random,
   done: List(Work),
 ) -> #(Random, List(Work)) {
-  case system.pending(world.system) {
+  case listing.pending(world.system) {
     [] -> #(random, done)
     pending -> {
       let #(work, random) = pick(random, pending)
@@ -184,7 +185,7 @@ fn states(world: World) {
     })
   let assert Ok(entered) = system.read(world.ledger, contract.partition("book"))
   let parked =
-    list.map(system.parked(world.system), fn(parked) {
+    list.map(listing.parked(world.system), fn(parked) {
       string.inspect(parked.work)
     })
     |> list.sort(string.compare)
@@ -201,6 +202,6 @@ pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
     at_random(shuffled, seed)
     assert states(shuffled) == states(ordered)
     // And nothing is left pending at the end.
-    assert system.pending(shuffled.system) == []
+    assert listing.pending(shuffled.system) == []
   })
 }

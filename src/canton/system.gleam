@@ -461,7 +461,13 @@ pub type Done {
   Stale
   /// The store did not answer while the work was read or recorded. The
   /// work is as it was, and is offered again.
-  StoreFailed(reason: String)
+  StoreFailed(error: StoreError)
+}
+
+/// The store did not answer a read or a write of the system's own
+/// bookkeeping: its lines, places, timers or tracks.
+pub type StoreError {
+  StoreError(reason: String)
 }
 
 /// Internal: the id the turn of a piece of work runs under, derived from
@@ -494,35 +500,47 @@ pub fn id_of(work: Work) -> Id {
 
 /// Every piece of work that could run now: each line that is the next
 /// one of its partition a reader has not delivered, and each due timer,
-/// except what is parked or waits for the clock. A part the store does not
-/// answer for is left out, and offered on a later call.
-pub fn pending(system: System) -> List(Work) {
+/// except what is parked or waits for the clock.
+pub fn pending(system: System) -> Result(List(Work), StoreError) {
   let now = system.backend.now()
   let heads = fn(reader, source, filter) {
     system.backend.heads(reader, source, None, filter)
-    |> result.unwrap([])
-    |> list.filter(fn(head: Head) { offered(head.track, now) })
-    |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
+    |> result.map(fn(heads) {
+      list.filter(heads, fn(head: Head) { offered(head.track, now) })
+      |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
+    })
   }
-  let facts =
-    list.flat_map(system.members, fn(member) {
-      owners(member)
-      |> list.flat_map(fn(owner) {
-        heads(Listener(member.name), owner, Facts(kinds(member, owner)))
-      })
-    })
-  let tells =
-    list.flat_map(system.members, fn(member) {
-      heads(Teller, member.name, Tells)
-    })
-  let timers =
-    list.flat_map(system.members, fn(member) {
-      system.backend.due(member.name, now)
-      |> result.unwrap([])
-      |> list.filter(fn(due: Due) { offered(due.track, now) })
-      |> list.map(fn(due: Due) { Fire(due.timer) })
-    })
-  list.flatten([facts, tells, timers])
+  {
+    use facts <- result.try(
+      every(system.members, fn(member) {
+        every(owners(member), fn(owner) {
+          heads(Listener(member.name), owner, Facts(kinds(member, owner)))
+        })
+      }),
+    )
+    use tells <- result.try(
+      every(system.members, fn(member) { heads(Teller, member.name, Tells) }),
+    )
+    use timers <- result.map(
+      every(system.members, fn(member) {
+        system.backend.due(member.name, now)
+        |> result.map(fn(due) {
+          list.filter(due, fn(due: Due) { offered(due.track, now) })
+          |> list.map(fn(due: Due) { Fire(due.timer) })
+        })
+      }),
+    )
+    list.flatten([facts, tells, timers])
+  }
+  |> result.map_error(store_error)
+}
+
+/// `each` of every item, in order, until one fails.
+fn every(
+  items: List(a),
+  each: fn(a) -> Result(List(b), e),
+) -> Result(List(b), e) {
+  list.try_map(items, each) |> result.map(list.flatten)
 }
 
 /// The owners a member hears facts of, each once.
@@ -646,7 +664,11 @@ fn found(member: Result(Member, Nil), then: fn(Member) -> Done) -> Done {
 }
 
 fn store_failed(failure: Failure) -> Done {
-  StoreFailed(describe(failure))
+  StoreFailed(store_error(failure))
+}
+
+fn store_error(failure: Failure) -> StoreError {
+  StoreError(describe(failure))
 }
 
 fn describe(failure: Failure) -> String {
@@ -791,15 +813,15 @@ pub type AsideError {
   /// The work is not parked, or not of this system's contexts.
   NotParked(work: Work)
   /// The store did not answer; nothing was recorded.
-  Unrecorded(reason: String)
+  Unrecorded(error: StoreError)
 }
 
 /// The work of this system's contexts that is parked, in the order it was
 /// parked. A parked line holds the later lines of its partition for its
-/// reader only. If the store does not answer, the list is empty.
-pub fn parked(system: System) -> List(ParkedWork) {
-  set_aside(system)
-  |> list.filter_map(fn(one) {
+/// reader only.
+pub fn parked(system: System) -> Result(List(ParkedWork), StoreError) {
+  use set_aside <- result.map(set_aside(system))
+  list.filter_map(set_aside, fn(one) {
     case one {
       #(work, Track(tries:, status: work.Parked(why:, since:), ..)) ->
         Ok(ParkedWork(work:, why:, tries:, since:))
@@ -810,9 +832,9 @@ pub fn parked(system: System) -> List(ParkedWork) {
 
 /// The work of this system's contexts that a person skipped, in the order
 /// it was skipped.
-pub fn skipped(system: System) -> List(SkippedWork) {
-  set_aside(system)
-  |> list.filter_map(fn(one) {
+pub fn skipped(system: System) -> Result(List(SkippedWork), StoreError) {
+  use set_aside <- result.map(set_aside(system))
+  list.filter_map(set_aside, fn(one) {
     case one {
       #(work, Track(status: work.Skipped(by:, because:, at:), ..)) ->
         Ok(SkippedWork(work:, by:, because:, at:))
@@ -821,10 +843,10 @@ pub fn skipped(system: System) -> List(SkippedWork) {
   })
 }
 
-fn set_aside(system: System) -> List(#(Work, Track)) {
+fn set_aside(system: System) -> Result(List(#(Work, Track)), StoreError) {
   system.backend.set_aside()
-  |> result.unwrap([])
-  |> list.filter(fn(one) { is_of(system, one.0) })
+  |> result.map(list.filter(_, fn(one) { is_of(system, one.0) }))
+  |> result.map_error(store_error)
 }
 
 /// Whether a piece of work belongs to one of this system's contexts.
@@ -842,7 +864,7 @@ fn is_of(system: System, work: Work) -> Bool {
 pub fn retry(system: System, work: Work) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
   system.backend.keep_track(work, Track(0, 0, None, track.last, work.Open))
-  |> result.map_error(fn(failure) { Unrecorded(describe(failure)) })
+  |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
 }
 
 /// A person's skip of parked work, with who skipped it and why: a line is
@@ -864,14 +886,14 @@ pub fn skip(
   // retry or skip then settles. The other order would leave a line held
   // by a skip, and never offered again.
   use Nil <- result.try(
-    passed |> result.map_error(fn(failure) { Unrecorded(describe(failure)) }),
+    passed |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) }),
   )
   let at = system.backend.now()
   system.backend.keep_track(
     work,
     Track(..track, retry_at: None, status: work.Skipped(by:, because:, at:)),
   )
-  |> result.map_error(fn(failure) { Unrecorded(describe(failure)) })
+  |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
 }
 
 fn parked_track(
@@ -881,7 +903,7 @@ fn parked_track(
 ) -> Result(Nil, AsideError) {
   use <- bool.guard(!is_of(system, work), Error(NotParked(work)))
   case system.backend.track(work) {
-    Error(failure) -> Error(Unrecorded(describe(failure)))
+    Error(failure) -> Error(Unrecorded(store_error(failure)))
     Ok(Some(Track(status: work.Parked(..), ..) as track)) -> then(track)
     Ok(_) -> Error(NotParked(work))
   }
@@ -901,19 +923,22 @@ pub type Unrouted {
 /// Every line of this system's contexts that waits for routing that does
 /// not exist yet, by context in the order they were added, then by
 /// partition and line. None of them is ever in `pending`.
-pub fn unrouted(system: System) -> List(Unrouted) {
-  list.flat_map(system.members, fn(member) {
+pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
+  list.try_map(system.members, fn(member) {
     system.backend.scan(member.name, backend.Unrouted)
-    |> result.unwrap([])
-    |> list.filter_map(fn(stored) {
-      case stored.message {
-        backend.Ask(to:, ..) -> Ok(AskNotRouted(stored.id, to))
-        backend.Answer(to:, ..) -> Ok(AnswerNotRouted(stored.id, to))
-        backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
-        _ -> Error(Nil)
-      }
-    })
+    |> result.map(
+      list.filter_map(_, fn(stored) {
+        case stored.message {
+          backend.Ask(to:, ..) -> Ok(AskNotRouted(stored.id, to))
+          backend.Answer(to:, ..) -> Ok(AnswerNotRouted(stored.id, to))
+          backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
+          _ -> Error(Nil)
+        }
+      }),
+    )
   })
+  |> result.map(list.flatten)
+  |> result.map_error(store_error)
 }
 
 /// Perform pending work until nothing is pending, and say how many pieces
@@ -922,16 +947,21 @@ pub fn unrouted(system: System) -> List(Unrouted) {
 /// move inside a call unless something else moves it. So `settle` ends
 /// once the work the rules cause is finite: a cycle of facts is refused at
 /// start, but rules that tell each other forever are not detected.
-pub fn settle(system: System) -> Int {
+///
+/// If the store does not answer which work is pending, `settle` stops and
+/// says so; the work performed before stays performed.
+pub fn settle(system: System) -> Result(Int, StoreError) {
   settle_from(system, set.new(), 0)
 }
 
-fn settle_from(system: System, performed: Set(Work), count: Int) -> Int {
-  let next =
-    pending(system)
-    |> list.find(fn(work) { !set.contains(performed, work) })
-  case next {
-    Error(Nil) -> count
+fn settle_from(
+  system: System,
+  performed: Set(Work),
+  count: Int,
+) -> Result(Int, StoreError) {
+  use pending <- result.try(pending(system))
+  case list.find(pending, fn(work) { !set.contains(performed, work) }) {
+    Error(Nil) -> Ok(count)
     Ok(work) -> {
       let _ = perform(system, work)
       settle_from(system, set.insert(performed, work), count + 1)

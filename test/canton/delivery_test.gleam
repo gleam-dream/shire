@@ -10,6 +10,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
+import support/listing
 import support/picky
 import support/tabs
 
@@ -100,7 +101,7 @@ pub fn a_fact_reaches_every_listener_once_test() {
   send(world, "c2", tabs.Add("t1", 5))
   // The tab's turn wrote a tell (line 1) and a fact (line 2): only the
   // fact is offered to its listeners.
-  let pending = system.pending(world.system)
+  let pending = listing.pending(world.system)
   assert heard_by(pending, "counter")
     == [Deliver(Listener(contract.name("counter")), line("t1", 2))]
   assert heard_by(pending, "picky")
@@ -110,13 +111,13 @@ pub fn a_fact_reaches_every_listener_once_test() {
   // Performed again, it is stale: nothing runs twice.
   assert system.perform(world.system, work) == Stale
   assert counted(world, "t1") == [5]
-  assert heard_by(system.pending(world.system), "counter") == []
+  assert heard_by(listing.pending(world.system), "counter") == []
   send(world, "c3", tabs.Add("t1", 7))
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   assert counted(world, "t1") == [5, 7]
   assert taken(world, "t1") == [5, 7]
-  assert heard_by(system.pending(world.system), "counter") == []
-  assert heard_by(system.pending(world.system), "picky") == []
+  assert heard_by(listing.pending(world.system), "counter") == []
+  assert heard_by(listing.pending(world.system), "picky") == []
 }
 
 pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
@@ -126,7 +127,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   send(first, "c1", tabs.Open("t1"))
   send(first, "c2", tabs.Add("t1", 5))
   send(first, "c3", tabs.Add("t1", 6))
-  let _ = system.settle(first.system)
+  let _ = listing.settle(first.system)
   // A second system on the same backend, with one more listener.
   let #(plan, _) =
     system.system()
@@ -145,9 +146,9 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
     )
   let assert Ok(second) = system.start(plan, on: backend)
   let assert Ok(late) = system.get(second, late_handle)
-  assert heard_by(system.pending(second), "late")
+  assert heard_by(listing.pending(second), "late")
     == [Deliver(Listener(contract.name("late")), line("t1", 2))]
-  let _ = system.settle(second)
+  let _ = listing.settle(second)
   assert system.read(late, contract.partition("t1")) == Ok([5, 6])
   // The first listeners heard each fact once.
   assert counted(first, "t1") == [5, 6]
@@ -182,7 +183,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
   let assert Ok(tabs) = system.get(started, tabs_handle)
   assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
   assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
-  assert heard_by(system.pending(started), "v2") == []
+  assert heard_by(listing.pending(started), "v2") == []
 }
 
 pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
@@ -212,12 +213,12 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
     system.perform(started, work)
   // Not offered again until the clock passes the pause.
-  assert heard_by(system.pending(started), "broken") == []
+  assert heard_by(listing.pending(started), "broken") == []
   assert system.perform(started, work) == Stale
   memory.advance(clock, by: duration.minutes(10))
   let assert system.Parked(work.NotWritten(canton.Undecodable(_))) =
     system.perform(started, work)
-  assert heard_by(system.pending(started), "broken") == []
+  assert heard_by(listing.pending(started), "broken") == []
 }
 
 pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {

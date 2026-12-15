@@ -12,6 +12,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/holds
+import support/listing
 import support/tabs
 
 type World {
@@ -58,7 +59,7 @@ fn send(world: World, id: String, command: tabs.Command) -> Nil {
 }
 
 fn fires(world: World) -> List(Work) {
-  list.filter(system.pending(world.system), fn(work) {
+  list.filter(listing.pending(world.system), fn(work) {
     case work {
       Fire(_) -> True
       _ -> False
@@ -151,7 +152,7 @@ pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
   let world = world()
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   assert timers(world, "counter") == [#("summarize|t1", Armed)]
   memory.advance(world.clock, by: duration.hours(1))
   assert list.contains(fires(world), summary(1))
@@ -163,7 +164,7 @@ pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
   let world = world()
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   memory.advance(world.clock, by: duration.hours(1))
   // As if a copy fired it and crashed before it marked the timer spent:
   // the turn ran under the timer's id.
@@ -181,7 +182,7 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
   let world = world()
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let _ = system.settle(world.system)
+  let _ = listing.settle(world.system)
   // The summary was made before its timer came due.
   assert system.send(world.counter, contract.id("s1"), counter.Summarize("t1"))
     == Applied
@@ -195,13 +196,13 @@ pub fn settle_ends_with_timers_waiting_on_the_clock_test() {
   let world = world()
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let performed = system.settle(world.system)
+  let performed = listing.settle(world.system)
   assert performed > 0
   // The tab's reminder and the counter's summary are armed, not due.
-  assert system.settle(world.system) == 0
+  assert listing.settle(world.system) == 0
   memory.advance(world.clock, by: duration.hours(1))
-  assert system.settle(world.system) == 2
-  assert system.settle(world.system) == 0
+  assert listing.settle(world.system) == 2
+  assert listing.settle(world.system) == 0
 }
 
 pub fn a_timer_armed_again_after_it_fired_is_another_instance_test() {
@@ -263,7 +264,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   // Confirming h1 disarms its expiry by the command it fires.
   send("c4", holds.Confirm("a", "h1"))
   memory.advance(clock, by: duration.hours(1))
-  assert list.filter(system.pending(started), fn(work) {
+  assert list.filter(listing.pending(started), fn(work) {
       case work {
         Fire(_) -> True
         _ -> False

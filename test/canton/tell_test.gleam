@@ -10,6 +10,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/timestamp
 import support/ledger
+import support/listing
 import support/tabs
 
 fn line(partition: String, seq: Int) -> work.LineId {
@@ -59,11 +60,11 @@ pub fn a_tell_reaches_the_context_it_addresses_once_test() {
   assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
   assert system.send(tabs, contract.id("c3"), tabs.Add("t1", 6)) == Applied
   // One partition: its tells go in order, the first one first.
-  assert tells(system.pending(started)) == [Deliver(Teller, line("t1", 1))]
+  assert tells(listing.pending(started)) == [Deliver(Teller, line("t1", 1))]
   assert system.perform(started, Deliver(Teller, line("t1", 1))) == Settled
   assert system.perform(started, Deliver(Teller, line("t1", 1))) == Stale
-  assert tells(system.pending(started)) == [Deliver(Teller, line("t1", 3))]
-  let _ = system.settle(started)
+  assert tells(listing.pending(started)) == [Deliver(Teller, line("t1", 3))]
+  let _ = listing.settle(started)
   assert system.read(ledger, contract.partition("book")) == Ok(["t1", "t1"])
 }
 
@@ -77,7 +78,7 @@ pub fn a_tell_to_a_context_not_in_the_system_parks_at_once_test() {
   assert system.perform(started, Deliver(Teller, line("t1", 1)))
     == Parked(NoSuchContext(contract.name("ledger")))
   // It blocks the tells after it in its partition, and only there.
-  assert tells(system.pending(started)) == [Deliver(Teller, line("t2", 1))]
+  assert tells(listing.pending(started)) == [Deliver(Teller, line("t2", 1))]
 }
 
 pub fn asks_and_calls_are_written_and_left_unrouted_test() {
@@ -85,9 +86,9 @@ pub fn asks_and_calls_are_written_and_left_unrouted_test() {
   let assert Ok(tabs) = system.get(started, tabs_handle)
   assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
   assert system.send(tabs, contract.id("c2"), tabs.Close("t1")) == Applied
-  assert system.pending(started) == []
-  assert system.settle(started) == 0
-  assert system.unrouted(started)
+  assert listing.pending(started) == []
+  assert listing.settle(started) == 0
+  assert listing.unrouted(started)
     == [
       system.AskNotRouted(line("t1", 1), to: contract.name("ledger")),
       system.CallNotMade(line("t1", 2), outside: "printer"),
