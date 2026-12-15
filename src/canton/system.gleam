@@ -64,10 +64,10 @@ type Member {
     slot: Int,
     name: Name,
     /// The facts it hears, in the order its definition lists them.
-    heard: List(Heard),
+    heard: List(Fact),
     /// Run a fact it hears, of the body given, as its command under the
     /// id given. The answer's refusal is as its codec writes it.
-    hear: fn(Backend, Id, Heard, String) -> Answer(String),
+    hear: fn(Backend, Id, Fact, String) -> Answer(String),
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
     take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(String),
@@ -83,7 +83,11 @@ type Member {
       String,
       Result(String, String),
     ) -> Answer(String),
-    /// The outside systems whose results it hears.
+    /// The inboxes, each at its version, whose answers it hears, in the
+    /// order its definition lists them.
+    answers: List(#(Name, Int)),
+    /// The outside systems whose results it hears, in the order its
+    /// definition lists them.
     results: List(String),
     /// Run the result of a call of the outside given as the command its
     /// hearing makes of it, under the id given: of the partition that
@@ -101,8 +105,9 @@ type Member {
   )
 }
 
-type Heard {
-  Heard(owner: Name, kind: String, version: Int)
+/// A topic a member hears: `owner`'s facts of `kind` at `version`.
+type Fact {
+  Fact(owner: Name, kind: String, version: Int)
 }
 
 /// A handle on a context added to a plan, to get it once the system starts.
@@ -206,9 +211,9 @@ pub type Problem {
   UnknownContext(owner: Name, listener: Name, kind: String)
   /// More than one context of the plan has this name.
   DuplicateName(Name)
-  /// `listener` hears `owner`'s topic `kind` at `version` more than once,
-  /// so which hearing a fact becomes is ambiguous.
-  HeardTwice(listener: Name, owner: Name, kind: String, version: Int)
+  /// `listener` declares more than one hearing of `heard`, so which of
+  /// them a fact, an answer or a result becomes is ambiguous.
+  HeardTwice(listener: Name, heard: Heard)
   /// The option `max_attempts` is below 1.
   MaxAttemptsBelowOne(given: Int)
   /// The option `pause` is not longer than zero.
@@ -223,6 +228,18 @@ pub type Problem {
   /// The context's tables are not installed at the version its code
   /// expects. Reported by backends that install tables; none does yet.
   NotInstalled(context: Name, expected: Int, found: Option(Int))
+}
+
+/// What a context hears from others, as a start-time check names it.
+pub type Heard {
+  /// The facts of `owner`'s topic `kind` at `version` (`canton.on_fact`).
+  Facts(owner: Name, kind: String, version: Int)
+  /// The answers to its asks of `to`'s inbox at `version`
+  /// (`canton.on_answer`).
+  Answers(to: Name, version: Int)
+  /// The results of its calls of the outside `outside`
+  /// (`canton.on_result`).
+  Results(outside: String)
 }
 
 /// An edge of a plan's graph: `listener` hears `owner`'s facts of the topic
@@ -254,7 +271,7 @@ pub fn add(
   let heard =
     list.filter_map(canton.definition_hears(definition), fn(hearing) {
       case hearing {
-        OnFact(of:, kind:, version:, ..) -> Ok(Heard(of, kind, version))
+        OnFact(of:, kind:, version:, ..) -> Ok(Fact(of, kind, version))
         _ -> Error(Nil)
       }
     })
@@ -286,7 +303,7 @@ pub fn add(
           list.find_map(hearings, fn(hearing) {
             case hearing {
               OnFact(of:, kind:, version:, as_command:)
-                if Heard(of, kind, version) == heard
+                if Fact(of, kind, version) == heard
               -> Ok(as_command)
               _ -> Error(Nil)
             }
@@ -330,6 +347,7 @@ pub fn add(
             )
         }
       },
+      answers: rules.asks,
       results: rules.calls,
       resulted: fn(backend, id, outside, partition, input, came) {
         let found =
@@ -471,17 +489,14 @@ fn problems(members: List(Member)) -> List(Problem) {
     |> list.map(DuplicateName)
   let twice =
     list.flat_map(members, fn(member) {
-      list.fold(member.heard, #([], []), fn(acc, heard) {
-        let #(seen, twice) = acc
-        case list.contains(seen, heard), list.contains(twice, heard) {
-          True, False -> #(seen, [heard, ..twice])
-          _, _ -> #([heard, ..seen], twice)
-        }
-      }).1
-      |> list.reverse
-      |> list.map(fn(heard) {
-        HeardTwice(member.name, heard.owner, heard.kind, heard.version)
-      })
+      list.flatten([
+        repeated(member.heard)
+          |> list.map(fn(fact) { Facts(fact.owner, fact.kind, fact.version) }),
+        repeated(member.answers)
+          |> list.map(fn(inbox) { Answers(inbox.0, inbox.1) }),
+        repeated(member.results) |> list.map(Results),
+      ])
+      |> list.map(HeardTwice(member.name, _))
     })
   let unknown =
     list.flat_map(members, fn(member) {
@@ -493,6 +508,19 @@ fn problems(members: List(Member)) -> List(Problem) {
       })
     })
   list.flatten([duplicates, twice, unknown, cycles(members)])
+}
+
+/// Each item that appears more than once, once, in the order of its
+/// second appearance.
+fn repeated(items: List(a)) -> List(a) {
+  list.fold(items, #([], []), fn(acc, item) {
+    let #(seen, twice) = acc
+    case list.contains(seen, item), list.contains(twice, item) {
+      True, False -> #(seen, [item, ..twice])
+      _, _ -> #([item, ..seen], twice)
+    }
+  }).1
+  |> list.reverse
 }
 
 /// The circles of the fact graph: each strongly connected set of contexts
@@ -749,7 +777,7 @@ pub fn perform(system: System, work: Work) -> Done {
                 member.hear(
                   system.backend,
                   id_of(work),
-                  Heard(of, kind, version),
+                  Fact(of, kind, version),
                   body,
                 ),
                 False,
