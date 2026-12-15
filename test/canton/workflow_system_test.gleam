@@ -1,4 +1,4 @@
-//// Workflows run as contexts on the memory backend, stepped by hand with
+//// Workflows run as contexts on each backend, stepped by hand with
 //// the manual clock: an approval that calls an outside model and then
 //// waits on a person (`support/approval`), and a checkout that asks the
 //// holds for a hold and races the hold's expiry (`support/checkout`).
@@ -20,9 +20,11 @@ import support/checkout
 import support/holds
 import support/listing
 import support/random.{type Random, Random, next, pick}
+import support/rig.{type Rig}
 
 type World {
   World(
+    rig: Rig,
     system: System,
     backend: backend.Backend,
     clock: memory.Clock,
@@ -44,13 +46,14 @@ fn t0() {
   timestamp.from_unix_seconds(1_000_000)
 }
 
-fn world() -> World {
+fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, approval_handle) =
     system.system()
     |> system.add(
-      approval.definition(memory.storage(
+      approval.definition(rig.storage(
+        rig,
         approval.initial(),
         workflow.decider(approval.flow()),
       )),
@@ -58,7 +61,8 @@ fn world() -> World {
   let #(plan, checkout_handle) =
     system.add(
       plan,
-      checkout.definition(memory.storage(
+      checkout.definition(rig.storage(
+        rig,
         checkout.initial(),
         workflow.decider(checkout.flow()),
       )),
@@ -66,14 +70,14 @@ fn world() -> World {
   let #(plan, holds_handle) =
     system.add(
       plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let plan = system.performs(plan, approval.model(), with: approval.model_says)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(approval) = system.get(started, approval_handle)
   let assert Ok(checkout) = system.get(started, checkout_handle)
   let assert Ok(holds) = system.get(started, holds_handle)
-  World(started, backend, clock, approval, checkout, holds)
+  World(rig, started, backend, clock, approval, checkout, holds)
 }
 
 fn hours(n: Int) -> Duration {
@@ -160,7 +164,8 @@ fn an_account(world: World, account: String) -> holds.State {
 /// The timer rows of a partition of a context.
 fn timers(world: World, context: String, partition: String) -> List(Timer) {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: contract.name(context),
       partition: contract.partition(partition),
@@ -185,7 +190,8 @@ fn timer(
 /// How many overdue facts the approval `id` announced.
 fn overdue(world: World, id: String) -> Int {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      world.rig,
       of: world.backend,
       context: contract.name("approval"),
       partition: contract.partition(id),
@@ -234,7 +240,8 @@ fn due(after: Duration) {
 // The approval.
 
 pub fn an_approval_the_model_approves_ends_with_nothing_armed_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   open(world, "a1", "fine")
   assert an_approval(world, "a1").standing
     == Waiting(approval.model_time(), approval.ModelLate("a1"))
@@ -248,7 +255,8 @@ pub fn an_approval_the_model_approves_ends_with_nothing_armed_test() {
 }
 
 pub fn the_models_deadline_hands_it_to_a_person_who_is_reminded_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   open(world, "a2", "slow")
   // The model does not answer in time.
   later(world, approval.model_time())
@@ -281,7 +289,8 @@ pub fn the_models_deadline_hands_it_to_a_person_who_is_reminded_test() {
 }
 
 pub fn a_model_result_while_a_person_has_it_lets_the_deadline_run_on_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   open(world, "a3", "slow")
   later(world, approval.model_time())
   perform_only(world, is_fire)
@@ -293,7 +302,8 @@ pub fn a_model_result_while_a_person_has_it_lets_the_deadline_run_on_test() {
 }
 
 pub fn a_deadline_the_rules_refuse_is_armed_again_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   open(world, "a4", "unsure")
   listing.settle(world.system)
   assert an_approval(world, "a4").state == approval.WithPerson("unsure", 0)
@@ -319,7 +329,8 @@ pub fn a_deadline_the_rules_refuse_is_armed_again_test() {
 }
 
 pub fn a_late_firing_of_a_wait_left_runs_nothing_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   open(world, "a5", "slow")
   later(world, approval.model_time())
   // Both are due: the model's result and its deadline.
@@ -334,7 +345,8 @@ pub fn a_late_firing_of_a_wait_left_runs_nothing_test() {
 // The checkout.
 
 pub fn a_late_firing_of_the_same_timeout_runs_nothing_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o1", "acc1", 5, 20)
   later(world, minutes(5))
   // The first wait's deadline is due, and the hold's answer not delivered.
@@ -360,7 +372,8 @@ pub fn a_late_firing_of_the_same_timeout_runs_nothing_test() {
 }
 
 pub fn the_orders_deadline_before_the_holds_expiry_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o2", "acc2", 5, 20)
   listing.settle(world.system)
   assert an_order(world, "o2").state == checkout.Held("acc2", 5)
@@ -376,7 +389,8 @@ pub fn the_orders_deadline_before_the_holds_expiry_test() {
 }
 
 pub fn the_holds_expiry_before_the_orders_deadline_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o3", "acc3", 5, 40)
   listing.settle(world.system)
   later(world, minutes(30))
@@ -390,7 +404,8 @@ pub fn the_holds_expiry_before_the_orders_deadline_test() {
 }
 
 pub fn a_paid_order_confirms_its_hold_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o4", "acc4", 5, 20)
   listing.settle(world.system)
   pay(world, "o4")
@@ -404,7 +419,8 @@ pub fn a_paid_order_confirms_its_hold_test() {
 }
 
 pub fn a_run_shows_until_when_it_waits_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o5", "acc5", 5, 20)
   // Asked for its hold: it waits five minutes for the answer.
   assert system.armed(world.checkout, contract.partition("o5"))
@@ -426,7 +442,8 @@ pub fn a_run_shows_until_when_it_waits_test() {
 }
 
 pub fn a_refused_hold_ends_the_order_test() {
-  let world = world()
+  use rig <- rig.each()
+  let world = world(rig)
   start(world, "o5", "acc5", 50, 20)
   listing.settle(world.system)
   assert an_order(world, "o5") == Run(checkout.Lost(holds.OverLimit(10)), Ended)
@@ -473,8 +490,8 @@ fn outcome(world: World) {
   )
 }
 
-fn run(steps: List(Step), drain: fn(World, r) -> r, with: r) {
-  let world = world()
+fn run(rig: Rig, steps: List(Step), drain: fn(World, r) -> r, with: r) {
+  let world = world(rig)
   let with = drain(world, with)
   list.fold(steps, with, fn(with, step) {
     case step {
@@ -510,7 +527,8 @@ fn in_order(world: World, _: Nil) -> Nil {
 }
 
 pub fn the_scenarios_in_any_order_end_as_in_order_test() {
-  let in_order = run(scenario(), in_order, Nil)
+  use rig <- rig.each()
+  let in_order = run(rig, scenario(), in_order, Nil)
   assert in_order.0
     == [
       Run(approval.Approved("model"), Ended),
@@ -529,6 +547,6 @@ pub fn the_scenarios_in_any_order_end_as_in_order_test() {
     ]
   assert in_order.3 == []
   list.each(random.numbers(1, 20), fn(seed) {
-    assert run(scenario(), shuffled, Random(seed)) == in_order
+    assert run(rig, scenario(), shuffled, Random(seed)) == in_order
   })
 }
