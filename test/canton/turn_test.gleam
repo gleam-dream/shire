@@ -1,4 +1,4 @@
-//// One command's turn, on the memory backend.
+//// One command's turn, on every backend.
 
 import canton.{
   Applied, Conflict, Crashed, Deferred, NotWritten, Refused, Unavailable,
@@ -16,6 +16,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import support/holds
+import support/rig.{type Rig}
 import support/tabs.{
   type Change, type Command, type Refusal, type Tab, Add, AlreadyOpen, Boom,
   Close, Explode, NotPositive, Open, Remind, Stray, Tab, Unstray,
@@ -27,24 +28,29 @@ fn t0() -> Timestamp {
 
 type Started {
   Started(
+    rig: Rig,
     tabs: Context(Tab, Command, Refusal),
     backend: Backend,
     clock: memory.Clock,
   )
 }
 
-fn start_with(storage: Storage(Tab, Command, Change)) -> Started {
+fn start_with(rig: Rig, storage: Storage(Tab, Command, Change)) -> Started {
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.system() |> system.add(tabs.definition("tabs", storage))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(system, handle)
-  Started(tabs, backend, clock)
+  Started(rig, tabs, backend, clock)
 }
 
-fn start() -> Started {
-  start_with(memory.storage(tabs.initial(), tabs.decider()))
+fn start(rig: Rig) -> Started {
+  start_with(rig, tab_store(rig))
+}
+
+fn tab_store(rig: Rig) -> Storage(Tab, Command, Change) {
+  rig.storage(rig, tabs.initial(), tabs.decider())
 }
 
 fn id(text: String) -> contract.Id {
@@ -57,7 +63,8 @@ fn t1() -> contract.Partition {
 
 fn snapshot(started: Started, partition: String) -> memory.Snapshot {
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      started.rig,
       of: started.backend,
       context: contract.name("tabs"),
       partition: contract.partition(partition),
@@ -96,21 +103,24 @@ fn crashing_save(
   })
 }
 
-fn failing_load(error: storage.LoadError) -> Storage(Tab, Command, Change) {
-  Storage(..memory.storage(tabs.initial(), tabs.decider()), load: fn(_, _) {
-    Error(error)
-  })
+fn failing_load(
+  rig: Rig,
+  error: storage.LoadError,
+) -> Storage(Tab, Command, Change) {
+  Storage(..tab_store(rig), load: fn(_, _) { Error(error) })
 }
 
 pub fn a_command_is_applied_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert read(started, "t1") == Tab(open: True, total: 0)
   assert outcomes(snapshot(started, "t1")) == [#(id("c1"), WasApplied)]
 }
 
 pub fn a_refusal_is_recorded_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Open("t1")) == Refused(AlreadyOpen)
   assert outcomes(snapshot(started, "t1"))
@@ -118,7 +128,8 @@ pub fn a_refusal_is_recorded_test() {
 }
 
 pub fn a_duplicate_of_an_applied_command_runs_nothing_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
@@ -128,7 +139,8 @@ pub fn a_duplicate_of_an_applied_command_runs_nothing_test() {
 }
 
 pub fn a_duplicate_of_a_refused_command_answers_the_same_refusal_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", -1))
     == Refused(NotPositive(-1))
@@ -139,7 +151,8 @@ pub fn a_duplicate_of_a_refused_command_answers_the_same_refusal_test() {
 }
 
 pub fn an_id_used_for_other_content_is_a_conflict_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
@@ -149,7 +162,8 @@ pub fn an_id_used_for_other_content_is_a_conflict_test() {
 }
 
 pub fn a_deferred_command_writes_nothing_and_is_decided_later_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   let assert NotWritten(Deferred(_)) =
     system.send(started.tabs, id("c1"), Add("t1", 5))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
@@ -159,15 +173,15 @@ pub fn a_deferred_command_writes_nothing_and_is_decided_later_test() {
 }
 
 pub fn a_crash_writes_nothing_test() {
-  let started =
-    start_with(crashing_save(memory.storage(tabs.initial(), tabs.decider())))
+  use rig <- rig.each()
+  let started = start_with(rig, crashing_save(tab_store(rig)))
   // The first turn crashes in its save: nothing of it stays.
   let assert NotWritten(Crashed(_)) =
     system.send(started.tabs, id("c1"), Open("t1"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
   assert read(started, "t1") == tabs.initial()
 
-  let started = start()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let before = snapshot(started, "t1")
@@ -183,8 +197,8 @@ pub fn a_crash_writes_nothing_test() {
 }
 
 pub fn a_failed_save_writes_nothing_test() {
-  let started =
-    start_with(failing_save(memory.storage(tabs.initial(), tabs.decider())))
+  use rig <- rig.each()
+  let started = start_with(rig, failing_save(tab_store(rig)))
   assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Unavailable)
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
@@ -192,18 +206,20 @@ pub fn a_failed_save_writes_nothing_test() {
 }
 
 pub fn a_failed_load_writes_nothing_test() {
-  let started = start_with(failing_load(Unreadable("a bad row")))
+  use rig <- rig.each()
+  let started = start_with(rig, failing_load(rig, Unreadable("a bad row")))
   assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Undecodable("a bad row"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
-  let started = start_with(failing_load(LoadFailed("no answer")))
+  let started = start_with(rig, failing_load(rig, LoadFailed("no answer")))
   assert system.send(started.tabs, id("c1"), Open("t1"))
     == NotWritten(Unavailable)
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
 }
 
 pub fn effects_are_written_with_the_id_that_caused_them_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", 5)) == Applied
   let snapshot = snapshot(started, "t1")
@@ -241,7 +257,8 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
 }
 
 pub fn a_timer_is_armed_replaced_and_disarmed_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   // Disarming a command that was never armed does nothing.
   assert system.send(started.tabs, id("c2"), Close("t1")) == Applied
@@ -260,12 +277,13 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
 }
 
 pub fn a_timer_command_that_comes_late_changes_nothing_test() {
+  use rig <- rig.each()
   let clock = memory.clock(at: t0())
-  let backend = memory.backend(clock)
+  let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.system()
     |> system.add(
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
@@ -274,7 +292,8 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   assert system.send(limits, id("c2"), holds.Expire("a", "h1")) == Applied
   assert system.read(limits, contract.partition("a")) == Ok(before)
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      rig,
       of: backend,
       context: holds.name(),
       partition: contract.partition("a"),
@@ -284,13 +303,14 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
 }
 
 pub fn a_hold_placed_from_a_surface_is_applied_test() {
+  use rig <- rig.each()
   // The same rules answer an ask; from a surface the command simply
   // applies, and nothing is written for an answer nobody asked for.
-  let backend = memory.backend(memory.clock(at: t0()))
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
     |> system.add(
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
+      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
@@ -299,7 +319,8 @@ pub fn a_hold_placed_from_a_surface_is_applied_test() {
   assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Held(10))])))
   let assert Ok(snapshot) =
-    memory.snapshot(
+    rig.snapshot(
+      rig,
       of: backend,
       context: holds.name(),
       partition: contract.partition("a"),
@@ -308,7 +329,8 @@ pub fn a_hold_placed_from_a_surface_is_applied_test() {
 }
 
 pub fn a_timer_cannot_fire_in_another_partition_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   let assert NotWritten(Crashed(_)) =
     system.send(started.tabs, id("c1"), Stray("t1", "t2"))
   let assert NotWritten(Crashed(_)) =
@@ -317,7 +339,8 @@ pub fn a_timer_cannot_fire_in_another_partition_test() {
 }
 
 pub fn read_sees_what_send_applied_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert read(started, "t1") == tabs.initial()
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Add("t1", 4)) == Applied
@@ -326,7 +349,8 @@ pub fn read_sees_what_send_applied_test() {
 }
 
 pub fn two_partitions_do_not_see_each_other_test() {
-  let started = start()
+  use rig <- rig.each()
+  let started = start(rig)
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert read(started, "t2") == tabs.initial()
   let assert NotWritten(Deferred(_)) =
@@ -335,17 +359,18 @@ pub fn two_partitions_do_not_see_each_other_test() {
 }
 
 pub fn two_contexts_on_one_backend_are_isolated_test() {
-  let backend = memory.backend(memory.clock(at: t0()))
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, a) =
     system.system()
     |> system.add(tabs.definition(
       "a",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let #(plan, b) =
     system.add(
       plan,
-      tabs.definition("b", memory.storage(tabs.initial(), tabs.decider())),
+      tabs.definition("b", rig.storage(rig, tabs.initial(), tabs.decider())),
     )
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(a) = system.get(system, a)
@@ -359,27 +384,30 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
 }
 
 pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
+  use rig <- rig.each()
   // The tab's rules announce the topic of the context named "tabs"; under
   // another name, that topic is not this context's to announce.
-  let backend = memory.backend(memory.clock(at: t0()))
+  let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
     |> system.add(tabs.definition(
       "elsewhere",
-      memory.storage(tabs.initial(), tabs.decider()),
+      rig.storage(rig, tabs.initial(), tabs.decider()),
     ))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(elsewhere) = system.get(started, handle)
   assert system.send(elsewhere, id("c1"), Open("t1")) == Applied
   let assert Ok(before) =
-    memory.snapshot(
+    rig.snapshot(
+      rig,
       of: backend,
       context: contract.name("elsewhere"),
       partition: t1(),
     )
   let assert NotWritten(Crashed(_)) =
     system.send(elsewhere, id("c2"), Add("t1", 5))
-  assert memory.snapshot(
+  assert rig.snapshot(
+      rig,
       of: backend,
       context: contract.name("elsewhere"),
       partition: t1(),
