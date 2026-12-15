@@ -11,18 +11,18 @@
 //// listeners), `timers` (100,000 armed timers, 1% due) or `million` (a
 //// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
-//// For `flow`, ORDERS sets the orders per run (300) and SHARD=1 has each
-//// copy perform only the work of the partitions that hash to it.
+//// For `flow`, ORDERS sets the orders per run (300); each copy runs a
+//// `canton/driver`.
 //// Run one at a time, and not beside the chaos run, which terminates
 //// connections.
 
 import canton.{Accept, Applied, Decider}
 import canton/backend
 import canton/contract.{type Name}
+import canton/driver
 import canton/memory
 import canton/postgres
 import canton/system.{type System}
-import canton/work
 import flow/app
 import flow/state
 import gleam/dict
@@ -121,91 +121,10 @@ fn timed(body: fn() -> a) -> #(a, Int) {
   #(done, monotonic_us() - began)
 }
 
-// The copy loop: the first draft of a supervised driver.
-
-pub type Tally {
-  Tally(
-    pendings: Int,
-    pending_us: List(Int),
-    listed: List(Int),
-    performs: Int,
-    settled: Int,
-    stale: Int,
-    retrying: Int,
-    failed: Int,
-  )
-}
-
-fn empty() -> Tally {
-  Tally(0, [], [], 0, 0, 0, 0, 0)
-}
-
-/// Loop over `pending` and `perform` until `stop` says so: when nothing is
-/// pending, wait a little (a timer may come due, another copy may write).
-/// The work of one partition, as a driver can tell it apart.
-fn partition_of(one: work.Work) -> String {
-  case one {
-    work.Deliver(_, line) | work.Call(line) ->
-      contract.name_text(line.of)
-      <> "/"
-      <> contract.partition_text(line.partition)
-    work.Fire(timer) ->
-      contract.name_text(timer.of)
-      <> "/"
-      <> contract.partition_text(timer.partition)
-  }
-}
-
-/// A copy that performs only the work `mine` keeps of what `pending`
-/// lists.
-fn drive_share(
-  system: System(Origin),
-  stop: fn() -> Bool,
-  tally: Tally,
-  mine: fn(work.Work) -> Bool,
-) -> Tally {
-  let drive = fn(system, stop, tally) { drive_share(system, stop, tally, mine) }
-  case stop() {
-    True -> tally
-    False -> {
-      let #(listed, took) =
-        timed(fn() { system.pending(system, at_most: 1000) })
-      let tally =
-        Tally(..tally, pendings: tally.pendings + 1, pending_us: [
-          took,
-          ..tally.pending_us
-        ])
-      case listed {
-        Error(_) -> {
-          process.sleep(20)
-          drive(system, stop, Tally(..tally, failed: tally.failed + 1))
-        }
-        Ok([]) -> {
-          process.sleep(2)
-          drive(system, stop, tally)
-        }
-        Ok(works) -> {
-          let works = list.filter(works, mine)
-          let tally =
-            list.fold(
-              works,
-              Tally(..tally, listed: [list.length(works), ..tally.listed]),
-              fn(tally, one) {
-                let tally = Tally(..tally, performs: tally.performs + 1)
-                case system.perform(system, one) {
-                  system.Settled -> Tally(..tally, settled: tally.settled + 1)
-                  system.Stale -> Tally(..tally, stale: tally.stale + 1)
-                  system.Retrying(..) ->
-                    Tally(..tally, retrying: tally.retrying + 1)
-                  _ -> Tally(..tally, failed: tally.failed + 1)
-                }
-              },
-            )
-          drive(system, stop, tally)
-        }
-      }
-    }
-  }
+/// The time of a driver on the bench: the backends' manual clock, which
+/// stands still, and the runtime's timers.
+fn bench_time(clock: memory.Clock) -> driver.Time {
+  driver.Time(..driver.real_time(), now: fn() { memory.now(clock) })
 }
 
 // 1. The flow end to end.
@@ -228,9 +147,8 @@ fn flow_bench() -> Nil {
     spread("round trips per order", "", list.map(runs, fn(r) { r.3 }))
     spread("turns settled per order", "", list.map(runs, fn(r) { r.4 }))
     spread("pending calls per order", "", list.map(runs, fn(r) { r.5 }))
-    spread("pending p50", "ms", list.map(runs, fn(r) { r.6.p50 }))
-    spread("stale performs per order", "", list.map(runs, fn(r) { r.7 }))
-    spread("server connections", "", list.map(runs, fn(r) { r.8 }))
+    spread("stale performs per order", "", list.map(runs, fn(r) { r.6 }))
+    spread("server connections", "", list.map(runs, fn(r) { r.7 }))
   })
 }
 
@@ -263,26 +181,16 @@ fn flow_run(orders: Int, copies: Int) {
     let assert Applied(Nil) = app.set_limit(first, c, 1_000_000_000)
   })
   let before = proxy_sent(proxy)
-  let stop_key = #(tag, "stop")
-  state.put(stop_key, False)
-  let done = process.new_subject()
-  let shard = getenv("SHARD") == Ok("1")
-  list.index_map(apps, fn(copy, index) {
-    process.spawn(fn() {
-      let mine = case shard {
-        False -> fn(_) { True }
-        True -> fn(one) { erlang_phash2(partition_of(one), copies) == index }
-      }
-      let tally =
-        drive_share(
+  let drivers =
+    list.map(apps, fn(copy) {
+      let assert Ok(started) =
+        driver.start(
           copy.system,
-          fn() { state.get(stop_key, False) },
-          empty(),
-          mine,
+          driver.Options(..driver.defaults(), batch: 1000),
+          bench_time(clock),
         )
-      process.send(done, tally)
+      started.data
     })
-  })
   let began = monotonic_us()
   // The feeder opens every order, as fast as one caller can.
   let opened =
@@ -302,11 +210,11 @@ fn flow_run(orders: Int, copies: Int) {
   // Watch the books: when each order is posted.
   let posted = watch(first, customers, orders, dict.new())
   let took = monotonic_us() - began
-  state.put(stop_key, True)
-  let tallies =
-    list.map(apps, fn(_) {
-      let assert Ok(t) = process.receive(done, 60_000)
-      t
+  let statuses =
+    list.map(drivers, fn(one) {
+      let status = driver.status(one, 60_000)
+      driver.stop(one, 60_000)
+      status
     })
   let trips = proxy_sent(proxy) - before
   let latency =
@@ -315,29 +223,18 @@ fn flow_run(orders: Int, copies: Int) {
       let assert Ok(opened_at) = dict.get(at, one.0)
       one.1 - opened_at
     })
-  let total =
-    list.fold(tallies, empty(), fn(a, t) {
-      Tally(
-        pendings: a.pendings + t.pendings,
-        pending_us: list.append(a.pending_us, t.pending_us),
-        listed: list.append(a.listed, t.listed),
-        performs: a.performs + t.performs,
-        settled: a.settled + t.settled,
-        stale: a.stale + t.stale,
-        retrying: a.retrying + t.retrying,
-        failed: a.failed + t.failed,
-      )
-    })
+  let total = fn(of: fn(driver.Status) -> Int) {
+    list.fold(statuses, 0, fn(sum, status) { sum + of(status) })
+  }
   let per = fn(x: Int) { int.to_float(x) /. int.to_float(orders) }
   #(
     int.to_float(orders) *. 1_000_000.0 /. int.to_float(took),
     open_stats,
     stats(latency),
     per(trips),
-    per(total.settled),
-    per(total.pendings),
-    stats(total.pending_us),
-    per(total.stale),
+    per(total(fn(status) { status.settled })),
+    per(total(fn(status) { status.rounds })),
+    per(total(fn(status) { status.stale })),
     int.to_float(connections),
   )
 }
@@ -974,9 +871,6 @@ WHERE (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
   AND o.tx < pg_snapshot_xmin(pg_current_snapshot())::text::bigint
 ORDER BY o.tx, o.partition, o.seq LIMIT 512"
 }
-
-@external(erlang, "erlang", "phash2")
-fn erlang_phash2(term: a, range: Int) -> Int
 
 @external(erlang, "canton_test_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)

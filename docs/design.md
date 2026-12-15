@@ -411,6 +411,25 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
     `Unknown`.
   - Outside a turn, a bookkeeping write that fails may have been done;
     each is idempotent, so doing it again is safe.
+- `canton/driver`: the one process the library owns. It runs a started
+  system: it takes at most a batch from `pending`, performs it, backs off
+  while the store fails (doubling, within bounds), sleeps until
+  `next_wake` and at most a longest sleep (other copies' work wakes
+  nobody), wakes early on `nudge`, and stops after its round. Its time is
+  injected (`Time(now, after)`); its `Status` is data: rounds, work done,
+  settled and stale, failures, the last error, the backoff, when it
+  wakes.
+
+  ```gleam
+  pub fn start(system: System(o), options: Options, time: Time)
+    -> Result(actor.Started(Subject(Message)), actor.StartError)
+  pub fn supervised(system: System(o), options: Options, time: Time)
+    -> supervision.ChildSpecification(Subject(Message))
+  pub fn nudge(driver: Subject(Message)) -> Nil
+  pub fn status(driver: Subject(Message), within: Int) -> Status
+  pub fn stop(driver: Subject(Message), within: Int) -> Nil
+  ```
+
 - `canton/simulation`: a seeded scheduler over `pending` and `perform`, on
   the memory backend and its manual clock by default (`run_on` takes
   another backend). It chooses the order, repeats work, performs stale
@@ -446,10 +465,9 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
    so the rule would forbid the end for good, or allow it and lose the
    answer again.
 2. `Defer`: kept while a listener that waits for another fact needs it.
-3. A supervised driver over `pending` and `perform` is not built.
-4. Relay throughput, backpressure and retention: the benchmarks decide.
-5. A system reads every member's store itself: contexts split across
+3. Relay throughput, backpressure and retention: the benchmarks decide.
+4. A system reads every member's store itself: contexts split across
    services are not supported.
-6. The pool library keeps a dead connection after the server closes one.
-7. A refused result of an outside call, parked and retried, performs the
+5. The pool library keeps a dead connection after the server closes one.
+6. A refused result of an outside call, parked and retried, performs the
    call again under the same call id: its refusal wrote no record.

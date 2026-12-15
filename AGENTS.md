@@ -24,8 +24,9 @@ and the public API exists in part. Built so far:
 | `canton/postgres`   | the Postgres backend, its tables and their install, and its document storage                                              |
 | `canton/testing`    | checks for what an author writes: a storage against its decider                                                           |
 | `canton/simulation` | faults injected around any backend, and seeded runs of a scenario that replay                                             |
+| `canton/driver`     | the supervised process that runs a started system: bounded takes, backoff, sleeping until the next wake, nudges           |
 
-Not built yet: the supervised driver.
+Only `canton/driver` owns a process; nothing else in the core does.
 
 ## Layout
 

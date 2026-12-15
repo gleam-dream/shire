@@ -1,7 +1,7 @@
 -module(canton_ffi).
 -export([identity/1, rescue/1, digest/1, unique/0, new_cell/1, cell_get/1,
          cell_set/2, memory_turn/1, memory_backend/1, term_cell/1, term_get/1,
-         term_set/2, term_drop/1, holder/0]).
+         term_set/2, term_drop/1, holder/0, apply_after/2]).
 
 %% A value as another type: used only where the library itself put the
 %% value in under the type it is read back as.
@@ -57,3 +57,9 @@ term_get(Table) ->
 term_set(Table, Value) -> ets:insert(Table, {value, Value}), nil.
 
 term_drop(Table) -> ets:delete(Table), nil.
+
+%% Call Then, with no arguments, once Milliseconds have passed, from a
+%% process of the runtime's timer service.
+apply_after(Milliseconds, Then) ->
+    {ok, _} = timer:apply_after(Milliseconds, erlang, apply, [Then, []]),
+    nil.

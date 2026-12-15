@@ -1,5 +1,5 @@
 //// Chaos on real Postgres: copies of the reference flow, each its own OS
-//// process looping over `pending` and `perform`, while a seeded, logged
+//// process running a `canton/driver`, while a seeded, logged
 //// fault plan kills copies mid-turn, terminates backends, stalls the
 //// database, drops every connection, loses commit replies (through the
 //// test proxy) and restarts everything; then an audit. Not a test: start
@@ -13,9 +13,10 @@
 
 import canton.{Applied, NotWritten, Unknown}
 import canton/contract
+import canton/driver
 import canton/memory
 import canton/postgres
-import canton/system.{type System}
+import canton/system
 import flow/app
 import flow/invariants
 import flow/order
@@ -26,12 +27,11 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
 import pog
-import support/origin.{type Origin}
 import support/random
 import support/rig
 
@@ -145,7 +145,7 @@ fn schemas_of(text: String) -> List(#(String, String)) {
   })
 }
 
-// A copy: its own OS process, looping over pending and perform.
+// A copy: its own OS process, running a `canton/driver`.
 
 fn copy() -> Nil {
   let assert Ok(port) = getenv("CHAOS_PORT") |> result.try(int.parse)
@@ -154,7 +154,9 @@ fn copy() -> Nil {
   let pool = rig.pool_on(port, user: "canton", size: 4)
   let s = start_copy_flow(pool, schemas, name, 0)
   say("copy " <> name <> " up")
-  loop(s.system, name, Streak(0, 0, 0), 0)
+  let assert Ok(started) =
+    driver.start(s.system, driver.defaults(), driver.real_time())
+  watch_driver(started.data, name, None)
 }
 
 /// Starting checks every context's tables through the pool; with the
@@ -179,83 +181,40 @@ fn start_copy_flow(pool, schemas, name: String, tries: Int) -> app.App {
   }
 }
 
-/// A run of failures: since when, how many; and the longest so far.
-type Streak {
-  Streak(since: Int, failures: Int, settled: Int)
-}
-
-fn loop(
-  system: System(Origin),
+/// Say when a copy's driver starts failing and when it recovers, as its
+/// status shows it, five times a second.
+fn watch_driver(
+  driver: process.Subject(driver.Message),
   name: String,
-  streak: Streak,
-  idle: Int,
+  failing: Option(#(Int, Int)),
 ) -> Nil {
-  case system.pending(system, at_most: 1000) {
-    Error(error) -> {
-      let streak = failed(streak)
-      // Back off: 10, 20, 40 ... up to 500 ms.
-      process.sleep(int.min(
-        500,
-        10 * int.bitwise_shift_left(1, int.min(streak.failures, 6)),
-      ))
-      say_streak(name, streak, string.inspect(error))
-      loop(system, name, streak, 0)
+  process.sleep(200)
+  let status = driver.status(driver, 60_000)
+  let failing = case status.last_error, failing {
+    Some(error), None -> {
+      say(
+        "copy "
+        <> name
+        <> " store failed: "
+        <> string.slice(string.inspect(error), 0, 160),
+      )
+      Some(#(monotonic_ms(), status.failures))
     }
-    Ok([]) -> {
-      // Nothing pending: a timer or a retry may come due by the clock, or
-      // another copy may write. Wait a little, longer while idle.
-      process.sleep(int.min(200, 5 + idle * 5))
-      loop(system, name, recovered(name, streak), idle + 1)
-    }
-    Ok(works) -> {
-      let streak =
-        list.fold(works, streak, fn(streak, one) {
-          case system.perform(system, one) {
-            system.StoreFailed(error) -> {
-              let streak = failed(streak)
-              say_streak(name, streak, string.inspect(error))
-              streak
-            }
-            system.Settled ->
-              recovered(name, Streak(..streak, settled: streak.settled + 1))
-            _ -> recovered(name, streak)
-          }
-        })
-      loop(system, name, streak, 0)
-    }
-  }
-}
-
-fn failed(streak: Streak) -> Streak {
-  case streak.failures {
-    0 -> Streak(..streak, since: monotonic_ms(), failures: 1)
-    n -> Streak(..streak, failures: n + 1)
-  }
-}
-
-fn say_streak(name: String, streak: Streak, why: String) -> Nil {
-  case streak.failures {
-    1 -> say("copy " <> name <> " store failed: " <> string.slice(why, 0, 160))
-    _ -> Nil
-  }
-}
-
-fn recovered(name: String, streak: Streak) -> Streak {
-  case streak.failures {
-    0 -> streak
-    n -> {
+    None, Some(#(since, failures)) -> {
       say(
         "copy "
         <> name
         <> " recovered after "
-        <> int.to_string(n)
+        <> int.to_string(status.failures - failures + 1)
         <> " failures in "
-        <> int.to_string(monotonic_ms() - streak.since)
+        <> int.to_string(monotonic_ms() - since)
         <> " ms",
       )
-      Streak(..streak, failures: 0)
+      None
     }
+    _, failing -> failing
   }
+  watch_driver(driver, name, failing)
 }
 
 // The pgo dead-connection probe: a pool's connections closed by the

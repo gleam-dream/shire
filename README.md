@@ -11,17 +11,18 @@ targets Erlang.
 facts, tells, asks and answers, outside calls, and timers run on the in-memory
 backend and on the Postgres backend, as do workflows, the timers a partition
 has armed, and the reconciliation. The deterministic simulation runs on the
-in-memory backend; one of its scenarios also runs on Postgres. The supervised
-driver is not built yet. [docs/design.md](docs/design.md) is the accepted
-design.
+in-memory backend; one of its scenarios also runs on Postgres. A supervised
+driver (`canton/driver`) runs a started system in each copy of a service.
+[docs/design.md](docs/design.md) is the accepted design;
+[docs/operating.md](docs/operating.md) says how to run it.
 
 ## Using it
 
 Two contexts on the memory backend: `orders` takes a direct command, sent with
 its origin (who sent it and why), and announces a fact; `totals` hears the
 fact and adds it up. `system.settle` performs the pending work, here the one
-delivery; an application runs a driver over `system.pending` and
-`system.perform` instead. This is `test/readme_example.gleam`, run by
+delivery; an application runs a `canton/driver` under its supervisor
+instead. This is `test/readme_example.gleam`, run by
 `test/readme_test.gleam`:
 
 ```gleam
