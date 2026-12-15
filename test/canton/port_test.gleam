@@ -77,13 +77,13 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
   let assert Ok(_) =
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1")) == Ok(None)
-      Commit(record: record("c1", WasApplied), lines: [line], timers: [
+      Commit(record: record("c1", WasApplied("")), lines: [line], timers: [
         Arm(command: "remind|t1", due:),
       ])
     })
   assert snapshot(rig, backend)
     == memory.Snapshot(
-      recorded: [record("c1", WasApplied)],
+      recorded: [record("c1", WasApplied(""))],
       lines: [line],
       timers: [
         Timer(
@@ -98,11 +98,11 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
   let assert Ok(_) =
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1"))
-        == Ok(Some(record("c1", WasApplied)))
+        == Ok(Some(record("c1", WasApplied(""))))
       Commit(record: record("c2", WasRefused("no")), lines: [], timers: [])
     })
   assert snapshot(rig, backend).recorded
-    == [record("c1", WasApplied), record("c2", WasRefused("no"))]
+    == [record("c1", WasApplied("")), record("c2", WasRefused("no"))]
 }
 
 pub fn an_id_is_recorded_per_partition_test() {
@@ -110,7 +110,7 @@ pub fn an_id_is_recorded_per_partition_test() {
   let backend = rig.backend(rig, memory.clock(at: start()))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied), lines: [], timers: [])
+      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
     })
   let assert Ok(_) =
     backend.turn(tabs(), contract.partition("t2"), fn(session) {
@@ -121,7 +121,7 @@ pub fn an_id_is_recorded_per_partition_test() {
       )
     })
   assert backend.recorded(tabs(), t1(), contract.id("c1"))
-    == Ok(Some(record("c1", WasApplied)))
+    == Ok(Some(record("c1", WasApplied(""))))
   assert backend.recorded(tabs(), contract.partition("t2"), contract.id("c1"))
     == Ok(Some(record("c1", WasRefused("no"))))
 }
@@ -133,7 +133,7 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   let late = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied), lines: [], timers: [
+      Commit(record: record("c1", WasApplied("")), lines: [], timers: [
         Arm(command: "a", due: early),
         Arm(command: "b", due: early),
         Disarm(command: "unknown"),
@@ -141,7 +141,7 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
     })
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c2", WasApplied), lines: [], timers: [
+      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
         Arm(command: "a", due: late),
       ])
     })
@@ -154,7 +154,7 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
     ]
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c3", WasApplied), lines: [], timers: [
+      Commit(record: record("c3", WasApplied("")), lines: [], timers: [
         Disarm(command: "a"),
       ])
     })
@@ -200,7 +200,7 @@ pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
   // The partition is free again.
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied), lines: [], timers: [])
+      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
     })
 }
 
@@ -218,7 +218,7 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
       // The turn reads its own writes.
       let assert Ok(seen) = store.load(turn, Whole)
       assert holds.available(seen) == 50
-      Commit(record: record("c1", WasApplied), lines: [], timers: [])
+      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
     })
   let query = storage.open(tabs(), t1(), backend.query(tabs(), t1()), False)
   let assert Ok(state) = store.load(query, Whole)
@@ -252,7 +252,7 @@ fn commit_lines(
     backend.turn(tabs(), partition, fn(_) {
       #(
         Commit(
-          record: record(id, WasApplied),
+          record: record(id, WasApplied("")),
           lines: list.map(messages, Line(cause: contract.id(id), message: _)),
           timers: [],
         ),
@@ -360,7 +360,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   let assert Ok(_) =
     run(backend, fn(session) {
       assert session.timer("k") == Ok(None)
-      Commit(record: record("c1", WasApplied), lines: [], timers: [
+      Commit(record: record("c1", WasApplied("")), lines: [], timers: [
         Arm(command: "k", due: soon),
         Arm(command: "j", due: later),
         Arm(command: "off", due: soon),
@@ -414,7 +414,7 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(
-        record: record("c2", WasApplied),
+        record: record("c2", WasApplied("")),
         lines: [Line(contract.id("c2"), tell("x", "2"))],
         timers: [Arm(command: "k", due:), Arm(command: "b", due:)],
       )
@@ -444,7 +444,7 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
   let assert Ok(_) =
     backend.turn(tabs(), contract.partition("t3"), fn(_) {
       #(
-        Commit(record: record("c3", WasApplied), lines: [], timers: []),
+        Commit(record: record("c3", WasApplied("")), lines: [], timers: []),
         dynamic.nil(),
       )
     })

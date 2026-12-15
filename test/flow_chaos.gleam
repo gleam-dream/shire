@@ -355,7 +355,7 @@ fn coordinate() -> Nil {
   let caller = flow_on(caller_pool, schemas, "caller")
   let customers = list.map(upto(6), fn(i) { "cu" <> int.to_string(i) })
   list.each(customers, fn(c) {
-    let assert Applied = insist_limit(caller, c, 0) as "a limit is set"
+    let assert Applied(Nil) = insist_limit(caller, c, 0) as "a limit is set"
   })
   // The feeder opens orders through the chaos.
   let fed = process.new_subject()
@@ -400,7 +400,7 @@ fn coordinate() -> Nil {
 
 fn insist_limit(s: app.App, customer: String, tries: Int) {
   case app.set_limit_as(s, "limit:" <> customer, customer, 300), tries {
-    Applied, _ -> Applied
+    Applied(Nil), _ -> Applied(Nil)
     other, 20 -> other
     _, _ -> {
       process.sleep(100)
@@ -411,7 +411,7 @@ fn insist_limit(s: app.App, customer: String, tries: Int) {
 
 fn describe(answer) -> String {
   case answer {
-    Applied -> "applied"
+    Applied(Nil) -> "applied"
     Unknown(_) -> "unknown"
     NotWritten(why) -> "not written: " <> string.inspect(why)
     other -> string.inspect(other)

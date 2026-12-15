@@ -31,7 +31,7 @@ fn t0() -> Timestamp {
 type Started {
   Started(
     rig: Rig,
-    tabs: Context(Tab, Command, Refusal, Origin),
+    tabs: Context(Tab, Command, Nil, Refusal, Origin),
     backend: Backend,
     clock: memory.Clock,
   )
@@ -122,32 +122,32 @@ pub fn a_command_is_applied_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert read(started, "t1") == Tab(open: True, total: 0)
-  assert outcomes(snapshot(started, "t1")) == [#(id("c1"), WasApplied)]
+  assert outcomes(snapshot(started, "t1")) == [#(id("c1"), WasApplied(""))]
 }
 
 pub fn a_refusal_is_recorded_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Open("t1"))
     == Refused(AlreadyOpen)
   assert outcomes(snapshot(started, "t1"))
-    == [#(id("c1"), WasApplied), #(id("c2"), WasRefused("already-open"))]
+    == [#(id("c1"), WasApplied("")), #(id("c2"), WasRefused("already-open"))]
 }
 
 pub fn a_duplicate_of_an_applied_command_runs_nothing_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   let before = snapshot(started, "t1")
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   assert snapshot(started, "t1") == before
   assert read(started, "t1") == Tab(open: True, total: 5)
 }
@@ -156,7 +156,7 @@ pub fn a_duplicate_of_a_refused_command_answers_the_same_refusal_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", -1))
     == Refused(NotPositive(-1))
   let before = snapshot(started, "t1")
@@ -169,9 +169,9 @@ pub fn an_id_used_for_other_content_is_a_conflict_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   let before = snapshot(started, "t1")
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 6))
     == Conflict
@@ -186,9 +186,9 @@ pub fn a_deferred_command_writes_nothing_and_is_decided_later_test() {
     system.send(started.tabs, id("c1"), origin.a_test(), Add("t1", 5))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
   assert system.send(started.tabs, id("c2"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   assert read(started, "t1") == Tab(open: True, total: 5)
 }
 
@@ -203,9 +203,9 @@ pub fn a_crash_writes_nothing_test() {
 
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   let before = snapshot(started, "t1")
   let state = read(started, "t1")
   let assert NotWritten(Crashed(_)) =
@@ -216,7 +216,7 @@ pub fn a_crash_writes_nothing_test() {
   assert read(started, "t1") == state
   // The partition is not left locked.
   assert system.send(started.tabs, id("c5"), origin.a_test(), Add("t1", 1))
-    == Applied
+    == Applied(Nil)
 }
 
 pub fn a_failed_save_writes_nothing_test() {
@@ -244,9 +244,9 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   let snapshot = snapshot(started, "t1")
   assert snapshot.lines
     == [
@@ -286,18 +286,18 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   // Disarming a command that was never armed does nothing.
   assert system.send(started.tabs, id("c2"), origin.a_test(), Close("t1"))
-    == Applied
+    == Applied(Nil)
   assert snapshot(started, "t1").timers == []
   assert system.send(started.tabs, id("c3"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c4"), origin.a_test(), Add("t1", 5))
-    == Applied
+    == Applied(Nil)
   memory.advance(started.clock, by: duration.minutes(10))
   assert system.send(started.tabs, id("c5"), origin.a_test(), Add("t1", 2))
-    == Applied
+    == Applied(Nil)
   let later = timestamp.add(t0(), duration.minutes(70))
   // Armed again by its command: the same timer, due later, a second
   // instance.
@@ -306,7 +306,7 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
       Timer("remind|t1", later, 2, Armed, root("c5")),
     ]
   assert system.send(started.tabs, id("c6"), origin.a_test(), Close("t1"))
-    == Applied
+    == Applied(Nil)
   let snapshot = snapshot(started, "t1")
   assert snapshot.timers
     == [
@@ -331,10 +331,10 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
       origin.a_test(),
       holds.SetLimit("a", 100),
     )
-    == Applied
+    == Applied(holds.Done)
   let assert Ok(before) = system.read(limits, contract.partition("a"))
   assert system.send(limits, id("c2"), origin.a_test(), holds.Expire("a", "h1"))
-    == Applied
+    == Applied(holds.Done)
   assert system.read(limits, contract.partition("a")) == Ok(before)
   let assert Ok(snapshot) =
     rig.snapshot(
@@ -347,10 +347,10 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   assert snapshot.timers == []
 }
 
-pub fn a_hold_placed_from_a_surface_is_applied_test() {
+pub fn a_command_sent_answers_what_an_asker_would_hear_test() {
   use rig <- rig.each()
-  // The same rules answer an ask; from a surface the command simply
-  // applies, and nothing is written for an answer nobody asked for.
+  // The same rules answer an ask and a surface: the sender hears the
+  // typed answer, and no line is written for an answer nobody asked for.
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
@@ -365,14 +365,22 @@ pub fn a_hold_placed_from_a_surface_is_applied_test() {
       origin.a_test(),
       holds.SetLimit("a", 100),
     )
-    == Applied
+    == Applied(holds.Done)
   assert system.send(
       limits,
       id("c2"),
       origin.a_test(),
       holds.Place("a", "h1", 10),
     )
-    == Applied
+    == Applied(holds.HoldPlaced("h1", 10))
+  // The record keeps the answer: the same id answers the same again.
+  assert system.send(
+      limits,
+      id("c2"),
+      origin.a_test(),
+      holds.Place("a", "h1", 10),
+    )
+    == Applied(holds.HoldPlaced("h1", 10))
   assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Held(10))])))
   let assert Ok(snapshot) =
@@ -400,11 +408,11 @@ pub fn read_sees_what_send_applied_test() {
   let started = start(rig)
   assert read(started, "t1") == tabs.initial()
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c2"), origin.a_test(), Add("t1", 4))
-    == Applied
+    == Applied(Nil)
   assert system.send(started.tabs, id("c3"), origin.a_test(), Remind("t1"))
-    == Applied
+    == Applied(Nil)
   assert read(started, "t1") == Tab(open: True, total: 4)
 }
 
@@ -412,7 +420,7 @@ pub fn two_partitions_do_not_see_each_other_test() {
   use rig <- rig.each()
   let started = start(rig)
   assert system.send(started.tabs, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert read(started, "t2") == tabs.initial()
   let assert NotWritten(Deferred(_)) =
     system.send(started.tabs, id("c2"), origin.a_test(), Add("t2", 5))
@@ -436,7 +444,7 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(a) = system.get(system, a)
   let assert Ok(b) = system.get(system, b)
-  assert system.send(a, id("c1"), origin.a_test(), Open("t1")) == Applied
+  assert system.send(a, id("c1"), origin.a_test(), Open("t1")) == Applied(Nil)
   // The same id in the other context is neither a duplicate nor a
   // conflict, and the other context's state is its own.
   let assert NotWritten(Deferred(_)) =
@@ -459,7 +467,7 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(elsewhere) = system.get(started, handle)
   assert system.send(elsewhere, id("c1"), origin.a_test(), Open("t1"))
-    == Applied
+    == Applied(Nil)
   let assert Ok(before) =
     rig.snapshot(
       rig,

@@ -54,9 +54,9 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: rig.term(),
     key: fn(command: Command) { contract.partition(command.order) },
-    answers: rig.term(),
-    refusals: rig.term(),
   )
+  |> contract.answering(with: rig.term())
+  |> contract.refusing(with: rig.term())
 }
 
 pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
@@ -145,7 +145,7 @@ pub fn initial() -> Run(State, Command) {
 
 pub fn definition(
   storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Refusal) {
+) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,

@@ -26,7 +26,7 @@ import support/origin
 import support/rig.{type Rig}
 
 fn limited(s: App, limit: Int) -> Nil {
-  assert app.set_limit(s, "cu", limit) == Applied
+  assert app.set_limit(s, "cu", limit) == Applied(Nil)
   Nil
 }
 
@@ -53,7 +53,7 @@ pub fn the_policy_approves_and_the_order_is_issued_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 35) == Applied
+  assert app.open(s, "i1", "cu", 35) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 35
@@ -71,11 +71,11 @@ pub fn a_person_approves_above_the_policy_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == WithAPerson(OnApproval, "review: over 100")
   assert app.credit(s, "cu").available == 350
-  assert app.approve(s, "i1") == Applied
+  assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
@@ -89,12 +89,12 @@ pub fn a_person_approves_through_a_model_outage_test() {
   let s = app.new(rig)
   outside.model_up(s.tag, False)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnApproval, "no recommendation" <> _) =
     app.act(s, "i1")
   let assert Refused(order.NothingRecommended) = app.approve(s, "i1")
-  assert app.approve_anyway(s, "i1") == Applied
+  assert app.approve_anyway(s, "i1") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 30
@@ -109,7 +109,7 @@ pub fn a_refusal_before_the_verdict_ends_the_order_refused_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 20)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   let refused =
     RefusedBy("credit", "not enough credit: 20 available, 30 wanted")
@@ -119,7 +119,7 @@ pub fn a_refusal_before_the_verdict_ends_the_order_refused_test() {
   assert app.credit(s, "cu").available == 20
   // A decline after the order ended is taken and changes nothing: no
   // verdict is recorded.
-  assert app.decline(s, "i1", "late") == Applied
+  assert app.decline(s, "i1", "late") == Applied(Nil)
   assert app.decision(s, "i1") == Error("no such occurrence")
   assert app.act(s, "i1") == refused
   clean(s, ["i1"])
@@ -131,8 +131,8 @@ pub fn two_orders_racing_for_the_last_credit_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 50)
-  assert app.open(s, "i1", "cu", 30) == Applied
-  assert app.open(s, "i2", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
+  assert app.open(s, "i2", "cu", 30) == Applied(Nil)
   app.settle(s)
   let acts = [app.act(s, "i1"), app.act(s, "i2")]
   assert list.count(acts, fn(a) {
@@ -162,8 +162,8 @@ pub fn two_orders_racing_leave_the_numbers_gapless_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 50)
-  assert app.open(s, "i1", "cu", 30) == Applied
-  assert app.open(s, "i2", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
+  assert app.open(s, "i2", "cu", 30) == Applied(Nil)
   app.settle(s)
   let assert [Issued(n)] =
     list.filter([app.act(s, "i1"), app.act(s, "i2")], fn(a) {
@@ -199,9 +199,9 @@ pub fn a_person_declines_and_every_hold_is_released_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
-  assert app.decline(s, "i1", "wrong customer") == Applied
+  assert app.decline(s, "i1", "wrong customer") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Declined("ana", "wrong customer")
   assert app.credit(s, "cu").available == 500
@@ -226,7 +226,7 @@ pub fn a_hold_expiring_during_the_persons_wait_lapses_the_verdict_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnApproval, _) = app.act(s, "i1")
   app.wait(s, hold_runs_out())
@@ -245,7 +245,7 @@ pub fn a_receiver_down_past_a_deadline_lapses_the_decision_test() {
   let s = app.new(rig)
   limited(s, 500)
   switch.set(s.tag, "credit", "cu", switch.Down)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   app.wait(s, hold_runs_out())
   assert app.act(s, "i1") == InFlight("credit")
@@ -263,7 +263,7 @@ pub fn a_hold_ended_before_the_policy_approves_lapses_the_decision_test() {
   let s = app.new(rig)
   limited(s, 100)
   switch.set(s.tag, "credit", "cu", switch.Down)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   app.wait(s, hold_runs_out())
   switch.set(s.tag, "credit", "cu", switch.Up)
@@ -278,9 +278,9 @@ pub fn a_limit_lowered_mid_order_lapses_the_decision_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
-  assert app.set_limit(s, "cu", 100) == Applied
+  assert app.set_limit(s, "cu", 100) == Applied(Nil)
   app.settle(s)
   let assert Lapsed(why) = app.act(s, "i1")
   assert string.contains(why, "limit lowered")
@@ -298,14 +298,14 @@ pub fn a_limit_lowered_mid_order_lapses_the_decision_test() {
 fn refused_after_the_verdict(rig: Rig) -> App {
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnApproval, _) = app.act(s, "i1")
   switch.set(s.tag, "credit", "cu", switch.Down)
-  assert app.approve(s, "i1") == Applied
+  assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
-  let assert Applied = app.decline_method(s, "cu")
-  let assert Applied = honour(s)
+  let assert Applied(Nil) = app.decline_method(s, "cu")
+  let assert Applied(Nil) = honour(s)
   app.settle(s)
   switch.set(s.tag, "credit", "cu", switch.Up)
   app.wait(s, duration.minutes(1))
@@ -330,7 +330,7 @@ pub fn a_confirm_refused_after_approval_is_retried_by_a_person_test() {
   let s = refused_after_the_verdict(rig)
   assert app.credit(s, "cu").used == 150
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.resolve(s, "i1", wait, Retry("ana")) == Applied
+  assert app.resolve(s, "i1", wait, Retry("ana")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
@@ -344,7 +344,7 @@ pub fn a_confirm_refused_after_approval_is_abandoned_by_a_person_test() {
   use rig <- rig.each
   let s = refused_after_the_verdict(rig)
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.resolve(s, "i1", wait, Abandon("ana", "card gone")) == Applied
+  assert app.resolve(s, "i1", wait, Abandon("ana", "card gone")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Abandoned("ana", "card gone")
   assert app.credit(s, "cu").used == 0
@@ -359,19 +359,19 @@ pub fn a_confirm_refused_after_approval_is_abandoned_by_a_person_test() {
 pub fn the_same_word_at_two_waits_is_two_answers_test() {
   use rig <- rig.each
   let s = refused_after_the_verdict(rig)
-  let assert Applied = app.decline_method(s, "cu")
+  let assert Applied(Nil) = app.decline_method(s, "cu")
   assert app.wait_of(s, "i1") == Ok(1)
-  assert app.resolve(s, "i1", 1, Retry("ana")) == Applied
+  assert app.resolve(s, "i1", 1, Retry("ana")) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnRefusedConfirm, "payment's hold, again refused" <> _) =
     app.act(s, "i1")
-  assert app.resolve(s, "i1", 1, Retry("ana")) == Applied
+  assert app.resolve(s, "i1", 1, Retry("ana")) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnRefusedConfirm, "payment's hold, again refused" <> _) =
     app.act(s, "i1")
-  let assert Applied = honour(s)
+  let assert Applied(Nil) = honour(s)
   assert app.wait_of(s, "i1") == Ok(2)
-  assert app.resolve(s, "i1", 2, Retry("ana")) == Applied
+  assert app.resolve(s, "i1", 2, Retry("ana")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.charged(s, "cu") == 150
@@ -385,10 +385,10 @@ pub fn the_number_stays_held_while_its_order_lives_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   switch.set(s.tag, "credit", "cu", switch.Down)
-  assert app.approve(s, "i1") == Applied
+  assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
   // The holds run out while credit is down: the charge's expiry fires,
   // the credit's waits with its confirm.
@@ -428,7 +428,7 @@ fn retry_each(s: App, left: Int) -> List(String) {
     0, _ | _, Error(Nil) -> []
     _, Ok(wait) -> {
       let assert WithAPerson(OnRefusedConfirm, why) = app.act(s, "i1")
-      assert app.resolve(s, "i1", wait, Retry("ana")) == Applied
+      assert app.resolve(s, "i1", wait, Retry("ana")) == Applied(Nil)
       app.settle(s)
       [why, ..retry_each(s, left - 1)]
     }
@@ -444,7 +444,7 @@ pub fn an_uncertain_issue_is_asked_again_under_its_key_test() {
   let s = app.new(rig)
   outside.issuer_mode(s.tag, outside.AnswerLost)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == InFlight("sleeping")
   outside.issuer_mode(s.tag, outside.Authorizes)
@@ -461,7 +461,7 @@ fn uncertain_with_a_person(rig: Rig, mode: outside.Mode) -> App {
   let s = app.new(rig)
   outside.issuer_mode(s.tag, mode)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   app.wait(s, duration.seconds(2))
   app.wait(s, duration.seconds(4))
@@ -478,7 +478,7 @@ pub fn an_uncertain_issue_asked_again_by_a_person_is_issued_once_test() {
   let s = uncertain_with_a_person(rig, outside.AnswerLost)
   outside.issuer_mode(s.tag, outside.Authorizes)
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.answer_issue(s, "i1", wait, AskAgain("ana")) == Applied
+  assert app.answer_issue(s, "i1", wait, AskAgain("ana")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
@@ -492,7 +492,7 @@ pub fn an_uncertain_issue_recorded_issued_ends_issued_test() {
   use rig <- rig.each
   let s = uncertain_with_a_person(rig, outside.AnswerLost)
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.answer_issue(s, "i1", wait, SaysIssued("ana")) == Applied
+  assert app.answer_issue(s, "i1", wait, SaysIssued("ana")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
@@ -512,7 +512,7 @@ pub fn an_uncertain_issue_recorded_never_issued_is_abandoned_test() {
       wait,
       SaysNeverIssued("ana", "no such order at the issuer"),
     )
-    == Applied
+    == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1")
     == Abandoned(
@@ -547,12 +547,13 @@ pub fn a_refused_issue_is_abandoned_by_a_person_test() {
   let s = app.new(rig)
   outside.issuer_mode(s.tag, outside.Refuses)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   let assert WithAPerson(OnRefusedIssue, _) = app.act(s, "i1")
   assert app.charged(s, "cu") == 30
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.resolve(s, "i1", wait, Abandon("ana", "not issuable")) == Applied
+  assert app.resolve(s, "i1", wait, Abandon("ana", "not issuable"))
+    == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Abandoned("ana", "not issuable")
   assert app.charged(s, "cu") == 0
@@ -570,11 +571,11 @@ pub fn a_refused_issue_retried_by_a_person_is_issued_test() {
   let s = app.new(rig)
   outside.issuer_mode(s.tag, outside.Refuses)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   outside.issuer_mode(s.tag, outside.Authorizes)
   let assert Ok(wait) = app.wait_of(s, "i1")
-  assert app.resolve(s, "i1", wait, Retry("ana")) == Applied
+  assert app.resolve(s, "i1", wait, Retry("ana")) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
@@ -592,7 +593,7 @@ pub fn notify_down_for_long_never_undoes_the_order_test() {
   let s = app.new(rig)
   outside.provider_up(s.tag, False)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   app.wait(s, duration.seconds(1))
   app.wait(s, duration.seconds(2))
@@ -603,7 +604,7 @@ pub fn notify_down_for_long_never_undoes_the_order_test() {
     ..,
   ) = app.notice_of(s, "i1")
   outside.provider_up(s.tag, True)
-  let assert Applied =
+  let assert Applied(Nil) =
     system.send(
       s.notifier,
       contract.id("resend"),

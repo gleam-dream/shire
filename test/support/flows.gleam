@@ -10,7 +10,7 @@ import support/origin.{type Origin}
 /// Every run of `partitions` that waits has its deadline armed: the timer
 /// of its timeout command.
 pub fn deadlines_armed(
-  ctx: Context(Run(state, command), command, refusal, Origin),
+  ctx: Context(Run(state, command), command, Nil, refusal, Origin),
   partitions: List(Partition),
 ) -> Invariant {
   system.invariant(

@@ -32,16 +32,24 @@ type World {
     approval: Context(
       Run(approval.State, approval.Command),
       approval.Command,
+      Nil,
       approval.Refusal,
       Origin,
     ),
     checkout: Context(
       Run(checkout.State, checkout.Command),
       checkout.Command,
+      Nil,
       checkout.Refusal,
       Origin,
     ),
-    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
+    holds: Context(
+      holds.State,
+      holds.Command,
+      holds.Answer,
+      holds.Refusal,
+      Origin,
+    ),
   )
 }
 
@@ -98,7 +106,7 @@ fn open(world: World, id: String, subject: String) -> Nil {
       origin.a_test(),
       approval.Open(id, subject),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -109,7 +117,7 @@ fn verdict(world: World, id: String, by: String, approve: Bool) -> Nil {
       origin.a_test(),
       approval.Verdict(id, by, approve),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -134,14 +142,14 @@ fn start(
       origin.a_test(),
       holds.SetLimit(account, 10),
     )
-    == Applied
+    == Applied(holds.Done)
   assert system.send(
       world.checkout,
       contract.id("start-" <> order),
       origin.a_test(),
       checkout.Start(order, account, amount, minutes),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -152,7 +160,7 @@ fn pay(world: World, order: String) -> Nil {
       origin.a_test(),
       checkout.Pay(order),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 

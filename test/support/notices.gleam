@@ -50,8 +50,9 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.notice) },
-    answers: codecs.nothing(),
-    refusals: Codec(encode: fn(_) { "already-sent" }, decode: fn(text) {
+  )
+  |> contract.refusing(
+    with: Codec(encode: fn(_) { "already-sent" }, decode: fn(text) {
       case text {
         "already-sent" -> Ok(AlreadySent)
         _ -> Error(DecodeError("not a refusal: " <> text))
@@ -119,12 +120,12 @@ pub fn initial() -> State {
 /// The notices, hearing the mailer's results.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_result(mailer(), fn(partition, _text, came) {
         Delivered(contract.partition_text(partition), came)
@@ -137,12 +138,12 @@ pub fn definition(
 /// it is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [],
   )
 }

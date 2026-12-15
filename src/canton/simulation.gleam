@@ -381,7 +381,7 @@ pub opaque type Input {
     partition: Result(Partition, Nil),
     id: String,
     sender: Sender,
-    send: fn(Id) -> Answer(String),
+    send: fn(Id) -> Answer(String, String),
   )
   /// The clock moves on.
   Move(by: Duration)
@@ -407,7 +407,7 @@ type Sender {
 /// id, later, until its answer is certain: told nothing was written, or
 /// that the outcome is not known. A refusal is final.
 pub fn send(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -418,7 +418,7 @@ pub fn send(
 /// A caller who sends as `send` does, except that told nothing was
 /// written, it may give up: whatever it gave up on must never be written.
 pub fn attempt(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -430,7 +430,7 @@ pub fn attempt(
 /// again later under a fresh id (`id`, then `id~2`, `id~3`, ...), as one
 /// who acts when the work is theirs. They never give up.
 pub fn insist(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -439,7 +439,7 @@ pub fn insist(
 }
 
 fn sending(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -466,9 +466,11 @@ pub fn skip_parked(by by: String, because because: String) -> Input {
   SkipParked(by:, because:)
 }
 
-fn written(answer: Answer(refusal)) -> Answer(String) {
+/// An answer, with its answer and its refusal as the simulation shows
+/// them.
+fn written(answer: Answer(answer, refusal)) -> Answer(String, String) {
   case answer {
-    Applied -> Applied
+    Applied(answer) -> Applied(string.inspect(answer))
     Refused(refusal) -> Refused(string.inspect(refusal))
     Conflict -> Conflict
     NotWritten(why) -> NotWritten(why)
@@ -630,13 +632,13 @@ pub type Problem {
   /// A caller was told nothing was written, gave up, and it was written.
   WrittenThoughNotWritten(context: Name, id: String)
   /// A caller was told `told`, and the record of its id says otherwise.
-  NotAsTold(context: Name, id: String, told: Answer(String))
+  NotAsTold(context: Name, id: String, told: Answer(String, String))
   /// The same command, sent again under the same id, answered otherwise.
   AnsweredOtherwise(
     context: Name,
     id: String,
-    first: Answer(String),
-    again: Answer(String),
+    first: Answer(String, String),
+    again: Answer(String, String),
   )
   /// A command was answered as a conflict, though its id was only ever
   /// used for it.
@@ -876,7 +878,7 @@ type Owed {
 
 /// The outcome a sender took as final, of an input's attempt.
 type Told {
-  Told(index: Int, id: String, answer: Answer(String))
+  Told(index: Int, id: String, answer: Answer(String, String))
 }
 
 type Stop =
@@ -1100,9 +1102,9 @@ fn ticks() -> List(Duration) {
 
 /// Whether an answer taken as final can be asked for again and must
 /// come back the same.
-fn repeatable(answer: Answer(String)) -> Bool {
+fn repeatable(answer: Answer(String, String)) -> Bool {
   case answer {
-    Applied | Refused(_) -> True
+    Applied(_) | Refused(_) -> True
     _ -> False
   }
 }
@@ -1294,7 +1296,7 @@ fn sent(
         State(..state, told: [Told(index, id, answer), ..state.told])
       }
       case answer {
-        Applied -> #(told(answer), [])
+        Applied(_) -> #(told(answer), [])
         Refused(_) if sender == Insists && !at_rest -> #(
           again(Owed(attempt + 1, False)),
           [],
@@ -1509,7 +1511,8 @@ fn told_checks(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
             Error(
               #(state, [StoreFailed(system.StoreError(string.inspect(failure)))]),
             )
-          Ok(Some(backend.Record(outcome: backend.WasApplied, ..))), Applied
+          Ok(Some(backend.Record(outcome: backend.WasApplied(_), ..))),
+            Applied(_)
           | Ok(Some(backend.Record(outcome: backend.WasRefused(_), ..))),
             Refused(_)
           | Ok(None), NotWritten(_)

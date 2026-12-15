@@ -74,12 +74,12 @@ fn source(arrival: Arrival) -> backend.Source {
 }
 
 /// What firing a timer did.
-pub type Fired(refusal) {
+pub type Fired(answer, refusal) {
   /// This instance of the timer is not the armed one, or it is not due by
   /// the backend's clock: nothing ran.
   Moot
   /// Its command ran, with this answer.
-  Ran(answer: Answer(refusal))
+  Ran(answer: Answer(answer, refusal))
 }
 
 /// Fire `timer`, under `id`, in a turn of its partition: only if, read in
@@ -88,10 +88,10 @@ pub type Fired(refusal) {
 /// by.
 pub fn fire(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   timer: TimerId,
   id: Id,
-) -> Fired(refusal) {
+) -> Fired(answer, refusal) {
   let now = backend.now()
   let ran =
     backend.turn(rules.name, timer.partition, fn(session) {
@@ -125,13 +125,13 @@ pub fn fire(
 
 fn fire_armed(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   session: Session,
   timer: TimerId,
   id: Id,
   body: String,
   root: Root,
-) -> #(Ending, Fired(refusal)) {
+) -> #(Ending, Fired(answer, refusal)) {
   case rescue(fn() { rules.commands.decode(body) }) {
     Error(reason) -> #(Rollback, Ran(NotWritten(Crashed(reason))))
     Ok(Error(error)) -> #(Rollback, Ran(undecodable(error)))
@@ -156,11 +156,11 @@ fn fire_armed(
 /// Run `command`, under `id`, in a turn of its partition, as it arrived.
 pub fn run(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   id: Id,
   command: command,
   arrival: Arrival,
-) -> Answer(refusal) {
+) -> Answer(answer, refusal) {
   let addressed =
     rescue(fn() {
       #(rules.key(command), digest(rules.commands.encode(command)))
@@ -200,7 +200,7 @@ pub fn run(
 
 fn in_turn(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   session: Session,
   partition: Partition,
   id: Id,
@@ -208,7 +208,7 @@ fn in_turn(
   command: command,
   owed: Option(LineId),
   source: backend.Source,
-) -> #(Ending, Answer(refusal)) {
+) -> #(Ending, Answer(answer, refusal)) {
   // The answer owed to an ask, if any, as a line of this turn.
   let answering = fn(came) {
     case owed {
@@ -219,7 +219,12 @@ fn in_turn(
   case session.recorded(id) {
     Error(failure) -> #(Rollback, failed(failure))
     Ok(Some(record)) if record.digest != digest -> #(Rollback, Conflict)
-    Ok(Some(Record(outcome: WasApplied, ..))) -> #(Rollback, Applied)
+    Ok(Some(Record(outcome: WasApplied(text), ..))) ->
+      case rescue(fn() { rules.answers.decode(text) }) {
+        Ok(Ok(answer)) -> #(Rollback, Applied(answer))
+        Ok(Error(error)) -> #(Rollback, undecodable(error))
+        Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+      }
     Ok(Some(Record(outcome: WasRefused(text), ..))) ->
       case rescue(fn() { rules.refusals.decode(text) }) {
         Ok(Ok(refusal)) -> #(Rollback, Refused(refusal))
@@ -251,19 +256,28 @@ fn in_turn(
             )
           }
         Ok(Accepted(apply:, effects:, answer:)) ->
-          case written(backend, rules, partition, id, effects, owed, answer) {
-            Error(unwritten) -> #(Rollback, NotWritten(unwritten))
-            Ok(#(lines, timers)) ->
-              case rescue(fn() { apply(turn) }) {
-                Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-                Ok(Error(storage.SaveFailed(_))) -> #(
-                  Rollback,
-                  NotWritten(Unavailable),
-                )
-                Ok(Ok(Nil)) -> #(
-                  Commit(record: record(WasApplied), lines:, timers:),
-                  Applied,
-                )
+          case
+            rescue(fn() {
+              let answer = answer()
+              #(answer, rules.answers.encode(answer))
+            })
+          {
+            Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+            Ok(#(answer, text)) ->
+              case written(backend, rules, partition, id, effects, owed, text) {
+                Error(unwritten) -> #(Rollback, NotWritten(unwritten))
+                Ok(#(lines, timers)) ->
+                  case rescue(fn() { apply(turn) }) {
+                    Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+                    Ok(Error(storage.SaveFailed(_))) -> #(
+                      Rollback,
+                      NotWritten(Unavailable),
+                    )
+                    Ok(Ok(Nil)) -> #(
+                      Commit(record: record(WasApplied(text)), lines:, timers:),
+                      Applied(answer),
+                    )
+                  }
               }
           }
       }
@@ -272,17 +286,17 @@ fn in_turn(
 }
 
 fn decide(
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   turn: Turn,
   command: command,
-) -> Result(Decided(command, refusal), NotWritten) {
+) -> Result(Decided(command, answer, refusal), NotWritten) {
   use state <- result.try(load(rules, turn, For(command)))
   rescue(fn() { rules.decide(state, command) })
   |> result.map_error(Crashed)
 }
 
 fn load(
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   turn: Turn,
   need: Need(command),
 ) -> Result(state, NotWritten) {
@@ -298,12 +312,12 @@ fn load(
 /// the answer, if one is owed.
 fn written(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
   owed: Option(LineId),
-  answer: fn() -> String,
+  answer: String,
 ) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
   use #(lines, timers) <- result.try(effects_written(
     backend,
@@ -314,21 +328,17 @@ fn written(
   ))
   case owed {
     None -> Ok(#(lines, timers))
-    Some(ask) ->
-      case rescue(answer) {
-        Error(reason) -> Error(Crashed(reason))
-        Ok(text) -> {
-          let line =
-            Line(cause: id, message: backend.Answer(ask:, came: Ok(text)))
-          Ok(#(list.append(lines, [line]), timers))
-        }
-      }
+    Some(ask) -> {
+      let line =
+        Line(cause: id, message: backend.Answer(ask:, came: Ok(answer)))
+      Ok(#(list.append(lines, [line]), timers))
+    }
   }
 }
 
 fn effects_written(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
@@ -375,7 +385,7 @@ fn effects_written(
 /// A timer's command, as its inbox's codec writes it: the timer's name. It
 /// must belong to the turn's partition.
 fn timer_command(
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   partition: Partition,
   command: command,
 ) -> Result(String, NotWritten) {
@@ -390,7 +400,7 @@ fn timer_command(
 /// A query: the partition's state as committed, outside any turn.
 pub fn read(
   backend: Backend,
-  rules: Rules(state, command, refusal),
+  rules: Rules(state, command, answer, refusal),
   partition: Partition,
 ) -> Result(state, LoadError) {
   let turn =
@@ -406,11 +416,11 @@ pub fn read(
   }
 }
 
-fn undecodable(error: DecodeError) -> Answer(refusal) {
+fn undecodable(error: DecodeError) -> Answer(answer, refusal) {
   NotWritten(Undecodable(error.reason))
 }
 
-fn failed(failure: Failure) -> Answer(refusal) {
+fn failed(failure: Failure) -> Answer(answer, refusal) {
   case failure {
     backend.LockNotTaken -> NotWritten(canton.Busy)
     backend.StoreDown(_) -> NotWritten(Unavailable)

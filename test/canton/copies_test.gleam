@@ -65,7 +65,7 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let assert Ok(tabs) = system.get(one, tabs_handle)
   let send = fn(id, command) {
     assert system.send(tabs, contract.id(id), origin.a_test(), command)
-      == Applied
+      == Applied(Nil)
   }
   send("c1", tabs.Open("t1"))
   send("c2", tabs.Open("t2"))
@@ -146,7 +146,8 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
       let assert Ok(#(_, answers)) = process.receive(finished, 10_000)
       answers
     })
-  assert list.flatten(answers) |> list.all(fn(answer) { answer == Applied })
+  assert list.flatten(answers)
+    |> list.all(fn(answer) { answer == Applied(Nil) })
   let assert Ok(entered) = system.read(ledger, contract.partition("book"))
   // Nothing lost, nothing twice.
   assert list.length(entered) == processes * each
@@ -280,14 +281,14 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c2"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   let work =
     Deliver(
       contract.name("counter"),
@@ -334,7 +335,7 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
       origin.a_test(),
       notices.Send("n1", "hi"),
     )
-    == Applied
+    == Applied(Nil)
   let work =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
   assert listing.pending(one) == [work]
@@ -373,14 +374,14 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c2"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   let work =
     Deliver(
       contract.name("mirror"),

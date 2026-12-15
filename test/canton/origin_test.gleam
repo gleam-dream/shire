@@ -41,8 +41,10 @@ pub fn every_record_line_and_timer_names_the_direct_command_at_its_root_test() {
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let ana = Origin(by: "ana", because: "a customer sat down")
   let bob = Origin(by: "bob", because: "the customer ordered")
-  assert system.send(tabs, contract.id("c1"), ana, tabs.Open("t1")) == Applied
-  assert system.send(tabs, contract.id("c2"), bob, tabs.Add("t1", 5)) == Applied
+  assert system.send(tabs, contract.id("c1"), ana, tabs.Open("t1"))
+    == Applied(Nil)
+  assert system.send(tabs, contract.id("c2"), bob, tabs.Add("t1", 5))
+    == Applied(Nil)
   let opened = Root(tabs_name(), t1(), contract.id("c1"))
   let added = Root(tabs_name(), t1(), contract.id("c2"))
   // A direct command is its own root.
@@ -99,10 +101,12 @@ pub fn a_repeated_id_answers_from_its_record_whatever_its_origin_test() {
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let ana = Origin(by: "ana", because: "a customer sat down")
   let carol = Origin(by: "carol", because: "she pressed again")
-  assert system.send(tabs, contract.id("c1"), ana, tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c1"), ana, tabs.Open("t1"))
+    == Applied(Nil)
   // The same id and command again, from someone else: the record answers,
   // and the origin stays the one recorded.
-  assert system.send(tabs, contract.id("c1"), carol, tabs.Open("t1")) == Applied
+  assert system.send(tabs, contract.id("c1"), carol, tabs.Open("t1"))
+    == Applied(Nil)
   assert system.root(
       started,
       of: OfRecord(tabs_name(), t1(), contract.id("c1")),

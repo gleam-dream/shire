@@ -44,8 +44,12 @@ pub fn an_inbox_names_the_partition_of_each_command_test() {
       version: 2,
       commands: command_codec(),
       key: key,
-      answers: Codec(encode: int.to_string, decode: fn(_) { Ok(0) }),
-      refusals: Codec(encode: fn(_) { "no" }, decode: fn(_) { Ok(Nil) }),
+    )
+    |> contract.answering(
+      with: Codec(encode: int.to_string, decode: fn(_) { Ok(0) }),
+    )
+    |> contract.refusing(
+      with: Codec(encode: fn(_) { "no" }, decode: fn(_) { Ok(Nil) }),
     )
   assert contract.inbox_key(inbox)(Add("t7", 1)) == contract.partition("t7")
   assert contract.inbox_name(inbox) == contract.name("tabs")

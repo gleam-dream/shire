@@ -38,9 +38,8 @@ pub fn inbox_named(name: String) -> Inbox(String, Nil, Refusal) {
     version: 3,
     commands: codecs.text(),
     key: fn(_) { contract.partition("book") },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 pub fn decider() -> canton.Decider(List(String), String, Change, Refusal) {
@@ -61,7 +60,7 @@ pub fn decider() -> canton.Decider(List(String), String, Change, Refusal) {
 /// The ledger the tabs tell by default.
 pub fn definition(
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Refusal) {
+) -> canton.Definition(List(String), String, Nil, Refusal) {
   named("ledger", storage)
 }
 
@@ -69,12 +68,12 @@ pub fn definition(
 pub fn named(
   name: String,
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Refusal) {
+) -> canton.Definition(List(String), String, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox_named(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [],
   )
 }

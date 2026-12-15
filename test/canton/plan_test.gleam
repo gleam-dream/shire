@@ -12,7 +12,6 @@ import canton/system.{
 import gleam/option.{None, Some}
 import gleam/time/duration
 import gleam/time/timestamp
-import support/codecs
 import support/counter
 import support/gate
 import support/holds
@@ -210,7 +209,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
       decider: orders.decider(),
       storage: rig.storage(rig, orders.initial(), orders.decider()),
       accepts: orders.inbox(),
-      answer: codecs.no_answer,
+      answer: canton.no_answer,
       hears: [
         canton.on_answer(holds.inbox(), answered),
         canton.on_answer(holds.inbox(), answered),
@@ -241,7 +240,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
       decider: notices.decider(),
       storage: rig.storage(rig, notices.initial(), notices.decider()),
       accepts: notices.inbox(),
-      answer: codecs.no_answer,
+      answer: canton.no_answer,
       hears: [
         canton.on_result(notices.mailer(), resulted),
         canton.on_result(notices.mailer(), resulted),

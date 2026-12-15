@@ -215,17 +215,46 @@ pub opaque type Inbox(command, answer, refusal) {
 }
 
 /// The inbox of the context `of`, at `version`: its commands are written
-/// with `commands` and belong to the partition `key` names; its answers are
-/// written with `answers` and its refusals with `refusals`.
+/// with `commands` and belong to the partition `key` names. It answers and
+/// refuses with nothing (`Nil`) until `answering` and `refusing` say how
+/// its answers and refusals are written: a context that only takes what it
+/// is told writes no codec it never uses.
 pub fn inbox(
   of of: Name,
   version version: Int,
   commands commands: Codec(command),
   key key: fn(command) -> Partition,
-  answers answers: Codec(answer),
-  refusals refusals: Codec(refusal),
+) -> Inbox(command, Nil, Nil) {
+  Inbox(of:, version:, commands:, key:, answers: nothing(), refusals: nothing())
+}
+
+/// The inbox, answering an accepted command with an answer written with
+/// `answers`.
+pub fn answering(
+  inbox: Inbox(command, Nil, refusal),
+  with answers: Codec(answer),
 ) -> Inbox(command, answer, refusal) {
+  let Inbox(of:, version:, commands:, key:, refusals:, ..) = inbox
   Inbox(of:, version:, commands:, key:, answers:, refusals:)
+}
+
+/// The inbox, refusing a command with a refusal written with `refusals`.
+pub fn refusing(
+  inbox: Inbox(command, answer, Nil),
+  with refusals: Codec(refusal),
+) -> Inbox(command, answer, refusal) {
+  let Inbox(of:, version:, commands:, key:, answers:, ..) = inbox
+  Inbox(of:, version:, commands:, key:, answers:, refusals:)
+}
+
+/// Nothing, written as nothing.
+fn nothing() -> Codec(Nil) {
+  Codec(encode: fn(_) { "" }, decode: fn(text) {
+    case text {
+      "" -> Ok(Nil)
+      _ -> Error(DecodeError("not nothing: " <> text))
+    }
+  })
 }
 
 /// Internal: the context an inbox belongs to.

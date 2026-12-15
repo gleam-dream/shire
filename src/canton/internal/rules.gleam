@@ -12,27 +12,28 @@ import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
 /// What `decide` said, with what it needs to be written: the changes are
 /// held by `apply`, which folds `evolve` over the state as loaded and saves,
 /// and by `answer`.
-pub type Decided(command, refusal) {
+pub type Decided(command, answer, refusal) {
   Accepted(
     apply: fn(Turn) -> Result(Nil, SaveError),
     effects: List(Effect(command)),
-    /// The answer to the command, as the inbox's codec writes it: computed
-    /// only when someone asked.
-    answer: fn() -> String,
+    /// The answer to the command: computed in the turn, recorded, and sent
+    /// to whoever asked.
+    answer: fn() -> answer,
   )
   Refused(refusal: refusal)
   Deferred(reason: String)
 }
 
 /// A context's turn, as the turn reads it.
-pub type Rules(state, command, refusal) {
+pub type Rules(state, command, answer, refusal) {
   Rules(
     name: Name,
     commands: Codec(command),
     key: fn(command) -> Partition,
+    answers: Codec(answer),
     refusals: Codec(refusal),
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    decide: fn(state, command) -> Decided(command, refusal),
+    decide: fn(state, command) -> Decided(command, answer, refusal),
     /// The inboxes, each at its version, whose answers the context hears:
     /// the only ones it may ask.
     asks: List(#(Name, Int)),

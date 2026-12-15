@@ -15,7 +15,6 @@ import gleam/io
 import gleam/list
 import gleam/string
 import gleam/time/timestamp
-import support/codecs
 import support/origin
 import support/rig
 
@@ -83,8 +82,6 @@ fn counter(pool, schema) {
         }
       }),
       key: contract.partition,
-      answers: codecs.nothing(),
-      refusals: codecs.nothing(),
     )
   let decider =
     Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
@@ -95,7 +92,7 @@ fn counter(pool, schema) {
         decider:,
         storage: postgres.document(codec: rig.term(), initial: 0, decider:),
         accepts: inbox,
-        answer: codecs.no_answer,
+        answer: canton.no_answer,
         hears: [],
       ),
     )
@@ -137,7 +134,7 @@ fn numbers(to: Int) -> List(Int) {
 /// Send until it applies: a lock not taken in time answers Busy.
 fn send(count, id, partition) -> Nil {
   case system.send(count, id, origin.a_test(), partition) {
-    Applied -> Nil
+    Applied(Nil) -> Nil
     canton.NotWritten(canton.Busy) -> send(count, id, partition)
     other -> panic as { "the bench's turn answered " <> string.inspect(other) }
   }

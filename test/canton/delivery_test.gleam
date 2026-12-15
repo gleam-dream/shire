@@ -21,9 +21,15 @@ pub type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
-    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
+    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
   )
 }
 
@@ -71,7 +77,7 @@ fn world(rig: Rig) -> World {
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
   assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -188,14 +194,14 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c2"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   assert heard_by(listing.pending(started), "v2") == []
 }
 
@@ -222,14 +228,14 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c2"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   let work = Deliver(contract.name("broken"), line("t1", 2))
   let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
     system.perform(started, work)
@@ -265,7 +271,7 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
           origin.a_test(),
           picky.Take("t1", 1),
         )
-        == Applied
+        == Applied(Nil)
     },
   )
   // So the delivery still applies, as itself.

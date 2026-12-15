@@ -52,7 +52,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
     Record(
       id: contract.id("c1"),
       digest: "d-c1",
-      outcome: WasApplied,
+      outcome: WasApplied(""),
       source: backend.Direct("a test|it commits"),
     )
   let assert Ok(_) =

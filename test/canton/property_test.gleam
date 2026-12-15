@@ -57,11 +57,11 @@ fn commands(random: Random, left: Int, acc: List(Command)) -> List(Command) {
 fn model(
   states: Dict(String, Tab),
   command: Command,
-) -> #(Answer(Refusal), Dict(String, Tab)) {
+) -> #(Answer(Nil, Refusal), Dict(String, Tab)) {
   let state = dict.get(states, command.tab) |> unwrap(tabs.initial())
   case tabs.decide(state, command) {
     Accept(changes, _) -> #(
-      Applied,
+      Applied(Nil),
       dict.insert(states, command.tab, list.fold(changes, state, tabs.evolve)),
     )
     Refuse(refusal) -> #(Refused(refusal), states)

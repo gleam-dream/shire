@@ -8,7 +8,6 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/string
-import support/codecs
 import support/ledger
 
 pub type Meter {
@@ -60,8 +59,9 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.meter) },
-    answers: codecs.nothing(),
-    refusals: Codec(encode: fn(_) { "not-positive" }, decode: fn(text) {
+  )
+  |> contract.refusing(
+    with: Codec(encode: fn(_) { "not-positive" }, decode: fn(text) {
       case text {
         "not-positive" -> Ok(NotPositive)
         _ -> Error(DecodeError("not a refusal: " <> text))
@@ -121,12 +121,12 @@ pub fn decider(
 pub fn definition(
   name: String,
   storage: Storage(Meter, Command, Change),
-) -> canton.Definition(Meter, Command, Refusal) {
+) -> canton.Definition(Meter, Command, Nil, Refusal) {
   canton.context(
     decider: decider(name),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [],
   )
 }

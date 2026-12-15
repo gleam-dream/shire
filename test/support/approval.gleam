@@ -71,9 +71,8 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.approval) },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 /// An approval a person let pass a deadline.
@@ -209,12 +208,12 @@ pub fn initial() -> Run(State, Command) {
 
 pub fn definition(
   storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Refusal) {
+) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_result(model(), fn(partition, _subject, came) {
         Modelled(contract.partition_text(partition), came)

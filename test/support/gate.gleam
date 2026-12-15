@@ -8,7 +8,6 @@ import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/string
-import support/codecs
 import support/counter
 import support/tabs
 
@@ -36,9 +35,8 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 pub fn commands() -> Codec(Command) {
@@ -107,12 +105,12 @@ pub fn definition(
   source: String,
   counter_name: String,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_fact(tabs.added(source), fn(fact) { Arrive(fact.0, fact.1) }),
       canton.on_fact(counter.counted(counter_name), fn(fact) {

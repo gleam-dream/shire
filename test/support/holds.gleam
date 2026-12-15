@@ -57,14 +57,11 @@ pub fn name() -> Name {
 }
 
 pub fn inbox() -> Inbox(Command, Answer, Refusal) {
-  contract.inbox(
-    of: name(),
-    version: 1,
-    commands: commands(),
-    key: fn(command) { contract.partition(command.account) },
-    answers: answers(),
-    refusals: refusals(),
-  )
+  contract.inbox(of: name(), version: 1, commands: commands(), key: fn(command) {
+    contract.partition(command.account)
+  })
+  |> contract.answering(with: answers())
+  |> contract.refusing(with: refusals())
 }
 
 pub fn answers() -> Codec(Answer) {
@@ -226,7 +223,7 @@ pub fn answer(_command: Command, changes: List(Change)) -> Answer {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Answer, Refusal) {
   canton.context(
     decider: decider(),
     storage:,

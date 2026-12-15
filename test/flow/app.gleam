@@ -38,18 +38,25 @@ pub type Handles {
     orders: Handle(
       Run(order.State, order.Command),
       order.Command,
+      Nil,
       order.Refusal,
     ),
-    numbers: Handle(numbers.State, numbers.Command, numbers.Refusal),
-    credit: Handle(credit.State, credit.Command, credit.Refusal),
-    payment: Handle(payment.State, payment.Command, payment.Refusal),
-    ledger: Handle(ledger.State, ledger.Command, ledger.Refusal),
+    numbers: Handle(
+      numbers.State,
+      numbers.Command,
+      numbers.Answer,
+      numbers.Refusal,
+    ),
+    credit: Handle(credit.State, credit.Command, Nil, credit.Refusal),
+    payment: Handle(payment.State, payment.Command, Nil, payment.Refusal),
+    ledger: Handle(ledger.State, ledger.Command, Nil, ledger.Refusal),
     notifier: Handle(
       Run(notifier.State, notifier.Command),
       notifier.Command,
+      Nil,
       notifier.Refusal,
     ),
-    points: Option(Handle(points.State, points.Command, points.Refusal)),
+    points: Option(Handle(points.State, points.Command, Nil, points.Refusal)),
   )
 }
 
@@ -64,18 +71,31 @@ pub type App {
     handles: Handles,
     system: System(Origin),
     orders: invariants.Orders,
-    numbers: Context(numbers.State, numbers.Command, numbers.Refusal, Origin),
-    credit: Context(credit.State, credit.Command, credit.Refusal, Origin),
-    payment: Context(payment.State, payment.Command, payment.Refusal, Origin),
-    ledger: Context(ledger.State, ledger.Command, ledger.Refusal, Origin),
+    numbers: Context(
+      numbers.State,
+      numbers.Command,
+      numbers.Answer,
+      numbers.Refusal,
+      Origin,
+    ),
+    credit: Context(credit.State, credit.Command, Nil, credit.Refusal, Origin),
+    payment: Context(
+      payment.State,
+      payment.Command,
+      Nil,
+      payment.Refusal,
+      Origin,
+    ),
+    ledger: Context(ledger.State, ledger.Command, Nil, ledger.Refusal, Origin),
     notifier: Context(
       Run(notifier.State, notifier.Command),
       notifier.Command,
+      Nil,
       notifier.Refusal,
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, points.Refusal, Origin),
+      Context(points.State, points.Command, Nil, points.Refusal, Origin),
     ),
   )
 }
@@ -281,7 +301,7 @@ pub fn set_limit(
   app: App,
   customer: String,
   limit: Int,
-) -> Answer(credit.Refusal) {
+) -> Answer(Nil, credit.Refusal) {
   set_limit_as(
     app,
     "limit:" <> customer <> ":" <> int.to_string(state.unique()),
@@ -361,7 +381,7 @@ pub fn open_with(
   customer: String,
   amount: Int,
   wait_minutes: Int,
-) -> Answer(order.Refusal) {
+) -> Answer(Nil, order.Refusal) {
   system.send(
     app.orders,
     contract.id("open:" <> id),
@@ -487,8 +507,8 @@ pub fn reconcile(app: App, scope: invariants.Scope) -> system.Report {
 
 fn get(
   started: System(Origin),
-  handle: Handle(s, c, r),
-) -> Context(s, c, r, Origin) {
+  handle: Handle(s, c, answer, r),
+) -> Context(s, c, answer, r, Origin) {
   let assert Ok(ctx) = system.get(started, handle)
   ctx
 }
@@ -628,7 +648,7 @@ pub fn inject(
           record: backend.Record(
             id:,
             digest: cause,
-            outcome: backend.WasApplied,
+            outcome: backend.WasApplied(""),
             source: backend.Direct("a forger|it injects"),
           ),
           lines: list.map(lines, backend.Line(id, _)),

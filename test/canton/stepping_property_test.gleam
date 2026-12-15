@@ -48,14 +48,32 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
-    gate: Context(gate.State, gate.Command, gate.Refusal, Origin),
-    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
-    ledger: Context(List(String), String, ledger.Refusal, Origin),
-    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
-    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
-    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
+    gate: Context(gate.State, gate.Command, Nil, gate.Refusal, Origin),
+    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
+    ledger: Context(List(String), String, Nil, ledger.Refusal, Origin),
+    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    holds: Context(
+      holds.State,
+      holds.Command,
+      holds.Answer,
+      holds.Refusal,
+      Origin,
+    ),
+    notices: Context(
+      notices.State,
+      notices.Command,
+      Nil,
+      notices.Refusal,
+      Origin,
+    ),
   )
 }
 

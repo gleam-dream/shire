@@ -10,7 +10,6 @@ import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/string
-import support/codecs
 import support/rig.{type Rig}
 
 /// A number of a chain, and the chain's bound.
@@ -61,8 +60,9 @@ pub fn inbox(name: String) -> Inbox(Link, Nil, Refusal) {
     version: 1,
     commands: link(),
     key: fn(link: Link) { contract.partition(link.chain) },
-    answers: codecs.nothing(),
-    refusals: Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) }),
+  )
+  |> contract.refusing(
+    with: Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) }),
   )
 }
 
@@ -87,7 +87,7 @@ fn context(
   storage: Storage(State, Link, Change),
   then: fn(Link) -> List(canton.Effect(Link)),
   hears: List(canton.Hearing(Link)),
-) -> canton.Definition(State, Link, Refusal) {
+) -> canton.Definition(State, Link, Nil, Refusal) {
   canton.context(
     decider: Decider(
       decide: fn(_, link: Link) { Accept([Took(link.n)], then(link)) },
@@ -95,7 +95,7 @@ fn context(
     ),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears:,
   )
 }

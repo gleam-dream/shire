@@ -37,7 +37,6 @@ import gleam/option.{None}
 import gleam/result
 import gleam/time/duration
 import pog
-import support/codecs
 import support/origin.{type Origin}
 import support/rig
 
@@ -259,7 +258,7 @@ fn flow_run(orders: Int, copies: Int) {
     list.map(list.repeat(Nil, 10), fn(_) { Nil })
     |> list.index_map(fn(_, i) { "cu" <> int.to_string(i) })
   list.each(customers, fn(c) {
-    let assert Applied = app.set_limit(first, c, 1_000_000_000)
+    let assert Applied(Nil) = app.set_limit(first, c, 1_000_000_000)
   })
   let before = proxy_sent(proxy)
   let stop_key = #(tag, "stop")
@@ -292,7 +291,7 @@ fn flow_run(orders: Int, copies: Int) {
         timed(fn() {
           app.open_with(first, id, customer, customer, 10 + i % 90, 60)
         })
-      let assert Applied = answer
+      let assert Applied(Nil) = answer
       #(id, customer, monotonic_us(), took)
     })
   let open_stats = stats(list.map(opened, fn(o) { o.3 }))
@@ -391,8 +390,6 @@ fn counter_inbox(name: Name) {
     version: 1,
     commands: rig.term(),
     key: fn(c: #(String, Int)) { contract.partition(c.0) },
-    answers: codecs.nothing(),
-    refusals: codecs.nothing(),
   )
 }
 
@@ -424,7 +421,7 @@ fn source(store, announces: Bool) {
     decider:,
     storage: store(decider),
     accepts: counter_inbox(contract.name("src")),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [],
   )
 }
@@ -436,7 +433,7 @@ fn listener(name: String, store) {
     decider:,
     storage: store(decider),
     accepts: counter_inbox(contract.name(name)),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [canton.on_fact(counted(), fn(c: #(String, Int)) { #(c.0, c.1) })],
   )
 }
@@ -503,7 +500,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                 record: backend.Record(
                   id:,
                   digest: "",
-                  outcome: backend.WasApplied,
+                  outcome: backend.WasApplied(""),
                   source: backend.Direct("a bench|it fills"),
                 ),
                 lines: [backend.Line(id, line)],
@@ -576,7 +573,7 @@ fn hot_run(budget_ms: Int) {
   let took = monotonic_us() - began
   let busy =
     list.count(answers, fn(a) { a.0 == canton.NotWritten(canton.Busy) })
-  let applied = list.count(answers, fn(a) { a.0 == Applied })
+  let applied = list.count(answers, fn(a) { a.0 == Applied(Nil) })
   #(
     int.to_float(busy) *. 100.0 /. int.to_float(list.length(answers)),
     int.to_float(applied) *. 1_000_000.0 /. int.to_float(took),
@@ -738,7 +735,7 @@ fn fanout_bench() -> Nil {
         let clock = memory.clock(at: app.t0())
         let #(started, src, _, _) = counters(pool, listeners, clock)
         list.each(upto(200), fn(i) {
-          let assert Applied =
+          let assert Applied(Nil) =
             system.send(
               src,
               contract.id("f" <> int.to_string(i)),
@@ -771,7 +768,7 @@ fn timers_bench() -> Nil {
       list.each(upto(5000), fn(i) {
         let n = { w - 1 } * 5000 + i
         // A due time from 1 to 6000 seconds on.
-        let assert Applied =
+        let assert Applied(Nil) =
           system.send(
             src,
             contract.id("t" <> int.to_string(n)),

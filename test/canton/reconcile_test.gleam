@@ -38,11 +38,29 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
-    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
-    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
-    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
+    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    holds: Context(
+      holds.State,
+      holds.Command,
+      holds.Answer,
+      holds.Refusal,
+      Origin,
+    ),
+    notices: Context(
+      notices.State,
+      notices.Command,
+      Nil,
+      notices.Refusal,
+      Origin,
+    ),
   )
 }
 
@@ -113,8 +131,9 @@ fn world(rig: Rig) -> World {
   World(started, backend, clock, tabs, counter, orders, holds, notices)
 }
 
-fn send(ctx: Context(s, c, r, Origin), id: String, command: c) -> Nil {
-  assert system.send(ctx, contract.id(id), origin.a_test(), command) == Applied
+fn send(ctx: Context(s, c, answer, r, Origin), id: String, command: c) -> Nil {
+  let assert Applied(_) =
+    system.send(ctx, contract.id(id), origin.a_test(), command)
   Nil
 }
 
@@ -232,7 +251,7 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
       record: Record(
         delivery,
         "d",
-        WasApplied,
+        WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
       lines: [],
@@ -259,7 +278,7 @@ pub fn an_ask_answered_twice_is_found_test() {
       record: Record(
         contract.id("again"),
         "d",
-        WasApplied,
+        WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
       lines: [Line(delivery, Answer(ask:, came: Ok("done")))],
@@ -287,7 +306,7 @@ pub fn an_answer_with_no_ask_is_found_test() {
       record: Record(
         contract.id("stray"),
         "d",
-        WasApplied,
+        WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
       lines: [Line(contract.id("stray"), Answer(ask: nothing, came: Ok("x")))],
@@ -312,7 +331,7 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
       record: Record(
         contract.id("other"),
         "d",
-        WasApplied,
+        WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
       lines: [Line(contract.id("other"), Answer(ask:, came: Ok("done")))],
@@ -356,7 +375,7 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
       record: Record(
         contract.id("arm"),
         "d",
-        WasApplied,
+        WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
       lines: [],

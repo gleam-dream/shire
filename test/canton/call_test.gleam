@@ -52,11 +52,17 @@ type World {
   World(
     rig: Rig,
     plan: system.Plan(Origin),
-    handle: system.Handle(notices.State, notices.Command, notices.Refusal),
+    handle: system.Handle(notices.State, notices.Command, Nil, notices.Refusal),
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
+    notices: Context(
+      notices.State,
+      notices.Command,
+      Nil,
+      notices.Refusal,
+      Origin,
+    ),
     calls: Subject(#(Id, String)),
   )
 }
@@ -110,7 +116,7 @@ fn send(world: World, notice: String, text: String) -> Nil {
       origin.a_test(),
       notices.Send(notice, text),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -188,7 +194,7 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
       origin.a_test(),
       notices.Send("n3", "hello"),
     )
-    == Applied
+    == Applied(Nil)
   let again =
     Perform(LineId(contract.name("notices"), contract.partition("n3"), 2))
   assert listing.pending(world.system) == [again]

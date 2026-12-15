@@ -393,9 +393,11 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   partition text NOT NULL,
   id text NOT NULL,
   digest text NOT NULL,
+  answer text,
   refusal text,
   origin text,
   root text,
+  CHECK ((answer IS NULL) <> (refusal IS NULL)),
   CHECK ((origin IS NULL) <> (root IS NULL)),
   PRIMARY KEY (partition, id)
 )",
@@ -699,9 +701,9 @@ fn write_record(
   written: Int,
   lines: List(Line),
 ) -> Result(Nil, Stop) {
-  let refusal = case record.outcome {
-    backend.WasApplied -> None
-    backend.WasRefused(refusal) -> Some(refusal)
+  let #(answer, refusal) = case record.outcome {
+    backend.WasApplied(answer) -> #(Some(answer), None)
+    backend.WasRefused(refusal) -> #(None, Some(refusal))
   }
   let #(origin, root) = case record.source {
     backend.Direct(origin) -> #(Some(origin), None)
@@ -711,6 +713,7 @@ fn write_record(
     pog.text(contract.partition_text(partition)),
     pog.text(contract.id_key(record.id)),
     pog.text(record.digest),
+    pog.nullable(pog.text, answer),
     pog.nullable(pog.text, refusal),
     pog.nullable(pog.text, origin),
     pog.nullable(pog.text, root),
@@ -719,14 +722,14 @@ fn write_record(
   let insert_record =
     "INSERT INTO "
     <> table(schema, "canton_records")
-    <> " (partition, id, digest, refusal, origin, root) VALUES ($1, $2, $3, $4, $5, $6)"
+    <> " (partition, id, digest, answer, refusal, origin, root) VALUES ($1, $2, $3, $4, $5, $6, $7)"
   let #(sql, values) = case lines {
     [] -> #(insert_record, record_values)
     _ -> {
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 8 + index * 13
+          let base = 9 + index * 13
           let values = line_values(written + index + 1, line, root)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
@@ -735,7 +738,7 @@ fn write_record(
       #(
         "WITH counted AS (UPDATE "
           <> table(schema, "canton_partitions")
-          <> " SET written = $7 WHERE partition = $1), recorded AS ("
+          <> " SET written = $8 WHERE partition = $1), recorded AS ("
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
@@ -901,21 +904,15 @@ fn recorded(
 ) -> Result(Option(Record), Failure) {
   let found =
     pog.query(
-      "SELECT digest, refusal, origin, root FROM "
+      "SELECT id, "
+      <> record_columns
+      <> " FROM "
       <> table(schema, "canton_records")
       <> " WHERE partition = $1 AND id = $2",
     )
     |> pog.parameter(pog.text(contract.partition_text(partition)))
     |> pog.parameter(pog.text(contract.id_key(id)))
-    |> pog.returning({
-      use digest <- decode.field(0, decode.string)
-      use refusal <- decode.field(1, decode.optional(decode.string))
-      use origin <- decode.field(2, decode.optional(decode.string))
-      use root <- decode.field(3, decode.optional(decode.string))
-      source_decoded(origin, root, fn(source) {
-        Record(id:, digest:, outcome: outcome_of(refusal), source:)
-      })
-    })
+    |> pog.returning(record_decoder(id))
     |> pog.execute(conn)
   case found {
     Ok(pog.Returned(rows: [record, ..], ..)) -> Ok(Some(record))
@@ -942,10 +939,31 @@ fn source_decoded(
   }
 }
 
-fn outcome_of(refusal: Option(String)) -> backend.Outcome {
-  case refusal {
-    None -> backend.WasApplied
-    Some(refusal) -> backend.WasRefused(refusal)
+/// The columns of a record after its id.
+const record_columns = "digest, answer, refusal, origin, root"
+
+/// A record of `id` from its columns: the id, then `record_columns`.
+fn record_decoder(id: Id) -> Decoder(Record) {
+  use digest <- decode.field(1, decode.string)
+  use answer <- decode.field(2, decode.optional(decode.string))
+  use refusal <- decode.field(3, decode.optional(decode.string))
+  use origin <- decode.field(4, decode.optional(decode.string))
+  use root <- decode.field(5, decode.optional(decode.string))
+  let outcome = case answer, refusal {
+    Some(answer), None -> Ok(backend.WasApplied(answer))
+    None, Some(refusal) -> Ok(backend.WasRefused(refusal))
+    _, _ -> Error(Nil)
+  }
+  case outcome {
+    Ok(outcome) ->
+      source_decoded(origin, root, fn(source) {
+        Record(id:, digest:, outcome:, source:)
+      })
+    Error(Nil) ->
+      decode.failure(
+        Record(id, digest, backend.WasRefused(""), backend.Direct("")),
+        "a record's outcome",
+      )
   }
 }
 
@@ -1868,28 +1886,39 @@ pub fn snapshot(
   let fail = fn(error) { StoreDown(describe(error)) }
   use records <- result.try(
     pog.query(
-      "SELECT id, digest, refusal, origin, root FROM "
+      "SELECT id, "
+      <> record_columns
+      <> " FROM "
       <> table(store.schema, "canton_records")
       <> " WHERE partition = $1",
     )
     |> pog.parameter(p)
     |> pog.returning({
       use id <- decode.field(0, decode.string)
-      use digest <- decode.field(1, decode.string)
-      use refusal <- decode.field(2, decode.optional(decode.string))
-      use origin <- decode.field(3, decode.optional(decode.string))
-      use root <- decode.field(4, decode.optional(decode.string))
-      source_decoded(origin, root, fn(source) { #(id, digest, refusal, source) })
+      case contract.id_from_key(id) {
+        Ok(id) -> record_decoder(id) |> decode.map(fn(record) { #(id, record) })
+        Error(Nil) ->
+          decode.failure(
+            #(
+              contract.id(id),
+              Record(
+                contract.id(id),
+                "",
+                backend.WasRefused(""),
+                backend.Direct(""),
+              ),
+            ),
+            "a record's id",
+          )
+      }
     })
     |> pog.execute(store.connection)
     |> result.map_error(fail)
-    |> result.try(fn(returned) {
-      list.sort(returned.rows, fn(a, b) { string.compare(a.0, b.0) })
-      |> list.try_map(fn(row) {
-        contract.id_from_key(row.0)
-        |> result.map(fn(id) { Record(id, row.1, outcome_of(row.2), row.3) })
-        |> result.replace_error(StoreDown("a record's id did not decode"))
+    |> result.map(fn(returned) {
+      list.sort(returned.rows, fn(a, b) {
+        string.compare(contract.id_key(a.0), contract.id_key(b.0))
       })
+      |> list.map(fn(row) { row.1 })
     }),
   )
   use lines <- result.try(

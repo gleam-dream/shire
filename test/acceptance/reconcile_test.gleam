@@ -26,8 +26,8 @@ import support/rig
 /// One order of 30 issued, posted, told; the reconciliation clean.
 fn one_issued(rig: rig.Rig) -> App {
   let s = app.new(rig)
-  assert app.set_limit(s, "cu", 100) == Applied
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.set_limit(s, "cu", 100) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   clean(s, ["i1"])
   s
@@ -120,8 +120,8 @@ pub fn a_second_authorization_outside_is_caught_test() {
 pub fn an_order_waiting_with_no_deadline_is_caught_test() {
   use rig <- rig.each
   let s = app.new(rig)
-  assert app.set_limit(s, "cu", 500) == Applied
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.set_limit(s, "cu", 500) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   let late =
     contract.inbox_commands(order.inbox()).encode(order.Late("i1", "person"))

@@ -10,7 +10,6 @@ import canton/storage.{type Storage}
 import gleam/int
 import gleam/string
 import gleam/time/duration.{type Duration}
-import support/codecs
 import support/holds
 
 pub type State {
@@ -52,8 +51,9 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.order) },
-    answers: codecs.nothing(),
-    refusals: Codec(encode: fn(_) { "already-started" }, decode: fn(text) {
+  )
+  |> contract.refusing(
+    with: Codec(encode: fn(_) { "already-started" }, decode: fn(text) {
       case text {
         "already-started" -> Ok(AlreadyStarted)
         _ -> Error(DecodeError("not a refusal: " <> text))
@@ -141,12 +141,12 @@ pub fn initial() -> State {
 /// The orders, hearing what the holds answer.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_answer(holds.inbox(), fn(partition, _asked, came) {
         Answered(contract.partition_text(partition), came)
@@ -159,12 +159,12 @@ pub fn definition(
 /// them is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [],
   )
 }
@@ -173,12 +173,12 @@ pub fn deaf(
 /// "elsewhere": an answer must come back to the partition that asked.
 pub fn misrouted(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
         Answered("elsewhere", came)

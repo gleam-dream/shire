@@ -35,9 +35,9 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: rig.term(),
     key: fn(command: Command) { contract.partition(command.customer) },
-    answers: rig.term(),
-    refusals: rig.term(),
   )
+  |> contract.answering(with: rig.term())
+  |> contract.refusing(with: rig.term())
 }
 
 pub fn initial() -> State {
@@ -71,7 +71,7 @@ fn evolve(state: State, change: Change) -> State {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,

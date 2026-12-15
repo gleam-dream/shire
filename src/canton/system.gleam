@@ -63,7 +63,8 @@ pub opaque type Plan(origin) {
 }
 
 /// A context of a plan, with the author's types erased to what a system
-/// needs.
+/// needs: an answer is only whether it applied, and a refusal is as its
+/// codec writes it.
 type Member {
   Member(
     /// Unique to the `add` that made this member: what a handle names.
@@ -74,13 +75,13 @@ type Member {
     /// Run a fact it hears, of the body given, as its command under the
     /// id given, as having come of the root given. The answer's refusal is
     /// as its codec writes it.
-    hear: fn(Backend, Id, Fact, String, Root) -> Answer(String),
+    hear: fn(Backend, Id, Fact, String, Root) -> Answer(Nil, String),
     /// The partition a fact it hears, of the body given, is its command
     /// of; nothing if the fact does not become a command.
     heard_in: fn(Fact, String) -> Result(Partition, Nil),
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
-    take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(String),
+    take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(Nil, String),
     /// Run the answer to an ask of the inbox given (its context and
     /// version) as the command its hearing makes of it, under the id
     /// given: of the partition that asked, what it asked, and what came
@@ -93,7 +94,7 @@ type Member {
       String,
       Result(String, String),
       Root,
-    ) -> Answer(String),
+    ) -> Answer(Nil, String),
     /// The inboxes, each at its version, whose answers it hears, in the
     /// order its definition lists them.
     answers: List(#(Name, Int)),
@@ -112,9 +113,9 @@ type Member {
       String,
       Result(String, Uncertain),
       Root,
-    ) -> Answer(String),
+    ) -> Answer(Nil, String),
     /// Fire one of its timers under the id given.
-    fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
+    fire: fn(Backend, TimerId, Id) -> turn.Fired(Nil, String),
   )
 }
 
@@ -124,8 +125,8 @@ type Fact {
 }
 
 /// A handle on a context added to a plan, to get it once the system starts.
-pub opaque type Handle(state, command, refusal) {
-  Handle(slot: Int, name: Name, rules: Rules(state, command, refusal))
+pub opaque type Handle(state, command, answer, refusal) {
+  Handle(slot: Int, name: Name, rules: Rules(state, command, answer, refusal))
 }
 
 /// A started system: its contexts on one backend, who performs the
@@ -201,9 +202,9 @@ pub fn performs(
 }
 
 /// A started context, sent commands with origins of the system's type.
-pub opaque type Context(state, command, refusal, origin) {
+pub opaque type Context(state, command, answer, refusal, origin) {
   Context(
-    rules: Rules(state, command, refusal),
+    rules: Rules(state, command, answer, refusal),
     backend: Backend,
     origins: Codec(origin),
   )
@@ -300,8 +301,8 @@ pub fn system(origins origins: Codec(origin)) -> Plan(origin) {
 /// started from this plan or from a plan grown from it.
 pub fn add(
   plan: Plan(origin),
-  definition: Definition(state, command, refusal),
-) -> #(Plan(origin), Handle(state, command, refusal)) {
+  definition: Definition(state, command, answer, refusal),
+) -> #(Plan(origin), Handle(state, command, answer, refusal)) {
   let slot = unique()
   let name = canton.definition_name(definition)
   let heard =
@@ -442,13 +443,14 @@ const no_performer = "nobody performs this outside"
 
 const no_hearing = "the context has no hearing for this fact"
 
-/// An answer, with its refusal as `codec` writes it.
+/// An answer, erased to whether it applied, with its refusal as `codec`
+/// writes it.
 fn written_with(
-  answer: Answer(refusal),
+  answer: Answer(answer, refusal),
   codec: Codec(refusal),
-) -> Answer(String) {
+) -> Answer(Nil, String) {
   case answer {
-    Applied -> Applied
+    Applied(_) -> Applied(Nil)
     Conflict -> Conflict
     NotWritten(why) -> NotWritten(why)
     Unknown(reason) -> Unknown(reason)
@@ -701,8 +703,8 @@ fn nanoseconds(duration: Duration) -> Int {
 /// context it never checked.
 pub fn get(
   system: System(origin),
-  handle: Handle(state, command, refusal),
-) -> Result(Context(state, command, refusal, origin), GetError) {
+  handle: Handle(state, command, answer, refusal),
+) -> Result(Context(state, command, answer, refusal, origin), GetError) {
   case list.any(system.members, fn(member) { member.slot == handle.slot }) {
     True ->
       Ok(Context(
@@ -720,11 +722,11 @@ pub fn get(
 /// again answers from its record, whatever origin is sent with the
 /// repeat: the origin is not part of the command's content.
 pub fn send(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   id: Id,
   origin: origin,
   command: command,
-) -> Answer(refusal) {
+) -> Answer(answer, refusal) {
   case rescue(fn() { ctx.origins.encode(origin) }) {
     Error(reason) -> NotWritten(Crashed(reason))
     Ok(origin) ->
@@ -734,7 +736,7 @@ pub fn send(
 
 /// A query: the partition's state as committed, outside any turn.
 pub fn read(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   partition: Partition,
 ) -> Result(state, LoadError) {
   turn.read(ctx.backend, ctx.rules, partition)
@@ -750,7 +752,7 @@ pub type Armed(command) {
 /// commands as written: what a workflow run waits on, and until when. A
 /// timer disarmed, fired or skipped is not armed.
 pub fn armed(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   partition: Partition,
 ) -> Result(List(Armed(command)), LoadError) {
   case ctx.backend.contents(ctx.rules.name, Some(partition)) {
@@ -1102,12 +1104,13 @@ fn call_outside(
   outside: String,
   input: String,
   root: Root,
-) -> Answer(String) {
+) -> Answer(Nil, String) {
   let id = id_of(work)
   let recorded = fn(otherwise) {
     case system.backend.recorded(call.of, call.partition, id) {
       Error(failure) -> answer_of_failure(failure)
-      Ok(Some(backend.Record(outcome: backend.WasApplied, ..))) -> Applied
+      Ok(Some(backend.Record(outcome: backend.WasApplied(_), ..))) ->
+        Applied(Nil)
       Ok(Some(backend.Record(outcome: backend.WasRefused(refusal), ..))) ->
         Refused(refusal)
       Ok(None) -> otherwise()
@@ -1141,7 +1144,7 @@ fn call_outside(
 }
 
 /// The answer a turn gives when the store fails it.
-fn answer_of_failure(failure: Failure) -> Answer(String) {
+fn answer_of_failure(failure: Failure) -> Answer(Nil, String) {
   case failure {
     backend.LockNotTaken -> NotWritten(Busy)
     backend.StoreDown(_) -> NotWritten(Unavailable)
@@ -1205,13 +1208,13 @@ type Disposition {
 /// an outcome. A Conflict on an ask's delivery means its id was recorded
 /// before, by the turn that first answered it.
 fn disposition(
-  answer: Answer(String),
+  answer: Answer(Nil, String),
   owed owed: Bool,
   counted counted: Int,
   max_attempts max_attempts: Int,
 ) -> Disposition {
   case answer {
-    Applied -> Settle
+    Applied(_) -> Settle
     Refused(_) | Conflict if owed -> Settle
     Refused(refusal) -> Park(work.Refused(refusal))
     Conflict -> Park(work.Conflict)
@@ -1232,7 +1235,7 @@ fn conclude(
   system: System(origin),
   work: Work,
   track: Option(Track),
-  answer: Answer(String),
+  answer: Answer(Nil, String),
   owed: Bool,
   settle: fn() -> Result(Nil, Failure),
 ) -> Done {
@@ -1477,7 +1480,7 @@ fn settle_from(
 /// partition it belongs to, if its key does not crash.
 @internal
 pub fn address(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
   #(
@@ -1586,9 +1589,9 @@ pub type Unseen {
 /// `system.read` for their states, `system.armed` for their timers, or any
 /// read of the same shape.
 pub fn view(
-  of ctx: Context(state, command, refusal, origin),
+  of ctx: Context(state, command, answer, refusal, origin),
   partitions partitions: List(Partition),
-  by read: fn(Context(state, command, refusal, origin), Partition) ->
+  by read: fn(Context(state, command, answer, refusal, origin), Partition) ->
     Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {
   View(look: fn() {

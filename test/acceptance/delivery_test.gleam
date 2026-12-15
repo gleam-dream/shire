@@ -26,7 +26,7 @@ import pog
 import support/rig
 
 fn limited(s: App, limit: Int) -> Nil {
-  assert app.set_limit(s, "cu", limit) == Applied
+  assert app.set_limit(s, "cu", limit) == Applied(Nil)
   Nil
 }
 
@@ -56,12 +56,12 @@ pub fn a_duplicate_command_is_one_order_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   assert app.open(s, "i1", "cu", 151) == Conflict
   app.settle(s)
-  assert app.approve(s, "i1") == Applied
-  assert app.approve(s, "i1") == Applied
+  assert app.approve(s, "i1") == Applied(Nil)
+  assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
@@ -74,8 +74,8 @@ pub fn a_duplicate_command_is_one_order_test() {
 pub fn the_same_id_with_other_content_is_a_conflict_test() {
   use rig <- rig.each
   let s = app.new(rig)
-  assert app.set_limit_as(s, "l", "cu", 100) == Applied
-  assert app.set_limit_as(s, "l", "cu", 100) == Applied
+  assert app.set_limit_as(s, "l", "cu", 100) == Applied(Nil)
+  assert app.set_limit_as(s, "l", "cu", 100) == Applied(Nil)
   assert app.set_limit_as(s, "l", "cu", 50) == Conflict
   assert app.credit(s, "cu").limit == 100
 }
@@ -89,7 +89,7 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 35) == Applied
+  assert app.open(s, "i1", "cu", 35) == Applied(Nil)
   app.settle(s)
   app.say_issued(s, "again", order_fact("i1", 35))
   app.settle(s)
@@ -138,7 +138,7 @@ pub fn a_line_whose_content_does_not_match_its_id_is_parked_test() {
   use pool <- rig.on_postgres
   let s = app.on_pool(pool)
   let key = "tamper" <> int.to_string(expect.unique())
-  assert app.open(s, key, "cu", 10) == Applied
+  assert app.open(s, key, "cu", 10) == Applied(Nil)
   // The ask for a number of series A now asks for one of series B.
   let changed = rig.term().encode(numbers.Take("B", key))
   let assert Ok(_) =
@@ -174,7 +174,7 @@ pub fn a_lost_commit_is_unknown_and_asking_again_is_one_order_test() {
   let through = app.on(s, faulty)
   simulation.inject(hand, [fault])
   let assert Unknown(_) = app.open(through, "i1", "cu", 30)
-  assert app.open(through, "i1", "cu", 30) == Applied
+  assert app.open(through, "i1", "cu", 30) == Applied(Nil)
   simulation.close(hand)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
@@ -195,7 +195,7 @@ pub fn the_store_down_is_never_a_no_test() {
   simulation.inject(hand, [simulation.RefuseTurn(busy: False)])
   let assert NotWritten(canton.Unavailable) =
     app.set_limit_as(through, "l2", "cu", 200)
-  assert app.set_limit_as(through, "l2", "cu", 200) == Applied
+  assert app.set_limit_as(through, "l2", "cu", 200) == Applied(Nil)
   simulation.close(hand)
   assert app.credit(s, "cu").limit == 200
 }
@@ -216,7 +216,7 @@ pub fn a_crash_before_the_commit_keeps_nothing_test() {
   switch.set(s.tag, "orders", "i1", switch.Up)
   let s = app.restart(s)
   assert app.order(s, "i1") == order.New
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.next_number(s) == 2
@@ -230,9 +230,9 @@ pub fn a_crash_after_the_commit_loses_nothing_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   let s = app.restart(s)
-  assert app.open(s, "i1", "cu", 30) == Applied
+  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 30
@@ -248,7 +248,7 @@ pub fn a_crash_mid_flight_loses_and_doubles_nothing_test() {
   limited(s, 1000)
   let orders = names("i", 5)
   list.each(orders, fn(i) {
-    assert app.open(s, i, "cu", 10) == Applied
+    assert app.open(s, i, "cu", 10) == Applied(Nil)
   })
   switch.set(s.tag, "ledger", "*", switch.Hangs)
   assert app.settle_until_hang(s)
@@ -289,7 +289,7 @@ pub fn a_repeated_failure_is_parked_after_its_tries_and_retried_test() {
   switch.set(s.tag, "credit", "cu", switch.Broken)
   let assert NotWritten(canton.Undecodable(why)) = app.set_limit(s, "cu", 200)
   assert string.contains(why, "does not decode")
-  assert app.open(s, "i1", "cu", 10) == Applied
+  assert app.open(s, "i1", "cu", 10) == Applied(Nil)
   settle_for(s, 8)
   let assert [held] = app.parked(s, "")
   let assert work.NotWritten(canton.Undecodable(_)) = held.why
@@ -310,7 +310,7 @@ pub fn skipping_an_ask_answers_its_sender_with_a_refusal_test() {
   let s = app.new(rig)
   limited(s, 100)
   switch.set(s.tag, "credit", "cu", switch.Broken)
-  assert app.open(s, "i1", "cu", 10) == Applied
+  assert app.open(s, "i1", "cu", 10) == Applied(Nil)
   settle_for(s, 8)
   let assert [held] = app.parked(s, "")
   switch.set(s.tag, "credit", "cu", switch.Up)
@@ -350,7 +350,7 @@ pub fn a_reply_nobody_asked_for_is_parked_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 500)
-  assert app.open(s, "i1", "cu", 150) == Applied
+  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   forge_reply(s)
   app.settle(s)
@@ -360,7 +360,7 @@ pub fn a_reply_nobody_asked_for_is_parked_test() {
   let assert Ok(Nil) =
     system.skip(s.system, held.work, by: "ana", because: "forged")
   assert app.parked(s, "") == []
-  assert app.approve(s, "i1") == Applied
+  assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   // The forged answer is still an answer without its ask: the
@@ -397,7 +397,7 @@ pub fn a_receiver_that_is_down_is_waited_for_never_parked_test() {
   let s = app.new(rig)
   limited(s, 100)
   switch.set(s.tag, "credit", "cu", switch.Down)
-  assert app.open(s, "i1", "cu", 10) == Applied
+  assert app.open(s, "i1", "cu", 10) == Applied(Nil)
   settle_for(s, 8)
   assert app.parked(s, "") == []
   let report = app.reconcile(s, app.scope(s, ["A"], [], ["i1"]))
@@ -419,7 +419,7 @@ pub fn whatever_delivers_comes_back_however_often_it_is_killed_test() {
   use rig <- rig.each
   let s = app.new(rig)
   limited(s, 100)
-  assert app.open(s, "i1", "cu", 10) == Applied
+  assert app.open(s, "i1", "cu", 10) == Applied(Nil)
   let contexts = [
     "numbers",
     "credit",
@@ -482,7 +482,7 @@ pub fn the_flow_recovers_after_its_pool_dies_test() {
     let _ = wait_ready(pool, 100)
     Nil
   })
-  assert eventually(fn() { app.open(s, "i1", "cu", 10) == Applied }, 50)
+  assert eventually(fn() { app.open(s, "i1", "cu", 10) == Applied(Nil) }, 50)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 10
@@ -542,9 +542,9 @@ pub fn two_copies_lose_no_update_test() {
   // An answer that is not a decision is asked again with the same id.
   list.each(heard, fn(pair) {
     case pair.1 {
-      Applied -> Nil
+      Applied(Nil) -> Nil
       _ -> {
-        assert app.open(s, pair.0, "cu", 1) == Applied
+        assert app.open(s, pair.0, "cu", 1) == Applied(Nil)
       }
     }
   })

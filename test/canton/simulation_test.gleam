@@ -74,7 +74,7 @@ fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
 
 /// The states of `partitions` of a context.
 fn states(
-  ctx: Context(state, command, refusal, origin),
+  ctx: Context(state, command, answer, refusal, origin),
   keys: List(String),
 ) -> system.View(List(#(Partition, state))) {
   system.view(of: ctx, partitions: parts(keys), by: system.read)

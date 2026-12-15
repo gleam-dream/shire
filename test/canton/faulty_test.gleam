@@ -30,9 +30,21 @@ type World {
     inner: Backend,
     clock: memory.Clock,
     faulty: simulation.Faulty,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
-    notices: Context(notices.State, notices.Command, notices.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
+    notices: Context(
+      notices.State,
+      notices.Command,
+      Nil,
+      notices.Refusal,
+      Origin,
+    ),
     mailed: process.Subject(String),
   )
 }
@@ -112,7 +124,7 @@ pub fn a_lost_reply_commits_and_answers_unknown_test() {
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert simulation.injected(world.faulty) == []
 }
 
@@ -130,14 +142,14 @@ pub fn a_lost_commit_writes_nothing_and_answers_unknown_test() {
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert system.send(
       world.tabs,
       contract.id("o1"),
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert system.read(world.tabs, contract.partition("t1"))
     == Ok(tabs.Tab(open: True, total: 0))
 }
@@ -150,14 +162,14 @@ pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert system.send(
       world.tabs,
       contract.id("a1"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   let fact =
     Deliver(
       contract.name("counter"),
@@ -205,14 +217,14 @@ pub fn a_crash_between_a_turn_and_its_bookkeeping_delivers_again_once_test() {
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert system.send(
       world.tabs,
       contract.id("a1"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   let fact =
     Deliver(
       contract.name("counter"),
@@ -245,7 +257,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       origin.a_test(),
       notices.Send("n1", "hi"),
     )
-    == Applied
+    == Applied(Nil)
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [AnswerUncertain])
@@ -259,7 +271,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       origin.a_test(),
       notices.Send("n2", "hi"),
     )
-    == Applied
+    == Applied(Nil)
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n2"), 1))
   simulation.inject(world.faulty, [PerformTwice])
@@ -278,7 +290,7 @@ pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
       origin.a_test(),
       notices.Send("n1", "hi"),
     )
-    == Applied
+    == Applied(Nil)
   let call =
     Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [CrashAfterPerforming])
@@ -305,7 +317,7 @@ pub fn a_fault_not_injected_is_dropped_test() {
       origin.a_test(),
       tabs.Open("t1"),
     )
-    == Applied
+    == Applied(Nil)
   listing.settle(world.system)
   assert simulation.injected(world.faulty) == []
 }

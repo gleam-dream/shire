@@ -29,8 +29,13 @@ fn t0() {
 type Plan {
   Plan(
     plan: system.Plan(Origin),
-    orders: system.Handle(orders.State, orders.Command, orders.Refusal),
-    holds: system.Handle(holds.State, holds.Command, holds.Refusal),
+    orders: system.Handle(orders.State, orders.Command, Nil, orders.Refusal),
+    holds: system.Handle(
+      holds.State,
+      holds.Command,
+      holds.Answer,
+      holds.Refusal,
+    ),
   )
 }
 
@@ -41,8 +46,14 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    orders: Context(orders.State, orders.Command, orders.Refusal, Origin),
-    holds: Context(holds.State, holds.Command, holds.Refusal, Origin),
+    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    holds: Context(
+      holds.State,
+      holds.Command,
+      holds.Answer,
+      holds.Refusal,
+      Origin,
+    ),
   )
 }
 
@@ -83,7 +94,7 @@ fn world(rig: Rig) -> World {
       origin.a_test(),
       holds.SetLimit("a", 100),
     )
-    == Applied
+    == Applied(holds.Done)
   world
 }
 
@@ -94,7 +105,7 @@ fn start(world: World, order: String, amount: Int) -> Nil {
       origin.a_test(),
       orders.Start(order, "a", amount),
     )
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -207,7 +218,7 @@ pub fn the_same_command_sent_directly_writes_no_answer_test() {
       origin.a_test(),
       holds.Place("a", "h1", 30),
     )
-    == Applied
+    == Applied(holds.HoldPlaced("h1", 30))
   assert system.send(
       world.holds,
       contract.id("p2"),
@@ -218,8 +229,8 @@ pub fn the_same_command_sent_directly_writes_no_answer_test() {
   assert holds_lines(world) == []
   assert recorded(world)
     == [
-      #(contract.id("limit"), WasApplied),
-      #(contract.id("p1"), WasApplied),
+      #(contract.id("limit"), WasApplied("done")),
+      #(contract.id("p1"), WasApplied("hold-placed|h1|30")),
       #(contract.id("p2"), WasRefused("over-limit|70")),
     ]
 }
@@ -296,7 +307,7 @@ pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
       origin.a_test(),
       orders.Start("o1", "a", 30),
     )
-    == Applied
+    == Applied(Nil)
   assert listing.pending(started) == []
   assert listing.unrouted(started)
     == [system.AskUnread(ask_line("o1"), to: holds.name())]
@@ -381,7 +392,7 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
           record: backend.Record(
             cause,
             "d",
-            WasApplied,
+            WasApplied(""),
             backend.Direct("a forger|it forges"),
           ),
           lines: [Line(cause:, message:)],
@@ -464,7 +475,7 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
       origin.a_test(),
       holds.SetLimit("a", 100),
     )
-    == Applied
+    == Applied(holds.Done)
   start(world, "o1", 30)
   assert system.perform(world.system, ask("o1")) == Settled
   let assert system.Retrying(work.NotWritten(Crashed(_)), _) =

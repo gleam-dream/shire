@@ -7,7 +7,6 @@ import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/string
-import support/codecs
 import support/tabs
 
 pub type Command {
@@ -28,9 +27,8 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 pub fn commands() -> Codec(Command) {
@@ -98,12 +96,12 @@ pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
   storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Refusal) {
+) -> canton.Definition(List(Int), Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [canton.on_fact(topic, fn(fact) { Take(fact.0, fact.1) })],
   )
 }

@@ -9,7 +9,6 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
-import support/codecs
 import support/ledger
 
 pub type Tab {
@@ -54,9 +53,8 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 pub fn added(name: String) -> Topic(#(String, Int)) {
@@ -193,7 +191,7 @@ pub fn evolve(tab: Tab, change: Change) -> Tab {
 pub fn definition(
   name: String,
   storage: Storage(Tab, Command, Change),
-) -> canton.Definition(Tab, Command, Refusal) {
+) -> canton.Definition(Tab, Command, Nil, Refusal) {
   hearing(name, storage, [])
 }
 
@@ -203,12 +201,12 @@ pub fn hearing(
   name: String,
   storage: Storage(Tab, Command, Change),
   sources: List(String),
-) -> canton.Definition(Tab, Command, Refusal) {
+) -> canton.Definition(Tab, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: list.map(sources, fn(source) {
       canton.on_fact(added(source), fn(fact) { Add(fact.0, fact.1) })
     }),

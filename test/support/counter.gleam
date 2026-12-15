@@ -10,7 +10,6 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
-import support/codecs
 import support/tabs
 
 pub type State {
@@ -38,9 +37,8 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
-    answers: codecs.nothing(),
-    refusals: refusals(),
   )
+  |> contract.refusing(with: refusals())
 }
 
 /// How many amounts the counter named `name` has counted for a tab.
@@ -139,12 +137,12 @@ pub fn definition(
   name: String,
   source: String,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Refusal) {
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(name),
     storage:,
     accepts: inbox(name),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_fact(tabs.added(source), fn(fact) { Count(fact.0, fact.1) }),
     ],

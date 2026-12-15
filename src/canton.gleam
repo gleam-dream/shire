@@ -121,9 +121,11 @@ pub fn call(outside: Outside(input, output), input: input) -> Effect(command) {
 }
 
 /// What a context answers for one command sent to it.
-pub type Answer(refusal) {
-  /// Applied: its changes, its effects and its record are written.
-  Applied
+pub type Answer(answer, refusal) {
+  /// Applied: its changes, its effects and its record are written, with
+  /// its answer, so the same id answers the same again. Whoever sent it
+  /// hears this answer, and so does whoever asked it.
+  Applied(answer: answer)
   /// Refused by the rules; the refusal is recorded, so the same id answers
   /// the same refusal again.
   Refused(refusal)
@@ -164,27 +166,28 @@ pub type NotWritten {
 /// A context as defined, before it is started: its rules, its storage, the
 /// inbox it accepts commands through (which names it), what it answers an
 /// accepted command with, and what it hears from others.
-pub opaque type Definition(state, command, refusal) {
+pub opaque type Definition(state, command, answer, refusal) {
   Definition(
     name: Name,
     version: Int,
     hears: List(Hearing(command)),
-    rules: rules.Rules(state, command, refusal),
+    rules: rules.Rules(state, command, answer, refusal),
   )
 }
 
 /// Define a context. Its name is its inbox's. `answer` is what an accepted
-/// command answers whoever asked it: a pure function of the command and the
-/// changes it was accepted with, sent only when someone asked. A refusal
-/// reaches an asker as the same typed refusal a direct caller gets.
+/// command answers: a pure function of the command and the changes it was
+/// accepted with, recorded with the command and heard alike by whoever sent
+/// it and whoever asked it. A refusal reaches an asker as the same typed
+/// refusal a direct caller gets. A context whose inbox answers nothing
+/// (`Nil`) answers with `no_answer`.
 pub fn context(
   decider decider: Decider(state, command, change, refusal),
   storage storage: Storage(state, command, change),
   accepts accepts: Inbox(command, answer, refusal),
   answer answer: fn(command, List(change)) -> answer,
   hears hears: List(Hearing(command)),
-) -> Definition(state, command, refusal) {
-  let answers = contract.inbox_answers(accepts)
+) -> Definition(state, command, answer, refusal) {
   let decide = fn(state, command) {
     case decider.decide(state, command) {
       Defer(reason) -> rules.Deferred(reason)
@@ -198,7 +201,7 @@ pub fn context(
             storage.save(turn, state, changes)
           },
           effects: list.map(effects, effect_data),
-          answer: fn() { answers.encode(answer(command, changes)) },
+          answer: fn() { answer(command, changes) },
         )
     }
   }
@@ -208,6 +211,7 @@ pub fn context(
       name:,
       commands: contract.inbox_commands(accepts),
       key: contract.inbox_key(accepts),
+      answers: contract.inbox_answers(accepts),
       refusals: contract.inbox_refusals(accepts),
       load: storage.load,
       decide:,
@@ -227,10 +231,15 @@ pub fn context(
   Definition(name:, version: contract.inbox_version(accepts), hears:, rules:)
 }
 
+/// The answer of a context whose inbox answers nothing.
+pub fn no_answer(_command: command, _changes: List(change)) -> Nil {
+  Nil
+}
+
 /// Internal: a definition's name.
 @internal
 pub fn definition_name(
-  definition: Definition(state, command, refusal),
+  definition: Definition(state, command, answer, refusal),
 ) -> Name {
   definition.name
 }
@@ -239,7 +248,7 @@ pub fn definition_name(
 /// through.
 @internal
 pub fn definition_version(
-  definition: Definition(state, command, refusal),
+  definition: Definition(state, command, answer, refusal),
 ) -> Int {
   definition.version
 }
@@ -247,7 +256,7 @@ pub fn definition_version(
 /// Internal: what a definition hears, as the library reads it.
 @internal
 pub fn definition_hears(
-  definition: Definition(state, command, refusal),
+  definition: Definition(state, command, answer, refusal),
 ) -> List(rules.Hearing(command)) {
   list.map(definition.hears, fn(hearing) { hearing.data })
 }
@@ -255,8 +264,8 @@ pub fn definition_hears(
 /// Internal: a definition's rules, as the turn runs them.
 @internal
 pub fn definition_rules(
-  definition: Definition(state, command, refusal),
-) -> rules.Rules(state, command, refusal) {
+  definition: Definition(state, command, answer, refusal),
+) -> rules.Rules(state, command, answer, refusal) {
   definition.rules
 }
 

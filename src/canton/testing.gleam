@@ -131,7 +131,7 @@ fn one(
                     record: Record(
                       id: contract.id("canton/testing " <> int.to_string(at)),
                       digest: "",
-                      outcome: backend.WasApplied,
+                      outcome: backend.WasApplied(""),
                       source: backend.Direct(""),
                     ),
                     lines: [],

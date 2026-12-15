@@ -13,7 +13,6 @@ import canton/workflow.{type Next, type Run, End, Wait, Workflow}
 import gleam/int
 import gleam/string
 import gleam/time/duration
-import support/codecs
 import support/holds
 
 pub type State {
@@ -49,8 +48,9 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.order) },
-    answers: codecs.nothing(),
-    refusals: Codec(
+  )
+  |> contract.refusing(
+    with: Codec(
       encode: fn(refusal) {
         case refusal {
           AlreadyStarted -> "already-started"
@@ -168,12 +168,12 @@ pub fn initial() -> Run(State, Command) {
 
 pub fn definition(
   storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Refusal) {
+) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
-    answer: codecs.no_answer,
+    answer: canton.no_answer,
     hears: [
       canton.on_answer(holds.inbox(), fn(partition, _asked, came) {
         Answered(contract.partition_text(partition), came)

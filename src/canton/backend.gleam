@@ -254,7 +254,8 @@ pub fn root_of(context: Name, partition: Partition, record: Record) -> Root {
 
 /// A recorded outcome.
 pub type Outcome {
-  WasApplied
+  /// Applied, with its answer as its codec wrote it.
+  WasApplied(answer: String)
   /// Refused, with the refusal as its codec wrote it.
   WasRefused(refusal: String)
 }

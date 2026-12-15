@@ -23,8 +23,14 @@ type World {
     system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
   )
 }
 
@@ -58,7 +64,7 @@ fn world(rig: Rig) -> World {
 
 fn send(world: World, id: String, command: tabs.Command) -> Nil {
   assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
-    == Applied
+    == Applied(Nil)
   Nil
 }
 
@@ -185,7 +191,7 @@ pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
       origin.a_test(),
       counter.Summarize("t1"),
     )
-    == Applied
+    == Applied(Nil)
   assert summarized(world).summarized == 1
   assert system.perform(world.system, fire) == Settled
   assert system.perform(world.system, fire) == Stale
@@ -206,7 +212,7 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
       origin.a_test(),
       counter.Summarize("t1"),
     )
-    == Applied
+    == Applied(Nil)
   let before = summarized(world)
   memory.advance(world.clock, by: duration.hours(3))
   assert system.perform(world.system, summary(1)) == Settled
@@ -255,8 +261,8 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)
   let send = fn(id, command) {
-    assert system.send(limits, contract.id(id), origin.a_test(), command)
-      == Applied
+    let assert Applied(_) =
+      system.send(limits, contract.id(id), origin.a_test(), command)
   }
   send("c1", holds.SetLimit("a", 100))
   send("c2", holds.Place("a", "h1", 10))

@@ -73,21 +73,21 @@ pub fn a_tell_reaches_the_context_it_addresses_once_test() {
   use rig <- rig.each()
   let #(started, tabs, entries) = start(rig, ["ledger"])
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c2"),
       origin.a_test(),
       tabs.Add("t1", 5),
     )
-    == Applied
+    == Applied(Nil)
   assert system.send(
       tabs,
       contract.id("c3"),
       origin.a_test(),
       tabs.Add("t1", 6),
     )
-    == Applied
+    == Applied(Nil)
   // One partition: its tells go in order, the first one first.
   assert read_by(started, "ledger") == [to("ledger", "t1", 1)]
   assert system.perform(started, to("ledger", "t1", 1)) == Settled
@@ -107,7 +107,7 @@ pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
         origin.a_test(),
         tabs.Copy("t1", to, entry),
       )
-      == Applied
+      == Applied(Nil)
   }
   copy("c1", "x", "bad")
   copy("c2", "y", "a")
@@ -135,7 +135,7 @@ pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test(
         origin.a_test(),
         tabs.Copy("t1", to, entry),
       )
-      == Applied
+      == Applied(Nil)
   }
   copy("c1", "nowhere", "a")
   copy("c2", "y", "b")

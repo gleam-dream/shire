@@ -39,10 +39,10 @@ fn t0() {
 type Plan {
   Plan(
     plan: system.Plan(Origin),
-    tabs: system.Handle(tabs.Tab, tabs.Command, tabs.Refusal),
-    counter: system.Handle(counter.State, counter.Command, counter.Refusal),
-    gate: system.Handle(gate.State, gate.Command, gate.Refusal),
-    picky: system.Handle(List(Int), picky.Command, picky.Refusal),
+    tabs: system.Handle(tabs.Tab, tabs.Command, Nil, tabs.Refusal),
+    counter: system.Handle(counter.State, counter.Command, Nil, counter.Refusal),
+    gate: system.Handle(gate.State, gate.Command, Nil, gate.Refusal),
+    picky: system.Handle(List(Int), picky.Command, Nil, picky.Refusal),
   )
 }
 
@@ -93,10 +93,16 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Refusal, Origin),
-    counter: Context(counter.State, counter.Command, counter.Refusal, Origin),
-    gate: Context(gate.State, gate.Command, gate.Refusal, Origin),
-    picky: Context(List(Int), picky.Command, picky.Refusal, Origin),
+    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    counter: Context(
+      counter.State,
+      counter.Command,
+      Nil,
+      counter.Refusal,
+      Origin,
+    ),
+    gate: Context(gate.State, gate.Command, Nil, gate.Refusal, Origin),
+    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
   )
 }
 
@@ -131,7 +137,7 @@ fn world(rig: Rig, max_attempts: Int, amounts: List(#(String, Int))) -> World {
   let world = on(rig, plan(rig), rig.backend(rig, clock), clock, max_attempts)
   let send = fn(id, command) {
     assert system.send(world.tabs, contract.id(id), origin.a_test(), command)
-      == Applied
+      == Applied(Nil)
   }
   send("open-t1", tabs.Open("t1"))
   send("open-t2", tabs.Open("t2"))
@@ -239,7 +245,7 @@ pub fn an_id_used_for_other_content_parks_at_once_test() {
       origin.a_test(),
       picky.Take("t1", 1),
     )
-    == Applied
+    == Applied(Nil)
   assert system.perform(world.system, work) == Parked(work.Conflict)
 }
 
@@ -413,7 +419,7 @@ fn arm(world: World, command: String) -> Work {
           record: Record(
             cause,
             "d",
-            WasApplied,
+            WasApplied(""),
             backend.Direct("a test|it arms"),
           ),
           lines: [],
