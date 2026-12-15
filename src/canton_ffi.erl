@@ -1,0 +1,39 @@
+-module(canton_ffi).
+-export([identity/1, rescue/1, digest/1, unique/0, new_cell/1, cell_get/1,
+         cell_set/2, memory_turn/1, memory_backend/1]).
+
+%% A value as another type: used only where the library itself put the
+%% value in under the type it is read back as.
+identity(Value) -> Value.
+
+%% Run Fun; a crash of any class comes back as {error, Text}.
+rescue(Fun) ->
+    try {ok, Fun()}
+    catch Class:Reason ->
+        {error, unicode:characters_to_binary(
+                  io_lib:format("~p: ~0p", [Class, Reason]))}
+    end.
+
+%% The hex SHA-256 of a text.
+digest(Text) ->
+    binary:encode_hex(crypto:hash(sha256, Text), lowercase).
+
+%% An integer unique within this node.
+unique() -> erlang:unique_integer([positive]).
+
+%% A mutable integer cell, without a process.
+new_cell(Value) ->
+    Cell = atomics:new(1, [{signed, true}]),
+    atomics:put(Cell, 1, Value),
+    Cell.
+
+cell_get(Cell) -> atomics:get(Cell, 1).
+
+cell_set(Cell, Value) -> atomics:put(Cell, 1, Value), nil.
+
+%% A native handle, when it is the memory backend's.
+memory_turn({memory_turn, _, _, _, _} = Handle) -> {ok, Handle};
+memory_turn(_) -> {error, nil}.
+
+memory_backend({memory_backend, _} = Handle) -> {ok, Handle};
+memory_backend(_) -> {error, nil}.
