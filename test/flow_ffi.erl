@@ -1,6 +1,6 @@
 -module(flow_ffi).
 -export([put/2, get/1, delete/1, update/3, sleep/1, unique/0, rescue/1,
-         monotonic_us/0, hang/1, done/1, listen/1, await_hang/2, kill/1]).
+         monotonic_us/0, hang/1, done/1, spawn_copy/4, quiet_logger/0, kill_copy/1, stop_copy/1, listen/1, await_hang/2, kill/1]).
 
 %% One table for the reference flow's test state (switches, the fakes of
 %% the outside), owned by a process no test owns, so a value outlives the
@@ -83,3 +83,44 @@ await_hang(Key, Ms) ->
     end.
 
 kill(Pid) -> exit(Pid, kill), nil.
+
+%% A copy of the flow as an OS process of its own: `erl` running
+%% flow_chaos with CHAOS_ROLE=copy. Its output is printed as it comes.
+%% Returns {Relay, OsPid}.
+spawn_copy(Name, ProxyPort, Schemas, DbPort) ->
+    Erl = os:find_executable("erl"),
+    Paths = filelib:wildcard("build/dev/erlang/*/ebin"),
+    Args = lists:flatmap(fun(P) -> ["-pa", P] end, Paths) ++
+        ["-noshell", "-eval",
+         "application:ensure_all_started(pgo), flow_chaos:main(), halt()."],
+    Env = [{"CHAOS_ROLE", "copy"},
+           {"CHAOS_NAME", binary_to_list(Name)},
+           {"CHAOS_PORT", integer_to_list(ProxyPort)},
+           {"CHAOS_SCHEMAS", binary_to_list(Schemas)},
+           {"CANTON_TEST_PGPORT", integer_to_list(DbPort)}],
+    Self = self(),
+    Relay = spawn(fun() ->
+        Port = open_port({spawn_executable, Erl},
+                         [{args, Args}, {env, Env}, {line, 4096},
+                          exit_status, stderr_to_stdout]),
+        {os_pid, OsPid} = erlang:port_info(Port, os_pid),
+        Self ! {copy_started, self(), OsPid},
+        copy_relay(Port)
+    end),
+    receive {copy_started, Relay, OsPid} -> {Relay, OsPid} end.
+
+copy_relay(Port) ->
+    receive
+        {Port, {data, {_, Line}}} ->
+            io:format("  ~s~n", [Line]),
+            copy_relay(Port);
+        {Port, {exit_status, _}} -> ok
+    end.
+
+kill_copy({_Relay, OsPid}) ->
+    os:cmd("kill -9 " ++ integer_to_list(OsPid)), nil.
+
+stop_copy(Copy) -> kill_copy(Copy).
+
+%% Crash reports of connections the chaos kills on purpose drown the log.
+quiet_logger() -> logger:set_primary_config(level, emergency), nil.

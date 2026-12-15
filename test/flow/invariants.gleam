@@ -87,7 +87,11 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
       flows.deadlines_armed(scope.notifier, parts(scope.order_keys)),
     ],
     case settled {
-      True -> [orders_settled(scope), customers_add_up(scope)]
+      True -> [
+        orders_settled(scope),
+        customers_add_up(scope),
+        listeners_apply_once(scope),
+      ]
       False -> []
     },
   ])
@@ -175,17 +179,20 @@ pub fn issued_number_is_its_hold(scope: Scope) -> Invariant {
     over: system.both(states(scope.numbers, scope.series), runs(scope)),
     check: fn(read) {
       let #(series, runs) = read
+      // Numbers of every series: an order's number is in its own series.
       let taken =
         list.flat_map(series, fn(one) { dict.to_list({ one.1 }.taken) })
-        |> dict.from_list
       list.filter_map(runs, fn(one) {
         let key = contract.partition_text(one.0)
         case { one.1 }.state {
           order.Done(order.Issued(n)) ->
-            case dict.get(taken, n) {
-              Ok(numbers.Entry(order:, status: numbers.Used)) if order == key ->
-                Error(Nil)
-              _ ->
+            case
+              list.any(taken, fn(entry) {
+                entry == #(n, numbers.Entry(order: key, status: numbers.Used))
+              })
+            {
+              True -> Error(Nil)
+              False ->
                 Ok(
                   key
                   <> " issued number "
@@ -493,6 +500,87 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
           ]
         }
       })
+    },
+  )
+}
+
+/// Every listener of `issued` applied each issued order, and only those:
+/// the ledger and the points (when the plan has them) hold it once under
+/// the customer, and the notifier has a run for it.
+pub fn listeners_apply_once(scope: Scope) -> Invariant {
+  let points = case scope.points {
+    Some(points) -> states(points, scope.customers)
+    None ->
+      system.view(of: scope.ledger, partitions: [], by: fn(_, _) {
+        Ok(points.Points(dict.new()))
+      })
+  }
+  system.invariant(
+    named: "each listener applies each issued order once",
+    over: system.both(
+      system.both(states(scope.ledger, scope.customers), points),
+      system.both(
+        system.view(
+          of: scope.notifier,
+          partitions: parts(scope.order_keys),
+          by: system.read,
+        ),
+        runs(scope),
+      ),
+    ),
+    check: fn(read) {
+      let #(#(books, points), #(notices, runs)) = read
+      let issued =
+        list.filter_map(runs, fn(one) {
+          case { one.1 }.state {
+            order.Done(order.Issued(_)) -> Ok(contract.partition_text(one.0))
+            _ -> Error(Nil)
+          }
+        })
+      let posted = list.flat_map(books, fn(one) { dict.keys({ one.1 }.posted) })
+      let awarded =
+        list.flat_map(points, fn(one: #(Partition, points.State)) {
+          dict.keys({ one.1 }.by_order)
+        })
+      let told =
+        list.filter_map(notices, fn(one) {
+          case { one.1 }.state {
+            notifier.New -> Error(Nil)
+            _ -> Ok(contract.partition_text(one.0))
+          }
+        })
+      let check = fn(listener, applied: List(String)) {
+        list.append(
+          list.filter_map(issued, fn(order) {
+            case list.count(applied, fn(one) { one == order }) {
+              1 -> Error(Nil)
+              n ->
+                Ok(
+                  listener
+                  <> " applied "
+                  <> order
+                  <> " "
+                  <> int.to_string(n)
+                  <> " times",
+                )
+            }
+          }),
+          list.filter_map(applied, fn(order) {
+            case list.contains(issued, order) {
+              True -> Error(Nil)
+              False -> Ok(listener <> " applied " <> order <> ", not issued")
+            }
+          }),
+        )
+      }
+      list.flatten([
+        check("the ledger", posted),
+        case scope.points {
+          Some(_) -> check("the points", awarded)
+          None -> []
+        },
+        check("the notifier", told),
+      ])
     },
   )
 }
