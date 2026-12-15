@@ -280,9 +280,9 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(owner(work))
       now().keep_track(work, track)
     },
-    pass_over: fn(work, track) {
+    pass_over: fn(work, track, owed) {
       ensure(owner(work))
-      now().pass_over(work, track)
+      now().pass_over(work, track, owed)
     },
     set_aside: fn() { now().set_aside() },
     unread: fn(source, readers) {

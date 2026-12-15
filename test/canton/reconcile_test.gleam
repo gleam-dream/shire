@@ -281,7 +281,7 @@ pub fn an_ask_answered_twice_is_found_test() {
         WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
-      lines: [Line(delivery, Answer(ask:, came: Ok("done")))],
+      lines: [Line(delivery, Answer(ask:, came: contract.Answered("done")))],
       timers: [],
     ),
   )
@@ -309,7 +309,12 @@ pub fn an_answer_with_no_ask_is_found_test() {
         WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
-      lines: [Line(contract.id("stray"), Answer(ask: nothing, came: Ok("x")))],
+      lines: [
+        Line(
+          contract.id("stray"),
+          Answer(ask: nothing, came: contract.Answered("x")),
+        ),
+      ],
       timers: [],
     ),
   )
@@ -334,7 +339,12 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
         WasApplied(""),
         backend.Direct("a forger|it forges"),
       ),
-      lines: [Line(contract.id("other"), Answer(ask:, came: Ok("done")))],
+      lines: [
+        Line(
+          contract.id("other"),
+          Answer(ask:, came: contract.Answered("done")),
+        ),
+      ],
       timers: [],
     ),
   )

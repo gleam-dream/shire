@@ -29,7 +29,7 @@ pub type State {
 pub type Command {
   Start(order: String, account: String, amount: Int, minutes: Int)
   /// What the holds answered.
-  Answered(order: String, came: Result(holds.Answer, holds.Refusal))
+  Answered(order: String, came: contract.Reply(holds.Answer, holds.Refusal))
   Pay(order: String)
   /// The deadline.
   GiveUp(order: String)
@@ -83,11 +83,13 @@ pub fn commands() -> Codec(Command) {
             ],
             "|",
           )
-        Answered(order, Ok(answer)) ->
+        Answered(order, contract.Answered(answer)) ->
           "answered|" <> order <> "|ok|" <> holds.answers().encode(answer)
-        Answered(order, Error(refusal)) ->
+        Answered(order, contract.Refused(refusal)) ->
           "answered|" <> order <> "|error|" <> holds.refusals().encode(refusal)
         Pay(order) -> "pay|" <> order
+        Answered(order, contract.PassedOver(by, because)) ->
+          string.join(["answered", order, "passed", by, because], "|")
         GiveUp(order) -> "give-up|" <> order
         HoldEnded(order) -> "hold-ended|" <> order
       }
@@ -102,15 +104,17 @@ pub fn commands() -> Codec(Command) {
           }
         ["answered", order, "ok", ..rest] ->
           case holds.answers().decode(string.join(rest, "|")) {
-            Ok(answer) -> Ok(Answered(order, Ok(answer)))
+            Ok(answer) -> Ok(Answered(order, contract.Answered(answer)))
             Error(error) -> Error(error)
           }
         ["answered", order, "error", ..rest] ->
           case holds.refusals().decode(string.join(rest, "|")) {
-            Ok(refusal) -> Ok(Answered(order, Error(refusal)))
+            Ok(refusal) -> Ok(Answered(order, contract.Refused(refusal)))
             Error(error) -> Error(error)
           }
         ["pay", order] -> Ok(Pay(order))
+        ["answered", order, "passed", by, because] ->
+          Ok(Answered(order, contract.PassedOver(by, because)))
         ["give-up", order] -> Ok(GiveUp(order))
         ["hold-ended", order] -> Ok(HoldEnded(order))
         _ -> Error(DecodeError("not a command: " <> text))
@@ -140,7 +144,7 @@ pub fn step(
         ),
       )
     _, Start(..) -> Error(AlreadyStarted)
-    Holding(account, amount, minutes), Answered(order, Ok(_)) ->
+    Holding(account, amount, minutes), Answered(order, contract.Answered(_)) ->
       Ok(
         Wait(
           Held(account, amount),
@@ -149,7 +153,9 @@ pub fn step(
           [],
         ),
       )
-    Holding(..), Answered(_, Error(refusal)) -> Ok(End(Lost(refusal), []))
+    Holding(..), Answered(_, contract.Refused(refusal)) ->
+      Ok(End(Lost(refusal), []))
+    Holding(..), Answered(_, contract.PassedOver(..)) -> Ok(End(GaveUp, []))
     Holding(..), GiveUp(_) | Held(..), GiveUp(_) -> Ok(End(GaveUp, []))
     Held(account, amount), Pay(order) ->
       Ok(

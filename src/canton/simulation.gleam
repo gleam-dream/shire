@@ -186,8 +186,8 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       keep_track: fn(work, track) {
         fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })
       },
-      pass_over: fn(work, track) {
-        fails(faulty, PassOver, fn() { backend.pass_over(work, track) })
+      pass_over: fn(work, track, owed) {
+        fails(faulty, PassOver, fn() { backend.pass_over(work, track, owed) })
       },
       set_aside: fn() { fails(faulty, SetAside, backend.set_aside) },
       unread: fn(source, readers) {

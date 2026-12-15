@@ -282,10 +282,10 @@ pub fn backend(
       use store <- result.try(running(stores, owner(work)))
       keep_track(store.connection, store.schema, work, track)
     },
-    pass_over: fn(work, track) {
+    pass_over: fn(work, track, owed) {
       use <- guarded
       use store <- result.try(running(stores, owner(work)))
-      pass_over(store, work, track)
+      pass_over(store, work, track, owed)
     },
     set_aside: fn() {
       use <- guarded
@@ -413,7 +413,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   about text,
   ask_seq bigint,
   outside text,
-  refused boolean,
+  reply text CHECK (reply IN ('answered', 'refused', 'passed-over')),
   body text NOT NULL,
   root text NOT NULL,
   PRIMARY KEY (partition, seq)
@@ -742,7 +742,7 @@ fn write_record(
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
-          <> " (partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, refused, body, root) VALUES "
+          <> " (partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root) VALUES "
           <> string.join(list.map(rows, fn(row) { row.0 }), ", "),
         list.flatten([
           record_values,
@@ -759,7 +759,7 @@ fn write_record(
 }
 
 /// The values of a line's row after its partition: seq, cause, kind,
-/// addressee, name, topic, version, about, ask_seq, outside, refused, body,
+/// addressee, name, topic, version, about, ask_seq, outside, reply, body,
 /// root.
 fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
   let text = fn(value) { pog.nullable(pog.text, value) }
@@ -772,7 +772,7 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     version,
     about,
     ask_seq,
-    refused,
+    reply,
     outside,
     body,
   ) = case line.message {
@@ -813,9 +813,13 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
       body,
     )
     backend.Answer(ask:, came:) -> {
-      let #(refused, body) = case came {
-        Ok(body) -> #(False, body)
-        Error(body) -> #(True, body)
+      let #(reply, body) = case came {
+        contract.Answered(body) -> #("answered", body)
+        contract.Refused(body) -> #("refused", body)
+        contract.PassedOver(by:, because:) -> #(
+          "passed-over",
+          fields([by, because]),
+        )
       }
       #(
         "answer",
@@ -825,7 +829,7 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
         None,
         Some(contract.partition_text(ask.partition)),
         Some(ask.seq),
-        Some(refused),
+        Some(reply),
         None,
         body,
       )
@@ -854,7 +858,7 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     text(about),
     int(ask_seq),
     text(outside),
-    pog.nullable(pog.bool, refused),
+    pog.nullable(pog.text, reply),
     pog.text(body),
     pog.text(root),
   ]
@@ -1019,7 +1023,7 @@ fn timer_decoder() -> Decoder(Timer) {
 // Lines.
 
 const line_columns =
-  "partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, refused, body, root"
+  "partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root"
 
 /// A line of `source`'s outbox, from its columns (`line_columns`).
 fn line_decoder(source: Name) -> Decoder(Stored) {
@@ -1034,7 +1038,7 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   use about <- decode.field(8, decode.optional(decode.string))
   use ask_seq <- decode.field(9, decode.optional(decode.int))
   use outside <- decode.field(10, decode.optional(decode.string))
-  use refused <- decode.field(11, decode.optional(decode.bool))
+  use reply <- decode.field(11, decode.optional(decode.string))
   use body <- decode.field(12, decode.string)
   use root <- decode.field(13, decode.string)
   let id = LineId(of: source, partition: contract.partition(partition), seq:)
@@ -1068,9 +1072,14 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
           partition: contract.partition(partition),
           seq:,
         )
-      case refused {
-        Some(True) -> Ok(backend.Answer(ask:, came: Error(body)))
-        _ -> Ok(backend.Answer(ask:, came: Ok(body)))
+      case reply, from_fields(body) {
+        Some("answered"), _ ->
+          Ok(backend.Answer(ask:, came: contract.Answered(body)))
+        Some("refused"), _ ->
+          Ok(backend.Answer(ask:, came: contract.Refused(body)))
+        Some("passed-over"), Ok([by, because]) ->
+          Ok(backend.Answer(ask:, came: contract.PassedOver(by:, because:)))
+        _, _ -> Error(Nil)
       }
     }
     "call", _, _, _, _, _, _ ->
@@ -1514,7 +1523,12 @@ fn with_order(
   )
 }
 
-fn pass_over(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
+fn pass_over(
+  store: Store,
+  work: Work,
+  track: Track,
+  owed: Option(backend.Owed),
+) -> Result(Nil, Failure) {
   let passing = case work {
     Deliver(_, line) -> move_place(line)
     Perform(call) -> move_place(call)
@@ -1522,20 +1536,59 @@ fn pass_over(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
   }
   let done =
     pog.transaction(store.connection, fn(conn) {
+      let failed = fn(error) { Failed(StoreDown(describe(error))) }
       use _ <- result.try(
-        passing |> query_in(store.schema) |> pog.execute(conn),
+        passing
+        |> query_in(store.schema)
+        |> pog.execute(conn)
+        |> result.map_error(failed),
       )
+      use _ <- result.try(case owed {
+        None -> Ok(Nil)
+        Some(owed) -> write_owed(store, conn, owed)
+      })
       record_track(work, track)
       |> with_order(store.schema)
       |> query_in(store.schema)
       |> pog.execute(conn)
+      |> result.map_error(failed)
     })
   case done {
     Ok(_) -> Ok(Nil)
-    Error(pog.TransactionRolledBack(error))
-    | Error(pog.TransactionQueryError(error)) ->
-      Error(StoreDown(describe(error)))
+    Error(pog.TransactionRolledBack(Failed(failure))) -> Error(failure)
+    Error(pog.TransactionRolledBack(RolledBack(_))) ->
+      Error(StoreDown("the skip rolled back"))
+    Error(pog.TransactionQueryError(error)) -> Error(StoreDown(describe(error)))
   }
+}
+
+/// Write the answer owed to an ask passed over, as the next line of its
+/// partition's outbox, under the partition's lock.
+fn write_owed(
+  store: Store,
+  conn: pog.Connection,
+  owed: backend.Owed,
+) -> Result(Nil, Stop) {
+  let partition = contract.partition_text(owed.partition)
+  use written <- result.try(
+    lock(store, conn, owed.partition) |> result.map_error(Failed),
+  )
+  let seq = written + 1
+  let values = line_values(seq, owed.line, root_key(owed.root))
+  let placeholders =
+    list.index_map(values, fn(_, i) { "$" <> int.to_string(i + 2) })
+  let sql =
+    "WITH counted AS (UPDATE "
+    <> table(store.schema, "canton_partitions")
+    <> " SET written = $2 WHERE partition = $1) INSERT INTO "
+    <> table(store.schema, "canton_outbox")
+    <> " (partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root) VALUES ($1, "
+    <> string.join(placeholders, ", ")
+    <> ")"
+  list.fold([pog.text(partition), ..values], pog.query(sql), pog.parameter)
+  |> pog.execute(conn)
+  |> result.replace(Nil)
+  |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
 }
 
 fn set_aside(

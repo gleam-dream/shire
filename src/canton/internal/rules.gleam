@@ -4,7 +4,8 @@
 //// needs `canton`'s own types, so both can import it.
 
 import canton/contract.{
-  type Codec, type DecodeError, type Name, type Partition, type Uncertain,
+  type Codec, type DecodeError, type Name, type Partition, type Reply,
+  type Uncertain,
 }
 import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
@@ -57,7 +58,7 @@ pub type Hearing(command) {
   OnAnswer(
     to: Name,
     version: Int,
-    as_command: fn(Partition, String, Result(String, String)) ->
+    as_command: fn(Partition, String, Reply(String, String)) ->
       Result(command, DecodeError),
   )
   /// The result of a call of the outside system `outside`.

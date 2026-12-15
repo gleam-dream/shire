@@ -56,7 +56,7 @@
 //// by both, so counted once, which delays parking and never hastens it.
 
 import canton
-import canton/contract.{type Id, type Name, type Partition}
+import canton/contract.{type Id, type Name, type Partition, type Reply}
 import canton/work.{
   type LineId, type Root, type TimerId, type Track, type Work, Root,
 }
@@ -154,13 +154,16 @@ pub type Backend {
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the
-    /// timer's instance, as `spend` does) and record its track, which says
-    /// who skipped it and why. Either both are written or neither.
+    /// timer's instance, as `spend` does), write the answer owed, if the
+    /// line is an ask, and record its track, which says who skipped it and
+    /// why. All are written or none.
     ///
     /// Postgres: `BEGIN; INSERT INTO places ... ON CONFLICT DO UPDATE ...`
-    /// (or `UPDATE timers SET status = 'fired' ...`)`; INSERT INTO tracks
-    /// ... ON CONFLICT (work) DO UPDATE ...; COMMIT`.
-    pass_over: fn(Work, Track) -> Result(Nil, Failure),
+    /// (or `UPDATE timers SET status = 'fired' ...`)`; with an answer owed,
+    /// the partition's lock as `turn` takes it and `INSERT INTO outbox
+    /// ...`; INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE ...;
+    /// COMMIT`.
+    pass_over: fn(Work, Track, Option(Owed)) -> Result(Nil, Failure),
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
     ///
@@ -224,6 +227,13 @@ pub type Ending {
   Commit(record: Record, lines: List(Line), timers: List(TimerChange))
   /// Write nothing.
   Rollback
+}
+
+/// The answer a reader owes an ask it passes over: `line`, written in the
+/// outbox of the reader's `partition` the ask addressed, under that
+/// partition's lock, naming the ask's `root`.
+pub type Owed {
+  Owed(partition: Partition, line: Line, root: Root)
 }
 
 /// What a partition recorded for one command id: the digest of the
@@ -296,7 +306,7 @@ pub type Message {
   /// The answer to the ask written as the line `ask`, for the partition
   /// that asked: the answer (`Ok`) or the refusal (`Error`), as the asked
   /// inbox's codecs wrote them.
-  Answer(ask: LineId, came: Result(String, String))
+  Answer(ask: LineId, came: Reply(String, String))
   /// A call of the outside system `outside`.
   Call(outside: String, body: String)
 }

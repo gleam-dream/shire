@@ -165,7 +165,10 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
     == [
       Line(
         cause: system.id_of(ask("o1")),
-        message: Answer(ask: ask_line("o1"), came: Ok("hold-placed|o1|30")),
+        message: Answer(
+          ask: ask_line("o1"),
+          came: contract.Answered("hold-placed|o1|30"),
+        ),
       ),
     ]
 }
@@ -185,7 +188,10 @@ pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
     == [
       Line(
         cause: system.id_of(ask("o2")),
-        message: Answer(ask: ask_line("o2"), came: Error("over-limit|100")),
+        message: Answer(
+          ask: ask_line("o2"),
+          came: contract.Refused("over-limit|100"),
+        ),
       ),
     ]
 }
@@ -285,10 +291,49 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
   // A person retries it once the holds are well again.
   assert system.retry(world.system, ask("o1")) == Ok(Nil)
   assert system.perform(world.system, ask("o1")) == Settled
-  let assert [Line(message: Answer(came: Ok(_), ..), ..)] = holds_lines(world)
+  let assert [Line(message: Answer(came: contract.Answered(_), ..), ..)] =
+    holds_lines(world)
   // And the answer flows to the asker.
   let _ = listing.settle(world.system)
   assert order(world, "o1") == orders.Held(30)
+}
+
+pub fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  start(world, "o1", 30)
+  let crashing =
+    with(world, fn(backend) {
+      Backend(..backend, turn: fn(name, partition, work) {
+        case name == holds.name() {
+          True -> Error(TurnCrashed("the holds crashed"))
+          False -> backend.turn(name, partition, work)
+        }
+      })
+    })
+  let assert system.Retrying(..) = system.perform(crashing.system, ask("o1"))
+  memory.advance(world.clock, by: duration.minutes(1))
+  let assert Parked(_) = system.perform(crashing.system, ask("o1"))
+  // A person skips it: the holds answer, in the skip's transaction, that
+  // it was passed over, by whom and why.
+  let assert Ok(Nil) =
+    system.skip(world.system, ask("o1"), by: "ana", because: "holds moved")
+  let assert [
+    Line(
+      cause:,
+      message: Answer(
+        ask: asked,
+        came: contract.PassedOver("ana", "holds moved"),
+      ),
+    ),
+  ] = holds_lines(world)
+  assert asked == ask_line("o1")
+  assert cause == system.id_of(ask("o1"))
+  let _ = listing.settle(world.system)
+  assert order(world, "o1") == orders.PassedOver("ana", "holds moved")
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(5), [])
+  assert report.violations == []
 }
 
 pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
@@ -408,7 +453,11 @@ pub fn an_answer_to_an_ask_never_made_parks_test() {
   use rig <- rig.each()
   let world = world(rig)
   // An ask the order never wrote.
-  forge(world, "z", Answer(ask: ask_line("o9"), came: Ok("done")))
+  forge(
+    world,
+    "z",
+    Answer(ask: ask_line("o9"), came: contract.Answered("done")),
+  )
   let forged =
     Deliver(
       contract.name("orders"),
@@ -419,7 +468,11 @@ pub fn an_answer_to_an_ask_never_made_parks_test() {
     == Parked(work.NoSuchAsk(ask_line("o9")))
   // An ask the order did write, answered from a partition it never asked.
   start(world, "o1", 30)
-  forge(world, "y", Answer(ask: ask_line("o1"), came: Ok("done")))
+  forge(
+    world,
+    "y",
+    Answer(ask: ask_line("o1"), came: contract.Answered("done")),
+  )
   let elsewhere =
     Deliver(
       contract.name("orders"),

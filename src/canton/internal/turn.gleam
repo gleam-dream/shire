@@ -255,7 +255,7 @@ fn in_turn(
                 Ok(text) -> #(
                   Commit(
                     record: record(WasRefused(text)),
-                    lines: answering(Error(text)),
+                    lines: answering(contract.Refused(text)),
                     timers: [],
                   ),
                   Refused(refusal),
@@ -337,7 +337,10 @@ fn written(
     None -> Ok(#(lines, timers))
     Some(ask) -> {
       let line =
-        Line(cause: id, message: backend.Answer(ask:, came: Ok(answer)))
+        Line(
+          cause: id,
+          message: backend.Answer(ask:, came: contract.Answered(answer)),
+        )
       Ok(#(list.append(lines, [line]), timers))
     }
   }

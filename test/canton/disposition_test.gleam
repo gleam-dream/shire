@@ -470,10 +470,10 @@ fn only_skips(world: World, skip_fails: Bool) -> World {
       advance: fn(_, _) { Error(failure) },
       spend: fn(_) { Error(failure) },
       keep_track: fn(_, _) { Error(failure) },
-      pass_over: fn(work, track) {
+      pass_over: fn(work, track, owed) {
         case skip_fails {
           True -> Error(failure)
-          False -> inner.pass_over(work, track)
+          False -> inner.pass_over(work, track, owed)
         }
       },
     )

@@ -301,10 +301,9 @@ pub fn a_repeated_failure_is_parked_after_its_tries_and_retried_test() {
   clean(s, ["i1"])
 }
 
-/// A person gives up an ask that was parked: its sender is answered with
-/// a refusal naming them, and the order ends refused, releasing what it
-/// held. Canton's skip moves the receiver past the ask and writes no
-/// answer, so the order waits for ever: pending.
+/// A person gives up an ask that was parked: its sender is answered that
+/// it was passed over, by whom and why, and the order ends refused,
+/// releasing what it held.
 pub fn skipping_an_ask_answers_its_sender_with_a_refusal_test() {
   use rig <- rig.each
   let s = app.new(rig)
@@ -322,26 +321,12 @@ pub fn skipping_an_ask_answers_its_sender_with_a_refusal_test() {
       because: "credit is being migrated",
     )
   settle_for(s, 2)
-  expect.pending("a skipped ask is never answered", fn() {
-    let assert RefusedBy("credit", _) = app.act(s, "i1")
-  })
-  // What happens instead: the order still waits on credit's answer. The
-  // library's own checks see nothing wrong; only the flow's invariant
-  // that every order ends or waits on a person names it.
-  assert app.act(s, "i1") == InFlight("credit")
+  assert app.act(s, "i1")
+    == RefusedBy("credit", "passed over by ana: credit is being migrated")
   let assert Ok(report) = system.reconcile(s.system, duration.minutes(5), [])
   let assert [_] = report.skipped
-  expect.pending("the library's checks see a skipped ask as settled", fn() {
-    let assert [_, ..] = report.violations
-  })
-  let report = app.reconcile(s, app.scope(s, ["A"], ["cu"], ["i1"]))
-  assert report.violations
-    == [
-      system.Broken(
-        "every order holds its money where its outcome says",
-        "i1 neither ended nor waits on a person",
-      ),
-    ]
+  assert report.violations == []
+  clean(s, ["i1"])
 }
 
 /// A reply nobody asked for is parked, never taken as delivered; a
@@ -363,14 +348,9 @@ pub fn a_reply_nobody_asked_for_is_parked_test() {
   assert app.approve(s, "i1") == Applied(Nil)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
-  // The forged answer is still an answer without its ask: the
-  // reconciliation names it even once a person skipped it.
-  let report = app.reconcile(s, app.scope(s, ["A"], ["cu"], ["i1"]))
-  let assert [system.AnswerWithoutAsk(_)] = report.violations
-  expect.pending(
-    "an answer without its ask stays a violation after a person's skip",
-    fn() { clean(s, ["i1"]) },
-  )
+  // The forged answer, skipped by a person, is settled: the
+  // reconciliation is clean again.
+  clean(s, ["i1"])
 }
 
 /// An answer, written by credit's partition of the customer, to an ask
@@ -384,7 +364,7 @@ fn forge_reply(s: App) -> Nil {
     credit.name(),
     "cu",
     "forged",
-    [backend.Answer(ask:, came: Ok(came))],
+    [backend.Answer(ask:, came: contract.Answered(came))],
     [],
   )
 }

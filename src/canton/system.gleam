@@ -30,7 +30,8 @@ import canton/backend.{
   type Backend, type Due, type Failure, type Head, type Reading, Head, Reading,
 }
 import canton/contract.{
-  type Codec, type Id, type Name, type Outside, type Partition, type Uncertain,
+  type Codec, type Id, type Name, type Outside, type Partition, type Reply,
+  type Uncertain,
 }
 import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
@@ -92,7 +93,7 @@ type Member {
       #(Name, Int),
       Partition,
       String,
-      Result(String, String),
+      Reply(String, String),
       Root,
     ) -> Answer(Nil, String),
     /// The inboxes, each at its version, whose answers it hears, in the
@@ -1384,8 +1385,10 @@ pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
 
 /// A person's skip of parked work, with who skipped it and why: a line is
 /// passed over by its reader, whose place moves past it; a timer is spent
-/// and never fires. The skip is recorded (`skipped`) in the same
-/// operation: both happen or neither.
+/// and never fires. An ask passed over is answered, so its asker does not
+/// wait for ever: its asker hears `PassedOver(by, because)`. The skip, the
+/// answer and the record of the skip (`skipped`) are written in one
+/// operation: all happen or none.
 pub fn skip(
   system: System(origin),
   work: Work,
@@ -1393,12 +1396,36 @@ pub fn skip(
   because because: String,
 ) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
+  let unrecorded = fn(failure) { Unrecorded(store_error(failure)) }
+  use owed <- result.try(case work {
+    Deliver(_, line) ->
+      case system.backend.line(line) {
+        Error(failure) -> Error(unrecorded(failure))
+        Ok(Some(backend.Stored(root:, message: backend.Ask(partition:, ..), ..))) ->
+          Ok(
+            Some(backend.Owed(
+              partition:,
+              line: backend.Line(
+                cause: id_of(work),
+                message: backend.Answer(
+                  ask: line,
+                  came: contract.PassedOver(by:, because:),
+                ),
+              ),
+              root:,
+            )),
+          )
+        Ok(_) -> Ok(None)
+      }
+    Perform(_) | Fire(_) -> Ok(None)
+  })
   let at = system.backend.now()
   system.backend.pass_over(
     work,
     Track(..track, retry_at: None, status: work.Skipped(by:, because:, at:)),
+    owed,
   )
-  |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
+  |> result.map_error(unrecorded)
 }
 
 fn parked_track(
@@ -1657,14 +1684,15 @@ pub type Violation {
   /// The calling context is past its call `call`, and its result's turn is
   /// not recorded, and no person skipped it.
   ResultLost(call: LineId)
-  /// The ask `ask` was delivered, its receiver's turn recorded, and no
-  /// answer line answers it.
+  /// The ask `ask` was delivered (its receiver's turn recorded, or a
+  /// person passed it over) and no answer line answers it.
   Unanswered(ask: LineId)
   /// More than one answer line, `answers`, answers the ask `ask`.
   AnsweredTwice(ask: LineId, answers: List(LineId))
   /// The answer line `answer` answers no ask its writer took: the line it
-  /// names is not an ask of the writer's partition, or the ask's delivery
-  /// is not recorded, or another turn than that delivery wrote it.
+  /// names is not an ask of the writer's partition, or the ask was neither
+  /// decided nor passed over, or something else than its delivery wrote
+  /// it; and no person skipped it where it was parked at its reader.
   AnswerWithoutAsk(answer: LineId)
   /// The timer instance `timer`, due at `due`, is armed past its due time
   /// by more than the grace, and nobody set it aside.
@@ -1875,10 +1903,31 @@ fn ask_checks(
       }
     })
   let names = list.map(system.members, fn(member) { member.name })
+  // Whether a person skipped the work.
+  let skipped = fn(work) {
+    case system.backend.track(work) {
+      Ok(Some(Track(status: work.Skipped(..), ..))) -> Ok(True)
+      Ok(_) -> Ok(False)
+      Error(failure) -> Error(store_error(failure))
+    }
+  }
+  // An ask is delivered once its receiver decided it, or a person passed
+  // it over, which answers it as well.
   let delivered = fn(to: Name, partition: Partition, ask: LineId) {
-    system.backend.recorded(to, partition, id_of(Deliver(to, ask)))
-    |> result.map(option.is_some)
-    |> result.map_error(store_error)
+    case system.backend.recorded(to, partition, id_of(Deliver(to, ask))) {
+      Error(failure) -> Error(store_error(failure))
+      Ok(Some(_)) -> Ok(True)
+      Ok(None) -> skipped(Deliver(to, ask))
+    }
+  }
+  // An answer without its ask that a person skipped where it was parked
+  // is settled: nobody will read it again.
+  let unless_skipped = fn(answer: LineId, ask: LineId) {
+    use was <- result.map(skipped(Deliver(ask.of, answer)))
+    case was {
+      True -> []
+      False -> [AnswerWithoutAsk(answer)]
+    }
   }
   list.try_map(lines, fn(line) {
     case line.message {
@@ -1901,13 +1950,13 @@ fn ask_checks(
           Ok(backend.Stored(message: backend.Ask(to:, partition:, ..), ..))
             if to == writer && partition == here
           -> {
-            use was <- result.map(delivered(writer, here, ask))
+            use was <- result.try(delivered(writer, here, ask))
             case was && line.cause == id_of(Deliver(writer, ask)) {
-              True -> []
-              False -> [AnswerWithoutAsk(line.id)]
+              True -> Ok([])
+              False -> unless_skipped(line.id, ask)
             }
           }
-          _ -> Ok([AnswerWithoutAsk(line.id)])
+          _ -> unless_skipped(line.id, ask)
         }
       }
       _ -> Ok([])

@@ -299,6 +299,18 @@ pub fn inbox_refusals(
   inbox.refusals
 }
 
+/// What an asker hears back from an ask: the receiver's answer, its
+/// refusal, or that a person passed the ask over, who and why, so the
+/// receiver never decided it.
+pub type Reply(answer, refusal) {
+  /// The receiver accepted it, with this answer.
+  Answered(answer: answer)
+  /// The receiver refused it.
+  Refused(refusal: refusal)
+  /// A person skipped the ask where it was parked at the receiver.
+  PassedOver(by: String, because: String)
+}
+
 /// A kind of fact a context announces.
 pub opaque type Topic(fact) {
   Topic(

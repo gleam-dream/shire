@@ -22,7 +22,10 @@
 //// nothing to do when its deadline fires waits again.
 
 import canton.{type Effect}
-import canton/contract.{type Inbox, type Name, type Topic, type Uncertain}
+import canton/contract.{
+  type Inbox, type Name, type Reply, type Topic, type Uncertain, Answered,
+  PassedOver, Refused,
+}
 import canton/storage.{type Storage}
 import canton/workflow.{type Next, type Run, End, Wait, Workflow}
 import flow/credit
@@ -128,17 +131,17 @@ pub type Command {
   NumberCame(
     order: String,
     asked: numbers.Command,
-    came: Result(numbers.Answer, numbers.Refusal),
+    came: Reply(numbers.Answer, numbers.Refusal),
   )
   CreditCame(
     order: String,
     asked: credit.Command,
-    came: Result(Nil, credit.Refusal),
+    came: Reply(Nil, credit.Refusal),
   )
   PaymentCame(
     order: String,
     asked: payment.Command,
-    came: Result(Nil, payment.Refusal),
+    came: Reply(Nil, payment.Refusal),
   )
   HoldEnded(order: String, part: Part, why: String)
   Recommended(order: String, came: Result(Recommendation, Uncertain))
@@ -290,23 +293,26 @@ pub fn step(
     Holding(..) as holding, NumberCame(asked: numbers.Take(..), came:, ..) ->
       gathered(
         Holding(..holding, number: case came {
-          Ok(numbers.Number(n)) -> Got(n)
-          Ok(numbers.Done) -> Denied("no number answered")
-          Error(numbers.NoNumberHeld) -> Denied("no number held")
+          Answered(numbers.Number(n)) -> Got(n)
+          Answered(numbers.Done) -> Denied("no number answered")
+          Refused(numbers.NoNumberHeld) -> Denied("no number held")
+          PassedOver(by:, because:) -> Denied(passed_over(by, because))
         }),
       )
     Holding(..) as holding, CreditCame(asked: credit.Place(..), came:, ..) ->
       gathered(
         Holding(..holding, credit: case came {
-          Ok(Nil) -> Got(Nil)
-          Error(refusal) -> Denied(credit.describe(refusal))
+          Answered(Nil) -> Got(Nil)
+          Refused(refusal) -> Denied(credit.describe(refusal))
+          PassedOver(by:, because:) -> Denied(passed_over(by, because))
         }),
       )
     Holding(..) as holding, PaymentCame(asked: payment.Place(..), came:, ..) ->
       gathered(
         Holding(..holding, payment: case came {
-          Ok(Nil) -> Got(Nil)
-          Error(refusal) -> Denied(payment.describe(refusal))
+          Answered(Nil) -> Got(Nil)
+          Refused(refusal) -> Denied(payment.describe(refusal))
+          PassedOver(by:, because:) -> Denied(passed_over(by, because))
         }),
       )
     Holding(lapse: None, ..) as holding, HoldEnded(why:, ..) ->
@@ -349,26 +355,26 @@ pub fn step(
 
     // After the verdict: the confirms, in order.
     Confirming(order, number, NumberPart, _, waits),
-      NumberCame(asked: numbers.Use(..), came: Ok(_), ..)
+      NumberCame(asked: numbers.Use(..), came: Answered(_), ..)
     -> confirm(order, number, CreditPart, False, waits)
     Confirming(order, number, CreditPart, _, waits),
-      CreditCame(asked: credit.Confirm(..), came: Ok(_), ..)
+      CreditCame(asked: credit.Confirm(..), came: Answered(_), ..)
     | Confirming(order, number, CreditPart, _, waits),
-      CreditCame(asked: credit.Take(..), came: Ok(_), ..)
+      CreditCame(asked: credit.Take(..), came: Answered(_), ..)
     -> confirm(order, number, PaymentPart, False, waits)
     Confirming(order, number, PaymentPart, _, waits),
-      PaymentCame(asked: payment.Confirm(..), came: Ok(_), ..)
+      PaymentCame(asked: payment.Confirm(..), came: Answered(_), ..)
     | Confirming(order, number, PaymentPart, _, waits),
-      PaymentCame(asked: payment.Take(..), came: Ok(_), ..)
+      PaymentCame(asked: payment.Take(..), came: Answered(_), ..)
     -> issue(order, number, 1, 1, waits)
     Confirming(order, number, NumberPart, again, waits),
-      NumberCame(asked: numbers.Use(..), came: Error(_), ..)
+      NumberCame(asked: numbers.Use(..), came: Refused(_), ..)
     ->
       refused_confirm(order, number, NumberPart, again, waits, "no number held")
     Confirming(order, number, CreditPart, again, waits),
-      CreditCame(asked: credit.Confirm(..), came: Error(refusal), ..)
+      CreditCame(asked: credit.Confirm(..), came: Refused(refusal), ..)
     | Confirming(order, number, CreditPart, again, waits),
-      CreditCame(asked: credit.Take(..), came: Error(refusal), ..)
+      CreditCame(asked: credit.Take(..), came: Refused(refusal), ..)
     ->
       refused_confirm(
         order,
@@ -379,9 +385,9 @@ pub fn step(
         credit.describe(refusal),
       )
     Confirming(order, number, PaymentPart, again, waits),
-      PaymentCame(asked: payment.Confirm(..), came: Error(refusal), ..)
+      PaymentCame(asked: payment.Confirm(..), came: Refused(refusal), ..)
     | Confirming(order, number, PaymentPart, again, waits),
-      PaymentCame(asked: payment.Take(..), came: Error(refusal), ..)
+      PaymentCame(asked: payment.Take(..), came: Refused(refusal), ..)
     ->
       refused_confirm(
         order,
@@ -390,6 +396,21 @@ pub fn step(
         again,
         waits,
         payment.describe(refusal),
+      )
+    Confirming(order, number, NumberPart as part, again, waits),
+      NumberCame(came: PassedOver(by:, because:), ..)
+    | Confirming(order, number, CreditPart as part, again, waits),
+      CreditCame(came: PassedOver(by:, because:), ..)
+    | Confirming(order, number, PaymentPart as part, again, waits),
+      PaymentCame(came: PassedOver(by:, because:), ..)
+    ->
+      refused_confirm(
+        order,
+        number,
+        part,
+        again,
+        waits,
+        passed_over(by, because),
       )
     Resolving(order, number, part, wait, _), Resolve(wait: at, word:, ..) ->
       case at == wait, word {
@@ -478,6 +499,11 @@ pub fn step(
 /// The issuer's idempotency key of one request: the same on every try.
 fn key(order: Order, attempt: Int) -> String {
   order.id <> "#" <> int.to_string(attempt)
+}
+
+/// Why a part did not answer: a person passed its ask over.
+fn passed_over(by: String, because: String) -> String {
+  "passed over by " <> by <> ": " <> because
 }
 
 /// All three answers in: refused, lapsed, or on to the decision.

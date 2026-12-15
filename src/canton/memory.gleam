@@ -92,7 +92,9 @@ pub fn backend(clock: Clock) -> Backend {
     spend: fn(timer) { ask(keeper, Spend(timer, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
-    pass_over: fn(work, track) { ask(keeper, PassOver(work, track, _)) },
+    pass_over: fn(work, track, owed) {
+      ask(keeper, PassOver(work, track, owed, _))
+    },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
     contents: fn(context, partition) {
@@ -349,7 +351,12 @@ type Message {
   Spend(timer: TimerId, reply: Subject(Nil))
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
-  PassOver(work: Work, track: Track, reply: Subject(Nil))
+  PassOver(
+    work: Work,
+    track: Track,
+    owed: Option(backend.Owed),
+    reply: Subject(Nil),
+  )
   SetAside(reply: Subject(List(#(Work, Track))))
   Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
   ContentsOf(
@@ -546,12 +553,31 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       actor.continue(record_track(state, work, track))
     }
     // One message to the one process: both or neither.
-    PassOver(work, track, reply) -> {
+    PassOver(work, track, owed, reply) -> {
       process.send(reply, Nil)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
         Perform(call) -> move_place(state, call.of, call)
         Fire(timer) -> spend_timer(state, timer)
+      }
+      let state = case work, owed {
+        Deliver(reader, _), Some(backend.Owed(partition:, line:, root:)) -> {
+          let key = #(reader, partition)
+          let before = kept(state, key)
+          let seq = before.written + 1
+          let id = LineId(of: reader, partition:, seq:)
+          let after =
+            Kept(
+              ..before,
+              lines: [
+                Stored(id, line.cause, root, line.message),
+                ..before.lines
+              ],
+              written: seq,
+            )
+          State(..state, kept: dict.insert(state.kept, key, after))
+        }
+        _, _ -> state
       }
       actor.continue(record_track(state, work, track))
     }

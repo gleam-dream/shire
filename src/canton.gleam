@@ -10,7 +10,7 @@
 //// timers.
 
 import canton/contract.{
-  type Inbox, type Name, type Outside, type Partition, type Topic,
+  type Inbox, type Name, type Outside, type Partition, type Reply, type Topic,
   type Uncertain,
 }
 import canton/internal/effect
@@ -301,13 +301,14 @@ pub fn on_fact(
 
 /// The answer to something this context asked of the inbox `to`, as its
 /// own command: the partition that asked, what it asked, and what came
-/// back, the answer or the asked context's own typed refusal. The command
+/// back: the answer, the asked context's own typed refusal, or that a
+/// person passed the ask over where it was parked, who and why. The command
 /// must belong to the partition that asked, and runs there under an id
 /// derived from the answer's line; it is not refusable: a refusal of it is
 /// parked for a person. Declaring it is what lets this context ask `to`.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_command: fn(Partition, other, Result(answer, refusal)) -> command,
+  as_command: fn(Partition, other, Reply(answer, refusal)) -> command,
 ) -> Hearing(command) {
   Hearing(
     rules.OnAnswer(
@@ -316,10 +317,14 @@ pub fn on_answer(
       as_command: fn(partition, asked, came) {
         use asked <- result.try(contract.inbox_commands(to).decode(asked))
         use came <- result.map(case came {
-          Ok(answer) ->
-            contract.inbox_answers(to).decode(answer) |> result.map(Ok)
-          Error(refusal) ->
-            contract.inbox_refusals(to).decode(refusal) |> result.map(Error)
+          contract.Answered(answer) ->
+            contract.inbox_answers(to).decode(answer)
+            |> result.map(contract.Answered)
+          contract.Refused(refusal) ->
+            contract.inbox_refusals(to).decode(refusal)
+            |> result.map(contract.Refused)
+          contract.PassedOver(by:, because:) ->
+            Ok(contract.PassedOver(by:, because:))
         })
         as_command(partition, asked, came)
       },
