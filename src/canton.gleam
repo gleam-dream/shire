@@ -176,16 +176,16 @@ pub opaque type Definition(state, command, answer, refusal) {
 }
 
 /// Define a context. Its name is its inbox's. `answer` is what an accepted
-/// command answers: a pure function of the command and the changes it was
-/// accepted with, recorded with the command and heard alike by whoever sent
-/// it and whoever asked it. A refusal reaches an asker as the same typed
+/// command answers: a pure function of the command, the state its changes
+/// lead to, and the changes, recorded with the command and heard alike by
+/// whoever sent it and whoever asked it. A refusal reaches an asker as the same typed
 /// refusal a direct caller gets. A context whose inbox answers nothing
 /// (`Nil`) answers with `no_answer`.
 pub fn context(
   decider decider: Decider(state, command, change, refusal),
   storage storage: Storage(state, command, change),
   accepts accepts: Inbox(command, answer, refusal),
-  answer answer: fn(command, List(change)) -> answer,
+  answer answer: fn(command, state, List(change)) -> answer,
   hears hears: List(Hearing(command)),
 ) -> Definition(state, command, answer, refusal) {
   let decide = fn(state, command) {
@@ -194,14 +194,13 @@ pub fn context(
       Refuse(refusal) -> rules.Refused(refusal)
       Accept(changes, effects) ->
         rules.Accepted(
-          apply: fn(turn) {
-            // Evolve first: a crash in `evolve` writes nothing, on any
-            // storage, even one that does not evolve.
-            let _ = list.fold(changes, state, decider.evolve)
-            storage.save(turn, state, changes)
-          },
+          apply: fn(turn) { storage.save(turn, state, changes) },
           effects: list.map(effects, effect_data),
-          answer: fn() { answer(command, changes) },
+          answer: fn() {
+            // Evolved before anything is saved: a crash in `evolve` writes
+            // nothing, on any storage, even one that does not evolve.
+            answer(command, list.fold(changes, state, decider.evolve), changes)
+          },
         )
     }
   }
@@ -232,7 +231,11 @@ pub fn context(
 }
 
 /// The answer of a context whose inbox answers nothing.
-pub fn no_answer(_command: command, _changes: List(change)) -> Nil {
+pub fn no_answer(
+  _command: command,
+  _state: state,
+  _changes: List(change),
+) -> Nil {
   Nil
 }
 

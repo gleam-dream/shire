@@ -36,7 +36,6 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     commands: rig.term(),
     key: fn(command: Command) { contract.partition(command.customer) },
   )
-  |> contract.answering(with: rig.term())
   |> contract.refusing(with: rig.term())
 }
 
@@ -76,7 +75,7 @@ pub fn definition(
     decider: decider(),
     storage:,
     accepts: inbox(),
-    answer: fn(_, _) { Nil },
+    answer: canton.no_answer,
     hears: [
       canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
         Award(fact.customer, fact.order, fact.amount)

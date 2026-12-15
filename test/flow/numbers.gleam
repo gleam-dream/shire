@@ -102,10 +102,8 @@ pub fn decide(
   case command {
     Take(_, order) ->
       case of_order(state, order) {
-        // Asked again: answer the number it holds. The answer sees only
-        // the command and its changes, never the state, so the number is
-        // said again as a change that changes nothing (see the findings).
-        Ok(#(n, _)) -> Accept([Taken(n, order)], [])
+        // Asked again: the answer says the number it holds.
+        Ok(_) -> Accept([], [])
         Error(Nil) -> Accept([Taken(lowest_free(state), order)], [])
       }
     Use(_, order) ->
@@ -131,11 +129,7 @@ pub fn decide(
 
 pub fn evolve(state: State, change: Change) -> State {
   case change {
-    Taken(n, order) ->
-      case dict.get(state.taken, n) {
-        Ok(Entry(order: was, ..)) if was == order -> state
-        _ -> State(dict.insert(state.taken, n, Entry(order, Held)))
-      }
+    Taken(n, order) -> State(dict.insert(state.taken, n, Entry(order, Held)))
     Marked(n, status) ->
       State(
         dict.upsert(state.taken, n, fn(entry) {
@@ -150,9 +144,13 @@ pub fn evolve(state: State, change: Change) -> State {
 }
 
 /// What a take answers: the number the order holds.
-pub fn answer(command: Command, changes: List(Change)) -> Answer {
-  case command, changes {
-    _, [Taken(n, _)] -> Number(n)
+pub fn answer(
+  command: Command,
+  state: State,
+  _changes: List(Change),
+) -> Answer {
+  case command, of_order(state, command.order) {
+    Take(..), Ok(#(n, _)) -> Number(n)
     _, _ -> Done
   }
 }

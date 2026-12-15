@@ -214,7 +214,11 @@ pub fn available(state: State) -> Int {
 }
 
 /// What an accepted command answers: the hold it placed, if any.
-pub fn answer(_command: Command, changes: List(Change)) -> Answer {
+pub fn answer(
+  _command: Command,
+  _state: State,
+  changes: List(Change),
+) -> Answer {
   case changes {
     [Placed(hold, amount)] -> HoldPlaced(hold, amount)
     _ -> Done

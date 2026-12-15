@@ -190,7 +190,6 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
     commands: rig.term(),
     key: fn(command: Command) { contract.partition(command.order) },
   )
-  |> contract.answering(with: rig.term())
   |> contract.refusing(with: rig.term())
 }
 
@@ -660,7 +659,7 @@ pub fn definition(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
-    answer: fn(_, _) { Nil },
+    answer: canton.no_answer,
     hears: [
       canton.on_answer(numbers.inbox(), fn(partition, asked, came) {
         NumberCame(contract.partition_text(partition), asked, came)

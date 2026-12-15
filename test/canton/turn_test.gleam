@@ -12,6 +12,7 @@ import canton/memory
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/system.{type Context}
 import canton/work
+import flow/numbers
 import gleam/dict
 import gleam/list
 import gleam/time/duration
@@ -484,4 +485,26 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
       partition: t1(),
     )
     == Ok(before)
+}
+
+pub fn the_answer_sees_the_state_the_changes_lead_to_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let #(plan, handle) =
+    system.system(origins: origin.codec())
+    |> system.add(
+      numbers.definition(rig.storage(rig, numbers.initial(), numbers.decider())),
+    )
+  let assert Ok(system) = system.start(plan, on: backend)
+  let assert Ok(numbers) = system.get(system, handle)
+  let take = fn(key, order) {
+    system.send(numbers, id(key), origin.a_test(), numbers.Take("s", order))
+  }
+  assert take("t1", "o1") == Applied(numbers.Number(1))
+  assert take("t2", "o2") == Applied(numbers.Number(2))
+  // Taken again under a new id: nothing changes, and the answer says the
+  // number the order holds, read from the state.
+  let assert Ok(before) = system.read(numbers, contract.partition("s"))
+  assert take("t3", "o1") == Applied(numbers.Number(1))
+  assert system.read(numbers, contract.partition("s")) == Ok(before)
 }
