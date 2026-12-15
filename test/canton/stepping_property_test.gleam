@@ -1,8 +1,11 @@
 //// For random commands from a seeded generator: performing pending work in
 //// a random order, with random duplicate performs, ends in the same
-//// states as performing it in order. Order within a source partition is
-//// kept per listener; partitions interleave freely, so only the ledger,
-//// which hears every partition, may see them in another order.
+//// states as performing it in order, over a system whose work is every
+//// kind there is: facts, tells, asks and their answers, outside calls and
+//// timers. Order within a source partition is kept per reader; partitions
+//// interleave freely, so only the ledger, which hears every partition, may
+//// see them in another order. Each order asks for a hold on an account of
+//// its own, so no holds partition hears two orders.
 
 import canton/contract
 import canton/memory
@@ -15,8 +18,11 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/gate
+import support/holds
 import support/ledger
 import support/listing
+import support/notices
+import support/orders
 import support/picky
 import support/random.{type Random, Random, next, pick}
 import support/tabs
@@ -39,7 +45,26 @@ type World {
     gate: Context(gate.State, gate.Command, gate.Refusal),
     picky: Context(List(Int), picky.Command, picky.Refusal),
     ledger: Context(List(String), String, ledger.Refusal),
+    orders: Context(orders.State, orders.Command, orders.Refusal),
+    holds: Context(holds.State, holds.Command, holds.Refusal),
+    notices: Context(notices.State, notices.Command, notices.Refusal),
   )
+}
+
+const orders_used = ["o1", "o2", "o3"]
+
+const notices_used = ["n1", "n2", "n3"]
+
+/// A mailer whose result depends on its input alone.
+fn mailer(
+  _id: contract.Id,
+  text: String,
+) -> Result(String, contract.Uncertain) {
+  case text {
+    "crash" -> panic as "the mailer crashed"
+    "unsure" -> Error(contract.Uncertain("no reply"))
+    _ -> Ok("receipt:" <> text)
+  }
 }
 
 fn world() -> World {
@@ -80,6 +105,22 @@ fn world() -> World {
     )
   let #(plan, ledger) =
     system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+  let #(plan, orders) =
+    system.add(
+      plan,
+      orders.definition(memory.storage(orders.initial(), orders.decider())),
+    )
+  let #(plan, holds) =
+    system.add(
+      plan,
+      holds.definition(memory.storage(holds.initial(), holds.decider())),
+    )
+  let #(plan, notices) =
+    system.add(
+      plan,
+      notices.definition(memory.storage(notices.initial(), notices.decider())),
+    )
+  let plan = system.performs(plan, notices.mailer(), with: mailer)
   let options =
     system.Options(
       max_attempts: 3,
@@ -93,7 +134,21 @@ fn world() -> World {
   let assert Ok(gate) = system.get(started, gate)
   let assert Ok(picky) = system.get(started, picky)
   let assert Ok(ledger) = system.get(started, ledger)
-  World(started, clock, tabs, counter, gate, picky, ledger)
+  let assert Ok(orders) = system.get(started, orders)
+  let assert Ok(holds) = system.get(started, holds)
+  let assert Ok(notices) = system.get(started, notices)
+  World(
+    started,
+    clock,
+    tabs,
+    counter,
+    gate,
+    picky,
+    ledger,
+    orders,
+    holds,
+    notices,
+  )
 }
 
 fn command(random: Random) -> #(tabs.Command, Random) {
@@ -112,11 +167,41 @@ fn command(random: Random) -> #(tabs.Command, Random) {
 }
 
 fn send_all(world: World, seed: Int) -> Nil {
+  // Each order's account has a limit of 50.
+  list.each(orders_used, fn(order) {
+    let _ =
+      system.send(
+        world.holds,
+        contract.id("limit-" <> order),
+        holds.SetLimit(order, 50),
+      )
+    Nil
+  })
   list.fold(random.numbers(1, commands), Random(seed), fn(random, i) {
-    let #(command, random) = command(random)
     let id = contract.id("s" <> int.to_string(seed) <> "c" <> int.to_string(i))
-    let _ = system.send(world.tabs, id, command)
-    random
+    let #(kind, random) = next(random, 10)
+    case kind {
+      // An order asks for a hold of 0 to 99: some refused by the holds.
+      6 | 7 -> {
+        let #(order, random) = pick(random, orders_used)
+        let #(amount, random) = next(random, 100)
+        let _ =
+          system.send(world.orders, id, orders.Start(order, order, amount))
+        random
+      }
+      // A notice calls the mailer, which may be unsure or crash.
+      8 | 9 -> {
+        let #(notice, random) = pick(random, notices_used)
+        let #(text, random) = pick(random, ["hello", "unsure", "crash"])
+        let _ = system.send(world.notices, id, notices.Send(notice, text))
+        random
+      }
+      _ -> {
+        let #(command, random) = command(random)
+        let _ = system.send(world.tabs, id, command)
+        random
+      }
+    }
   })
   // Every tab opened, so the gate and the counters have something to do.
   list.each(tabs_used, fn(tab) {
@@ -184,24 +269,58 @@ fn states(world: World) {
       )
     })
   let assert Ok(entered) = system.read(world.ledger, contract.partition("book"))
+  let per_order =
+    list.map(orders_used, fn(order) {
+      let partition = contract.partition(order)
+      #(
+        system.read(world.orders, partition),
+        system.read(world.holds, partition),
+      )
+    })
+  let per_notice =
+    list.map(notices_used, fn(notice) {
+      system.read(world.notices, contract.partition(notice))
+    })
   let parked =
     list.map(listing.parked(world.system), fn(parked) {
       string.inspect(parked.work)
     })
     |> list.sort(string.compare)
-  #(per_tab, list.sort(entered, string.compare), parked)
+  #(per_tab, list.sort(entered, string.compare), per_order, per_notice, parked)
 }
 
 pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
-  list.each(random.numbers(1, seeds), fn(seed) {
-    let ordered = world()
-    send_all(ordered, seed)
-    in_order(ordered)
-    let shuffled = world()
-    send_all(shuffled, seed)
-    at_random(shuffled, seed)
-    assert states(shuffled) == states(ordered)
-    // And nothing is left pending at the end.
-    assert listing.pending(shuffled.system) == []
+  let ends =
+    list.map(random.numbers(1, seeds), fn(seed) {
+      let ordered = world()
+      send_all(ordered, seed)
+      in_order(ordered)
+      let shuffled = world()
+      send_all(shuffled, seed)
+      at_random(shuffled, seed)
+      assert states(shuffled) == states(ordered)
+      // And nothing is left pending at the end.
+      assert listing.pending(shuffled.system) == []
+      states(ordered)
+    })
+  // The runs went through every kind of work: answered and refused asks,
+  // certain and uncertain results, and calls whose performer crashed.
+  let orders = list.flat_map(ends, fn(end) { end.2 })
+  let notices = list.flat_map(ends, fn(end) { end.3 })
+  let parked = list.flat_map(ends, fn(end) { end.4 })
+  assert list.any(orders, fn(one) {
+    case one.0 {
+      Ok(orders.Held(_)) -> True
+      _ -> False
+    }
   })
+  assert list.any(orders, fn(one) {
+    case one.0 {
+      Ok(orders.Lost(_)) -> True
+      _ -> False
+    }
+  })
+  assert list.contains(notices, Ok(notices.Sent("receipt:hello")))
+  assert list.contains(notices, Ok(notices.Unsure("no reply")))
+  assert list.any(parked, string.starts_with(_, "Perform("))
 }
