@@ -46,6 +46,7 @@ The core never depends on an integration.
 - `scripts/test-db.sh start|stop|status`: a private PostgreSQL cluster for the tests, its data in `.test-db/` (git-ignored), on 127.0.0.1 port 54421 (`CANTON_TEST_PGPORT` overrides it). Each start recreates the `canton_test` database.
 - Most tests run once on the memory backend and once on Postgres; a few run on Postgres only. With no test database running, `gleam test` runs the memory half, prints `*** Postgres tests SKIPPED ...` once, and passes; set `CANTON_REQUIRE_POSTGRES=1` to make a missing database fail the run instead. The pre-commit hook works either way.
 - `gleam run -m canton_bench`, with the test database running, prints rough Postgres numbers.
+- The simulation runs 150 seeds per scenario; `CANTON_SEEDS=5000 gleam test` runs more and prints seeds per second. A failure names its seed; `simulation.replay` reruns it from its trace.
 - Dependencies use Hex version requirements, and `manifest.toml` is the lock. Update one with `gleam deps update <package>`.
 
 ## Validation
