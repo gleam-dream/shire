@@ -105,6 +105,10 @@ pub fn backend(clock: Clock) -> Backend {
     places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
     next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
+    watched: fn(reader) { ask(keeper, WatchedOf(reader, now(clock), _)) },
+    first_after: fn(source, marks) {
+      ask(keeper, FirstAfter(source, marks, now(clock), _))
+    },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
     pass_over: fn(work, track, owed) {
@@ -434,6 +438,13 @@ type Message {
     claim: Claim,
     reply: Subject(backend.Survey),
   )
+  WatchedOf(reader: Name, at: Timestamp, reply: Subject(backend.Watched))
+  FirstAfter(
+    source: Name,
+    marks: List(Mark),
+    at: Timestamp,
+    reply: Subject(#(Timestamp, List(Option(Timestamp)))),
+  )
   Walk(
     source: Name,
     readings: List(#(Reading, Mark)),
@@ -657,6 +668,69 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         |> list.take(at_most)
         |> list.map(fn(one) { Due(one.0, { one.1 }.due) })
       process.send(reply, backend.Survey(marks:, places:, timers:))
+      actor.continue(state)
+    }
+    WatchedOf(reader, at, reply) -> {
+      let places =
+        dict.to_list(state.places)
+        |> list.filter(fn(one) { one.0.0 == reader })
+      let behind =
+        list.filter(places, fn(one) { behind(one.1) })
+        |> list.group(fn(one) { one.0.1 })
+        |> dict.to_list
+        |> list.map(fn(group) {
+          let #(source, places) = group
+          #(
+            source,
+            list.fold(places, 0, fn(sum, one) {
+              sum + { one.1 }.upto - { one.1 }.next + 1
+            }),
+            list.filter_map(places, fn(one) {
+              option.to_result({ one.1 }.behind_since, Nil)
+            })
+              |> list.sort(timestamp.compare)
+              |> list.first
+              |> option.from_result,
+          )
+        })
+      let schedules =
+        list.append(
+          list.map(places, fn(one) { { one.1 }.schedule }),
+          armed_of(state, reader) |> list.map(fn(one) { one.2 }),
+        )
+      backend.Watched(
+        now: at,
+        behind:,
+        marks: dict.to_list(state.marks)
+          |> list.filter_map(fn(one) {
+            let #(#(r, source), mark) = one
+            case r == reader {
+              True -> Ok(#(source, mark))
+              False -> Error(Nil)
+            }
+          }),
+        retrying: list.count(schedules, fn(schedule) {
+          !schedule.parked && schedule.wait != None
+        }),
+        parked: list.count(schedules, fn(schedule) { schedule.parked }),
+      )
+      |> process.send(reply, _)
+      actor.continue(state)
+    }
+    FirstAfter(source, marks, at, reply) -> {
+      let lines =
+        partitions_of(state, source, None)
+        |> list.flat_map(fn(one) { one.1.lines })
+        |> list.sort(fn(a, b) { compare_marks(mark_of(a), mark_of(b)) })
+      list.map(marks, fn(mark) {
+        list.find(lines, fn(line) {
+          compare_marks(mark_of(line), mark) == order.Gt
+        })
+        |> result.map(fn(line) { line.at })
+        |> option.from_result
+      })
+      |> fn(firsts) { #(at, firsts) }
+      |> process.send(reply, _)
       actor.continue(state)
     }
     Walk(source, readings, limit, reply) -> {

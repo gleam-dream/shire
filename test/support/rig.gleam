@@ -287,6 +287,14 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       list.each(names, ensure)
       now().next_wake(names, claim)
     },
+    watched: fn(reader) {
+      ensure(reader)
+      now().watched(reader)
+    },
+    first_after: fn(source, marks) {
+      ensure(source)
+      now().first_after(source, marks)
+    },
     track: fn(work) {
       ensure(owner(work))
       now().track(work)

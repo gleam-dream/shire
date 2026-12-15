@@ -303,6 +303,16 @@ pub fn backend(
       use stores <- result.try(list.try_map(contexts, running(stores, _)))
       next_wake(stores, claim)
     },
+    watched: fn(reader) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      watched(store)
+    },
+    first_after: fn(source, marks) {
+      use <- guarded
+      use store <- result.try(running(stores, source))
+      first_after(store, marks)
+    },
     track: fn(work) {
       use <- guarded
       use store <- result.try(running(stores, owner(work)))
@@ -475,6 +485,9 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
       "CREATE INDEX canton_timers_waiting ON "
         <> t("canton_timers")
         <> " (wait) WHERE wait IS NOT NULL",
+      "CREATE INDEX canton_timers_parked ON "
+        <> t("canton_timers")
+        <> " (partition) WHERE parked",
       "CREATE INDEX canton_timers_claimed ON "
         <> t("canton_timers")
         <> " (lease) WHERE holder IS NOT NULL",
@@ -1789,6 +1802,124 @@ fn places(
   |> pog.execute(store.connection)
   |> result.map(fn(returned) { returned.rows })
   |> result.map_error(query_failed)
+}
+
+/// The backlog of a reader's store, from the partial indexes of places
+/// behind, parked and waiting, and of timers waiting and parked.
+fn watched(store: Store) -> Result(backend.Watched, Failure) {
+  let t = table(store.schema, _)
+  pog.query(
+    "SELECT 'b', source, '', sum(upto - next + 1)::bigint, NULL::bigint, "
+    <> micros("min(since)")
+    <> " FROM "
+    <> t("canton_places")
+    <> " WHERE next <= upto AND NOT parked GROUP BY source
+UNION ALL
+SELECT 'b', source, '', sum(upto - next + 1)::bigint, NULL::bigint, "
+    <> micros("min(since)")
+    <> " FROM "
+    <> t("canton_places")
+    <> " WHERE parked GROUP BY source
+UNION ALL
+SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
+    <> t("canton_marks")
+    <> "
+UNION ALL
+SELECT 'r', '', '', (SELECT count(*) FROM "
+    <> t("canton_places")
+    <> " WHERE wait IS NOT NULL AND NOT parked) + (SELECT count(*) FROM "
+    <> t("canton_timers")
+    <> " WHERE wait IS NOT NULL AND NOT parked), NULL::bigint, NULL::bigint
+UNION ALL
+SELECT 'k', '', '', (SELECT count(*) FROM "
+    <> t("canton_places")
+    <> " WHERE parked) + (SELECT count(*) FROM "
+    <> t("canton_timers")
+    <> " WHERE parked), NULL::bigint, NULL::bigint
+UNION ALL
+SELECT 'n', '', '', NULL::bigint, NULL::bigint, "
+    <> micros("now()"),
+  )
+  |> pog.returning(row_decoder())
+  |> pog.execute(store.connection)
+  |> result.map_error(query_failed)
+  |> result.map(fn(returned) {
+    let rows = returned.rows
+    let count = fn(tag) {
+      list.find(rows, fn(row: Row) { row.tag == tag })
+      |> result.map(fn(row) { row.m })
+      |> result.unwrap(0)
+    }
+    backend.Watched(
+      now: list.find_map(rows, fn(row) {
+        case row.tag, row.at {
+          "n", Some(at) -> Ok(at)
+          _, _ -> Error(Nil)
+        }
+      })
+        |> result.unwrap(timestamp.from_unix_seconds(0)),
+      behind: list.filter(rows, fn(row) { row.tag == "b" })
+        |> list.group(fn(row) { row.a })
+        |> dict.to_list
+        |> list.map(fn(group) {
+          #(
+            contract.name(group.0),
+            list.fold(group.1, 0, fn(sum, row) { sum + row.m }),
+            list.filter_map(group.1, fn(row) { option.to_result(row.at, Nil) })
+              |> list.sort(timestamp.compare)
+              |> list.first
+              |> option.from_result,
+          )
+        }),
+      marks: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "m" -> Ok(#(contract.name(row.a), Mark(row.m, row.b, row.n)))
+          _ -> Error(Nil)
+        }
+      }),
+      retrying: count("r"),
+      parked: count("k"),
+    )
+  })
+}
+
+/// When the first committed line past each mark was committed: one probe
+/// of the commit-order index per mark.
+fn first_after(
+  store: Store,
+  marks: List(Mark),
+) -> Result(#(Timestamp, List(Option(Timestamp))), Failure) {
+  pog.query("WITH x AS MATERIALIZED (
+  SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin)
+SELECT 0, " <> micros("now()") <> "
+UNION ALL
+SELECT r.i, " <> micros("o.at") <> "
+FROM x, unnest($1::bigint[], $2::text[], $3::bigint[]) WITH ORDINALITY
+  AS r(tx, partition, seq, i)
+CROSS JOIN LATERAL (
+  SELECT o.at FROM " <> table(store.schema, "canton_outbox") <> " o
+  WHERE (o.tx, o.partition, o.seq) > (r.tx, r.partition, r.seq)
+    AND o.tx < x.xmin
+  ORDER BY o.tx, o.partition, o.seq LIMIT 1) o")
+  |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.tx })))
+  |> pog.parameter(pog.array(pog.text, list.map(marks, fn(m) { m.partition })))
+  |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.seq })))
+  |> pog.returning({
+    use i <- decode.field(0, decode.int)
+    use at <- decode.field(1, micros_decoder())
+    decode.success(#(i, at))
+  })
+  |> pog.execute(store.connection)
+  |> result.map_error(query_failed)
+  |> result.map(fn(returned) {
+    let found = dict.from_list(returned.rows)
+    #(
+      dict.get(found, 0) |> result.unwrap(timestamp.from_unix_seconds(0)),
+      list.index_map(marks, fn(_, index) {
+        dict.get(found, index + 1) |> option.from_result
+      }),
+    )
+  })
 }
 
 fn next_wake(

@@ -210,6 +210,9 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       next_wake: fn(contexts, claim) {
         fails(faulty, NextWake, fn() { backend.next_wake(contexts, claim) })
       },
+      // Reads for watching only: the simulation never calls them.
+      watched: backend.watched,
+      first_after: backend.first_after,
       track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
       keep_track: fn(work, track) {
         fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })

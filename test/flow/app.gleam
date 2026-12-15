@@ -110,6 +110,7 @@ pub fn options() -> system.Options {
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
     claim: duration.seconds(1),
+    on_commit: None,
   )
 }
 

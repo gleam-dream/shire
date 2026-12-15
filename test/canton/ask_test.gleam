@@ -16,6 +16,7 @@ import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dict
 import gleam/dynamic
 import gleam/list
+import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp
 import support/holds
@@ -75,6 +76,7 @@ fn on(rig: Rig, plan: Plan, backend: Backend, clock: memory.Clock) -> World {
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
       claim: duration.seconds(30),
+      on_commit: option.None,
     )
   let assert Ok(started) = system.start_with(plan.plan, on: backend, options:)
   let assert Ok(orders) = system.get(started, plan.orders)

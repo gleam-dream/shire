@@ -12,11 +12,13 @@ import canton/system.{type System, Settled, Stale}
 import canton/work.{type Work, Deliver, Fire, LineId}
 import gleam/int
 import gleam/list
+import gleam/option.{Some}
 import gleam/set
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import support/ledger
+import support/listing
 import support/origin.{type Origin}
 import support/picky
 import support/rig
@@ -272,3 +274,46 @@ fn proxy_sent(proxy: Proxy) -> Int
 
 @external(erlang, "flow_ffi", "monotonic_us")
 fn monotonic_us() -> Int
+
+// What to watch.
+
+pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let #(plan, tabs) =
+    system.plan(origins: origin.codec())
+    |> ledger.joins(rig.storage(rig, []))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  // The mirror defers every line of tabs it hears.
+  let #(plan, _) =
+    system.add(
+      plan,
+      tabs.hearing("mirror", rig.storage(rig, tabs.initial()), ["tabs"]),
+    )
+  let assert Ok(one) = system.start(plan, on: rig.backend(rig, clock))
+  let assert Ok(tabs) = system.get(one, tabs)
+  let lag_of = fn(watch: system.Watch, reader: String) {
+    list.filter(watch.lag, fn(lag) {
+      lag.reader == contract.name(reader) && lag.source == contract.name("tabs")
+    })
+  }
+  let assert Ok(quiet) = system.watch(one)
+  assert quiet == system.Watch(lag: [], retrying: 0, parked: 0)
+  add(tabs, "t1")
+  add(tabs, "t2")
+  // Before any take: nothing noted, but lines past the mirror's mark.
+  let assert Ok(watch) = system.watch(one)
+  let assert [system.Lag(lines: 0, oldest: Some(_), ..)] =
+    lag_of(watch, "mirror")
+  // Noted: each tab's two lines, of which the mirror reads the second.
+  let _ = pending(one, 100)
+  let assert Ok(watch) = system.watch(one)
+  let assert [system.Lag(lines: 4, oldest: Some(_), ..)] =
+    lag_of(watch, "mirror")
+  // Performed: the mirror tries both again later.
+  let _ = listing.settle(one)
+  let assert Ok(watch) = system.watch(one)
+  assert watch.retrying == 2
+  assert watch.parked == 0
+  let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "mirror")
+}

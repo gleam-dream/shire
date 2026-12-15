@@ -45,17 +45,22 @@ pub type Options {
     most_backoff: Duration,
     /// The longest sleep with nothing to do.
     longest_sleep: Duration,
+    /// A name to register the driver under, so that what starts before it,
+    /// such as the system's `on_commit`, can nudge it:
+    /// `nudge(process.named_subject(name))`.
+    name: Option(process.Name(Message)),
   )
 }
 
-/// A batch of 100, backoff from 10 to 500 milliseconds, and a look at
-/// least every second.
+/// A batch of 100, backoff from 10 to 500 milliseconds, a look at least
+/// every second, and no name.
 pub fn defaults() -> Options {
   Options(
     batch: 100,
     least_backoff: duration.milliseconds(10),
     most_backoff: duration.milliseconds(500),
     longest_sleep: duration.seconds(1),
+    name: None,
   )
 }
 
@@ -145,6 +150,12 @@ pub fn start(
     |> Ok
   })
   |> actor.on_message(on_message)
+  |> fn(builder) {
+    case options.name {
+      Some(name) -> actor.named(builder, name)
+      None -> builder
+    }
+  }
   |> actor.start
 }
 

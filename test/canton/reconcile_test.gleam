@@ -110,6 +110,7 @@ fn world(rig: Rig) -> World {
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
       claim: duration.seconds(30),
+      on_commit: None,
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(tabs) = system.get(started, tabs)

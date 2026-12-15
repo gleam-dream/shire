@@ -13,6 +13,7 @@ import canton/system.{
 import canton/work.{type Work, Call, LineId}
 import gleam/erlang/process.{type Subject}
 import gleam/list
+import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp
 import support/listing
@@ -81,6 +82,7 @@ fn on(
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
       claim: duration.seconds(30),
+      on_commit: option.None,
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(notices) = system.get(started, handle)

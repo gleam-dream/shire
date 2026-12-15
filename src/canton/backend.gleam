@@ -192,6 +192,14 @@ pub type Backend {
     /// that waits on the clock: an armed timer coming due, work tried again
     /// after a pause, or a claim of another copy lapsing. A read of indexes.
     next_wake: fn(List(Name), Claim) -> Result(Option(Timestamp), Failure),
+    /// What the reader's store says of its backlog, for watching: never a
+    /// scan of the store, only of what is behind, waiting or parked.
+    watched: fn(Name) -> Result(Watched, Failure),
+    /// The store's time now, and when the first line past each mark was
+    /// committed, if there is one, by the store's clock: one index probe
+    /// per mark.
+    first_after: fn(Name, List(Mark)) ->
+      Result(#(Timestamp, List(Option(Timestamp))), Failure),
     /// What is recorded of the tries of a piece of work, if anything.
     ///
     /// Postgres: `SELECT ... FROM tracks WHERE work = $1`.
@@ -316,6 +324,23 @@ pub type Mark {
 
 /// The mark before every line.
 pub const start = Mark(tx: 0, partition: "", seq: 0)
+
+/// What a reader's store says of its backlog (`watched`).
+pub type Watched {
+  Watched(
+    /// The store's time now, by the clock it stamps lines with.
+    now: Timestamp,
+    /// Per source: the lines noted behind on its places, parked or not,
+    /// and since when the longest behind has been.
+    behind: List(#(Name, Int, Option(Timestamp))),
+    /// Its marks, per source.
+    marks: List(#(Name, Mark)),
+    /// Its places and timers tried again after a pause.
+    retrying: Int,
+    /// Its places and timers parked for a person.
+    parked: Int,
+  )
+}
 
 /// What a reader's store holds of the work waiting for it (`survey`).
 pub type Survey {

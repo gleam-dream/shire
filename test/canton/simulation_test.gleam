@@ -23,7 +23,7 @@ import gleam/dict
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -56,6 +56,7 @@ fn options() -> system.Options {
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
     claim: duration.seconds(30),
+    on_commit: None,
   )
 }
 

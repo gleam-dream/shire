@@ -13,6 +13,7 @@ import canton/system.{type Context, type System}
 import canton/work.{type Work}
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
@@ -137,6 +138,7 @@ fn world(rig: Rig) -> World {
       pause: duration.seconds(1),
       longest_pause: duration.seconds(30),
       claim: duration.seconds(30),
+      on_commit: option.None,
     )
   let assert Ok(started) =
     system.start_with(plan, on: rig.backend(rig, clock), options:)

@@ -35,6 +35,17 @@ fn manual(clock: memory.Clock, asked: Subject(Asked)) -> driver.Time {
   })
 }
 
+/// Whether `done` holds after at most `times` more sleeps.
+fn sleeps_until(asked: Subject(Asked), done: fn() -> Bool, times: Int) -> Bool {
+  case times {
+    0 -> False
+    _ -> {
+      let _ = next_sleep(asked)
+      done() || sleeps_until(asked, done, times - 1)
+    }
+  }
+}
+
 /// The next sleep asked for.
 fn next_sleep(asked: Subject(Asked)) -> Asked {
   let assert Ok(asked) = process.receive(asked, 5000)
@@ -209,4 +220,93 @@ fn backoffs(asked: Subject(Asked), n: Int) -> #(List(Int), Asked) {
       #([sleep.milliseconds, ..pauses], last)
     }
   }
+}
+
+// The lossy notice of a commit.
+
+pub fn a_commit_is_noticed_after_it_commits_and_a_failing_notice_changes_nothing_test() {
+  use rig <- rig.each()
+  let noticed = process.new_subject()
+  let #(plan, tabs) =
+    system.plan(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
+  let options =
+    system.Options(
+      ..system.defaults(),
+      on_commit: Some(fn(context, partition) {
+        process.send(noticed, #(
+          contract.name_text(context),
+          contract.partition_text(partition),
+        ))
+        panic as "a notice that fails"
+      }),
+    )
+  let assert Ok(started) =
+    system.start_with(
+      plan,
+      on: rig.backend(rig, memory.clock(at: t0())),
+      options:,
+    )
+  let assert Ok(tabs) = system.get(started, tabs)
+  // The notice fails; the turn applied all the same.
+  assert system.send(tabs, contract.id("o"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert process.receive(noticed, 1000) == Ok(#("tabs", "t1"))
+  // A command sent again is answered from its record: nothing commits,
+  // and nothing is noticed.
+  assert system.send(tabs, contract.id("o"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert process.receive(noticed, 0) == Error(Nil)
+}
+
+pub fn a_named_driver_is_nudged_by_each_commit_test() {
+  use rig <- rig.each()
+  let name = process.new_name("driver")
+  let clock = memory.clock(at: t0())
+  let #(plan, tabs) =
+    system.plan(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
+  let #(plan, counter) =
+    system.add(
+      plan,
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+    )
+  let assert Ok(started) =
+    system.start_with(
+      plan,
+      on: rig.backend(rig, clock),
+      options: system.Options(
+        ..system.defaults(),
+        on_commit: Some(fn(_, _) { driver.nudge(process.named_subject(name)) }),
+      ),
+    )
+  let world =
+    World(
+      system: started,
+      tabs: {
+        let assert Ok(tabs) = system.get(started, tabs)
+        tabs
+      },
+      counter: {
+        let assert Ok(counter) = system.get(started, counter)
+        counter
+      },
+      clock:,
+    )
+  let asked = process.new_subject()
+  let assert Ok(running) =
+    driver.start(
+      started,
+      driver.Options(..options(), name: Some(name)),
+      manual(clock, asked),
+    )
+  let first = next_sleep(asked)
+  assert first.milliseconds == 7_200_000
+  // Nobody wakes it but the commits: after each, it runs and sleeps.
+  open(world)
+  add(world, "a1", 5)
+  assert sleeps_until(asked, fn() { seen(world) == [5] }, 10)
+  driver.stop(running.data, 1000)
 }

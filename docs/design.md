@@ -248,6 +248,9 @@ pub fn settle(system: System(o)) -> Result(Int, StoreError)
 /// lease another copy holds. `None`: nothing waits on the clock.
 pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
 
+/// Lag per reader and source, and the counts of work tried again and
+/// parked: read from indexes, never a scan of the store.
+pub fn watch(system: System(o)) -> Result(Watch, StoreError)
 pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
 /// The work parked in one context, its refusal as the context's own type.
 pub fn parked_in(ctx: Context(s, c, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
@@ -261,8 +264,13 @@ pub fn view(of: Context(state, c, a, r, o), by: fn(Context(..), Partition) -> Re
 pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 ```
 
-`Options` are `max_attempts`, `pause`, `longest_pause` and `claim` (how
-long a copy holds work it was offered). A start reports
+`Options` are `max_attempts`, `pause`, `longest_pause`, `claim` (how
+long a copy holds work it was offered) and `on_commit`, a function told
+the context and partition after a turn of this copy commits. `on_commit`
+is outside every guarantee: it may miss a commit, it never hears another
+copy's, a failure in it is dropped, and it must return at once (a
+driver's `nudge` does). There is no publish and subscribe of the
+library's own. A start reports
 every `Problem` at once: a fact cycle, two contexts with one name, a
 hearing for a context that is not there, one thing heard twice, an outside
 nobody performs or performed twice, a storage built for another kind of

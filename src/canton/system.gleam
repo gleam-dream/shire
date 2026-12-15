@@ -42,6 +42,7 @@ import canton/work.{
 }
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -254,6 +255,14 @@ pub type Options {
     /// perform what it took may see another copy perform it too, which
     /// costs work done twice, never a wrong result. Longer than zero.
     claim: Duration,
+    /// Called with the context and the partition after a turn of this
+    /// copy commits, to say that something changed there: for example
+    /// `fn(_, _) { driver.nudge(driver) }`. Outside every guarantee: it is
+    /// called at most once per commit, never for another copy's, and not
+    /// when the commit's answer was lost; a failure in it is dropped. It
+    /// runs in the committing process, after the commit, and must return
+    /// at once.
+    on_commit: Option(fn(Name, Partition) -> Nil),
   )
 }
 
@@ -265,6 +274,7 @@ pub fn defaults() -> Options {
     pause: duration.seconds(1),
     longest_pause: duration.minutes(5),
     claim: duration.seconds(30),
+    on_commit: None,
   )
 }
 
@@ -574,6 +584,10 @@ pub fn start_with(
       option_problems(options),
       backend_problems(backend, members),
     ])
+  let backend = case options.on_commit {
+    None -> backend
+    Some(notice) -> noticing(backend, notice)
+  }
   case found {
     [] ->
       Ok(System(
@@ -587,6 +601,30 @@ pub fn start_with(
       ))
     problems -> Error(problems)
   }
+}
+
+/// `inner`, telling `notice` of each turn of its that commits.
+fn noticing(inner: Backend, notice: fn(Name, Partition) -> Nil) -> Backend {
+  backend.Backend(..inner, turn: fn(name, partition, entry, work) {
+    let ended = process.new_subject()
+    let turned =
+      inner.turn(name, partition, entry, fn(session) {
+        let #(ending, carried) = work(session)
+        case ending {
+          backend.Commit(..) -> process.send(ended, Nil)
+          _ -> Nil
+        }
+        #(ending, carried)
+      })
+    case turned, process.receive(ended, 0) {
+      Ok(_), Ok(Nil) -> {
+        let _ = rescue(fn() { notice(name, partition) })
+        Nil
+      }
+      _, _ -> Nil
+    }
+    turned
+  })
 }
 
 /// Each context whose storage runs on another kind of backend, and each
@@ -1205,6 +1243,97 @@ fn order_key(work: Work) -> String {
         "\u{0}",
       )
   }
+}
+
+/// What to watch of a running system, read from indexes: never a scan of
+/// the store, only of what is behind, waiting or parked.
+pub type Watch {
+  Watch(
+    /// Each reader behind on a source.
+    lag: List(Lag),
+    /// Work being tried again after a pause.
+    retrying: Int,
+    /// Work parked for a person.
+    parked: Int,
+  )
+}
+
+/// How far a reader is behind on a source.
+pub type Lag {
+  Lag(
+    reader: Name,
+    source: Name,
+    /// The lines noted behind on the reader's places, as the last take
+    /// from `pending` walked them: in each partition behind, from the
+    /// line it reads next to the last it reads, lines between it does not
+    /// read included.
+    lines: Int,
+    /// How long, by the backend's clock, the oldest line it has not
+    /// passed has waited: the longest behind of its places, or the first
+    /// line past its mark that no take has walked yet (read or not).
+    oldest: Option(Duration),
+  )
+}
+
+/// What to watch of the system: lag per reader and source, and the
+/// counts of work tried again and parked.
+pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
+  let names = list.map(system.members, fn(member) { member.name })
+  {
+    use watched <- result.try(
+      list.try_map(names, fn(reader) {
+        system.backend.watched(reader)
+        |> result.map(fn(watched) { #(reader, watched) })
+      }),
+    )
+    use firsts <- result.map(
+      list.try_map(names, fn(source) {
+        let marks =
+          list.map(watched, fn(one) {
+            list.key_find({ one.1 }.marks, source)
+            |> result.unwrap(backend.start)
+          })
+        system.backend.first_after(source, marks)
+        |> result.map(fn(found) {
+          let #(now, firsts) = found
+          // As an age by the source store's own clock.
+          list.zip(list.map(watched, fn(one) { one.0 }), firsts)
+          |> list.map(fn(one) {
+            #(#(one.0, source), option.map(one.1, timestamp.difference(_, now)))
+          })
+        })
+      })
+      |> result.map(fn(all) { dict.from_list(list.flatten(all)) }),
+    )
+    let lag =
+      list.flat_map(watched, fn(one) {
+        let #(reader, watched) = one
+        list.filter_map(names, fn(source) {
+          let #(lines, since) =
+            list.find(watched.behind, fn(behind) { behind.0 == source })
+            |> result.map(fn(behind) { #(behind.1, behind.2) })
+            |> result.unwrap(#(0, None))
+          let first = dict.get(firsts, #(reader, source)) |> result.unwrap(None)
+          let since = option.map(since, timestamp.difference(_, watched.now))
+          let oldest =
+            [since, first]
+            |> option.values
+            |> list.sort(duration.compare)
+            |> list.last
+            |> option.from_result
+          case lines, oldest {
+            0, None -> Error(Nil)
+            _, _ -> Ok(Lag(reader:, source:, lines:, oldest:))
+          }
+        })
+      })
+    Watch(
+      lag:,
+      retrying: list.fold(watched, 0, fn(sum, one) { sum + { one.1 }.retrying }),
+      parked: list.fold(watched, 0, fn(sum, one) { sum + { one.1 }.parked }),
+    )
+  }
+  |> result.map_error(store_error)
 }
 
 /// Walk the lines of `source` past each reading's mark: again for a
