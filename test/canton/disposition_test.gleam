@@ -1,7 +1,9 @@
 //// What a delivery or a timer does with each answer, and parked work in a
 //// person's hands.
 
-import canton.{Applied, Busy, Crashed, Deferred, Unavailable, Undecodable}
+import canton.{
+  Applied, Busy, CommitUnanswered, Crashed, Deferred, Unavailable, Undecodable,
+}
 import canton/backend.{
   type Backend, Arm, Backend, Commit, LockNotTaken, OutcomeUnknown, Record,
   StoreDown, WasApplied,
@@ -233,7 +235,10 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
     [
       #(LockNotTaken, work.NotWritten(Busy)),
       #(StoreDown("away"), work.NotWritten(Unavailable)),
-      #(OutcomeUnknown("lost"), work.Unknown("lost")),
+      #(
+        OutcomeUnknown(CommitUnanswered("lost")),
+        work.Unknown(CommitUnanswered("lost")),
+      ),
     ],
     fn(row) {
       let #(failure, why) = row
@@ -272,7 +277,8 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
 
 pub fn an_unknown_outcome_that_was_written_settles_once_test() {
   let world = world(world_max_attempts, [#("t1", 5)])
-  let lost = failing(world, "picky", OutcomeUnknown("lost"), True)
+  let lost =
+    failing(world, "picky", OutcomeUnknown(CommitUnanswered("lost")), True)
   let work = fact("picky", "t1", 1)
   let assert Retrying(why: work.Unknown(_), at:) =
     system.perform(lost.system, work)

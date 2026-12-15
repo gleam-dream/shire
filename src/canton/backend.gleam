@@ -44,6 +44,7 @@
 //// row with `SELECT ... FOR UPDATE SKIP LOCKED` in its own transaction,
 //// so a second copy passes over that work instead of waiting on it.
 
+import canton
 import canton/contract.{type Id, type Name, type Partition}
 import canton/work.{type LineId, type TimerId, type Track, type Work}
 import gleam/dynamic.{type Dynamic}
@@ -331,7 +332,7 @@ pub type Failure {
   /// written.
   StoreDown(reason: String)
   /// The commit was sent and its answer lost: it may have been written.
-  OutcomeUnknown(reason: String)
+  OutcomeUnknown(why: canton.Unknown)
   /// The turn's work crashed: the transaction was rolled back.
   TurnCrashed(reason: String)
 }

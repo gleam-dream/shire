@@ -49,7 +49,7 @@ pub type Why {
   /// The receiver wrote nothing.
   NotWritten(why: canton.NotWritten)
   /// The receiver may or may not have written it.
-  Unknown(reason: String)
+  Unknown(why: canton.Unknown)
   /// The line answers the ask `ask`, which its reader never made: no line
   /// of the reader is that ask, or it asked another context or another
   /// partition than the one that answered.

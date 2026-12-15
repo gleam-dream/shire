@@ -956,7 +956,7 @@ fn describe(failure: Failure) -> String {
   case failure {
     backend.LockNotTaken -> "the lock was not taken"
     backend.StoreDown(reason) -> reason
-    backend.OutcomeUnknown(reason) -> reason
+    backend.OutcomeUnknown(canton.CommitUnanswered(detail)) -> detail
     backend.TurnCrashed(reason) -> reason
   }
 }

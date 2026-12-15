@@ -132,7 +132,16 @@ pub type Answer(refusal) {
   /// Certain: nothing was written. Try again later with the same id.
   NotWritten(why: NotWritten)
   /// Not known: it may have been saved. Ask again with the same id.
-  Unknown(why: String)
+  Unknown(why: Unknown)
+}
+
+/// Why it is not known whether a command was written. Asking again with
+/// the same id answers what was.
+pub type Unknown {
+  /// The commit was sent and its reply never came: the commit may have
+  /// been lost on its way, or only its reply on the way back. `detail`
+  /// says what the store reported.
+  CommitUnanswered(detail: String)
 }
 
 /// Why nothing was written.
