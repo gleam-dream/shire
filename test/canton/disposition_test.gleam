@@ -415,3 +415,59 @@ pub fn timers_follow_the_same_rule_test() {
   assert system.retry(world.system, unreadable) == Error(NotParked(unreadable))
   assert system.perform(world.system, unreadable) == Stale
 }
+
+/// The same world's contexts, on a backend whose places, timers and tracks
+/// can be moved only by a person's skip, in one operation; and if
+/// `skip_fails`, not even by that.
+fn only_skips(world: World, skip_fails: Bool) -> World {
+  let inner = world.backend
+  let failure = StoreDown("only a skip writes here")
+  let backend =
+    Backend(
+      ..inner,
+      advance: fn(_, _) { Error(failure) },
+      spend: fn(_) { Error(failure) },
+      keep_track: fn(_, _) { Error(failure) },
+      pass_over: fn(work, track) {
+        case skip_fails {
+          True -> Error(failure)
+          False -> inner.pass_over(work, track)
+        }
+      },
+    )
+  on(world.plan, backend, world.clock, world_max_attempts)
+}
+
+pub fn a_skip_moves_the_place_and_records_who_and_why_in_one_operation_test() {
+  let world = world(1, [#("t1", 60), #("t1", 7)])
+  let work = fact("picky", "t1", 1)
+  let assert Parked(_) = system.perform(world.system, work)
+  // A skip that fails leaves everything as it was: parked, held.
+  let failing = only_skips(world, True)
+  let assert Error(system.Unrecorded(_)) =
+    system.skip(failing.system, work, by: "ana", because: "a test amount")
+  assert listing.parked(world.system) |> list.map(fn(one) { one.work })
+    == [work]
+  assert listing.skipped(world.system) == []
+  assert heard_by(world, "picky") == []
+  // A skip is one operation: it needs no other write of the store.
+  let skipping = only_skips(world, False)
+  assert system.skip(skipping.system, work, by: "ana", because: "too much")
+    == Ok(Nil)
+  assert listing.parked(world.system) == []
+  let assert [SkippedWork(work: skipped, by: "ana", because: "too much", ..)] =
+    listing.skipped(world.system)
+  assert skipped == work
+  assert heard_by(world, "picky") == [fact("picky", "t1", 2)]
+}
+
+pub fn a_timer_skip_spends_it_in_the_same_operation_test() {
+  let world = world(1, [])
+  let unreadable = arm(world, "garbage")
+  let assert Parked(_) = system.perform(world.system, unreadable)
+  let skipping = only_skips(world, False)
+  assert system.skip(skipping.system, unreadable, by: "ana", because: "junk")
+    == Ok(Nil)
+  assert listing.pending(world.system) == []
+  assert system.perform(world.system, unreadable) == Stale
+}

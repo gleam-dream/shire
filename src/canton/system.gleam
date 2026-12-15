@@ -824,7 +824,8 @@ pub fn retry(system: System, work: Work) -> Result(Nil, AsideError) {
 
 /// A person's skip of parked work, with who skipped it and why: a line is
 /// passed over by its reader, whose place moves past it; a timer is spent
-/// and never fires. The skip is recorded (`skipped`).
+/// and never fires. The skip is recorded (`skipped`) in the same
+/// operation: both happen or neither.
 pub fn skip(
   system: System,
   work: Work,
@@ -832,19 +833,8 @@ pub fn skip(
   because because: String,
 ) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
-  let passed = case work {
-    Deliver(reader, line) -> system.backend.advance(reader, line)
-    Fire(timer) -> system.backend.spend(timer)
-  }
-  // Passed over first, recorded second, in two transactions: a crash
-  // between them leaves it listed as parked though passed over, which a
-  // retry or skip then settles. The other order would leave a line held
-  // by a skip, and never offered again.
-  use Nil <- result.try(
-    passed |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) }),
-  )
   let at = system.backend.now()
-  system.backend.keep_track(
+  system.backend.pass_over(
     work,
     Track(..track, retry_at: None, status: work.Skipped(by:, because:, at:)),
   )

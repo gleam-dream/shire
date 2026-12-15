@@ -125,6 +125,15 @@ pub type Backend {
     ///
     /// Postgres: `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE`.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
+    /// A person's skip, in one transaction: pass the work over (move the
+    /// reader's place past the line, as `advance` does, or spend the
+    /// timer's instance, as `spend` does) and record its track, which says
+    /// who skipped it and why. Either both are written or neither.
+    ///
+    /// Postgres: `BEGIN; INSERT INTO places ... ON CONFLICT DO UPDATE ...`
+    /// (or `UPDATE timers SET status = 'fired' ...`)`; INSERT INTO tracks
+    /// ... ON CONFLICT (work) DO UPDATE ...; COMMIT`.
+    pass_over: fn(Work, Track) -> Result(Nil, Failure),
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
     ///

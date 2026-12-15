@@ -86,6 +86,7 @@ pub fn backend(clock: Clock) -> Backend {
     spend: fn(timer) { ask(keeper, Spend(timer, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
+    pass_over: fn(work, track) { ask(keeper, PassOver(work, track, _)) },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
   )
@@ -326,6 +327,7 @@ type Message {
   Spend(timer: TimerId, reply: Subject(Nil))
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
+  PassOver(work: Work, track: Track, reply: Subject(Nil))
   SetAside(reply: Subject(List(#(Work, Track))))
   Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
   Down(process.Down)
@@ -464,12 +466,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     }
     Advance(reader, line, reply) -> {
       process.send(reply, Nil)
-      let place = #(reader, line.of, line.partition)
-      let places =
-        dict.upsert(state.places, place, fn(next) {
-          int.max(option.unwrap(next, 1), line.seq + 1)
-        })
-      actor.continue(State(..state, places:))
+      actor.continue(move_place(state, reader, line))
     }
     DueAt(context, at, reply) -> {
       let due =
@@ -500,21 +497,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     }
     Spend(timer, reply) -> {
       process.send(reply, Nil)
-      let key = #(timer.of, timer.partition)
-      let before = kept(state, key)
-      case dict.get(before.timers, timer.command) {
-        Ok(row) if row.status == Armed && row.generation == timer.generation -> {
-          let timers =
-            dict.insert(
-              before.timers,
-              timer.command,
-              Timer(..row, status: Fired),
-            )
-          let kept = dict.insert(state.kept, key, Kept(..before, timers:))
-          actor.continue(State(..state, kept:))
-        }
-        _ -> actor.continue(state)
-      }
+      actor.continue(spend_timer(state, timer))
     }
     TrackOf(work, reply) -> {
       process.send(reply, track_of(state, work))
@@ -522,9 +505,16 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     }
     KeepTrack(work, track, reply) -> {
       process.send(reply, Nil)
-      let recorded = state.recorded + 1
-      let tracks = dict.insert(state.tracks, work, #(recorded, track))
-      actor.continue(State(..state, tracks:, recorded:))
+      actor.continue(record_track(state, work, track))
+    }
+    // One message to the one process: both or neither.
+    PassOver(work, track, reply) -> {
+      process.send(reply, Nil)
+      let state = case work {
+        Deliver(reader, line) -> move_place(state, reader, line)
+        Fire(timer) -> spend_timer(state, timer)
+      }
+      actor.continue(record_track(state, work, track))
     }
     SetAside(reply) -> {
       dict.to_list(state.tracks)
@@ -550,6 +540,37 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> actor.continue
     Down(process.PortDown(..)) -> actor.continue(state)
   }
+}
+
+fn move_place(state: State, reader: Name, line: LineId) -> State {
+  let place = #(reader, line.of, line.partition)
+  let places =
+    dict.upsert(state.places, place, fn(next) {
+      int.max(option.unwrap(next, 1), line.seq + 1)
+    })
+  State(..state, places:)
+}
+
+fn spend_timer(state: State, timer: TimerId) -> State {
+  let key = #(timer.of, timer.partition)
+  let before = kept(state, key)
+  case dict.get(before.timers, timer.command) {
+    Ok(row) if row.status == Armed && row.generation == timer.generation -> {
+      let timers =
+        dict.insert(before.timers, timer.command, Timer(..row, status: Fired))
+      State(
+        ..state,
+        kept: dict.insert(state.kept, key, Kept(..before, timers:)),
+      )
+    }
+    _ -> state
+  }
+}
+
+fn record_track(state: State, work: Work, track: Track) -> State {
+  let recorded = state.recorded + 1
+  let tracks = dict.insert(state.tracks, work, #(recorded, track))
+  State(..state, tracks:, recorded:)
 }
 
 fn kept(state: State, key: Key) -> Kept {
