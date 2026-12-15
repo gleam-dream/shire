@@ -12,7 +12,8 @@
 //// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
-//// `canton/driver`, taking BATCH pieces of work at a time (100).
+//// `canton/driver`, taking BATCH pieces of work at a time (100) and
+//// sleeping at most SLEEP milliseconds (5).
 //// Run one at a time, and not beside the chaos run, which terminates
 //// connections.
 
@@ -191,6 +192,11 @@ fn flow_run(orders: Int, copies: Int) {
             batch: getenv("BATCH")
               |> result.try(int.parse)
               |> result.unwrap(100),
+            // Work another copy writes wakes nobody here: look again soon,
+            // as the bench's own loop did before the driver.
+            longest_sleep: duration.milliseconds(
+              getenv("SLEEP") |> result.try(int.parse) |> result.unwrap(5),
+            ),
           ),
           bench_time(clock),
         )
