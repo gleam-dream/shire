@@ -454,7 +454,10 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   turn, failed reads, bookkeeping lost or done with its answer lost, and
   outside calls that answer uncertain, crash, or are performed twice. A
   script is the outside world as data: commands, clock advances, a
-  person's retries and skips. After the script the run must come to rest;
+  person's retries and skips. Other copies take work beside it: one that
+  dies with what it took, and one whose every write fails and which keeps
+  taking work to the end; the run must still come to rest, with nothing
+  held back by that copy. After the script the run must come to rest;
   then the reconciliation and the scenario's invariants are checked. A
   failure carries its seed and its trace, replays exactly, and can be
   shrunk.

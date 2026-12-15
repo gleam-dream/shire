@@ -376,6 +376,10 @@ pub type Faults {
     /// An outside call answers uncertain, crashes after performing, or is
     /// performed twice.
     outside: Int,
+    /// Other copies take work, by weight among the steps: one that dies
+    /// with what it took, and one whose every write fails, which keeps
+    /// taking work to the end.
+    copies: Int,
   )
 }
 
@@ -387,6 +391,7 @@ pub fn no_faults() -> Faults {
     bookkeeping: 0,
     reads: 0,
     outside: 0,
+    copies: 0,
   )
 }
 
@@ -398,6 +403,7 @@ pub fn every_fault() -> Faults {
     bookkeeping: 10,
     reads: 10,
     outside: 20,
+    copies: 1,
   )
 }
 
@@ -645,6 +651,10 @@ pub type Action {
   Repeat(index: Int)
   /// Move the clock on.
   Tick(by: Duration)
+  /// Another copy lists work and takes it: the copy that dies with it
+  /// (`failing` false), or the one whose every write fails, which also
+  /// tries it.
+  Rival(failing: Bool)
 }
 
 /// Why a run failed.
@@ -680,6 +690,9 @@ pub type Problem {
   NotAsInOrder(in_order: String, simulated: String)
   /// The steps ran out before the run quiesced.
   Runaway(budget: Int)
+  /// The copy that cannot finish work kept `held` from the others for
+  /// longer than two of its claims, as the run came to rest.
+  HeldBack(held: List(Work))
   /// The store did not answer a read the run needs, with faults off.
   StoreFailed(error: StoreError)
   /// A view could not be read.
@@ -875,6 +888,9 @@ type Sim(origin) {
     inputs: Int,
     faults: Faults,
     budget: Int,
+    /// The other copies, when the faults have them: the one that dies with
+    /// what it took, and the one whose every write fails.
+    rivals: Option(#(System(origin), System(origin))),
   )
 }
 
@@ -897,6 +913,10 @@ type State {
     watches: List(Watch),
     /// The faults injected.
     injected: Int,
+    /// What the copy whose writes fail was offered the last time it
+    /// listed, each with when it was first offered it, without a listing
+    /// between that missed it.
+    held: List(#(Work, Timestamp)),
   )
 }
 
@@ -977,9 +997,19 @@ fn begin(
   let inner = make(clock)
   let #(wrapped, faulty) = faulty(inner)
   let scenario = build(wrapped)
+  let system = calls(scenario.system, faulty)
+  let rivals = case faults.copies > 0 {
+    False -> None
+    True ->
+      Some(#(
+        system.copy_on(system, wrapped),
+        system.copy_on(system, cannot_write(wrapped)),
+      ))
+  }
   let sim =
     Sim(
-      system: calls(scenario.system, faulty),
+      system:,
+      rivals:,
       make:,
       inner:,
       clock:,
@@ -993,7 +1023,7 @@ fn begin(
       faults:,
       budget:,
     )
-  #(sim, State(0, 0, [], [], [], [], scenario.watches, 0))
+  #(sim, State(0, 0, [], [], [], [], scenario.watches, 0, []))
 }
 
 fn finish(sim: Sim(origin)) -> Nil {
@@ -1080,6 +1110,7 @@ fn choose(
       #(2, state.outstanding != [], "resend"),
       #(1, told != [], "repeat"),
       #(1, scripted, "tick"),
+      #(sim.faults.copies, option.is_some(sim.rivals), "rival"),
     ]
     |> list.filter_map(fn(kind) {
       case kind.1 {
@@ -1121,6 +1152,10 @@ fn choose(
     "repeat" -> {
       let #(one, random) = pick(random, told)
       Ok(#(Repeat(one.index), random))
+    }
+    "rival" -> {
+      let #(failing, random) = below(random, 2)
+      Ok(#(Rival(failing == 1), random))
     }
     _ -> {
       let #(by, random) = pick(random, ticks())
@@ -1297,7 +1332,47 @@ fn act(
       memory.advance(sim.clock, by:)
       #(state, [])
     }
+    Rival(failing:) -> #(rival(sim, state, failing, 3), [])
   }
+}
+
+/// Another copy lists at most `at_most` pieces of work: the one that dies
+/// leaves it; the one whose every write fails tries each.
+fn rival(sim: Sim(origin), state: State, failing: Bool, at_most: Int) -> State {
+  case sim.rivals, failing {
+    None, _ -> state
+    Some(#(dying, _)), False -> {
+      let _ = system.pending(dying, at_most:)
+      state
+    }
+    Some(#(_, broken)), True -> {
+      let listed = system.pending(broken, at_most:) |> result.unwrap([])
+      let now = memory.now(sim.clock)
+      let held =
+        list.map(listed, fn(work) {
+          #(work, list.key_find(state.held, work) |> result.unwrap(now))
+        })
+      list.each(listed, fn(work) {
+        let _ = system.perform(broken, work)
+        Nil
+      })
+      State(..state, held:)
+    }
+  }
+}
+
+/// The backend of a copy whose every write fails, as one whose store
+/// connections the server closed while its reads still find others: its
+/// turns, and the bookkeeping that would let its work go.
+fn cannot_write(inner: Backend) -> Backend {
+  let down = fn() { StoreDown("this copy cannot write") }
+  Backend(
+    ..inner,
+    turn: fn(_, _, _, _) { Error(down()) },
+    keep_track: fn(_, _) { Error(down()) },
+    advance: fn(_, _) { Error(down()) },
+    pass_over: fn(_, _, _) { Error(down()) },
+  )
 }
 
 /// The id of an input's attempt: its own, then a fresh one after each
@@ -1419,11 +1494,28 @@ fn settle_rounds(
   state: State,
   round: Int,
 ) -> Result(State, Stop) {
+  // The copy that cannot finish its work keeps trying to the end.
+  let state = rival(sim, state, True, 1000)
   use state <- result.try(drain(sim, state))
   use state <- result.try(resend_all(sim, state, False))
   use state <- result.try(drain(sim, state))
   use #(state, problems) <- result.try(holds(sim, state))
   use <- bool.guard(problems != [], Error(#(state, problems)))
+  // Work it was offered without a break for two of its claims: no other
+  // copy was offered it after the first one lapsed.
+  let too_long =
+    timestamp.subtract(memory.now(sim.clock), {
+      let claim = system.claim_of(sim.system)
+      duration.add(claim, claim)
+    })
+  let held_back =
+    list.filter_map(state.held, fn(one) {
+      case timestamp.compare(one.1, too_long) {
+        order.Gt -> Error(Nil)
+        _ -> Ok(one.0)
+      }
+    })
+  use <- bool.guard(held_back != [], Error(#(state, [HeldBack(held_back)])))
   use <- bool.guard(round >= rounds, Ok(state))
   use wake <- result.try(listed(state, system.next_wake(sim.system)))
   case wake {

@@ -2622,3 +2622,17 @@ fn holder() -> String
 
 @external(erlang, "canton_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
+
+/// Another copy of a started system: the same members, on `backend`, under
+/// a holder of its own, as a second start of the same plan would be. For
+/// the simulation, which holds the started system and not its plan.
+@internal
+pub fn copy_on(system: System(origin), backend: Backend) -> System(origin) {
+  System(..system, backend:, holder: holder())
+}
+
+/// How long a claim of this copy lasts. For the simulation.
+@internal
+pub fn claim_of(system: System(origin)) -> Duration {
+  system.options.claim
+}
