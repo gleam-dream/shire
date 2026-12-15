@@ -9,7 +9,7 @@
 //// and due as a source grows to 10,000 and 100,000 partitions, and a
 //// listener 100,000 lines behind), `fanout` (one fact to 1, 5 and 20
 //// listeners), `timers` (100,000 armed timers, 1% due) or `million` (a
-//// partition past 1,000,000 lines). Each runs three times and reports the
+//// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
 //// For `flow`, ORDERS sets the orders per run (300) and SHARD=1 has each
 //// copy perform only the work of the partitions that hash to it.
@@ -886,17 +886,27 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
   let assert [src] = rows.rows
   let body = rig.term().encode(#("x", 0))
   let assert Ok(_) =
-    pog.query("INSERT INTO " <> src <> ".canton_partitions (partition)
-       SELECT 'b' || g FROM generate_series(1, 1000) g ON CONFLICT DO NOTHING")
+    pog.query("INSERT INTO " <> src <> ".canton_partitions (partition, written)
+       SELECT 'b' || g, 0 FROM generate_series(0, 999) g ON CONFLICT DO NOTHING")
     |> pog.execute(pool)
   let assert Ok(_) =
     pog.query("INSERT INTO " <> src <> ".canton_outbox
          (partition, seq, cause, kind, name, topic, version, about, body)
-       SELECT 'b' || (g % 1000), coalesce((SELECT max(seq) FROM " <> src <> ".canton_outbox WHERE partition = 'b' || (g % 1000)), 0) + g / 1000 + 1,
-              'bulk', 'fact', 'src', 'other', 1, 'b' || (g % 1000), $1
-       FROM generate_series(0, $2 - 1) g")
+       SELECT p.partition, p.written + g / 1000 + 1,
+              'bulk', 'fact', 'src', 'other', 1, p.partition, $1
+       FROM generate_series(0, $2 - 1) g
+       JOIN " <> src <> ".canton_partitions p ON p.partition = 'b' || (g % 1000)")
     |> pog.parameter(pog.text(body))
     |> pog.parameter(pog.int(count))
+    |> pog.timeout(600_000)
+    |> pog.execute(pool)
+  // Each partition counts the lines it wrote, as a turn would have.
+  let assert Ok(_) =
+    pog.query("UPDATE " <> src <> ".canton_partitions p
+       SET written = (SELECT max(seq) FROM " <> src <> ".canton_outbox o
+                      WHERE o.partition = p.partition)
+       WHERE p.partition LIKE 'b%'")
+    |> pog.timeout(600_000)
     |> pog.execute(pool)
   Nil
 }

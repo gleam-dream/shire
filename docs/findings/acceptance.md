@@ -362,8 +362,10 @@ applied, 41 not written, 4 unknown, and was as clean. Seed 1 (40 orders, 15 s, a
   (below, about 30 ms of database time at 10,000 partitions, and growing).
 - _Knowing a timer is due._ `pending` lists a timer only when it is due by
   the backend's clock, so a copy on the wall clock needs no clock of its
-  own, but it can only find out by polling. `system.wakes` (when the next
-  timer or retry comes due) is internal: a copy cannot sleep until then.
+  own, but it finds out only by polling. `system.wakes` says when the next
+  timer or retry comes due, so a copy could sleep until then, but it reads
+  every context's whole contents and every reader's heads: 10.8 s with
+  100,000 armed timers (benchmark 6). The copies poll instead.
 - _Sharing the work._ Every copy gets the same list from `pending` and
   performs all of it. See the flow benchmark: copies duplicate each
   other's turns.
@@ -605,3 +607,81 @@ version 2"))` and so parks after its tries. An upgrade must drain the
   side is versioned (`on_answer` keys by inbox and version), so an asker
   can hear answers of both versions; the inbox itself cannot take both.
   A test can show the parking; it cannot show both versions taken.
+
+### 5. One fact to 1, 5 and 20 listeners
+
+200 facts, each heard by every listener, delivered by one driver:
+
+| Listeners | Deliveries/s  | Time per fact, all listeners |
+| --------: | ------------- | ---------------------------- |
+|         1 | 678 (641–725) | 1.5 ms (1.4–1.6)             |
+|         5 | 720 (707–733) | 7.0 ms (6.8–7.1)             |
+|        20 | 591 (574–608) | 33.9 ms (32.9–34.9)          |
+
+Fan-out costs one delivery (a turn of the listener) per listener, as it
+should; the per-delivery rate holds to 5 listeners and drops by a fifth at 20. Cause of the drop: `pending` makes one `heads` per reader and source,
+so its cost grows with the listeners while each call lists the same
+facts. Not a bottleneck at this size; it joins benchmark 3's: `heads` per
+pair is the unit of cost.
+
+### 6. 100,000 armed timers, 1% due
+
+100,000 sends each arming a timer between 1 and 6,000 seconds ahead; the
+clock moved 60 s, so 1,019 are due:
+
+| Read                                            |                 Time |
+| ----------------------------------------------- | -------------------: |
+| `due` (1,019 due)                               |     6.0 ms (5.1–7.7) |
+| `pending`                                       |     6.0 ms (6.0–6.1) |
+| firing the 1,019 (one driver)                   | 1.1 s, ~915 a second |
+| `system.wakes` (when the next is due; one call) |           **10.8 s** |
+
+`due` is indexed and cheap. **Bottleneck: `wakes`.** It reads every
+context's whole contents (every line and every timer) and every reader's
+heads to find one timestamp. A driver that wants to sleep until the next
+timer cannot afford it, and the simulation's quiescence calls it every
+round. Smallest change: a backend read `next_wake(name)` = the least `due`
+of the armed timers (an index on `(status, due)` makes it one probe) and
+the least `retry_at` of the open tracks; `wakes` takes the least of those
+over the contexts.
+
+### 7. Growth past 1,000,000 lines
+
+One source and one listener, caught up; lines the listener does not hear
+added straight into the source's outbox over 1,000 partitions (as a long
+life of turns would leave them), then 50 commands sent to one partition
+and delivered. One run (the fill takes the time; the probes are 50 turns
+and 5 `pending` calls each):
+
+| Outbox lines | Turn p50 / p99 | `pending` p50 / p99 | Delivering the 50 new lines |
+| -----------: | -------------- | ------------------- | --------------------------- |
+|           ~0 | 0.9 / 18.9 ms  | 1.3 / 1.3 ms        | 0.19 s                      |
+|      100,000 | 1.0 / 1.4 ms   | 31.4 / 31.8 ms      | 1.68 s                      |
+|      500,000 | 1.1 / 10.5 ms  | 60.9 / 65.4 ms      | 3.35 s                      |
+|    1,000,000 | 0.9 / 1.8 ms   | 108.1 / 112.5 ms    | 5.58 s                      |
+
+**Turns stay flat; reading does not.** A turn touches only its partition
+(indexed), so its latency does not move with the table. `pending` grows
+linearly with every line the source ever wrote, including lines the
+reader does not hear and lines it read long ago, because `heads` scans the
+whole outbox (benchmark 3). Delivering 50 lines of one partition takes 50
+rounds of `pending` (it lists one head per partition), so it grows the
+same way: 30 times slower at a million lines.
+
+**What retention would delete**, and what blocks each:
+
+| Rows                               | Deletable when                                                            | Blocked today by                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fact lines                         | every reader of the topic has passed them                                 | a new listener catches up from the first line (`listener_test.a_new_listener_catches_up_test`): deleting facts changes what it hears. A topic needs a declared horizon ("listeners start from now, or from a snapshot") before facts can go. A reader that is parked or far behind holds everything after its place. |
+| Tell, ask and call lines           | delivered or performed and their place passed                             | an answer is delivered by reading its ask line (`perform` of an `Answer` reads `backend.line(ask)`), so an ask must outlive its answer's delivery; reconciliation's `AnswerWithoutAsk` and `NobodyReads` judge lines, and would report deleted asks as missing.                                                      |
+| Answer lines                       | delivered                                                                 | nothing in the library; the asker's run has already taken it.                                                                                                                                                                                                                                                        |
+| Records (the dedupe by command id) | never safely: a command re-sent after its record is gone is applied again | a sender that may resend has no stated window; a retention window for ids would have to be a declared part of the contract ("ids are unique within N days").                                                                                                                                                         |
+| Fired and disarmed timers          | once fired or disarmed and their generation passed                        | nothing, but `contents` and `wakes` read them, so they cost until deleted.                                                                                                                                                                                                                                           |
+| Tracks (retries, parks)            | settled or skipped                                                        | parked work must stay until a person acts; skipped work is the record of that act.                                                                                                                                                                                                                                   |
+
+Smallest change: a per-store sequence on the outbox (as in benchmark 3)
+gives each reader's progress as one number per source; the least of
+those over a topic's readers is the line below which facts may go, once a
+topic declares that new listeners do not start from the beginning. Until
+then retention cannot be built for facts at all, and reading cost grows
+with history.
