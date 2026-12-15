@@ -409,7 +409,16 @@ pub fn a_line_nobody_reads_is_found_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
-  send(world.tabs, "c1", tabs.Copy("t1", "nowhere", "e"))
+  // A system with a reader named "nowhere" told it, then started again
+  // without it.
+  let #(plan, with_nowhere) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
+  let plan = ledger.joins_as(plan, "nowhere", rig.storage(rig, []))
+  let assert Ok(before) = system.start(plan, on: world.backend)
+  let assert Ok(told) = system.get(before, with_nowhere)
+  send(told, "c1", tabs.Copy("t1", "nowhere", "e"))
   assert violations(world)
     == [
       system.NobodyReads(system.TellUnread(

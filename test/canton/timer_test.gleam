@@ -12,6 +12,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/holds
+import support/ledger
 import support/listing
 import support/origin.{type Origin}
 import support/rig.{type Rig}
@@ -44,6 +45,7 @@ fn world(rig: Rig) -> World {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
     system.add(
       plan,

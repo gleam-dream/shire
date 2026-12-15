@@ -18,6 +18,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import support/holds
+import support/ledger
 import support/origin.{type Origin}
 import support/rig.{type Rig}
 import support/tabs.{
@@ -44,6 +45,7 @@ fn start_with(rig: Rig, storage: Storage(Tab, Command, Change)) -> Started {
   let #(plan, handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", storage))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(system, handle)
   Started(rig, tabs, backend, clock)
@@ -430,6 +432,7 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   let #(plan, a) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("a", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, b) =
     system.add(plan, tabs.definition("b", rig.storage(rig, tabs.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
@@ -452,6 +455,7 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
   let #(plan, handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("elsewhere", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(elsewhere) = system.get(started, handle)
   assert system.send(elsewhere, id("c1"), origin.a_test(), Open("t1"))

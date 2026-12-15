@@ -71,6 +71,8 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
+    /// The version of its inbox.
+    version: Int,
     /// The kind of backend its storage runs on.
     runs_on: String,
     /// The facts it hears, in the order its definition lists them.
@@ -78,19 +80,19 @@ type Member {
     /// Run a fact it hears, of the body given, as its command under the
     /// id given, as having come of the root given. The answer's refusal is
     /// as its codec writes it.
-    hear: fn(Backend, Id, Fact, String, Root) -> Answer(Nil, String),
+    hear: fn(On, Id, Fact, String, Root) -> Answer(Nil, String),
     /// The partition a fact it hears, of the body given, is its command
     /// of; nothing if the fact does not become a command.
     heard_in: fn(Fact, String) -> Result(Partition, Nil),
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
-    take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(Nil, String),
+    take: fn(On, Id, Int, String, turn.Arrival) -> Answer(Nil, String),
     /// Run the answer to an ask of the inbox given (its context and
     /// version) as the command its hearing makes of it, under the id
     /// given: of the partition that asked, what it asked, and what came
     /// back, as written; as having come of the root given.
     answered: fn(
-      Backend,
+      On,
       Id,
       #(Name, Int),
       Partition,
@@ -109,7 +111,7 @@ type Member {
     /// called, its input, and what came back, as written; as having come
     /// of the root given.
     resulted: fn(
-      Backend,
+      On,
       Id,
       String,
       Partition,
@@ -118,8 +120,24 @@ type Member {
       Root,
     ) -> Answer(Nil, String),
     /// Fire one of its timers under the id given.
-    fire: fn(Backend, TimerId, Id) -> turn.Fired(Nil, String),
+    fire: fn(On, TimerId, Id) -> turn.Fired(Nil, String),
   )
+}
+
+/// Where a member's turns run: the system's backend, and the inboxes of
+/// its contexts, which a turn may tell or ask.
+type On {
+  On(backend: Backend, directory: turn.Directory)
+}
+
+/// Where the system's turns run.
+fn on(system: System(origin)) -> On {
+  On(backend: system.backend, directory: directory(system.members))
+}
+
+/// The inbox of each member, at its version.
+fn directory(members: List(Member)) -> turn.Directory {
+  list.map(members, fn(member) { #(member.name, member.version) })
 }
 
 /// A topic a member hears: `owner`'s facts of `kind` at `version`.
@@ -209,6 +227,7 @@ pub opaque type Context(state, command, answer, refusal, origin) {
   Context(
     rules: Rules(state, command, answer, refusal),
     backend: Backend,
+    directory: turn.Directory,
     origins: Codec(origin),
   )
 }
@@ -323,7 +342,7 @@ pub fn add(
   let hearings = canton.definition_hears(definition)
   // Run a command as decoded from a line, under `id`, as it arrived.
   let run = fn(
-    backend,
+    on: On,
     id,
     decoded: fn() -> Result(command, contract.DecodeError),
     arrival,
@@ -332,7 +351,7 @@ pub fn add(
       Error(reason) -> NotWritten(Crashed(reason))
       Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
       Ok(Ok(command)) ->
-        turn.run(backend, rules, id, command, arrival)
+        turn.run(on.backend, rules, on.directory, id, command, arrival)
         |> written_with(rules.refusals)
     }
   }
@@ -340,9 +359,10 @@ pub fn add(
     Member(
       slot:,
       name:,
+      version: inbox_version,
       runs_on: rules.runs_on,
       heard:,
-      hear: fn(backend, id, heard, body, root) {
+      hear: fn(on, id, heard, body, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -355,7 +375,7 @@ pub fn add(
         case found {
           Error(Nil) -> NotWritten(Crashed(no_hearing))
           Ok(as_command) ->
-            run(backend, id, fn() { as_command(body) }, turn.Delivered(root))
+            run(on, id, fn() { as_command(body) }, turn.Delivered(root))
         }
       },
       heard_in: fn(heard, body) {
@@ -374,7 +394,7 @@ pub fn add(
           }
         })
       },
-      take: fn(backend, id, version, body, arrival) {
+      take: fn(on, id, version, body, arrival) {
         case version == inbox_version {
           False ->
             NotWritten(Undecodable(
@@ -383,11 +403,10 @@ pub fn add(
               <> " for an inbox at version "
               <> int.to_string(inbox_version),
             ))
-          True ->
-            run(backend, id, fn() { rules.commands.decode(body) }, arrival)
+          True -> run(on, id, fn() { rules.commands.decode(body) }, arrival)
         }
       },
-      answered: fn(backend, id, inbox, partition, asked, came, root) {
+      answered: fn(on, id, inbox, partition, asked, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -400,7 +419,7 @@ pub fn add(
           Error(Nil) -> NotWritten(Crashed(no_answer_hearing))
           Ok(as_command) ->
             run(
-              backend,
+              on,
               id,
               fn() { as_command(partition, asked, came) },
               turn.Back(partition, root),
@@ -409,7 +428,7 @@ pub fn add(
       },
       answers: rules.asks,
       results: rules.calls,
-      resulted: fn(backend, id, outside, partition, input, came, root) {
+      resulted: fn(on, id, outside, partition, input, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -422,15 +441,15 @@ pub fn add(
           Error(Nil) -> NotWritten(Crashed(no_result_hearing))
           Ok(as_command) ->
             run(
-              backend,
+              on,
               id,
               fn() { as_command(partition, input, came) },
               turn.Back(partition, root),
             )
         }
       },
-      fire: fn(backend, timer, id) {
-        case turn.fire(backend, rules, timer, id) {
+      fire: fn(on, timer, id) {
+        case turn.fire(on.backend, rules, on.directory, timer, id) {
           turn.Moot -> turn.Moot
           turn.Ran(answer) -> turn.Ran(written_with(answer, rules.refusals))
         }
@@ -719,6 +738,7 @@ pub fn get(
       Ok(Context(
         rules: handle.rules,
         backend: system.backend,
+        directory: directory(system.members),
         origins: system.origins,
       ))
     False -> Error(NotOfThisSystem(handle.name))
@@ -739,7 +759,14 @@ pub fn send(
   case rescue(fn() { ctx.origins.encode(origin) }) {
     Error(reason) -> NotWritten(Crashed(reason))
     Ok(origin) ->
-      turn.run(ctx.backend, ctx.rules, id, command, turn.Direct(origin))
+      turn.run(
+        ctx.backend,
+        ctx.rules,
+        ctx.directory,
+        id,
+        command,
+        turn.Direct(origin),
+      )
   }
 }
 
@@ -985,7 +1012,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             backend.Fact(of:, kind:, version:, body:, ..) ->
               Ok(#(
                 member.hear(
-                  system.backend,
+                  on(system),
                   id_of(work),
                   Fact(of, kind, version),
                   body,
@@ -996,7 +1023,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             backend.Tell(version:, body:, ..) ->
               Ok(#(
                 member.take(
-                  system.backend,
+                  on(system),
                   id_of(work),
                   version,
                   body,
@@ -1007,7 +1034,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             backend.Ask(version:, body:, ..) ->
               Ok(#(
                 member.take(
-                  system.backend,
+                  on(system),
                   id_of(work),
                   version,
                   body,
@@ -1026,7 +1053,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
                 ->
                   Ok(#(
                     member.answered(
-                      system.backend,
+                      on(system),
                       id_of(work),
                       #(to, version),
                       ask.partition,
@@ -1086,7 +1113,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
         Error(failure) -> store_failed(failure)
         Ok(track) -> {
           use <- bool.guard(!offered(track, now), Stale)
-          case member.fire(system.backend, timer, id_of(work)) {
+          case member.fire(on(system), timer, id_of(work)) {
             turn.Moot -> Stale
             turn.Ran(answer) ->
               conclude(system, work, track, answer, False, fn() {
@@ -1134,7 +1161,7 @@ fn call_outside(
         Ok(came) ->
           case
             member.resulted(
-              system.backend,
+              on(system),
               id,
               outside,
               call.partition,
@@ -1449,7 +1476,11 @@ fn parked_track(
   }
 }
 
-/// An outbox line of this system's contexts that nobody reads.
+/// An outbox line of this system's contexts that nobody reads. A turn
+/// never writes one: a tell or an ask of an inbox the system does not have,
+/// at its version, is the sender's `Crashed` in its own turn. A line is
+/// unrouted only when the system started again without its reader, or with
+/// the reader's inbox at another version.
 pub type Unrouted {
   /// A tell addressed to `to`, which is not in the system: no context
   /// reads it, so it holds nothing back.

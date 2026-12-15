@@ -158,7 +158,9 @@ pub type NotWritten {
   /// The store did not answer before anything was sent.
   Unavailable
   /// The rules, the storage or a codec crashed, or the decision asked for
-  /// something the turn cannot do: the same command does it again.
+  /// something the turn cannot do, such as a tell or an ask of an inbox the
+  /// system does not have (the reason names it): the same command does it
+  /// again.
   Crashed(reason: String)
   /// A stored value or a recorded refusal did not decode.
   Undecodable(reason: String)

@@ -10,6 +10,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
+import support/ledger
 import support/listing
 import support/origin.{type Origin}
 import support/picky
@@ -42,6 +43,7 @@ fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
     system.add(
       plan,
@@ -136,6 +138,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   let #(plan, _) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, late_handle) =
     system.add(
       plan,
@@ -169,6 +172,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, _) =
     system.add(
       plan,
@@ -195,6 +199,7 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, _) =
     system.add(
       plan,

@@ -13,7 +13,7 @@ import canton/backend.{
   type TimerChange, Armed, Commit, Line, Record, Rollback, WasApplied,
   WasRefused,
 }
-import canton/contract.{type DecodeError, type Id, type Partition}
+import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
 import canton/internal/rules.{
   type Decided, type Rules, Accepted, Deferred as Waits, Refused as Declined,
@@ -23,6 +23,7 @@ import canton/storage.{
 }
 import canton/work.{type LineId, type Root, type TimerId}
 import gleam/dynamic.{type Dynamic}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
@@ -45,6 +46,21 @@ const call_without_hearing =
 
 const back_to_another_partition =
   "an answer or a result became a command of another partition than the one that asked or called"
+
+/// The inboxes of a system's contexts, each at its version: the only ones
+/// a turn may tell or ask.
+pub type Directory =
+  List(#(Name, Int))
+
+/// Why a tell or an ask addressed to an inbox the system does not have is a
+/// defect of the sender's rules.
+fn not_in_the_system(to: Name, version: Int) -> String {
+  "a tell or an ask addressed the inbox of "
+  <> contract.name_text(to)
+  <> " at version "
+  <> int.to_string(version)
+  <> ", which the system does not have"
+}
 
 /// How a command came to its turn, which says where it came from, whether
 /// an answer is owed and to which partition the command must belong.
@@ -89,6 +105,7 @@ pub type Fired(answer, refusal) {
 pub fn fire(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   timer: TimerId,
   id: Id,
 ) -> Fired(answer, refusal) {
@@ -106,6 +123,7 @@ pub fn fire(
               fire_armed(
                 backend,
                 rules,
+                directory,
                 session,
                 timer,
                 id,
@@ -126,6 +144,7 @@ pub fn fire(
 fn fire_armed(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   session: Session,
   timer: TimerId,
   id: Id,
@@ -140,6 +159,7 @@ fn fire_armed(
         in_turn(
           backend,
           rules,
+          directory,
           session,
           timer.partition,
           id,
@@ -157,6 +177,7 @@ fn fire_armed(
 pub fn run(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   id: Id,
   command: command,
   arrival: Arrival,
@@ -180,6 +201,7 @@ pub fn run(
             in_turn(
               backend,
               rules,
+              directory,
               session,
               partition,
               id,
@@ -201,6 +223,7 @@ pub fn run(
 fn in_turn(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   session: Session,
   partition: Partition,
   id: Id,
@@ -271,7 +294,18 @@ fn in_turn(
           {
             Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
             Ok(#(answer, text)) ->
-              case written(backend, rules, partition, id, effects, owed, text) {
+              case
+                written(
+                  backend,
+                  rules,
+                  directory,
+                  partition,
+                  id,
+                  effects,
+                  owed,
+                  text,
+                )
+              {
                 Error(unwritten) -> #(Rollback, NotWritten(unwritten))
                 Ok(#(lines, timers)) ->
                   case rescue(fn() { apply(turn) }) {
@@ -320,6 +354,7 @@ fn load(
 fn written(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
@@ -329,6 +364,7 @@ fn written(
   use #(lines, timers) <- result.try(effects_written(
     backend,
     rules,
+    directory,
     partition,
     id,
     effects,
@@ -349,6 +385,7 @@ fn written(
 fn effects_written(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
+  directory: Directory,
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
@@ -365,11 +402,18 @@ fn effects_written(
       effect.Announce(of, kind, version, about, body) ->
         line(backend.Fact(of:, kind:, version:, about:, body:))
       effect.Tell(to, version, partition, body) ->
-        line(backend.Tell(to:, version:, partition:, body:))
+        case list.contains(directory, #(to, version)) {
+          False -> Error(Crashed(not_in_the_system(to, version)))
+          True -> line(backend.Tell(to:, version:, partition:, body:))
+        }
       effect.Ask(to, version, partition, body) ->
-        case list.contains(rules.asks, #(to, version)) {
-          False -> Error(Crashed(ask_without_hearing))
-          True -> line(backend.Ask(to:, version:, partition:, body:))
+        case
+          list.contains(rules.asks, #(to, version)),
+          list.contains(directory, #(to, version))
+        {
+          False, _ -> Error(Crashed(ask_without_hearing))
+          True, False -> Error(Crashed(not_in_the_system(to, version)))
+          True, True -> line(backend.Ask(to:, version:, partition:, body:))
         }
       effect.Call(outside, body) ->
         case list.contains(rules.calls, outside) {

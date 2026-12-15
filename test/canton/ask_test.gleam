@@ -329,7 +329,7 @@ pub fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over_test() {
   assert report.violations == []
 }
 
-pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
+pub fn an_ask_of_a_context_not_in_the_system_is_refused_in_the_askers_turn_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
@@ -343,7 +343,32 @@ pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
       origin.a_test(),
       orders.Start("o1", "a", 30),
     )
+    == NotWritten(Crashed(
+      "a tell or an ask addressed the inbox of holds at version 1, which the system does not have",
+    ))
+  assert listing.pending(started) == []
+  assert listing.unrouted(started) == []
+}
+
+pub fn an_ask_whose_receiver_left_the_plan_is_unrouted_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let #(plan, handle) =
+    system.system(origins: origin.codec())
+    |> system.add(orders.definition(rig.storage(rig, orders.initial())))
+  let #(with_holds, _) =
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
+  let assert Ok(first) = system.start(with_holds, on: backend)
+  let assert Ok(orders) = system.get(first, handle)
+  assert system.send(
+      orders,
+      contract.id("c1"),
+      origin.a_test(),
+      orders.Start("o1", "a", 30),
+    )
     == Applied(Nil)
+  // The system starts again without the holds: nobody reads the ask.
+  let assert Ok(started) = system.start(plan, on: backend)
   assert listing.pending(started) == []
   assert listing.unrouted(started)
     == [system.AskUnread(ask_line("o1"), to: holds.name())]

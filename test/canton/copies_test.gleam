@@ -258,6 +258,7 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
     system.add(
       plan,
@@ -342,6 +343,7 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
   // The mirror hears what tabs added, as its own additions to a tab it
   // never opened: deferred on every try.
   let #(plan, _) =

@@ -10,6 +10,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/time/timestamp
+import support/ledger
 import support/origin
 import support/random.{type Random, Random, next, pick}
 import support/rig.{type Rig}
@@ -87,6 +88,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
     let #(plan, handle) =
       system.system(origins: origin.codec())
       |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    let plan = ledger.joins(plan, rig.storage(rig, []))
     let assert Ok(system) = system.start(plan, on: backend)
     let assert Ok(ctx) = system.get(system, handle)
     let written = fn() {

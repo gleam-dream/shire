@@ -2,7 +2,8 @@
 //// lines addressed to it, in each source partition's order, from its own
 //// place.
 
-import canton.{Applied}
+import canton.{Applied, Crashed, NotWritten}
+import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/system.{type System, Parked, Settled, Stale}
@@ -38,6 +39,11 @@ fn to(reader: String, partition: String, seq: Int) -> Work {
 fn start(rig: Rig, ledgers: List(String)) {
   let backend =
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+  start_on(rig, backend, ledgers)
+}
+
+/// As `start`, on `backend`.
+fn start_on(rig: Rig, backend: Backend, ledgers: List(String)) {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
@@ -119,9 +125,36 @@ pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
   assert read_by(started, "x") == []
 }
 
-pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test() {
+pub fn a_tell_to_a_context_not_in_the_system_is_refused_in_the_senders_turn_test() {
   use rig <- rig.each()
   let #(started, tabs, entries) = start(rig, ["y"])
+  let copy = fn(id, to, entry) {
+    system.send(
+      tabs,
+      contract.id(id),
+      origin.a_test(),
+      tabs.Copy("t1", to, entry),
+    )
+  }
+  // The sender's rules addressed an inbox the system does not have: a
+  // defect of the sender, said in its own turn, which writes nothing.
+  assert copy("c1", "nowhere", "a")
+    == NotWritten(Crashed(
+      "a tell or an ask addressed the inbox of nowhere at version 3, which the system does not have",
+    ))
+  assert copy("c2", "y", "b") == Applied(Nil)
+  // The refused tell took no place in the line: y reads the first.
+  assert read_by(started, "y") == [to("y", "t1", 1)]
+  let assert Ok(_) = system.settle(started)
+  assert entries("y") == Some(["b"])
+  assert system.unrouted(started) == Ok([])
+}
+
+pub fn a_tell_whose_reader_left_the_plan_is_unrouted_and_holds_nothing_test() {
+  use rig <- rig.each()
+  let backend =
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+  let #(_, tabs, _) = start_on(rig, backend, ["x", "y"])
   let copy = fn(id, to, entry) {
     assert system.send(
         tabs,
@@ -131,15 +164,17 @@ pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test(
       )
       == Applied(Nil)
   }
-  copy("c1", "nowhere", "a")
+  copy("c1", "x", "a")
   copy("c2", "y", "b")
-  // Nobody reads the first line; y reads the second at once.
+  // The system starts again without x: nobody reads x's line, and it holds
+  // back no one.
+  let #(started, _, entries) = start_on(rig, backend, ["y"])
   assert read_by(started, "y") == [to("y", "t1", 2)]
   let assert Ok(_) = system.settle(started)
   assert entries("y") == Some(["b"])
   assert system.parked(started) == Ok([])
   assert system.unrouted(started)
-    == Ok([system.TellUnread(line("t1", 1), to: contract.name("nowhere"))])
+    == Ok([system.TellUnread(line("t1", 1), to: contract.name("x"))])
 }
 
 pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {

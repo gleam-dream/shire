@@ -5,6 +5,7 @@
 import canton.{Accept, Decider, Refuse}
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
+import canton/system
 import gleam/list
 import support/codecs
 
@@ -76,4 +77,21 @@ pub fn named(
     answer: canton.no_answer,
     hears: [],
   )
+}
+
+/// The plan with the ledger the tabs tell by default.
+pub fn joins(
+  plan: system.Plan(origin),
+  storage: Storage(List(String), String, Change),
+) -> system.Plan(origin) {
+  system.add(plan, definition(storage)).0
+}
+
+/// The plan with a ledger named `name`.
+pub fn joins_as(
+  plan: system.Plan(origin),
+  name: String,
+  storage: Storage(List(String), String, Change),
+) -> system.Plan(origin) {
+  system.add(plan, named(name, storage)).0
 }
