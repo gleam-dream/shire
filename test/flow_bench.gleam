@@ -12,7 +12,7 @@
 //// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
-//// `canton/driver`.
+//// `canton/driver`, taking BATCH pieces of work at a time (100).
 //// Run one at a time, and not beside the chaos run, which terminates
 //// connections.
 
@@ -186,7 +186,12 @@ fn flow_run(orders: Int, copies: Int) {
       let assert Ok(started) =
         driver.start(
           copy.system,
-          driver.Options(..driver.defaults(), batch: 1000),
+          driver.Options(
+            ..driver.defaults(),
+            batch: getenv("BATCH")
+              |> result.try(int.parse)
+              |> result.unwrap(100),
+          ),
           bench_time(clock),
         )
       started.data
