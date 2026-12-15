@@ -365,3 +365,32 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   assert system.read(b, t1()) == Ok(tabs.initial())
   assert system.read(a, t1()) == Ok(Tab(open: True, total: 0))
 }
+
+pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
+  // The tab's rules announce the topic of the context named "tabs"; under
+  // another name, that topic is not this context's to announce.
+  let backend = memory.backend(memory.clock(at: t0()))
+  let #(plan, handle) =
+    system.system()
+    |> system.add(tabs.definition(
+      "elsewhere",
+      memory.storage(tabs.initial(), tabs.decider()),
+    ))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let elsewhere = system.get(started, handle)
+  assert system.send(elsewhere, id("c1"), Open("t1")) == Applied
+  let assert Ok(before) =
+    memory.snapshot(
+      of: backend,
+      context: contract.name("elsewhere"),
+      partition: t1(),
+    )
+  let assert NotWritten(Crashed(_)) =
+    system.send(elsewhere, id("c2"), Add("t1", 5))
+  assert memory.snapshot(
+      of: backend,
+      context: contract.name("elsewhere"),
+      partition: t1(),
+    )
+    == Ok(before)
+}

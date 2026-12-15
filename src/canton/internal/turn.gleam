@@ -34,6 +34,9 @@ const answer_outside_an_ask =
 const timer_of_another_partition =
   "a timer was armed with a command of another partition"
 
+const topic_of_another_context =
+  "a fact was announced on a topic another context owns"
+
 /// Run `command`, under `id`, in a turn of its partition.
 pub fn run(
   backend: Backend,
@@ -160,6 +163,8 @@ fn written(
       Ok(#([Line(cause: id, message:), ..lines], timers))
     }
     case effect {
+      effect.Announce(of, _, _, _, _) if of != rules.name ->
+        Error(Crashed(topic_of_another_context))
       effect.Announce(of, kind, version, about, body) ->
         line(backend.Fact(of:, kind:, version:, about:, body:))
       effect.Tell(to, version, partition, body) ->
