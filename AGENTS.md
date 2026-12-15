@@ -9,7 +9,7 @@ as state machines, and a reconciliation, with a Postgres backend and an
 in-memory twin used for deterministic simulation testing. Erlang target.
 
 It is under design: [docs/design.md](docs/design.md) is the accepted design,
-and the public API exists in part. Built so far, on the memory backend only:
+and the public API exists in part. Built so far:
 
 | Module            | Holds                                                                           |
 | ----------------- | ------------------------------------------------------------------------------- |
@@ -20,8 +20,10 @@ and the public API exists in part. Built so far, on the memory backend only:
 | `canton/work`     | the work a system steps through, as data                                        |
 | `canton/backend`  | the port a backend implements                                                   |
 | `canton/memory`   | the memory backend, its clock and its storage                                   |
+| `canton/postgres` | the Postgres backend, its tables and their install, and its document storage    |
+| `canton/testing`  | checks for what an author writes: a storage against its decider                 |
 
-Not built yet: the Postgres backend, `canton/workflow`, the simulation, the
+Not built yet: `canton/workflow`, the simulation, the
 reconciliation, and the supervised driver.
 
 ## Layout
@@ -36,10 +38,13 @@ The core never depends on an integration.
 
 ## Tooling
 
-- `nix develop` (or direnv): dev shell with `gleam`, Erlang/OTP 29, `rebar3` and `lefthook`.
+- `nix develop` (or direnv): dev shell with `gleam`, Erlang/OTP 29, `rebar3`, `lefthook` and PostgreSQL 17.
 - `nix fmt`: formats the repository via treefmt (`gleam format`, `nixfmt`, `prettier`).
 - `nix flake check`: fails iff the tree is not formatted.
 - `lefthook install`: the pre-commit hook formats staged files and re-stages them, then runs `gleam build --warnings-as-errors` and `gleam test`. Commit from inside the dev shell.
+- `scripts/test-db.sh start|stop|status`: a private PostgreSQL cluster for the tests, its data in `.test-db/` (git-ignored), on 127.0.0.1 port 54421 (`CANTON_TEST_PGPORT` overrides it). Each start recreates the `canton_test` database.
+- Most tests run once on the memory backend and once on Postgres; a few run on Postgres only. With no test database running, `gleam test` runs the memory half, prints `*** Postgres tests SKIPPED ...` once, and passes; set `CANTON_REQUIRE_POSTGRES=1` to make a missing database fail the run instead. The pre-commit hook works either way.
+- `gleam run -m canton_bench`, with the test database running, prints rough Postgres numbers.
 - Dependencies use Hex version requirements, and `manifest.toml` is the lock. Update one with `gleam deps update <package>`.
 
 ## Validation
@@ -47,7 +52,7 @@ The core never depends on an integration.
 ```sh
 nix flake check
 nix develop --command gleam build --warnings-as-errors
-nix develop --command gleam test
+nix develop --command sh -c 'scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
 ```
 
 ## Rules
