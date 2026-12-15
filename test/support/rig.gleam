@@ -41,6 +41,18 @@ pub fn each(body: fn(Rig) -> a) -> Nil {
   }
 }
 
+/// Run `body` with the test database's pool, only when a test database
+/// runs: for what only Postgres can show.
+pub fn on_postgres(body: fn(pog.Connection) -> a) -> Nil {
+  case database() {
+    Ok(pool) -> {
+      labelled("postgres", fn() { body(pool) })
+      Nil
+    }
+    Error(Nil) -> Nil
+  }
+}
+
 /// A fresh backend of the rig, on the manual clock `clock`. On Postgres,
 /// each context gets a fresh schema of its own the first time the backend
 /// meets it, so no two backends share anything.
@@ -125,11 +137,16 @@ pub fn database() -> Result(pog.Connection, Nil) {
 /// A new pool on the test database, as the role `user`, of `size`
 /// connections, ready to take queries. It outlives the test that made it.
 pub fn pool(user user: String, size size: Int) -> pog.Connection {
+  pool_on(port(), user:, size:)
+}
+
+/// A new pool, as `pool`, through the port given (a proxy's).
+pub fn pool_on(port: Int, user user: String, size size: Int) -> pog.Connection {
   let name = process.new_name("canton_test_pool")
   let config =
     pog.default_config(pool_name: name)
     |> pog.host("127.0.0.1")
-    |> pog.port(port())
+    |> pog.port(port)
     |> pog.database("canton_test")
     |> pog.user(user)
     |> pog.pool_size(size)

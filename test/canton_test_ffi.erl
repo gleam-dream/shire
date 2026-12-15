@@ -1,7 +1,8 @@
 -module(canton_test_ffi).
 -export([getenv/1, port_open/2, remember/2, recall/1, new_table/0, table_put/3,
          table_get/2, table_values/1, encode_term/1, decode_term/1,
-         labelled/2, say/1, identity/1, spawn_holder/1, monotonic_ms/0]).
+         labelled/2, say/1, identity/1, spawn_holder/1, monotonic_ms/0,
+         proxy_start/1, proxy_arm/2]).
 
 %% An environment variable, if set.
 getenv(Name) ->
@@ -72,3 +73,109 @@ spawn_holder(Start) ->
     receive {Ref, Result} -> Result end.
 
 monotonic_ms() -> erlang:monotonic_time(millisecond).
+
+%% A TCP proxy on 127.0.0.1, in front of 127.0.0.1:Target. It passes
+%% everything through until it is armed (proxy_arm): then, at the next
+%% `commit` a client sends, it either forwards the commit, waits for the
+%% server's reply and closes both sides without passing the reply on
+%% (reply_lost), or closes both sides without forwarding it (commit_lost).
+%% Returns {ListenPort, Arm} where Arm is the cell proxy_arm writes.
+proxy_start(Target) ->
+    Self = self(),
+    Ref = make_ref(),
+    Arm = atomics:new(1, []),
+    spawn(fun() ->
+        {ok, Listen} = gen_tcp:listen(0, [binary, {active, false},
+                                          {reuseaddr, true},
+                                          {ip, {127, 0, 0, 1}}]),
+        {ok, Port} = inet:port(Listen),
+        Self ! {Ref, Port},
+        proxy_accept(Listen, Target, Arm)
+    end),
+    receive {Ref, Port} -> {Port, Arm} end.
+
+proxy_arm(Arm, reply_lost) -> atomics:put(Arm, 1, 1), nil;
+proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil.
+
+proxy_accept(Listen, Target, Arm) ->
+    {ok, Client} = gen_tcp:accept(Listen),
+    {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, Target,
+                                   [binary, {active, false}]),
+    Relay = spawn(fun() -> receive go -> proxy_relay(Client, Server, Arm) end end),
+    ok = gen_tcp:controlling_process(Client, Relay),
+    ok = gen_tcp:controlling_process(Server, Relay),
+    Relay ! go,
+    proxy_accept(Listen, Target, Arm).
+
+proxy_relay(Client, Server, Arm) ->
+    ok = inet:setopts(Client, [{active, once}]),
+    ok = inet:setopts(Server, [{active, once}]),
+    receive
+        {tcp, Client, Data} ->
+            Armed = atomics:get(Arm, 1),
+            IsCommit = binary:match(Data, <<"commit", 0>>) =/= nomatch,
+            case {Armed, IsCommit} of
+                {1, true} ->
+                    atomics:put(Arm, 1, 0),
+                    proxy_commit(Client, Server, Data);
+                {2, true} ->
+                    atomics:put(Arm, 1, 0),
+                    gen_tcp:close(Client),
+                    gen_tcp:close(Server);
+                _ ->
+                    ok = gen_tcp:send(Server, Data),
+                    proxy_relay(Client, Server, Arm)
+            end;
+        {tcp, Server, Data} ->
+            ok = gen_tcp:send(Client, Data),
+            proxy_relay(Client, Server, Arm);
+        {tcp_closed, _} ->
+            gen_tcp:close(Client),
+            gen_tcp:close(Server)
+    end.
+
+%% The client sends the commit in parts (pgo first asks the server to
+%% describe it, then runs it): pass everything on both ways until the
+%% client's part that ends in Sync, which runs it; from then on, keep the
+%% server's answer from the client.
+proxy_commit(Client, Server, Data) ->
+    ok = gen_tcp:send(Server, Data),
+    case binary:match(Data, <<"S", 0, 0, 0, 4>>) of
+        nomatch -> proxy_describe(Client, Server);
+        _ -> proxy_swallow(Client, Server, <<>>)
+    end.
+
+proxy_describe(Client, Server) ->
+    ok = inet:setopts(Client, [{active, once}]),
+    ok = inet:setopts(Server, [{active, once}]),
+    receive
+        {tcp, Client, Data} -> proxy_commit(Client, Server, Data);
+        {tcp, Server, Data} ->
+            ok = gen_tcp:send(Client, Data),
+            proxy_describe(Client, Server);
+        {tcp_closed, _} ->
+            gen_tcp:close(Client),
+            gen_tcp:close(Server)
+    end.
+
+%% Keep from the client everything the server answers, and close both
+%% sides once the server says it is ready again, which it says only after
+%% the commit is done.
+proxy_swallow(Client, Server, Seen) ->
+    ok = inet:setopts(Server, [{active, once}]),
+    receive
+        {tcp, Server, Data} ->
+            All = <<Seen/binary, Data/binary>>,
+            case binary:match(All, <<"Z", 0, 0, 0, 5>>) of
+                nomatch -> proxy_swallow(Client, Server, All);
+                _ ->
+                    gen_tcp:close(Client),
+                    gen_tcp:close(Server)
+            end;
+        {tcp_closed, _} ->
+            gen_tcp:close(Client),
+            gen_tcp:close(Server)
+    after 5000 ->
+        gen_tcp:close(Client),
+        gen_tcp:close(Server)
+    end.

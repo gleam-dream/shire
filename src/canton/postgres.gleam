@@ -21,11 +21,13 @@
 //// A reader's place in a source partition, and the tracks of its work,
 //// live in the READER's schema: the delivery's turn commits in the
 //// reader's database, and moving the place afterwards is the reader's own
-//// bookkeeping. So every write a context's system makes goes to that
-//// context's own schema, through its own pool. Reading another context
-//// (a source) only reads that source's `canton_outbox`: the role of the
-//// connection given for a source needs `USAGE` on the source's schema and
-//// `SELECT` on its `canton_outbox`, and nothing else.
+//// bookkeeping, in a transaction of its own. A source's lines are read
+//// from the source's `canton_outbox` through the SOURCE's own store. So
+//// every statement on a context's tables runs through that context's own
+//// pool: a context's role needs `USAGE` on its own schema, `SELECT`,
+//// `INSERT` and `UPDATE` on its `canton_*` tables and `USAGE` on its
+//// `canton_track_order` sequence, and no grant at all on another
+//// context's schema, whether it reads that context or not.
 ////
 //// ## A turn
 ////
@@ -148,39 +150,19 @@ pub opaque type Store {
     context: Name,
     connection: pog.Connection,
     schema: Schema,
-    access: Access,
     lock_budget: Int,
   )
 }
 
-type Access {
-  /// The backend runs the context: its turns, timers, places and tracks.
-  Runs
-  /// The backend only reads the context's outbox, as a source.
-  Reads
-}
-
-/// The store of a context this backend runs: its turns, its timers, and
-/// its reading of others, all in `schema`, through `connection`, whose
-/// role needs to read and write the library's tables there. The partition
-/// lock is waited for at most 1 second (`lock_budget`).
+/// The store of a context: its turns, its timers, its reading of others
+/// and what others read of it, all in `schema`, through `connection`. The
+/// partition lock is waited for at most 1 second (see `lock_budget`).
 pub fn store(
   context context: Name,
   connection connection: pog.Connection,
   schema schema: Schema,
 ) -> Store {
-  Store(context:, connection:, schema:, access: Runs, lock_budget: 1000)
-}
-
-/// The store of a context this backend only reads as a source: its
-/// outbox, in `schema`, through `connection`, whose role needs only
-/// `USAGE` on the schema and `SELECT` on its `canton_outbox`.
-pub fn source(
-  context context: Name,
-  connection connection: pog.Connection,
-  schema schema: Schema,
-) -> Store {
-  Store(context:, connection:, schema:, access: Reads, lock_budget: 1000)
+  Store(context:, connection:, schema:, lock_budget: 1000)
 }
 
 /// Why a lock budget was not taken.
@@ -266,7 +248,7 @@ pub fn backend(
     },
     line: fn(id) {
       use <- guarded
-      use store <- result.try(known(stores, id.of))
+      use store <- result.try(running(stores, id.of))
       line(store, id)
     },
     due: fn(context, at) {
@@ -300,7 +282,7 @@ pub fn backend(
     },
     unread: fn(source, readers) {
       use <- guarded
-      use store <- result.try(known(stores, source))
+      use store <- result.try(running(stores, source))
       unread(store, readers)
     },
   )
@@ -317,24 +299,8 @@ fn guarded(operation: fn() -> Result(a, Failure)) -> Result(a, Failure) {
   }
 }
 
-/// The store of a context this backend runs.
+/// The store of a context.
 fn running(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
-  case dict.get(stores, context) {
-    Ok(Store(access: Runs, ..) as store) -> Ok(store)
-    Ok(Store(access: Reads, ..)) ->
-      Error(StoreDown(
-        "the backend only reads the context " <> contract.name_text(context),
-      ))
-    Error(Nil) ->
-      Error(StoreDown(
-        "the backend has no store for the context "
-        <> contract.name_text(context),
-      ))
-  }
-}
-
-/// The store of a context this backend runs or reads.
-fn known(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
   dict.get(stores, context)
   |> result.replace_error(StoreDown(
     "the backend has no store for the context " <> contract.name_text(context),
@@ -1038,7 +1004,7 @@ fn heads(
   only: Option(Partition),
 ) -> Result(List(Head), Failure) {
   use reader <- result.try(running(stores, reading.reader))
-  use source <- result.try(known(stores, reading.source))
+  use source <- result.try(running(stores, reading.source))
   let only_text = option.map(only, contract.partition_text)
   // The reader's places, in its own schema.
   use places <- result.try(
@@ -1391,7 +1357,6 @@ fn set_aside(
   stores: Dict(Name, Store),
 ) -> Result(List(#(Work, Track)), Failure) {
   dict.values(stores)
-  |> list.filter(fn(store) { store.access == Runs })
   |> list.try_map(fn(store) {
     pog.query(
       "SELECT "
@@ -1711,7 +1676,7 @@ pub fn snapshot(
     postgres_backend(backend.native)
     |> result.replace_error(StoreDown("not a Postgres backend")),
   )
-  use store <- result.try(known(stores, context))
+  use store <- result.try(running(stores, context))
   let p = pog.text(contract.partition_text(partition))
   let fail = fn(error) { StoreDown(describe(error)) }
   use records <- result.try(

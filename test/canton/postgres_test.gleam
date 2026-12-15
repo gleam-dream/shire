@@ -1,0 +1,500 @@
+//// What only the Postgres backend can show: schema names, installing the
+//// tables, the partition's lock and its budget, statement errors and lost
+//// connections inside a turn, a commit whose reply is lost, and that one
+//// context's role cannot touch another context's tables. Each test that
+//// needs the database runs only when the test database runs.
+
+import canton.{Applied, Busy, CommitUnanswered, NotWritten, Unavailable, Unknown}
+import canton/backend.{type Backend}
+import canton/contract
+import canton/postgres
+import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
+import canton/system.{type Context}
+import gleam/dynamic
+import gleam/dynamic/decode
+import gleam/erlang/process
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/result
+import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
+import pog
+import support/listing
+import support/picky
+import support/rig
+import support/tabs.{type Change, type Command, type Refusal, type Tab, Tab}
+
+fn t0() {
+  timestamp.from_unix_seconds(1_000_000)
+}
+
+fn on(stores: List(postgres.Store)) -> Backend {
+  let assert Ok(backend) = postgres.backend(stores, fn() { t0() })
+  backend
+}
+
+fn installed(pool: pog.Connection, about: String) -> postgres.Schema {
+  let schema = rig.fresh_schema(about)
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  schema
+}
+
+fn exec(pool: pog.Connection, sql: String) -> Result(Int, pog.QueryError) {
+  pog.query(sql)
+  |> pog.execute(pool)
+  |> result.map(fn(returned) { returned.count })
+}
+
+fn document() -> Storage(Tab, Command, Change) {
+  postgres.document(
+    codec: rig.term(),
+    initial: tabs.initial(),
+    decider: tabs.decider(),
+  )
+}
+
+fn tabs_on(
+  backend: Backend,
+  storage: Storage(Tab, Command, Change),
+) -> Context(Tab, Command, Refusal) {
+  let #(plan, handle) =
+    system.system() |> system.add(tabs.definition("tabs", storage))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  tabs
+}
+
+fn store(pool: pog.Connection, schema: postgres.Schema) -> postgres.Store {
+  postgres.store(contract.name("tabs"), pool, schema)
+}
+
+fn snapshot(backend: Backend, partition: String) {
+  let assert Ok(snapshot) =
+    postgres.snapshot(
+      of: backend,
+      context: contract.name("tabs"),
+      partition: contract.partition(partition),
+    )
+  snapshot
+}
+
+fn id(text: String) -> contract.Id {
+  contract.id(text)
+}
+
+fn t1() -> contract.Partition {
+  contract.partition("t1")
+}
+
+// Without a database.
+
+pub fn a_schema_name_is_a_plain_lowercase_identifier_test() {
+  let assert Ok(schema) = postgres.schema("orders_2")
+  assert postgres.schema_name(schema) == "orders_2"
+  let assert Ok(_) = postgres.schema("_private")
+  let assert Ok(_) = postgres.schema(string.repeat("a", 63))
+  list.each(
+    [
+      "",
+      "Orders",
+      "2orders",
+      "a-b",
+      "a b",
+      "a\"b",
+      "a;drop",
+      "pg_catalog",
+      "é",
+      string.repeat("a", 64),
+    ],
+    fn(name) {
+      assert postgres.schema(name) == Error(postgres.NotAnIdentifier(name))
+    },
+  )
+}
+
+pub fn a_lock_budget_stays_below_the_pools_checkout_limit_test() {
+  let pool = pog.named_connection(process.new_name("nowhere"))
+  let assert Ok(schema) = postgres.schema("tabs")
+  let one = store(pool, schema)
+  let assert Ok(_) = postgres.lock_budget(one, duration.milliseconds(1))
+  let assert Ok(_) = postgres.lock_budget(one, duration.seconds(4))
+  list.each(
+    [duration.seconds(0), duration.milliseconds(4001), duration.seconds(5)],
+    fn(budget) {
+      assert postgres.lock_budget(one, budget)
+        == Error(postgres.BudgetOutOfRange(budget))
+    },
+  )
+}
+
+pub fn a_backend_takes_one_store_per_context_test() {
+  let pool = pog.named_connection(process.new_name("nowhere"))
+  let assert Ok(a) = postgres.schema("a")
+  let assert Ok(b) = postgres.schema("b")
+  assert postgres.backend([store(pool, a), store(pool, b)], fn() { t0() })
+    |> result.map(fn(_) { Nil })
+    == Error(postgres.StoreGivenTwice(contract.name("tabs")))
+}
+
+pub fn the_connection_is_only_a_postgres_turns_test() {
+  let turn =
+    storage.open(
+      context: contract.name("tabs"),
+      partition: t1(),
+      native: dynamic.nil(),
+      writable: True,
+    )
+  assert postgres.connection(turn) == Error(postgres.NotPostgres)
+  let assert Error(LoadFailed(_)) = document().load(turn, storage.Whole)
+  let assert Error(SaveFailed(_)) =
+    document().save(turn, tabs.initial(), [tabs.Opened])
+}
+
+// Installing.
+
+pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
+  use pool <- rig.on_postgres()
+  let schema = rig.fresh_schema("tabs")
+  let #(plan, handle) =
+    system.system() |> system.add(tabs.definition("tabs", document()))
+  let backend = on([store(pool, schema)])
+  assert system.start(plan, on: backend)
+    |> result.map(fn(_) { Nil })
+    == Error([system.NotInstalled(contract.name("tabs"), 1, None)])
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  // Installing again changes nothing.
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+  // Tables of another version: not installed, and not installed over.
+  let assert Ok(1) =
+    exec(
+      pool,
+      "UPDATE \""
+        <> postgres.schema_name(schema)
+        <> "\".canton_version SET version = 2",
+    )
+  assert system.start(plan, on: backend)
+    |> result.map(fn(_) { Nil })
+    == Error([system.NotInstalled(contract.name("tabs"), 1, Some(2))])
+  assert postgres.install(pool, schema)
+    == Error(postgres.NewerThanKnown(found: 2, known: 1))
+}
+
+/// Apply the migrations' SQL as an application's migration tool would, in
+/// one transaction.
+fn migrate(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+) -> Result(Nil, pog.TransactionError(pog.QueryError)) {
+  pog.transaction(pool, fn(conn) {
+    postgres.migrations(schema)
+    |> list.flat_map(fn(migration) { string.split(migration.sql, ";\n") })
+    |> list.filter(fn(statement) { string.trim(statement) != "" })
+    |> list.try_each(fn(statement) { exec(conn, statement) })
+  })
+}
+
+pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
+  use pool <- rig.on_postgres()
+  let schema = rig.fresh_schema("tabs")
+  assert list.map(postgres.migrations(schema), fn(migration) {
+      #(migration.version, migration.name)
+    })
+    == [#(1, "canton tables")]
+  let assert Ok(_) =
+    exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
+  let assert Ok(Nil) = migrate(pool, schema)
+  let tabs = tabs_on(on([store(pool, schema)]), document())
+  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  // Its tables exist: the second application is refused as a whole.
+  let assert Error(pog.TransactionRolledBack(pog.PostgresqlError(
+    code: "42P07",
+    ..,
+  ))) = migrate(pool, schema)
+  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+  assert system.send(tabs, id("c2"), tabs.Add("t1", 2)) == Applied
+}
+
+// The lock.
+
+pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let assert Ok(budgeted) =
+    postgres.lock_budget(store(pool, schema), duration.milliseconds(200))
+  let backend = on([budgeted])
+  let tabs = tabs_on(backend, document())
+  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  let before = snapshot(backend, "t1")
+  // Another session holds the partition's row lock until told.
+  let held = process.new_subject()
+  process.spawn(fn() {
+    let release = process.new_subject()
+    let _ =
+      pog.transaction(pool, fn(conn) {
+        let assert Ok(_) =
+          exec(
+            conn,
+            "SELECT 1 FROM \""
+              <> postgres.schema_name(schema)
+              <> "\".canton_partitions WHERE partition = 't1' FOR UPDATE",
+          )
+        process.send(held, release)
+        let _ = process.receive(release, 4000)
+        Ok(Nil)
+      })
+    process.send(held, release)
+  })
+  let assert Ok(release) = process.receive(held, 2000)
+  let started = monotonic_ms()
+  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == NotWritten(Busy)
+  let waited = monotonic_ms() - started
+  assert waited >= 200 && waited < 1000
+  assert snapshot(backend, "t1") == before
+  process.send(release, Nil)
+  let assert Ok(_) = process.receive(held, 2000)
+  // Once it is free, the same command applies.
+  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 5))
+}
+
+// Errors and lost connections inside a turn.
+
+/// A document storage whose save, once an addition is among the changes,
+/// runs `statement` on the turn's connection after writing the state; and
+/// either reports its error or, with `swallow`, hides it.
+fn running(statement: String, swallow: Bool) -> Storage(Tab, Command, Change) {
+  let inner = document()
+  Storage(..inner, save: fn(turn, state, changes) {
+    let assert Ok(Nil) = inner.save(turn, state, changes)
+    let adds =
+      list.any(changes, fn(change) {
+        case change {
+          tabs.Added(_) -> True
+          _ -> False
+        }
+      })
+    case adds {
+      False -> Ok(Nil)
+      True -> {
+        let assert Ok(conn) = postgres.connection(turn)
+        case exec(conn, statement), swallow {
+          Ok(_), _ | Error(_), True -> Ok(Nil)
+          Error(error), False -> Error(SaveFailed(string.inspect(error)))
+        }
+      }
+    }
+  })
+}
+
+pub fn a_statement_error_in_the_storage_aborts_the_whole_turn_test() {
+  use pool <- rig.on_postgres()
+  list.each([True, False], fn(swallow) {
+    let schema = installed(pool, "tabs")
+    let backend = on([store(pool, schema)])
+    let tabs = tabs_on(backend, running("SELECT 1 / 0", swallow))
+    assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+    let before = snapshot(backend, "t1")
+    // The addition would write a record, a tell, a fact and a timer: an
+    // error its storage hid still aborts all of them.
+    assert system.send(tabs, id("c2"), tabs.Add("t1", 5))
+      == NotWritten(Unavailable)
+    assert snapshot(backend, "t1") == before
+    assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+  })
+}
+
+pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  // A pool of its own: the killed connection stays in it (see below).
+  let doomed = rig.pool(user: "canton", size: 1)
+  let backend = on([store(doomed, schema)])
+  let tabs =
+    tabs_on(
+      backend,
+      running("SELECT pg_terminate_backend(pg_backend_pid())", True),
+    )
+  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  let watch = on([store(pool, schema)])
+  let before = snapshot(watch, "t1")
+  assert system.send(tabs, id("c2"), tabs.Add("t1", 5))
+    == NotWritten(Unavailable)
+  assert snapshot(watch, "t1") == before
+  let watched = tabs_on(watch, document())
+  assert system.read(watched, t1()) == Ok(Tab(open: True, total: 0))
+}
+
+/// A known limitation of pgo 0.20, not of this library: when the server
+/// closes an idle pooled connection, pgo has no handler for it and keeps
+/// the dead connection, so checkouts that get it fail. This test documents
+/// the behaviour; if it starts failing, pgo was fixed.
+pub fn pgo_keeps_a_connection_the_server_closed_test() {
+  use pool <- rig.on_postgres()
+  let lonely = rig.pool(user: "canton", size: 1)
+  let assert Ok(pog.Returned(rows: [pid], ..)) =
+    pog.query("SELECT pg_backend_pid()")
+    |> pog.returning(pog_int())
+    |> pog.execute(lonely)
+  let assert Ok(_) =
+    pog.query("SELECT pg_terminate_backend($1)")
+    |> pog.parameter(pog.int(pid))
+    |> pog.execute(pool)
+  process.sleep(300)
+  let tries =
+    list.map(list.repeat(Nil, 5), fn(_) {
+      let tried = exec(lonely, "SELECT 1")
+      process.sleep(100)
+      result.is_ok(tried)
+    })
+  rig.say(
+    "\n  pgo 0.20, 5 queries after the server closed the pool's connection: "
+    <> string.inspect(tries),
+  )
+  assert list.any(tries, fn(ok) { !ok })
+}
+
+fn pog_int() {
+  use value <- decode.field(0, decode.int)
+  decode.success(value)
+}
+
+// A lost commit.
+
+pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let direct = tabs_on(on([store(pool, schema)]), document())
+  assert system.send(direct, id("c1"), tabs.Open("t1")) == Applied
+
+  // The commit reaches the server; its reply never comes back.
+  let #(port, arm) = proxy_start(rig.port())
+  let proxied =
+    tabs_on(
+      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      document(),
+    )
+  proxy_arm(arm, ReplyLost)
+  let assert Unknown(CommitUnanswered(_)) =
+    system.send(proxied, id("c2"), tabs.Add("t1", 5))
+  // It was written: asking again answers so, and runs nothing.
+  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert system.send(direct, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+
+  // The commit itself never reaches the server: the same answer.
+  let #(port, arm) = proxy_start(rig.port())
+  let proxied =
+    tabs_on(
+      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      document(),
+    )
+  proxy_arm(arm, CommitLost)
+  let assert Unknown(CommitUnanswered(_)) =
+    system.send(proxied, id("c3"), tabs.Add("t1", 7))
+  // It was not written: asking again runs it, once.
+  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert system.send(direct, id("c3"), tabs.Add("t1", 7)) == Applied
+  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 12))
+}
+
+// Isolation.
+
+fn grant(pool: pog.Connection, schema: postgres.Schema, role: String) -> Nil {
+  let name = "\"" <> postgres.schema_name(schema) <> "\""
+  list.each(
+    [
+      "GRANT USAGE ON SCHEMA " <> name <> " TO " <> role,
+      "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA "
+        <> name
+        <> " TO "
+        <> role,
+      "GRANT USAGE ON ALL SEQUENCES IN SCHEMA " <> name <> " TO " <> role,
+    ],
+    fn(statement) {
+      let assert Ok(_) = exec(pool, statement)
+      Nil
+    },
+  )
+}
+
+pub fn a_contexts_role_cannot_touch_another_contexts_tables_test() {
+  use pool <- rig.on_postgres()
+  let a = installed(pool, "tabs")
+  let b = installed(pool, "picky")
+  grant(pool, a, "canton_a")
+  grant(pool, b, "canton_b")
+  let as_a = rig.pool(user: "canton_a", size: 2)
+  let as_b = rig.pool(user: "canton_b", size: 2)
+  // Each context through its own role, which holds grants on its own
+  // schema only.
+  let backend =
+    on([
+      postgres.store(contract.name("tabs"), as_a, a),
+      postgres.store(contract.name("picky"), as_b, b),
+    ])
+  let #(plan, tabs_handle) =
+    system.system() |> system.add(tabs.definition("tabs", document()))
+  let #(plan, picky_handle) =
+    system.add(
+      plan,
+      picky.definition(
+        "picky",
+        tabs.added("tabs"),
+        postgres.document(
+          codec: rig.term(),
+          initial: picky.initial(),
+          decider: picky.decider(),
+        ),
+      ),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(picky) = system.get(started, picky_handle)
+  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
+  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == Applied
+  // picky reads what tabs announced, and moves its place, with no grant
+  // on tabs' schema.
+  let _ = listing.settle(started)
+  assert system.read(picky, t1()) == Ok([5])
+  assert listing.pending(started) == []
+  // Neither role can read or write the other's tables.
+  let refused = fn(pool, sql) {
+    let assert Error(pog.PostgresqlError(code: "42501", ..)) = exec(pool, sql)
+    Nil
+  }
+  let in = fn(schema, table) {
+    "\"" <> postgres.schema_name(schema) <> "\"." <> table
+  }
+  refused(
+    as_b,
+    "INSERT INTO "
+      <> in(a, "canton_records")
+      <> " VALUES ('t1', 'x', 'd', NULL)",
+  )
+  refused(as_b, "SELECT * FROM " <> in(a, "canton_outbox"))
+  refused(as_a, "UPDATE " <> in(b, "canton_places") <> " SET next = 1")
+  refused(as_a, "SELECT * FROM " <> in(b, "canton_documents"))
+}
+
+// Foreign functions and small helpers.
+
+type Arm
+
+type Loss {
+  ReplyLost
+  CommitLost
+}
+
+@external(erlang, "canton_test_ffi", "proxy_start")
+fn proxy_start(target: Int) -> #(Int, Arm)
+
+@external(erlang, "canton_test_ffi", "proxy_arm")
+fn proxy_arm(arm: Arm, loss: Loss) -> Nil
+
+@external(erlang, "canton_test_ffi", "monotonic_ms")
+fn monotonic_ms() -> Int
