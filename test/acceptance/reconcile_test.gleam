@@ -29,12 +29,12 @@ fn one_issued(rig: rig.Rig) -> App {
   assert app.set_limit(s, "cu", 100) == Applied(Nil)
   assert app.open(s, "i1", "cu", 30) == Applied(Nil)
   app.settle(s)
-  clean(s, ["i1"])
+  clean(s)
   s
 }
 
 fn broken(s: App, grace: duration.Duration) -> List(Violation) {
-  let scope = app.scope(s, ["A"], ["cu", "cu2"], ["i1", "bogus"])
+  let scope = app.scope(s)
   let assert Ok(report) =
     system.reconcile(s.system, grace, invariants.all(scope, settled: True))
   report.violations

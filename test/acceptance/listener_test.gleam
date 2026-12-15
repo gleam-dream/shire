@@ -21,5 +21,5 @@ pub fn a_new_listener_catches_up_test() {
   assert app.open(s, "i3", "cu", 10) == Applied(Nil)
   app.settle(s)
   assert app.points_of(s, "cu") == 6
-  clean(s, ["i1", "i2", "i3"])
+  clean(s)
 }

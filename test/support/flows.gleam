@@ -4,26 +4,26 @@ import canton/contract.{type Partition}
 import canton/system.{type Context, type Invariant}
 import canton/workflow.{type Run, Waiting}
 import gleam/list
+import gleam/result
 import gleam/string
 import support/origin.{type Origin}
 
-/// Every run of `partitions` that waits has its deadline armed: the timer
-/// of its timeout command.
+/// Every run that waits has its deadline armed: the timer of its timeout
+/// command.
 pub fn deadlines_armed(
   ctx: Context(Run(state, command), command, Nil, refusal, Origin),
-  partitions: List(Partition),
 ) -> Invariant {
   system.invariant(
     named: "a run that waits has its deadline armed",
-    over: system.both(
-      system.view(of: ctx, partitions:, by: system.read),
-      system.view(of: ctx, partitions:, by: system.armed),
-    ),
-    check: fn(both) {
-      let #(runs, armed) = both
-      list.zip(runs, armed)
+    over: system.view(of: ctx, by: fn(ctx, partition) {
+      use run <- result.try(system.read(ctx, partition))
+      use armed <- result.map(system.armed(ctx, partition))
+      #(run, armed)
+    }),
+    check: fn(runs) {
+      runs
       |> list.filter_map(fn(one) {
-        let #(#(partition, run), #(_, armed)) = one
+        let #(partition, #(run, armed)) = one
         case run.standing {
           Waiting(timeout:, ..) ->
             case list.any(armed, fn(timer) { timer.command == timeout }) {
@@ -43,15 +43,16 @@ pub fn deadlines_armed(
   )
 }
 
-/// A run of `partitions` that ended never changes after.
+/// A run that ended never changes after.
 pub fn ends_once(
   before: List(#(Partition, Run(state, command))),
   after: List(#(Partition, Run(state, command))),
 ) -> List(String) {
-  list.zip(before, after)
+  before
   |> list.filter_map(fn(one) {
-    let #(#(partition, before), #(_, after)) = one
-    case before.standing == workflow.Ended && before != after {
+    let #(partition, before) = one
+    let after = list.key_find(after, partition)
+    case before.standing == workflow.Ended && after != Ok(before) {
       True ->
         Ok(
           contract.partition_text(partition)

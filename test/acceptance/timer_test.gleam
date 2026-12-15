@@ -92,7 +92,7 @@ pub fn a_timer_fired_twice_applies_once_test() {
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// Every timer of an issued order fires again after its wait ended (the
@@ -117,7 +117,7 @@ pub fn a_timer_fired_late_changes_nothing_test() {
   assert app.charged(s, "cu") == 30
   assert app.posted(s, "cu") == 30
   assert app.next_number(s) == 2
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// A hold whose expiry cannot run (its partition does not load) does not

@@ -406,7 +406,7 @@ fn coordinate() -> Nil {
   let quiet = wait_quiet(auditor, 0, monotonic_ms() + 180_000)
   say("quiet: " <> string.inspect(quiet))
   list.each(running, stop_copy)
-  audit(auditor, admin, sent, customers)
+  audit(auditor, admin, sent)
   drop(admin, schemas)
 }
 
@@ -590,13 +590,12 @@ fn wait_quiet(caller: app.App, quiet_since: Int, deadline: Int) {
 
 // The audit.
 
-fn audit(s: app.App, admin, sent: List(Sent), customers: List(String)) -> Nil {
+fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
   let keys = list.map(sent, fn(one) { one.id })
   let scope =
-    invariants.Scope(
-      ..app.scope(s, customers, customers, keys),
-      authorizations: fn() { authorizations(admin) },
-    )
+    invariants.Scope(..app.scope(s), authorizations: fn() {
+      authorizations(admin)
+    })
   let assert Ok(report) =
     system.reconcile(
       s.system,

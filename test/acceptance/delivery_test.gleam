@@ -69,7 +69,7 @@ pub fn a_duplicate_command_is_one_order_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
   assert app.next_number(s) == 2
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The same command id with other content is a conflict: never answered
@@ -98,7 +98,7 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   app.settle(s)
   assert app.points_of(s, "cu") == 3
   assert app.posted(s, "cu") == 35
-  clean(s, ["i1"])
+  clean(s)
   app.say_issued(s, "changed", order_fact("i1", 95))
   app.settle(s)
   assert app.points_of(s, "cu") == 3
@@ -185,7 +185,7 @@ pub fn a_lost_commit_is_unknown_and_asking_again_is_one_order_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.next_number(s) == 2
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The store cannot be reached: a command is answered "not written,
@@ -226,7 +226,7 @@ pub fn a_crash_before_the_commit_keeps_nothing_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.next_number(s) == 2
   assert app.charged(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The copy dies right after a commit, before anything is delivered: what
@@ -242,7 +242,7 @@ pub fn a_crash_after_the_commit_loses_nothing_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 30
   assert app.points_of(s, "cu") == 3
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The copy dies while orders are in flight, mid-delivery: the restarted
@@ -269,7 +269,7 @@ pub fn a_crash_mid_flight_loses_and_doubles_nothing_test() {
   assert app.posted(s, "cu") == 50
   assert app.charged(s, "cu") == 50
   assert app.next_number(s) == 6
-  clean(s, orders)
+  clean(s)
 }
 
 fn upto(n: Int) -> List(Int) {
@@ -303,7 +303,7 @@ pub fn a_repeated_failure_is_parked_after_its_tries_and_retried_test() {
   assert system.retry(s.system, held.work) == Ok(Nil)
   settle_for(s, 2)
   assert app.act(s, "i1") == Issued(1)
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// A person gives up an ask that was parked: its sender is answered that
@@ -331,7 +331,7 @@ pub fn skipping_an_ask_answers_its_sender_with_a_refusal_test() {
   let assert Ok(report) = system.reconcile(s.system, duration.minutes(5), [])
   let assert [_] = report.skipped
   assert report.violations == []
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// A reply nobody asked for is parked, never taken as delivered; a
@@ -355,7 +355,7 @@ pub fn a_reply_nobody_asked_for_is_parked_test() {
   assert app.act(s, "i1") == Issued(1)
   // The forged answer, skipped by a person, is settled: the
   // reconciliation is clean again.
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// An answer, written by credit's partition of the customer, to an ask
@@ -385,13 +385,15 @@ pub fn a_receiver_that_is_down_is_waited_for_never_parked_test() {
   assert app.open(s, "i1", "cu", 10) == Applied(Nil)
   settle_for(s, 8)
   assert app.parked(s, "") == []
-  let report = app.reconcile(s, app.scope(s, ["A"], [], ["i1"]))
+  // The credit's store is down: no invariant can read it, but what is
+  // being tried again is listed.
+  let assert Ok(report) = system.reconcile(s.system, duration.minutes(5), [])
   let assert [_, ..] = report.trying
   assert app.act(s, "i1") == InFlight("credit")
   switch.set(s.tag, "credit", "cu", switch.Up)
   settle_for(s, 2)
   assert app.act(s, "i1") == Issued(1)
-  clean(s, ["i1"])
+  clean(s)
 }
 
 // Whatever delivers comes back.
@@ -428,7 +430,7 @@ pub fn whatever_delivers_comes_back_however_often_it_is_killed_test() {
   settle_for(s, 2)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 10
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The store's pool dies, three times: when the application supervises
@@ -550,5 +552,5 @@ pub fn two_copies_lose_no_update_test() {
   assert app.posted(s, "cu") == 20
   assert app.credit(s, "cu").used == 20
   assert app.next_number(s) == 21
-  clean(s, orders)
+  clean(s)
 }

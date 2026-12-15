@@ -1705,32 +1705,43 @@ pub fn wakes(system: System(origin)) -> Result(Option(Timestamp), StoreError) {
 
 // The reconciliation.
 
-/// A read of what some partitions of a context hold, for an invariant to
+/// A read of what the partitions of a context hold, for an invariant to
 /// check: run each time it is looked at, never kept.
 pub opaque type View(a) {
   View(look: fn() -> Result(a, Unseen))
 }
 
 /// Why a view could not be read: the context and partition whose read
-/// failed, and how.
+/// failed, and how. A partition list that cannot be read names no
+/// partition of its own: `partition` is then the empty key.
 pub type Unseen {
   Unseen(context: Name, partition: Partition, error: LoadError)
 }
 
-/// What `read` gives for each of `partitions` of a context, in that order:
-/// `system.read` for their states, `system.armed` for their timers, or any
-/// read of the same shape.
+/// What `read` gives for every partition of a context that a committed
+/// turn wrote, in the order of their keys, as they are when the view is
+/// looked at: `system.read` for their states, `system.armed` for their
+/// timers, or any read of the same shape.
 pub fn view(
   of ctx: Context(state, command, answer, refusal, origin),
-  partitions partitions: List(Partition),
   by read: fn(Context(state, command, answer, refusal, origin), Partition) ->
     Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {
   View(look: fn() {
-    list.try_map(partitions, fn(partition) {
-      case read(ctx, partition) {
-        Ok(seen) -> Ok(#(partition, seen))
-        Error(error) -> Error(Unseen(ctx.rules.name, partition, error))
+    use contents <- result.try(
+      ctx.backend.contents(ctx.rules.name, None)
+      |> result.map_error(fn(failure) {
+        Unseen(
+          ctx.rules.name,
+          contract.partition(""),
+          storage.LoadFailed(describe(failure)),
+        )
+      }),
+    )
+    list.try_map(contents, fn(one) {
+      case read(ctx, one.partition) {
+        Ok(seen) -> Ok(#(one.partition, seen))
+        Error(error) -> Error(Unseen(ctx.rules.name, one.partition, error))
       }
     })
   })

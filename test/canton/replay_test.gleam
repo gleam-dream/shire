@@ -3,7 +3,6 @@
 //// exactly, from its trace alone.
 
 import canton/backend.{type Backend}
-import canton/contract
 import canton/simulation.{type Scenario}
 import canton/simulation_test
 import canton/system
@@ -71,11 +70,7 @@ fn never_paid(backend: Backend) -> Scenario(Origin) {
     scenario,
     system.invariant(
       named: "no order is ever paid",
-      over: system.view(
-        of: out,
-        partitions: list.map(["o1", "o2", "o4", "o5"], contract.partition),
-        by: system.read,
-      ),
+      over: system.view(of: out, by: system.read),
       check: fn(runs) {
         list.filter_map(runs, fn(one) {
           case one.1 {

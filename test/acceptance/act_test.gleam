@@ -30,10 +30,10 @@ fn limited(s: App, limit: Int) -> Nil {
   Nil
 }
 
-/// The reconciliation over the test's partitions finds nothing wrong, and
-/// nothing is parked or being tried again.
-pub fn clean(s: App, orders: List(String)) -> Nil {
-  let report = app.reconcile(s, app.scope(s, ["A"], ["cu"], orders))
+/// The reconciliation finds nothing wrong, and nothing is parked or being
+/// tried again.
+pub fn clean(s: App) -> Nil {
+  let report = app.reconcile(s, app.scope(s))
   assert report.violations == []
   assert report.parked == []
   assert report.trying == []
@@ -63,7 +63,7 @@ pub fn the_policy_approves_and_the_order_is_issued_test() {
   assert app.points_of(s, "cu") == 3
   assert app.authorizations(s, "i1") == 1
   assert app.next_number(s) == 2
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// Above the policy's limit a person decides; the holds wait with them.
@@ -79,7 +79,7 @@ pub fn a_person_approves_above_the_policy_test() {
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The model does not answer: a person decides with nothing recommended;
@@ -98,7 +98,7 @@ pub fn a_person_approves_through_a_model_outage_test() {
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 // Refused before the verdict.
@@ -122,7 +122,7 @@ pub fn a_refusal_before_the_verdict_ends_the_order_refused_test() {
   assert app.decline(s, "i1", "late") == Applied(Nil)
   assert app.decision(s, "i1") == Error("no such occurrence")
   assert app.act(s, "i1") == refused
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// Two orders for the last of a customer's credit: one is issued, the
@@ -151,7 +151,7 @@ pub fn two_orders_racing_for_the_last_credit_test() {
     == 1
   assert app.posted(s, "cu") == 30
   assert app.credit(s, "cu").available == 20
-  clean(s, ["i1", "i2"])
+  clean(s)
 }
 
 /// The same race, read as the reference reads it: the order issued holds
@@ -188,7 +188,7 @@ pub fn a_start_that_asks_for_nothing_is_refused_test() {
     app.open_with(s, "i2", "A", "cu", 30, 0)
   app.settle(s)
   assert app.next_number(s) == 1
-  clean(s, [])
+  clean(s)
 }
 
 // Declined.
@@ -207,7 +207,7 @@ pub fn a_person_declines_and_every_hold_is_released_test() {
   assert app.credit(s, "cu").available == 500
   assert app.charged(s, "cu") == 0
   assert app.next_number(s) == 1
-  clean(s, ["i1"])
+  clean(s)
 }
 
 // A lapse before the verdict.
@@ -217,7 +217,7 @@ fn lapsed_and_released(s: App, limit: Int) -> Nil {
   assert app.charged(s, "cu") == 0
   assert app.credit(s, "cu").available == limit
   assert app.next_number(s) == 1
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The holds run out while a person decides: the verdict lapses, recorded;
@@ -286,7 +286,7 @@ pub fn a_limit_lowered_mid_order_lapses_the_decision_test() {
   assert string.contains(why, "limit lowered")
   assert app.charged(s, "cu") == 0
   assert app.next_number(s) == 1
-  clean(s, ["i1"])
+  clean(s)
 }
 
 // A confirm refused after approval.
@@ -335,7 +335,7 @@ pub fn a_confirm_refused_after_approval_is_retried_by_a_person_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
   assert app.charged(s, "cu") == 150
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The person gives the order up: what was confirmed is given back by
@@ -351,7 +351,7 @@ pub fn a_confirm_refused_after_approval_is_abandoned_by_a_person_test() {
   assert app.charged(s, "cu") == 0
   assert app.posted(s, "cu") == 0
   assert app.next_number(s) == 1
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// A person's word answers one wait: "retry" at the first wait and again
@@ -375,7 +375,7 @@ pub fn the_same_word_at_two_waits_is_two_answers_test() {
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.charged(s, "cu") == 150
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The number stays held while its order lives: credit is down long after
@@ -405,7 +405,7 @@ pub fn the_number_stays_held_while_its_order_lives_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.charged(s, "cu") == 150
   assert app.posted(s, "cu") == 150
-  clean(s, ["i1"])
+  clean(s)
 }
 
 fn expire_first(s: App) -> Nil {
@@ -452,7 +452,7 @@ pub fn an_uncertain_issue_is_asked_again_under_its_key_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The issue stays uncertain past its tries: a person, everything
@@ -483,7 +483,7 @@ pub fn an_uncertain_issue_asked_again_by_a_person_is_issued_once_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The person reads at the issuer that it issued, and records it: issued,
@@ -497,7 +497,7 @@ pub fn an_uncertain_issue_recorded_issued_ends_issued_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The issuer never issued it; recorded so, and only then the order is
@@ -524,7 +524,7 @@ pub fn an_uncertain_issue_recorded_never_issued_is_abandoned_test() {
   assert app.posted(s, "cu") == 0
   assert app.authorizations(s, "i1") == 0
   assert app.next_number(s) == 2
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// An uncertain issue may have happened: an abandon is refused while it
@@ -561,7 +561,7 @@ pub fn a_refused_issue_is_abandoned_by_a_person_test() {
   assert app.credit(s, "cu").used == 0
   assert app.authorizations(s, "i1") == 0
   assert app.next_number(s) == 2
-  clean(s, ["i1"])
+  clean(s)
 }
 
 /// The issuer refuses, then a person retries once it would authorize: a
@@ -580,7 +580,7 @@ pub fn a_refused_issue_retried_by_a_person_is_issued_test() {
   assert app.act(s, "i1") == Issued(1)
   assert app.authorizations(s, "i1") == 1
   assert app.posted(s, "cu") == 30
-  clean(s, ["i1"])
+  clean(s)
 }
 
 // After the commitment.
@@ -613,5 +613,5 @@ pub fn notify_down_for_long_never_undoes_the_order_test() {
     )
   app.settle(s)
   assert app.notice_of(s, "i1") == notifier.Told(4)
-  clean(s, ["i1"])
+  clean(s)
 }

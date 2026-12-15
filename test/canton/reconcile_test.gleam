@@ -16,6 +16,7 @@ import canton/work.{type LineId, Deliver, LineId, TimerId, Track}
 import gleam/dynamic
 import gleam/list
 import gleam/option.{None}
+import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
@@ -447,27 +448,21 @@ pub fn a_broken_invariant_is_found_with_what_and_where_test() {
   use rig <- rig.each()
   let world = world(rig)
   busy(world)
-  let tabs_view =
-    system.view(
-      of: world.tabs,
-      partitions: [contract.partition("t1")],
-      by: system.read,
-    )
-  let counter_view =
-    system.view(
-      of: world.counter,
-      partitions: [contract.partition("t1")],
-      by: system.read,
-    )
+  let tabs_view = system.view(of: world.tabs, by: system.read)
+  // The counter's state of each tab, read beside the tab's.
+  let counted_view =
+    system.view(of: world.tabs, by: fn(tabs, partition) {
+      use tab <- result.try(system.read(tabs, partition))
+      use counted <- result.map(system.read(world.counter, partition))
+      #(tab, counted)
+    })
   let counted_all =
     system.invariant(
       named: "the counter counted every amount added",
-      over: system.both(tabs_view, counter_view),
-      check: fn(both) {
-        let #(tabs, counted) = both
-        list.zip(tabs, counted)
-        |> list.filter_map(fn(pair) {
-          let #(#(partition, tab), #(_, state)) = pair
+      over: counted_view,
+      check: fn(tabs) {
+        list.filter_map(tabs, fn(one) {
+          let #(partition, #(tab, state)) = one
           case tab.total == list.fold(state.seen, 0, fn(a, b) { a + b }) {
             True -> Error(Nil)
             False -> Ok("tab " <> contract.partition_text(partition))
@@ -496,12 +491,24 @@ pub fn a_broken_invariant_is_found_with_what_and_where_test() {
 pub fn a_state_that_cannot_be_read_is_found_test() {
   use rig <- rig.each()
   let world = world(rig)
-  let view =
-    system.view(
-      of: world.counter,
-      partitions: [contract.partition("t1"), contract.partition("bad")],
-      by: system.read,
-    )
+  // A partition "bad" the counter wrote, whose state its storage cannot
+  // read.
+  commit(
+    world,
+    "counter",
+    "bad",
+    Commit(
+      record: Record(
+        contract.id("bad"),
+        "d",
+        WasApplied(""),
+        backend.Direct("a test|it writes"),
+      ),
+      lines: [],
+      timers: [],
+    ),
+  )
+  let view = system.view(of: world.counter, by: system.read)
   let anything = system.invariant(named: "any", over: view, check: fn(_) { [] })
   assert report(world, [anything]).violations
     == [
@@ -511,4 +518,20 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
         "a value of another shape",
       ),
     ]
+}
+
+pub fn a_view_reads_every_partition_a_turn_wrote_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  let view = system.view(of: world.tabs, by: system.read)
+  assert system.look(view) == Ok([])
+  send(world.tabs, "o1", tabs.Open("t1"))
+  send(world.tabs, "o9", tabs.Open("t9"))
+  send(world.tabs, "a9", tabs.Add("t9", 4))
+  // Named by no one, each partition written is read, in key order.
+  assert system.look(view)
+    == Ok([
+      #(contract.partition("t1"), tabs.Tab(open: True, total: 0)),
+      #(contract.partition("t9"), tabs.Tab(open: True, total: 4)),
+    ])
 }

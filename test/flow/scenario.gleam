@@ -147,14 +147,14 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
       }),
       [simulation.retry_parked()],
     ])
-  let scope = app.scope(s, ["A"], customers, keys)
+  let scope = app.scope(s)
   let runs = invariants.runs(scope)
   simulation.scenario(s.system, script)
   |> simulation.always(invariants.credit_within_limit(scope))
   |> simulation.always(invariants.issued_number_is_its_hold(scope))
   |> simulation.always(invariants.confirmed_never_undone(scope))
   |> simulation.always(invariants.issued_once_outside(scope))
-  |> simulation.always(flows.deadlines_armed(s.orders, app_parts(keys)))
+  |> simulation.always(flows.deadlines_armed(s.orders))
   |> simulation.between_steps(
     named: "an order ends once",
     over: runs,
@@ -201,10 +201,6 @@ pub fn outcomes() -> List(#(String, Int)) {
   state.get(#("tally", "*"), [])
   |> list.sort(string.compare)
   |> list.map(fn(outcome) { #(outcome, state.get(#("tally", outcome), 0)) })
-}
-
-fn app_parts(keys: List(String)) {
-  list.map(keys, contract.partition)
 }
 
 /// Run `seeds` seeds from `first`, with every fault on: the failures.

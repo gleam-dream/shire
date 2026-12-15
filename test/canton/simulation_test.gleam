@@ -32,6 +32,7 @@ import support/chain
 import support/checkout
 import support/flows
 import support/holds
+import support/joined
 import support/ledger
 import support/meter
 import support/origin.{type Origin}
@@ -57,10 +58,6 @@ fn options() -> system.Options {
   )
 }
 
-fn parts(keys: List(String)) -> List(Partition) {
-  list.map(keys, contract.partition)
-}
-
 fn get(started: system.System(Origin), handle) {
   let assert Ok(ctx) = system.get(started, handle)
   ctx
@@ -72,12 +69,11 @@ fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
   started
 }
 
-/// The states of `partitions` of a context.
+/// The states of every partition of a context.
 fn states(
   ctx: Context(state, command, answer, refusal, origin),
-  keys: List(String),
 ) -> system.View(List(#(Partition, state))) {
-  system.view(of: ctx, partitions: parts(keys), by: system.read)
+  system.view(of: ctx, by: system.read)
 }
 
 /// Run every seed; fail on the first failure, with how to run it again.
@@ -116,8 +112,6 @@ pub fn check(name: String, build: fn(Backend) -> Scenario(Origin)) -> Nil {
 }
 
 // (a) A projection hearing facts from two sources.
-
-const tab_keys = ["t1", "t2"]
 
 pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let #(plan, east) =
@@ -171,20 +165,15 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
       }),
       [simulation.advance(by: duration.hours(2))],
     ])
-  let sums =
-    system.both(
-      system.both(states(east, tab_keys), states(west, tab_keys)),
-      states(seen, tab_keys),
-    )
+  let sums = system.both(system.both(states(east), states(west)), states(seen))
   let compare = fn(exact: Bool) {
     fn(read) {
       let #(#(east, west), seen) = read
-      list.zip(list.zip(east, west), seen)
-      |> list.filter_map(fn(one) {
-        let #(#(#(partition, east), #(_, west)), #(_, seen)) = one
-        let seen: projection.State = seen
-        let east: meter.Meter = east
-        let west: meter.Meter = west
+      joined.union([joined.keys(east), joined.keys(west), joined.keys(seen)])
+      |> list.filter_map(fn(partition) {
+        let seen = joined.at(seen, partition, projection.initial())
+        let east = joined.at(east, partition, meter.initial())
+        let west = joined.at(west, partition, meter.initial())
         let ok = case exact {
           True -> seen.east == east.total && seen.west == west.total
           False -> seen.east <= east.total && seen.west <= west.total
@@ -193,7 +182,7 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
           True -> Error(Nil)
           False ->
             Ok(
-              contract.partition_text(partition)
+              partition
               <> ": heard "
               <> string.inspect(seen)
               <> " of east "
@@ -258,8 +247,7 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
       })
     }
   }
-  let taken =
-    system.view(of: fussy, partitions: parts(tab_keys), by: taken_and_written)
+  let taken = system.view(of: fussy, by: taken_and_written)
   simulation.scenario(started, script)
   |> simulation.always(system.invariant(
     named: "the projection is never ahead of its sources",
@@ -290,7 +278,7 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   ))
   |> simulation.order_insensitive(system.both(
     sums,
-    system.view(of: book, partitions: parts(["book"]), by: sorted),
+    system.view(of: book, by: sorted),
   ))
 }
 
@@ -301,8 +289,6 @@ pub fn a_projection_hearing_two_sources_test() {
 // (b) The holds, asked by a checkout that waits and gives up.
 
 const accounts = ["acc1", "acc2"]
-
-const orders = ["o1", "o2", "o3", "o4", "o5", "o6"]
 
 pub fn checkout_build(backend: Backend) -> Scenario(Origin) {
   checkout_scenario(backend).0
@@ -360,8 +346,8 @@ pub fn checkout_scenario(backend: Backend) {
       }),
       [simulation.advance(by: duration.minutes(3))],
     ])
-  let runs = states(out, orders)
-  let accounts_view = states(held, accounts)
+  let runs = states(out)
+  let accounts_view = states(held)
   let where =
     dict.from_list(list.map(started_orders, fn(one) { #(one.0, one.1) }))
   let scenario =
@@ -382,7 +368,7 @@ pub fn checkout_scenario(backend: Backend) {
         },
       ),
     )
-    |> simulation.always(flows.deadlines_armed(out, parts(orders)))
+    |> simulation.always(flows.deadlines_armed(out))
     |> simulation.between_steps(
       named: "an order that ended stays as it ended",
       over: runs,
@@ -398,8 +384,10 @@ pub fn checkout_scenario(backend: Backend) {
             let #(partition, run) = one
             let order = contract.partition_text(partition)
             let assert Ok(account) = dict.get(where, order)
-            let assert Ok(state) =
+            // An account no turn wrote holds what it starts with.
+            let state =
               list.key_find(accounts, contract.partition(account))
+              |> result.unwrap(holds.initial())
             let hold = dict.get(state.holds, order)
             let fine = case run.standing, run.state, hold {
               Ended, checkout.Paid(amount), Ok(holds.Used(used)) ->
@@ -486,9 +474,9 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
       }),
       [simulation.skip_parked(by: "ana", because: "the model is down")],
     ])
-  let runs = states(ctx, approvals)
+  let runs = states(ctx)
   simulation.scenario(started, script)
-  |> simulation.always(flows.deadlines_armed(ctx, parts(approvals)))
+  |> simulation.always(flows.deadlines_armed(ctx))
   |> simulation.between_steps(
     named: "an approval ends once",
     over: runs,
@@ -547,7 +535,6 @@ fn chain_scenario(rig: Rig, backend: Backend) -> Scenario(Origin) {
   let a = get(started, a)
   let b = get(started, b)
   let c = get(started, c)
-  let keys = list.map(chains, fn(one) { one.0 })
   let script =
     list.map(chains, fn(one) {
       simulation.send(
@@ -557,14 +544,16 @@ fn chain_scenario(rig: Rig, backend: Backend) -> Scenario(Origin) {
         chain.Link(one.0, 1, one.1),
       )
     })
-  let all =
-    system.both(states(a, keys), system.both(states(b, keys), states(c, keys)))
+  let all = system.both(states(a), system.both(states(b), states(c)))
   let shape = fn(at_end: Bool) {
     fn(all) {
       let #(a, #(b, c)) = all
-      list.zip(chains, list.zip(a, list.zip(b, c)))
+      chains
       |> list.filter_map(fn(one) {
-        let #(#(key, bound), #(#(_, a), #(#(_, b), #(_, c)))) = one
+        let #(key, bound) = one
+        let a = joined.at(a, key, chain.initial())
+        let b = joined.at(b, key, chain.initial())
+        let c = joined.at(c, key, chain.initial())
         let counting = fn(taken: List(Int)) {
           taken == list.index_map(taken, fn(_, index) { index + 1 })
         }
@@ -690,23 +679,21 @@ pub fn hot_build(backend: Backend) -> Scenario(Origin) {
     ])
   let all =
     system.both(
-      system.both(states(north, tab_keys), states(south, tab_keys)),
-      system.view(of: book, partitions: parts(["book"]), by: fn(ctx, p) {
+      system.both(states(north), states(south)),
+      system.view(of: book, by: fn(ctx, p) {
         system.read(ctx, p) |> result.map(list.sort(_, string.compare))
       }),
     )
   let entries = fn(exact: Bool) {
     fn(all) {
       let #(#(north, south), book) = all
-      let assert [#(_, entries)] = book
+      let entries = joined.at(book, "book", [])
       let counted = fn(entry) { list.count(entries, fn(one) { one == entry }) }
       let tabs_wrong =
-        list.zip(north, south)
-        |> list.filter_map(fn(one) {
-          let #(#(partition, north), #(_, south)) = one
-          let tab = contract.partition_text(partition)
-          let north: meter.Meter = north
-          let south: meter.Meter = south
+        joined.union([joined.keys(north), joined.keys(south)])
+        |> list.filter_map(fn(tab) {
+          let north = joined.at(north, tab, meter.initial())
+          let south = joined.at(south, tab, meter.initial())
           let added = north.total + south.total
           let ok = case exact {
             True -> counted(tab) == added

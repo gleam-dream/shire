@@ -18,6 +18,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import support/flows
 import support/origin.{type Origin}
 
@@ -62,14 +63,7 @@ pub type Scope {
     points: Option(
       Context(points.State, points.Command, Nil, points.Refusal, Origin),
     ),
-    series: List(String),
-    customers: List(String),
-    order_keys: List(String),
   )
-}
-
-fn parts(keys: List(String)) -> List(Partition) {
-  list.map(keys, contract.partition)
 }
 
 fn by_key(read: List(#(Partition, a))) -> Dict(String, a) {
@@ -77,15 +71,15 @@ fn by_key(read: List(#(Partition, a))) -> Dict(String, a) {
   |> dict.from_list
 }
 
-fn states(ctx, keys) {
-  system.view(of: ctx, partitions: parts(keys), by: system.read)
+fn states(ctx) {
+  system.view(of: ctx, by: system.read)
 }
 
 /// Where each order stands, by its key.
 pub fn runs(
   scope: Scope,
 ) -> system.View(List(#(Partition, Run(order.State, order.Command)))) {
-  states(scope.orders, scope.order_keys)
+  states(scope.orders)
 }
 
 /// The order an order key ended as, if it ended.
@@ -106,8 +100,8 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
       issued_number_is_its_hold(scope),
       confirmed_never_undone(scope),
       issued_once_outside(scope),
-      flows.deadlines_armed(scope.orders, parts(scope.order_keys)),
-      flows.deadlines_armed(scope.notifier, parts(scope.order_keys)),
+      flows.deadlines_armed(scope.orders),
+      flows.deadlines_armed(scope.notifier),
     ],
     case settled {
       True -> [
@@ -125,7 +119,7 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
 pub fn credit_within_limit(scope: Scope) -> Invariant {
   system.invariant(
     named: "credit held and used never exceed the limit",
-    over: states(scope.credit, scope.customers),
+    over: states(scope.credit),
     check: fn(read) {
       list.filter_map(read, fn(one) {
         let #(customer, line) = one
@@ -153,7 +147,7 @@ pub fn credit_within_limit(scope: Scope) -> Invariant {
 pub fn numbers_used_once(scope: Scope) -> Invariant {
   system.invariant(
     named: "a number is used once or released",
-    over: system.both(states(scope.numbers, scope.series), runs(scope)),
+    over: system.both(states(scope.numbers), runs(scope)),
     check: fn(read) {
       let #(series, runs) = read
       let runs = by_key(runs)
@@ -199,7 +193,7 @@ fn status_text(status: numbers.Status) -> String {
 pub fn issued_number_is_its_hold(scope: Scope) -> Invariant {
   system.invariant(
     named: "an issued number is its hold's",
-    over: system.both(states(scope.numbers, scope.series), runs(scope)),
+    over: system.both(states(scope.numbers), runs(scope)),
     check: fn(read) {
       let #(series, runs) = read
       // Numbers of every series: an order's number is in its own series.
@@ -236,10 +230,7 @@ pub fn confirmed_never_undone(scope: Scope) -> Invariant {
   system.invariant(
     named: "what is confirmed is never undone but by a person",
     over: system.both(
-      system.both(
-        states(scope.credit, scope.customers),
-        states(scope.payment, scope.customers),
-      ),
+      system.both(states(scope.credit), states(scope.payment)),
       runs(scope),
     ),
     check: fn(read) {
@@ -277,21 +268,14 @@ pub fn confirmed_never_undone(scope: Scope) -> Invariant {
 /// The issuer authorized each order at most once, and every order issued
 /// exactly once; an order a person recorded as never issued, never.
 pub fn issued_once_outside(scope: Scope) -> Invariant {
-  // An outside system is not a context: the view reads it through a
-  // context's handle it never uses (see the findings).
-  let issuer =
-    system.view(
-      of: scope.orders,
-      partitions: [contract.partition("issuer")],
-      by: fn(_, _) { Ok(scope.authorizations()) },
-    )
   system.invariant(
     named: "issue authorizations are one per order issued",
-    over: system.both(issuer, runs(scope)),
-    check: fn(read) {
-      let #(issuer, runs) = read
+    over: runs(scope),
+    check: fn(runs) {
+      // An outside system is not a context: its record is read when the
+      // check runs, beside the runs.
       let authorized =
-        list.flat_map(issuer, fn(one) { dict.values(one.1) })
+        dict.values(scope.authorizations())
         |> list.map(fn(issue) { issue.order })
       list.filter_map(runs, fn(one) {
         let key = contract.partition_text(one.0)
@@ -316,29 +300,19 @@ pub fn issued_once_outside(scope: Scope) -> Invariant {
 pub fn orders_settled(scope: Scope) -> Invariant {
   let listeners = case scope.points {
     Some(points) ->
-      system.view(
-        of: points,
-        partitions: parts(scope.customers),
-        by: fn(ctx, p) { system.read(ctx, p) |> result.map(Some) },
-      )
-    None ->
-      system.view(
-        of: scope.orders,
-        partitions: parts(scope.customers),
-        by: fn(_, _) { Ok(None) },
-      )
+      system.view(of: points, by: fn(ctx, p) {
+        system.read(ctx, p) |> result.map(Some)
+      })
+    None -> system.view(of: scope.orders, by: fn(_, _) { Ok(None) })
   }
   system.invariant(
     named: "every order holds its money where its outcome says",
     over: system.both(
       system.both(
-        system.both(
-          states(scope.credit, scope.customers),
-          states(scope.payment, scope.customers),
-        ),
-        system.both(states(scope.ledger, scope.customers), listeners),
+        system.both(states(scope.credit), states(scope.payment)),
+        system.both(states(scope.ledger), listeners),
       ),
-      system.both(runs(scope), states(scope.notifier, scope.order_keys)),
+      system.both(runs(scope), states(scope.notifier)),
     ),
     check: fn(read) {
       let #(#(#(lines, methods), #(books, points)), #(runs, notices)) = read
@@ -452,11 +426,8 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
   system.invariant(
     named: "posted is charged is credit used",
     over: system.both(
-      system.both(
-        states(scope.credit, scope.customers),
-        states(scope.payment, scope.customers),
-      ),
-      system.both(states(scope.ledger, scope.customers), runs(scope)),
+      system.both(states(scope.credit), states(scope.payment)),
+      system.both(states(scope.ledger), runs(scope)),
     ),
     check: fn(read) {
       let #(#(lines, methods), #(books, runs)) = read
@@ -467,12 +438,21 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
           _ -> False
         }
       }
+      let lines = by_key(lines)
       let methods = by_key(methods)
       let books = by_key(books)
-      list.flat_map(lines, fn(one) {
-        let customer = contract.partition_text(one.0)
+      // Every customer any of them wrote, each once.
+      let customers =
+        list.flatten([dict.keys(lines), dict.keys(methods), dict.keys(books)])
+        |> list.unique
+        |> list.sort(string.compare)
+      list.flat_map(customers, fn(customer) {
+        let holds = case dict.get(lines, customer) {
+          Ok(line) -> line.holds
+          Error(Nil) -> []
+        }
         let used =
-          list.fold({ one.1 }.holds, 0, fn(sum, hold) {
+          list.fold(holds, 0, fn(sum, hold) {
             case hold.status == credit.Used && settled(hold.order) {
               True -> sum + hold.amount
               False -> sum
@@ -532,24 +512,17 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
 /// the customer, and the notifier has a run for it.
 pub fn listeners_apply_once(scope: Scope) -> Invariant {
   let points = case scope.points {
-    Some(points) -> states(points, scope.customers)
+    Some(points) -> states(points)
     None ->
-      system.view(of: scope.ledger, partitions: [], by: fn(_, _) {
+      system.view(of: scope.ledger, by: fn(_, _) {
         Ok(points.Points(dict.new()))
       })
   }
   system.invariant(
     named: "each listener applies each issued order once",
     over: system.both(
-      system.both(states(scope.ledger, scope.customers), points),
-      system.both(
-        system.view(
-          of: scope.notifier,
-          partitions: parts(scope.order_keys),
-          by: system.read,
-        ),
-        runs(scope),
-      ),
+      system.both(states(scope.ledger), points),
+      system.both(system.view(of: scope.notifier, by: system.read), runs(scope)),
     ),
     check: fn(read) {
       let #(#(books, points), #(notices, runs)) = read

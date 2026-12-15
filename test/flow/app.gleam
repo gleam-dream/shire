@@ -481,13 +481,8 @@ pub fn notice_of(app: App, id: String) -> notifier.State {
   run.state
 }
 
-/// The invariants' scope, over the given partitions.
-pub fn scope(
-  app: App,
-  series: List(String),
-  customers: List(String),
-  orders: List(String),
-) -> invariants.Scope {
+/// The invariants' scope: every partition of the flow's contexts.
+pub fn scope(app: App) -> invariants.Scope {
   Scope(
     authorizations: fn() { outside.authorizations(app.tag) },
     orders: app.orders,
@@ -497,13 +492,10 @@ pub fn scope(
     ledger: app.ledger,
     notifier: app.notifier,
     points: app.points,
-    series:,
-    customers:,
-    order_keys: orders,
   )
 }
 
-/// Reconcile with every invariant over the given partitions, settled.
+/// Reconcile with every invariant, settled.
 pub fn reconcile(app: App, scope: invariants.Scope) -> system.Report {
   let assert Ok(report) =
     system.reconcile(
