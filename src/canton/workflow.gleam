@@ -50,9 +50,15 @@
 //// `memory.storage(workflow.not_started(flow))`.
 
 import canton.{type Decider, type Effect, Accept, Decider, Refuse}
+import canton/contract.{type Codec, type DecodeError, Codec, DecodeError}
 import canton/internal/effect
+import gleam/bit_array
+import gleam/bool
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
+import gleam/string
 import gleam/time/duration.{type Duration}
 
 /// A workflow's rules: its `initial` state, and the `step` from a state and
@@ -107,6 +113,108 @@ pub type Moved(state, command) {
   MovedToWait(state: state, within: Duration, timeout: command)
   /// It moved to its end, in `state`.
   MovedToEnd(state: state)
+}
+
+/// The codec of a run, given the codecs of its state and of its commands:
+/// what a storage that writes text keeps a workflow's runs with. Each
+/// field is written with its length, so any text the two codecs write is
+/// read back as it was.
+pub fn run_codec(
+  state state: Codec(state),
+  command command: Codec(command),
+) -> Codec(Run(state, command)) {
+  Codec(
+    encode: fn(run: Run(state, command)) {
+      let state = field(state.encode(run.state))
+      case run.standing {
+        NotStarted -> "not-started|" <> state
+        Ended -> "ended|" <> state
+        Waiting(within:, timeout:) -> {
+          let #(seconds, nanoseconds) =
+            duration.to_seconds_and_nanoseconds(within)
+          "waiting|"
+          <> int.to_string(seconds)
+          <> "|"
+          <> int.to_string(nanoseconds)
+          <> "|"
+          <> state
+          <> field(command.encode(timeout))
+        }
+      }
+    },
+    decode: fn(text) {
+      let unreadable = DecodeError("not a run: " <> text)
+      case text {
+        "not-started|" <> rest -> {
+          use #(state, _) <- result.try(read_field(rest, state, unreadable))
+          Ok(Run(state, NotStarted))
+        }
+        "ended|" <> rest -> {
+          use #(state, _) <- result.try(read_field(rest, state, unreadable))
+          Ok(Run(state, Ended))
+        }
+        "waiting|" <> rest -> {
+          use #(seconds, rest) <- result.try(read_int(rest, unreadable))
+          use #(nanoseconds, rest) <- result.try(read_int(rest, unreadable))
+          use #(state, rest) <- result.try(read_field(rest, state, unreadable))
+          use #(timeout, _) <- result.try(read_field(rest, command, unreadable))
+          let within =
+            duration.add(
+              duration.seconds(seconds),
+              duration.nanoseconds(nanoseconds),
+            )
+          Ok(Run(state, Waiting(within:, timeout:)))
+        }
+        _ -> Error(unreadable)
+      }
+    },
+  )
+}
+
+/// A text with its length in bytes before it.
+fn field(text: String) -> String {
+  int.to_string(bit_array.byte_size(bit_array.from_string(text))) <> ":" <> text
+}
+
+/// A field `field` wrote, read with `codec`, and the text after it.
+fn read_field(
+  text: String,
+  codec: Codec(a),
+  unreadable: DecodeError,
+) -> Result(#(a, String), DecodeError) {
+  use #(size, rest) <- result.try(
+    string.split_once(text, ":") |> result.replace_error(unreadable),
+  )
+  use size <- result.try(int.parse(size) |> result.replace_error(unreadable))
+  let bytes = bit_array.from_string(rest)
+  let total = bit_array.byte_size(bytes)
+  use <- bool.guard(size < 0 || size > total, Error(unreadable))
+  use one <- result.try(
+    bit_array.slice(bytes, 0, size)
+    |> result.try(bit_array.to_string)
+    |> result.replace_error(unreadable),
+  )
+  use after <- result.try(
+    bit_array.slice(bytes, size, total - size)
+    |> result.try(bit_array.to_string)
+    |> result.replace_error(unreadable),
+  )
+  use value <- result.map(codec.decode(one))
+  #(value, after)
+}
+
+/// An integer and the `|` after it, and the text after that.
+fn read_int(
+  text: String,
+  unreadable: DecodeError,
+) -> Result(#(Int, String), DecodeError) {
+  use #(number, rest) <- result.try(
+    string.split_once(text, "|") |> result.replace_error(unreadable),
+  )
+  use number <- result.map(
+    int.parse(number) |> result.replace_error(unreadable),
+  )
+  #(number, rest)
 }
 
 /// The run of a partition that holds nothing: the workflow's initial state,

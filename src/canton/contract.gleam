@@ -269,8 +269,8 @@ pub fn inbox_version(inbox: Inbox(command, answer, refusal)) -> Int {
   inbox.version
 }
 
-/// Internal: the codec of an inbox's commands.
-@internal
+/// The codec of an inbox's commands: what a sender's tells and asks are
+/// written with.
 pub fn inbox_commands(
   inbox: Inbox(command, answer, refusal),
 ) -> Codec(command) {
@@ -285,14 +285,14 @@ pub fn inbox_key(
   inbox.key
 }
 
-/// Internal: the codec of an inbox's answers.
-@internal
+/// The codec of an inbox's answers: what its answer lines are written
+/// with.
 pub fn inbox_answers(inbox: Inbox(command, answer, refusal)) -> Codec(answer) {
   inbox.answers
 }
 
-/// Internal: the codec of an inbox's refusals.
-@internal
+/// The codec of an inbox's refusals: what its records and answer lines
+/// keep a refusal as.
 pub fn inbox_refusals(
   inbox: Inbox(command, answer, refusal),
 ) -> Codec(refusal) {
@@ -352,8 +352,7 @@ pub fn topic_version(topic: Topic(fact)) -> Int {
   topic.version
 }
 
-/// Internal: a topic's codec.
-@internal
+/// The codec of a topic's facts: what its lines are written with.
 pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
   topic.codec
 }
@@ -386,14 +385,13 @@ pub fn outside_called(outside: Outside(input, output)) -> String {
   outside.called
 }
 
-/// Internal: the codec of an outside system's input.
-@internal
+/// The codec of an outside system's input: what a call's line is written
+/// with.
 pub fn outside_input(outside: Outside(input, output)) -> Codec(input) {
   outside.input
 }
 
-/// Internal: the codec of an outside system's output.
-@internal
+/// The codec of an outside system's output: what its result is read with.
 pub fn outside_output(outside: Outside(input, output)) -> Codec(output) {
   outside.output
 }

@@ -4,11 +4,13 @@
 //// end, and the workflow's own effects pass through before the deadline's.
 
 import canton.{type Decision, Accept, Refuse}
+import canton/contract
 import canton/workflow.{
   type Moved, type Run, End, Ended, MovedToEnd, MovedToWait, NotStarted, Run,
   Stay, Wait, Waiting, Workflow,
 }
 import gleam/list
+import gleam/string
 import gleam/time/duration
 
 type Command {
@@ -194,4 +196,59 @@ pub fn a_stay_the_deadline_caused_arms_it_again_test() {
 
 pub fn a_stay_before_the_first_move_stays_not_started_test() {
   assert decide(workflow.not_started(flow()), Nudge) == Accept([], [])
+}
+
+// The codec of a run.
+
+fn texts() -> contract.Codec(String) {
+  contract.Codec(encode: fn(text) { text }, decode: Ok)
+}
+
+fn commands() -> contract.Codec(Command) {
+  contract.Codec(
+    encode: fn(command) {
+      case command {
+        Late -> "late"
+        LateAnswer -> "late-answer"
+        Answer(text) -> "answer:" <> text
+        _ -> "other"
+      }
+    },
+    decode: fn(text) {
+      case text {
+        "late" -> Ok(Late)
+        "late-answer" -> Ok(LateAnswer)
+        "answer:" <> text -> Ok(Answer(text))
+        _ -> Error(contract.DecodeError("not a command: " <> text))
+      }
+    },
+  )
+}
+
+pub fn a_run_codec_reads_back_every_run_it_writes_test() {
+  let codec = workflow.run_codec(state: texts(), command: commands())
+  list.each(
+    [
+      Run("new", NotStarted),
+      Run("open", Waiting(hour(), Late)),
+      // Text that looks like the codec's own separators.
+      Run("a:b|3:c", Waiting(duration.milliseconds(1500), Answer("x|1:y"))),
+      Run("", Ended),
+    ],
+    fn(run) {
+      assert codec.decode(codec.encode(run)) == Ok(run)
+    },
+  )
+}
+
+pub fn a_run_codec_refuses_what_it_did_not_write_test() {
+  let codec = workflow.run_codec(state: texts(), command: commands())
+  let assert Error(_) = codec.decode("")
+  let assert Error(_) = codec.decode("waiting|nonsense")
+  // A run whose timeout the command codec does not read.
+  let written =
+    codec.encode(Run("open", Waiting(hour(), Late)))
+    |> string.replace("late", "lame")
+  let assert Error(_) = codec.decode(written)
+  Nil
 }
