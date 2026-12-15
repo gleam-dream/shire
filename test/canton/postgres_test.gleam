@@ -434,6 +434,32 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 12))
 }
 
+// A crash before the commit.
+
+pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let direct = tabs_on(on([store(pool, schema)]), document())
+  assert system.send(direct, id("c1"), tabs.Open("t1")) == Applied
+  let before = snapshot(on([store(pool, schema)]), "t1")
+  let #(port, arm) = proxy_start(rig.port())
+  let proxied =
+    tabs_on(
+      on([store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      document(),
+    )
+  // The driver crashes reading the reply to the turn's first statement,
+  // the partition's lock: long before any commit was sent.
+  proxy_arm(arm, RowGarbled)
+  assert system.send(proxied, id("c2"), tabs.Add("t1", 5))
+    == NotWritten(Unavailable)
+  // Certainly nothing was written; the same id then applies, once.
+  assert snapshot(on([store(pool, schema)]), "t1") == before
+  assert system.send(direct, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.send(proxied, id("c2"), tabs.Add("t1", 5)) == Applied
+  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+}
+
 // Isolation and grants.
 
 /// One privilege a context's role is granted on one object of its own
@@ -653,6 +679,7 @@ type Arm
 type Loss {
   ReplyLost
   CommitLost
+  RowGarbled
 }
 
 @external(erlang, "canton_test_ffi", "proxy_start")

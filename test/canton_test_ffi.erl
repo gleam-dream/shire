@@ -78,7 +78,9 @@ monotonic_ms() -> erlang:monotonic_time(millisecond).
 %% everything through until it is armed (proxy_arm): then, at the next
 %% `commit` a client sends, it either forwards the commit, waits for the
 %% server's reply and closes both sides without passing the reply on
-%% (reply_lost), or closes both sides without forwarding it (commit_lost).
+%% (reply_lost), or closes both sides without forwarding it (commit_lost);
+%% or, armed with row_garbled, garbles the next data row the server sends
+%% (see proxy_garble).
 %% Returns {ListenPort, Arm} where Arm is the cell proxy_arm writes.
 proxy_start(Target) ->
     Self = self(),
@@ -100,7 +102,8 @@ proxy_start(Target) ->
 proxy_sent(Arm) -> atomics:get(Arm, 2).
 
 proxy_arm(Arm, reply_lost) -> atomics:put(Arm, 1, 1), nil;
-proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil.
+proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil;
+proxy_arm(Arm, row_garbled) -> atomics:put(Arm, 1, 3), nil.
 
 proxy_accept(Listen, Target, Arm) ->
     {ok, Client} = gen_tcp:accept(Listen),
@@ -133,8 +136,45 @@ proxy_relay(Client, Server, Arm) ->
                     proxy_relay(Client, Server, Arm)
             end;
         {tcp, Server, Data} ->
-            ok = gen_tcp:send(Client, Data),
+            case atomics:get(Arm, 1) of
+                3 -> proxy_garble(Client, Server, Arm, Data);
+                _ ->
+                    ok = gen_tcp:send(Client, Data),
+                    proxy_relay(Client, Server, Arm)
+            end;
+        {tcp_closed, _} ->
+            gen_tcp:close(Client),
+            gen_tcp:close(Server)
+    end.
+
+%% Armed with row_garbled: pass the server's messages on whole, until the
+%% first data row, which is replaced by one whose only value is three bytes
+%% long, a value no column the library reads has: the driver crashes
+%% decoding it. Then relay as before.
+proxy_garble(Client, Server, Arm, <<Type, Length:32, Rest/binary>>)
+  when byte_size(Rest) >= Length - 4 ->
+    Size = Length - 4,
+    <<Payload:Size/binary, After/binary>> = Rest,
+    case Type of
+        $D ->
+            atomics:put(Arm, 1, 0),
+            Garbled = <<$D, 13:32, 1:16, 3:32, "abc">>,
+            ok = gen_tcp:send(Client, <<Garbled/binary, After/binary>>),
             proxy_relay(Client, Server, Arm);
+        _ ->
+            ok = gen_tcp:send(Client, <<Type, Length:32, Payload/binary>>),
+            proxy_garble(Client, Server, Arm, After)
+    end;
+proxy_garble(Client, Server, Arm, Buffer) ->
+    ok = inet:setopts(Client, [{active, once}]),
+    ok = inet:setopts(Server, [{active, once}]),
+    receive
+        {tcp, Server, Data} ->
+            proxy_garble(Client, Server, Arm, <<Buffer/binary, Data/binary>>);
+        {tcp, Client, Data} ->
+            atomics:add(Arm, 2, 1),
+            ok = gen_tcp:send(Server, Data),
+            proxy_garble(Client, Server, Arm, Buffer);
         {tcp_closed, _} ->
             gen_tcp:close(Client),
             gen_tcp:close(Server)
