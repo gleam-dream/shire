@@ -93,7 +93,28 @@ pub fn t0() -> timestamp.Timestamp {
 
 /// The flow's plan, every storage of the rig behind a switch under `tag`.
 pub fn plan(rig: Rig, tag: String, with_points: Bool) -> #(Plan, Handles) {
-  let hold_for = duration.minutes(hold_minutes)
+  plan_holding(rig, tag, with_points, duration.minutes(hold_minutes))
+}
+
+/// The same, with holds that last `hold_for`.
+pub fn plan_holding(
+  rig: Rig,
+  tag: String,
+  with_points: Bool,
+  hold_for: Duration,
+) -> #(Plan, Handles) {
+  plan_issuing(rig, tag, with_points, hold_for, outside.issuer_does(tag))
+}
+
+/// The same, with the issuer performed by `issuer`.
+pub fn plan_issuing(
+  rig: Rig,
+  tag: String,
+  with_points: Bool,
+  hold_for: Duration,
+  issuer: fn(contract.Id, outside.Issue) ->
+    Result(outside.Issued, contract.Uncertain),
+) -> #(Plan, Handles) {
   let #(plan, orders) =
     system.system()
     |> system.add(
@@ -157,7 +178,7 @@ pub fn plan(rig: Rig, tag: String, with_points: Bool) -> #(Plan, Handles) {
   let plan =
     plan
     |> system.performs(outside.model(), with: outside.model_says(tag))
-    |> system.performs(outside.issuer(), with: outside.issuer_does(tag))
+    |> system.performs(outside.issuer(), with: issuer)
     |> system.performs(outside.provider(), with: outside.provider_does(tag))
   let handles =
     Handles(
@@ -423,7 +444,7 @@ pub fn scope(
   orders: List(String),
 ) -> invariants.Scope {
   Scope(
-    tag: app.tag,
+    authorizations: fn() { outside.authorizations(app.tag) },
     orders: app.orders,
     numbers: app.numbers,
     credit: app.credit,

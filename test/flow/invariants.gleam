@@ -26,7 +26,8 @@ pub type Orders =
 /// What the invariants read: the contexts, and the partitions of each.
 pub type Scope {
   Scope(
-    tag: String,
+    /// What the outside issuer authorized, by key.
+    authorizations: fn() -> Dict(String, outside.Issue),
     orders: Orders,
     numbers: Context(numbers.State, numbers.Command, numbers.Refusal),
     credit: Context(credit.State, credit.Command, credit.Refusal),
@@ -246,14 +247,13 @@ pub fn confirmed_never_undone(scope: Scope) -> Invariant {
 /// The issuer authorized each order at most once, and every order issued
 /// exactly once; an order a person recorded as never issued, never.
 pub fn issued_once_outside(scope: Scope) -> Invariant {
-  let tag = scope.tag
   // An outside system is not a context: the view reads it through a
   // context's handle it never uses (see the findings).
   let issuer =
     system.view(
       of: scope.orders,
       partitions: [contract.partition("issuer")],
-      by: fn(_, _) { Ok(outside.authorizations(tag)) },
+      by: fn(_, _) { Ok(scope.authorizations()) },
     )
   system.invariant(
     named: "issue authorizations are one per order issued",
@@ -415,7 +415,9 @@ fn settled_order(key, outcome, lines, methods, books, points, notices) {
 }
 
 /// Per customer: what credit used, what payment charged and what the
-/// ledger posted are the same, and each posted order its charge.
+/// ledger posted are the same, and each posted order its charge. An order
+/// still waiting on a person may have used credit and not yet charged:
+/// only what is not in its hands counts.
 pub fn customers_add_up(scope: Scope) -> Invariant {
   system.invariant(
     named: "posted is charged is credit used",
@@ -424,18 +426,38 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
         states(scope.credit, scope.customers),
         states(scope.payment, scope.customers),
       ),
-      states(scope.ledger, scope.customers),
+      system.both(states(scope.ledger, scope.customers), runs(scope)),
     ),
     check: fn(read) {
-      let #(#(lines, methods), books) = read
+      let #(#(lines, methods), #(books, runs)) = read
+      let runs = by_key(runs)
+      let settled = fn(order: String) {
+        case dict.get(runs, order) {
+          Ok(workflow.Run(state: order.Done(_), ..)) | Error(Nil) -> True
+          _ -> False
+        }
+      }
       let methods = by_key(methods)
       let books = by_key(books)
       list.flat_map(lines, fn(one) {
         let customer = contract.partition_text(one.0)
-        let used = credit.used(one.1)
+        let used =
+          list.fold({ one.1 }.holds, 0, fn(sum, hold) {
+            case hold.status == credit.Used && settled(hold.order) {
+              True -> sum + hold.amount
+              False -> sum
+            }
+          })
         let charged =
           dict.get(methods, customer)
-          |> result.map(payment.charged)
+          |> result.map(fn(method: payment.State) {
+            list.fold(method.charges, 0, fn(sum, charge) {
+              case charge.status == payment.Captured && settled(charge.order) {
+                True -> sum + charge.amount
+                False -> sum
+              }
+            })
+          })
           |> result.unwrap(0)
         let posted =
           dict.get(books, customer)
