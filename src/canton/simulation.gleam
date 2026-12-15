@@ -10,8 +10,9 @@
 //// any backend (`faulty`), with nothing in the core changed: a fault
 //// armed with `inject` is injected into the next operation it matches,
 //// and `injected` says which were. A turn can commit and lose its reply,
-//// or be refused before it writes; bookkeeping after a turn (a place, a
-//// timer's spending, a track) and every read can fail; and through
+//// lose its commit, or be refused before it writes; bookkeeping after a
+//// turn (a place, a timer's spending, a track, a skip) can fail before it
+//// is written or lose its answer after; every read can fail; and through
 //// `calls`, an outside call can be performed and its answer lost, crash
 //// after it was performed, or be performed twice.
 ////
@@ -84,6 +85,10 @@ pub type Fault {
   /// The next turn commits, and its reply is lost: it answers that its
   /// outcome is unknown.
   LoseReply
+  /// The next turn's commit is lost on its way: nothing is written, and it
+  /// answers that its outcome is unknown, as a store does whose connection
+  /// broke once the commit was sent.
+  LoseCommit
   /// The next turn is refused before it writes anything: the partition's
   /// lock is not taken (`busy`), or else the store does not answer.
   RefuseTurn(busy: Bool)
@@ -91,6 +96,12 @@ pub type Fault {
   /// that does not answer: after a turn, it is a crash between the turn
   /// and its bookkeeping.
   Fail(operation: Operation)
+  /// The next `operation` is done, and its answer lost: it fails as a
+  /// store that does not answer, though what it writes was written, as a
+  /// single statement does whose reply never came. Of an operation that
+  /// writes (`Advance`, `Spend`, `KeepTrack`, `PassOver`); of a read, it
+  /// is `Fail`.
+  LoseAnswer(operation: Operation)
   /// The next outside call is performed, and its answer lost: it answers
   /// uncertain.
   AnswerUncertain
@@ -136,6 +147,19 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
                 )
               Error(failure) -> Error(failure)
             }
+          Some(LoseCommit) ->
+            case
+              backend.turn(context, partition, fn(session) {
+                let #(_, carried) = work(session)
+                #(backend.Rollback, carried)
+              })
+            {
+              Ok(_) ->
+                Error(
+                  backend.OutcomeUnknown(canton.CommitUnanswered(lost_commit)),
+                )
+              Error(failure) -> Error(failure)
+            }
           Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)
           Some(_) -> Error(StoreDown(injected_failure))
           None -> backend.turn(context, partition, work)
@@ -176,14 +200,23 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
   #(wrapped, faulty)
 }
 
-/// `run`, unless a fault armed fails `operation` first.
+/// `run`, unless a fault armed fails `operation`: before it runs, or
+/// after, its answer lost.
 fn fails(
   faulty: Faulty,
   operation: Operation,
   run: fn() -> Result(a, backend.Failure),
 ) -> Result(a, backend.Failure) {
-  case take(faulty, fn(fault) { fault == Fail(operation) }) {
-    Some(_) -> Error(StoreDown(injected_failure))
+  case
+    take(faulty, fn(fault) {
+      fault == Fail(operation) || fault == LoseAnswer(operation)
+    })
+  {
+    Some(Fail(_)) -> Error(StoreDown(injected_failure))
+    Some(_) -> {
+      let _ = run()
+      Error(StoreDown(lost_answer))
+    }
     None -> run()
   }
 }
@@ -192,9 +225,13 @@ const injected_failure = "injected: the store did not answer"
 
 const lost_reply = "injected: the commit's reply was lost"
 
+const lost_commit = "injected: the commit was lost on its way"
+
+const lost_answer = "injected: it was done, and its answer lost"
+
 fn is_turn(fault: Fault) -> Bool {
   case fault {
-    LoseReply | RefuseTurn(..) -> True
+    LoseReply | LoseCommit | RefuseTurn(..) -> True
     _ -> False
   }
 }
@@ -296,12 +333,12 @@ pub fn calls(system: System, faulty: Faulty) -> System {
 /// a step arms one of the kind.
 pub type Faults {
   Faults(
-    /// A turn's reply lost after it committed.
+    /// A turn's commit, or its reply, lost: its outcome unknown.
     lost_replies: Int,
     /// A turn refused before it writes: busy, or the store down.
     refused_turns: Int,
-    /// Bookkeeping after a turn fails: a place, a timer's spending, a
-    /// track.
+    /// Bookkeeping after a turn fails, before it is written or with its
+    /// answer lost after: a place, a timer's spending, a track, a skip.
     bookkeeping: Int,
     /// A read fails.
     reads: Int,
@@ -1029,9 +1066,17 @@ fn repeatable(answer: Answer(String)) -> Bool {
 /// The faults one step arms, by the rates.
 fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
   let kinds = [
-    #(faults.lost_replies, [LoseReply]),
+    #(faults.lost_replies, [LoseReply, LoseCommit]),
     #(faults.refused_turns, [RefuseTurn(True), RefuseTurn(False)]),
-    #(faults.bookkeeping, [Fail(Advance), Fail(Spend), Fail(KeepTrack)]),
+    #(faults.bookkeeping, [
+      Fail(Advance),
+      Fail(Spend),
+      Fail(KeepTrack),
+      LoseAnswer(Advance),
+      LoseAnswer(Spend),
+      LoseAnswer(KeepTrack),
+      LoseAnswer(PassOver),
+    ]),
     #(faults.reads, [
       Fail(Heads),
       Fail(Line),

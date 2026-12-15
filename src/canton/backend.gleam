@@ -12,7 +12,9 @@
 ////   context's storage wrote through the session's native handle, the
 ////   record of the command, the outbox lines, and the timer changes.
 //// - Every other operation is its own short transaction, or a read of
-////   what is committed. None of them takes a partition's lock.
+////   what is committed. None of them takes a partition's lock. A write
+////   whose answer was lost may have been done (`StoreDown`); each is
+////   idempotent, so doing it again is safe.
 //// - Time comes only from `now`, the clock the backend was given.
 ////
 //// ## Transactions of one delivery
@@ -362,8 +364,12 @@ pub type TimerStatus {
 pub type Failure {
   /// The partition's lock was not taken in time: nothing was written.
   LockNotTaken
-  /// The store did not answer before anything was committed: nothing was
-  /// written.
+  /// The store did not answer. Of a turn: before anything was committed,
+  /// so nothing was written. Of any other operation that writes, whose
+  /// one statement commits on its own: it may have been written, its
+  /// answer lost. Each such write is idempotent (a place moves only
+  /// forward, a timer's instance is spent once, a track is replaced), so
+  /// doing it again is safe.
   StoreDown(reason: String)
   /// The commit was sent and its answer lost: it may have been written.
   OutcomeUnknown(why: canton.Unknown)

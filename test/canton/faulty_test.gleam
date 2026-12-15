@@ -7,8 +7,8 @@ import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/simulation.{
-  Advance, AnswerUncertain, CrashAfterPerforming, Fail, Heads, LoseReply,
-  PerformTwice, RefuseTurn,
+  Advance, AnswerUncertain, CrashAfterPerforming, Fail, Heads, LoseAnswer,
+  LoseCommit, LoseReply, PerformTwice, RefuseTurn,
 }
 import canton/system.{type Context, type System, Settled, StoreFailed}
 import canton/work.{Deliver, LineId, Perform}
@@ -107,6 +107,41 @@ pub fn a_lost_reply_commits_and_answers_unknown_test() {
   // Asked again under the same id, it answers as the first time.
   assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
   assert simulation.injected(world.faulty) == []
+}
+
+pub fn a_lost_commit_writes_nothing_and_answers_unknown_test() {
+  let world = world()
+  simulation.inject(world.faulty, [LoseCommit])
+  let assert Unknown(canton.CommitUnanswered(_)) =
+    system.send(world.tabs, contract.id("o1"), tabs.Open("t1"))
+  assert simulation.injected(world.faulty) == [LoseCommit]
+  assert recorded(world, "tabs", "t1", "o1") == option.None
+  // Asked again under the same id, it runs, once.
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.read(world.tabs, contract.partition("t1"))
+    == Ok(tabs.Tab(open: True, total: 0))
+}
+
+pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
+  let world = world()
+  assert system.send(world.tabs, contract.id("o1"), tabs.Open("t1")) == Applied
+  assert system.send(world.tabs, contract.id("a1"), tabs.Add("t1", 5))
+    == Applied
+  let fact =
+    Deliver(
+      contract.name("counter"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 2),
+    )
+  simulation.inject(world.faulty, [LoseAnswer(Advance)])
+  let assert StoreFailed(_) = system.perform(world.system, fact)
+  assert simulation.injected(world.faulty) == [LoseAnswer(Advance)]
+  // The place moved though its answer was lost: the line is not offered
+  // again, and performing it again runs nothing.
+  assert !list.contains(listing.pending(world.system), fact)
+  assert system.perform(world.system, fact) == system.Stale
+  let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
+  assert state.seen == [5]
 }
 
 pub fn a_refused_turn_writes_nothing_test() {
