@@ -1,5 +1,6 @@
 //// Test support: notices sent through an outside mailer, one partition per
-//// notice. Sending a notice calls the mailer; its result says the notice
+//// notice. Sending a notice calls the mailer, again if it is sent again
+//// before a result came; its result says the notice
 //// was sent, with the mailer's receipt, or that nobody knows whether it
 //// was: what an uncertain result means is the rules' to decide, and these
 //// rules record it as unsure.
@@ -92,7 +93,8 @@ pub fn decide(
   command: Command,
 ) -> Decision(Command, Change, Refusal) {
   case command, state {
-    Send(_, text), Draft ->
+    // Sent again before a result came: the mailer is called again.
+    Send(_, text), Draft | Send(_, text), Sending(..) ->
       Accept([Requested(text)], [canton.call(mailer(), text)])
     Send(..), _ -> Refuse(AlreadySent)
     Delivered(_, Ok(receipt)), Sending(..) -> Accept([Receipted(receipt)], [])

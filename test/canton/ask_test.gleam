@@ -328,6 +328,10 @@ pub fn an_answer_delivered_twice_applies_once_test() {
   assert system.perform(world.system, answer(1)) == Settled
   assert order_snapshot(world, "o1") == before
   assert list.length(before.recorded) == 2
+  // The answer ran under the id derived from its line.
+  assert list.any(before.recorded, fn(record) {
+    record.id == system.id_of(answer(1))
+  })
   assert order(world, "o1") == orders.Held(30)
 }
 

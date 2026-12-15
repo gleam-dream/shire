@@ -160,6 +160,23 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   let assert [system.ParkedWork(work: parked, tries: 2, ..)] =
     listing.parked(world.system)
   assert parked == call("n3")
+  // Skipped by a person, the call is passed over: the notice's next call
+  // is not held behind it, and it is never performed.
+  assert system.skip(world.system, call("n3"), by: "ana", because: "a test")
+    == Ok(Nil)
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == []
+  assert system.send(
+      world.notices,
+      contract.id("again-n3"),
+      notices.Send("n3", "hello"),
+    )
+    == Applied
+  let again =
+    Perform(LineId(contract.name("notices"), contract.partition("n3"), 2))
+  assert listing.pending(world.system) == [again]
+  assert system.perform(world.system, again) == Settled
+  assert notice(world, "n3") == notices.Sent("receipt:hello")
 }
 
 pub fn a_call_performed_twice_applies_its_result_once_test() {
