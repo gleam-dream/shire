@@ -24,10 +24,20 @@
 //// bookkeeping, in a transaction of its own. A source's lines are read
 //// from the source's `canton_outbox` through the SOURCE's own store. So
 //// every statement on a context's tables runs through that context's own
-//// pool: a context's role needs `USAGE` on its own schema, `SELECT`,
-//// `INSERT` and `UPDATE` on its `canton_*` tables and `USAGE` on its
-//// `canton_track_order` sequence, and no grant at all on another
-//// context's schema, whether it reads that context or not.
+//// pool, and a context's role needs exactly these grants on its own
+//// schema, and none at all on another context's schema, whether it reads
+//// that context or not:
+////
+//// - `USAGE` on the schema, and on its `canton_track_order` sequence;
+//// - `SELECT` on `canton_version`;
+//// - `SELECT` and `INSERT` on `canton_records` and `canton_outbox`, which
+////   are written once and never changed;
+//// - `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`,
+////   `canton_timers`, `canton_places` and `canton_tracks`, and on
+////   `canton_documents` when the context keeps its states with `document`.
+////
+//// Nothing is ever deleted. The process that runs a reader holds the
+//// source's store too, with the source's own role.
 ////
 //// ## A turn
 ////

@@ -7,9 +7,11 @@
 import canton.{Applied, Busy, CommitUnanswered, NotWritten, Unavailable, Unknown}
 import canton/backend.{type Backend}
 import canton/contract
+import canton/memory
 import canton/postgres
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/system.{type Context}
+import canton/work
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -20,7 +22,6 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
-import support/listing
 import support/picky
 import support/rig
 import support/tabs.{type Change, type Command, type Refusal, type Tab, Tab}
@@ -433,41 +434,83 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   assert system.read(direct, t1()) == Ok(Tab(open: True, total: 12))
 }
 
-// Isolation.
+// Isolation and grants.
 
-fn grant(pool: pog.Connection, schema: postgres.Schema, role: String) -> Nil {
-  let name = "\"" <> postgres.schema_name(schema) <> "\""
-  list.each(
-    [
-      "GRANT USAGE ON SCHEMA " <> name <> " TO " <> role,
-      "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA "
-        <> name
-        <> " TO "
-        <> role,
-      "GRANT USAGE ON ALL SEQUENCES IN SCHEMA " <> name <> " TO " <> role,
-    ],
-    fn(statement) {
-      let assert Ok(_) = exec(pool, statement)
-      Nil
-    },
-  )
+/// One privilege a context's role is granted on one object of its own
+/// schema.
+type Grant {
+  Grant(privileges: String, object: String)
 }
 
-pub fn a_contexts_role_cannot_touch_another_contexts_tables_test() {
-  use pool <- rig.on_postgres()
+/// What a context's role is granted on its own schema, one privilege at a
+/// time, as the module documentation lists it: and nothing on any other
+/// context's schema, whether it reads that context or not.
+fn documented() -> List(Grant) {
+  let all = ["SELECT", "INSERT", "UPDATE"]
+  let written_once = ["SELECT", "INSERT"]
+  list.flatten([
+    [Grant("USAGE", "SCHEMA"), Grant("SELECT", "canton_version")],
+    list.flat_map(
+      [
+        #("canton_partitions", all),
+        #("canton_records", written_once),
+        #("canton_outbox", written_once),
+        #("canton_timers", all),
+        #("canton_places", all),
+        #("canton_tracks", all),
+        #("canton_documents", all),
+      ],
+      fn(one) { list.map(one.1, Grant(_, one.0)) },
+    ),
+    [Grant("USAGE", "SEQUENCE canton_track_order")],
+  ])
+}
+
+fn grant_all(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+  role: String,
+  grants: List(Grant),
+) -> Nil {
+  let name = "\"" <> postgres.schema_name(schema) <> "\""
+  list.each(grants, fn(grant) {
+    let on = case grant.object {
+      "SCHEMA" -> "SCHEMA " <> name
+      "SEQUENCE " <> sequence -> "SEQUENCE " <> name <> "." <> sequence
+      table -> name <> "." <> table
+    }
+    let assert Ok(_) =
+      exec(pool, "GRANT " <> grant.privileges <> " ON " <> on <> " TO " <> role)
+    Nil
+  })
+}
+
+/// Tabs, announcing, and picky, reading what tabs announced, each through
+/// its own role, which holds `grants` on its own schema and nothing on the
+/// other's. Everything a context does with its tables is done once: start,
+/// send and send again, read, announce and hear, park, retry and skip,
+/// arm, disarm and fire, list, and reconcile. Says which step went wrong,
+/// if one did.
+fn through_roles(
+  pool: pog.Connection,
+  as_a: pog.Connection,
+  as_b: pog.Connection,
+  grants: List(Grant),
+) -> Result(#(postgres.Schema, postgres.Schema), String) {
   let a = installed(pool, "tabs")
   let b = installed(pool, "picky")
-  grant(pool, a, "canton_a")
-  grant(pool, b, "canton_b")
-  let as_a = rig.pool(user: "canton_a", size: 2)
-  let as_b = rig.pool(user: "canton_b", size: 2)
-  // Each context through its own role, which holds grants on its own
-  // schema only.
+  grant_all(pool, a, "canton_a", grants)
+  grant_all(pool, b, "canton_b", grants)
+  let clock = memory.clock(at: t0())
   let backend =
-    on([
-      postgres.store(contract.name("tabs"), as_a, a),
-      postgres.store(contract.name("picky"), as_b, b),
-    ])
+    postgres.backend(
+      [
+        postgres.store(contract.name("tabs"), as_a, a),
+        postgres.store(contract.name("picky"), as_b, b),
+      ],
+      fn() { memory.now(clock) },
+    )
+  let assert Ok(backend) = backend
   let #(plan, tabs_handle) =
     system.system() |> system.add(tabs.definition("tabs", document()))
   let #(plan, picky_handle) =
@@ -483,17 +526,92 @@ pub fn a_contexts_role_cannot_touch_another_contexts_tables_test() {
         ),
       ),
     )
-  let assert Ok(started) = system.start(plan, on: backend)
+  let check = fn(ok, step, then) {
+    case ok {
+      True -> then()
+      False -> Error(step)
+    }
+  }
+  use started <- result.try(
+    system.start(plan, on: backend)
+    |> result.replace_error("start"),
+  )
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(picky) = system.get(started, picky_handle)
-  assert system.send(tabs, id("c1"), tabs.Open("t1")) == Applied
-  assert system.send(tabs, id("c2"), tabs.Add("t1", 5)) == Applied
-  // picky reads what tabs announced, and moves its place, with no grant
-  // on tabs' schema.
-  let _ = listing.settle(started)
-  assert system.read(picky, t1()) == Ok([5])
-  assert listing.pending(started) == []
-  // Neither role can read or write the other's tables.
+  let sent = fn(id, command) { system.send(tabs, contract.id(id), command) }
+  use <- check(sent("o1", tabs.Open("t1")) == Applied, "open")
+  use <- check(sent("a1", tabs.Add("t1", 5)) == Applied, "add")
+  use <- check(sent("a1", tabs.Add("t1", 5)) == Applied, "add again")
+  use <- check(sent("a2", tabs.Add("t1", 60)) == Applied, "add too much")
+  use <- check(
+    system.read(tabs, t1()) == Ok(Tab(open: True, total: 65)),
+    "read",
+  )
+  // picky hears 5, and refuses 60: parked.
+  use <- check(system.settle(started) |> result.is_ok, "settle")
+  use <- check(system.read(picky, t1()) == Ok([5]), "hear")
+  let too_much =
+    work.Deliver(
+      contract.name("picky"),
+      work.LineId(contract.name("tabs"), t1(), 4),
+    )
+  let parked = fn() {
+    system.parked(started)
+    |> result.map(list.map(_, fn(parked) { parked.work }))
+  }
+  use <- check(parked() == Ok([too_much]), "park")
+  use <- check(system.retry(started, too_much) == Ok(Nil), "retry")
+  use <- check(system.settle(started) |> result.is_ok, "settle again")
+  use <- check(parked() == Ok([too_much]), "park again")
+  use <- check(
+    system.skip(started, too_much, by: "ana", because: "too much") == Ok(Nil),
+    "skip",
+  )
+  // A reminder armed twice, then disarmed; another that fires.
+  use <- check(sent("c1", tabs.Close("t1")) == Applied, "close")
+  use <- check(sent("o2", tabs.Open("t2")) == Applied, "open t2")
+  use <- check(sent("a3", tabs.Add("t2", 1)) == Applied, "add t2")
+  memory.advance(clock, by: duration.hours(2))
+  use <- check(system.settle(started) |> result.is_ok, "fire")
+  use <- check(system.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
+  use <- check(system.pending(started) == Ok([]), "at rest")
+  // Only the tells to the ledger, which is not in the system, are unread.
+  use report <- result.try(
+    system.reconcile(started, duration.minutes(1), [])
+    |> result.replace_error("reconcile"),
+  )
+  use <- check(
+    list.all(report.violations, fn(violation) {
+      case violation {
+        system.NobodyReads(_) -> True
+        _ -> False
+      }
+    })
+      && list.length(report.violations) == 3,
+    "reconcile clean",
+  )
+  Ok(#(a, b))
+}
+
+pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
+  use pool <- rig.on_postgres()
+  let as_a = rig.pool(user: "canton_a", size: 2)
+  let as_b = rig.pool(user: "canton_b", size: 2)
+  // With the grants documented, everything works.
+  let assert Ok(#(a, b)) = through_roles(pool, as_a, as_b, documented())
+  // Without any one of them, something does not.
+  list.each(documented(), fn(missing) {
+    let fewer = list.filter(documented(), fn(grant) { grant != missing })
+    case through_roles(pool, as_a, as_b, fewer) {
+      Error(_) -> Nil
+      Ok(_) ->
+        panic as {
+          "not needed: " <> missing.privileges <> " ON " <> missing.object
+        }
+    }
+  })
+  // Nothing more: neither role can read or write the other's tables, nor
+  // change or remove what its own context wrote.
   let refused = fn(pool, sql) {
     let assert Error(pog.PostgresqlError(code: "42501", ..)) = exec(pool, sql)
     Nil
@@ -510,6 +628,22 @@ pub fn a_contexts_role_cannot_touch_another_contexts_tables_test() {
   refused(as_b, "SELECT * FROM " <> in(a, "canton_outbox"))
   refused(as_a, "UPDATE " <> in(b, "canton_places") <> " SET next = 1")
   refused(as_a, "SELECT * FROM " <> in(b, "canton_documents"))
+  list.each([#(as_a, a), #(as_b, b)], fn(one) {
+    let #(role, schema) = one
+    refused(role, "UPDATE " <> in(schema, "canton_outbox") <> " SET body = ''")
+    refused(role, "DELETE FROM " <> in(schema, "canton_outbox"))
+    refused(
+      role,
+      "UPDATE " <> in(schema, "canton_records") <> " SET digest = ''",
+    )
+    refused(role, "DELETE FROM " <> in(schema, "canton_records"))
+    refused(
+      role,
+      "UPDATE " <> in(schema, "canton_version") <> " SET version = 2",
+    )
+    refused(role, "DELETE FROM " <> in(schema, "canton_tracks"))
+    refused(role, "TRUNCATE " <> in(schema, "canton_places"))
+  })
 }
 
 // Foreign functions and small helpers.
