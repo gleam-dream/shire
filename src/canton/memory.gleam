@@ -82,6 +82,7 @@ pub fn backend(clock: Clock) -> Backend {
     },
     heads: fn(reading, partition) { ask(keeper, Heads(reading, partition, _)) },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
+    line: fn(id) { ask(keeper, LineOf(id, _)) },
     due: fn(context, at) { ask(keeper, DueAt(context, at, _)) },
     spend: fn(timer) { ask(keeper, Spend(timer, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
@@ -323,6 +324,7 @@ type Message {
     reply: Subject(List(Head)),
   )
   Advance(reader: Name, line: LineId, reply: Subject(Nil))
+  LineOf(id: LineId, reply: Subject(Option(Stored)))
   DueAt(context: Name, at: Timestamp, reply: Subject(List(Due)))
   Spend(timer: TimerId, reply: Subject(Nil))
   TrackOf(work: Work, reply: Subject(Option(Track)))
@@ -462,6 +464,13 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           })
         })
       process.send(reply, heads)
+      actor.continue(state)
+    }
+    LineOf(id, reply) -> {
+      kept(state, #(id.of, id.partition)).lines
+      |> list.find(fn(line) { line.id == id })
+      |> option.from_result
+      |> process.send(reply, _)
       actor.continue(state)
     }
     Advance(reader, line, reply) -> {

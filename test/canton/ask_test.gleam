@@ -10,8 +10,9 @@ import canton/backend.{
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Parked, Settled, StoreFailed}
-import canton/work.{type Work, Deliver, LineId}
+import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dict
+import gleam/dynamic
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
@@ -249,6 +250,9 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
   assert system.retry(world.system, ask("o1")) == Ok(Nil)
   assert system.perform(world.system, ask("o1")) == Settled
   let assert [Line(message: Answer(came: Ok(_), ..), ..)] = holds_lines(world)
+  // And the answer flows to the asker.
+  let _ = listing.settle(world.system)
+  assert order(world, "o1") == orders.Held(30)
 }
 
 pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
@@ -265,4 +269,130 @@ pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
   assert listing.pending(started) == []
   assert listing.unrouted(started)
     == [system.AskUnread(ask_line("o1"), to: holds.name())]
+}
+
+// The answer reaches the asker.
+
+fn order(world: World, order: String) -> orders.State {
+  let assert Ok(state) = system.read(world.orders, contract.partition(order))
+  state
+}
+
+/// The `seq`th line the holds wrote for the account `a`, delivered to the
+/// orders.
+fn answer(seq: Int) -> Work {
+  Deliver(
+    contract.name("orders"),
+    LineId(holds.name(), contract.partition("a"), seq),
+  )
+}
+
+fn order_snapshot(world: World, order: String) -> memory.Snapshot {
+  let assert Ok(snapshot) =
+    memory.snapshot(
+      of: world.backend,
+      context: contract.name("orders"),
+      partition: contract.partition(order),
+    )
+  snapshot
+}
+
+pub fn an_answer_reaches_the_asker_as_its_own_command_test() {
+  let world = world()
+  start(world, "o1", 30)
+  assert system.perform(world.system, ask("o1")) == Settled
+  assert listing.pending(world.system) == [answer(1)]
+  assert system.perform(world.system, answer(1)) == Settled
+  assert order(world, "o1") == orders.Held(30)
+  // The order went on: its deadline is disarmed.
+  let assert [backend.Timer(status: backend.Disarmed, ..)] =
+    order_snapshot(world, "o1").timers
+  assert listing.pending(world.system) == []
+}
+
+pub fn a_refusal_reaches_the_asker_typed_test() {
+  let world = world()
+  start(world, "o2", 500)
+  assert listing.settle(world.system) == 2
+  assert order(world, "o2") == orders.Lost(holds.OverLimit(100))
+  assert listing.parked(world.system) == []
+}
+
+pub fn an_answer_delivered_twice_applies_once_test() {
+  let world = world()
+  start(world, "o1", 30)
+  assert system.perform(world.system, ask("o1")) == Settled
+  let lost = with(world, places_lost)
+  let assert StoreFailed(_) = system.perform(lost.system, answer(1))
+  let before = order_snapshot(world, "o1")
+  assert system.perform(world.system, answer(1)) == Settled
+  assert order_snapshot(world, "o1") == before
+  assert list.length(before.recorded) == 2
+  assert order(world, "o1") == orders.Held(30)
+}
+
+/// Write a line into the holds' partition `partition` directly, as only a
+/// test can.
+fn forge(world: World, partition: String, message: backend.Message) -> Nil {
+  let cause = contract.id("forged-" <> partition)
+  let assert Ok(_) =
+    world.backend.turn(holds.name(), contract.partition(partition), fn(_) {
+      #(
+        backend.Commit(
+          record: backend.Record(cause, "d", WasApplied),
+          lines: [Line(cause:, message:)],
+          timers: [],
+        ),
+        dynamic.nil(),
+      )
+    })
+  Nil
+}
+
+pub fn an_answer_to_an_ask_never_made_parks_test() {
+  let world = world()
+  // An ask the order never wrote.
+  forge(world, "z", Answer(ask: ask_line("o9"), came: Ok("done")))
+  let forged =
+    Deliver(
+      contract.name("orders"),
+      LineId(holds.name(), contract.partition("z"), 1),
+    )
+  assert listing.pending(world.system) == [forged]
+  assert system.perform(world.system, forged)
+    == Parked(work.NoSuchAsk(ask_line("o9")))
+  // An ask the order did write, answered from a partition it never asked.
+  start(world, "o1", 30)
+  forge(world, "y", Answer(ask: ask_line("o1"), came: Ok("done")))
+  let elsewhere =
+    Deliver(
+      contract.name("orders"),
+      LineId(holds.name(), contract.partition("y"), 1),
+    )
+  assert system.perform(world.system, elsewhere)
+    == Parked(work.NoSuchAsk(ask_line("o1")))
+  assert order(world, "o1") == orders.Waiting("a", 30)
+}
+
+pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
+  let world = world()
+  start(world, "o3", 30)
+  memory.advance(world.clock, by: orders.deadline())
+  let deadline =
+    Fire(TimerId(
+      contract.name("orders"),
+      contract.partition("o3"),
+      "give-up|o3",
+      1,
+    ))
+  assert system.perform(world.system, deadline) == Settled
+  assert order(world, "o3") == orders.GaveUp
+  // The ask is still answered, and the answer arrives late.
+  let _ = listing.settle(world.system)
+  assert order(world, "o3") == orders.GaveUp
+  assert listing.parked(world.system) == []
+  // The hold it placed is the holds' to expire.
+  let assert Ok(holds.State(holds: placed, ..)) =
+    system.read(world.holds, contract.partition("a"))
+  assert dict.get(placed, "o3") == Ok(holds.Held(30))
 }

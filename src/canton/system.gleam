@@ -30,7 +30,7 @@ import canton/backend.{
   type Backend, type Due, type Failure, type Head, type Reading, Head, Reading,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
-import canton/internal/rules.{type Rules, OnFact}
+import canton/internal/rules.{type Rules, OnAnswer, OnFact}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
@@ -69,6 +69,18 @@ type Member {
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
     take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(String),
+    /// Run the answer to an ask of the inbox given (its context and
+    /// version) as the command its hearing makes of it, under the id
+    /// given: of the partition that asked, what it asked, and what came
+    /// back, as written.
+    answered: fn(
+      Backend,
+      Id,
+      #(Name, Int),
+      Partition,
+      String,
+      Result(String, String),
+    ) -> Answer(String),
     /// Fire one of its timers under the id given.
     fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
   )
@@ -177,13 +189,27 @@ pub fn add(
   let rules = canton.definition_rules(definition)
   let inbox_version = canton.definition_version(definition)
   let hearings = canton.definition_hears(definition)
+  // Run a command as decoded from a line, under `id`, as it arrived.
+  let run = fn(
+    backend,
+    id,
+    decoded: fn() -> Result(command, contract.DecodeError),
+    arrival,
+  ) {
+    case rescue(decoded) {
+      Error(reason) -> NotWritten(Crashed(reason))
+      Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
+      Ok(Ok(command)) ->
+        turn.run(backend, rules, id, command, arrival)
+        |> written_with(rules.refusals)
+    }
+  }
   let member =
     Member(
       slot:,
       name:,
       heard:,
       hear: fn(backend, id, heard, body) {
-        let arrival = turn.Plain
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -196,32 +222,40 @@ pub fn add(
         case found {
           Error(Nil) -> NotWritten(Crashed(no_hearing))
           Ok(as_command) ->
-            case rescue(fn() { as_command(body) }) {
-              Error(reason) -> NotWritten(Crashed(reason))
-              Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
-              Ok(Ok(command)) ->
-                turn.run(backend, rules, id, command, arrival)
-                |> written_with(rules.refusals)
-            }
+            run(backend, id, fn() { as_command(body) }, turn.Plain)
         }
       },
       take: fn(backend, id, version, body, arrival) {
         case version == inbox_version {
           False ->
             NotWritten(Undecodable(
-              "a tell at version "
+              "a line at version "
               <> int.to_string(version)
               <> " for an inbox at version "
               <> int.to_string(inbox_version),
             ))
           True ->
-            case rescue(fn() { rules.commands.decode(body) }) {
-              Error(reason) -> NotWritten(Crashed(reason))
-              Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
-              Ok(Ok(command)) ->
-                turn.run(backend, rules, id, command, arrival)
-                |> written_with(rules.refusals)
+            run(backend, id, fn() { rules.commands.decode(body) }, arrival)
+        }
+      },
+      answered: fn(backend, id, inbox, partition, asked, came) {
+        let found =
+          list.find_map(hearings, fn(hearing) {
+            case hearing {
+              OnAnswer(to:, version:, as_command:) if #(to, version) == inbox ->
+                Ok(as_command)
+              _ -> Error(Nil)
             }
+          })
+        case found {
+          Error(Nil) -> NotWritten(Crashed(no_answer_hearing))
+          Ok(as_command) ->
+            run(
+              backend,
+              id,
+              fn() { as_command(partition, asked, came) },
+              turn.Back(partition),
+            )
         }
       },
       fire: fn(backend, timer, id) {
@@ -233,6 +267,8 @@ pub fn add(
     )
   #(Plan(members: [member, ..plan.members]), Handle(slot:, name:, rules:))
 }
+
+const no_answer_hearing = "the context has no hearing for this answer"
 
 const no_hearing = "the context has no hearing for this fact"
 
@@ -600,10 +636,32 @@ pub fn perform(system: System, work: Work) -> Done {
                 ),
                 True,
               ))
-            _ -> Error(Nil)
+            backend.Answer(ask:, came:) ->
+              case system.backend.line(ask) {
+                Error(failure) -> Error(store_failed(failure))
+                Ok(Some(backend.Stored(
+                  message: backend.Ask(to:, version:, partition:, body:),
+                  ..,
+                )))
+                  if to == line.of && partition == line.partition
+                ->
+                  Ok(#(
+                    member.answered(
+                      system.backend,
+                      id_of(work),
+                      #(to, version),
+                      ask.partition,
+                      body,
+                      came,
+                    ),
+                    False,
+                  ))
+                Ok(_) -> Error(park(system, work, track, work.NoSuchAsk(ask)))
+              }
+            backend.Call(..) -> Error(Stale)
           }
           case answer {
-            Error(Nil) -> Stale
+            Error(done) -> done
             Ok(#(answer, owed)) ->
               conclude(system, work, track, answer, owed, fn() {
                 system.backend.advance(reader, line)
@@ -890,8 +948,8 @@ pub type Unrouted {
   /// An ask of `to`, which is not in the system: no context reads it, so
   /// it holds nothing back, and nobody answers it.
   AskUnread(line: LineId, to: Name)
-  /// An answer for the context `to`: answers are not routed yet.
-  AnswerNotRouted(line: LineId, to: Name)
+  /// An answer for `to`, which is not in the system: no context reads it.
+  AnswerUnread(line: LineId, to: Name)
   /// A call of the outside system `outside`: calls are not made yet.
   CallNotMade(line: LineId, outside: String)
 }
@@ -908,7 +966,7 @@ pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
         case stored.message {
           backend.Tell(to:, ..) -> Ok(TellUnread(stored.id, to))
           backend.Ask(to:, ..) -> Ok(AskUnread(stored.id, to))
-          backend.Answer(ask:, ..) -> Ok(AnswerNotRouted(stored.id, ask.of))
+          backend.Answer(ask:, ..) -> Ok(AnswerUnread(stored.id, ask.of))
           backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
           backend.Fact(..) -> Error(Nil)
         }

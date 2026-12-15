@@ -100,6 +100,12 @@ pub type Backend {
     /// transaction and holds it across the delivery, so two copies do not
     /// deliver one partition's lines to one reader at once.
     advance: fn(Name, LineId) -> Result(Nil, Failure),
+    /// The line `id`, as committed, if there is one: how a reader finds
+    /// the ask an answer answers.
+    ///
+    /// Postgres: `SELECT ... FROM outbox WHERE (context, partition, seq) =
+    /// ($1, $2, $3)`.
+    line: fn(LineId) -> Result(Option(Stored), Failure),
     /// The armed timers of every partition of `context` due at or before
     /// `at`, with what is recorded of their firing, the earliest due first.
     /// A read of what is committed.
@@ -227,23 +233,37 @@ pub type Message {
 }
 
 /// Whether a reading reads a message of its source: a fact of a kind it
-/// hears, or a tell or an ask addressed to its reader.
+/// hears, or a line addressed to its reader (a tell, an ask, or the answer
+/// to one of its asks).
 pub fn reads(reading: Reading, message: Message) -> Bool {
-  case message {
-    Fact(kind:, version:, ..) -> kinds_contain(reading.kinds, kind, version)
-    Tell(to:, ..) | Ask(to:, ..) -> to == reading.reader
-    Answer(..) | Call(..) -> False
+  case addressee(message) {
+    Ok(to) -> to == reading.reader
+    Error(Nil) ->
+      case message {
+        Fact(kind:, version:, ..) -> kinds_contain(reading.kinds, kind, version)
+        _ -> False
+      }
   }
 }
 
-/// Whether a message is one that none of the contexts `readers` can read,
-/// though it is meant for a context: a tell or an ask addressed to another
-/// context. Answers and calls are not routed yet, so none of them is read.
-pub fn unread_by(readers: List(Name), message: Message) -> Bool {
+/// The context a line is addressed to, if it is addressed: a tell's or an
+/// ask's receiver, an answer's asker.
+pub fn addressee(message: Message) -> Result(Name, Nil) {
   case message {
-    Fact(..) -> False
-    Tell(to:, ..) | Ask(to:, ..) -> !list.contains(readers, to)
-    Answer(..) | Call(..) -> True
+    Tell(to:, ..) | Ask(to:, ..) -> Ok(to)
+    Answer(ask:, ..) -> Ok(ask.of)
+    Fact(..) | Call(..) -> Error(Nil)
+  }
+}
+
+/// Whether a message is one that none of the contexts `readers` can ever
+/// read: a line addressed to a context not among them. Calls are not made
+/// yet, so none of them is read.
+pub fn unread_by(readers: List(Name), message: Message) -> Bool {
+  case addressee(message), message {
+    Ok(to), _ -> !list.contains(readers, to)
+    Error(Nil), Call(..) -> True
+    Error(Nil), _ -> False
   }
 }
 

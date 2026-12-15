@@ -275,9 +275,12 @@ pub fn on_fact(
   )
 }
 
-/// The answer to something this context asked, as its own command: the
-/// partition that asked, what it asked, and what came back. Stored, but
-/// not yet delivered: asks are not routed yet.
+/// The answer to something this context asked of the inbox `to`, as its
+/// own command: the partition that asked, what it asked, and what came
+/// back, the answer or the asked context's own typed refusal. The command
+/// must belong to the partition that asked, and runs there under an id
+/// derived from the answer's line; it is not refusable: a refusal of it is
+/// parked for a person. Declaring it is what lets this context ask `to`.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
   as_command: fn(Partition, other, Result(answer, refusal)) -> command,
