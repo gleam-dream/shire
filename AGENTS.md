@@ -11,19 +11,19 @@ in-memory twin used for deterministic simulation testing. Erlang target.
 It is under design: [docs/design.md](docs/design.md) is the accepted design,
 and the public API exists in part. Built so far:
 
-| Module              | Holds                                                                                                            |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `canton`            | what rules are written with: deciders, decisions, effects, answers, definitions                                  |
-| `canton/contract`   | the handles others talk to a context through, and their codecs                                                   |
-| `canton/storage`    | how a context keeps its state                                                                                    |
-| `canton/system`     | running: plans, start-time checks, edges, send and read, stepping, parked work, armed timers, the reconciliation |
-| `canton/workflow`   | workflows as state machines, compiled to a decider                                                               |
-| `canton/work`       | the work a system steps through, as data                                                                         |
-| `canton/backend`    | the port a backend implements                                                                                    |
-| `canton/memory`     | the memory backend, its clock and its storage                                                                    |
-| `canton/postgres`   | the Postgres backend, its tables and their install, and its document storage                                     |
-| `canton/testing`    | checks for what an author writes: a storage against its decider                                                  |
-| `canton/simulation` | faults injected around any backend, and seeded runs of a scenario that replay                                    |
+| Module              | Holds                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `canton`            | what rules are written with: deciders, decisions, effects, answers, definitions                                           |
+| `canton/contract`   | the handles others talk to a context through, and their codecs                                                            |
+| `canton/storage`    | how a context keeps its state                                                                                             |
+| `canton/system`     | running: plans, start-time checks, edges, send and read, origins, stepping, parked work, armed timers, the reconciliation |
+| `canton/workflow`   | workflows as state machines, compiled to a decider                                                                        |
+| `canton/work`       | the work a system steps through, as data                                                                                  |
+| `canton/backend`    | the port a backend implements                                                                                             |
+| `canton/memory`     | the memory backend, its clock and its storage                                                                             |
+| `canton/postgres`   | the Postgres backend, its tables and their install, and its document storage                                              |
+| `canton/testing`    | checks for what an author writes: a storage against its decider                                                           |
+| `canton/simulation` | faults injected around any backend, and seeded runs of a scenario that replay                                             |
 
 Not built yet: the supervised driver.
 
@@ -62,6 +62,8 @@ nix develop --command sh -c 'scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES
 - Build test first: write a failing test, see it fail for the right reason, then write the code.
 - The library is general-purpose: do not name any application that uses it, in code, docs, tests or commits.
 - Do not invent API or design claims in documentation ahead of the code that realizes them.
+- The README's usage example is `test/readme_example.gleam`, copied whole; `test/readme_test.gleam` runs it and fails when the two differ. Change both together.
+- When a change alters the public API, update `docs/design.md` in the same change: it states the accepted rules, not their history.
 
 ## Commit messages
 
