@@ -9,6 +9,7 @@ import canton/contract
 import canton/storage.{type Storage, LoadFailed, Storage, Unreadable}
 import flow/state
 import gleam/dynamic.{type Dynamic}
+import gleam/erlang/process.{type Pid}
 import gleam/result
 
 pub type Mode {
@@ -19,6 +20,9 @@ pub type Mode {
   Broken
   /// Every load waits this long first.
   Stalled(ms: Int)
+  /// Every load hangs until its process is killed, after telling the
+  /// process that waits for it (`await_hang`).
+  Hangs
 }
 
 /// Set the mode of one partition of a context, or of all its partitions
@@ -60,6 +64,7 @@ pub fn wrap(
           sleep(ms)
           load(inner, tag, context, partition, turn, need)
         }
+        Hangs -> hang(#(tag, "hang"))
         Up -> load(inner, tag, context, partition, turn, need)
       }
     },
@@ -74,6 +79,34 @@ fn load(inner: Storage(s, c, ch), tag, context, partition, turn, need) {
     Error(Nil) -> loaded
   }
 }
+
+/// From now on, this process is the one told when a turn of `tag` hangs.
+pub fn listen(tag: String) -> Nil {
+  ffi_listen(#(tag, "hang"))
+}
+
+@external(erlang, "flow_ffi", "listen")
+fn ffi_listen(key: #(String, String)) -> Nil
+
+/// Tell the process waiting for a hang under `tag` that this one ended
+/// without hanging.
+pub fn done(tag: String) -> Nil {
+  ffi_done(#(tag, "hang"))
+}
+
+@external(erlang, "flow_ffi", "done")
+fn ffi_done(key: #(String, String)) -> Nil
+
+/// Wait up to `ms` for a turn of `tag` to hang (`Hangs`): its process.
+pub fn await_hang(tag: String, ms: Int) -> Result(Pid, Nil) {
+  ffi_await_hang(#(tag, "hang"), ms)
+}
+
+@external(erlang, "flow_ffi", "await_hang")
+fn ffi_await_hang(key: #(String, String), ms: Int) -> Result(Pid, Nil)
+
+@external(erlang, "flow_ffi", "hang")
+fn hang(key: #(String, String)) -> a
 
 @external(erlang, "flow_ffi", "sleep")
 fn sleep(ms: Int) -> Nil

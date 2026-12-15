@@ -18,6 +18,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import support/flows
 
 pub type Orders =
   Context(Run(order.State, order.Command), order.Command, order.Refusal)
@@ -81,6 +82,8 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
       issued_number_is_its_hold(scope),
       confirmed_never_undone(scope),
       issued_once_outside(scope),
+      flows.deadlines_armed(scope.orders, parts(scope.order_keys)),
+      flows.deadlines_armed(scope.notifier, parts(scope.order_keys)),
     ],
     case settled {
       True -> [orders_settled(scope), customers_add_up(scope)]

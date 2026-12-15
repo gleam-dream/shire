@@ -7,6 +7,7 @@ import canton.{type Answer}
 import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
+import canton/postgres
 import canton/system.{type Context, type Handle, type Plan, type System}
 import canton/work
 import canton/workflow.{type Run}
@@ -22,11 +23,13 @@ import flow/points
 import flow/state
 import flow/switch
 import gleam/dynamic
+import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp
+import pog
 import support/rig.{type Rig}
 
 pub type Handles {
@@ -250,11 +253,55 @@ pub fn set_limit(
   customer: String,
   limit: Int,
 ) -> Answer(credit.Refusal) {
-  system.send(
-    app.credit,
-    contract.id("limit:" <> customer <> ":" <> int.to_string(state.unique())),
-    credit.SetLimit(customer, limit),
+  set_limit_as(
+    app,
+    "limit:" <> customer <> ":" <> int.to_string(state.unique()),
+    customer,
+    limit,
   )
+}
+
+/// Set a limit under the command id `id`.
+pub fn set_limit_as(app: App, id: String, customer: String, limit: Int) {
+  system.send(app.credit, contract.id(id), credit.SetLimit(customer, limit))
+}
+
+pub fn honour_method(app: App, customer: String) {
+  system.send(
+    app.payment,
+    contract.id("honour:" <> customer <> ":" <> int.to_string(state.unique())),
+    payment.HonourMethod(customer),
+  )
+}
+
+/// Run `body` in a process of its own, and answer what it answers; `Error`
+/// if it was killed or did not end in `ms`.
+pub fn in_process(body: fn() -> a, ms: Int) -> Result(a, Nil) {
+  let told = process.new_subject()
+  let _ = process.spawn_unlinked(fn() { process.send(told, body()) })
+  process.receive(told, ms)
+}
+
+/// Settle in a process of its own until it ends or a turn hangs
+/// (`switch.Hangs`); a hanging one is killed, as a copy dies mid-turn.
+/// Whether it was killed.
+pub fn settle_until_hang(app: App) -> Bool {
+  switch.listen(app.tag)
+  let worker =
+    process.spawn_unlinked(fn() {
+      let _ = system.settle(app.system)
+      switch.done(app.tag)
+    })
+  case switch.await_hang(app.tag, 10_000) {
+    Ok(pid) if pid == worker -> {
+      process.kill(worker)
+      True
+    }
+    _ -> {
+      process.kill(worker)
+      False
+    }
+  }
 }
 
 pub fn decline_method(app: App, customer: String) {
@@ -567,4 +614,54 @@ pub fn issued_line(fact: order.IssuedFact) -> backend.Message {
     about: contract.partition(fact.order),
     body: contract.topic_codec(topic).encode(fact),
   )
+}
+
+/// The names of every context of the flow.
+pub fn names() -> List(contract.Name) {
+  [
+    order.name(),
+    numbers.name(),
+    credit.name(),
+    payment.name(),
+    ledger.name(),
+    notifier.name(),
+    points.name(),
+  ]
+}
+
+/// The stores of the flow's contexts on `pool`, each in a fresh schema,
+/// installed.
+pub fn stores(pool: pog.Connection) -> List(postgres.Store) {
+  stores_on(pool, pool)
+}
+
+/// The same, installed through `install` and run through `run`.
+pub fn stores_on(
+  install: pog.Connection,
+  run: pog.Connection,
+) -> List(postgres.Store) {
+  list.map(names(), fn(name) {
+    let schema = rig.fresh_schema(contract.name_text(name))
+    let assert Ok(Nil) = postgres.install(install, schema)
+    postgres.store(name, run, schema)
+  })
+}
+
+/// A fresh flow on Postgres through `pool`, with the points listener.
+pub fn on_pool(pool: pog.Connection) -> App {
+  on_pools(install: pool, run: pool)
+}
+
+/// A fresh flow on Postgres, installed through `install`, run through
+/// `run`.
+pub fn on_pools(
+  install install: pog.Connection,
+  run run: pog.Connection,
+) -> App {
+  let tag = "app" <> int.to_string(state.unique())
+  let clock = memory.clock(at: t0())
+  let assert Ok(backend) =
+    postgres.backend(stores_on(install, run), fn() { memory.now(clock) })
+  let #(plan, handles) = plan(rig.Postgres, tag, True)
+  start(tag, rig.Postgres, clock, backend, plan, handles)
 }
