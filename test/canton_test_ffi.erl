@@ -2,7 +2,7 @@
 -export([getenv/1, port_open/2, remember/2, recall/1, new_table/0, table_put/3,
          table_get/2, table_values/1, encode_term/1, decode_term/1,
          labelled/2, say/1, identity/1, spawn_holder/1, monotonic_ms/0,
-         proxy_start/1, proxy_arm/2]).
+         proxy_start/1, proxy_arm/2, proxy_sent/1]).
 
 %% An environment variable, if set.
 getenv(Name) ->
@@ -83,7 +83,7 @@ monotonic_ms() -> erlang:monotonic_time(millisecond).
 proxy_start(Target) ->
     Self = self(),
     Ref = make_ref(),
-    Arm = atomics:new(1, []),
+    Arm = atomics:new(2, []),
     spawn(fun() ->
         {ok, Listen} = gen_tcp:listen(0, [binary, {active, false},
                                           {reuseaddr, true},
@@ -93,6 +93,11 @@ proxy_start(Target) ->
         proxy_accept(Listen, Target, Arm)
     end),
     receive {Ref, Port} -> {Port, Arm} end.
+
+%% How many times clients sent something through the proxy: each is one
+%% round trip, as a pgo connection waits for the answer before it sends
+%% again.
+proxy_sent(Arm) -> atomics:get(Arm, 2).
 
 proxy_arm(Arm, reply_lost) -> atomics:put(Arm, 1, 1), nil;
 proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil.
@@ -112,6 +117,7 @@ proxy_relay(Client, Server, Arm) ->
     ok = inet:setopts(Server, [{active, once}]),
     receive
         {tcp, Client, Data} ->
+            atomics:add(Arm, 2, 1),
             Armed = atomics:get(Arm, 1),
             IsCommit = binary:match(Data, <<"commit", 0>>) =/= nomatch,
             case {Armed, IsCommit} of
