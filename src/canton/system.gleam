@@ -26,14 +26,14 @@ import canton.{
   type Answer, type Definition, Applied, Busy, Conflict, Crashed, NotWritten,
   Refused, Unavailable, Undecodable, Unknown,
 }
-import canton/backend.{type Backend, type Failure, type Head, Facts, Head}
+import canton/backend.{type Backend, type Failure, type Head, Facts, Head, Tells}
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/internal/rules.{type Rules, OnFact}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type Track, type Why, type Work, Deliver, Fire, Listener, Teller, TimerId,
-  Track,
+  type LineId, type Track, type Why, type Work, Deliver, Fire, Listener,
+  NoSuchContext, Teller, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -67,6 +67,9 @@ type Member {
     /// Run a fact it hears, of the body given, as its command under the
     /// id given. The answer's refusal is as its codec writes it.
     hear: fn(Backend, Id, Heard, String) -> Answer(String),
+    /// Run a command told to it, of the body given at the inbox version
+    /// given, under the id given.
+    take: fn(Backend, Id, Int, String) -> Answer(String),
   )
 }
 
@@ -174,11 +177,12 @@ pub fn add(
     })
   let rules = canton.definition_rules(definition)
   let hearings = canton.definition_hears(definition)
+  let accepts = canton.definition_accepts(definition)
   let member =
     Member(
       slot:,
       name:,
-      inbox_of: contract.inbox_name(canton.definition_accepts(definition)),
+      inbox_of: contract.inbox_name(accepts),
       heard:,
       hear: fn(backend, id, heard, body) {
         let found =
@@ -194,6 +198,25 @@ pub fn add(
           Error(Nil) -> NotWritten(Crashed(no_hearing))
           Ok(as_command) ->
             case rescue(fn() { as_command(body) }) {
+              Error(reason) -> NotWritten(Crashed(reason))
+              Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
+              Ok(Ok(command)) ->
+                turn.run(backend, rules, id, command)
+                |> written_with(rules.refusals)
+            }
+        }
+      },
+      take: fn(backend, id, version, body) {
+        case version == contract.inbox_version(accepts) {
+          False ->
+            NotWritten(Undecodable(
+              "a tell at version "
+              <> int.to_string(version)
+              <> " for an inbox at version "
+              <> int.to_string(contract.inbox_version(accepts)),
+            ))
+          True ->
+            case rescue(fn() { rules.commands.decode(body) }) {
               Error(reason) -> NotWritten(Crashed(reason))
               Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
               Ok(Ok(command)) ->
@@ -477,16 +500,24 @@ pub fn id_of(work: Work) -> Id {
 /// answer for is left out, and offered on a later call.
 pub fn pending(system: System) -> List(Work) {
   let now = system.backend.now()
-  list.flat_map(system.members, fn(member) {
-    owners(member)
-    |> list.flat_map(fn(owner) {
-      let reader = Listener(member.name)
-      system.backend.heads(reader, owner, None, Facts(kinds(member, owner)))
-      |> result.unwrap([])
-      |> list.filter(fn(head: Head) { offered(head.track, now) })
-      |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
+  let heads = fn(reader, source, filter) {
+    system.backend.heads(reader, source, None, filter)
+    |> result.unwrap([])
+    |> list.filter(fn(head: Head) { offered(head.track, now) })
+    |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
+  }
+  let facts =
+    list.flat_map(system.members, fn(member) {
+      owners(member)
+      |> list.flat_map(fn(owner) {
+        heads(Listener(member.name), owner, Facts(kinds(member, owner)))
+      })
     })
-  })
+  let tells =
+    list.flat_map(system.members, fn(member) {
+      heads(Teller, member.name, Tells)
+    })
+  list.append(facts, tells)
 }
 
 /// The owners a member hears facts of, each once.
@@ -553,7 +584,33 @@ pub fn perform(system: System, work: Work) -> Done {
         Ok(_) -> Stale
       }
     }
-    _ -> Stale
+    Deliver(Teller, line) -> {
+      use _source <- found(member(system, line.of))
+      let heads =
+        system.backend.heads(Teller, line.of, Some(line.partition), Tells)
+      case heads {
+        Error(failure) -> store_failed(failure)
+        Ok([Head(line: stored, track:)]) if stored.id == line -> {
+          use <- bool.guard(!offered(track, now), Stale)
+          case stored.message {
+            backend.Tell(to:, version:, body:, ..) ->
+              case member(system, to) {
+                Error(Nil) -> park(system, work, track, NoSuchContext(to))
+                Ok(target) -> {
+                  let answer =
+                    target.take(system.backend, id_of(work), version, body)
+                  conclude(system, work, track, answer, fn() {
+                    system.backend.advance(Teller, line)
+                  })
+                }
+              }
+            _ -> Stale
+          }
+        }
+        Ok(_) -> Stale
+      }
+    }
+    Fire(_) -> Stale
   }
 }
 
@@ -658,11 +715,12 @@ fn conclude(
         Error(failure) -> store_failed(failure)
       }
     }
-    Park(why) -> park(system, work, before, why)
+    Park(why) -> park(system, work, track, why)
   }
 }
 
-fn park(system: System, work: Work, before: Track, why: Why) -> Done {
+fn park(system: System, work: Work, track: Option(Track), why: Why) -> Done {
+  let before = option.unwrap(track, Track(0, 0, None, None, work.Open))
   let since = system.backend.now()
   let counted = case why {
     work.NotWritten(Busy) | work.NotWritten(Unavailable) | work.Unknown(_) ->
@@ -688,6 +746,35 @@ fn pause(options: Options, tries: Int) -> Duration {
       fn(pause, _) { int.min(pause * 2, longest) },
     )
   duration.nanoseconds(int.min(grown, longest))
+}
+
+/// An outbox line this system writes but does not deliver yet: asks,
+/// their answers and outside calls are not routed.
+pub type Unrouted {
+  /// An ask of the context `to`.
+  AskNotRouted(line: LineId, to: Name)
+  /// An answer for the context `to`.
+  AnswerNotRouted(line: LineId, to: Name)
+  /// A call of the outside system `outside`.
+  CallNotMade(line: LineId, outside: String)
+}
+
+/// Every line of this system's contexts that waits for routing that does
+/// not exist yet, by context in the order they were added, then by
+/// partition and line. None of them is ever in `pending`.
+pub fn unrouted(system: System) -> List(Unrouted) {
+  list.flat_map(system.members, fn(member) {
+    system.backend.scan(member.name, backend.Unrouted)
+    |> result.unwrap([])
+    |> list.filter_map(fn(stored) {
+      case stored.message {
+        backend.Ask(to:, ..) -> Ok(AskNotRouted(stored.id, to))
+        backend.Answer(to:, ..) -> Ok(AnswerNotRouted(stored.id, to))
+        backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
+        _ -> Error(Nil)
+      }
+    })
+  })
 }
 
 /// Perform pending work until nothing is pending, and say how many pieces
