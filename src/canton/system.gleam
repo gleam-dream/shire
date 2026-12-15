@@ -1206,7 +1206,8 @@ type Disposition {
 /// An answer is owed exactly when the work delivers an ask: its receiver's
 /// turn recorded the refusal and wrote it as the answer, so the refusal is
 /// an outcome. A Conflict on an ask's delivery means its id was recorded
-/// before, by the turn that first answered it.
+/// before, by the turn that first answered it. A refusal nobody is owed
+/// wrote nothing: parked, it is decided again when a person retries it.
 fn disposition(
   answer: Answer(Nil, String),
   owed owed: Bool,

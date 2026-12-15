@@ -33,7 +33,10 @@ pub type Decider(state, command, change, refusal) {
 pub type Decision(command, change, refusal) {
   /// The changes to apply and the effects to perform, in one commit.
   Accept(changes: List(change), effects: List(Effect(command)))
-  /// A decided "no", recorded when an answer is owed.
+  /// A decided "no". Recorded, and sent, when it is owed: to the sender of
+  /// a direct command, or to an asker. A delivery, a firing or a result
+  /// refused writes nothing: it is parked, and decided again when a person
+  /// retries it.
   Refuse(refusal)
   /// Cannot be decided until something else arrives. Nothing is written.
   Defer(reason: String)
@@ -126,8 +129,8 @@ pub type Answer(answer, refusal) {
   /// its answer, so the same id answers the same again. Whoever sent it
   /// hears this answer, and so does whoever asked it.
   Applied(answer: answer)
-  /// Refused by the rules; the refusal is recorded, so the same id answers
-  /// the same refusal again.
+  /// Refused by the rules. Sent directly, the refusal is recorded, so the
+  /// same id answers the same refusal again.
   Refused(refusal)
   /// This id was used before for other content.
   Conflict

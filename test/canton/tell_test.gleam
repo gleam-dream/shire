@@ -147,3 +147,39 @@ pub fn a_tell_to_a_context_not_in_the_system_is_unrouted_and_holds_nothing_test(
   assert system.unrouted(started)
     == Ok([system.TellUnread(line("t1", 1), to: contract.name("nowhere"))])
 }
+
+pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
+  use rig <- rig.each()
+  let backend =
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+  let #(plan, tabs_handle) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, tabs.initial(), tabs.decider()),
+    ))
+  let #(plan, ledger_handle) =
+    system.add(plan, ledger.named("x", rig.storage(rig, [], ledger.decider())))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(x) = system.get(started, ledger_handle)
+  let book = contract.partition("book")
+  assert system.send(
+      tabs,
+      contract.id("c1"),
+      origin.a_test(),
+      tabs.Copy("t1", "x", "bad"),
+    )
+    == Applied(Nil)
+  // Nobody is owed the refusal: parked, and nothing recorded.
+  let told = to("x", "t1", 1)
+  assert system.perform(started, told) == Parked(work.Refused("unwelcome"))
+  assert backend.recorded(contract.name("x"), book, system.id_of(told))
+    == Ok(None)
+  // The state changes; a person's retry decides again, against it.
+  assert system.send(x, contract.id("w"), origin.a_test(), "welcome bad")
+    == Applied(Nil)
+  let assert Ok(Nil) = system.retry(started, told)
+  assert system.perform(started, told) == Settled
+  assert system.read(x, book) == Ok(["welcome bad", "bad"])
+}

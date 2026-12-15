@@ -243,17 +243,24 @@ fn in_turn(
       case decide(rules, turn, command) {
         Error(unwritten) -> #(Rollback, NotWritten(unwritten))
         Ok(Waits(reason)) -> #(Rollback, NotWritten(Deferred(reason)))
+        // A refusal owed to someone, the sender or an asker, is recorded
+        // and sent; one nobody is owed writes nothing, so it is decided
+        // again against the state of its next try.
         Ok(Declined(refusal)) ->
-          case rescue(fn() { rules.refusals.encode(refusal) }) {
-            Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-            Ok(text) -> #(
-              Commit(
-                record: record(WasRefused(text)),
-                lines: answering(Error(text)),
-                timers: [],
-              ),
-              Refused(refusal),
-            )
+          case source, owed {
+            backend.Derived(_), None -> #(Rollback, Refused(refusal))
+            _, _ ->
+              case rescue(fn() { rules.refusals.encode(refusal) }) {
+                Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+                Ok(text) -> #(
+                  Commit(
+                    record: record(WasRefused(text)),
+                    lines: answering(Error(text)),
+                    timers: [],
+                  ),
+                  Refused(refusal),
+                )
+              }
           }
         Ok(Accepted(apply:, effects:, answer:)) ->
           case

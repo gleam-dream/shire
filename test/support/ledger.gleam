@@ -1,6 +1,6 @@
 //// Test support: a ledger the tabs tell. It keeps, in one partition,
 //// the entries it was told, in the order they came, and refuses an entry
-//// of "bad".
+//// of "bad" until it has entered "welcome bad".
 
 import canton.{Accept, Decider, Refuse}
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
@@ -44,10 +44,10 @@ pub fn inbox_named(name: String) -> Inbox(String, Nil, Refusal) {
 
 pub fn decider() -> canton.Decider(List(String), String, Change, Refusal) {
   Decider(
-    decide: fn(_, entry) {
-      case entry {
-        "bad" -> Refuse(Unwelcome)
-        _ -> Accept([Entered(entry)], [])
+    decide: fn(entered, entry) {
+      case entry, list.contains(entered, "welcome bad") {
+        "bad", False -> Refuse(Unwelcome)
+        _, _ -> Accept([Entered(entry)], [])
       }
     },
     evolve: fn(entered, change) {
