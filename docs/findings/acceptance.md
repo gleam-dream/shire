@@ -274,9 +274,10 @@ The default `gleam test` runs eight seeds
 `CANTON_FLOW_SEEDS=n` for more). The long run is
 `FIRST=1 SEEDS=1250 gleam run -m flow_simulate`, four batches side by side:
 
-| Seeds  | Faults          | Failed | Orders |
-| ------ | --------------- | ------ | ------ |
-| 1–5000 | `every_fault()` | 0      | 35,000 |
+| Seeds                                                           | Faults          | Failed | Orders |
+| --------------------------------------------------------------- | --------------- | ------ | ------ |
+| 1–5000                                                          | `every_fault()` | 0      | 35,000 |
+| 1–2000 (again, with the listener and several-series invariants) | `every_fault()` | 0      | 14,000 |
 
 How the 35,000 orders ended, which shows the run reaches every branch the
 faults can reach:
