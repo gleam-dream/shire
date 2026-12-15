@@ -1,0 +1,85 @@
+//// What a test does to a context's storage from outside its rules: the
+//// receiver down (its loads fail, as a store that does not answer), its
+//// state unreadable (as a bug or a build that is gone would leave it), a
+//// load that hangs, or a state rewritten behind the rules' back (a bug's
+//// write, for the reconciliation to find). A wrapper around any storage,
+//// so the same test runs on both backends.
+
+import canton/contract
+import canton/storage.{type Storage, LoadFailed, Storage, Unreadable}
+import flow/state
+import gleam/dynamic.{type Dynamic}
+import gleam/result
+
+pub type Mode {
+  Up
+  /// Every load fails: the receiver does not answer.
+  Down
+  /// Every load answers that the stored state does not decode.
+  Broken
+  /// Every load waits this long first.
+  Stalled(ms: Int)
+}
+
+/// Set the mode of one partition of a context, or of all its partitions
+/// (`partition` "*").
+pub fn set(tag: String, context: String, partition: String, mode: Mode) -> Nil {
+  state.put(#(tag, "mode|" <> context <> "|" <> partition), mode)
+}
+
+/// From now on, the state of `partition` reads as `change` makes it: a
+/// write behind the rules' back. It stays so once a turn saves it.
+pub fn tamper(
+  tag: String,
+  context: String,
+  partition: String,
+  change: fn(s) -> s,
+) -> Nil {
+  state.put(
+    #(tag, "tamper|" <> context <> "|" <> partition),
+    Ok(to_dynamic(change)),
+  )
+}
+
+pub fn wrap(
+  inner: Storage(s, c, ch),
+  tag: String,
+  context: String,
+) -> Storage(s, c, ch) {
+  Storage(
+    load: fn(turn, need) {
+      let partition = contract.partition_text(storage.partition(turn))
+      let mode = case state.get(#(tag, "mode|" <> context <> "|*"), Up) {
+        Up -> state.get(#(tag, "mode|" <> context <> "|" <> partition), Up)
+        other -> other
+      }
+      case mode {
+        Down -> Error(LoadFailed("the receiver does not answer"))
+        Broken -> Error(Unreadable("the stored state does not decode"))
+        Stalled(ms) -> {
+          sleep(ms)
+          load(inner, tag, context, partition, turn, need)
+        }
+        Up -> load(inner, tag, context, partition, turn, need)
+      }
+    },
+    save: inner.save,
+  )
+}
+
+fn load(inner: Storage(s, c, ch), tag, context, partition, turn, need) {
+  use loaded <- result.map(inner.load(turn, need))
+  case state.get(#(tag, "tamper|" <> context <> "|" <> partition), Error(Nil)) {
+    Ok(change) -> from_dynamic(change)(loaded)
+    Error(Nil) -> loaded
+  }
+}
+
+@external(erlang, "flow_ffi", "sleep")
+fn sleep(ms: Int) -> Nil
+
+@external(erlang, "canton_test_ffi", "identity")
+fn to_dynamic(value: a) -> Dynamic
+
+@external(erlang, "canton_test_ffi", "identity")
+fn from_dynamic(value: Dynamic) -> a
