@@ -177,17 +177,13 @@ pub fn decide(
         False -> Refuse(OverLimit(available(state)))
         True ->
           Accept([Placed(hold, amount)], [
-            canton.arm(
-              "expire:" <> hold,
-              duration.minutes(30),
-              Expire(account, hold),
-            ),
+            canton.arm(duration.minutes(30), Expire(account, hold)),
           ])
       }
-    Confirm(_, hold) ->
+    Confirm(account, hold) ->
       case dict.get(state.holds, hold) {
         Ok(Held(_)) ->
-          Accept([Confirmed(hold)], [canton.disarm("expire:" <> hold)])
+          Accept([Confirmed(hold)], [canton.disarm(Expire(account, hold))])
         _ -> Refuse(NoSuchHold)
       }
     Expire(_, hold) ->

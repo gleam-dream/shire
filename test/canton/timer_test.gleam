@@ -5,11 +5,13 @@ import canton/backend.{Armed, Disarmed, Fired}
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Settled, Stale}
-import canton/work.{type Work, Deliver, Fire, LineId, Listener, TimerId}
+import canton/work.{type Work, Fire, TimerId}
+import gleam/dict
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
+import support/holds
 import support/tabs
 
 type World {
@@ -64,12 +66,13 @@ fn fires(world: World) -> List(Work) {
   })
 }
 
-fn reminder(armed_by: String) -> Work {
+/// The tab's reminder, as armed the `generation`th time.
+fn reminder(generation: Int) -> Work {
   Fire(TimerId(
     contract.name("tabs"),
     contract.partition("t1"),
-    "remind",
-    contract.id(armed_by),
+    "remind|t1",
+    generation,
   ))
 }
 
@@ -83,7 +86,7 @@ fn timers(
       context: contract.name(context),
       partition: contract.partition("t1"),
     )
-  list.map(snapshot.timers, fn(timer) { #(timer.key, timer.status) })
+  list.map(snapshot.timers, fn(timer) { #(timer.command, timer.status) })
 }
 
 pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
@@ -93,13 +96,13 @@ pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
   assert fires(world) == []
   memory.advance(world.clock, by: duration.minutes(59))
   assert fires(world) == []
-  assert system.perform(world.system, reminder("c2")) == Stale
+  assert system.perform(world.system, reminder(1)) == Stale
   memory.advance(world.clock, by: duration.minutes(1))
-  assert fires(world) == [reminder("c2")]
-  assert system.perform(world.system, reminder("c2")) == Settled
-  assert timers(world, "tabs") == [#("remind", Fired)]
+  assert fires(world) == [reminder(1)]
+  assert system.perform(world.system, reminder(1)) == Settled
+  assert timers(world, "tabs") == [#("remind|t1", Fired)]
   // Fired twice, it applies once.
-  assert system.perform(world.system, reminder("c2")) == Stale
+  assert system.perform(world.system, reminder(1)) == Stale
   assert fires(world) == []
 }
 
@@ -111,11 +114,11 @@ pub fn a_replaced_timer_never_fires_test() {
   send(world, "c3", tabs.Add("t1", 2))
   memory.advance(world.clock, by: duration.minutes(55))
   assert fires(world) == []
-  assert system.perform(world.system, reminder("c2")) == Stale
+  assert system.perform(world.system, reminder(1)) == Stale
   memory.advance(world.clock, by: duration.minutes(5))
-  assert fires(world) == [reminder("c3")]
-  assert system.perform(world.system, reminder("c2")) == Stale
-  assert system.perform(world.system, reminder("c3")) == Settled
+  assert fires(world) == [reminder(2)]
+  assert system.perform(world.system, reminder(1)) == Stale
+  assert system.perform(world.system, reminder(2)) == Settled
 }
 
 pub fn a_disarmed_timer_never_fires_test() {
@@ -125,23 +128,17 @@ pub fn a_disarmed_timer_never_fires_test() {
   send(world, "c3", tabs.Close("t1"))
   memory.advance(world.clock, by: duration.hours(2))
   assert fires(world) == []
-  assert system.perform(world.system, reminder("c2")) == Stale
-  assert timers(world, "tabs") == [#("remind", Disarmed)]
+  assert system.perform(world.system, reminder(1)) == Stale
+  assert timers(world, "tabs") == [#("remind|t1", Disarmed)]
 }
 
-/// The counter's summary, armed by the delivery of the tab's `seq`th line.
-fn summary(world: World, seq: Int) -> Work {
-  let delivery =
-    Deliver(
-      Listener(contract.name("counter")),
-      LineId(contract.name("tabs"), contract.partition("t1"), seq),
-    )
-  let _ = world
+/// The counter's summary of `t1`, as armed the `generation`th time.
+fn summary(generation: Int) -> Work {
   Fire(TimerId(
     contract.name("counter"),
     contract.partition("t1"),
-    "summary",
-    system.id_of(delivery),
+    "summarize|t1",
+    generation,
   ))
 }
 
@@ -155,10 +152,10 @@ pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let _ = system.settle(world.system)
-  assert timers(world, "counter") == [#("summary", Armed)]
+  assert timers(world, "counter") == [#("summarize|t1", Armed)]
   memory.advance(world.clock, by: duration.hours(1))
-  assert list.contains(fires(world), summary(world, 2))
-  assert system.perform(world.system, summary(world, 2)) == Settled
+  assert list.contains(fires(world), summary(1))
+  assert system.perform(world.system, summary(1)) == Settled
   assert summarized(world) == counter.State(seen: [5], summarized: 1)
 }
 
@@ -170,14 +167,14 @@ pub fn a_timer_whose_turn_committed_but_was_not_spent_applies_once_test() {
   memory.advance(world.clock, by: duration.hours(1))
   // As if a copy fired it and crashed before it marked the timer spent:
   // the turn ran under the timer's id.
-  let fire = summary(world, 2)
+  let fire = summary(1)
   assert system.send(world.counter, system.id_of(fire), counter.Summarize("t1"))
     == Applied
   assert summarized(world).summarized == 1
   assert system.perform(world.system, fire) == Settled
   assert system.perform(world.system, fire) == Stale
   assert summarized(world) == counter.State(seen: [5], summarized: 1)
-  assert timers(world, "counter") == [#("summary", Fired)]
+  assert timers(world, "counter") == [#("summarize|t1", Fired)]
 }
 
 pub fn a_timer_that_fires_late_changes_nothing_test() {
@@ -190,7 +187,7 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
     == Applied
   let before = summarized(world)
   memory.advance(world.clock, by: duration.hours(3))
-  assert system.perform(world.system, summary(world, 2)) == Settled
+  assert system.perform(world.system, summary(1)) == Settled
   assert summarized(world) == before
 }
 
@@ -205,4 +202,76 @@ pub fn settle_ends_with_timers_waiting_on_the_clock_test() {
   memory.advance(world.clock, by: duration.hours(1))
   assert system.settle(world.system) == 2
   assert system.settle(world.system) == 0
+}
+
+pub fn a_timer_armed_again_after_it_fired_is_another_instance_test() {
+  let world = world()
+  send(world, "c1", tabs.Open("t1"))
+  send(world, "c2", tabs.Add("t1", 5))
+  memory.advance(world.clock, by: duration.hours(1))
+  assert system.perform(world.system, reminder(1)) == Settled
+  // The same command armed again: the same timer, a new instance.
+  send(world, "c3", tabs.Add("t1", 2))
+  assert timers(world, "tabs") == [#("remind|t1", Armed)]
+  assert system.perform(world.system, reminder(1)) == Stale
+  memory.advance(world.clock, by: duration.hours(1))
+  assert fires(world) == [reminder(2)]
+  assert system.perform(world.system, reminder(2)) == Settled
+}
+
+pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
+  let clock = memory.clock(at: t0())
+  let backend = memory.backend(clock)
+  let #(plan, handle) =
+    system.system()
+    |> system.add(
+      holds.definition(memory.storage(holds.initial(), holds.decider())),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(limits) = system.get(started, handle)
+  let send = fn(id, command) {
+    assert system.send(limits, contract.id(id), command) == Applied
+  }
+  send("c1", holds.SetLimit("a", 100))
+  send("c2", holds.Place("a", "h1", 10))
+  memory.advance(clock, by: duration.minutes(1))
+  send("c3", holds.Place("a", "h2", 20))
+  let expires = fn(hold, generation) {
+    Fire(TimerId(holds.name(), contract.partition("a"), hold, generation))
+  }
+  let assert Ok(snapshot) =
+    memory.snapshot(
+      of: backend,
+      context: holds.name(),
+      partition: contract.partition("a"),
+    )
+  assert snapshot.timers
+    == [
+      backend.Timer(
+        command: "expire|a|h1",
+        due: timestamp.add(t0(), duration.minutes(30)),
+        generation: 1,
+        status: Armed,
+      ),
+      backend.Timer(
+        command: "expire|a|h2",
+        due: timestamp.add(t0(), duration.minutes(31)),
+        generation: 1,
+        status: Armed,
+      ),
+    ]
+  // Confirming h1 disarms its expiry by the command it fires.
+  send("c4", holds.Confirm("a", "h1"))
+  memory.advance(clock, by: duration.hours(1))
+  assert list.filter(system.pending(started), fn(work) {
+      case work {
+        Fire(_) -> True
+        _ -> False
+      }
+    })
+    == [expires("expire|a|h2", 1)]
+  assert system.perform(started, expires("expire|a|h1", 1)) == Stale
+  assert system.perform(started, expires("expire|a|h2", 1)) == Settled
+  assert system.read(limits, contract.partition("a"))
+    == Ok(holds.State(100, dict.from_list([#("h1", holds.Used(10))])))
 }

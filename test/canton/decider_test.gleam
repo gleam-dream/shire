@@ -16,22 +16,25 @@ pub fn a_hold_over_the_limit_is_refused_test() {
 pub fn a_hold_within_the_limit_is_placed_and_armed_test() {
   assert holds.decide(State(100, dict.new()), Place("a", "h1", 60))
     == Accept([Placed("h1", 60)], [
-      canton.arm("expire:h1", duration.minutes(30), Expire("a", "h1")),
+      canton.arm(duration.minutes(30), Expire("a", "h1")),
     ])
 }
 
 pub fn equal_effects_built_apart_are_equal_test() {
-  assert canton.arm("k", duration.minutes(30), Expire("a", "h1"))
-    == canton.arm("k", duration.seconds(1800), Expire("a", "h1"))
-  assert canton.arm("k", duration.minutes(30), Expire("a", "h1"))
-    != canton.arm("k", duration.minutes(31), Expire("a", "h1"))
+  assert canton.arm(duration.minutes(30), Expire("a", "h1"))
+    == canton.arm(duration.seconds(1800), Expire("a", "h1"))
+  assert canton.arm(duration.minutes(30), Expire("a", "h1"))
+    != canton.arm(duration.minutes(31), Expire("a", "h1"))
+  assert canton.arm(duration.minutes(30), Expire("a", "h1"))
+    != canton.arm(duration.minutes(30), Expire("a", "h2"))
   assert canton.announce(holds.hold_ended(), "h1")
     == canton.announce(holds.hold_ended(), "h1")
   assert canton.announce(holds.hold_ended(), "h1")
     != canton.announce(holds.hold_ended(), "h2")
   assert canton.tell(holds.inbox(), SetLimit("a", 1))
     != canton.ask(holds.inbox(), SetLimit("a", 1))
-  assert canton.disarm("k") == canton.disarm("k")
+  assert canton.disarm(Expire("a", "h1")) == canton.disarm(Expire("a", "h1"))
+  assert canton.disarm(Expire("a", "h1")) != canton.disarm(Expire("a", "h2"))
 }
 
 pub fn holds_take_from_what_is_available_test() {
@@ -43,7 +46,7 @@ pub fn holds_take_from_what_is_available_test() {
 pub fn a_confirmed_hold_is_used_and_its_expiry_disarmed_test() {
   let state = State(100, dict.from_list([#("h1", Held(30))]))
   assert holds.decide(state, Confirm("a", "h1"))
-    == Accept([Confirmed("h1")], [canton.disarm("expire:h1")])
+    == Accept([Confirmed("h1")], [canton.disarm(Expire("a", "h1"))])
   assert holds.evolve(state, Confirmed("h1"))
     == State(100, dict.from_list([#("h1", Used(30))]))
   assert holds.decide(state, Confirm("a", "h9")) == Refuse(NoSuchHold)

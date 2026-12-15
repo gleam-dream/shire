@@ -483,12 +483,12 @@ pub fn id_of(work: Work) -> Id {
     Deliver(Listener(name), of) ->
       "canton:deliver:" <> field(contract.name_text(name)) <> line(of)
     Deliver(Teller, of) -> "canton:tell:" <> line(of)
-    Fire(TimerId(of:, partition:, key:, armed_by:)) ->
+    Fire(TimerId(of:, partition:, command:, generation:)) ->
       "canton:timer:"
       <> field(contract.name_text(of))
       <> field(contract.partition_text(partition))
-      <> field(key)
-      <> field(contract.id_text(armed_by))
+      <> field(command)
+      <> int.to_string(generation)
   })
 }
 

@@ -32,24 +32,24 @@ import gleam/time/timestamp
 /// Why the rules ask for something a turn cannot do. Each is a defect of
 /// the rules, and the same command does it again.
 const timer_of_another_partition =
-  "a timer was armed with a command of another partition"
+  "a timer was armed or disarmed with a command of another partition"
 
 const topic_of_another_context =
   "a fact was announced on a topic another context owns"
 
 /// What firing a timer did.
 pub type Fired(refusal) {
-  /// The timer's key is not armed by this arming, or it is not due by the
-  /// backend's clock: nothing ran.
+  /// This instance of the timer is not the armed one, or it is not due by
+  /// the backend's clock: nothing ran.
   Moot
   /// Its command ran, with this answer.
   Ran(answer: Answer(refusal))
 }
 
 /// Fire `timer`, under `id`, in a turn of its partition: only if, read in
-/// that turn under the partition's lock, its key is still armed by the
-/// same arming and due by the backend's clock. Its command is the one
-/// stored when it was armed.
+/// that turn under the partition's lock, this instance is still the armed
+/// one and due by the backend's clock. Its command is the one it is named
+/// by.
 pub fn fire(
   backend: Backend,
   rules: Rules(state, command, refusal),
@@ -59,12 +59,14 @@ pub fn fire(
   let now = backend.now()
   let ran =
     backend.turn(rules.name, timer.partition, fn(session) {
-      let #(ending, fired) = case session.timer(timer.key) {
+      let #(ending, fired) = case session.timer(timer.command) {
         Error(failure) -> #(Rollback, Ran(failed(failure)))
-        Ok(Some(row)) if row.status == Armed && row.cause == timer.armed_by ->
+        Ok(Some(row))
+          if row.status == Armed && row.generation == timer.generation
+        ->
           case timestamp.compare(row.due, now) {
             order.Gt -> #(Rollback, Moot)
-            _ -> fire_armed(backend, rules, session, timer, id, row.body)
+            _ -> fire_armed(backend, rules, session, timer, id, row.command)
           }
         Ok(_) -> #(Rollback, Moot)
       }
@@ -238,25 +240,35 @@ fn written(
       effect.Ask(to, version, partition, body) ->
         line(backend.Ask(to:, version:, partition:, body:))
       effect.Call(outside, body) -> line(backend.Call(outside:, body:))
-      effect.Disarm(key) -> Ok(#(lines, [backend.Disarm(key:), ..timers]))
-      effect.Arm(key, after, command) ->
-        case
-          rescue(fn() { #(rules.key(command), rules.commands.encode(command)) })
-        {
-          Error(reason) -> Error(Crashed(reason))
-          Ok(#(its, _)) if its != partition ->
-            Error(Crashed(timer_of_another_partition))
-          Ok(#(_, body)) -> {
-            let due = timestamp.add(now, after)
-            let arm = backend.Arm(key:, due:, body:, cause: id)
-            Ok(#(lines, [arm, ..timers]))
-          }
-        }
+      effect.Disarm(command) -> {
+        use command <- result.map(timer_command(rules, partition, command))
+        #(lines, [backend.Disarm(command:), ..timers])
+      }
+      effect.Arm(after, command) -> {
+        use command <- result.map(timer_command(rules, partition, command))
+        let arm = backend.Arm(command:, due: timestamp.add(now, after))
+        #(lines, [arm, ..timers])
+      }
     }
   })
   |> result.map(fn(written) {
     #(list.reverse(written.0), list.reverse(written.1))
   })
+}
+
+/// A timer's command, as its inbox's codec writes it: the timer's name. It
+/// must belong to the turn's partition.
+fn timer_command(
+  rules: Rules(state, command, refusal),
+  partition: Partition,
+  command: command,
+) -> Result(String, NotWritten) {
+  case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
+    Error(reason) -> Error(Crashed(reason))
+    Ok(#(its, _)) if its != partition ->
+      Error(Crashed(timer_of_another_partition))
+    Ok(#(_, written)) -> Ok(written)
+  }
 }
 
 /// A query: the partition's state as committed, outside any turn.

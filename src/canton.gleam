@@ -94,16 +94,18 @@ fn addressed(
   )
 }
 
-/// Fire `command` in this partition after `after`. Arming a key again
-/// replaces it.
-pub fn arm(key: String, after: Duration, command: command) -> Effect(command) {
-  Effect(effect.Arm(key:, after:, command:))
+/// Fire `command` in this partition after `after`. A timer is the command
+/// it fires: arming the same command again replaces its due time, and two
+/// different commands are two timers. The command must belong to this
+/// partition.
+pub fn arm(after: Duration, command: command) -> Effect(command) {
+  Effect(effect.Arm(after:, command:))
 }
 
-/// Stop the timer armed under `key`. Disarming a key that is not armed
-/// does nothing.
-pub fn disarm(key: String) -> Effect(command) {
-  Effect(effect.Disarm(key:))
+/// Stop the timer that fires `command`. Disarming a command that is not
+/// armed does nothing.
+pub fn disarm(command: command) -> Effect(command) {
+  Effect(effect.Disarm(command:))
 }
 
 /// Call the outside. Its result comes back as the command the context

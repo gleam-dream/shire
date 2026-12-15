@@ -19,7 +19,7 @@ import gleam/time/timestamp.{type Timestamp}
 import support/holds
 import support/tabs.{
   type Change, type Command, type Refusal, type Tab, Add, AlreadyOpen, Boom,
-  Close, Explode, NotPositive, Open, Remind, Stray, Tab,
+  Close, Explode, NotPositive, Open, Remind, Stray, Tab, Unstray,
 }
 
 fn t0() -> Timestamp {
@@ -233,10 +233,9 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
   assert snapshot.timers
     == [
       Timer(
-        key: "remind",
+        command: "remind|t1",
         due: timestamp.add(t0(), duration.hours(1)),
-        body: "remind|t1",
-        cause: id("c2"),
+        generation: 1,
         status: Armed,
       ),
     ]
@@ -245,7 +244,7 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
 pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   let started = start()
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
-  // Disarming a key that was never armed does nothing.
+  // Disarming a command that was never armed does nothing.
   assert system.send(started.tabs, id("c2"), Close("t1")) == Applied
   assert snapshot(started, "t1").timers == []
   assert system.send(started.tabs, id("c3"), Open("t1")) == Applied
@@ -253,12 +252,12 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   memory.advance(started.clock, by: duration.minutes(10))
   assert system.send(started.tabs, id("c5"), Add("t1", 2)) == Applied
   let later = timestamp.add(t0(), duration.minutes(70))
-  assert snapshot(started, "t1").timers
-    == [Timer("remind", later, "remind|t1", id("c5"), Armed)]
+  // Armed again by its command: the same timer, due later, a second
+  // instance.
+  assert snapshot(started, "t1").timers == [Timer("remind|t1", later, 2, Armed)]
   assert system.send(started.tabs, id("c6"), Close("t1")) == Applied
   let snapshot = snapshot(started, "t1")
-  assert snapshot.timers
-    == [Timer("remind", later, "remind|t1", id("c5"), Disarmed)]
+  assert snapshot.timers == [Timer("remind|t1", later, 2, Disarmed)]
   let closing = list.filter(snapshot.lines, fn(line) { line.cause == id("c6") })
   assert closing
     == [
@@ -322,6 +321,8 @@ pub fn a_timer_cannot_fire_in_another_partition_test() {
   let started = start()
   let assert NotWritten(Crashed(_)) =
     system.send(started.tabs, id("c1"), Stray("t1", "t2"))
+  let assert NotWritten(Crashed(_)) =
+    system.send(started.tabs, id("c2"), Unstray("t1", "t2"))
   assert snapshot(started, "t1") == memory.Snapshot([], [], [])
 }
 

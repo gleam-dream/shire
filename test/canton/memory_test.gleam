@@ -76,7 +76,7 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1")) == Ok(None)
       Commit(record: record("c1", WasApplied), lines: [line], timers: [
-        Arm(key: "remind", due:, body: "remind|t1", cause: contract.id("c1")),
+        Arm(command: "remind|t1", due:),
       ])
     })
   assert snapshot(backend)
@@ -84,13 +84,7 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
       recorded: [record("c1", WasApplied)],
       lines: [line],
       timers: [
-        Timer(
-          key: "remind",
-          due:,
-          body: "remind|t1",
-          cause: contract.id("c1"),
-          status: Armed,
-        ),
+        Timer(command: "remind|t1", due:, generation: 1, status: Armed),
       ],
     )
   let assert Ok(_) =
@@ -103,33 +97,36 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
     == [record("c1", WasApplied), record("c2", WasRefused("no"))]
 }
 
-pub fn arming_a_key_again_replaces_it_and_disarming_marks_it_test() {
+pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   let backend = memory.backend(memory.clock(at: start()))
   let early = timestamp.add(start(), duration.minutes(1))
   let late = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c1", WasApplied), lines: [], timers: [
-        Arm(key: "k", due: early, body: "a", cause: contract.id("c1")),
-        Disarm(key: "unknown"),
+        Arm(command: "a", due: early),
+        Arm(command: "b", due: early),
+        Disarm(command: "unknown"),
       ])
     })
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c2", WasApplied), lines: [], timers: [
-        Arm(key: "k", due: late, body: "b", cause: contract.id("c2")),
+        Arm(command: "a", due: late),
       ])
     })
+  // Two commands are two timers; the same command again is the same
+  // timer, armed a second time.
   assert snapshot(backend).timers
-    == [Timer("k", late, "b", contract.id("c2"), Armed)]
+    == [Timer("a", late, 2, Armed), Timer("b", early, 1, Armed)]
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c3", WasApplied), lines: [], timers: [
-        Disarm(key: "k"),
+        Disarm(command: "a"),
       ])
     })
   assert snapshot(backend).timers
-    == [Timer("k", late, "b", contract.id("c2"), Disarmed)]
+    == [Timer("a", late, 2, Disarmed), Timer("b", early, 1, Armed)]
 }
 
 pub fn a_rolled_back_turn_writes_nothing_test() {
@@ -300,39 +297,38 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     run(backend, fn(session) {
       assert session.timer("k") == Ok(None)
       Commit(record: record("c1", WasApplied), lines: [], timers: [
-        Arm(key: "k", due: soon, body: "a", cause: contract.id("c1")),
-        Arm(key: "j", due: later, body: "b", cause: contract.id("c1")),
-        Arm(key: "off", due: soon, body: "c", cause: contract.id("c1")),
-        Disarm(key: "off"),
+        Arm(command: "k", due: soon),
+        Arm(command: "j", due: later),
+        Arm(command: "off", due: soon),
+        Disarm(command: "off"),
       ])
     })
   let assert Ok([]) = backend.due(tabs(), start())
-  let k =
-    TimerId(of: tabs(), partition: t1(), key: "k", armed_by: contract.id("c1"))
+  let k = TimerId(of: tabs(), partition: t1(), command: "k", generation: 1)
   assert backend.due(tabs(), soon)
-    == Ok([backend.Due(timer: k, due: soon, body: "a", track: None)])
+    == Ok([backend.Due(timer: k, due: soon, track: None)])
   let assert Ok(_) =
     run(backend, fn(session) {
-      let assert Ok(Some(Timer(key: "k", status: Armed, ..))) =
+      let assert Ok(Some(Timer(command: "k", status: Armed, ..))) =
         session.timer("k")
       Rollback
     })
-  // Spent by another arming: nothing. By its own: it no longer fires.
-  let assert Ok(Nil) = backend.spend(TimerId(..k, armed_by: contract.id("c0")))
+  // Spent as another instance: nothing. As its own: it no longer fires.
+  let assert Ok(Nil) = backend.spend(TimerId(..k, generation: 2))
   let assert Ok([_]) = backend.due(tabs(), soon)
   let assert Ok(Nil) = backend.spend(k)
   let assert Ok([]) = backend.due(tabs(), soon)
   let assert Ok([j]) = backend.due(tabs(), later)
-  assert j.timer.key == "j"
+  assert j.timer.command == "j"
   assert snapshot(backend).timers
-    |> list.map(fn(timer) { #(timer.key, timer.status) })
+    |> list.map(fn(timer) { #(timer.command, timer.status) })
     == [#("j", Armed), #("k", Fired), #("off", Disarmed)]
 }
 
 pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   let backend = memory.backend(memory.clock(at: start()))
   let one = Deliver(Teller, line_id("t1", 1))
-  let two = Fire(TimerId(tabs(), t1(), "k", contract.id("c1")))
+  let two = Fire(TimerId(tabs(), t1(), "k", 1))
   let open = Track(1, 1, Some(start()), Some(work.Conflict), Open)
   let parked =
     Track(3, 3, None, Some(work.Conflict), Parked(work.Conflict, start()))

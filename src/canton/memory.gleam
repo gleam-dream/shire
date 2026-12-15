@@ -110,7 +110,7 @@ pub type Snapshot {
     recorded: List(Record),
     /// The outbox lines, in the order they were written.
     lines: List(Line),
-    /// The timer rows, in the order of their keys.
+    /// The timer rows, in the order of their commands.
     timers: List(Timer),
   )
 }
@@ -140,7 +140,7 @@ pub fn snapshot(
     lines: list.reverse(kept.lines)
       |> list.map(fn(stored) { backend.Line(stored.cause, stored.message) }),
     timers: dict.values(kept.timers)
-      |> list.sort(fn(a, b) { string.compare(a.key, b.key) }),
+      |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
   )
 }
 
@@ -484,8 +484,9 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             && timestamp.compare(timer.due, at) != order.Gt
           })
           |> list.map(fn(timer) {
-            let id = TimerId(context, partition, timer.key, timer.cause)
-            Due(id, timer.due, timer.body, track_of(state, Fire(id)))
+            let id =
+              TimerId(context, partition, timer.command, timer.generation)
+            Due(id, timer.due, track_of(state, Fire(id)))
           })
         })
         |> list.sort(fn(a, b) {
@@ -494,7 +495,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             contract.partition_text(a.timer.partition),
             contract.partition_text(b.timer.partition),
           ))
-          |> order.break_tie(string.compare(a.timer.key, b.timer.key))
+          |> order.break_tie(string.compare(a.timer.command, b.timer.command))
         })
       process.send(reply, due)
       actor.continue(state)
@@ -503,10 +504,14 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, Nil)
       let key = #(timer.of, timer.partition)
       let before = kept(state, key)
-      case dict.get(before.timers, timer.key) {
-        Ok(row) if row.status == Armed && row.cause == timer.armed_by -> {
+      case dict.get(before.timers, timer.command) {
+        Ok(row) if row.status == Armed && row.generation == timer.generation -> {
           let timers =
-            dict.insert(before.timers, timer.key, Timer(..row, status: Fired))
+            dict.insert(
+              before.timers,
+              timer.command,
+              Timer(..row, status: Fired),
+            )
           let kept = dict.insert(state.kept, key, Kept(..before, timers:))
           actor.continue(State(..state, kept:))
         }
@@ -585,11 +590,21 @@ fn change_timer(
   change: TimerChange,
 ) -> Dict(String, Timer) {
   case change {
-    backend.Arm(key, due, body, cause) ->
-      dict.insert(timers, key, Timer(key:, due:, body:, cause:, status: Armed))
-    backend.Disarm(key) ->
-      case dict.get(timers, key) {
-        Ok(timer) -> dict.insert(timers, key, Timer(..timer, status: Disarmed))
+    backend.Arm(command, due) -> {
+      let generation = case dict.get(timers, command) {
+        Ok(timer) -> timer.generation + 1
+        Error(Nil) -> 1
+      }
+      dict.insert(
+        timers,
+        command,
+        Timer(command:, due:, generation:, status: Armed),
+      )
+    }
+    backend.Disarm(command) ->
+      case dict.get(timers, command) {
+        Ok(timer) ->
+          dict.insert(timers, command, Timer(..timer, status: Disarmed))
         Error(Nil) -> timers
       }
   }

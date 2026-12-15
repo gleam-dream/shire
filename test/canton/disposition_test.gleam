@@ -375,29 +375,30 @@ pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
   assert taken(world, "t1") == [7]
 }
 
-/// Arm a timer in the tab `t1` directly, with the body given, due now.
-fn arm(world: World, key: String, body: String) -> Work {
-  let cause = contract.id("arm-" <> key)
+/// Arm a timer in the tab `t1` directly, firing the command written as
+/// given, due now.
+fn arm(world: World, command: String) -> Work {
+  let cause = contract.id("arm-" <> command)
   let assert Ok(_) =
     world.backend.turn(contract.name("tabs"), contract.partition("t1"), fn(_) {
       #(
         Commit(record: Record(cause, "d", WasApplied), lines: [], timers: [
-          Arm(key:, due: memory.now(world.clock), body:, cause:),
+          Arm(command:, due: memory.now(world.clock)),
         ]),
         dynamic.nil(),
       )
     })
-  Fire(TimerId(contract.name("tabs"), contract.partition("t1"), key, cause))
+  Fire(TimerId(contract.name("tabs"), contract.partition("t1"), command, 1))
 }
 
 pub fn timers_follow_the_same_rule_test() {
   let world = world(1, [])
   // A refused timer command parks at once.
-  let refused = arm(world, "again", "open|t1")
+  let refused = arm(world, "open|t1")
   assert system.perform(world.system, refused)
     == Parked(work.Refused("already-open"))
   // One that does not decode parks once its tries reach max_attempts.
-  let unreadable = arm(world, "garbage", "garbage")
+  let unreadable = arm(world, "garbage")
   let assert Parked(work.NotWritten(Undecodable(_))) =
     system.perform(world.system, unreadable)
   assert list.map(system.parked(world.system), fn(parked) { parked.work })

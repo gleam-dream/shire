@@ -4,7 +4,7 @@
 //// again later. Also what is recorded of the tries of each piece of work.
 
 import canton
-import canton/contract.{type Id, type Name, type Partition}
+import canton/contract.{type Name, type Partition}
 import gleam/option.{type Option}
 import gleam/time/timestamp.{type Timestamp}
 
@@ -32,10 +32,14 @@ pub type LineId {
   LineId(of: Name, partition: Partition, seq: Int)
 }
 
-/// A timer as armed once: `key` in `partition` of `of`, by the turn of the
-/// command `armed_by`. Arming the key again is another timer.
+/// A timer as armed once. A timer of `partition` of `of` is the command it
+/// fires, as its inbox's codec writes it: two timers of a partition are the
+/// same timer exactly when their written commands are equal. Each arming
+/// of a timer is its next instance, counted from 1: arming the command
+/// again, even after it fired or was disarmed, makes the instance after,
+/// and only the last instance armed can fire.
 pub type TimerId {
-  TimerId(of: Name, partition: Partition, key: String, armed_by: Id)
+  TimerId(of: Name, partition: Partition, command: String, generation: Int)
 }
 
 /// Why a try of a piece of work did not settle it.

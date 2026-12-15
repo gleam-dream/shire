@@ -13,10 +13,10 @@ pub type Effect(command) {
   Tell(to: Name, version: Int, partition: Partition, body: String)
   /// The same, with an answer owed back.
   Ask(to: Name, version: Int, partition: Partition, body: String)
-  /// Fire `command` in this partition after `after`, under `key`.
-  Arm(key: String, after: Duration, command: command)
-  /// Stop the timer under `key`.
-  Disarm(key: String)
+  /// Fire `command` in this partition after `after`.
+  Arm(after: Duration, command: command)
+  /// Stop the timer that fires `command`.
+  Disarm(command: command)
   /// Call the outside system `outside` with `body`.
   Call(outside: String, body: String)
 }

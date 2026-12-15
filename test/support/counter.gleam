@@ -116,7 +116,7 @@ fn decide(
     Count(tab, amount) ->
       Accept([Counted(amount)], [
         canton.announce(counted(name), #(tab, list.length(state.seen) + 1)),
-        canton.arm("summary", duration.hours(1), Summarize(tab)),
+        canton.arm(duration.hours(1), Summarize(tab)),
       ])
     // Nothing new since the last summary, as when the timer fires late.
     Summarize(_) ->

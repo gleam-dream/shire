@@ -29,6 +29,8 @@ pub type Command {
   Explode(tab: String)
   /// Arms a timer whose command belongs to another partition.
   Stray(tab: String, other: String)
+  /// Disarms a timer whose command belongs to another partition.
+  Unstray(tab: String, other: String)
 }
 
 pub type Change {
@@ -102,6 +104,7 @@ pub fn commands() -> Codec(Command) {
         Boom(tab) -> "boom|" <> tab
         Explode(tab) -> "explode|" <> tab
         Stray(tab, other) -> "stray|" <> tab <> "|" <> other
+        Unstray(tab, other) -> "unstray|" <> tab <> "|" <> other
       }
     },
     decode: fn(text) {
@@ -117,6 +120,7 @@ pub fn commands() -> Codec(Command) {
         ["boom", tab] -> Ok(Boom(tab))
         ["explode", tab] -> Ok(Explode(tab))
         ["stray", tab, other] -> Ok(Stray(tab, other))
+        ["unstray", tab, other] -> Ok(Unstray(tab, other))
         _ -> Error(DecodeError("not a command: " <> text))
       }
     },
@@ -170,20 +174,21 @@ pub fn decide(
       Accept([Added(amount)], [
         canton.tell(ledger.inbox(), name),
         canton.announce(added("tabs"), #(name, amount)),
-        canton.arm("remind", duration.hours(1), Remind(name)),
+        canton.arm(duration.hours(1), Remind(name)),
       ])
     Remind(_) -> Accept([], [])
     Close(_) if !tab.open -> Refuse(NotOpen)
     Close(name) ->
       Accept([Closed], [
-        canton.disarm("remind"),
+        canton.disarm(Remind(name)),
         canton.ask(ledger.inbox(), name),
         canton.call(printer(), tab.total),
       ])
     Boom(_) -> panic as "decide crashed"
     Explode(_) -> Accept([Exploded], [])
     Stray(_, other) ->
-      Accept([], [canton.arm("stray", duration.minutes(1), Remind(other))])
+      Accept([], [canton.arm(duration.minutes(1), Remind(other))])
+    Unstray(_, other) -> Accept([], [canton.disarm(Remind(other))])
   }
 }
 

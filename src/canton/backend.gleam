@@ -29,16 +29,18 @@
 //// delivered again: the receiver finds the id recorded and answers as
 //// the first time, without running anything, and 2 is written then. A
 //// crash during 2 is the same. Firing a timer is the same, with
-//// `spend` as 2; a timer's id is the timer's own.
+//// `spend` as 2; the id a timer fires under is its instance's own.
 ////
 //// ## On Postgres
 ////
 //// Each operation below says how a Postgres backend realises it, against
 //// these tables: `outbox(context, partition, seq, cause, message...)` with
 //// a primary key on `(context, partition, seq)`; `places(reader, context,
-//// partition, next)`; `timers(context, partition, key, due, body,
-//// armed_by, status)`; `tracks(work, tries, counted, retry_at, last,
-//// status, ...)`. A step that several copies may take at once claims its
+//// partition, next)`; `timers(context, partition, command, due,
+//// generation, status)` with a primary key on `(context, partition,
+//// command)`, where an arming is `INSERT ... ON CONFLICT DO UPDATE SET due
+//// = excluded.due, generation = timers.generation + 1, status =
+//// 'armed'`; `tracks(work, tries, counted, retry_at, last, status, ...)`. A step that several copies may take at once claims its
 //// row with `SELECT ... FOR UPDATE SKIP LOCKED` in its own transaction,
 //// so a second copy passes over that work instead of waiting on it.
 
@@ -103,13 +105,13 @@ pub type Backend {
     /// = $1 AND status = 'armed' AND due <= $2 ORDER BY due`. A copy firing
     /// one claims its row `FOR UPDATE SKIP LOCKED` first.
     due: fn(Name, Timestamp) -> Result(List(Due), Failure),
-    /// Mark the timer fired, if its key is still armed by the same arming;
+    /// Mark the timer fired, if this instance is still the armed one;
     /// otherwise do nothing. Its own transaction, after the fired turn
     /// committed.
     ///
     /// Postgres: `UPDATE timers SET status = 'fired' WHERE context = $1
-    /// AND partition = $2 AND key = $3 AND armed_by = $4 AND status =
-    /// 'armed'`.
+    /// AND partition = $2 AND command = $3 AND generation = $4 AND status
+    /// = 'armed'`.
     spend: fn(TimerId) -> Result(Nil, Failure),
     /// What is recorded of the tries of a piece of work, if anything.
     ///
@@ -143,7 +145,7 @@ pub type Session {
     native: Dynamic,
     /// What this partition recorded before under this id.
     recorded: fn(Id) -> Result(Option(Record), Failure),
-    /// This partition's timer row under a key, read in the turn.
+    /// This partition's timer row of a written command, read in the turn.
     timer: fn(String) -> Result(Option(Timer), Failure),
   )
 }
@@ -235,29 +237,26 @@ fn kinds_contain(
   }
 }
 
-/// A change a turn makes to its partition's timers.
+/// A change a turn makes to its partition's timers. A timer is named by
+/// the command it fires, as written by its inbox's codec.
 pub type TimerChange {
-  /// Arm `key` to fire `body`, an encoded command of the partition, at
-  /// `due`. Arming an armed key replaces it.
-  Arm(key: String, due: Timestamp, body: String, cause: Id)
-  /// Disarm `key`. Disarming a key that has no timer does nothing.
-  Disarm(key: String)
+  /// Arm the timer of `command` to fire at `due`: its next instance, whether
+  /// or not it was armed, fired or disarmed before.
+  Arm(command: String, due: Timestamp)
+  /// Disarm the timer of `command`. Disarming a command that has no timer
+  /// does nothing.
+  Disarm(command: String)
 }
 
-/// A timer row of a partition.
+/// A timer row of a partition: the command it fires, when, its last
+/// instance (the number of times it was armed), and whether it will fire.
 pub type Timer {
-  Timer(
-    key: String,
-    due: Timestamp,
-    body: String,
-    cause: Id,
-    status: TimerStatus,
-  )
+  Timer(command: String, due: Timestamp, generation: Int, status: TimerStatus)
 }
 
 /// A due timer, offered to fire, and what is recorded of its firing.
 pub type Due {
-  Due(timer: TimerId, due: Timestamp, body: String, track: Option(Track))
+  Due(timer: TimerId, due: Timestamp, track: Option(Track))
 }
 
 /// Whether a timer will fire.
