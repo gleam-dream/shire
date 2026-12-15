@@ -85,13 +85,7 @@ pub fn answers() -> Codec(Answer) {
 }
 
 pub fn hold_ended() -> Topic(String) {
-  contract.topic(
-    of: name(),
-    kind: "hold-ended",
-    version: 1,
-    codec: text(),
-    about: contract.partition,
-  )
+  contract.topic(of: name(), kind: "hold-ended", version: 1, codec: text())
 }
 
 pub fn commands() -> Codec(Command) {

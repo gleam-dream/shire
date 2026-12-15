@@ -62,7 +62,6 @@ pub fn announce(topic: Topic(fact), fact: fact) -> Effect(command) {
     of: contract.topic_name(topic),
     kind: contract.topic_kind(topic),
     version: contract.topic_version(topic),
-    about: contract.topic_about(topic)(fact),
     body: contract.topic_codec(topic).encode(fact),
   ))
 }

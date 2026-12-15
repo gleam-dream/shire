@@ -142,6 +142,5 @@ pub fn unreadable(source: String) -> Topic(#(String, Int)) {
     codec: Codec(..contract.topic_codec(readable), decode: fn(text) {
       Error(DecodeError("cannot read: " <> text))
     }),
-    about: contract.topic_about(readable),
   )
 }

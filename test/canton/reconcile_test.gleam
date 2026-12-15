@@ -72,7 +72,7 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, tabs) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let counted = rig.storage(rig, counter.initial())
   let unreadable_bad =
@@ -428,7 +428,7 @@ pub fn a_line_nobody_reads_is_found_test() {
   // A system with a reader named "nowhere" told it, then started again
   // without it.
   let #(plan, with_nowhere) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let plan = ledger.joins_as(plan, "nowhere", rig.storage(rig, []))

@@ -78,7 +78,6 @@ pub fn ended() -> Topic(Ended) {
     kind: "charge-ended",
     version: 1,
     codec: rig.term(),
-    about: fn(ended: Ended) { contract.partition(ended.customer) },
   )
 }
 

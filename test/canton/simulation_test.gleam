@@ -115,7 +115,7 @@ pub fn check(name: String, build: fn(Backend) -> Scenario(Origin)) -> Nil {
 
 pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let #(plan, east) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(meter.definition("east", memory.storage(meter.initial())))
   let #(plan, west) =
     system.add(plan, meter.definition("west", memory.storage(meter.initial())))
@@ -297,7 +297,7 @@ pub fn checkout_build(backend: Backend) -> Scenario(Origin) {
 /// The checkout scenario, and its checkout context.
 pub fn checkout_scenario(backend: Backend) {
   let #(plan, out) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(checkout.definition(memory.storage(checkout.initial())))
   let #(plan, held) =
     system.add(plan, holds.definition(memory.storage(holds.initial())))
@@ -444,7 +444,7 @@ fn model(id: contract.Id, subject: String) {
 
 pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(approval.definition(memory.storage(approval.initial())))
   let plan = system.performs(plan, approval.model(), with: model)
   let started = start(plan, backend)
@@ -502,7 +502,7 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   )
   |> simulation.expect_parked(fn(parked) {
     case parked.work {
-      work.Perform(_) -> True
+      work.Call(_) -> True
       _ -> False
     }
   })
@@ -527,7 +527,7 @@ pub fn chain_on(rig: Rig) -> fn(Backend) -> Scenario(Origin) {
 
 fn chain_scenario(rig: Rig, backend: Backend) -> Scenario(Origin) {
   let #(plan, a) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(chain.a(chain.storage(rig)))
   let #(plan, b) = system.add(plan, chain.b(chain.storage(rig)))
   let #(plan, c) = system.add(plan, chain.c(chain.storage(rig)))
@@ -627,7 +627,7 @@ pub fn a_scenario_runs_the_same_on_postgres_test() {
 
 pub fn hot_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, north) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(meter.definition("north", memory.storage(meter.initial())))
   let #(plan, south) =
     system.add(plan, meter.definition("south", memory.storage(meter.initial())))

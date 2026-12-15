@@ -74,7 +74,6 @@ pub fn hopped() -> Topic(Link) {
     kind: "hopped",
     version: 1,
     codec: link(),
-    about: fn(link: Link) { contract.partition(link.chain) },
   )
 }
 

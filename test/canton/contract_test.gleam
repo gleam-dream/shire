@@ -66,19 +66,17 @@ pub fn a_codec_decodes_with_a_typed_error_test() {
   assert codec.decode("x") |> result.is_ok
 }
 
-pub fn a_topic_names_the_partition_a_fact_is_about_test() {
+pub fn a_topic_names_its_owner_kind_and_version_test() {
   let topic =
     contract.topic(
       of: contract.name("tabs"),
       kind: "added",
       version: 1,
       codec: command_codec(),
-      about: key,
     )
   assert contract.topic_kind(topic) == "added"
   assert contract.topic_version(topic) == 1
   assert contract.topic_name(topic) == contract.name("tabs")
-  assert contract.topic_about(topic)(Add("t2", 1)) == contract.partition("t2")
 }
 
 pub fn an_id_is_read_back_from_its_key_test() {

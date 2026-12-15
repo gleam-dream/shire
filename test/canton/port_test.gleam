@@ -255,7 +255,7 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
 // The port's reading side: line numbers, places, due timers and tracks.
 
 fn fact(kind: String, body: String) -> backend.Message {
-  backend.Fact(of: tabs(), kind:, version: 1, about: t1(), body:)
+  backend.Fact(of: tabs(), kind:, version: 1, body:)
 }
 
 fn commit_lines(

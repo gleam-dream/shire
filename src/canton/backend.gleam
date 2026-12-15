@@ -294,7 +294,7 @@ pub type Reading {
 /// handle's codec.
 pub type Message {
   /// A fact of `of`'s topic `kind`, at `version`, about `about`.
-  Fact(of: Name, kind: String, version: Int, about: Partition, body: String)
+  Fact(of: Name, kind: String, version: Int, body: String)
   /// A command for `partition` of the context `to`, at inbox `version`.
   Tell(to: Name, version: Int, partition: Partition, body: String)
   /// The same, with an answer owed back to the line's partition.
@@ -324,7 +324,7 @@ pub fn reads(reading: Reading, message: Message) -> Bool {
 /// delivering it otherwise.
 pub fn work_of(reader: Name, line: Stored) -> Work {
   case line.message {
-    Call(..) -> work.Perform(line.id)
+    Call(..) -> work.Call(line.id)
     _ -> work.Deliver(reader, line.id)
   }
 }

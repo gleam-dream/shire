@@ -78,7 +78,6 @@ pub fn added(name: String) -> Topic(#(String, Int)) {
         }
       },
     ),
-    about: fn(fact: #(String, Int)) { contract.partition(fact.0) },
   )
 }
 

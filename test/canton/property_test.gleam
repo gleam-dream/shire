@@ -86,7 +86,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
     let backend =
       rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
     let #(plan, handle) =
-      system.system(origins: origin.codec())
+      system.plan(origins: origin.codec())
       |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
     let plan = ledger.joins(plan, rig.storage(rig, []))
     let assert Ok(system) = system.start(plan, on: backend)

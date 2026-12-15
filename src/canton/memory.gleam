@@ -12,8 +12,8 @@ import canton/backend.{
 import canton/contract.{type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/work.{
-  type LineId, type TimerId, type Track, type Work, Deliver, Fire, LineId, Open,
-  Perform, TimerId,
+  type LineId, type TimerId, type Track, type Work, Call, Deliver, Fire, LineId,
+  Open, TimerId,
 }
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -552,7 +552,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, Nil)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
-        Perform(call) -> move_place(state, call.of, call)
+        Call(call) -> move_place(state, call.of, call)
         Fire(timer) -> spend_timer(state, timer)
       }
       let state = case work, owed {

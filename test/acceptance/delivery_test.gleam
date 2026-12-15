@@ -122,9 +122,9 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
 pub fn a_fact_parked_holds_the_later_lines_behind_it_test() {
   use rig <- rig.each
   let s = app.new(rig)
-  let assert backend.Fact(of:, kind:, version:, about:, ..) =
+  let assert backend.Fact(of:, kind:, version:, ..) =
     app.issued_line(order_fact("i1", 35))
-  let unreadable = backend.Fact(of:, kind:, version:, about:, body: "garbage")
+  let unreadable = backend.Fact(of:, kind:, version:, body: "garbage")
   app.inject(s, order.name(), "i1", "unreadable", [unreadable], [])
   settle_for(s, 4)
   app.say_issued(s, "again", order_fact("i1", 35))

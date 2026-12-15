@@ -22,11 +22,11 @@ pub type Work {
   /// it: a fact it hears, or a line addressed to it. Each context keeps its
   /// own place in each source partition, and reads its lines in order.
   Deliver(reader: Name, line: LineId)
-  /// Perform the call of an outside system written as the line `call`, and
+  /// Make the call of an outside system written as the line `call`, and
   /// deliver its result to the partition that called. The calling context
   /// reads its own calls, in its partition's order, like the lines
   /// addressed to it.
-  Perform(call: LineId)
+  Call(call: LineId)
   /// Fire the timer `timer` in its partition.
   Fire(timer: TimerId)
 }

@@ -407,10 +407,10 @@ fn effects_written(
       Ok(#([Line(cause: id, message:), ..lines], timers))
     }
     case effect {
-      effect.Announce(of, _, _, _, _) if of != rules.name ->
+      effect.Announce(of, _, _, _) if of != rules.name ->
         Error(Crashed(topic_of_another_context))
-      effect.Announce(of, kind, version, about, body) ->
-        line(backend.Fact(of:, kind:, version:, about:, body:))
+      effect.Announce(of, kind, version, body) ->
+        line(backend.Fact(of:, kind:, version:, body:))
       effect.Tell(to, version, partition, body) ->
         case list.contains(directory, #(to, version)) {
           False -> Error(Crashed(not_in_the_system(to, version)))

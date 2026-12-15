@@ -67,7 +67,7 @@ fn tabs_on(
   storage: Storage(Tab, Command, Change),
 ) -> Context(Tab, Command, Nil, Refusal, Origin) {
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> with_ledger
     |> system.add(tabs.definition("tabs", storage))
   let assert Ok(started) = system.start(plan, on: backend)
@@ -170,7 +170,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   use pool <- rig.on_postgres()
   let schema = rig.fresh_schema("tabs")
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> with_ledger
     |> system.add(tabs.definition("tabs", document()))
   let backend = on(pool, [store(pool, schema)])
@@ -358,7 +358,7 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
   let backend = on(pool, [store(rig.dead_pool(), schema)])
   // The context's tables cannot even be checked.
   let #(plan, _) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", document()))
   let assert Error([system.StoreUnavailable(context: _, reason: _)]) =
     system.start(plan, on: backend)
@@ -451,7 +451,6 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                         of: contract.name("tabs"),
                         kind: "filled",
                         version: 1,
-                        about: contract.partition(key),
                         body: "",
                       ),
                     ),
@@ -491,7 +490,7 @@ pub fn a_system_starting_while_connections_drop_says_so_test() {
   let dropping = rig.pool_on(port, user: "canton", size: 1)
   proxy_arm(arm, Dropping)
   let #(plan, _) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", document()))
   let assert Error([system.StoreUnavailable(context:, reason: _)]) =
     system.start(plan, on: on(pool, [store(dropping, schema)]))
@@ -650,7 +649,7 @@ fn through_roles(
     )
   let assert Ok(backend) = backend
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> with_ledger
     |> system.add(tabs.definition("tabs", document()))
   let #(plan, picky_handle) =

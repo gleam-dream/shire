@@ -79,13 +79,7 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 }
 
 pub fn ended() -> Topic(Ended) {
-  contract.topic(
-    of: name(),
-    kind: "hold-ended",
-    version: 1,
-    codec: rig.term(),
-    about: fn(ended: Ended) { contract.partition(ended.customer) },
-  )
+  contract.topic(of: name(), kind: "hold-ended", version: 1, codec: rig.term())
 }
 
 pub fn initial() -> State {

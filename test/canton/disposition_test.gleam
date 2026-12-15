@@ -48,7 +48,7 @@ type Plan {
 
 fn plan(rig: Rig) -> Plan {
   let #(plan, tabs) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter) =
     system.add(

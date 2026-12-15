@@ -82,7 +82,6 @@ pub fn overdue() -> Topic(String) {
     kind: "overdue",
     version: 1,
     codec: codecs.text(),
-    about: contract.partition,
   )
 }
 

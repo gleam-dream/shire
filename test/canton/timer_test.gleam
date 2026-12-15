@@ -46,7 +46,7 @@ fn world(rig: Rig) -> World {
 
 fn world_on(rig: Rig, backend: backend.Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
@@ -228,7 +228,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)

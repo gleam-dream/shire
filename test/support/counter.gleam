@@ -49,7 +49,6 @@ pub fn counted(name: String) -> Topic(#(String, Int)) {
     kind: "counted",
     version: 1,
     codec: pair(),
-    about: fn(fact: #(String, Int)) { contract.partition(fact.0) },
   )
 }
 

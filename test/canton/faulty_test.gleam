@@ -11,7 +11,7 @@ import canton/simulation.{
   LoseCommit, LoseReply, PerformTwice, RefuseTurn,
 }
 import canton/system.{type Context, type System, Settled, StoreFailed}
-import canton/work.{Deliver, LineId, Perform}
+import canton/work.{Call, Deliver, LineId}
 import gleam/erlang/process
 import gleam/list
 import gleam/option
@@ -55,7 +55,7 @@ fn world() -> World {
   let #(wrapped, faulty) = simulation.faulty(inner)
   let mailed = process.new_subject()
   let #(plan, tabs) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", memory.storage(tabs.initial())))
   let #(plan, counter) =
     system.add(
@@ -247,8 +247,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let call =
-    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [AnswerUncertain])
   assert system.perform(world.system, call) == Settled
   assert mailed(world) == 1
@@ -261,8 +260,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       notices.Send("n2", "hi"),
     )
     == Applied(Nil)
-  let call =
-    Perform(LineId(contract.name("notices"), contract.partition("n2"), 1))
+  let call = Call(LineId(contract.name("notices"), contract.partition("n2"), 1))
   simulation.inject(world.faulty, [PerformTwice])
   assert system.perform(world.system, call) == Settled
   assert mailed(world) == 2
@@ -280,8 +278,7 @@ pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let call =
-    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [CrashAfterPerforming])
   let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
     system.perform(world.system, call)

@@ -288,7 +288,7 @@ fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
 pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
   system.around_calls(system, fn(_outside, call, perform) {
     let inner = faulty.inner
-    let id = system.id_of(work.Perform(call))
+    let id = system.id_of(work.Call(call))
     case inner.recorded(call.of, call.partition, id) {
       Ok(Some(_)) -> {
         let hand = cell_get(faulty.cell)
@@ -296,7 +296,7 @@ pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
       }
       _ -> Nil
     }
-    let uncounted = case inner.track(work.Perform(call)) {
+    let uncounted = case inner.track(work.Call(call)) {
       Ok(Some(track)) -> track.counted == 0
       _ -> True
     }

@@ -86,7 +86,7 @@ fn counter(pool, schema) {
   let decider =
     Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(
       canton.context(
         decider:,

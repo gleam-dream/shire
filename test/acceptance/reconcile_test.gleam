@@ -173,7 +173,6 @@ pub fn a_fact_of_an_undeclared_kind_is_caught_test() {
       of: ledger.name(),
       kind: "refunded",
       version: 1,
-      about: contract.partition("cu"),
       body: "anything",
     )
   app.inject(s, ledger.name(), "cu", "undeclared", [fact], [])

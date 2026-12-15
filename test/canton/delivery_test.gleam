@@ -41,7 +41,7 @@ fn t0() {
 /// tabs, a counter and a picky listener, both hearing what tabs added.
 fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
@@ -136,7 +136,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   let _ = listing.settle(first.system)
   // A second system on the same backend, with one more listener.
   let #(plan, _) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, late_handle) =
@@ -167,10 +167,9 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
       kind: "added",
       version: 2,
       codec: contract.topic_codec(tabs.added("tabs")),
-      about: contract.topic_about(tabs.added("tabs")),
     )
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, _) =
@@ -197,7 +196,7 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, _) =
@@ -268,7 +267,7 @@ pub fn a_fact_a_listener_ignores_settles_with_no_turn_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, big_handle) =

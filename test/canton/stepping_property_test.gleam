@@ -96,7 +96,7 @@ fn mailer(
 fn world(rig: Rig) -> World {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, tabs) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter) =
     system.add(
@@ -356,5 +356,5 @@ pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
   })
   assert list.contains(notices, Ok(notices.Sent("receipt:hello")))
   assert list.contains(notices, Ok(notices.Unsure("no reply")))
-  assert list.any(parked, string.starts_with(_, "Perform("))
+  assert list.any(parked, string.starts_with(_, "Call("))
 }

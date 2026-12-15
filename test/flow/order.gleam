@@ -197,13 +197,7 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 }
 
 pub fn issued() -> Topic(IssuedFact) {
-  contract.topic(
-    of: name(),
-    kind: "issued",
-    version: 1,
-    codec: rig.term(),
-    about: fn(fact: IssuedFact) { contract.partition(fact.order) },
-  )
+  contract.topic(of: name(), kind: "issued", version: 1, codec: rig.term())
 }
 
 /// Above this, a person decides.

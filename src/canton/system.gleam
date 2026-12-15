@@ -37,8 +37,8 @@ import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
-  Fire, Perform, TimerId, Track,
+  type LineId, type Root, type TimerId, type Track, type Why, type Work, Call,
+  Deliver, Fire, TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -319,7 +319,7 @@ pub type GetError {
 
 /// A plan with no context yet, whose direct commands are sent with
 /// origins written with `origins`.
-pub fn system(origins origins: Codec(origin)) -> Plan(origin) {
+pub fn plan(origins origins: Codec(origin)) -> Plan(origin) {
   Plan(members: [], performers: [], origins:)
 }
 
@@ -933,7 +933,7 @@ pub fn id_of(work: Work) -> Id {
         partition: line.partition,
         seq: line.seq,
       )
-    Perform(call) ->
+    Call(call) ->
       contract.call_id(of: call.of, partition: call.partition, seq: call.seq)
     Fire(TimerId(of:, partition:, command:, generation:)) ->
       contract.firing_id(of:, partition:, command:, generation:)
@@ -1021,7 +1021,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
         Ok([Head(line: stored, track:)]) if stored.id == line -> {
           use <- bool.guard(!offered(track, now), Stale)
           let answer = case stored.message {
-            backend.Fact(of:, kind:, version:, body:, ..) ->
+            backend.Fact(of:, kind:, version:, body:) ->
               Ok(#(
                 member.hear(
                   on(system),
@@ -1090,7 +1090,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
         Ok(_) -> Stale
       }
     }
-    Perform(call) -> {
+    Call(call) -> {
       use member <- found(member(system, call.of))
       let heads =
         system.backend.heads(reading(member, call.of), Some(call.partition))
@@ -1466,7 +1466,7 @@ fn typed_why(
 fn runs_in(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Perform(call) -> call.of
+    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -1517,7 +1517,7 @@ pub fn skip(
           )
         Ok(_) -> Ok(None)
       }
-    Perform(_) | Fire(_) -> Ok(None)
+    Call(_) | Fire(_) -> Ok(None)
   })
   let at = system.backend.now()
   system.backend.pass_over(
@@ -1976,7 +1976,7 @@ fn outcome(
     Some(Track(status: work.Skipped(..), ..)) -> Ok(None)
     _ -> {
       let partition = case line.message {
-        backend.Fact(of:, kind:, version:, body:, ..) ->
+        backend.Fact(of:, kind:, version:, body:) ->
           reader.heard_in(Fact(of, kind, version), body)
         backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
           Ok(Some(partition))

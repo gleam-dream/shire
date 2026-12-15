@@ -59,7 +59,7 @@ type World {
 
 fn plan(rig: Rig) -> Plan {
   let #(plan, orders) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(orders.definition(rig.storage(rig, orders.initial())))
   let #(plan, holds) =
     system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
@@ -240,7 +240,7 @@ pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(orders.deaf(rig.storage(rig, orders.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
@@ -333,7 +333,7 @@ pub fn an_ask_of_a_context_not_in_the_system_is_refused_in_the_askers_turn_test(
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(orders.definition(rig.storage(rig, orders.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(alone) = system.get(started, handle)
@@ -354,7 +354,7 @@ pub fn an_ask_whose_receiver_left_the_plan_is_unrouted_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(orders.definition(rig.storage(rig, orders.initial())))
   let #(with_holds, _) =
     system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
@@ -528,7 +528,7 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, orders_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(orders.misrouted(rig.storage(rig, orders.initial())))
   let #(plan, holds_handle) =
     system.add(plan, holds.definition(rig.storage(rig, holds.initial())))

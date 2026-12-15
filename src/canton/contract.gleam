@@ -313,25 +313,19 @@ pub type Reply(answer, refusal) {
 
 /// A kind of fact a context announces.
 pub opaque type Topic(fact) {
-  Topic(
-    of: Name,
-    kind: String,
-    version: Int,
-    codec: Codec(fact),
-    about: fn(fact) -> Partition,
-  )
+  Topic(of: Name, kind: String, version: Int, codec: Codec(fact))
 }
 
 /// The facts of `kind` the context `of` announces, at `version`, written
-/// with `codec`, each about the partition `about` names.
+/// with `codec`. A fact's line is in the outbox of the partition whose turn
+/// announced it: that is the partition it comes from.
 pub fn topic(
   of of: Name,
   kind kind: String,
   version version: Int,
   codec codec: Codec(fact),
-  about about: fn(fact) -> Partition,
 ) -> Topic(fact) {
-  Topic(of:, kind:, version:, codec:, about:)
+  Topic(of:, kind:, version:, codec:)
 }
 
 /// Internal: the context that announces a topic.
@@ -355,12 +349,6 @@ pub fn topic_version(topic: Topic(fact)) -> Int {
 /// The codec of a topic's facts: what its lines are written with.
 pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
   topic.codec
-}
-
-/// Internal: the partition each fact of a topic is about.
-@internal
-pub fn topic_about(topic: Topic(fact)) -> fn(fact) -> Partition {
-  topic.about
 }
 
 /// A system outside the library that a context calls with an `input` and

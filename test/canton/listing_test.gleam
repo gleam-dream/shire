@@ -27,7 +27,7 @@ fn down(rig: Rig) -> system.System(Origin) {
 
 fn start(rig: Rig, backend: Backend) -> system.System(Origin) {
   let #(plan, _) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, _) =
     system.add(

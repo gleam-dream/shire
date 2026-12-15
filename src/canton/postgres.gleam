@@ -72,8 +72,8 @@ import canton/backend.{
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type LineId, type Root, type Track, type Why, type Work, Deliver, Fire, LineId,
-  Perform, Root, TimerId, Track,
+  type LineId, type Root, type Track, type Why, type Work, Call, Deliver, Fire,
+  LineId, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -324,7 +324,7 @@ fn running(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
 fn owner(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Perform(call) -> call.of
+    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -406,7 +406,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   name text,
   topic text,
   version integer,
-  about text,
+  to_partition text,
   ask_seq bigint,
   outside text,
   reply text CHECK (reply IN ('answered', 'refused', 'passed-over')),
@@ -738,7 +738,7 @@ fn write_record(
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
-          <> " (partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root) VALUES "
+          <> " (partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root) VALUES "
           <> string.join(list.map(rows, fn(row) { row.0 }), ", "),
         list.flatten([
           record_values,
@@ -755,7 +755,7 @@ fn write_record(
 }
 
 /// The values of a line's row after its partition: seq, cause, kind,
-/// addressee, name, topic, version, about, ask_seq, outside, reply, body,
+/// addressee, name, topic, version, to_partition, ask_seq, outside, reply, body,
 /// root.
 fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
   let text = fn(value) { pog.nullable(pog.text, value) }
@@ -766,19 +766,19 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     name,
     topic,
     version,
-    about,
+    to_partition,
     ask_seq,
     reply,
     outside,
     body,
   ) = case line.message {
-    backend.Fact(of:, kind:, version:, about:, body:) -> #(
+    backend.Fact(of:, kind:, version:, body:) -> #(
       "fact",
       None,
       Some(contract.name_text(of)),
       Some(kind),
       Some(version),
-      Some(contract.partition_text(about)),
+      None,
       None,
       None,
       None,
@@ -851,7 +851,7 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     text(name),
     text(topic),
     int(version),
-    text(about),
+    text(to_partition),
     int(ask_seq),
     text(outside),
     pog.nullable(pog.text, reply),
@@ -1021,7 +1021,7 @@ fn timer_decoder() -> Decoder(Timer) {
 // Lines.
 
 const line_columns =
-  "partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root"
+  "partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root"
 
 /// A line of `source`'s outbox, from its columns (`line_columns`).
 fn line_decoder(source: Name) -> Decoder(Stored) {
@@ -1033,22 +1033,24 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   use name <- decode.field(5, decode.optional(decode.string))
   use topic <- decode.field(6, decode.optional(decode.string))
   use version <- decode.field(7, decode.optional(decode.int))
-  use about <- decode.field(8, decode.optional(decode.string))
+  use to_partition <- decode.field(8, decode.optional(decode.string))
   use ask_seq <- decode.field(9, decode.optional(decode.int))
   use outside <- decode.field(10, decode.optional(decode.string))
   use reply <- decode.field(11, decode.optional(decode.string))
   use body <- decode.field(12, decode.string)
   use root <- decode.field(13, decode.string)
   let id = LineId(of: source, partition: contract.partition(partition), seq:)
-  let message = case kind, addressee, name, topic, version, about, ask_seq {
-    "fact", _, Some(of), Some(topic), Some(version), Some(about), _ ->
-      Ok(backend.Fact(
-        of: contract.name(of),
-        kind: topic,
-        version:,
-        about: contract.partition(about),
-        body:,
-      ))
+  let message = case
+    kind,
+    addressee,
+    name,
+    topic,
+    version,
+    to_partition,
+    ask_seq
+  {
+    "fact", _, Some(of), Some(topic), Some(version), None, _ ->
+      Ok(backend.Fact(of: contract.name(of), kind: topic, version:, body:))
     "tell", Some(to), _, _, Some(version), Some(partition), _ ->
       Ok(backend.Tell(
         to: contract.name(to),
@@ -1522,7 +1524,7 @@ fn pass_over(
 ) -> Result(Nil, Failure) {
   let passing = case work {
     Deliver(_, line) -> move_place(line)
-    Perform(call) -> move_place(call)
+    Call(call) -> move_place(call)
     Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
   }
   let done =
@@ -1573,7 +1575,7 @@ fn write_owed(
     <> table(store.schema, "canton_partitions")
     <> " SET written = $2 WHERE partition = $1) INSERT INTO "
     <> table(store.schema, "canton_outbox")
-    <> " (partition, seq, cause, kind, addressee, name, topic, version, about, ask_seq, outside, reply, body, root) VALUES ($1, "
+    <> " (partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root) VALUES ($1, "
     <> string.join(placeholders, ", ")
     <> ")"
   list.fold([pog.text(partition), ..values], pog.query(sql), pog.parameter)
@@ -1633,9 +1635,9 @@ fn work_key(work: Work) -> String {
         contract.partition_text(line.partition),
         int.to_string(line.seq),
       ])
-    Perform(call) ->
+    Call(call) ->
       fields([
-        "perform",
+        "call",
         contract.name_text(call.of),
         contract.partition_text(call.partition),
         int.to_string(call.seq),
@@ -1661,9 +1663,9 @@ fn work_from_key(key: String) -> Result(Work, Nil) {
         LineId(contract.name(of), contract.partition(partition), seq),
       )
     }
-    ["perform", of, partition, seq] -> {
+    ["call", of, partition, seq] -> {
       use seq <- result.map(int.parse(seq))
-      Perform(LineId(contract.name(of), contract.partition(partition), seq))
+      Call(LineId(contract.name(of), contract.partition(partition), seq))
     }
     ["fire", of, partition, command, generation] -> {
       use generation <- result.map(int.parse(generation))

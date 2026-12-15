@@ -145,7 +145,7 @@ pub fn plan_issuing(
     Result(outside.Issued, contract.Uncertain),
 ) -> #(Plan(Origin), Handles) {
   let #(plan, orders) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(
       order.definition(switch.wrap(
         rig.storage(rig, order.initial()),
@@ -625,7 +625,7 @@ pub fn parked(app: App, at: String) -> List(system.ParkedWork(String)) {
 pub fn reader(work: work.Work) -> contract.Name {
   case work {
     work.Deliver(reader, _) -> reader
-    work.Perform(call) -> call.of
+    work.Call(call) -> call.of
     work.Fire(timer) -> timer.of
   }
 }
@@ -673,7 +673,6 @@ pub fn issued_line(fact: order.IssuedFact) -> backend.Message {
     of: order.name(),
     kind: contract.topic_kind(topic),
     version: contract.topic_version(topic),
-    about: contract.partition(fact.order),
     body: contract.topic_codec(topic).encode(fact),
   )
 }

@@ -43,7 +43,7 @@ fn start_with(rig: Rig, storage: Storage(Tab, Command, Change)) -> Started {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", storage))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let assert Ok(system) = system.start(plan, on: backend)
@@ -268,7 +268,6 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
           of: contract.name("tabs"),
           kind: "added",
           version: 1,
-          about: t1(),
           body: "t1|5",
         ),
       ),
@@ -322,7 +321,7 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
@@ -354,7 +353,7 @@ pub fn a_command_sent_answers_what_an_asker_would_hear_test() {
   // typed answer, and no line is written for an answer nobody asked for.
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
@@ -430,7 +429,7 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, a) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("a", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, b) =
@@ -453,7 +452,7 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
   // another name, that topic is not this context's to announce.
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("elsewhere", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let assert Ok(started) = system.start(plan, on: backend)
@@ -482,7 +481,7 @@ pub fn the_answer_sees_the_state_the_changes_lead_to_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(numbers.definition(rig.storage(rig, numbers.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(numbers) = system.get(system, handle)

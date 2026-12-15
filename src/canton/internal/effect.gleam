@@ -8,7 +8,7 @@ import gleam/time/duration.{type Duration}
 /// One effect a decision asks for.
 pub type Effect(command) {
   /// A fact of the topic `kind` (at `version`) of `of`, about `about`.
-  Announce(of: Name, kind: String, version: Int, about: Partition, body: String)
+  Announce(of: Name, kind: String, version: Int, body: String)
   /// A command for `partition` of the context `to`, at inbox `version`.
   Tell(to: Name, version: Int, partition: Partition, body: String)
   /// The same, with an answer owed back.

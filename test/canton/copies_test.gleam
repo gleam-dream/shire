@@ -12,7 +12,7 @@ import canton/backend.{type Backend, Backend}
 import canton/contract
 import canton/memory
 import canton/system.{type System, Retrying, Settled, Stale}
-import canton/work.{type Work, Deliver, LineId, Perform, Track}
+import canton/work.{type Work, Call, Deliver, LineId, Track}
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -35,7 +35,7 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter_handle) =
     system.add(
@@ -113,7 +113,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
   let backend =
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(ledger.definition(rig.storage(rig, [])))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ledger) = system.get(started, handle)
@@ -256,7 +256,7 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   let backend =
     racing(rig.backend(rig, clock), "counter", turns, advance, hold())
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   let #(plan, counter_handle) =
@@ -302,7 +302,7 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
   let calls = count_new()
   let performing = hold()
   let #(plan, notices_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(notices.definition(rig.storage(rig, notices.initial())))
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
@@ -321,8 +321,7 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let work =
-    Perform(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let work = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   assert listing.pending(one) == [work]
   // Copy one is held inside the mailer; copy two, finding no result
   // recorded, calls the mailer too, and its result applies.
@@ -341,7 +340,7 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let backend =
     racing(rig.backend(rig, clock), "mirror", count_new(), hold(), keep_track)
   let #(plan, tabs_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   // The mirror hears what tabs added, as its own additions to a tab it

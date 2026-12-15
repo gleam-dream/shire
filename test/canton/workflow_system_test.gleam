@@ -10,7 +10,7 @@ import canton/backend.{type Timer, Armed, Disarmed}
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Settled, Stale}
-import canton/work.{type Work, Fire, Perform}
+import canton/work.{type Work, Call, Fire}
 import canton/workflow.{type Run, Ended, Run, Waiting}
 import gleam/list
 import gleam/time/duration.{type Duration}
@@ -61,7 +61,7 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
   let #(plan, approval_handle) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(approval.definition(rig.storage(rig, approval.initial())))
   let #(plan, checkout_handle) =
     system.add(plan, checkout.definition(rig.storage(rig, checkout.initial())))
@@ -213,7 +213,7 @@ fn is_fire(work: Work) -> Bool {
 
 fn is_call(work: Work) -> Bool {
   case work {
-    Perform(_) -> True
+    Call(_) -> True
     _ -> False
   }
 }

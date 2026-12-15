@@ -144,7 +144,7 @@ fn empty() -> Tally {
 /// The work of one partition, as a driver can tell it apart.
 fn partition_of(one: work.Work) -> String {
   case one {
-    work.Deliver(_, line) | work.Perform(line) ->
+    work.Deliver(_, line) | work.Call(line) ->
       contract.name_text(line.of)
       <> "/"
       <> contract.partition_text(line.partition)
@@ -399,7 +399,6 @@ fn counted() {
     kind: "counted",
     version: 1,
     codec: rig.term(),
-    about: fn(c: #(String, Int)) { contract.partition(c.0) },
   )
 }
 
@@ -461,7 +460,7 @@ fn counters(pool, listeners: Int, clock: memory.Clock) {
     })
   let assert Ok(backend) = postgres.backend(stores, fn() { memory.now(clock) })
   let #(plan, src) =
-    system.system(origins: origin.codec()) |> system.add(source(document, True))
+    system.plan(origins: origin.codec()) |> system.add(source(document, True))
   let plan =
     list.fold(upto(listeners), plan, fn(plan, i) {
       system.add(plan, listener("l" <> int.to_string(i), document)).0
@@ -493,7 +492,6 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
               False -> "other"
             },
             version: 1,
-            about: contract.partition(key),
             body: rig.term().encode(#(key, n)),
           )
         let id = contract.id("fill-" <> int.to_string(n))
@@ -547,7 +545,7 @@ fn hot_run(budget_ms: Int) {
   let clock = memory.clock(at: app.t0())
   let assert Ok(backend) = postgres.backend([store], fn() { memory.now(clock) })
   let #(plan, src) =
-    system.system(origins: origin.codec())
+    system.plan(origins: origin.codec())
     |> system.add(source(document, False))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(src) = system.get(started, src)
@@ -904,9 +902,10 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
     |> pog.execute(pool)
   let assert Ok(_) =
     pog.query("INSERT INTO " <> src <> ".canton_outbox
-         (partition, seq, cause, kind, name, topic, version, about, body)
+         (partition, seq, cause, kind, name, topic, version, body, root)
        SELECT p.partition, p.written + g / 1000 + 1,
-              'bulk', 'fact', 'src', 'other', 1, p.partition, $1
+              'bulk', 'fact', 'src', 'other', 1, $1,
+              (SELECT root FROM " <> src <> ".canton_outbox LIMIT 1)
        FROM generate_series(0, $2 - 1) g
        JOIN " <> src <> ".canton_partitions p ON p.partition = 'b' || (g % 1000)")
     |> pog.parameter(pog.text(body))
