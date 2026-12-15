@@ -5,8 +5,17 @@
 //// An author writes a `Decider` (pure rules), a `Storage` (see
 //// `canton/storage`) and a contract (see `canton/contract`).
 
-import canton/contract.{type Answers, type Inbox, type Outside, type Topic}
+import canton/backend.{type Backend}
+import canton/contract.{
+  type Answers, type Codec, type DecodeError, type Id, type Inbox, type Name,
+  type Outside, type Partition, type Topic, type Uncertain,
+}
 import canton/internal/effect
+import canton/internal/turn
+import canton/storage.{type LoadError, type Storage}
+import gleam/list
+import gleam/option.{type Option}
+import gleam/result
 import gleam/time/duration.{type Duration}
 
 /// A context's pure rules: `decide` says what a command does to a state,
@@ -135,4 +144,225 @@ pub type NotWritten {
   Crashed(reason: String)
   /// A stored value or a recorded refusal did not decode.
   Undecodable(reason: String)
+}
+
+// A context.
+
+/// A context as defined, before it is started: its name, its rules and its
+/// storage, the commands it accepts and how its refusals are written, and
+/// what it hears from others.
+pub opaque type Definition(state, command, refusal) {
+  Definition(
+    name: Name,
+    initial: state,
+    accepts: Inbox(command),
+    refusals: Codec(refusal),
+    hears: List(Hearing(command)),
+    rules: turn.Rules(state, command, refusal),
+  )
+}
+
+/// Define a context. `initial` is the state of a partition nothing was
+/// written to.
+pub fn context(
+  name name: Name,
+  decider decider: Decider(state, command, change, refusal),
+  storage storage: Storage(state, command, change),
+  initial initial: state,
+  accepts accepts: Inbox(command),
+  refusals refusals: Codec(refusal),
+  hears hears: List(Hearing(command)),
+) -> Definition(state, command, refusal) {
+  let decide = fn(state, command) {
+    case decider.decide(state, command) {
+      Defer(reason) -> turn.Deferred(reason)
+      Refuse(refusal) -> turn.Refused(refusal)
+      Accept(changes, effects) ->
+        turn.Accepted(
+          apply: fn(turn) {
+            // Evolve first: a crash in `evolve` writes nothing, on any
+            // storage, even one that does not evolve.
+            let _ = list.fold(changes, state, decider.evolve)
+            storage.save(turn, state, changes)
+          },
+          effects: list.map(effects, effect_data),
+        )
+    }
+  }
+  let rules =
+    turn.Rules(
+      name:,
+      commands: contract.inbox_codec(accepts),
+      key: contract.inbox_key(accepts),
+      refusals:,
+      load: storage.load,
+      decide:,
+    )
+  Definition(name:, initial:, accepts:, refusals:, hears:, rules:)
+}
+
+/// Something a context hears from others, as its own command.
+pub opaque type Hearing(command) {
+  OnFact(
+    of: Name,
+    kind: String,
+    version: Int,
+    as_command: fn(String) -> Result(command, DecodeError),
+  )
+  OnAnswer(
+    to: Name,
+    version: Int,
+    as_command: fn(Partition, String, Result(String, String)) ->
+      Result(command, DecodeError),
+  )
+  OnResult(
+    outside: String,
+    as_command: fn(Partition, String, Result(String, Uncertain)) ->
+      Result(command, DecodeError),
+  )
+}
+
+/// What a context hears from others, as its own command.
+pub fn on_fact(
+  topic: Topic(fact),
+  as_command: fn(fact) -> command,
+) -> Hearing(command) {
+  OnFact(
+    of: contract.topic_name(topic),
+    kind: contract.topic_kind(topic),
+    version: contract.topic_version(topic),
+    as_command: fn(body) {
+      contract.topic_codec(topic).decode(body) |> result.map(as_command)
+    },
+  )
+}
+
+/// The answer to something this context asked, as its own command: the
+/// partition that asked, what it asked, and what came back.
+pub fn on_answer(
+  to: Inbox(other),
+  answers: Answers(answer, refusal),
+  as_command: fn(Partition, other, Result(answer, refusal)) -> command,
+) -> Hearing(command) {
+  OnAnswer(
+    to: contract.inbox_name(to),
+    version: contract.inbox_version(to),
+    as_command: fn(partition, asked, came) {
+      use asked <- result.try(contract.inbox_codec(to).decode(asked))
+      use came <- result.map(case came {
+        Ok(answer) ->
+          contract.answers_answer(answers).decode(answer) |> result.map(Ok)
+        Error(refusal) ->
+          contract.answers_refusal(answers).decode(refusal)
+          |> result.map(Error)
+      })
+      as_command(partition, asked, came)
+    },
+  )
+}
+
+/// The result of an outside call, as this context's own command: the
+/// partition that called, what it called with, and what came back.
+pub fn on_result(
+  outside: Outside(input, output),
+  as_command: fn(Partition, input, Result(output, Uncertain)) -> command,
+) -> Hearing(command) {
+  OnResult(
+    outside: contract.outside_called(outside),
+    as_command: fn(partition, input, came) {
+      use input <- result.try(contract.outside_input(outside).decode(input))
+      use came <- result.map(case came {
+        Ok(output) ->
+          contract.outside_output(outside).decode(output) |> result.map(Ok)
+        Error(uncertain) -> Ok(Error(uncertain))
+      })
+      as_command(partition, input, came)
+    },
+  )
+}
+
+// A system.
+
+/// The contexts a system will start with.
+pub opaque type Plan {
+  Plan(names: List(Name))
+}
+
+/// A handle on a context added to a plan, to get it once the system starts.
+pub opaque type Handle(state, command, refusal) {
+  Handle(definition: Definition(state, command, refusal))
+}
+
+/// A started system: its contexts on one backend.
+pub opaque type System {
+  System(backend: Backend, names: List(Name))
+}
+
+/// A started context.
+pub opaque type Context(state, command, refusal) {
+  Context(definition: Definition(state, command, refusal), backend: Backend)
+}
+
+/// Why a system did not start.
+pub type Problem {
+  Cycle(through: List(Name))
+  UndeclaredTopic(listener: Name, sender: Name, kind: String)
+  UnknownContext(Name)
+  NotInstalled(context: Name, expected: Int, found: Option(Int))
+}
+
+/// A plan with no context yet.
+pub fn system() -> Plan {
+  Plan(names: [])
+}
+
+/// Add a context to a plan.
+pub fn add(
+  plan: Plan,
+  definition: Definition(state, command, refusal),
+) -> #(Plan, Handle(state, command, refusal)) {
+  #(Plan(names: [definition.name, ..plan.names]), Handle(definition:))
+}
+
+/// Start a plan's contexts on a backend.
+pub fn start(plan: Plan, on backend: Backend) -> Result(System, List(Problem)) {
+  Ok(System(backend:, names: list.reverse(plan.names)))
+}
+
+/// A started context, by the handle its plan gave.
+pub fn get(
+  system: System,
+  handle: Handle(state, command, refusal),
+) -> Context(state, command, refusal) {
+  Context(definition: handle.definition, backend: system.backend)
+}
+
+/// One command, in a turn of its partition.
+pub fn send(
+  ctx: Context(state, command, refusal),
+  id: Id,
+  command: command,
+) -> Answer(refusal) {
+  case turn.run(ctx.backend, ctx.definition.rules, id, command) {
+    turn.WasAppliedNow -> Applied
+    turn.WasRefusedNow(refusal) -> Refused(refusal)
+    turn.IdConflict -> Conflict
+    turn.OutcomeUnknown(reason) -> Unknown(reason)
+    turn.NothingWritten(why) ->
+      NotWritten(case why {
+        turn.NotYet(reason) -> Deferred(reason)
+        turn.PartitionBusy -> Busy
+        turn.StoreUnavailable -> Unavailable
+        turn.CrashedWith(reason) -> Crashed(reason)
+        turn.DoesNotDecode(reason) -> Undecodable(reason)
+      })
+  }
+}
+
+/// A query: the partition's state as committed, outside any turn.
+pub fn read(
+  ctx: Context(state, command, refusal),
+  partition: Partition,
+) -> Result(state, LoadError) {
+  turn.read(ctx.backend, ctx.definition.rules, partition)
 }

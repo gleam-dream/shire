@@ -7,6 +7,7 @@ import canton/contract.{
   type Answers, type Codec, type Inbox, type Name, type Topic, Codec,
   DecodeError,
 }
+import canton/storage.{type Storage}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/string
@@ -192,4 +193,18 @@ pub fn evolve(state: State, change: Change) -> State {
 /// What is left of the limit once every hold, held or used, is taken.
 pub fn available(state: State) -> Int {
   dict.fold(state.holds, state.limit, fn(left, _, hold) { left - hold.amount })
+}
+
+pub fn definition(
+  storage: Storage(State, Command, Change),
+) -> canton.Definition(State, Command, Refusal) {
+  canton.context(
+    name: name(),
+    decider: Decider(decide:, evolve:),
+    storage:,
+    initial: State(0, dict.new()),
+    accepts: inbox(),
+    refusals: refusals(),
+    hears: [],
+  )
 }
