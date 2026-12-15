@@ -12,6 +12,7 @@ import canton/backend.{type Backend}
 import canton/contract.{type Partition}
 import canton/memory
 import canton/simulation.{type Scenario}
+import canton/storage
 import canton/system.{type Context}
 import canton/work
 import canton/workflow.{type Run, Ended}
@@ -19,6 +20,7 @@ import gleam/dict
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -112,7 +114,7 @@ pub fn check(name: String, build: fn(Backend) -> Scenario) -> Nil {
 
 const tab_keys = ["t1", "t2"]
 
-pub fn projection_build(backend: Backend) -> Scenario {
+pub fn projection_build(store: Backend) -> Scenario {
   let #(plan, east) =
     system.system()
     |> system.add(meter.definition(
@@ -146,7 +148,7 @@ pub fn projection_build(backend: Backend) -> Scenario {
     )
   let #(plan, book) =
     system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
-  let started = start(plan, backend)
+  let started = start(plan, store)
   let east = get(started, east)
   let west = get(started, west)
   let seen = get(started, seen)
@@ -213,6 +215,58 @@ pub fn projection_build(backend: Backend) -> Scenario {
   let sorted = fn(ctx, partition) {
     system.read(ctx, partition) |> result.map(list.sort(_, string.compare))
   }
+  // The picky listener is not insensitive to order: a refused reading
+  // holds back the readings after it in its partition. What it took is
+  // the east readings of each meter, in the order east wrote them, up to
+  // its first refusal: all of them, at the end.
+  let east = contract.name("east")
+  let taken_and_written = fn(ctx, partition) {
+    use taken <- result.try(system.read(ctx, partition))
+    use contents <- result.map(
+      store.contents(east, Some(partition))
+      |> result.map_error(fn(failure) {
+        storage.LoadFailed(string.inspect(failure))
+      }),
+    )
+    let written =
+      list.flat_map(contents, fn(one) { one.lines })
+      |> list.filter_map(fn(line) {
+        case line.message {
+          backend.Fact(body:, ..) ->
+            case string.split(body, "|") {
+              [_, amount] -> int.parse(amount)
+              _ -> Error(Nil)
+            }
+          _ -> Error(Nil)
+        }
+      })
+      |> list.take_while(fn(amount) { amount <= 50 })
+    #(taken, written)
+  }
+  let in_order = fn(at_end: Bool) {
+    fn(read: List(#(Partition, #(List(Int), List(Int))))) {
+      list.filter_map(read, fn(one) {
+        let #(partition, #(taken, written)) = one
+        let ok = case at_end {
+          True -> taken == written
+          False -> list.take(written, list.length(taken)) == taken
+        }
+        case ok {
+          True -> Error(Nil)
+          False ->
+            Ok(
+              contract.partition_text(partition)
+              <> ": took "
+              <> string.inspect(taken)
+              <> " of "
+              <> string.inspect(written),
+            )
+        }
+      })
+    }
+  }
+  let taken =
+    system.view(of: fussy, partitions: parts(tab_keys), by: taken_and_written)
   simulation.scenario(started, script)
   |> simulation.always(system.invariant(
     named: "the projection is never ahead of its sources",
@@ -231,24 +285,16 @@ pub fn projection_build(backend: Backend) -> Scenario {
       _, _ -> False
     }
   })
-  // The picky listener is not insensitive to order: a refused reading
-  // holds back the readings after it, and a reading sent again after a
-  // failure may land after one sent later.
-  |> simulation.always(
-    system.invariant(
-      named: "the picky listener takes no reading over 50",
-      over: system.view(of: fussy, partitions: parts(tab_keys), by: system.read),
-      check: fn(taken) {
-        list.filter_map(taken, fn(one) {
-          let #(partition, amounts) = one
-          case list.any(amounts, fn(amount) { amount > 50 }) {
-            True -> Ok(contract.partition_text(partition) <> " took too much")
-            False -> Error(Nil)
-          }
-        })
-      },
-    ),
-  )
+  |> simulation.always(system.invariant(
+    named: "the picky listener took east's readings in order, none past a refusal",
+    over: taken,
+    check: in_order(False),
+  ))
+  |> simulation.finally(system.invariant(
+    named: "the picky listener took every reading before its first refusal",
+    over: taken,
+    check: in_order(True),
+  ))
   |> simulation.order_insensitive(system.both(
     sums,
     system.view(of: book, partitions: parts(["book"]), by: sorted),
@@ -431,6 +477,9 @@ pub fn approval_build(backend: Backend) -> Scenario {
         simulation.send(ctx, "open-" <> one.0, approval.Open(one.0, one.1))
       }),
       [simulation.advance(by: duration.minutes(2)), simulation.retry_parked()],
+      // Nobody gives a verdict for days: the reminders run out, and the
+      // deadline a run then refuses is armed again.
+      list.repeat(simulation.advance(by: duration.hours(49)), 5),
       list.index_map(approvals, fn(one, index) {
         simulation.insist(
           ctx,
