@@ -72,6 +72,7 @@ pub fn backend(clock: Clock) -> Backend {
   let keeper = start_keeper()
   Backend(
     native: to_dynamic(MemoryBackend(keeper)),
+    kind:,
     now: fn() { now(clock) },
     // Nothing to install: the keeper holds everything.
     installation: fn(_) { Ok(backend.Installed) },
@@ -165,6 +166,9 @@ pub fn snapshot(
   )
 }
 
+/// The kind of the memory backend and of its storage.
+pub const kind = "memory"
+
 /// A storage holding each partition's state as a value in the memory
 /// backend, `initial` until a turn saves one: `save` keeps the state the
 /// turn's changes lead to. Only a memory backend's turns can load or save
@@ -176,6 +180,7 @@ pub fn snapshot(
 pub fn storage(initial: state) -> Storage(state, command, change) {
   let slot = unique()
   Storage(
+    runs_on: kind,
     load: fn(turn, _need) {
       use MemoryTurn(keeper, context, partition, tx) <- result.try(
         memory_turn(storage.native(turn))

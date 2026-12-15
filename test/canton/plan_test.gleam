@@ -4,6 +4,7 @@ import canton
 import canton/backend
 import canton/contract
 import canton/memory
+import canton/postgres
 import canton/system.{
   Answers, Cycle, DuplicateName, Edge, Facts, HeardTwice, LongestPauseBelowPause,
   MaxAttemptsBelowOne, NotInstalled, NotOfThisSystem, Options, PauseNotPositive,
@@ -338,4 +339,33 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       StoreUnavailable(name("picky"), "refused"),
     ])
   let assert Ok(_) = system.start(wired(rig), on: inner)
+}
+
+pub fn a_storage_of_another_backend_does_not_start_test() {
+  use rig <- rig.each()
+  // On each backend, a storage built for the other one.
+  let #(storage, runs_on, started_on) = case rig {
+    rig.Memory -> #(
+      postgres.document(codec: rig.term(), initial: tabs.initial()),
+      postgres.kind,
+      memory.kind,
+    )
+    rig.Postgres -> #(
+      memory.storage(tabs.initial()),
+      memory.kind,
+      postgres.kind,
+    )
+  }
+  let #(plan, _) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", storage))
+  let assert Error(problems) = system.start(plan, on: backend(rig))
+  assert problems
+    == [
+      system.StorageOfAnotherBackend(
+        context: contract.name("tabs"),
+        runs_on:,
+        started_on:,
+      ),
+    ]
 }

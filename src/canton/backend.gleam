@@ -70,6 +70,9 @@ pub type Backend {
   Backend(
     /// The backend's own handle, read only by the backend's own module.
     native: Dynamic,
+    /// Which backend this is (`memory.kind`, `postgres.kind`): a storage
+    /// runs on one kind of backend only (`storage.Storage.runs_on`).
+    kind: String,
     /// The backend's clock.
     now: fn() -> Timestamp,
     /// Whether the tables of `context` are installed as this backend

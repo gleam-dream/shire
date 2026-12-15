@@ -43,6 +43,7 @@ pub fn storage(
   forgets_closing forgets_closing: Bool,
 ) -> Storage(Tab, Command, Change) {
   Storage(
+    runs_on: postgres.kind,
     load: fn(turn, need) {
       use conn <- result.try(
         postgres.connection(turn)

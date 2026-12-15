@@ -221,6 +221,7 @@ pub fn backend(
   )
   Backend(
     native: to_dynamic(PostgresBackend(stores)),
+    kind:,
     now: clock,
     installation: fn(context) {
       use <- guarded
@@ -1840,6 +1841,9 @@ fn from_fields(text: String) -> Result(List(String), Nil) {
 
 // Storage.
 
+/// The kind of the Postgres backend and of its storages.
+pub const kind = "postgres"
+
 /// A storage that keeps a partition's whole state as one row of the
 /// context's `canton_documents`, written with `codec`, in the turn's own
 /// transaction: `save` writes the state the turn's changes lead to. A
@@ -1850,6 +1854,7 @@ pub fn document(
   initial initial: state,
 ) -> Storage(state, command, change) {
   Storage(
+    runs_on: kind,
     load: fn(turn, _need) {
       use PostgresTurn(connection:, schema:, partition:, ..) <- result.try(
         postgres_turn(storage.native(turn))

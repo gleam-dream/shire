@@ -71,6 +71,8 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
+    /// The kind of backend its storage runs on.
+    runs_on: String,
     /// The facts it hears, in the order its definition lists them.
     heard: List(Fact),
     /// Run a fact it hears, of the body given, as its command under the
@@ -265,6 +267,9 @@ pub type Problem {
   /// The backend's store did not answer whether the context's tables are
   /// installed.
   StoreUnavailable(context: Name, reason: String)
+  /// The context's storage runs on the kind of backend `runs_on`, and the
+  /// system starts on a `started_on` one.
+  StorageOfAnotherBackend(context: Name, runs_on: String, started_on: String)
 }
 
 /// What a context hears from others, as a start-time check names it.
@@ -335,6 +340,7 @@ pub fn add(
     Member(
       slot:,
       name:,
+      runs_on: rules.runs_on,
       heard:,
       hear: fn(backend, id, heard, body, root) {
         let found =
@@ -496,7 +502,7 @@ pub fn start_with(
       problems(members),
       performer_problems(members, performers),
       option_problems(options),
-      installation_problems(backend, members),
+      backend_problems(backend, members),
     ])
   case found {
     [] ->
@@ -514,12 +520,14 @@ pub fn start_with(
   }
 }
 
-/// Each context whose tables the backend does not find installed.
-fn installation_problems(
-  backend: Backend,
-  members: List(Member),
-) -> List(Problem) {
+/// Each context whose storage runs on another kind of backend, and each
+/// whose tables the backend does not find installed.
+fn backend_problems(backend: Backend, members: List(Member)) -> List(Problem) {
   list.filter_map(members, fn(member) {
+    use <- bool.guard(
+      member.runs_on != backend.kind,
+      Ok(StorageOfAnotherBackend(member.name, member.runs_on, backend.kind)),
+    )
     case backend.installation(member.name) {
       Ok(backend.Installed) -> Error(Nil)
       Ok(backend.NotInstalled(expected:, found:)) ->

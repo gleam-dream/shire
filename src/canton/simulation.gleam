@@ -135,6 +135,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
   let wrapped =
     Backend(
       native: backend.native,
+      kind: backend.kind,
       now: backend.now,
       installation: backend.installation,
       turn: fn(context, partition, work) {

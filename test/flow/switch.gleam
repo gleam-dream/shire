@@ -51,6 +51,7 @@ pub fn wrap(
   context: String,
 ) -> Storage(s, c, ch) {
   Storage(
+    runs_on: inner.runs_on,
     load: fn(turn, need) {
       let partition = contract.partition_text(storage.partition(turn))
       let mode = case state.get(#(tag, "mode|" <> context <> "|*"), Up) {

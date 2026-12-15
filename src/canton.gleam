@@ -217,6 +217,7 @@ pub fn context(
       key: contract.inbox_key(accepts),
       answers: contract.inbox_answers(accepts),
       refusals: contract.inbox_refusals(accepts),
+      runs_on: storage.runs_on,
       load: storage.load,
       decide:,
       asks: list.filter_map(hears, fn(hearing) {

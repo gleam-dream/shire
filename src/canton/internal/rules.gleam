@@ -33,6 +33,8 @@ pub type Rules(state, command, answer, refusal) {
     key: fn(command) -> Partition,
     answers: Codec(answer),
     refusals: Codec(refusal),
+    /// The kind of backend its storage runs on.
+    runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
     decide: fn(state, command) -> Decided(command, answer, refusal),
     /// The inboxes, each at its version, whose answers the context hears:

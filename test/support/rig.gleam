@@ -228,6 +228,7 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
   }
   Backend(
     native: identity(Lazy(table, clock)),
+    kind: postgres.kind,
     now: clock,
     installation: fn(name) {
       ensure(name)
