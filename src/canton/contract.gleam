@@ -8,6 +8,9 @@
 //// Functions marked internal read a handle for the library and its
 //// backends; an author never needs them.
 
+import gleam/bit_array
+import gleam/int
+
 /// A context's name. Two handles of one context carry the same name.
 pub opaque type Name {
   Name(text: String)
@@ -38,21 +41,76 @@ pub fn partition_text(partition: Partition) -> String {
   partition.key
 }
 
-/// The id a caller gives one command. Sending the same id with the same
-/// content again answers as the first time; with other content, it is a
-/// conflict.
+/// The id of one command in its partition. Sending the same id with the
+/// same content again answers as the first time; with other content, it is
+/// a conflict.
+///
+/// An id is either one a caller gives (`id`) or one the library derives for
+/// a piece of work it performs: they are different constructors, so no id a
+/// caller gives can be a derived one, whatever its text.
 pub opaque type Id {
-  Id(text: String)
+  /// A caller's id.
+  Given(text: String)
+  /// The id of the delivery of the `seq`th line of `partition` of `of` to
+  /// the context `reader`.
+  Delivery(reader: Name, of: Name, partition: Partition, seq: Int)
+  /// The id of the firing of an instance of a timer: the `generation`th
+  /// arming of the timer of `command` in `partition` of `of`.
+  Firing(of: Name, partition: Partition, command: String, generation: Int)
 }
 
-/// An id, from its text.
+/// A caller's id, from its text.
 pub fn id(text: String) -> Id {
-  Id(text)
+  Given(text)
 }
 
-/// The text of an id.
-pub fn id_text(id: Id) -> String {
-  id.text
+/// A text that names this id and no other, for a store's key or an
+/// outside system's idempotency: two ids have the same key exactly when
+/// they are equal.
+pub fn id_key(id: Id) -> String {
+  case id {
+    Given(text) -> "id:" <> text
+    Delivery(reader:, of:, partition:, seq:) ->
+      "canton:delivery:"
+      <> field(reader.text)
+      <> field(of.text)
+      <> field(partition.key)
+      <> int.to_string(seq)
+    Firing(of:, partition:, command:, generation:) ->
+      "canton:firing:"
+      <> field(of.text)
+      <> field(partition.key)
+      <> field(command)
+      <> int.to_string(generation)
+  }
+}
+
+/// A text as a field of a key: its length in bytes, then itself, so the
+/// fields of a key are read back in one way only.
+fn field(text: String) -> String {
+  int.to_string(bit_array.byte_size(bit_array.from_string(text))) <> ":" <> text
+}
+
+/// Internal: the id of the delivery of a line to a reader.
+@internal
+pub fn delivery_id(
+  reader reader: Name,
+  of of: Name,
+  partition partition: Partition,
+  seq seq: Int,
+) -> Id {
+  Delivery(reader:, of:, partition:, seq:)
+}
+
+/// Internal: the id of the firing of an instance of a timer.
+@internal
+pub fn firing_id(
+  of of: Name,
+  partition partition: Partition,
+  command command: String,
+  generation generation: Int,
+) -> Id {
+  Firing(of:, partition:, command:, generation:)
 }
 
 /// How a value is written as text and read back. `decode(encode(a))` must

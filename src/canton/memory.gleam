@@ -106,7 +106,7 @@ fn ask(
 /// needed to check what its turns wrote.
 pub type Snapshot {
   Snapshot(
-    /// Each command id recorded, in the order of their ids.
+    /// Each command id recorded, in the order of their ids' keys.
     recorded: List(Record),
     /// The outbox lines, in the order they were written.
     lines: List(Line),
@@ -135,7 +135,7 @@ pub fn snapshot(
   Snapshot(
     recorded: dict.values(kept.recorded)
       |> list.sort(fn(a, b) {
-        string.compare(contract.id_text(a.id), contract.id_text(b.id))
+        string.compare(contract.id_key(a.id), contract.id_key(b.id))
       }),
     lines: list.reverse(kept.lines)
       |> list.map(fn(stored) { backend.Line(stored.cause, stored.message) }),

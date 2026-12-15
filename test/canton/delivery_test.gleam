@@ -219,3 +219,28 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
     system.perform(started, work)
   assert heard_by(system.pending(started), "broken") == []
 }
+
+pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
+  let world = world()
+  send(world, "c1", tabs.Open("t1"))
+  send(world, "c2", tabs.Add("t1", 5))
+  let work = Deliver(Listener(contract.name("picky")), line("t1", 2))
+  let derived = system.id_of(work)
+  // Whatever text a caller picks, even the text that names the derived
+  // id, its id is another id: `contract.id` builds only a caller's.
+  list.each(
+    [
+      contract.id_key(derived),
+      "canton:deliver:5:picky4:tabs2:t12",
+    ],
+    fn(text) {
+      assert contract.id(text) != derived
+      assert contract.id_key(contract.id(text)) != contract.id_key(derived)
+      assert system.send(world.picky, contract.id(text), picky.Take("t1", 1))
+        == Applied
+    },
+  )
+  // So the delivery still applies, as itself.
+  assert system.perform(world.system, work) == Settled
+  assert taken(world, "t1") == [1, 1, 5]
+}

@@ -66,10 +66,10 @@ fn snapshot(started: Started, partition: String) -> memory.Snapshot {
   snapshot
 }
 
-fn outcomes(snapshot: memory.Snapshot) -> List(#(String, backend.Outcome)) {
-  list.map(snapshot.recorded, fn(record) {
-    #(contract.id_text(record.id), record.outcome)
-  })
+fn outcomes(
+  snapshot: memory.Snapshot,
+) -> List(#(contract.Id, backend.Outcome)) {
+  list.map(snapshot.recorded, fn(record) { #(record.id, record.outcome) })
 }
 
 fn read(started: Started, partition: String) -> Tab {
@@ -107,7 +107,7 @@ pub fn a_command_is_applied_test() {
   let started = start()
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert read(started, "t1") == Tab(open: True, total: 0)
-  assert outcomes(snapshot(started, "t1")) == [#("c1", WasApplied)]
+  assert outcomes(snapshot(started, "t1")) == [#(id("c1"), WasApplied)]
 }
 
 pub fn a_refusal_is_recorded_test() {
@@ -115,7 +115,7 @@ pub fn a_refusal_is_recorded_test() {
   assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
   assert system.send(started.tabs, id("c2"), Open("t1")) == Refused(AlreadyOpen)
   assert outcomes(snapshot(started, "t1"))
-    == [#("c1", WasApplied), #("c2", WasRefused("already-open"))]
+    == [#(id("c1"), WasApplied), #(id("c2"), WasRefused("already-open"))]
 }
 
 pub fn a_duplicate_of_an_applied_command_runs_nothing_test() {

@@ -27,7 +27,11 @@ fn key(command: Command) -> Partition {
 pub fn handles_keep_their_text_test() {
   assert contract.name_text(contract.name("tabs")) == "tabs"
   assert contract.partition_text(contract.partition("t1")) == "t1"
-  assert contract.id_text(contract.id("c1")) == "c1"
+  assert contract.id("c1") == contract.id("c1")
+  assert contract.id("c1") != contract.id("c2")
+  assert contract.id_key(contract.id("c1"))
+    != contract.id_key(contract.id("c2"))
+
   assert contract.name("tabs") == contract.name("tabs")
   assert contract.partition("t1") != contract.partition("t2")
 }

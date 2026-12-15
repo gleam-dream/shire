@@ -19,8 +19,8 @@
 //// A line is offered to a reader only when it is the next line of its
 //// partition that the reader has not delivered: order within a partition
 //// is kept, and partitions are independent. Each delivery runs as the
-//// receiver's command under an id derived from the line and its reader
-//// (`id_of`), so a line delivered twice applies once.
+//// receiver's command under an id derived from the line and its reader,
+//// so a line delivered twice applies once.
 
 import canton.{
   type Answer, type Definition, Applied, Busy, Conflict, Crashed, NotWritten,
@@ -37,7 +37,6 @@ import canton/work.{
   type LineId, type TimerId, type Track, type Why, type Work, Deliver, Fire,
   Listener, NoSuchContext, Teller, TimerId, Track,
 }
-import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -465,31 +464,32 @@ pub type Done {
   StoreFailed(reason: String)
 }
 
-/// The id the turn of a piece of work runs under: derived from the work
-/// alone, so performing it twice, from any copy, applies it once. A
-/// caller must not send its own commands under ids of this form.
+/// Internal: the id the turn of a piece of work runs under, derived from
+/// the work alone, so performing it twice, from any copy, applies it once.
+/// No id a caller gives is one of these.
+@internal
 pub fn id_of(work: Work) -> Id {
-  let field = fn(text) {
-    int.to_string(bit_array.byte_size(bit_array.from_string(text)))
-    <> ":"
-    <> text
-  }
-  let line = fn(line: work.LineId) {
-    field(contract.name_text(line.of))
-    <> field(contract.partition_text(line.partition))
-    <> int.to_string(line.seq)
-  }
-  contract.id(case work {
-    Deliver(Listener(name), of) ->
-      "canton:deliver:" <> field(contract.name_text(name)) <> line(of)
-    Deliver(Teller, of) -> "canton:tell:" <> line(of)
+  case work {
+    Deliver(Listener(name), line) ->
+      contract.delivery_id(
+        reader: name,
+        of: line.of,
+        partition: line.partition,
+        seq: line.seq,
+      )
+    // The relay of tells reads as the context it delivers to: not known
+    // here, so the relay's own name stands for it until each context reads
+    // its own tells.
+    Deliver(Teller, line) ->
+      contract.delivery_id(
+        reader: contract.name(""),
+        of: line.of,
+        partition: line.partition,
+        seq: line.seq,
+      )
     Fire(TimerId(of:, partition:, command:, generation:)) ->
-      "canton:timer:"
-      <> field(contract.name_text(of))
-      <> field(contract.partition_text(partition))
-      <> field(command)
-      <> int.to_string(generation)
-  })
+      contract.firing_id(of:, partition:, command:, generation:)
+  }
 }
 
 /// Every piece of work that could run now: each line that is the next
