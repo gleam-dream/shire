@@ -36,18 +36,11 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition(
-        "counter",
-        "tabs",
-        rig.storage(rig, counter.initial(), counter.decider("counter")),
-      ),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let #(plan, _) =
     system.add(
@@ -55,11 +48,11 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   let #(plan, ledger_handle) =
-    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [])))
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
@@ -121,7 +114,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(ledger.definition(rig.storage(rig, [], ledger.decider())))
+    |> system.add(ledger.definition(rig.storage(rig, [])))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ledger) = system.get(started, handle)
   let finished = process.new_subject()
@@ -264,18 +257,11 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
     racing(rig.backend(rig, clock), "counter", turns, advance, hold())
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition(
-        "counter",
-        "tabs",
-        rig.storage(rig, counter.initial(), counter.decider("counter")),
-      ),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
@@ -316,9 +302,7 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
   let performing = hold()
   let #(plan, notices_handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
-    )
+    |> system.add(notices.definition(rig.storage(rig, notices.initial())))
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       let call = count_up(calls)
@@ -357,16 +341,13 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
     racing(rig.backend(rig, clock), "mirror", count_new(), hold(), keep_track)
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   // The mirror hears what tabs added, as its own additions to a tab it
   // never opened: deferred on every try.
   let #(plan, _) =
     system.add(
       plan,
-      tabs.hearing("mirror", rig.storage(rig, tabs.initial(), tabs.decider()), [
+      tabs.hearing("mirror", rig.storage(rig, tabs.initial()), [
         "tabs",
       ]),
     )

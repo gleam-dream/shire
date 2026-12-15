@@ -79,7 +79,8 @@ pub fn storage(
           |> result.map_error(fn(error) { LoadFailed(string.inspect(error)) })
       }
     },
-    save: fn(turn, _state, changes) {
+    save: fn(turn, changed: storage.Changed(Tab, tabs.Change)) {
+      let changes = changed.changes
       use conn <- result.try(
         postgres.connection(turn)
         |> result.replace_error(SaveFailed("not a Postgres turn")),

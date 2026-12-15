@@ -27,11 +27,11 @@ fn backend(rig: Rig) {
 }
 
 fn tab_store(rig: Rig) {
-  rig.storage(rig, tabs.initial(), tabs.decider())
+  rig.storage(rig, tabs.initial())
 }
 
-fn counter_store(rig: Rig, name: String) {
-  rig.storage(rig, counter.initial(), counter.decider(name))
+fn counter_store(rig: Rig, _name: String) {
+  rig.storage(rig, counter.initial())
 }
 
 fn name(text: String) {
@@ -55,7 +55,7 @@ fn wired(rig: Rig) -> system.Plan(Origin) {
         "gate",
         "tabs",
         "counter",
-        rig.storage(rig, gate.initial(), gate.decider()),
+        rig.storage(rig, gate.initial()),
       ),
     )
   let #(plan, _) =
@@ -64,7 +64,7 @@ fn wired(rig: Rig) -> system.Plan(Origin) {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   plan
@@ -207,7 +207,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   let twice =
     canton.context(
       decider: orders.decider(),
-      storage: rig.storage(rig, orders.initial(), orders.decider()),
+      storage: rig.storage(rig, orders.initial()),
       accepts: orders.inbox(),
       answer: canton.no_answer,
       hears: [
@@ -217,9 +217,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
     )
   let #(plan, _) =
     system.system(origins: origin.codec())
-    |> system.add(
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let #(plan, _) = system.add(plan, twice)
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
@@ -238,7 +236,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   let twice =
     canton.context(
       decider: notices.decider(),
-      storage: rig.storage(rig, notices.initial(), notices.decider()),
+      storage: rig.storage(rig, notices.initial()),
       accepts: notices.inbox(),
       answer: canton.no_answer,
       hears: [

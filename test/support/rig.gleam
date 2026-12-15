@@ -4,7 +4,6 @@
 //// and the run says so once. With `CANTON_REQUIRE_POSTGRES` set, a missing
 //// database fails the run instead.
 
-import canton.{type Decider}
 import canton/backend.{type Backend, Backend}
 import canton/contract.{
   type Codec, type Name, type Partition, Codec, DecodeError,
@@ -63,16 +62,11 @@ pub fn backend(rig: Rig, clock: memory.Clock) -> Backend {
   }
 }
 
-/// A storage of the rig for any decider: values on memory, a document on
-/// Postgres.
-pub fn storage(
-  rig: Rig,
-  initial: state,
-  decider: Decider(state, command, change, refusal),
-) -> Storage(state, command, change) {
+/// A storage of the rig: values on memory, a document on Postgres.
+pub fn storage(rig: Rig, initial: state) -> Storage(state, command, change) {
   case rig {
-    Memory -> memory.storage(initial, decider)
-    Postgres -> postgres.document(codec: term(), initial:, decider:)
+    Memory -> memory.storage(initial)
+    Postgres -> postgres.document(codec: term(), initial:)
   }
 }
 

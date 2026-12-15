@@ -3,7 +3,6 @@
 //// For tests and the simulation. Time comes from a manual `Clock`; nothing
 //// here reads the wall clock, sleeps, or starts a timer.
 
-import canton.{type Decider}
 import canton/backend.{
   type Backend, type Due, type Ending, type Failure, type Head, type Line,
   type Reading, type Record, type Session, type Stored, type Timer,
@@ -166,17 +165,15 @@ pub fn snapshot(
   )
 }
 
-/// A storage for any decider, holding each partition's state as a value in
-/// the memory backend: `save` folds the decider's `evolve` over the state
-/// as loaded. Only a memory backend's turns can load or save it.
+/// A storage holding each partition's state as a value in the memory
+/// backend, `initial` until a turn saves one: `save` keeps the state the
+/// turn's changes lead to. Only a memory backend's turns can load or save
+/// it.
 ///
 /// Each call makes a store of its own: two systems on one backend share a
 /// context's state only when they share this storage, as two systems
 /// started from one plan do.
-pub fn storage(
-  initial: state,
-  decider: Decider(state, command, change, refusal),
-) -> Storage(state, command, change) {
+pub fn storage(initial: state) -> Storage(state, command, change) {
   let slot = unique()
   Storage(
     load: fn(turn, _need) {
@@ -191,7 +188,7 @@ pub fn storage(
         None -> Ok(initial)
       }
     },
-    save: fn(turn, state, changes) {
+    save: fn(turn, changed: storage.Changed(state, change)) {
       use MemoryTurn(keeper, context, partition, tx) <- result.try(
         memory_turn(storage.native(turn))
         |> result.replace_error(SaveFailed("not a memory backend's turn")),
@@ -199,12 +196,11 @@ pub fn storage(
       case tx {
         None -> Error(SaveFailed("a query cannot save"))
         Some(tx) -> {
-          let after = list.fold(changes, state, decider.evolve)
           process.call_forever(keeper, Stage(
             #(context, partition),
             tx,
             slot,
-            to_dynamic(after),
+            to_dynamic(changed.after),
             _,
           ))
           |> result.replace_error(SaveFailed(

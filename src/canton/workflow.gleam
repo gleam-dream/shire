@@ -46,7 +46,7 @@
 //// The workflow names its `initial` state; the storage owns the run of a
 //// partition that holds nothing, and is given `not_started(workflow)` for
 //// it, as in
-//// `memory.storage(workflow.not_started(flow), workflow.decider(flow))`.
+//// `memory.storage(workflow.not_started(flow))`.
 
 import canton.{type Decider, type Effect, Accept, Decider, Refuse}
 import canton/internal/effect

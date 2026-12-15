@@ -90,7 +90,7 @@ fn counter(pool, schema) {
     |> system.add(
       canton.context(
         decider:,
-        storage: postgres.document(codec: rig.term(), initial: 0, decider:),
+        storage: postgres.document(codec: rig.term(), initial: 0),
         accepts: inbox,
         answer: canton.no_answer,
         hears: [],

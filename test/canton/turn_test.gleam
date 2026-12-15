@@ -54,7 +54,7 @@ fn start(rig: Rig) -> Started {
 }
 
 fn tab_store(rig: Rig) -> Storage(Tab, Command, Change) {
-  rig.storage(rig, tabs.initial(), tabs.decider())
+  rig.storage(rig, tabs.initial())
 }
 
 fn id(text: String) -> contract.Id {
@@ -96,8 +96,8 @@ fn read(started: Started, partition: String) -> Tab {
 fn failing_save(
   inner: Storage(Tab, Command, Change),
 ) -> Storage(Tab, Command, Change) {
-  Storage(..inner, save: fn(turn, state, changes) {
-    let assert Ok(Nil) = inner.save(turn, state, changes)
+  Storage(..inner, save: fn(turn, changed) {
+    let assert Ok(Nil) = inner.save(turn, changed)
     Error(SaveFailed("the disk is full"))
   })
 }
@@ -106,8 +106,8 @@ fn failing_save(
 fn crashing_save(
   inner: Storage(Tab, Command, Change),
 ) -> Storage(Tab, Command, Change) {
-  Storage(..inner, save: fn(turn, state, changes) {
-    let assert Ok(Nil) = inner.save(turn, state, changes)
+  Storage(..inner, save: fn(turn, changed) {
+    let assert Ok(Nil) = inner.save(turn, changed)
     panic as "save crashed"
   })
 }
@@ -321,9 +321,7 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
   assert system.send(
@@ -355,9 +353,7 @@ pub fn a_command_sent_answers_what_an_asker_would_hear_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
   assert system.send(
@@ -433,15 +429,9 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, a) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "a",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("a", rig.storage(rig, tabs.initial())))
   let #(plan, b) =
-    system.add(
-      plan,
-      tabs.definition("b", rig.storage(rig, tabs.initial(), tabs.decider())),
-    )
+    system.add(plan, tabs.definition("b", rig.storage(rig, tabs.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(a) = system.get(system, a)
   let assert Ok(b) = system.get(system, b)
@@ -461,10 +451,7 @@ pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "elsewhere",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("elsewhere", rig.storage(rig, tabs.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(elsewhere) = system.get(started, handle)
   assert system.send(elsewhere, id("c1"), origin.a_test(), Open("t1"))
@@ -492,9 +479,7 @@ pub fn the_answer_sees_the_state_the_changes_lead_to_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      numbers.definition(rig.storage(rig, numbers.initial(), numbers.decider())),
-    )
+    |> system.add(numbers.definition(rig.storage(rig, numbers.initial())))
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(numbers) = system.get(system, handle)
   let take = fn(key, order) {

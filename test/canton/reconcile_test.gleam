@@ -72,11 +72,8 @@ fn world(rig: Rig) -> World {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
-  let counted = rig.storage(rig, counter.initial(), counter.decider("counter"))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let counted = rig.storage(rig, counter.initial())
   let unreadable_bad =
     storage.Storage(..counted, load: fn(turn, need) {
       case contract.partition_text(storage.partition(turn)) {
@@ -92,26 +89,16 @@ fn world(rig: Rig) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
-  let #(plan, _) =
-    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
+  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
   let #(plan, orders) =
-    system.add(
-      plan,
-      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    system.add(plan, orders.definition(rig.storage(rig, orders.initial())))
   let #(plan, holds) =
-    system.add(
-      plan,
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
   let #(plan, notices) =
-    system.add(
-      plan,
-      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
-    )
+    system.add(plan, notices.definition(rig.storage(rig, notices.initial())))
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       Ok("receipt:" <> text)

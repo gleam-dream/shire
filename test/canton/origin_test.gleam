@@ -28,15 +28,9 @@ pub fn every_record_line_and_timer_names_the_direct_command_at_its_root_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, _) =
-    system.add(
-      plan,
-      ledger.named("ledger", rig.storage(rig, [], ledger.decider())),
-    )
+    system.add(plan, ledger.named("ledger", rig.storage(rig, [])))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let ana = Origin(by: "ana", because: "a customer sat down")
@@ -93,10 +87,7 @@ pub fn a_repeated_id_answers_from_its_record_whatever_its_origin_test() {
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let ana = Origin(by: "ana", because: "a customer sat down")

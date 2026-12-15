@@ -1840,15 +1840,14 @@ fn from_fields(text: String) -> Result(List(String), Nil) {
 
 // Storage.
 
-/// A storage for any decider that keeps a partition's whole state as one
-/// row of the context's `canton_documents`, written with `codec`, in the
-/// turn's own transaction: `save` folds the decider's `evolve` over the
-/// state as loaded. A partition with no row is in the state `initial`.
-/// Only a Postgres backend's turns can load or save it.
+/// A storage that keeps a partition's whole state as one row of the
+/// context's `canton_documents`, written with `codec`, in the turn's own
+/// transaction: `save` writes the state the turn's changes lead to. A
+/// partition with no row is in the state `initial`. Only a Postgres
+/// backend's turns can load or save it.
 pub fn document(
   codec codec: Codec(state),
   initial initial: state,
-  decider decider: canton.Decider(state, command, change, refusal),
 ) -> Storage(state, command, change) {
   Storage(
     load: fn(turn, _need) {
@@ -1873,17 +1872,16 @@ pub fn document(
           |> result.map_error(fn(error) { Unreadable(error.reason) })
       }
     },
-    save: fn(turn, state, changes) {
+    save: fn(turn, changed: storage.Changed(state, change)) {
       use PostgresTurn(connection:, schema:, partition:, writable:) <- result.try(
         postgres_turn(storage.native(turn))
         |> result.replace_error(SaveFailed("not a Postgres backend's turn")),
       )
-      case writable, changes {
+      case writable, changed.changes {
         False, _ -> Error(SaveFailed("a query cannot save"))
         // Nothing changed: nothing to write.
         True, [] -> Ok(Nil)
         True, _ -> {
-          let after = list.fold(changes, state, decider.evolve)
           pog.query(
             "INSERT INTO "
             <> table(schema, "canton_documents")
@@ -1891,7 +1889,7 @@ pub fn document(
 ON CONFLICT (partition) DO UPDATE SET body = excluded.body",
           )
           |> pog.parameter(pog.text(contract.partition_text(partition)))
-          |> pog.parameter(pog.text(codec.encode(after)))
+          |> pog.parameter(pog.text(codec.encode(changed.after)))
           |> pog.execute(connection)
           |> result.replace(Nil)
           |> result.map_error(fn(error) { SaveFailed(describe(error)) })

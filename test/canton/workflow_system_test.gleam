@@ -62,27 +62,11 @@ fn world(rig: Rig) -> World {
   let backend = rig.backend(rig, clock)
   let #(plan, approval_handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      approval.definition(rig.storage(
-        rig,
-        approval.initial(),
-        workflow.decider(approval.flow()),
-      )),
-    )
+    |> system.add(approval.definition(rig.storage(rig, approval.initial())))
   let #(plan, checkout_handle) =
-    system.add(
-      plan,
-      checkout.definition(rig.storage(
-        rig,
-        checkout.initial(),
-        workflow.decider(checkout.flow()),
-      )),
-    )
+    system.add(plan, checkout.definition(rig.storage(rig, checkout.initial())))
   let #(plan, holds_handle) =
-    system.add(
-      plan,
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
   let plan = system.performs(plan, approval.model(), with: approval.model_says)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(approval) = system.get(started, approval_handle)

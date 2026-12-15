@@ -41,18 +41,11 @@ fn t0() {
 fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition(
-        "counter",
-        "tabs",
-        rig.storage(rig, counter.initial(), counter.decider("counter")),
-      ),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let #(plan, picky_handle) =
     system.add(
@@ -60,7 +53,7 @@ fn world_on(rig: Rig, backend: Backend, clock: memory.Clock) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
@@ -142,17 +135,14 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   // A second system on the same backend, with one more listener.
   let #(plan, _) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, late_handle) =
     system.add(
       plan,
       picky.definition(
         "late",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   let assert Ok(second) = system.start(plan, on: backend)
@@ -178,18 +168,11 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
     )
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, _) =
     system.add(
       plan,
-      picky.definition(
-        "v2",
-        other_version,
-        rig.storage(rig, picky.initial(), picky.decider()),
-      ),
+      picky.definition("v2", other_version, rig.storage(rig, picky.initial())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
@@ -211,17 +194,14 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, _) =
     system.add(
       plan,
       picky.definition(
         "broken",
         picky.unreadable("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   let options = system.Options(..system.defaults(), max_attempts: 2)

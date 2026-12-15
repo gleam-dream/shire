@@ -97,18 +97,11 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, tabs) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition(
-        "counter",
-        "tabs",
-        rig.storage(rig, counter.initial(), counter.decider("counter")),
-      ),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let #(plan, gate) =
     system.add(
@@ -117,7 +110,7 @@ fn world(rig: Rig) -> World {
         "gate",
         "tabs",
         "counter",
-        rig.storage(rig, gate.initial(), gate.decider()),
+        rig.storage(rig, gate.initial()),
       ),
     )
   let #(plan, picky) =
@@ -126,26 +119,17 @@ fn world(rig: Rig) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial(), picky.decider()),
+        rig.storage(rig, picky.initial()),
       ),
     )
   let #(plan, ledger) =
-    system.add(plan, ledger.definition(rig.storage(rig, [], ledger.decider())))
+    system.add(plan, ledger.definition(rig.storage(rig, [])))
   let #(plan, orders) =
-    system.add(
-      plan,
-      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    system.add(plan, orders.definition(rig.storage(rig, orders.initial())))
   let #(plan, holds) =
-    system.add(
-      plan,
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
   let #(plan, notices) =
-    system.add(
-      plan,
-      notices.definition(rig.storage(rig, notices.initial(), notices.decider())),
-    )
+    system.add(plan, notices.definition(rig.storage(rig, notices.initial())))
   let plan = system.performs(plan, notices.mailer(), with: mailer)
   let options =
     system.Options(

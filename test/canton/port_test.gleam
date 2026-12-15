@@ -47,6 +47,18 @@ fn root(partition: String, id: String) -> work.Root {
   work.Root(tabs(), contract.partition(partition), contract.id(id))
 }
 
+/// What a turn of the holds decided: `changes` from `before`.
+fn changed(
+  before: holds.State,
+  changes: List(holds.Change),
+) -> storage.Changed(holds.State, holds.Change) {
+  storage.Changed(
+    before:,
+    changes:,
+    after: list.fold(changes, before, holds.evolve),
+  )
+}
+
 fn run(
   backend: backend.Backend,
   work: fn(Session) -> Ending,
@@ -168,12 +180,12 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
 pub fn a_rolled_back_turn_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial(), holds.decider())
+  let store = rig.storage(rig, holds.initial())
   let assert Ok(_) =
     run(backend, fn(session) {
       let turn = storage.open(tabs(), t1(), session.native, True)
       let assert Ok(Nil) =
-        store.save(turn, holds.initial(), [holds.LimitSet(50)])
+        store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       Rollback
     })
   assert snapshot(rig, backend) == memory.Snapshot([], [], [])
@@ -188,12 +200,12 @@ pub fn a_rolled_back_turn_writes_nothing_test() {
 pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial(), holds.decider())
+  let store = rig.storage(rig, holds.initial())
   let assert Error(TurnCrashed(_)) =
     run(backend, fn(session) {
       let turn = storage.open(tabs(), t1(), session.native, True)
       let assert Ok(Nil) =
-        store.save(turn, holds.initial(), [holds.LimitSet(50)])
+        store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       panic as "a defect"
     })
   assert snapshot(rig, backend) == memory.Snapshot([], [], [])
@@ -207,14 +219,17 @@ pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
 pub fn the_memory_storage_keeps_states_as_values_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial(), holds.decider())
+  let store = rig.storage(rig, holds.initial())
   let assert Ok(_) =
     run(backend, fn(session) {
       let turn = storage.open(tabs(), t1(), session.native, True)
       let assert Ok(loaded) = store.load(turn, For(holds.SetLimit("t1", 70)))
       assert loaded == holds.initial()
       let assert Ok(Nil) =
-        store.save(turn, loaded, [holds.LimitSet(70), holds.Placed("h1", 20)])
+        store.save(
+          turn,
+          changed(loaded, [holds.LimitSet(70), holds.Placed("h1", 20)]),
+        )
       // The turn reads its own writes.
       let assert Ok(seen) = store.load(turn, Whole)
       assert holds.available(seen) == 50
@@ -224,7 +239,8 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
   let assert Ok(state) = store.load(query, Whole)
   assert state == holds.State(70, dict.from_list([#("h1", holds.Held(20))]))
   // A query cannot save.
-  let assert Error(storage.SaveFailed(_)) = store.save(query, state, [])
+  let assert Error(storage.SaveFailed(_)) =
+    store.save(query, changed(state, []))
   // Another partition does not see it.
   let other =
     storage.open(

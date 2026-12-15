@@ -60,14 +60,9 @@ type World {
 fn plan(rig: Rig) -> Plan {
   let #(plan, orders) =
     system.system(origins: origin.codec())
-    |> system.add(
-      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    |> system.add(orders.definition(rig.storage(rig, orders.initial())))
   let #(plan, holds) =
-    system.add(
-      plan,
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
   Plan(plan, orders, holds)
 }
 
@@ -246,9 +241,7 @@ pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      orders.deaf(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    |> system.add(orders.deaf(rig.storage(rig, orders.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =
@@ -341,9 +334,7 @@ pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      orders.definition(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    |> system.add(orders.definition(rig.storage(rig, orders.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(alone) = system.get(started, handle)
   assert system.send(
@@ -513,14 +504,9 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, orders_handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      orders.misrouted(rig.storage(rig, orders.initial(), orders.decider())),
-    )
+    |> system.add(orders.misrouted(rig.storage(rig, orders.initial())))
   let #(plan, holds_handle) =
-    system.add(
-      plan,
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
   let world = on(rig, Plan(plan, orders_handle, holds_handle), backend, clock)
   assert system.send(
       world.holds,

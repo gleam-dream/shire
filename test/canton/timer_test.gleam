@@ -43,18 +43,11 @@ fn world(rig: Rig) -> World {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.system(origins: origin.codec())
-    |> system.add(tabs.definition(
-      "tabs",
-      rig.storage(rig, tabs.initial(), tabs.decider()),
-    ))
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition(
-        "counter",
-        "tabs",
-        rig.storage(rig, counter.initial(), counter.decider("counter")),
-      ),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
@@ -255,9 +248,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      holds.definition(rig.storage(rig, holds.initial(), holds.decider())),
-    )
+    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)
   let send = fn(id, command) {

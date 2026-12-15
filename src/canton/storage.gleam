@@ -7,15 +7,23 @@ import gleam/dynamic.{type Dynamic}
 
 /// A context's load and save.
 ///
-/// `load` reads what the turn needs of its partition. `save` receives the
-/// state as `load` gave it and the changes the turn decided, in order, and
-/// writes them; it runs inside the turn's transaction, so what it writes
-/// commits with the turn's record, outbox lines and timers, or not at all.
+/// `load` reads what the turn needs of its partition. `save` receives what
+/// the turn decided and writes it; it runs inside the turn's transaction,
+/// so what it writes commits with the turn's record, outbox lines and
+/// timers, or not at all. A storage holds no rules of its own: the state
+/// the changes lead to comes from the context's one decider.
 pub type Storage(state, command, change) {
   Storage(
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    save: fn(Turn, state, List(change)) -> Result(Nil, SaveError),
+    save: fn(Turn, Changed(state, change)) -> Result(Nil, SaveError),
   )
+}
+
+/// What a turn decided, for its storage to write: the state as `load`
+/// gave it, the changes, in order, and the state they lead to, the
+/// context's `evolve` folded over them.
+pub type Changed(state, change) {
+  Changed(before: state, changes: List(change), after: state)
 }
 
 /// What a load is for: one command (load only what it needs), or a query.

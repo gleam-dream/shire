@@ -419,7 +419,7 @@ fn source(store, announces: Bool) {
     )
   canton.context(
     decider:,
-    storage: store(decider),
+    storage: store(),
     accepts: counter_inbox(contract.name("src")),
     answer: canton.no_answer,
     hears: [],
@@ -431,15 +431,15 @@ fn listener(name: String, store) {
     Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
   canton.context(
     decider:,
-    storage: store(decider),
+    storage: store(),
     accepts: counter_inbox(contract.name(name)),
     answer: canton.no_answer,
     hears: [canton.on_fact(counted(), fn(c: #(String, Int)) { #(c.0, c.1) })],
   )
 }
 
-fn document(decider) {
-  postgres.document(codec: rig.term(), initial: 0, decider:)
+fn document() {
+  postgres.document(codec: rig.term(), initial: 0)
 }
 
 /// A system of the source and `listeners` listeners, each context in a

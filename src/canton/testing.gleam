@@ -124,7 +124,16 @@ fn one(
               )),
             )
             True, Accept(changes, _) ->
-              case storage.save(turn, loaded, changes) {
+              case
+                storage.save(
+                  turn,
+                  storage.Changed(
+                    before: loaded,
+                    changes:,
+                    after: list.fold(changes, loaded, decider.evolve),
+                  ),
+                )
+              {
                 Error(error) -> #(Rollback, Error(SaveBroke(at:, error:)))
                 Ok(Nil) -> #(
                   Commit(

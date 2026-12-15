@@ -122,25 +122,13 @@ const tab_keys = ["t1", "t2"]
 pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let #(plan, east) =
     system.system(origins: origin.codec())
-    |> system.add(meter.definition(
-      "east",
-      memory.storage(meter.initial(), meter.decider("east")),
-    ))
+    |> system.add(meter.definition("east", memory.storage(meter.initial())))
   let #(plan, west) =
-    system.add(
-      plan,
-      meter.definition(
-        "west",
-        memory.storage(meter.initial(), meter.decider("west")),
-      ),
-    )
+    system.add(plan, meter.definition("west", memory.storage(meter.initial())))
   let #(plan, seen) =
     system.add(
       plan,
-      projection.definition(memory.storage(
-        projection.initial(),
-        projection.decider(),
-      )),
+      projection.definition(memory.storage(projection.initial())),
     )
   let #(plan, fussy) =
     system.add(
@@ -148,11 +136,10 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
       picky.definition(
         "picky",
         meter.moved("east"),
-        memory.storage(picky.initial(), picky.decider()),
+        memory.storage(picky.initial()),
       ),
     )
-  let #(plan, book) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+  let #(plan, book) = system.add(plan, ledger.definition(memory.storage([])))
   let started = start(plan, store)
   let east = get(started, east)
   let west = get(started, west)
@@ -325,17 +312,9 @@ pub fn checkout_build(backend: Backend) -> Scenario(Origin) {
 pub fn checkout_scenario(backend: Backend) {
   let #(plan, out) =
     system.system(origins: origin.codec())
-    |> system.add(
-      checkout.definition(memory.storage(
-        checkout.initial(),
-        workflow.decider(checkout.flow()),
-      )),
-    )
+    |> system.add(checkout.definition(memory.storage(checkout.initial())))
   let #(plan, held) =
-    system.add(
-      plan,
-      holds.definition(memory.storage(holds.initial(), holds.decider())),
-    )
+    system.add(plan, holds.definition(memory.storage(holds.initial())))
   let started = start(plan, backend)
   let out = get(started, out)
   let held = get(started, held)
@@ -478,12 +457,7 @@ fn model(id: contract.Id, subject: String) {
 pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, handle) =
     system.system(origins: origin.codec())
-    |> system.add(
-      approval.definition(memory.storage(
-        approval.initial(),
-        workflow.decider(approval.flow()),
-      )),
-    )
+    |> system.add(approval.definition(memory.storage(approval.initial())))
   let plan = system.performs(plan, approval.model(), with: model)
   let started = start(plan, backend)
   let ctx = get(started, handle)
@@ -665,20 +639,10 @@ pub fn a_scenario_runs_the_same_on_postgres_test() {
 pub fn hot_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, north) =
     system.system(origins: origin.codec())
-    |> system.add(meter.definition(
-      "north",
-      memory.storage(meter.initial(), meter.decider("north")),
-    ))
+    |> system.add(meter.definition("north", memory.storage(meter.initial())))
   let #(plan, south) =
-    system.add(
-      plan,
-      meter.definition(
-        "south",
-        memory.storage(meter.initial(), meter.decider("south")),
-      ),
-    )
-  let #(plan, book) =
-    system.add(plan, ledger.definition(memory.storage([], ledger.decider())))
+    system.add(plan, meter.definition("south", memory.storage(meter.initial())))
+  let #(plan, book) = system.add(plan, ledger.definition(memory.storage([])))
   let started = start(plan, backend)
   let north = get(started, north)
   let south = get(started, south)

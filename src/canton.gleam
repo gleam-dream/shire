@@ -195,16 +195,18 @@ pub fn context(
     case decider.decide(state, command) {
       Defer(reason) -> rules.Deferred(reason)
       Refuse(refusal) -> rules.Refused(refusal)
-      Accept(changes, effects) ->
+      Accept(changes, effects) -> {
+        // Evolved here, in the turn's decision: a crash in `evolve`
+        // writes nothing.
+        let after = list.fold(changes, state, decider.evolve)
         rules.Accepted(
-          apply: fn(turn) { storage.save(turn, state, changes) },
-          effects: list.map(effects, effect_data),
-          answer: fn() {
-            // Evolved before anything is saved: a crash in `evolve` writes
-            // nothing, on any storage, even one that does not evolve.
-            answer(command, list.fold(changes, state, decider.evolve), changes)
+          apply: fn(turn) {
+            storage.save(turn, storage.Changed(before: state, changes:, after:))
           },
+          effects: list.map(effects, effect_data),
+          answer: fn() { answer(command, after, changes) },
         )
+      }
     }
   }
   let name = contract.inbox_name(accepts)

@@ -49,11 +49,7 @@ fn exec(pool: pog.Connection, sql: String) -> Result(Int, pog.QueryError) {
 }
 
 fn document() -> Storage(Tab, Command, Change) {
-  postgres.document(
-    codec: rig.term(),
-    initial: tabs.initial(),
-    decider: tabs.decider(),
-  )
+  postgres.document(codec: rig.term(), initial: tabs.initial())
 }
 
 fn tabs_on(
@@ -151,7 +147,10 @@ pub fn the_connection_is_only_a_postgres_turns_test() {
   assert postgres.connection(turn) == Error(postgres.NotPostgres)
   let assert Error(LoadFailed(_)) = document().load(turn, storage.Whole)
   let assert Error(SaveFailed(_)) =
-    document().save(turn, tabs.initial(), [tabs.Opened])
+    document().save(
+      turn,
+      storage.Changed(tabs.initial(), [tabs.Opened], tabs.Tab(True, 0)),
+    )
 }
 
 // Installing.
@@ -279,10 +278,10 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
 /// either reports its error or, with `swallow`, hides it.
 fn running(statement: String, swallow: Bool) -> Storage(Tab, Command, Change) {
   let inner = document()
-  Storage(..inner, save: fn(turn, state, changes) {
-    let assert Ok(Nil) = inner.save(turn, state, changes)
+  Storage(..inner, save: fn(turn, changed: storage.Changed(Tab, Change)) {
+    let assert Ok(Nil) = inner.save(turn, changed)
     let adds =
-      list.any(changes, fn(change) {
+      list.any(changed.changes, fn(change) {
         case change {
           tabs.Added(_) -> True
           _ -> False
@@ -628,11 +627,7 @@ fn through_roles(
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        postgres.document(
-          codec: rig.term(),
-          initial: picky.initial(),
-          decider: picky.decider(),
-        ),
+        postgres.document(codec: rig.term(), initial: picky.initial()),
       ),
     )
   let check = fn(ok, step, then) {

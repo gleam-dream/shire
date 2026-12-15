@@ -147,7 +147,7 @@ pub fn plan_issuing(
     system.system(origins: origin.codec())
     |> system.add(
       order.definition(switch.wrap(
-        rig.storage(rig, order.initial(), workflow.decider(order.flow())),
+        rig.storage(rig, order.initial()),
         tag,
         "orders",
       )),
@@ -156,7 +156,7 @@ pub fn plan_issuing(
     system.add(
       plan,
       numbers.definition(switch.wrap(
-        rig.storage(rig, numbers.initial(), numbers.decider()),
+        rig.storage(rig, numbers.initial()),
         tag,
         "numbers",
       )),
@@ -166,11 +166,7 @@ pub fn plan_issuing(
       plan,
       credit.definition(
         hold_for,
-        switch.wrap(
-          rig.storage(rig, credit.initial(), credit.decider(hold_for)),
-          tag,
-          "credit",
-        ),
+        switch.wrap(rig.storage(rig, credit.initial()), tag, "credit"),
       ),
     )
   let #(plan, payment) =
@@ -178,18 +174,14 @@ pub fn plan_issuing(
       plan,
       payment.definition(
         hold_for,
-        switch.wrap(
-          rig.storage(rig, payment.initial(), payment.decider(hold_for)),
-          tag,
-          "payment",
-        ),
+        switch.wrap(rig.storage(rig, payment.initial()), tag, "payment"),
       ),
     )
   let #(plan, ledger) =
     system.add(
       plan,
       ledger.definition(switch.wrap(
-        rig.storage(rig, ledger.initial(), ledger.decider()),
+        rig.storage(rig, ledger.initial()),
         tag,
         "ledger",
       )),
@@ -198,7 +190,7 @@ pub fn plan_issuing(
     system.add(
       plan,
       notifier.definition(switch.wrap(
-        rig.storage(rig, notifier.initial(), workflow.decider(notifier.flow())),
+        rig.storage(rig, notifier.initial()),
         tag,
         "notifier",
       )),
@@ -235,7 +227,7 @@ pub fn add_points(
     system.add(
       plan,
       points.definition(switch.wrap(
-        rig.storage(rig, points.initial(), points.decider()),
+        rig.storage(rig, points.initial()),
         tag,
         "points",
       )),
