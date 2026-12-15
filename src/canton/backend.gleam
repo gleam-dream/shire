@@ -59,6 +59,11 @@ pub type Backend {
     native: Dynamic,
     /// The backend's clock.
     now: fn() -> Timestamp,
+    /// Whether the tables of `context` are installed as this backend
+    /// expects them: checked once, when a system starts.
+    ///
+    /// Postgres: `SELECT version FROM <schema>.canton_version`.
+    installation: fn(Name) -> Result(Installation, Failure),
     /// Take the partition's lock, open its transaction and run `work` with
     /// the turn's session. Then end it as `work` says: `Commit` writes the
     /// ending's record, lines and timers with what storage wrote, in one
@@ -163,6 +168,14 @@ pub type Backend {
     /// addressee = ANY($2)) ORDER BY partition, seq`.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
   )
+}
+
+/// Whether a context's tables are in place.
+pub type Installation {
+  Installed
+  /// The tables are at version `found` (`None`: not there at all), and
+  /// this backend expects `expected`.
+  NotInstalled(expected: Int, found: Option(Int))
 }
 
 /// One open turn, under its partition's lock.

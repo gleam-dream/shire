@@ -1,13 +1,15 @@
 //// A plan: its edges, its start-time checks, and getting its contexts.
 
 import canton
+import canton/backend
 import canton/contract
 import canton/memory
 import canton/system.{
   Answers, Cycle, DuplicateName, Edge, Facts, HeardTwice, LongestPauseBelowPause,
-  MaxAttemptsBelowOne, NotOfThisSystem, Options, PauseNotPositive, Results,
-  UnknownContext,
+  MaxAttemptsBelowOne, NotInstalled, NotOfThisSystem, Options, PauseNotPositive,
+  Results, StoreUnavailable, UnknownContext,
 }
+import gleam/option.{None, Some}
 import gleam/time/duration
 import gleam/time/timestamp
 import support/codecs
@@ -292,4 +294,24 @@ pub fn every_problem_is_reported_together_test() {
       Cycle(through: [name("a")]),
       MaxAttemptsBelowOne(0),
     ]
+}
+
+pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
+  let inner = backend()
+  let uninstalled =
+    backend.Backend(..inner, installation: fn(context) {
+      case contract.name_text(context) {
+        "counter" -> Ok(backend.NotInstalled(expected: 1, found: None))
+        "gate" -> Ok(backend.NotInstalled(expected: 1, found: Some(2)))
+        "picky" -> Error(backend.StoreDown("refused"))
+        _ -> Ok(backend.Installed)
+      }
+    })
+  assert system.start(wired(), on: uninstalled)
+    == Error([
+      NotInstalled(name("counter"), expected: 1, found: None),
+      NotInstalled(name("gate"), expected: 1, found: Some(2)),
+      StoreUnavailable(name("picky"), "refused"),
+    ])
+  let assert Ok(_) = system.start(wired(), on: inner)
 }

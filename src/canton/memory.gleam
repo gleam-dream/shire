@@ -74,6 +74,8 @@ pub fn backend(clock: Clock) -> Backend {
   Backend(
     native: to_dynamic(MemoryBackend(keeper)),
     now: fn() { now(clock) },
+    // Nothing to install: the keeper holds everything.
+    installation: fn(_) { Ok(backend.Installed) },
     turn: fn(context, partition, work) {
       turn(keeper, context, partition, work)
     },

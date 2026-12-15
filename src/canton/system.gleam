@@ -225,9 +225,12 @@ pub type Problem {
   NoPerformer(context: Name, outside: String)
   /// More than one performer was given for the outside `outside`.
   PerformedTwice(outside: String)
-  /// The context's tables are not installed at the version its code
-  /// expects. Reported by backends that install tables; none does yet.
+  /// The context's tables are not installed at the version the backend
+  /// expects (`found` is `None`: not installed at all).
   NotInstalled(context: Name, expected: Int, found: Option(Int))
+  /// The backend's store did not answer whether the context's tables are
+  /// installed.
+  StoreUnavailable(context: Name, reason: String)
 }
 
 /// What a context hears from others, as a start-time check names it.
@@ -438,11 +441,27 @@ pub fn start_with(
       problems(members),
       performer_problems(members, performers),
       option_problems(options),
+      installation_problems(backend, members),
     ])
   case found {
     [] -> Ok(System(backend:, members:, performers:, options:))
     problems -> Error(problems)
   }
+}
+
+/// Each context whose tables the backend does not find installed.
+fn installation_problems(
+  backend: Backend,
+  members: List(Member),
+) -> List(Problem) {
+  list.filter_map(members, fn(member) {
+    case backend.installation(member.name) {
+      Ok(backend.Installed) -> Error(Nil)
+      Ok(backend.NotInstalled(expected:, found:)) ->
+        Ok(NotInstalled(member.name, expected:, found:))
+      Error(failure) -> Ok(StoreUnavailable(member.name, describe(failure)))
+    }
+  })
 }
 
 /// Each outside a context hears results of and nobody performs, and each
