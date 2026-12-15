@@ -577,6 +577,9 @@ pub fn start_with(
 ) -> Result(System(origin), List(Problem)) {
   let members = list.reverse(plan.members)
   let performers = list.reverse(plan.performers)
+  // A store client that crashes (pog on an error it has no clause for)
+  // is a store that does not answer, never a crash of the caller.
+  let backend = rescued(backend)
   let found =
     list.flatten([
       problems(members),
@@ -604,6 +607,56 @@ pub fn start_with(
 }
 
 /// `inner`, telling `notice` of each turn of its that commits.
+/// The backend with every call that crashes answering as a store that
+/// does not answer; a turn that crashes outside its work, as one whose
+/// commit may or may not have been written.
+fn rescued(inner: Backend) -> Backend {
+  backend.Backend(
+    ..inner,
+    installation: fn(a) { down(fn() { inner.installation(a) }) },
+    turn: fn(name, partition, entry, work) {
+      case rescue(fn() { inner.turn(name, partition, entry, work) }) {
+        Ok(turned) -> turned
+        Error(reason) ->
+          Error(
+            backend.OutcomeUnknown(canton.CommitUnanswered(
+              "the store crashed: " <> reason,
+            )),
+          )
+      }
+    },
+    recorded: fn(a, b, c) { down(fn() { inner.recorded(a, b, c) }) },
+    survey: fn(a, b, c, d) { down(fn() { inner.survey(a, b, c, d) }) },
+    walk: fn(a, b, c) { down(fn() { inner.walk(a, b, c) }) },
+    note: fn(a, b, c) { down(fn() { inner.note(a, b, c) }) },
+    heads: fn(a, b) { down(fn() { inner.heads(a, b) }) },
+    claim: fn(a, b, c, d) { down(fn() { inner.claim(a, b, c, d) }) },
+    advance: fn(a, b) { down(fn() { inner.advance(a, b) }) },
+    offered: fn(a, b, c) { down(fn() { inner.offered(a, b, c) }) },
+    places: fn(a, b) { down(fn() { inner.places(a, b) }) },
+    line: fn(a) { down(fn() { inner.line(a) }) },
+    next_wake: fn(a, b) { down(fn() { inner.next_wake(a, b) }) },
+    watched: fn(a) { down(fn() { inner.watched(a) }) },
+    first_after: fn(a, b) { down(fn() { inner.first_after(a, b) }) },
+    track: fn(a) { down(fn() { inner.track(a) }) },
+    keep_track: fn(a, b) { down(fn() { inner.keep_track(a, b) }) },
+    pass_over: fn(a, b, c) { down(fn() { inner.pass_over(a, b, c) }) },
+    set_aside: fn() { down(fn() { inner.set_aside() }) },
+    unread: fn(a, b) { down(fn() { inner.unread(a, b) }) },
+    contents: fn(a, b) { down(fn() { inner.contents(a, b) }) },
+  )
+}
+
+/// A store call's answer, or, if it crashed, a store that does not answer.
+fn down(
+  call: fn() -> Result(a, backend.Failure),
+) -> Result(a, backend.Failure) {
+  case rescue(call) {
+    Ok(answer) -> answer
+    Error(reason) -> Error(backend.StoreDown("the store crashed: " <> reason))
+  }
+}
+
 fn noticing(inner: Backend, notice: fn(Name, Partition) -> Nil) -> Backend {
   backend.Backend(..inner, turn: fn(name, partition, entry, work) {
     let ended = process.new_subject()
@@ -2151,7 +2204,8 @@ pub fn around_calls(
 /// When, after now by the backend's clock, the earliest work that is not
 /// pending now becomes pending by the clock alone: the end of a pause of
 /// work tried again, the due time of an armed timer, or the end of
-/// another copy's claim. Nothing, if no work waits on the clock. A read of
+/// another copy's claim, or one lease past the end of this copy's own
+/// claim it let lapse. Nothing, if no work waits on the clock. A read of
 /// indexes: what it costs does not grow with what the store holds.
 pub fn next_wake(
   system: System(origin),
@@ -2159,7 +2213,11 @@ pub fn next_wake(
   let now = system.backend.now()
   system.backend.next_wake(
     list.map(system.members, fn(member) { member.name }),
-    backend.Claim(holder: system.holder, now:, until: now),
+    backend.Claim(
+      holder: system.holder,
+      now:,
+      until: timestamp.add(now, system.options.claim),
+    ),
   )
   |> result.map_error(store_error)
 }

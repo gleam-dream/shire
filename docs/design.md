@@ -276,7 +276,10 @@ hearing for a context that is not there, one thing heard twice, an outside
 nobody performs or performed twice, a storage built for another kind of
 backend, tables not installed, a store that does not answer (also while
 the database drops connections: a start returns its problems, it never
-crashes), options that make no sense.
+crashes), options that make no sense. Every call a started system makes on
+its backend is guarded the same way: a store client that crashes is a
+store that does not answer (a `StoreError`, or for a turn an outcome not
+known), never a crash of the caller or of its driver.
 
 - **Origins.** Every direct command is sent with a typed origin (who sent
   it and why), declared once per system with its codec. The origin is

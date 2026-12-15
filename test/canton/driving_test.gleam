@@ -398,6 +398,47 @@ pub fn a_copy_whose_every_turn_fails_loses_its_claims_within_a_lease_test() {
   })
 }
 
+pub fn a_copy_wakes_when_its_lapsed_claims_come_back_to_it_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let #(_, one, tabs) = started(rig, backend)
+  list.each(["t1", "t2"], add(tabs, _))
+  // Claimed at t0 for the default 30 s, and let lapse.
+  assert pending(one, 100) != []
+  memory.advance(clock, by: duration.seconds(31))
+  assert pending(one, 100) == []
+  assert system.next_wake(one)
+    == Ok(Some(timestamp.add(t0(), duration.seconds(60))))
+}
+
+// A store whose client crashes.
+
+pub fn a_store_call_that_crashes_is_a_store_failure_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  // As pog does on an error it has no clause for (`einval`).
+  let crashing =
+    backend.Backend(
+      ..backend,
+      survey: fn(_, _, _, _) { panic as "no clause for einval" },
+      next_wake: fn(_, _) { panic as "no clause for einval" },
+    )
+  let #(plan, _) = plan(rig)
+  let assert Ok(one) = system.start(plan, on: crashing)
+  let assert Error(system.StoreError(_)) = system.pending(one, at_most: 10)
+  let assert Error(system.StoreError(_)) = system.next_wake(one)
+  // Starting checks every context's tables: a crash there is a context
+  // whose store does not answer.
+  let assert Error(_) =
+    system.start(
+      plan,
+      on: backend.Backend(..backend, installation: fn(_) {
+        panic as "no clause for einval"
+      }),
+    )
+}
+
 // Round trips.
 
 /// A delivery to a listener on Postgres: the line read, BEGIN, the lock
