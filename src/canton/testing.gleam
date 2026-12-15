@@ -1,0 +1,158 @@
+//// Checks for what an author writes against the library: today, a
+//// storage against its decider.
+
+import canton.{type Decider, type Decision, Accept, Defer, Refuse}
+import canton/backend.{type Backend, type Failure, Commit, Record, Rollback}
+import canton/contract.{type Name, type Partition}
+import canton/storage.{type LoadError, type SaveError, type Storage}
+import gleam/dynamic.{type Dynamic}
+import gleam/int
+import gleam/list
+import gleam/result
+
+/// Where a storage first disagreed with its decider. Commands are counted
+/// from 1, in the order given; `after: 0` is before any command.
+pub type Mismatch(state, command, change, refusal) {
+  /// After the first `after` commands, `load` of the whole partition gave
+  /// `loaded`, where the fold of `evolve` over the accepted changes gives
+  /// `expected`.
+  StateDiffers(after: Int, loaded: state, expected: state)
+  /// The `at`th command decided `loaded` on what `load` gave for it, and
+  /// `expected` on the fold: the load left out something the command
+  /// needs.
+  DecidesOtherwise(
+    at: Int,
+    command: command,
+    loaded: Decision(command, change, refusal),
+    expected: Decision(command, change, refusal),
+  )
+  /// The `at`th command's load (`0`: a load of the whole partition before
+  /// any command) failed.
+  LoadBroke(at: Int, error: LoadError)
+  /// The `at`th command's save failed.
+  SaveBroke(at: Int, error: SaveError)
+  /// The `at`th command's turn failed in the backend.
+  TurnBroke(at: Int, failure: Failure)
+}
+
+/// Whether `storage` keeps what `decider` decides: on `backend`, in
+/// `partition` of `context`, which must hold nothing yet, each command of
+/// `commands` runs in a turn of its own, as the library runs it: `load`
+/// for the command, `decide`, and `save` of the accepted changes, which
+/// commit. Before the first command and after each, `load` of the whole
+/// partition (as `system.read` loads it) must equal the fold of `evolve`
+/// from `initial` over the changes accepted so far; and each command must
+/// decide on what `load` gave for it as it decides on that fold, so a
+/// storage may load only what a command needs. The first disagreement is
+/// the answer.
+pub fn storage_conforms(
+  storage storage: Storage(state, command, change),
+  decider decider: Decider(state, command, change, refusal),
+  initial initial: state,
+  commands commands: List(command),
+  on backend: Backend,
+  context context: Name,
+  partition partition: Partition,
+) -> Result(Nil, Mismatch(state, command, change, refusal)) {
+  let whole = fn(after, expected) {
+    let turn =
+      storage.open(
+        context:,
+        partition:,
+        native: backend.query(context, partition),
+        writable: False,
+      )
+    case storage.load(turn, storage.Whole) {
+      Error(error) -> Error(LoadBroke(at: after, error:))
+      Ok(loaded) if loaded == expected -> Ok(Nil)
+      Ok(loaded) -> Error(StateDiffers(after:, loaded:, expected:))
+    }
+  }
+  use Nil <- result.try(whole(0, initial))
+  list.index_map(commands, fn(command, i) { #(i + 1, command) })
+  |> list.try_fold(initial, fn(expected, step) {
+    let #(at, command) = step
+    use after <- result.try(one(
+      storage,
+      decider,
+      backend,
+      context,
+      partition,
+      at,
+      command,
+      expected,
+    ))
+    use Nil <- result.try(whole(at, after))
+    Ok(after)
+  })
+  |> result.replace(Nil)
+}
+
+/// The `at`th command, in a turn of its own: the state after it.
+fn one(
+  storage: Storage(state, command, change),
+  decider: Decider(state, command, change, refusal),
+  backend: Backend,
+  context: Name,
+  partition: Partition,
+  at: Int,
+  command: command,
+  expected: state,
+) -> Result(state, Mismatch(state, command, change, refusal)) {
+  let ran =
+    backend.turn(context, partition, fn(session) {
+      let turn =
+        storage.open(
+          context:,
+          partition:,
+          native: session.native,
+          writable: True,
+        )
+      let #(ending, outcome) = case storage.load(turn, storage.For(command)) {
+        Error(error) -> #(Rollback, Error(LoadBroke(at:, error:)))
+        Ok(loaded) -> {
+          let decided = decider.decide(loaded, command)
+          let wanted = decider.decide(expected, command)
+          case decided == wanted, decided {
+            False, _ -> #(
+              Rollback,
+              Error(DecidesOtherwise(
+                at:,
+                command:,
+                loaded: decided,
+                expected: wanted,
+              )),
+            )
+            True, Accept(changes, _) ->
+              case storage.save(turn, loaded, changes) {
+                Error(error) -> #(Rollback, Error(SaveBroke(at:, error:)))
+                Ok(Nil) -> #(
+                  Commit(
+                    record: Record(
+                      id: contract.id("canton/testing " <> int.to_string(at)),
+                      digest: "",
+                      outcome: backend.WasApplied,
+                    ),
+                    lines: [],
+                    timers: [],
+                  ),
+                  Ok(list.fold(changes, expected, decider.evolve)),
+                )
+              }
+            True, Refuse(_) | True, Defer(_) -> #(Rollback, Ok(expected))
+          }
+        }
+      }
+      #(ending, to_dynamic(outcome))
+    })
+  case ran {
+    Error(failure) -> Error(TurnBroke(at:, failure:))
+    Ok(outcome) -> from_dynamic(outcome)
+  }
+}
+
+@external(erlang, "canton_ffi", "identity")
+fn to_dynamic(value: a) -> Dynamic
+
+@external(erlang, "canton_ffi", "identity")
+fn from_dynamic(value: Dynamic) -> a
