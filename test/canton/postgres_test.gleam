@@ -353,10 +353,14 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
     == Error("store down")
 }
 
-/// A known limitation of pgo 0.20, not of this library: when the server
-/// closes an idle pooled connection, pgo has no handler for it and keeps
-/// the dead connection, so checkouts that get it fail. This test documents
-/// the behaviour; if it starts failing, pgo was fixed.
+/// A known limitation of pgo 0.20, not of this library: pgo does not
+/// notice that the server closed an idle pooled connection. Observed here,
+/// on a pool of one, after the server ends its connection: of five queries
+/// in a row, the 1st, 3rd and 5th fail with `QueryTimeout` (pog's reading
+/// of a closed socket), at once, and the 2nd and 4th succeed; the
+/// connection's process crashes on the late `tcp_closed` and is restarted.
+/// This test records that at least one query fails; if it starts failing,
+/// pgo was fixed.
 pub fn pgo_keeps_a_connection_the_server_closed_test() {
   use pool <- rig.on_postgres()
   let lonely = rig.pool(user: "canton", size: 1)
@@ -373,13 +377,16 @@ pub fn pgo_keeps_a_connection_the_server_closed_test() {
     list.map(list.repeat(Nil, 5), fn(_) {
       let tried = exec(lonely, "SELECT 1")
       process.sleep(100)
-      result.is_ok(tried)
+      case tried {
+        Ok(_) -> "ok"
+        Error(error) -> string.inspect(error)
+      }
     })
   rig.say(
     "\n  pgo 0.20, 5 queries after the server closed the pool's connection: "
     <> string.inspect(tries),
   )
-  assert list.any(tries, fn(ok) { !ok })
+  assert list.any(tries, fn(tried) { tried != "ok" })
 }
 
 fn pog_int() {

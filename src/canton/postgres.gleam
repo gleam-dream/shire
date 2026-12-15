@@ -47,8 +47,9 @@
 //// the commit itself was in flight, which is unknown.
 ////
 //// Do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
-//// on these connections: pgo 0.20 keeps a connection the server closed in
-//// its pool (see the tests).
+//// on these connections: pgo 0.20 does not notice a connection the server
+//// closed, and queries on it fail until its process crashes and restarts
+//// (see the tests).
 
 import canton
 import canton/backend.{
