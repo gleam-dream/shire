@@ -286,6 +286,11 @@ pub fn backend(
       use store <- result.try(running(stores, source))
       unread(store, readers)
     },
+    contents: fn(context, partition) {
+      use <- guarded
+      use store <- result.try(running(stores, context))
+      contents(store, partition)
+    },
   )
 }
 
@@ -1161,6 +1166,89 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
   |> pog.execute(store.connection)
   |> result.map(fn(returned) { by_partition(returned.rows) })
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
+}
+
+// Contents.
+
+/// Every partition of the store's context that a committed turn wrote, or
+/// only `only`: its lines in order and its timer rows by command, all read
+/// in one read-only transaction, so lines and timers are of one moment.
+fn contents(
+  store: Store,
+  only: Option(Partition),
+) -> Result(List(backend.Contents), Failure) {
+  let only = pog.nullable(pog.text, option.map(only, contract.partition_text))
+  let read =
+    pog.transaction(store.connection, fn(conn) {
+      let run = fn(query) {
+        pog.execute(query, conn)
+        |> result.map(fn(returned: pog.Returned(a)) { returned.rows })
+      }
+      use _ <- result.try(
+        run(pog.query(
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        )),
+      )
+      use partitions <- result.try(run(
+        pog.query(
+          "SELECT partition FROM "
+          <> table(store.schema, "canton_partitions")
+          <> " WHERE $1::text IS NULL OR partition = $1",
+        )
+        |> pog.parameter(only)
+        |> pog.returning(decode.field(0, decode.string, decode.success)),
+      ))
+      use lines <- result.try(run(
+        pog.query(
+          "SELECT "
+          <> line_columns
+          <> " FROM "
+          <> table(store.schema, "canton_outbox")
+          <> " WHERE $1::text IS NULL OR partition = $1",
+        )
+        |> pog.parameter(only)
+        |> pog.returning(line_decoder(store.context)),
+      ))
+      use timers <- result.map(run(
+        pog.query(
+          "SELECT command, (extract(epoch FROM due) * 1000000)::bigint, generation, status, partition FROM "
+          <> table(store.schema, "canton_timers")
+          <> " WHERE $1::text IS NULL OR partition = $1",
+        )
+        |> pog.parameter(only)
+        |> pog.returning({
+          use timer <- decode.then(timer_decoder())
+          use partition <- decode.field(4, decode.string)
+          decode.success(#(partition, timer))
+        }),
+      ))
+      #(partitions, lines, timers)
+    })
+  case read {
+    Error(pog.TransactionRolledBack(error))
+    | Error(pog.TransactionQueryError(error)) ->
+      Error(StoreDown(describe(error)))
+    Ok(#(partitions, lines, timers)) ->
+      Ok(
+        list.sort(partitions, string.compare)
+        |> list.map(fn(partition) {
+          backend.Contents(
+            partition: contract.partition(partition),
+            lines: by_partition(lines)
+              |> list.filter(fn(line) {
+                contract.partition_text(line.id.partition) == partition
+              }),
+            timers: list.filter_map(timers, fn(one) {
+              case one.0 == partition {
+                True -> Ok(one.1)
+                False -> Error(Nil)
+              }
+            })
+              |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+          )
+        }),
+      )
+  }
 }
 
 // Timers.

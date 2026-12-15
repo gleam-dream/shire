@@ -404,10 +404,25 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
   let t2_lines = [
     backend.Stored(line_id("t2", 1), contract.id("c1"), fact("a", "1")),
   ]
+  // A partition whose turns wrote only their records holds nothing here,
+  // and is listed all the same.
+  let assert Ok(_) =
+    backend.turn(tabs(), contract.partition("t3"), fn(_) {
+      #(
+        Commit(record: record("c3", WasApplied), lines: [], timers: []),
+        dynamic.nil(),
+      )
+    })
+  // A turn rolled back leaves no partition behind.
+  let assert Ok(_) =
+    backend.turn(tabs(), contract.partition("t4"), fn(_) {
+      #(Rollback, dynamic.nil())
+    })
   assert backend.contents(tabs(), None)
     == Ok([
       backend.Contents(t1(), t1_lines, t1_timers),
       backend.Contents(contract.partition("t2"), t2_lines, []),
+      backend.Contents(contract.partition("t3"), [], []),
     ])
   assert backend.contents(tabs(), Some(t1()))
     == Ok([backend.Contents(t1(), t1_lines, t1_timers)])

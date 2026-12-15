@@ -125,11 +125,15 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
     Backend(
       native: backend.native,
       now: backend.now,
+      installation: backend.installation,
       turn: fn(context, partition, work) {
         case take(faulty, is_turn) {
           Some(LoseReply) ->
             case backend.turn(context, partition, work) {
-              Ok(_) -> Error(backend.OutcomeUnknown(lost_reply))
+              Ok(_) ->
+                Error(
+                  backend.OutcomeUnknown(canton.CommitUnanswered(lost_reply)),
+                )
               Error(failure) -> Error(failure)
             }
           Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)

@@ -289,6 +289,10 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(source)
       now().unread(source, readers)
     },
+    contents: fn(name, partition) {
+      ensure(name)
+      now().contents(name, partition)
+    },
   )
 }
 

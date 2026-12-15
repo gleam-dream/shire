@@ -167,17 +167,17 @@ pub type Backend {
     /// ('tell', 'ask', 'answer', 'call') AND (addressee IS NULL OR NOT
     /// addressee = ANY($2)) ORDER BY partition, seq`.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
-    /// What each partition of `context` that holds anything (or only the
-    /// partition given) holds outside its storage: its lines, in order, and
-    /// its timer rows, in the order of their commands; in the order of the
-    /// partitions' keys. A read of what is committed: for the
+    /// What each partition of `context` that a committed turn wrote (or
+    /// only the partition given) holds outside its storage: its lines, in
+    /// order, and its timer rows, in the order of their commands; in the
+    /// order of the partitions' keys. A read of what is committed, all of
+    /// one moment, that takes no lock and writes nothing: for the
     /// reconciliation, which checks every line and timer, and for a screen
     /// that shows until when a partition waits.
     ///
-    /// Postgres: `SELECT ... FROM outbox WHERE context = $1 [AND partition
-    /// = $2] ORDER BY partition, seq` and `SELECT ... FROM timers WHERE
-    /// context = $1 [AND partition = $2] ORDER BY partition, command`, in
-    /// one read-only transaction.
+    /// Postgres: in one `REPEATABLE READ, READ ONLY` transaction, `SELECT
+    /// partition FROM partitions [WHERE partition = $2]`, then the
+    /// partitions' lines from `outbox` and their rows from `timers`.
     contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
   )
 }
