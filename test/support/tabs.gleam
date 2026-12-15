@@ -1,11 +1,9 @@
 //// Test support: a tab that is opened, added to and closed, one partition
-//// per tab. Its rules use every kind of effect, and a few commands misuse
+//// per tab. Its rules announce, tell and arm, and a few commands misuse
 //// the library on purpose.
 
 import canton.{type Decision, Accept, Decider, Defer, Refuse}
-import canton/contract.{
-  type Codec, type Inbox, type Outside, type Topic, Codec, DecodeError,
-}
+import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
@@ -82,16 +80,6 @@ pub fn added(name: String) -> Topic(#(String, Int)) {
       },
     ),
     about: fn(fact: #(String, Int)) { contract.partition(fact.0) },
-  )
-}
-
-pub fn printer() -> Outside(Int, Nil) {
-  contract.outside(
-    called: "printer",
-    input: Codec(encode: int.to_string, decode: fn(_) {
-      Error(DecodeError("not read in these tests"))
-    }),
-    output: Codec(encode: fn(_) { "" }, decode: fn(_) { Ok(Nil) }),
   )
 }
 
@@ -182,12 +170,7 @@ pub fn decide(
       ])
     Remind(_) -> Accept([], [])
     Close(_) if !tab.open -> Refuse(NotOpen)
-    Close(name) ->
-      Accept([Closed], [
-        canton.disarm(Remind(name)),
-        canton.ask(ledger.inbox(), name),
-        canton.call(printer(), tab.total),
-      ])
+    Close(name) -> Accept([Closed], [canton.disarm(Remind(name))])
     Boom(_) -> panic as "decide crashed"
     Explode(_) -> Accept([Exploded], [])
     Stray(_, other) ->

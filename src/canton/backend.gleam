@@ -218,30 +218,32 @@ pub type Message {
   Tell(to: Name, version: Int, partition: Partition, body: String)
   /// The same, with an answer owed back to the line's partition.
   Ask(to: Name, version: Int, partition: Partition, body: String)
-  /// The answer to the ask `ask`, for `partition` of `to`.
-  Answer(to: Name, partition: Partition, ask: Id, body: String)
+  /// The answer to the ask written as the line `ask`, for the partition
+  /// that asked: the answer (`Ok`) or the refusal (`Error`), as the asked
+  /// inbox's codecs wrote them.
+  Answer(ask: LineId, came: Result(String, String))
   /// A call of the outside system `outside`.
   Call(outside: String, body: String)
 }
 
 /// Whether a reading reads a message of its source: a fact of a kind it
-/// hears, or a tell addressed to its reader.
+/// hears, or a tell or an ask addressed to its reader.
 pub fn reads(reading: Reading, message: Message) -> Bool {
   case message {
     Fact(kind:, version:, ..) -> kinds_contain(reading.kinds, kind, version)
-    Tell(to:, ..) -> to == reading.reader
-    Ask(..) | Answer(..) | Call(..) -> False
+    Tell(to:, ..) | Ask(to:, ..) -> to == reading.reader
+    Answer(..) | Call(..) -> False
   }
 }
 
 /// Whether a message is one that none of the contexts `readers` can read,
-/// though it is meant for a context: a tell addressed to another context.
-/// Asks, answers and calls are not routed yet, so none of them is read.
+/// though it is meant for a context: a tell or an ask addressed to another
+/// context. Answers and calls are not routed yet, so none of them is read.
 pub fn unread_by(readers: List(Name), message: Message) -> Bool {
   case message {
     Fact(..) -> False
-    Tell(to:, ..) -> !list.contains(readers, to)
-    Ask(..) | Answer(..) | Call(..) -> True
+    Tell(to:, ..) | Ask(to:, ..) -> !list.contains(readers, to)
+    Answer(..) | Call(..) -> True
   }
 }
 

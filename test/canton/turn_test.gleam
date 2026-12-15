@@ -5,8 +5,7 @@ import canton.{
   Undecodable,
 }
 import canton/backend.{
-  type Backend, Armed, Ask, Call, Disarmed, Fact, Line, Tell, Timer, WasApplied,
-  WasRefused,
+  type Backend, Armed, Disarmed, Fact, Line, Tell, Timer, WasApplied, WasRefused,
 }
 import canton/contract
 import canton/memory
@@ -258,15 +257,6 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   assert system.send(started.tabs, id("c6"), Close("t1")) == Applied
   let snapshot = snapshot(started, "t1")
   assert snapshot.timers == [Timer("remind|t1", later, 2, Disarmed)]
-  let closing = list.filter(snapshot.lines, fn(line) { line.cause == id("c6") })
-  assert closing
-    == [
-      Line(
-        id("c6"),
-        Ask(contract.name("ledger"), 3, contract.partition("book"), "t1"),
-      ),
-      Line(id("c6"), Call("printer", "7")),
-    ]
 }
 
 pub fn a_timer_command_that_comes_late_changes_nothing_test() {

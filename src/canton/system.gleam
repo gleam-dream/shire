@@ -66,9 +66,9 @@ type Member {
     /// Run a fact it hears, of the body given, as its command under the
     /// id given. The answer's refusal is as its codec writes it.
     hear: fn(Backend, Id, Heard, String) -> Answer(String),
-    /// Run a command told to it, of the body given at the inbox version
-    /// given, under the id given.
-    take: fn(Backend, Id, Int, String) -> Answer(String),
+    /// Run a command told or asked of it, of the body given at the inbox
+    /// version given, under the id given, as it arrived.
+    take: fn(Backend, Id, Int, String, turn.Arrival) -> Answer(String),
     /// Fire one of its timers under the id given.
     fire: fn(Backend, TimerId, Id) -> turn.Fired(String),
   )
@@ -183,6 +183,7 @@ pub fn add(
       name:,
       heard:,
       hear: fn(backend, id, heard, body) {
+        let arrival = turn.Plain
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
@@ -199,12 +200,12 @@ pub fn add(
               Error(reason) -> NotWritten(Crashed(reason))
               Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
               Ok(Ok(command)) ->
-                turn.run(backend, rules, id, command)
+                turn.run(backend, rules, id, command, arrival)
                 |> written_with(rules.refusals)
             }
         }
       },
-      take: fn(backend, id, version, body) {
+      take: fn(backend, id, version, body, arrival) {
         case version == inbox_version {
           False ->
             NotWritten(Undecodable(
@@ -218,7 +219,7 @@ pub fn add(
               Error(reason) -> NotWritten(Crashed(reason))
               Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
               Ok(Ok(command)) ->
-                turn.run(backend, rules, id, command)
+                turn.run(backend, rules, id, command, arrival)
                 |> written_with(rules.refusals)
             }
         }
@@ -433,7 +434,7 @@ pub fn send(
   id: Id,
   command: command,
 ) -> Answer(refusal) {
-  turn.run(ctx.backend, ctx.rules, id, command)
+  turn.run(ctx.backend, ctx.rules, id, command, turn.Plain)
 }
 
 /// A query: the partition's state as committed, outside any turn.
@@ -568,20 +569,43 @@ pub fn perform(system: System, work: Work) -> Done {
           use <- bool.guard(!offered(track, now), Stale)
           let answer = case stored.message {
             backend.Fact(of:, kind:, version:, body:, ..) ->
-              Ok(member.hear(
-                system.backend,
-                id_of(work),
-                Heard(of, kind, version),
-                body,
+              Ok(#(
+                member.hear(
+                  system.backend,
+                  id_of(work),
+                  Heard(of, kind, version),
+                  body,
+                ),
+                False,
               ))
             backend.Tell(version:, body:, ..) ->
-              Ok(member.take(system.backend, id_of(work), version, body))
+              Ok(#(
+                member.take(
+                  system.backend,
+                  id_of(work),
+                  version,
+                  body,
+                  turn.Plain,
+                ),
+                False,
+              ))
+            backend.Ask(version:, body:, ..) ->
+              Ok(#(
+                member.take(
+                  system.backend,
+                  id_of(work),
+                  version,
+                  body,
+                  turn.Asked(line),
+                ),
+                True,
+              ))
             _ -> Error(Nil)
           }
           case answer {
             Error(Nil) -> Stale
-            Ok(answer) ->
-              conclude(system, work, track, answer, fn() {
+            Ok(#(answer, owed)) ->
+              conclude(system, work, track, answer, owed, fn() {
                 system.backend.advance(reader, line)
               })
           }
@@ -598,7 +622,7 @@ pub fn perform(system: System, work: Work) -> Done {
           case member.fire(system.backend, timer, id_of(work)) {
             turn.Moot -> Stale
             turn.Ran(answer) ->
-              conclude(system, work, track, answer, fn() {
+              conclude(system, work, track, answer, False, fn() {
                 system.backend.spend(timer)
               })
           }
@@ -658,7 +682,10 @@ type Disposition {
 /// | `NotWritten(Busy)`, `NotWritten(Unavailable)`, `Unknown` | any | tried again later, never parked |
 /// | `NotWritten(Deferred)`, `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
 ///
-/// No answer is owed in this slice: asks are not routed yet.
+/// An answer is owed exactly when the work delivers an ask: its receiver's
+/// turn recorded the refusal and wrote it as the answer, so the refusal is
+/// an outcome. A Conflict on an ask's delivery means its id was recorded
+/// before, by the turn that first answered it.
 fn disposition(
   answer: Answer(String),
   owed owed: Bool,
@@ -688,13 +715,14 @@ fn conclude(
   work: Work,
   track: Option(Track),
   answer: Answer(String),
+  owed: Bool,
   settle: fn() -> Result(Nil, Failure),
 ) -> Done {
   let before = option.unwrap(track, Track(0, 0, None, None, work.Open))
   let disposition =
     disposition(
       answer,
-      owed: False,
+      owed:,
       counted: before.counted,
       max_attempts: system.options.max_attempts,
     )
@@ -859,8 +887,9 @@ pub type Unrouted {
   /// A tell addressed to `to`, which is not in the system: no context
   /// reads it, so it holds nothing back.
   TellUnread(line: LineId, to: Name)
-  /// An ask of the context `to`: asks are not routed yet.
-  AskNotRouted(line: LineId, to: Name)
+  /// An ask of `to`, which is not in the system: no context reads it, so
+  /// it holds nothing back, and nobody answers it.
+  AskUnread(line: LineId, to: Name)
   /// An answer for the context `to`: answers are not routed yet.
   AnswerNotRouted(line: LineId, to: Name)
   /// A call of the outside system `outside`: calls are not made yet.
@@ -878,8 +907,8 @@ pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
       list.filter_map(_, fn(stored) {
         case stored.message {
           backend.Tell(to:, ..) -> Ok(TellUnread(stored.id, to))
-          backend.Ask(to:, ..) -> Ok(AskNotRouted(stored.id, to))
-          backend.Answer(to:, ..) -> Ok(AnswerNotRouted(stored.id, to))
+          backend.Ask(to:, ..) -> Ok(AskUnread(stored.id, to))
+          backend.Answer(ask:, ..) -> Ok(AnswerNotRouted(stored.id, ask.of))
           backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
           backend.Fact(..) -> Error(Nil)
         }

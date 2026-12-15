@@ -33,6 +33,12 @@ pub type Rules(state, command, refusal) {
     refusals: Codec(refusal),
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
     decide: fn(state, command) -> Decided(command, refusal),
+    /// The inboxes, each at its version, whose answers the context hears:
+    /// the only ones it may ask.
+    asks: List(#(Name, Int)),
+    /// The outside systems whose results the context hears: the only ones
+    /// it may call.
+    calls: List(String),
   )
 }
 

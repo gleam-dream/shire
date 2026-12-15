@@ -1,0 +1,268 @@
+//// Asks and their answers: the asked context reads an ask like any line
+//// addressed to it, and in the same turn writes its answer, or its
+//// refusal, back to the partition that asked.
+
+import canton.{Applied, Crashed, NotWritten, Refused}
+import canton/backend.{
+  type Backend, Answer, Backend, Line, StoreDown, TurnCrashed, WasApplied,
+  WasRefused,
+}
+import canton/contract
+import canton/memory
+import canton/system.{type Context, type System, Parked, Settled, StoreFailed}
+import canton/work.{type Work, Deliver, LineId}
+import gleam/dict
+import gleam/list
+import gleam/time/duration
+import gleam/time/timestamp
+import support/holds
+import support/listing
+import support/orders
+
+fn t0() {
+  timestamp.from_unix_seconds(1_000_000)
+}
+
+type Plan {
+  Plan(
+    plan: system.Plan,
+    orders: system.Handle(orders.State, orders.Command, orders.Refusal),
+    holds: system.Handle(holds.State, holds.Command, holds.Refusal),
+  )
+}
+
+type World {
+  World(
+    plan: Plan,
+    system: System,
+    backend: Backend,
+    clock: memory.Clock,
+    orders: Context(orders.State, orders.Command, orders.Refusal),
+    holds: Context(holds.State, holds.Command, holds.Refusal),
+  )
+}
+
+fn plan() -> Plan {
+  let #(plan, orders) =
+    system.system()
+    |> system.add(
+      orders.definition(memory.storage(orders.initial(), orders.decider())),
+    )
+  let #(plan, holds) =
+    system.add(
+      plan,
+      holds.definition(memory.storage(holds.initial(), holds.decider())),
+    )
+  Plan(plan, orders, holds)
+}
+
+fn on(plan: Plan, backend: Backend, clock: memory.Clock) -> World {
+  let options =
+    system.Options(
+      max_attempts: 2,
+      pause: duration.seconds(1),
+      longest_pause: duration.seconds(8),
+    )
+  let assert Ok(started) = system.start_with(plan.plan, on: backend, options:)
+  let assert Ok(orders) = system.get(started, plan.orders)
+  let assert Ok(holds) = system.get(started, plan.holds)
+  World(plan, started, backend, clock, orders, holds)
+}
+
+/// Orders and holds, with a limit of 100 on the account `a`.
+fn world() -> World {
+  let clock = memory.clock(at: t0())
+  let world = on(plan(), memory.backend(clock), clock)
+  assert system.send(
+      world.holds,
+      contract.id("limit"),
+      holds.SetLimit("a", 100),
+    )
+    == Applied
+  world
+}
+
+fn start(world: World, order: String, amount: Int) -> Nil {
+  assert system.send(
+      world.orders,
+      contract.id("start-" <> order),
+      orders.Start(order, "a", amount),
+    )
+    == Applied
+  Nil
+}
+
+/// The ask the order `order` wrote, delivered to the holds.
+fn ask(order: String) -> Work {
+  Deliver(contract.name("holds"), ask_line(order))
+}
+
+fn ask_line(order: String) -> work.LineId {
+  LineId(contract.name("orders"), contract.partition(order), 1)
+}
+
+fn holds_lines(world: World) -> List(backend.Line) {
+  let assert Ok(snapshot) =
+    memory.snapshot(
+      of: world.backend,
+      context: holds.name(),
+      partition: contract.partition("a"),
+    )
+  snapshot.lines
+}
+
+fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
+  let assert Ok(snapshot) =
+    memory.snapshot(
+      of: world.backend,
+      context: holds.name(),
+      partition: contract.partition("a"),
+    )
+  list.map(snapshot.recorded, fn(record) { #(record.id, record.outcome) })
+}
+
+/// The same world's contexts, on a backend that changes as `change` says.
+fn with(world: World, change: fn(Backend) -> Backend) -> World {
+  on(world.plan, change(world.backend), world.clock)
+}
+
+/// A backend on which no reader's place moves: as if each delivery's
+/// bookkeeping were lost after its turn committed.
+fn places_lost(backend: Backend) -> Backend {
+  Backend(..backend, advance: fn(_, _) { Error(StoreDown("lost")) })
+}
+
+pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
+  let world = world()
+  start(world, "o1", 30)
+  assert list.contains(listing.pending(world.system), ask("o1"))
+  assert system.perform(world.system, ask("o1")) == Settled
+  assert system.read(world.holds, contract.partition("a"))
+    == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
+  // The answer is the context's own, written with the inbox's codec, in
+  // the turn that placed the hold, addressed back to the ask.
+  assert holds_lines(world)
+    == [
+      Line(
+        cause: system.id_of(ask("o1")),
+        message: Answer(ask: ask_line("o1"), came: Ok("hold-placed|o1|30")),
+      ),
+    ]
+}
+
+pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
+  let world = world()
+  start(world, "o2", 500)
+  // Owed an answer, the refusal settles: it is the answer.
+  assert system.perform(world.system, ask("o2")) == Settled
+  assert listing.parked(world.system) == []
+  assert list.contains(recorded(world), #(
+    system.id_of(ask("o2")),
+    WasRefused("over-limit|100"),
+  ))
+  assert holds_lines(world)
+    == [
+      Line(
+        cause: system.id_of(ask("o2")),
+        message: Answer(ask: ask_line("o2"), came: Error("over-limit|100")),
+      ),
+    ]
+}
+
+pub fn an_ask_delivered_twice_writes_one_answer_test() {
+  let world = world()
+  start(world, "o1", 30)
+  start(world, "o2", 500)
+  let lost = with(world, places_lost)
+  // Each turn commits, its place is lost: delivered again, it answers
+  // as the first time and writes nothing more.
+  let assert StoreFailed(_) = system.perform(lost.system, ask("o1"))
+  let assert StoreFailed(_) = system.perform(lost.system, ask("o2"))
+  let before = holds_lines(world)
+  assert list.length(before) == 2
+  assert system.perform(world.system, ask("o1")) == Settled
+  assert system.perform(world.system, ask("o2")) == Settled
+  assert holds_lines(world) == before
+  assert system.read(world.holds, contract.partition("a"))
+    == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
+}
+
+pub fn the_same_command_sent_directly_writes_no_answer_test() {
+  let world = world()
+  assert system.send(world.holds, contract.id("p1"), holds.Place("a", "h1", 30))
+    == Applied
+  assert system.send(
+      world.holds,
+      contract.id("p2"),
+      holds.Place("a", "h2", 500),
+    )
+    == Refused(holds.OverLimit(70))
+  assert holds_lines(world) == []
+  assert recorded(world)
+    == [
+      #(contract.id("limit"), WasApplied),
+      #(contract.id("p1"), WasApplied),
+      #(contract.id("p2"), WasRefused("over-limit|70")),
+    ]
+}
+
+pub fn asking_an_inbox_without_hearing_its_answer_writes_nothing_test() {
+  let backend = memory.backend(memory.clock(at: t0()))
+  let #(plan, handle) =
+    system.system()
+    |> system.add(
+      orders.deaf(memory.storage(orders.initial(), orders.decider())),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(deaf) = system.get(started, handle)
+  let assert NotWritten(Crashed(_)) =
+    system.send(deaf, contract.id("c1"), orders.Start("o1", "a", 30))
+  assert memory.snapshot(
+      of: backend,
+      context: contract.name("orders"),
+      partition: contract.partition("o1"),
+    )
+    == Ok(memory.Snapshot([], [], []))
+}
+
+pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
+  let world = world()
+  start(world, "o1", 30)
+  let crashing =
+    with(world, fn(backend) {
+      Backend(..backend, turn: fn(name, partition, work) {
+        case name == holds.name() {
+          True -> Error(TurnCrashed("the holds crashed"))
+          False -> backend.turn(name, partition, work)
+        }
+      })
+    })
+  let assert system.Retrying(..) = system.perform(crashing.system, ask("o1"))
+  memory.advance(world.clock, by: duration.minutes(1))
+  let assert Parked(work.NotWritten(Crashed(_))) =
+    system.perform(crashing.system, ask("o1"))
+  // Nothing was answered: the asker simply waits.
+  assert holds_lines(world) == []
+  assert system.read(world.orders, contract.partition("o1"))
+    == Ok(orders.Waiting("a", 30))
+  // A person retries it once the holds are well again.
+  assert system.retry(world.system, ask("o1")) == Ok(Nil)
+  assert system.perform(world.system, ask("o1")) == Settled
+  let assert [Line(message: Answer(came: Ok(_), ..), ..)] = holds_lines(world)
+}
+
+pub fn an_ask_of_a_context_not_in_the_system_is_unrouted_test() {
+  let backend = memory.backend(memory.clock(at: t0()))
+  let #(plan, handle) =
+    system.system()
+    |> system.add(
+      orders.definition(memory.storage(orders.initial(), orders.decider())),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(alone) = system.get(started, handle)
+  assert system.send(alone, contract.id("c1"), orders.Start("o1", "a", 30))
+    == Applied
+  assert listing.pending(started) == []
+  assert listing.unrouted(started)
+    == [system.AskUnread(ask_line("o1"), to: holds.name())]
+}

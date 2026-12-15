@@ -21,10 +21,10 @@ import canton/internal/rules.{
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
-import canton/work.{type TimerId}
+import canton/work.{type LineId, type TimerId}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/result
 import gleam/time/timestamp
@@ -36,6 +36,27 @@ const timer_of_another_partition =
 
 const topic_of_another_context =
   "a fact was announced on a topic another context owns"
+
+const ask_without_hearing =
+  "an inbox was asked whose answers the context declared no hearing for"
+
+const call_without_hearing =
+  "an outside was called whose results the context declared no hearing for"
+
+const back_to_another_partition =
+  "an answer or a result became a command of another partition than the one that asked or called"
+
+/// How a command came to its turn, which says whether an answer is owed
+/// and to which partition the command must belong.
+pub type Arrival {
+  /// From a caller, a fact, a tell or a timer: no answer is owed.
+  Plain
+  /// From the ask written as the line `ask`: an answer is owed to it.
+  Asked(ask: LineId)
+  /// An answer to, or the result of, something the partition `to` asked
+  /// or called: the command must be of that partition.
+  Back(to: Partition)
+}
 
 /// What firing a timer did.
 pub type Fired(refusal) {
@@ -99,30 +120,47 @@ fn fire_armed(
           id,
           digest(body),
           command,
+          None,
         )
       #(ending, Ran(answer))
     }
   }
 }
 
-/// Run `command`, under `id`, in a turn of its partition.
+/// Run `command`, under `id`, in a turn of its partition, as it arrived.
 pub fn run(
   backend: Backend,
   rules: Rules(state, command, refusal),
   id: Id,
   command: command,
+  arrival: Arrival,
 ) -> Answer(refusal) {
   let addressed =
     rescue(fn() {
       #(rules.key(command), digest(rules.commands.encode(command)))
     })
-  case addressed {
-    Error(reason) -> NotWritten(Crashed(reason))
-    Ok(#(partition, digest)) -> {
+  case addressed, arrival {
+    Error(reason), _ -> NotWritten(Crashed(reason))
+    Ok(#(partition, _)), Back(to:) if partition != to ->
+      NotWritten(Crashed(back_to_another_partition))
+    Ok(#(partition, digest)), _ -> {
+      let owed = case arrival {
+        Asked(ask:) -> Some(ask)
+        Plain | Back(..) -> None
+      }
       let ran =
         backend.turn(rules.name, partition, fn(session) {
           let #(ending, outcome) =
-            in_turn(backend, rules, session, partition, id, digest, command)
+            in_turn(
+              backend,
+              rules,
+              session,
+              partition,
+              id,
+              digest,
+              command,
+              owed,
+            )
           #(ending, to_dynamic(outcome))
         })
       case ran {
@@ -141,7 +179,15 @@ fn in_turn(
   id: Id,
   digest: String,
   command: command,
+  owed: Option(LineId),
 ) -> #(Ending, Answer(refusal)) {
+  // The answer owed to an ask, if any, as a line of this turn.
+  let answering = fn(came) {
+    case owed {
+      None -> []
+      Some(ask) -> [Line(cause: id, message: backend.Answer(ask:, came:))]
+    }
+  }
   case session.recorded(id) {
     Error(failure) -> #(Rollback, failed(failure))
     Ok(Some(record)) if record.digest != digest -> #(Rollback, Conflict)
@@ -168,12 +214,16 @@ fn in_turn(
           case rescue(fn() { rules.refusals.encode(refusal) }) {
             Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
             Ok(text) -> #(
-              Commit(record: record(WasRefused(text)), lines: [], timers: []),
+              Commit(
+                record: record(WasRefused(text)),
+                lines: answering(Error(text)),
+                timers: [],
+              ),
               Refused(refusal),
             )
           }
-        Ok(Accepted(apply:, effects:, ..)) ->
-          case written(backend, rules, partition, id, effects) {
+        Ok(Accepted(apply:, effects:, answer:)) ->
+          case written(backend, rules, partition, id, effects, owed, answer) {
             Error(unwritten) -> #(Rollback, NotWritten(unwritten))
             Ok(#(lines, timers)) ->
               case rescue(fn() { apply(turn) }) {
@@ -216,8 +266,39 @@ fn load(
   }
 }
 
-/// The effects as outbox lines and timer changes, in order.
+/// The effects as outbox lines and timer changes, in order, and after them
+/// the answer, if one is owed.
 fn written(
+  backend: Backend,
+  rules: Rules(state, command, refusal),
+  partition: Partition,
+  id: Id,
+  effects: List(Effect(command)),
+  owed: Option(LineId),
+  answer: fn() -> String,
+) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
+  use #(lines, timers) <- result.try(effects_written(
+    backend,
+    rules,
+    partition,
+    id,
+    effects,
+  ))
+  case owed {
+    None -> Ok(#(lines, timers))
+    Some(ask) ->
+      case rescue(answer) {
+        Error(reason) -> Error(Crashed(reason))
+        Ok(text) -> {
+          let line =
+            Line(cause: id, message: backend.Answer(ask:, came: Ok(text)))
+          Ok(#(list.append(lines, [line]), timers))
+        }
+      }
+  }
+}
+
+fn effects_written(
   backend: Backend,
   rules: Rules(state, command, refusal),
   partition: Partition,
@@ -238,8 +319,15 @@ fn written(
       effect.Tell(to, version, partition, body) ->
         line(backend.Tell(to:, version:, partition:, body:))
       effect.Ask(to, version, partition, body) ->
-        line(backend.Ask(to:, version:, partition:, body:))
-      effect.Call(outside, body) -> line(backend.Call(outside:, body:))
+        case list.contains(rules.asks, #(to, version)) {
+          False -> Error(Crashed(ask_without_hearing))
+          True -> line(backend.Ask(to:, version:, partition:, body:))
+        }
+      effect.Call(outside, body) ->
+        case list.contains(rules.calls, outside) {
+          False -> Error(Crashed(call_without_hearing))
+          True -> line(backend.Call(outside:, body:))
+        }
       effect.Disarm(command) -> {
         use command <- result.map(timer_command(rules, partition, command))
         #(lines, [backend.Disarm(command:), ..timers])

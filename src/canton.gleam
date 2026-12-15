@@ -72,8 +72,10 @@ pub fn tell(
   Effect(effect.Tell(to: name, version:, partition:, body:))
 }
 
-/// Ask another context. Its answer comes back as the command the context
-/// declared for this inbox (`on_answer`).
+/// Ask another context. Its answer, or its refusal, comes back as the
+/// command this context declared for that inbox (`on_answer`): a turn that
+/// asks an inbox it declared no hearing for is a defect of the rules, and
+/// writes nothing.
 pub fn ask(
   to: Inbox(other, answer, refusal),
   command: other,
@@ -108,8 +110,9 @@ pub fn disarm(command: command) -> Effect(command) {
   Effect(effect.Disarm(command:))
 }
 
-/// Call the outside. Its result comes back as the command the context
-/// declared for this outside (`on_result`).
+/// Call the outside. Its result comes back as the command this context
+/// declared for that outside (`on_result`): a turn that calls an outside it
+/// declared no hearing for is a defect of the rules, and writes nothing.
 pub fn call(outside: Outside(input, output), input: input) -> Effect(command) {
   Effect(effect.Call(
     outside: contract.outside_called(outside),
@@ -199,6 +202,18 @@ pub fn context(
       refusals: contract.inbox_refusals(accepts),
       load: storage.load,
       decide:,
+      asks: list.filter_map(hears, fn(hearing) {
+        case hearing.data {
+          rules.OnAnswer(to:, version:, ..) -> Ok(#(to, version))
+          _ -> Error(Nil)
+        }
+      }),
+      calls: list.filter_map(hears, fn(hearing) {
+        case hearing.data {
+          rules.OnResult(outside:, ..) -> Ok(outside)
+          _ -> Error(Nil)
+        }
+      }),
     )
   Definition(name:, version: contract.inbox_version(accepts), hears:, rules:)
 }
