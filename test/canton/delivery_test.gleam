@@ -263,3 +263,51 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
   assert system.perform(world.system, work) == Settled
   assert taken(world, "t1") == [1, 1, 5]
 }
+
+pub fn a_fact_a_listener_ignores_settles_with_no_turn_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let #(plan, tabs_handle) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
+  let #(plan, big_handle) =
+    system.add(
+      plan,
+      picky.ignoring(
+        "big",
+        tabs.added("tabs"),
+        below: 10,
+        storage: rig.storage(rig, picky.initial()),
+      ),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(big) = system.get(started, big_handle)
+  let send = fn(id, command) {
+    assert system.send(tabs, contract.id(id), origin.a_test(), command)
+      == Applied(Nil)
+  }
+  send("o1", tabs.Open("t1"))
+  send("a1", tabs.Add("t1", 5))
+  send("a2", tabs.Add("t1", 20))
+  // The first fact is ignored: it settles, and no turn of big ran for it.
+  let first =
+    Deliver(
+      contract.name("big"),
+      LineId(contract.name("tabs"), contract.partition("t1"), 2),
+    )
+  assert system.perform(started, first) == Settled
+  let assert Ok(snapshot) =
+    rig.snapshot(
+      rig,
+      of: backend,
+      context: contract.name("big"),
+      partition: contract.partition("t1"),
+    )
+  assert snapshot.recorded == []
+  let _ = listing.settle(started)
+  assert system.read(big, contract.partition("t1")) == Ok([20])
+  let assert Ok(report) = system.reconcile(started, duration.minutes(1), [])
+  assert report.violations == []
+}

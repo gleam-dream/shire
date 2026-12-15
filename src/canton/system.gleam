@@ -82,8 +82,9 @@ type Member {
     /// as its codec writes it.
     hear: fn(On, Id, Fact, String, Root) -> Answer(Nil, String),
     /// The partition a fact it hears, of the body given, is its command
-    /// of; nothing if the fact does not become a command.
-    heard_in: fn(Fact, String) -> Result(Partition, Nil),
+    /// of, or `None` if it ignores the fact; `Error` if the fact cannot be
+    /// read.
+    heard_in: fn(Fact, String) -> Result(Option(Partition), Nil),
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
     take: fn(On, Id, Int, String, turn.Arrival) -> Answer(Nil, String),
@@ -375,7 +376,14 @@ pub fn add(
         case found {
           Error(Nil) -> NotWritten(Crashed(no_hearing))
           Ok(as_command) ->
-            run(on, id, fn() { as_command(body) }, turn.Delivered(root))
+            case rescue(fn() { as_command(body) }) {
+              Error(reason) -> NotWritten(Crashed(reason))
+              Ok(Error(error)) -> NotWritten(Undecodable(error.reason))
+              // Ignored: settled with no turn.
+              Ok(Ok(None)) -> Applied(Nil)
+              Ok(Ok(Some(command))) ->
+                run(on, id, fn() { Ok(command) }, turn.Delivered(root))
+            }
         }
       },
       heard_in: fn(heard, body) {
@@ -388,7 +396,11 @@ pub fn add(
           }
         })
         |> result.try(fn(as_command) {
-          case rescue(fn() { as_command(body) |> result.map(rules.key) }) {
+          case
+            rescue(fn() {
+              as_command(body) |> result.map(option.map(_, rules.key))
+            })
+          {
             Ok(Ok(partition)) -> Ok(partition)
             _ -> Error(Nil)
           }
@@ -1956,13 +1968,15 @@ fn outcome(
         backend.Fact(of:, kind:, version:, body:, ..) ->
           reader.heard_in(Fact(of, kind, version), body)
         backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
-          Ok(partition)
-        backend.Answer(ask:, ..) -> Ok(ask.partition)
-        backend.Call(..) -> Ok(line.id.partition)
+          Ok(Some(partition))
+        backend.Answer(ask:, ..) -> Ok(Some(ask.partition))
+        backend.Call(..) -> Ok(Some(line.id.partition))
       }
       case partition {
         Error(Nil) -> Ok(Some(lost))
-        Ok(partition) ->
+        // A fact the reader ignores: settled with nothing recorded.
+        Ok(None) -> Ok(None)
+        Ok(Some(partition)) ->
           case system.backend.recorded(reader.name, partition, id_of(work)) {
             Error(failure) -> Error(store_error(failure))
             Ok(Some(_)) -> Ok(None)

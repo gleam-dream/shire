@@ -11,6 +11,7 @@ import canton/storage.{type Storage}
 import flow/order
 import gleam/dict.{type Dict}
 import gleam/int
+import gleam/option
 import support/rig
 
 pub type State {
@@ -83,7 +84,7 @@ pub fn definition(
     answer: canton.no_answer,
     hears: [
       canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
-        Post(fact.customer, fact.order, fact.number, fact.amount)
+        option.Some(Post(fact.customer, fact.order, fact.number, fact.amount))
       }),
     ],
   )

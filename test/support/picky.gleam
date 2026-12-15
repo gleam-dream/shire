@@ -6,6 +6,7 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import support/tabs
 
@@ -102,7 +103,31 @@ pub fn definition(
     storage:,
     accepts: inbox(name),
     answer: canton.no_answer,
-    hears: [canton.on_fact(topic, fn(fact) { Take(fact.0, fact.1) })],
+    hears: [canton.on_fact(topic, fn(fact) { Some(Take(fact.0, fact.1)) })],
+  )
+}
+
+/// A picky listener named `name` of `topic` that ignores every amount
+/// below `below`: hearing one is no turn of its own.
+pub fn ignoring(
+  name: String,
+  topic: Topic(#(String, Int)),
+  below below: Int,
+  storage storage: Storage(List(Int), Command, Change),
+) -> canton.Definition(List(Int), Command, Nil, Refusal) {
+  canton.context(
+    decider: decider(),
+    storage:,
+    accepts: inbox(name),
+    answer: canton.no_answer,
+    hears: [
+      canton.on_fact(topic, fn(fact) {
+        case fact.1 < below {
+          True -> None
+          False -> Some(Take(fact.0, fact.1))
+        }
+      }),
+    ],
   )
 }
 

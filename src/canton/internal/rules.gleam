@@ -9,6 +9,7 @@ import canton/contract.{
 }
 import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
+import gleam/option.{type Option}
 
 /// What `decide` said, with what it needs to be written: the changes are
 /// held by `apply`, which folds `evolve` over the state as loaded and saves,
@@ -54,7 +55,8 @@ pub type Hearing(command) {
     of: Name,
     kind: String,
     version: Int,
-    as_command: fn(String) -> Result(command, DecodeError),
+    /// The command a fact's body makes, or `None` if it is ignored.
+    as_command: fn(String) -> Result(Option(command), DecodeError),
   )
   /// The answer to an ask of `to`'s inbox at `version`.
   OnAnswer(

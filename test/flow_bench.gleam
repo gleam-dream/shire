@@ -434,7 +434,11 @@ fn listener(name: String, store) {
     storage: store(),
     accepts: counter_inbox(contract.name(name)),
     answer: canton.no_answer,
-    hears: [canton.on_fact(counted(), fn(c: #(String, Int)) { #(c.0, c.1) })],
+    hears: [
+      canton.on_fact(counted(), fn(c: #(String, Int)) {
+        option.Some(#(c.0, c.1))
+      }),
+    ],
   )
 }
 

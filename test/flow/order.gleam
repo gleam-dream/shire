@@ -697,10 +697,10 @@ pub fn definition(
         PaymentCame(contract.partition_text(partition), asked, came)
       }),
       canton.on_fact(credit.ended(), fn(ended) {
-        HoldEnded(ended.order, CreditPart, ended.why)
+        option.Some(HoldEnded(ended.order, CreditPart, ended.why))
       }),
       canton.on_fact(payment.ended(), fn(ended) {
-        HoldEnded(ended.order, PaymentPart, ended.why)
+        option.Some(HoldEnded(ended.order, PaymentPart, ended.why))
       }),
       canton.on_result(outside.model(), fn(partition, _asked, came) {
         Recommended(contract.partition_text(partition), came)

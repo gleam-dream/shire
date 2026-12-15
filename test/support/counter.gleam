@@ -8,6 +8,7 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/string
 import gleam/time/duration
 import support/tabs
@@ -144,7 +145,9 @@ pub fn definition(
     accepts: inbox(name),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(tabs.added(source), fn(fact) { Count(fact.0, fact.1) }),
+      canton.on_fact(tabs.added(source), fn(fact) {
+        option.Some(Count(fact.0, fact.1))
+      }),
     ],
   )
 }

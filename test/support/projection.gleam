@@ -6,6 +6,7 @@ import canton.{Accept, Decider}
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
+import gleam/option
 import gleam/string
 import support/meter
 
@@ -86,8 +87,12 @@ pub fn definition(
     accepts: inbox(),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(meter.moved("east"), fn(fact) { FromEast(fact.0, fact.1) }),
-      canton.on_fact(meter.moved("west"), fn(fact) { FromWest(fact.0, fact.1) }),
+      canton.on_fact(meter.moved("east"), fn(fact) {
+        option.Some(FromEast(fact.0, fact.1))
+      }),
+      canton.on_fact(meter.moved("west"), fn(fact) {
+        option.Some(FromWest(fact.0, fact.1))
+      }),
     ],
   )
 }

@@ -7,6 +7,7 @@ import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/string
 import support/counter
 import support/tabs
@@ -112,9 +113,11 @@ pub fn definition(
     accepts: inbox(name),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(tabs.added(source), fn(fact) { Arrive(fact.0, fact.1) }),
+      canton.on_fact(tabs.added(source), fn(fact) {
+        option.Some(Arrive(fact.0, fact.1))
+      }),
       canton.on_fact(counter.counted(counter_name), fn(fact) {
-        Seen(fact.0, fact.1)
+        option.Some(Seen(fact.0, fact.1))
       }),
     ],
   )

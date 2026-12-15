@@ -17,6 +17,7 @@ import canton/internal/effect
 import canton/internal/rules
 import canton/storage.{type Storage}
 import gleam/list
+import gleam/option.{type Option}
 import gleam/result
 import gleam/time/duration.{type Duration}
 
@@ -287,10 +288,12 @@ pub opaque type Hearing(command) {
 
 /// What a context hears from others, as its own command. Hearing a topic
 /// makes the context a listener of the topic's owner: the system's edges
-/// are the union of these hearings.
+/// are the union of these hearings. A fact `as_command` makes `None` of is
+/// ignored: its line settles with no turn and nothing recorded. It must
+/// say the same of the same fact every time.
 pub fn on_fact(
   topic: Topic(fact),
-  as_command: fn(fact) -> command,
+  as_command: fn(fact) -> Option(command),
 ) -> Hearing(command) {
   Hearing(
     rules.OnFact(

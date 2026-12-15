@@ -9,6 +9,7 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/string
 import support/rig.{type Rig}
 
@@ -122,7 +123,7 @@ pub fn c(storage: Storage(State, Link, Change)) {
         False -> []
       }
     },
-    [canton.on_fact(hopped(), fn(link) { link })],
+    [canton.on_fact(hopped(), option.Some)],
   )
 }
 
