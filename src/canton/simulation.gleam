@@ -700,7 +700,22 @@ pub fn run(
   faults faults: Faults,
   budget budget: Int,
 ) -> Result(Passed, Failed) {
-  execute(build, seed, faults, budget, Seeded(random(seed)))
+  run_on(build, on: memory.backend, seed:, faults:, budget:)
+}
+
+/// Run a scenario once, as `run` does, but on the backend `make` makes on
+/// the run's manual clock rather than on the memory backend: to show that
+/// a scenario ends the same on another backend. A run is as deterministic
+/// as the backend it runs on; the memory backend is the one a run is made
+/// for, and the only one a run stops when it ends.
+pub fn run_on(
+  build: fn(Backend) -> Scenario,
+  on make: fn(memory.Clock) -> Backend,
+  seed seed: Int,
+  faults faults: Faults,
+  budget budget: Int,
+) -> Result(Passed, Failed) {
+  execute(build, make, seed, faults, budget, Seeded(random(seed)))
 }
 
 /// Run a failed run again, making exactly the choices and injecting
@@ -711,6 +726,7 @@ pub fn replay(
 ) -> Result(Passed, Failed) {
   execute(
     build,
+    memory.backend,
     failed.seed,
     failed.faults,
     failed.budget,
@@ -797,6 +813,8 @@ type Source {
 type Sim {
   Sim(
     system: System,
+    /// What makes a backend on a clock: the run's, and the run in order's.
+    make: fn(memory.Clock) -> Backend,
     inner: Backend,
     clock: memory.Clock,
     faulty: Faulty,
@@ -859,12 +877,13 @@ const remembered = 64
 
 fn execute(
   build: fn(Backend) -> Scenario,
+  make: fn(memory.Clock) -> Backend,
   seed: Int,
   faults: Faults,
   budget: Int,
   source: Source,
 ) -> Result(Passed, Failed) {
-  let #(sim, state) = begin(build, faults, budget)
+  let #(sim, state) = begin(build, make, faults, budget)
   let ran = {
     use state <- result.try(chaos(sim, state, source))
     use state <- result.try(quiesce(sim, state))
@@ -898,16 +917,18 @@ fn execute(
 
 fn begin(
   build: fn(Backend) -> Scenario,
+  make: fn(memory.Clock) -> Backend,
   faults: Faults,
   budget: Int,
 ) -> #(Sim, State) {
   let clock = memory.clock(at: t0())
-  let inner = memory.backend(clock)
+  let inner = make(clock)
   let #(wrapped, faulty) = faulty(inner)
   let scenario = build(wrapped)
   let sim =
     Sim(
       system: calls(scenario.system, faulty),
+      make:,
       inner:,
       clock:,
       faulty:,
@@ -1476,7 +1497,7 @@ fn same_as_in_order(
             _ -> Error(Nil)
           }
         })
-      case in_order(build, sim.budget, gave_up) {
+      case in_order(build, sim.make, sim.budget, gave_up) {
         Error(problems) -> Ok(problems)
         Ok(expected) if expected == simulated -> Ok([])
         Ok(expected) -> Ok([NotAsInOrder(in_order: expected, simulated:)])
@@ -1496,10 +1517,11 @@ fn seen(
 /// inputs given and every person's retry or skip.
 fn in_order(
   build: fn(Backend) -> Scenario,
+  make: fn(memory.Clock) -> Backend,
   budget: Int,
   skipping: List(Int),
 ) -> Result(String, List(Problem)) {
-  let #(sim, state) = begin(build, no_faults(), budget)
+  let #(sim, state) = begin(build, make, no_faults(), budget)
   let ran = {
     use state <- result.try(
       list.index_map(sim.scenario.script, fn(_, index) { index })

@@ -5,6 +5,9 @@
 //// a person; a chain of three contexts telling each other a bounded
 //// number of times; and one hot partition many sources tell.
 ////
+//// The chain also runs once on Postgres, to show the scenarios do not
+//// depend on the memory backend.
+////
 //// The default run takes `seeds()` seeds per scenario. Set the variable
 //// `CANTON_SEEDS` to run more: `CANTON_SEEDS=5000 gleam test`.
 
@@ -33,6 +36,7 @@ import support/ledger
 import support/meter
 import support/picky
 import support/projection
+import support/rig.{type Rig}
 
 /// Seeds per scenario: `CANTON_SEEDS`, or 150.
 pub fn seeds() -> Int {
@@ -532,9 +536,18 @@ pub fn an_approval_with_an_outside_model_and_a_person_test() {
 const chains = [#("x", 4), #("y", 3), #("z", 5)]
 
 pub fn chain_build(backend: Backend) -> Scenario {
-  let #(plan, a) = system.system() |> system.add(chain.a(chain.storage()))
-  let #(plan, b) = system.add(plan, chain.b(chain.storage()))
-  let #(plan, c) = system.add(plan, chain.c(chain.storage()))
+  chain_on(rig.Memory)(backend)
+}
+
+/// The chain, its states kept by the rig's storage.
+pub fn chain_on(rig: Rig) -> fn(Backend) -> Scenario {
+  fn(backend) { chain_scenario(rig, backend) }
+}
+
+fn chain_scenario(rig: Rig, backend: Backend) -> Scenario {
+  let #(plan, a) = system.system() |> system.add(chain.a(chain.storage(rig)))
+  let #(plan, b) = system.add(plan, chain.b(chain.storage(rig)))
+  let #(plan, c) = system.add(plan, chain.c(chain.storage(rig)))
   let started = start(plan, backend)
   let a = get(started, a)
   let b = get(started, b)
@@ -593,6 +606,32 @@ pub fn chain_build(backend: Backend) -> Scenario {
 
 pub fn a_chain_telling_back_a_bounded_number_of_times_test() {
   check("chain", chain_build)
+}
+
+/// The scenarios are the backend's to keep: the chain, run on Postgres on
+/// the run's manual clock, makes the very choices it makes on the memory
+/// backend and ends as it does, in order and out of it.
+pub fn a_scenario_runs_the_same_on_postgres_test() {
+  use _ <- rig.on_postgres()
+  let on_memory =
+    simulation.run(
+      chain_build,
+      seed: 7,
+      faults: simulation.no_faults(),
+      budget:,
+    )
+  let on_postgres =
+    simulation.run_on(
+      chain_on(rig.Postgres),
+      on: fn(clock) { rig.postgres_backend(fn() { memory.now(clock) }) },
+      seed: 7,
+      faults: simulation.no_faults(),
+      budget:,
+    )
+  let assert Ok(on_memory) = on_memory
+  let assert Ok(on_postgres) = on_postgres
+  assert on_postgres.trace == on_memory.trace
+  assert on_postgres.steps == on_memory.steps
 }
 
 // (e) A hot partition: one ledger partition many sources tell.

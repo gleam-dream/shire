@@ -6,12 +6,12 @@
 
 import canton.{Accept, Decider}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
-import canton/memory
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/string
 import support/codecs
+import support/rig.{type Rig}
 
 /// A number of a chain, and the chain's bound.
 pub type Link {
@@ -127,8 +127,9 @@ pub fn c(storage: Storage(State, Link, Change)) {
 }
 
 /// A memory storage for any of the three: only its `evolve` is used.
-pub fn storage() -> Storage(State, Link, Change) {
-  memory.storage(
+pub fn storage(rig: Rig) -> Storage(State, Link, Change) {
+  rig.storage(
+    rig,
     initial(),
     Decider(decide: fn(_, _) { Accept([], []) }, evolve: took),
   )
