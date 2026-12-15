@@ -6,8 +6,25 @@
 decide/evolve rules per partition, one transaction per command under a
 partition lock, a transactional outbox with a relay, timers as rows, workflows
 as state machines, and a reconciliation, with a Postgres backend and an
-in-memory twin used for deterministic simulation testing. Erlang target. It is
-under design and has no public API yet.
+in-memory twin used for deterministic simulation testing. Erlang target.
+
+It is under design: [docs/api-draft.md](docs/api-draft.md) is the accepted
+draft, and the public API exists in part. Built so far, on the memory backend
+only:
+
+| Module            | Holds                                                                           |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `canton`          | what rules are written with: deciders, decisions, effects, answers, definitions |
+| `canton/contract` | the handles others talk to a context through, and their codecs                  |
+| `canton/storage`  | how a context keeps its state                                                   |
+| `canton/system`   | running: plans, start-time checks, edges, send and read, stepping, parked work  |
+| `canton/work`     | the work a system steps through, as data                                        |
+| `canton/backend`  | the port a backend implements                                                   |
+| `canton/memory`   | the memory backend, its clock and its storage                                   |
+
+Not built yet: the Postgres backend, routing of asks, answers and outside
+calls, workflows, the simulation, the reconciliation, and the supervised
+driver.
 
 ## Layout
 
