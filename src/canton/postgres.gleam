@@ -1238,26 +1238,30 @@ fn contents(
     Error(pog.TransactionRolledBack(error))
     | Error(pog.TransactionQueryError(error)) ->
       Error(StoreDown(describe(error)))
-    Ok(#(partitions, lines, timers)) ->
+    Ok(#(partitions, lines, timers)) -> {
+      // Grouped once, so the read grows with the lines and timers, not
+      // with them times the partitions.
+      let lines =
+        list.group(by_partition(lines), fn(line) {
+          contract.partition_text(line.id.partition)
+        })
+      let timers = list.group(timers, fn(one) { one.0 })
       Ok(
         list.sort(partitions, string.compare)
         |> list.map(fn(partition) {
           backend.Contents(
             partition: contract.partition(partition),
-            lines: by_partition(lines)
-              |> list.filter(fn(line) {
-                contract.partition_text(line.id.partition) == partition
-              }),
-            timers: list.filter_map(timers, fn(one) {
-              case one.0 == partition {
-                True -> Ok(one.1)
-                False -> Error(Nil)
-              }
-            })
+            lines: dict.get(lines, partition)
+              |> result.unwrap([])
+              |> list.reverse,
+            timers: dict.get(timers, partition)
+              |> result.unwrap([])
+              |> list.map(fn(one) { one.1 })
               |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
           )
         }),
       )
+    }
   }
 }
 
