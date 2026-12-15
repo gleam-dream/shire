@@ -210,7 +210,7 @@ fn flow_run(orders: Int, copies: Int) {
         )
       started.data
     })
-  let ticker = process.spawn(fn() { tick(clock) })
+  let ticker = process.spawn_unlinked(fn() { tick(clock) })
   let began = monotonic_us()
   // The feeder opens every order, as fast as one caller can.
   let opened =
