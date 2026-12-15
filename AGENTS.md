@@ -8,9 +8,8 @@ partition lock, a transactional outbox with a relay, timers as rows, workflows
 as state machines, and a reconciliation, with a Postgres backend and an
 in-memory twin used for deterministic simulation testing. Erlang target.
 
-It is under design: [docs/api-draft.md](docs/api-draft.md) is the accepted
-draft, and the public API exists in part. Built so far, on the memory backend
-only:
+It is under design: [docs/design.md](docs/design.md) is the accepted design,
+and the public API exists in part. Built so far, on the memory backend only:
 
 | Module            | Holds                                                                           |
 | ----------------- | ------------------------------------------------------------------------------- |
@@ -22,9 +21,8 @@ only:
 | `canton/backend`  | the port a backend implements                                                   |
 | `canton/memory`   | the memory backend, its clock and its storage                                   |
 
-Not built yet: the Postgres backend, routing of asks, answers and outside
-calls, workflows, the simulation, the reconciliation, and the supervised
-driver.
+Not built yet: the Postgres backend, `canton/workflow`, the simulation, the
+reconciliation, and the supervised driver.
 
 ## Layout
 

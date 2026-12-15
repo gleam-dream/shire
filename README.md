@@ -8,8 +8,8 @@ backend or an in-memory twin used for deterministic simulation testing. It
 targets Erlang.
 
 **Status:** under design. Contexts, their turns, and the stepping of their
-deliveries and timers run on the in-memory backend; the Postgres backend is
-not built yet.
+facts, tells, asks and answers, outside calls, and timers run on the in-memory
+backend; the Postgres backend is not built yet.
 
 ## Running the tests
 
