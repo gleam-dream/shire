@@ -84,21 +84,40 @@ pub type Codec(a) { Codec(encode: fn(a) -> String, decode: fn(String) -> Result(
 /// what it refuses with.
 pub opaque type Inbox(command, answer, refusal)
 pub fn inbox(of: Name, version: Int, commands: Codec(command),
-  key: fn(command) -> Partition,
-  answers: Codec(answer), refusals: Codec(refusal)) -> Inbox(command, answer, refusal)
+  key: fn(command) -> Partition) -> Inbox(command, Nil, Nil)
+pub fn answering(inbox: Inbox(command, Nil, refusal), with: Codec(answer)) -> Inbox(command, answer, refusal)
+pub fn refusing(inbox: Inbox(command, answer, Nil), with: Codec(refusal)) -> Inbox(command, answer, refusal)
+
+/// What an asker hears back.
+pub type Reply(answer, refusal) {
+  Answered(answer)  Refused(refusal)  PassedOver(by: String, because: String)
+}
 
 pub opaque type Topic(fact)
-pub fn topic(of: Name, kind: String, version: Int, codec: Codec(fact),
-  about: fn(fact) -> Partition) -> Topic(fact)
+pub fn topic(of: Name, kind: String, version: Int, codec: Codec(fact)) -> Topic(fact)
 
 pub opaque type Outside(input, output)
 pub type Uncertain { Uncertain(reason: String) }
+
+// The codecs a contract holds are public reads.
+pub fn inbox_commands(inbox) -> Codec(command)
+pub fn inbox_answers(inbox) -> Codec(answer)
+pub fn inbox_refusals(inbox) -> Codec(refusal)
+pub fn topic_codec(topic) -> Codec(fact)
+pub fn outside_input(outside) -> Codec(input)
+pub fn outside_output(outside) -> Codec(output)
 ```
 
 - A command names its own partition through its inbox: it cannot be sent
   to the wrong one.
 - The inbox carries the answer and refusal codecs, so an asker cannot pair
-  an inbox with the wrong answer type.
+  an inbox with the wrong answer type. An inbox answers and refuses with
+  `Nil` until `answering` and `refusing` give it codecs: a context nobody
+  asks writes no codec it never uses.
+- A fact's line is in the outbox of the partition that announced it; that
+  is the partition it comes from. A topic names nothing else about a fact.
+- There is no general codec combinator; `workflow.run_codec` builds the
+  codec of a run from its state's and its command's.
 - An id a caller gives and an id the library derives for a delivery or a
   timer are different constructors of `Id`: they cannot collide.
 
@@ -107,18 +126,25 @@ pub type Uncertain { Uncertain(reason: String) }
 ```gleam
 pub type Storage(state, command, change) {
   Storage(
+    runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    save: fn(Turn, state, List(change)) -> Result(Nil, SaveError),
+    save: fn(Turn, Changed(state, change)) -> Result(Nil, SaveError),
   )
 }
+/// What a turn decided: `changes` from `before`, leading to `after`.
+pub type Changed(state, change) { Changed(before: state, changes: List(change), after: state) }
 pub type Need(command) { For(command)  Whole }
 pub opaque type Turn
 ```
 
 `load` of a partition that holds nothing returns the initial state: the
-storage owns it, and nothing else is given one. `canton/memory.storage`
-holds states as values for any decider; `canton/postgres.document` keeps a
-partition's state as one row.
+storage owns it, and nothing else is given one. A storage holds no rules:
+`save` is given the state the changes lead to, folded once with the
+context's own `evolve`, so no second decider can disagree with it.
+`canton/memory.storage(initial)` holds states as values;
+`canton/postgres.document(codec:, initial:)` keeps a partition's state as
+one row. A storage runs on one kind of backend (`runs_on`); a system on
+another kind does not start.
 
 `canton/testing.storage_conforms(storage:, decider:, initial:, commands:,
 on:, context:, partition:) -> Result(Nil, Mismatch)` checks an author's
@@ -134,16 +160,18 @@ pub fn context(
   decider: Decider(state, command, change, refusal),
   storage: Storage(state, command, change),
   accepts: Inbox(command, answer, refusal),
-  answer: fn(command, List(change)) -> answer,
+  answer: fn(command, state, List(change)) -> answer,
   hears: List(Hearing(command)),
-) -> Definition(state, command, refusal)
+) -> Definition(state, command, answer, refusal)
+pub fn no_answer(command, state, List(change)) -> Nil
 
-pub fn on_fact(topic: Topic(fact), as_command: fn(fact) -> command) -> Hearing(command)
+/// `None`: the fact is ignored, its line settles with no turn.
+pub fn on_fact(topic: Topic(fact), as_command: fn(fact) -> Option(command)) -> Hearing(command)
 /// The answer to something this context asked: the partition that asked,
 /// what it asked, and what came back.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_command: fn(Partition, other, Result(answer, refusal)) -> command,
+  as_command: fn(Partition, other, Reply(answer, refusal)) -> command,
 ) -> Hearing(command)
 pub fn on_result(
   outside: Outside(input, output),
@@ -152,18 +180,23 @@ pub fn on_result(
 ```
 
 - The context's name is its inbox's.
-- `answer` is a pure function of an accepted command and its changes. The
-  library sends it only when someone asked; a refusal reaches the asker as
-  the same typed refusal a direct caller gets. Both are written in the
-  receiver's own turn.
+- `answer` is a pure function of an accepted command, the state its
+  changes lead to, and the changes. It is recorded, encoded, with the
+  command, so the sender hears it in `Applied` and a repeat of the id hears
+  the same; an asker hears the same answer as `Answered`. A refusal reaches
+  the asker as the same typed refusal a direct caller gets. All are written
+  in the receiver's own turn.
+- An `on_fact` function that makes `None` of a fact ignores it: the line
+  settles with no turn and nothing recorded, and the reconciliation counts
+  it as delivered. It must say the same of the same fact every time.
 - A turn that asks an inbox, or calls an outside, for which the context
   declared no hearing is a defect of the rules: nothing is written.
 - Fact edges are derived from `on_fact` hearings. There is no second
   declaration to disagree with them; `system.edges` returns the graph.
 
 ```gleam
-pub type Answer(refusal) {
-  Applied
+pub type Answer(answer, refusal) {
+  Applied(answer)
   Refused(refusal)
   /// This id was used before for other content.
   Conflict
@@ -176,48 +209,74 @@ pub type NotWritten { Deferred(reason: String)  Busy  Unavailable  Crashed(reaso
 pub type Unknown { CommitUnanswered(detail: String) }
 ```
 
-One answer type. Whether a refusal is an outcome follows from how the
-command arrived: from a direct caller or an ask, yes; from a fact, a tell,
-an answer, a result or a timer, no, and it is parked for a person.
+One answer type, whoever asked. Whether a refusal is an outcome follows
+from how the command arrived: from a direct caller or an ask, it is owed,
+recorded and sent; from a fact, a tell, an answer, a result or a timer,
+nobody is owed it, nothing is written, and the work is parked for a
+person. A retry of that work decides again against the state it then
+finds.
 
 ## 5. A system
 
 ```gleam
 // canton/system
-pub fn system() -> Plan
-pub fn add(plan: Plan, definition: Definition(s, c, r)) -> #(Plan, Handle(s, c, r))
+/// A plan whose direct commands are sent with an origin written with `origins`.
+pub fn plan(origins: Codec(origin)) -> Plan(origin)
+pub fn add(plan: Plan(o), definition: Definition(s, c, a, r)) -> #(Plan(o), Handle(s, c, a, r))
 /// Who performs an outside call. The id is the call's own, for the
 /// outside's idempotency.
-pub fn performs(plan: Plan, outside: Outside(input, output),
-  with: fn(Id, input) -> Result(output, Uncertain)) -> Plan
-pub fn edges(plan: Plan) -> List(Edge)
-pub fn start(plan: Plan, on: Backend) -> Result(System, List(Problem))
-pub fn start_with(plan: Plan, on: Backend, options: Options) -> Result(System, List(Problem))
-pub fn get(system: System, handle: Handle(s, c, r)) -> Result(Context(s, c, r), GetError)
+pub fn performs(plan: Plan(o), outside: Outside(input, output),
+  with: fn(Id, input) -> Result(output, Uncertain)) -> Plan(o)
+pub fn edges(plan: Plan(o)) -> List(Edge)
+pub fn start(plan: Plan(o), on: Backend) -> Result(System(o), List(Problem))
+pub fn start_with(plan: Plan(o), on: Backend, options: Options) -> Result(System(o), List(Problem))
+pub fn get(system: System(o), handle: Handle(s, c, a, r)) -> Result(Context(s, c, a, r, o), GetError)
 
-pub fn send(ctx: Context(s, command, refusal), id: Id, command: command) -> Answer(refusal)
-pub fn read(ctx: Context(state, c, r), partition: Partition) -> Result(state, LoadError)
-/// The timers a partition has armed, with when each is due.
-pub fn armed(ctx: Context(s, command, r), partition: Partition) -> Result(List(Armed(command)), LoadError)
+pub fn send(ctx: Context(s, command, answer, refusal, origin), id: Id, origin: origin,
+  command: command) -> Answer(answer, refusal)
+pub fn read(ctx: Context(state, c, a, r, o), partition: Partition) -> Result(state, LoadError)
+/// The timers of a partition that will fire, with when each is due.
+pub fn armed(ctx: Context(s, command, a, r, o), partition: Partition) -> Result(List(Armed(command)), LoadError)
+/// The direct command at the root of a record, a line or a timer, and its origin.
+pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootError)
 
-pub fn pending(system: System) -> Result(List(Work), StoreError)
-pub fn perform(system: System, work: Work) -> Done
-pub fn settle(system: System) -> Result(Int, StoreError)
+pub fn pending(system: System(o)) -> Result(List(Work), StoreError)
+pub fn perform(system: System(o), work: Work) -> Done
+pub fn settle(system: System(o)) -> Result(Int, StoreError)
 
-pub fn parked(system: System) -> Result(List(ParkedWork), StoreError)
-pub fn skipped(system: System) -> Result(List(SkippedWork), StoreError)
-pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError)
-pub fn retry(system: System, work: Work) -> Result(Nil, AsideError)
-pub fn skip(system: System, work: Work, by: String, because: String) -> Result(Nil, AsideError)
+pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
+/// The work parked in one context, its refusal as the context's own type.
+pub fn parked_in(ctx: Context(s, c, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
+pub fn skipped(system: System(o)) -> Result(List(SkippedWork), StoreError)
+pub fn unrouted(system: System(o)) -> Result(List(Unrouted), StoreError)
+pub fn retry(system: System(o), work: Work) -> Result(Nil, AsideError)
+pub fn skip(system: System(o), work: Work, by: String, because: String) -> Result(Nil, AsideError)
 
-pub fn reconcile(system: System, grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
+pub fn view(of: Context(state, c, a, r, o), by: fn(Context(..), Partition) -> Result(x, LoadError))
+  -> View(List(#(Partition, x)))
+pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 ```
 
 `Options` are `max_attempts`, `pause` and `longest_pause`. A start reports
 every `Problem` at once: a fact cycle, two contexts with one name, a
 hearing for a context that is not there, one thing heard twice, an outside
-nobody performs or performed twice, tables not installed, a store that does
-not answer, options that make no sense.
+nobody performs or performed twice, a storage built for another kind of
+backend, tables not installed, a store that does not answer (also while
+the database drops connections: a start returns its problems, it never
+crashes), options that make no sense.
+
+- **Origins.** Every direct command is sent with a typed origin (who sent
+  it and why), declared once per system with its codec. The origin is
+  recorded with the command's record in the same commit. Every record of
+  a delivery, a firing or a result, every line and every arming names the
+  direct command it came of (its root); `root` answers, for any of them,
+  which direct command, by whom and why, is at the root. Deliveries,
+  firings and results carry no origin of their own. Sending an id again
+  answers from its record, whatever origin the repeat carries.
+- **Addressing.** A turn tells or asks only an inbox the system has, at its
+  version: otherwise the sender's turn is `Crashed`, naming the target,
+  and writes nothing. A line is unrouted only when the system starts
+  again without its reader.
 
 - A context reads each source partition's lines in order: the facts it
   hears and the lines addressed to it (tells, asks, answers), and its own
@@ -228,25 +287,30 @@ not answer, options that make no sense.
   from the line and the reader; the reader's place moves in a later write.
   A crash between the two is safe, because the turn finds its id recorded.
 - An ask is answered in the receiver's own commit. An answer whose ask the
-  reader never made is parked at once.
+  reader never made is parked at once. A person's skip of a parked ask
+  answers its asker that it was passed over (by whom, why), in the same
+  transaction as the skip; the asker hears `PassedOver`.
 - An outside call is performed outside any transaction, then its result is
   delivered as a command to the partition that called. It may be performed
   more than once; the first result committed stands, and applies once.
 - A timer instance is its partition, its command and a generation that
   rises on every arming. A firing runs only if its instance is still the
-  armed one, checked under the partition's lock.
+  armed one, checked under the partition's lock. The firing's turn spends
+  its instance in its own commit, so `armed` lists exactly the timers that
+  will fire: a timer whose firing committed is not armed, whatever
+  bookkeeping is still to be written.
 - One rule decides what becomes of any delivery, timer or result:
 
   | Answer                                           | Owed an answer | Becomes                                    |
   | ------------------------------------------------ | -------------- | ------------------------------------------ |
   | `Applied`                                        | any            | settled                                    |
   | `Refused`, `Conflict`                            | yes            | settled: the refusal was recorded and sent |
-  | `Refused`, `Conflict`                            | no             | parked at once                             |
+  | `Refused`, `Conflict`                            | no             | parked at once; nothing recorded           |
   | `NotWritten(Busy \| Unavailable)`, `Unknown`     | any            | tried again after a pause, never parked    |
   | `NotWritten(Deferred \| Crashed \| Undecodable)` | any            | counted; parked at `max_attempts`          |
 
-- A person's skip moves the place and records who and why in one
-  transaction.
+- A person's skip moves the place (or spends the timer), writes the answer
+  owed to an asker, and records who and why, in one transaction.
 - A listing never hides a store failure behind an empty list.
 - **Copies.** Any number of copies of a system may run on one backend.
   Nothing is claimed: two copies may do the same piece of work, and its
@@ -261,8 +325,10 @@ person is not a violation. A `Violation` names exactly what and where: a
 line lost; a result lost; an ask unanswered, or answered twice; an answer
 without its ask; a timer overdue past the grace, or spent without having
 fired; a skip that did not pass; a line nobody reads; a state that does
-not load; a broken business invariant. An `Invariant` is a named check
-over a `View` of the states of the partitions the caller names.
+not load; a broken business invariant. A skipped ask counts as delivered,
+and an answer a person skipped at its asker counts as having its ask. An
+`Invariant` is a named check over a `View`: a read of every partition of
+a context a committed turn wrote, as it is when looked at.
 
 ## 6. A workflow
 
@@ -273,12 +339,15 @@ pub type Workflow(state, command, refusal) {
 pub type Next(state, command) {
   Wait(state: state, within: Duration, timeout: command, effects: List(Effect(command)))
   End(state: state, effects: List(Effect(command)))
+  /// Nothing changes: the run stays as it stands, its deadline running on.
+  Stay(effects: List(Effect(command)))
 }
 pub type Run(state, command) { Run(state: state, standing: Standing(command)) }
 pub type Standing(command) { NotStarted  Waiting(within: Duration, timeout: command)  Ended }
 pub fn not_started(workflow) -> Run(state, command)
 pub fn decider(workflow: Workflow(state, command, refusal))
   -> Decider(Run(state, command), command, Moved(state, command), refusal)
+pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(state, command))
 ```
 
 - A wait cannot be built without its deadline and the command the deadline
@@ -293,9 +362,12 @@ pub fn decider(workflow: Workflow(state, command, refusal))
   waits name the same timeout: the earlier instance is no longer the armed
   one.
 - A current deadline that `step` refuses is armed again, never forgotten.
-- A command that leaves the run in the same wait does not restart the
-  deadline; the deadline firing into the same wait does.
+- A `Stay`, or a command that leaves the run in the same wait, does not
+  restart the deadline; the deadline firing into the same wait, or into a
+  `Stay`, does.
 - After the end every command is accepted and changes nothing (see Open).
+- Nothing stops a run from ending while an ask or a call it made is still
+  unanswered (see Open).
 
 ## 7. Backends and testing
 
@@ -343,11 +415,18 @@ pub fn decider(workflow: Workflow(state, command, refusal))
 ## 9. Open
 
 1. After a workflow ends, a direct caller's command answers `Applied`
-   though nothing happened. A stricter shape may exist.
+   though nothing happened, and an answer still owed to the run is taken
+   and dropped. No small sound rule refuses `End` while asks or calls are
+   outstanding: a run's decider is pure and cannot tell an answer from any
+   other command, and a count of outstanding asks kept by the system can
+   never reach zero once a person skips an answer at its asker or a call,
+   so the rule would forbid the end for good, or allow it and lose the
+   answer again.
 2. `Defer`: kept while a listener that waits for another fact needs it.
 3. A supervised driver over `pending` and `perform` is not built.
 4. Relay throughput, backpressure and retention: the benchmarks decide.
 5. A system reads every member's store itself: contexts split across
    services are not supported.
 6. The pool library keeps a dead connection after the server closes one.
-7. The name.
+7. A refused result of an outside call, parked and retried, performs the
+   call again under the same call id: its refusal wrote no record.
