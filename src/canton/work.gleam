@@ -48,10 +48,11 @@ pub type TimerId {
 }
 
 /// Why a try of a piece of work did not settle it.
-pub type Why {
-  /// The receiver refused it, and nobody is owed the refusal. The refusal
-  /// is as the receiver's codec wrote it.
-  Refused(refusal: String)
+pub type Why(refusal) {
+  /// The receiver refused it, and nobody is owed the refusal: as the
+  /// receiver's codec wrote it (`Why(String)`, as kept), or as the
+  /// receiver's own type (`system.parked_in`).
+  Refused(refusal: refusal)
   /// The receiver recorded other content under the id this work runs as.
   Conflict
   /// The receiver wrote nothing.
@@ -75,7 +76,7 @@ pub type Track {
     /// Not tried again before this time, by the backend's clock.
     retry_at: Option(Timestamp),
     /// Why the last try did not settle it.
-    last: Option(Why),
+    last: Option(Why(String)),
     status: Status,
   )
 }
@@ -85,7 +86,7 @@ pub type Status {
   /// Offered, once its `retry_at` has passed.
   Open
   /// Set aside for a person since `since`, for `why`.
-  Parked(why: Why, since: Timestamp)
+  Parked(why: Why(String), since: Timestamp)
   /// Passed over by the person `by`, for the reason `because`, at `at`.
   Skipped(by: String, because: String, at: Timestamp)
 }

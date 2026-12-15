@@ -209,3 +209,35 @@ pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
   assert system.perform(started, told) == Settled
   assert system.read(x, book) == Ok(["welcome bad", "bad"])
 }
+
+pub fn a_parked_refusal_reads_as_the_receivers_own_type_test() {
+  use rig <- rig.each()
+  let backend =
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
+  let #(plan, tabs_handle) =
+    system.system(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let #(plan, x_handle) =
+    system.add(plan, ledger.named("x", rig.storage(rig, [])))
+  let #(plan, y_handle) =
+    system.add(plan, ledger.named("y", rig.storage(rig, [])))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(x) = system.get(started, x_handle)
+  let assert Ok(y) = system.get(started, y_handle)
+  assert system.send(
+      tabs,
+      contract.id("c1"),
+      origin.a_test(),
+      tabs.Copy("t1", "x", "bad"),
+    )
+    == Applied(Nil)
+  let assert Parked(_) = system.perform(started, to("x", "t1", 1))
+  // A screen reads the refusal as the ledger's own type.
+  let assert Ok([parked]) = system.parked_in(x)
+  assert parked.work == to("x", "t1", 1)
+  assert parked.why == work.Refused(ledger.Unwelcome)
+  assert parked.tries == 1
+  // Only the work of the context given: y has none.
+  assert system.parked_in(y) == Ok([])
+}

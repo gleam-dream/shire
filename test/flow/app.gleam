@@ -622,7 +622,7 @@ pub fn authorizations(app: App, id: String) -> Int {
 
 /// The work parked for a person, of the context named `at` (every
 /// context: "").
-pub fn parked(app: App, at: String) -> List(system.ParkedWork) {
+pub fn parked(app: App, at: String) -> List(system.ParkedWork(String)) {
   let assert Ok(parked) = system.parked(app.system)
   list.filter(parked, fn(one) {
     at == "" || contract.name_text(reader(one.work)) == at

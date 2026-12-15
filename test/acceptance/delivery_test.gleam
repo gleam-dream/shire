@@ -13,12 +13,15 @@ import canton/work
 import flow/app.{type App, InFlight, Issued, OnApproval, RefusedBy, WithAPerson}
 import flow/credit
 import flow/expect
+import flow/ledger
 import flow/numbers
 import flow/order
+import flow/points
 import flow/switch
 import gleam/erlang/process
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
 import gleam/time/duration
@@ -100,10 +103,12 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   app.settle(s)
   assert app.points_of(s, "cu") == 3
   assert app.posted(s, "cu") == 35
-  let assert [held] = app.parked(s, "points")
-  let assert work.Refused(_) = held.why
-  let assert [ledger_held] = app.parked(s, "ledger")
-  let assert work.Refused(_) = ledger_held.why
+  // A person's screen reads each refusal as its context's own type.
+  let assert option.Some(in_points) = s.points
+  let assert Ok([held]) = system.parked_in(in_points)
+  assert held.why == work.Refused(points.Changed("i1", was: 35, now: 95))
+  let assert Ok([ledger_held]) = system.parked_in(s.ledger)
+  assert ledger_held.why == work.Refused(ledger.Changed("i1", was: 35, now: 95))
   assert system.retry(s.system, held.work) == Ok(Nil)
   app.settle(s)
   assert app.points_of(s, "cu") == 3

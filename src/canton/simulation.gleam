@@ -487,7 +487,7 @@ pub opaque type Scenario(origin) {
     always: List(Invariant),
     finally: List(Invariant),
     watches: List(Watch),
-    expected: fn(ParkedWork) -> Bool,
+    expected: fn(ParkedWork(String)) -> Bool,
     same: Option(fn() -> Result(String, Unseen)),
   )
 }
@@ -566,7 +566,7 @@ fn watching(
 /// parked then fails the run.
 pub fn expect_parked(
   scenario: Scenario(origin),
-  expected: fn(ParkedWork) -> Bool,
+  expected: fn(ParkedWork(String)) -> Bool,
 ) -> Scenario(origin) {
   Scenario(..scenario, expected:)
 }
@@ -622,7 +622,7 @@ pub type Problem {
   /// A check between steps found it.
   Changed(check: String, detail: String)
   /// Work parked at the end that the script did not expect.
-  ParkedAtEnd(parked: ParkedWork)
+  ParkedAtEnd(parked: ParkedWork(String))
   /// Work still tried again at the end, with faults off and the clock past
   /// every pause.
   TryingAtEnd(trying: TryingWork)

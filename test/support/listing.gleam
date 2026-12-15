@@ -17,7 +17,7 @@ pub fn settle(system: System(Origin)) -> Int {
   performed
 }
 
-pub fn parked(system: System(Origin)) -> List(ParkedWork) {
+pub fn parked(system: System(Origin)) -> List(ParkedWork(String)) {
   let assert Ok(parked) = system.parked(system)
   parked
 }

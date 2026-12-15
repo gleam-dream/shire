@@ -1698,7 +1698,7 @@ fn root_from_key(key: String) -> Result(Root, Nil) {
   }
 }
 
-fn why_text(why: Why) -> String {
+fn why_text(why: Why(String)) -> String {
   fields(case why {
     work.Refused(refusal) -> ["refused", refusal]
     work.Conflict -> ["conflict"]
@@ -1720,7 +1720,7 @@ fn why_text(why: Why) -> String {
   })
 }
 
-fn why_from_text(text: String) -> Result(Why, Nil) {
+fn why_from_text(text: String) -> Result(Why(String), Nil) {
   use parts <- result.try(from_fields(text))
   case parts {
     ["refused", refusal] -> Ok(work.Refused(refusal))

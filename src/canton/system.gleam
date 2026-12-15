@@ -890,10 +890,10 @@ pub type Done {
   Settled
   /// It ran and did not settle; it is offered again once the backend's
   /// clock reaches `at`.
-  Retrying(why: Why, at: Timestamp)
+  Retrying(why: Why(String), at: Timestamp)
   /// It ran and was parked for a person: it is not offered again until
   /// a person retries it.
-  Parked(why: Why)
+  Parked(why: Why(String))
   /// Nothing ran: the work is not pending any more. It was done, or is
   /// parked, or waits for the clock, or names what no longer exists.
   Stale
@@ -1222,9 +1222,9 @@ type Disposition {
   /// Done with it: the line moves on, the timer is spent.
   Settle
   /// Try it again later. `counted`: this try counts towards parking.
-  Again(why: Why, counted: Bool)
+  Again(why: Why(String), counted: Bool)
   /// Set it aside for a person.
-  Park(why: Why)
+  Park(why: Why(String))
 }
 
 /// The one rule, for deliveries and timers alike, from the receiver's
@@ -1311,7 +1311,7 @@ fn park(
   system: System(origin),
   work: Work,
   track: Option(Track),
-  why: Why,
+  why: Why(String),
 ) -> Done {
   let before = option.unwrap(track, Track(0, 0, None, None, work.Open))
   let since = system.backend.now()
@@ -1346,8 +1346,11 @@ fn pause(options: Options, tries: Int) -> Duration {
 /// A piece of work set aside for a person: what and where (the work names
 /// its context, partition and line or timer), why, after how many tries,
 /// and since when.
-pub type ParkedWork {
-  ParkedWork(work: Work, why: Why, tries: Int, since: Timestamp)
+/// A piece of work parked: why, after how many tries, and since when. Its
+/// refusal, if it was refused, is as the receiver's codec wrote it
+/// (`parked`) or as the receiver's own type (`parked_in`).
+pub type ParkedWork(refusal) {
+  ParkedWork(work: Work, why: Why(refusal), tries: Int, since: Timestamp)
 }
 
 /// A piece of work a person passed over: who, why, and when.
@@ -1366,7 +1369,9 @@ pub type AsideError {
 /// The work of this system's contexts that is parked, in the order it was
 /// parked. A parked line holds the later lines of its partition for its
 /// reader only.
-pub fn parked(system: System(origin)) -> Result(List(ParkedWork), StoreError) {
+pub fn parked(
+  system: System(origin),
+) -> Result(List(ParkedWork(String)), StoreError) {
   use set_aside <- result.map(set_aside(system))
   list.filter_map(set_aside, fn(one) {
     case one {
@@ -1401,13 +1406,61 @@ fn set_aside(
 }
 
 /// Whether a piece of work belongs to one of this system's contexts.
-fn is_of(system: System(origin), work: Work) -> Bool {
-  let name = case work {
+/// The work parked whose turn runs in the context of `ctx`, in the order it
+/// was parked, its refusal read as the context's own type: what a person
+/// sees on a screen.
+pub fn parked_in(
+  ctx: Context(state, command, answer, refusal, origin),
+) -> Result(List(ParkedWork(refusal)), LoadError) {
+  use set_aside <- result.try(
+    ctx.backend.set_aside()
+    |> result.map_error(fn(failure) { storage.LoadFailed(describe(failure)) }),
+  )
+  list.filter(set_aside, fn(one) { runs_in(one.0) == ctx.rules.name })
+  |> list.filter_map(fn(one) {
+    case one {
+      #(work, Track(tries:, status: work.Parked(why:, since:), ..)) ->
+        Ok(#(work, why, tries, since))
+      _ -> Error(Nil)
+    }
+  })
+  |> list.try_map(fn(one) {
+    let #(work, why, tries, since) = one
+    use why <- result.map(typed_why(ctx.rules.refusals, why))
+    ParkedWork(work:, why:, tries:, since:)
+  })
+}
+
+/// A reason as kept, its refusal read with `refusals`.
+fn typed_why(
+  refusals: Codec(refusal),
+  why: Why(String),
+) -> Result(Why(refusal), LoadError) {
+  case why {
+    work.Refused(text) ->
+      case rescue(fn() { refusals.decode(text) }) {
+        Ok(Ok(refusal)) -> Ok(work.Refused(refusal))
+        Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
+        Error(reason) -> Error(storage.Unreadable(reason))
+      }
+    work.Conflict -> Ok(work.Conflict)
+    work.NotWritten(why) -> Ok(work.NotWritten(why))
+    work.Unknown(why) -> Ok(work.Unknown(why))
+    work.NoSuchAsk(ask) -> Ok(work.NoSuchAsk(ask))
+  }
+}
+
+/// The context a piece of work's turn runs in.
+fn runs_in(work: Work) -> Name {
+  case work {
     Deliver(reader, _) -> reader
     Perform(call) -> call.of
     Fire(timer) -> timer.of
   }
-  result.is_ok(member(system, name))
+}
+
+fn is_of(system: System(origin), work: Work) -> Bool {
+  result.is_ok(member(system, runs_in(work)))
 }
 
 /// A person's retry of parked work: its tries are counted afresh and it is
@@ -1756,7 +1809,7 @@ pub type Violation {
 pub type TryingWork {
   TryingWork(
     work: Work,
-    why: Option(Why),
+    why: Option(Why(String)),
     tries: Int,
     again_at: Option(Timestamp),
   )
@@ -1768,7 +1821,7 @@ pub type TryingWork {
 pub type Report {
   Report(
     violations: List(Violation),
-    parked: List(ParkedWork),
+    parked: List(ParkedWork(String)),
     skipped: List(SkippedWork),
     trying: List(TryingWork),
   )
