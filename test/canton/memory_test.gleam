@@ -1,14 +1,20 @@
 //// The memory backend through the port, with no context above it.
 
 import canton/backend.{
-  type Ending, type Session, Arm, Armed, Commit, Disarm, Disarmed, Line, Record,
-  Rollback, Tell, Timer, TurnCrashed, WasApplied, WasRefused,
+  type Ending, type Filter, type Session, Arm, Armed, Commit, Disarm, Disarmed,
+  Facts, Fired, Line, Record, Rollback, Tell, Tells, Timer, TurnCrashed,
+  WasApplied, WasRefused,
 }
 import canton/contract
 import canton/memory
 import canton/storage.{For, Whole}
+import canton/work.{
+  type LineId, type Reader, Deliver, Fire, LineId, Listener, Open, Parked,
+  Teller, TimerId, Track,
+}
 import gleam/dict
 import gleam/dynamic
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/duration
 import gleam/time/timestamp
@@ -202,4 +208,139 @@ pub fn a_snapshot_is_only_of_a_memory_backend_test() {
     )
   assert memory.snapshot(of: not_memory, context: tabs(), partition: t1())
     == Error(memory.NotMemory)
+}
+
+// The port's reading side: line numbers, places, due timers and tracks.
+
+fn fact(kind: String, body: String) -> backend.Message {
+  backend.Fact(of: tabs(), kind:, version: 1, about: t1(), body:)
+}
+
+fn commit_lines(
+  backend: backend.Backend,
+  partition: contract.Partition,
+  id: String,
+  messages: List(backend.Message),
+) -> Nil {
+  let assert Ok(_) =
+    backend.turn(tabs(), partition, fn(_) {
+      #(
+        Commit(
+          record: record(id, WasApplied),
+          lines: list.map(messages, Line(cause: contract.id(id), message: _)),
+          timers: [],
+        ),
+        dynamic.nil(),
+      )
+    })
+  Nil
+}
+
+fn line_id(partition: String, seq: Int) -> LineId {
+  LineId(of: tabs(), partition: contract.partition(partition), seq:)
+}
+
+fn heads(backend: backend.Backend, reader: Reader, filter: Filter) {
+  let assert Ok(heads) = backend.heads(reader, tabs(), None, filter)
+  list.map(heads, fn(head: backend.Head) { #(head.line.id, head.track) })
+}
+
+pub fn lines_are_numbered_in_their_partition_in_commit_order_test() {
+  let backend = memory.backend(memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
+  commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
+  commit_lines(backend, t1(), "c3", [fact("a", "4")])
+  let assert Ok(scanned) = backend.scan(tabs(), Facts([#("a", 1), #("b", 1)]))
+  assert list.map(scanned, fn(line) {
+      let assert backend.Fact(body:, ..) = line.message
+      #(line.id, body)
+    })
+    == [
+      #(line_id("t1", 1), "1"),
+      #(line_id("t1", 2), "2"),
+      #(line_id("t1", 3), "4"),
+      #(line_id("t2", 1), "3"),
+    ]
+}
+
+pub fn a_reader_reads_from_its_own_place_and_never_moves_back_test() {
+  let backend = memory.backend(memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
+  commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
+  commit_lines(backend, t1(), "c3", [fact("a", "4")])
+  let only_a = Facts([#("a", 1)])
+  let x = Listener(contract.name("x"))
+  let y = Listener(contract.name("y"))
+  assert heads(backend, x, only_a)
+    == [#(line_id("t1", 1), None), #(line_id("t2", 1), None)]
+  let assert Ok(Nil) = backend.advance(x, line_id("t1", 1))
+  // Line 2 is of a kind `x` does not read: its next is line 3.
+  assert heads(backend, x, only_a)
+    == [#(line_id("t1", 3), None), #(line_id("t2", 1), None)]
+  // A place does not move back.
+  let assert Ok(Nil) = backend.advance(x, line_id("t1", 3))
+  let assert Ok(Nil) = backend.advance(x, line_id("t1", 1))
+  assert heads(backend, x, only_a) == [#(line_id("t2", 1), None)]
+  // Another reader keeps its own place, from the beginning.
+  assert heads(backend, y, only_a)
+    == [#(line_id("t1", 1), None), #(line_id("t2", 1), None)]
+  // One partition only.
+  let assert Ok([head]) =
+    backend.heads(y, tabs(), Some(contract.partition("t2")), only_a)
+  assert head.line.id == line_id("t2", 1)
+  assert heads(backend, Teller, Tells) == []
+}
+
+pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
+  let clock = memory.clock(at: start())
+  let backend = memory.backend(clock)
+  let soon = timestamp.add(start(), duration.minutes(1))
+  let later = timestamp.add(start(), duration.minutes(9))
+  let assert Ok(_) =
+    run(backend, fn(session) {
+      assert session.timer("k") == Ok(None)
+      Commit(record: record("c1", WasApplied), lines: [], timers: [
+        Arm(key: "k", due: soon, body: "a", cause: contract.id("c1")),
+        Arm(key: "j", due: later, body: "b", cause: contract.id("c1")),
+        Arm(key: "off", due: soon, body: "c", cause: contract.id("c1")),
+        Disarm(key: "off"),
+      ])
+    })
+  let assert Ok([]) = backend.due(tabs(), start())
+  let k =
+    TimerId(of: tabs(), partition: t1(), key: "k", armed_by: contract.id("c1"))
+  assert backend.due(tabs(), soon)
+    == Ok([backend.Due(timer: k, due: soon, body: "a", track: None)])
+  let assert Ok(_) =
+    run(backend, fn(session) {
+      let assert Ok(Some(Timer(key: "k", status: Armed, ..))) =
+        session.timer("k")
+      Rollback
+    })
+  // Spent by another arming: nothing. By its own: it no longer fires.
+  let assert Ok(Nil) = backend.spend(TimerId(..k, armed_by: contract.id("c0")))
+  let assert Ok([_]) = backend.due(tabs(), soon)
+  let assert Ok(Nil) = backend.spend(k)
+  let assert Ok([]) = backend.due(tabs(), soon)
+  let assert Ok([j]) = backend.due(tabs(), later)
+  assert j.timer.key == "j"
+  assert snapshot(backend).timers
+    |> list.map(fn(timer) { #(timer.key, timer.status) })
+    == [#("j", Armed), #("k", Fired), #("off", Disarmed)]
+}
+
+pub fn tracks_are_kept_and_those_set_aside_listed_test() {
+  let backend = memory.backend(memory.clock(at: start()))
+  let one = Deliver(Teller, line_id("t1", 1))
+  let two = Fire(TimerId(tabs(), t1(), "k", contract.id("c1")))
+  let open = Track(1, 1, Some(start()), Some(work.Conflict), Open)
+  let parked =
+    Track(3, 3, None, Some(work.Conflict), Parked(work.Conflict, start()))
+  assert backend.track(one) == Ok(None)
+  let assert Ok(Nil) = backend.keep_track(one, open)
+  let assert Ok(Nil) = backend.keep_track(two, parked)
+  assert backend.track(one) == Ok(Some(open))
+  assert backend.set_aside() == Ok([#(two, parked)])
+  let assert Ok(Nil) = backend.keep_track(two, open)
+  assert backend.set_aside() == Ok([])
 }
