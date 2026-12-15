@@ -13,10 +13,9 @@ pub fn a_hold_over_the_limit_is_refused_test() {
     == Refuse(OverLimit(100))
 }
 
-pub fn a_hold_within_the_limit_is_placed_answered_and_armed_test() {
+pub fn a_hold_within_the_limit_is_placed_and_armed_test() {
   assert holds.decide(State(100, dict.new()), Place("a", "h1", 60))
     == Accept([Placed("h1", 60)], [
-      canton.answer(holds.placed(), Nil),
       canton.arm("expire:h1", duration.minutes(30), Expire("a", "h1")),
     ])
 }

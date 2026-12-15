@@ -13,8 +13,6 @@ pub type Effect(command) {
   Tell(to: Name, version: Int, partition: Partition, body: String)
   /// The same, with an answer owed back.
   Ask(to: Name, version: Int, partition: Partition, body: String)
-  /// The answer to the ask the deciding command came from.
-  Answer(body: String)
   /// Fire `command` in this partition after `after`, under `key`.
   Arm(key: String, after: Duration, command: command)
   /// Stop the timer under `key`.

@@ -151,7 +151,6 @@ pub fn decide(
         False -> Refuse(OverLimit(available(state)))
         True ->
           Accept([Placed(hold, amount)], [
-            canton.answer(placed(), Nil),
             canton.arm(
               "expire:" <> hold,
               duration.minutes(30),

@@ -88,15 +88,6 @@ fn addressed(
   )
 }
 
-/// Answer the ask this command came from. Outside an ask it is refused at
-/// the turn, never silently dropped.
-pub fn answer(
-  answers: Answers(answer, refusal),
-  value: answer,
-) -> Effect(command) {
-  Effect(effect.Answer(body: contract.answers_answer(answers).encode(value)))
-}
-
 /// Fire `command` in this partition after `after`. Arming a key again
 /// replaces it.
 pub fn arm(key: String, after: Duration, command: command) -> Effect(command) {

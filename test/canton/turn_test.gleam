@@ -19,7 +19,7 @@ import gleam/time/timestamp.{type Timestamp}
 import support/holds
 import support/tabs.{
   type Change, type Command, type Refusal, type Tab, Add, AlreadyOpen, Boom,
-  Close, Explode, NotPositive, Open, Remind, Reply, Stray, Tab,
+  Close, Explode, NotPositive, Open, Remind, Stray, Tab,
 }
 
 fn t0() -> Timestamp {
@@ -294,15 +294,9 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
   assert snapshot.timers == []
 }
 
-pub fn an_answer_outside_an_ask_is_refused_at_the_turn_test() {
-  let started = start()
-  assert system.send(started.tabs, id("c1"), Open("t1")) == Applied
-  let before = snapshot(started, "t1")
-  let assert NotWritten(Crashed(_)) =
-    system.send(started.tabs, id("c2"), Reply("t1"))
-  assert snapshot(started, "t1") == before
-
-  // The paper's hold answers its placing, so from a surface it is refused.
+pub fn a_hold_placed_from_a_surface_is_applied_test() {
+  // The same rules answer an ask; from a surface the command simply
+  // applies, and nothing is written for an answer nobody asked for.
   let backend = memory.backend(memory.clock(at: t0()))
   let #(plan, handle) =
     system.system()
@@ -312,10 +306,16 @@ pub fn an_answer_outside_an_ask_is_refused_at_the_turn_test() {
   let assert Ok(system) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(system, handle)
   assert system.send(limits, id("c1"), holds.SetLimit("a", 100)) == Applied
-  let assert NotWritten(Crashed(_)) =
-    system.send(limits, id("c2"), holds.Place("a", "h1", 10))
+  assert system.send(limits, id("c2"), holds.Place("a", "h1", 10)) == Applied
   assert system.read(limits, contract.partition("a"))
-    == Ok(holds.State(100, dict.new()))
+    == Ok(holds.State(100, dict.from_list([#("h1", holds.Held(10))])))
+  let assert Ok(snapshot) =
+    memory.snapshot(
+      of: backend,
+      context: holds.name(),
+      partition: contract.partition("a"),
+    )
+  assert snapshot.lines == []
 }
 
 pub fn a_timer_cannot_fire_in_another_partition_test() {

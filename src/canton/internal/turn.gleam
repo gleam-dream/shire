@@ -31,9 +31,6 @@ import gleam/time/timestamp
 
 /// Why the rules ask for something a turn cannot do. Each is a defect of
 /// the rules, and the same command does it again.
-const answer_outside_an_ask =
-  "an answer was given to a command that did not come from an ask"
-
 const timer_of_another_partition =
   "a timer was armed with a command of another partition"
 
@@ -241,7 +238,6 @@ fn written(
       effect.Ask(to, version, partition, body) ->
         line(backend.Ask(to:, version:, partition:, body:))
       effect.Call(outside, body) -> line(backend.Call(outside:, body:))
-      effect.Answer(_) -> Error(Crashed(answer_outside_an_ask))
       effect.Disarm(key) -> Ok(#(lines, [backend.Disarm(key:), ..timers]))
       effect.Arm(key, after, command) ->
         case

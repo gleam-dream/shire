@@ -4,8 +4,7 @@
 
 import canton.{type Decision, Accept, Decider, Defer, Refuse}
 import canton/contract.{
-  type Answers, type Codec, type Inbox, type Outside, type Topic, Codec,
-  DecodeError,
+  type Codec, type Inbox, type Outside, type Topic, Codec, DecodeError,
 }
 import canton/storage.{type Storage}
 import gleam/int
@@ -22,8 +21,6 @@ pub type Command {
   Add(tab: String, amount: Int)
   Remind(tab: String)
   Close(tab: String)
-  /// Answers, though no command of a surface comes from an ask.
-  Reply(tab: String)
   /// Crashes `decide`.
   Boom(tab: String)
   /// Crashes `evolve`.
@@ -100,15 +97,6 @@ pub fn printer() -> Outside(Int, Nil) {
   )
 }
 
-pub fn replies() -> Answers(Int, Refusal) {
-  contract.answers(
-    answer: Codec(encode: int.to_string, decode: fn(_) {
-      Error(DecodeError("not read in these tests"))
-    }),
-    refusal: refusals(),
-  )
-}
-
 pub fn commands() -> Codec(Command) {
   Codec(
     encode: fn(command) {
@@ -117,7 +105,6 @@ pub fn commands() -> Codec(Command) {
         Add(tab, amount) -> "add|" <> tab <> "|" <> int.to_string(amount)
         Remind(tab) -> "remind|" <> tab
         Close(tab) -> "close|" <> tab
-        Reply(tab) -> "reply|" <> tab
         Boom(tab) -> "boom|" <> tab
         Explode(tab) -> "explode|" <> tab
         Stray(tab, other) -> "stray|" <> tab <> "|" <> other
@@ -133,7 +120,6 @@ pub fn commands() -> Codec(Command) {
           }
         ["remind", tab] -> Ok(Remind(tab))
         ["close", tab] -> Ok(Close(tab))
-        ["reply", tab] -> Ok(Reply(tab))
         ["boom", tab] -> Ok(Boom(tab))
         ["explode", tab] -> Ok(Explode(tab))
         ["stray", tab, other] -> Ok(Stray(tab, other))
@@ -204,7 +190,6 @@ pub fn decide(
         canton.ask(ledger(), name),
         canton.call(printer(), tab.total),
       ])
-    Reply(_) -> Accept([], [canton.answer(replies(), tab.total)])
     Boom(_) -> panic as "decide crashed"
     Explode(_) -> Accept([Exploded], [])
     Stray(_, other) ->
