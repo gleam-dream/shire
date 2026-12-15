@@ -15,6 +15,7 @@ import canton/work
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -414,6 +415,62 @@ pub fn pgo_keeps_a_connection_the_server_closed_test() {
     <> string.inspect(tries),
   )
   assert list.any(tries, fn(tried) { tried != "ok" })
+}
+
+/// The cure for the limitation above, inside the backend: a turn whose
+/// connection turns out closed at BEGIN or at its lock, before anything
+/// of it reached the database, is tried once more on the next checkout.
+/// On a store whose one pooled connection the server closed while idle,
+/// every send applies. Reads outside a turn are not cured: a driver backs
+/// off and reads again.
+pub fn a_store_whose_idle_connection_the_server_closed_heals_test() {
+  use pool <- rig.on_postgres()
+  let lonely = rig.pool(user: "canton", size: 1)
+  let schema = installed(pool, "healing")
+  let ledger =
+    postgres.store(contract.name("ledger"), lonely, installed(pool, "ledger"))
+  let assert Ok(backend) =
+    postgres.backend(
+      [ledger, postgres.store(contract.name("tabs"), lonely, schema)],
+      fn() { t0() },
+    )
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> with_ledger
+    |> system.add(tabs.definition("tabs", document()))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  assert system.send(tabs, id("c0"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  let assert Ok(pog.Returned(rows: [pid], ..)) =
+    pog.query("SELECT pg_backend_pid()")
+    |> pog.returning(pog_int())
+    |> pog.execute(lonely)
+  let assert Ok(_) =
+    pog.query("SELECT pg_terminate_backend($1)")
+    |> pog.parameter(pog.int(pid))
+    |> pog.execute(pool)
+  process.sleep(300)
+  let answers =
+    list.map(int_range(1, 5), fn(n) {
+      let sent =
+        system.send(
+          tabs,
+          id("c" <> int.to_string(n)),
+          origin.a_test(),
+          tabs.Add("t1", n),
+        )
+      process.sleep(100)
+      sent
+    })
+  assert answers == list.repeat(Applied(Nil), 5)
+}
+
+fn int_range(from: Int, to: Int) -> List(Int) {
+  case from > to {
+    True -> []
+    False -> [from, ..int_range(from + 1, to)]
+  }
 }
 
 fn pog_int() {

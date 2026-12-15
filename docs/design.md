@@ -468,6 +468,10 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
 3. Relay throughput, backpressure and retention: the benchmarks decide.
 4. A system reads every member's store itself: contexts split across
    services are not supported.
-5. The pool library keeps a dead connection after the server closes one.
+5. The pool library (pgo 0.20, the latest) keeps a dead connection after
+   the server closes one. A turn whose connection turns out closed at
+   BEGIN or at its lock, before anything of it reached the database, is
+   tried once more; a read outside a turn is not, and a driver backs off
+   and reads again.
 6. A refused result of an outside call, parked and retried, performs the
    call again under the same call id: its refusal wrote no record.

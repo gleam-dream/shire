@@ -61,7 +61,9 @@
 //// Do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
 //// on these connections: pgo 0.20 does not notice a connection the server
 //// closed, and queries on it fail until its process crashes and restarts
-//// (see the tests).
+//// (see the tests). A turn whose connection turns out closed at BEGIN or
+//// at its lock, before anything of it reached the database, is tried
+//// once more, on the next checkout.
 
 import canton
 import canton/backend.{
@@ -624,6 +626,9 @@ fn installation(store: Store) -> Result(backend.Installation, Failure) {
 type Stop {
   /// The turn failed: roll back and say why.
   Failed(Failure)
+  /// The connection turned out closed at the turn's first statement, the
+  /// lock: nothing of the turn reached the database.
+  Closed
   /// The turn's work ended in `Rollback`: roll back and pass on what it
   /// carried.
   RolledBack(carried: Dynamic)
@@ -642,6 +647,23 @@ fn turn(
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Failure) {
+  case turn_once(store, partition, entry, work) {
+    // Nothing reached the database: once more, on the next checkout.
+    Error(Nil) ->
+      turn_once(store, partition, entry, work)
+      |> result.unwrap(Error(StoreDown(describe(pog.QueryTimeout))))
+    Ok(done) -> done
+  }
+}
+
+/// One try of a turn; `Error(Nil)` when its connection turned out closed
+/// before anything of it reached the database: at BEGIN, or at the lock.
+fn turn_once(
+  store: Store,
+  partition: Partition,
+  entry: Entry,
+  work: fn(Session) -> #(Ending, Dynamic),
+) -> Result(Result(Dynamic, Failure), Nil) {
   let reached = process.new_subject()
   let ran =
     rescue(fn() {
@@ -661,7 +683,19 @@ fn turn(
     })
   let reached = process.receive(reached, 0) |> option.from_result
   case ran, reached {
+    _, Some(Stopped(Closed)) -> Error(Nil)
+    Ok(Error(pog.TransactionQueryError(pog.QueryTimeout))), None -> Error(Nil)
+    _, _ -> Ok(ended(ran, reached))
+  }
+}
+
+fn ended(
+  ran: Result(Result(Dynamic, pog.TransactionError(Stop)), String),
+  reached: Option(Reached),
+) -> Result(Dynamic, Failure) {
+  case ran, reached {
     Ok(Ok(carried)), _ -> Ok(carried)
+    _, Some(Stopped(Closed)) -> Error(StoreDown(describe(pog.QueryTimeout)))
     // The callback stopped; its rollback, if it failed, still wrote
     // nothing: a transaction that never commits is never written.
     _, Some(Stopped(Failed(failure))) -> Error(failure)
@@ -699,9 +733,7 @@ fn in_transaction(
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Stop) {
-  use written <- result.try(
-    lock(store, conn, partition, entry.guard) |> result.map_error(Failed),
-  )
+  use written <- result.try(lock(store, conn, partition, entry.guard))
   // A delivery's commit moves its reader's place past its line.
   let pass = fn() {
     case entry.guard {
@@ -763,7 +795,7 @@ fn lock(
   conn: pog.Connection,
   partition: Partition,
   guard: backend.Guard,
-) -> Result(Int, Failure) {
+) -> Result(Int, Stop) {
   let #(condition, values) = case guard {
     backend.Unguarded -> #("", [])
     backend.Delivering(line:, now:) -> #(
@@ -810,10 +842,15 @@ RETURNING written",
   case taken, guard {
     Ok(pog.Returned(rows: [written], ..)), _ -> Ok(written)
     Ok(_), backend.Unguarded ->
-      Error(StoreDown("the partition's lock row was not returned"))
-    Ok(_), _ -> Error(backend.NotOffered)
-    Error(pog.PostgresqlError(code: "55P03", ..)), _ -> Error(LockNotTaken)
-    Error(error), _ -> Error(StoreDown(describe(error)))
+      Error(Failed(StoreDown("the partition's lock row was not returned")))
+    Ok(_), _ -> Error(Failed(backend.NotOffered))
+    Error(pog.PostgresqlError(code: "55P03", ..)), _ ->
+      Error(Failed(LockNotTaken))
+    // pgo 0.20 answers a statement on a connection the server closed while
+    // it was idle at once, with a closed socket, which pog reads as a
+    // timeout.
+    Error(pog.QueryTimeout), _ -> Error(Closed)
+    Error(error), _ -> Error(Failed(StoreDown(describe(error))))
   }
 }
 
@@ -2135,6 +2172,8 @@ fn pass_over(
     Error(pog.TransactionRolledBack(Failed(failure))) -> Error(failure)
     Error(pog.TransactionRolledBack(RolledBack(_))) ->
       Error(StoreDown("the skip rolled back"))
+    Error(pog.TransactionRolledBack(Closed)) ->
+      Error(StoreDown(describe(pog.QueryTimeout)))
     Error(pog.TransactionQueryError(error)) -> Error(StoreDown(describe(error)))
   }
 }
@@ -2167,7 +2206,12 @@ fn write_owed(
   let partition = contract.partition_text(owed.partition)
   use written <- result.try(
     lock(store, conn, owed.partition, backend.Unguarded)
-    |> result.map_error(Failed),
+    |> result.map_error(fn(stop) {
+      case stop {
+        Closed -> Failed(StoreDown(describe(pog.QueryTimeout)))
+        stop -> stop
+      }
+    }),
   )
   let seq = written + 1
   let values = line_values(seq, owed.line, root_key(owed.root))
