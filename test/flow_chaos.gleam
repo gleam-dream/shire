@@ -190,7 +190,7 @@ fn loop(
   streak: Streak,
   idle: Int,
 ) -> Nil {
-  case system.pending(system) {
+  case system.pending(system, at_most: 1000) {
     Error(error) -> {
       let streak = failed(streak)
       // Back off: 10, 20, 40 ... up to 500 ms.
@@ -572,7 +572,7 @@ fn wait_quiet(caller: app.App, quiet_since: Int, deadline: Int) {
     True -> Error("not quiet in time")
     False -> {
       process.sleep(250)
-      case system.pending(caller.system) {
+      case system.pending(caller.system, at_most: 1000) {
         Ok([]) ->
           case quiet_since {
             0 -> wait_quiet(caller, monotonic_ms(), deadline)

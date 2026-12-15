@@ -19,42 +19,56 @@
 ////
 //// ## Transactions of one delivery
 ////
-//// Delivering a line writes in two places, in two transactions:
-////
-//// 1. the receiver's turn, in the RECEIVER's partition, under an id derived
-////    from the line and its reader: it commits the receiver's state, its
-////    record of that id, and its own lines and timers;
-//// 2. then the reader's bookkeeping: `advance` (settled) or `keep_track`
-////    (tried again later, or parked), each its own transaction.
-////
-//// A crash between 1 and 2 leaves the place where it was, so the line is
-//// delivered again: the receiver finds the id recorded and answers as
-//// the first time, without running anything, and 2 is written then. A
-//// crash during 2 is the same. Firing a timer has no 2: its turn spends
-//// the timer's instance in its own commit (`Spend`), so a timer whose
-//// firing committed is never offered again, and is not armed.
+//// Delivering a line is one transaction in the reader's store: the
+//// receiver's turn, in the RECEIVER's partition (the reader is the
+//// receiver), under an id derived from the line and its reader, checks
+//// that the line is still the reader's head, and commits the receiver's
+//// state, its record of that id, its own lines and timers, and the
+//// reader's place moved past the line. When the turn does not settle the
+//// line (tried again later, or parked), `keep_track` records it in a
+//// transaction of its own. A crash in between leaves the place where it
+//// was, so the line is delivered again: the receiver finds the id
+//// recorded and answers as the first time, without running anything.
+//// Firing a timer spends the timer's instance in the firing's own commit
+//// (`Spend`), so a timer whose firing committed is never offered again,
+//// and is not armed.
 ////
 //// ## On Postgres
 ////
 //// Each operation below says how a Postgres backend realises it, against
-//// these tables: `outbox(context, partition, seq, cause, message...)` with
-//// a primary key on `(context, partition, seq)`; `places(reader, context,
-//// partition, next)`; `timers(context, partition, command, due,
-//// generation, status)` with a primary key on `(context, partition,
-//// command)`, where an arming is `INSERT ... ON CONFLICT DO UPDATE SET due
-//// = excluded.due, generation = timers.generation + 1, status =
-//// 'armed'`; `tracks(work, tries, counted, retry_at, last, status, ...)`.
+//// these tables: `outbox(partition, seq, tx, at, cause, message...)` with a
+//// primary key on `(partition, seq)` and an index on `(tx, partition,
+//// seq)`; `marks(source, tx, partition, seq)`; `places(source, partition,
+//// next, upto, head, wait, parked, holder, lease)`; `timers(partition,
+//// command, due, generation, status, wait, parked, holder, lease)` with a
+//// primary key on `(partition, command)`, where an arming is `INSERT ...
+//// ON CONFLICT DO UPDATE SET due = excluded.due, generation =
+//// timers.generation + 1, status = 'armed'`; `tracks(work, tries, counted,
+//// retry_at, last, status, ...)`.
+////
+//// ## Finding work
+////
+//// A reader's progress in a source is kept in the reader's own tables, in
+//// two parts. A scan mark says how far the reader has looked at the
+//// source's lines in the order they were committed; each line it reads
+//// that the scan passes is noted on the reader's place in the line's
+//// partition (`upto`, the last line noted). A place is behind while its
+//// `next` line is at or before `upto`. Finding work reads only the lines
+//// committed past the mark and the places that are behind, so a reader
+//// that is caught up costs one probe of each, whatever the store holds,
+//// and a reader far behind costs what it takes.
 ////
 //// ## Copies
 ////
-//// Nothing is claimed: two copies of a service on one backend may take
-//// the same step at once. Each piece of work still applies once, by the
-//// id its turn runs under, and its bookkeeping only moves forward (a place
-//// never moves back, a timer's instance is spent once). What two copies
-//// at once cost is work done twice: the second copy's turn, which finds
-//// the id recorded and runs no rules; an outside call performed twice,
-//// whose second result is dropped; and a try recorded from the same track
-//// by both, so counted once, which delays parking and never hastens it.
+//// Copies of a system on one backend divide the work by claims: `claim`
+//// gives each copy only work no other copy holds a live claim on, and
+//// claims it until a time by the backend's clock. A
+//// copy that stops holds its claims until they lapse; then any copy takes
+//// the work. A claim only divides the work: each piece still applies
+//// once, by the id its turn runs under, and its bookkeeping only moves
+//// forward (a place never moves back, a timer's instance is spent once),
+//// so two copies that do the same piece (a claim lapsed under a slow
+//// copy) cost work done twice, never a wrong result.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
@@ -84,15 +98,24 @@ pub type Backend {
     /// Take the partition's lock, open its transaction and run `work` with
     /// the turn's session. Then end it as `work` says: `Commit` writes the
     /// ending's record, lines and timers with what storage wrote, in one
-    /// transaction; `Rollback` writes nothing at all. The value `work`
-    /// returns beside its ending passes through untouched: it is how the
-    /// turn above the port carries its typed result out.
+    /// transaction; `Seen` writes only the entry's place; `Rollback` writes
+    /// nothing at all. The value `work` returns beside its ending passes
+    /// through untouched: it is how the turn above the port carries its
+    /// typed result out.
+    ///
+    /// The entry's guard is checked first, in the statement that takes the
+    /// lock: a delivery runs only while its line is its reader's head and
+    /// offered, a firing only while its instance is the armed one, due and
+    /// offered; otherwise the turn is `NotOffered` and writes nothing. A
+    /// delivery's place moves past its line in the turn's own commit
+    /// (`Commit` or `Seen`): the reader is the context whose turn it is, so
+    /// its place is in the same store.
     ///
     /// The lines a commit writes are numbered in the order given, after
     /// the partition's last line, from 1. On Postgres the number is
     /// `max(seq) + 1` of the partition, read inside the turn: the
     /// partition's lock makes it safe.
-    turn: fn(Name, Partition, fn(Session) -> #(Ending, Dynamic)) ->
+    turn: fn(Name, Partition, Entry, fn(Session) -> #(Ending, Dynamic)) ->
       Result(Dynamic, Failure),
     /// The native handle for a query of a partition: it reads what is
     /// committed, takes no lock, and cannot write.
@@ -104,49 +127,83 @@ pub type Backend {
     /// Postgres: `SELECT ... FROM records WHERE (context, partition, id) =
     /// ($1, $2, $3)`.
     recorded: fn(Name, Partition, Id) -> Result(Option(Record), Failure),
-    /// For each partition of the reading's source (or only the partition
-    /// given), the first line at or after the reader's place there that
-    /// the reader reads (`reads`), with what is recorded of its delivery to
-    /// the reader; in the order of the partitions' keys. A reader with no
-    /// place in a partition starts at its first line. A read of what is
-    /// committed.
+    /// What a reader's store holds of the work waiting for it, for one
+    /// copy, at the claim's `now`: the reader's scan mark in each of
+    /// `sources`; of each source, at most `at_most` of the places that are
+    /// behind and offered (not parked, not waiting to be tried again, not
+    /// claimed by another copy), those behind the longest first; and at
+    /// most `at_most` of the reader's own armed timers due and offered, the
+    /// earliest due first. Reads only.
     ///
-    /// Postgres: one query, `SELECT DISTINCT ON (o.partition) ... FROM
-    /// outbox o LEFT JOIN places p ON (p.reader, p.context, p.partition) =
-    /// ($reader, o.context, o.partition) LEFT JOIN tracks t ... WHERE
-    /// o.context = $source AND o.seq >= coalesce(p.next, 1) AND ((o.kind =
-    /// 'fact' AND (o.fact_kind, o.version) IN <kinds>) OR (o.kind IN
-    /// ('tell', 'ask', 'answer') AND o.addressee = $reader)) ORDER BY
-    /// o.partition, o.seq`.
-    heads: fn(Reading, Option(Partition)) -> Result(List(Head), Failure),
-    /// Move the place of the context `reader` in the line's source
-    /// partition past the line, never back: the lines it passes are not offered to `reader` again. Its
-    /// own transaction, after the receiver's turn committed.
+    /// Postgres: one statement in the reader's schema, `marks` and, per
+    /// source, `places WHERE next <= upto AND NOT parked ... ORDER BY since
+    /// LIMIT $n` (a partial index), and `timers WHERE status = 'armed' AND
+    /// due <= $now ... ORDER BY due LIMIT $n`.
+    survey: fn(Name, List(Name), Int, Claim) -> Result(Survey, Failure),
+    /// The lines of `source` committed past each reading's mark, in commit
+    /// order, at most `limit` walked per reading: of them, those the reader
+    /// reads, and the mark past the last line walked. Reads only. A line is
+    /// walked only once the transaction that wrote it and every transaction
+    /// older than it has ended, so no line is ever committed behind a mark.
     ///
-    /// Postgres: `INSERT INTO places ... ON CONFLICT DO UPDATE SET next =
-    /// greatest(places.next, excluded.next)`.
-    advance: fn(Name, LineId) -> Result(Nil, Failure),
+    /// Postgres: one statement in the source's schema, per reading `outbox
+    /// WHERE (tx, partition, seq) > $mark AND tx <
+    /// pg_snapshot_xmin(pg_current_snapshot()) ORDER BY tx, partition, seq
+    /// LIMIT $n`, on the index `(tx, partition, seq)`.
+    walk: fn(Name, List(#(Reading, Mark)), Int) -> Result(List(Walked), Failure),
+    /// Note on the reader's places the lines walked of each source that it
+    /// reads, and move its mark in that source, in one transaction; then
+    /// give each place noted that is now behind and offered at the claim's
+    /// `now`, as `survey` does.
+    note: fn(Name, List(Walked), Claim) -> Result(List(Candidate), Failure),
+    /// The head of each place given: the first line at or after its `next`
+    /// that its reader reads. Reads only, in the source's store.
+    heads: fn(Name, List(#(Reading, Candidate))) ->
+      Result(List(#(Name, LineId)), Failure),
+    /// Claim, for the claim's holder until `claim.until`, each place given
+    /// with its head, if it is still at the `next` given and is offered,
+    /// and record the head on it; and each timer instance given, if it is
+    /// still armed and offered. What was claimed. One statement in the
+    /// reader's store.
+    claim: fn(Name, List(#(Candidate, Int)), List(TimerId), Claim) ->
+      Result(#(List(LineId), List(TimerId)), Failure),
+    /// Move the place of `reader` in the line's source partition past the
+    /// line, if the line is the head recorded there: whether it moved. Its
+    /// own transaction: for a line delivered with no turn (a fact the
+    /// reader ignores) or whose turn found its outcome recorded elsewhere.
+    ///
+    /// Postgres: `UPDATE places SET next = $seq + 1, head = NULL, ...
+    /// WHERE (source, partition) = ($1, $2) AND head = $seq`.
+    advance: fn(Name, LineId) -> Result(Bool, Failure),
+    /// Whether the line is the head recorded at its reader's place, and
+    /// offered at `now`: what a call is checked against before it is
+    /// performed.
+    offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
+    /// Each place of `reader` in the partitions of `source` that it has
+    /// moved, with its `next` line: for the reconciliation.
+    places: fn(Name, Name) -> Result(List(#(Partition, Int)), Failure),
     /// The line `id`, as committed, if there is one: how a reader finds
     /// the ask an answer answers.
     ///
     /// Postgres: `SELECT ... FROM outbox WHERE (context, partition, seq) =
     /// ($1, $2, $3)`.
     line: fn(LineId) -> Result(Option(Stored), Failure),
-    /// The armed timers of every partition of `context` due at or before
-    /// `at`, with what is recorded of their firing, the earliest due first.
-    /// A read of what is committed.
-    ///
-    /// Postgres: `SELECT ... FROM timers LEFT JOIN tracks ... WHERE context
-    /// = $1 AND status = 'armed' AND due <= $2 ORDER BY due`.
-    due: fn(Name, Timestamp) -> Result(List(Due), Failure),
+    /// The earliest time after which one of the contexts given has work
+    /// that waits on the clock: an armed timer coming due, work tried again
+    /// after a pause, or a claim of another copy lapsing. A read of indexes.
+    next_wake: fn(List(Name), Claim) -> Result(Option(Timestamp), Failure),
     /// What is recorded of the tries of a piece of work, if anything.
     ///
     /// Postgres: `SELECT ... FROM tracks WHERE work = $1`.
     track: fn(Work) -> Result(Option(Track), Failure),
     /// Record what is known of the tries of a piece of work, replacing
-    /// what was. Its own transaction.
+    /// what was, and schedule it so: while open, it is offered again from
+    /// its `retry_at`; parked, not until a person retries it. Its claim is
+    /// let go. Its own transaction.
     ///
-    /// Postgres: `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE`.
+    /// Postgres: `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE`, and
+    /// the place (while the work's line is its head) or the timer row
+    /// (while the instance is armed) updated, in one statement.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the
@@ -219,10 +276,87 @@ pub type Session {
 pub type Ending {
   /// Write the record, the lines in order and the timer changes in order,
   /// with what storage wrote, and commit. Each line and each arming names
-  /// the root of the record (`root_of`).
+  /// the root of the record (`root_of`). The entry's place, if it
+  /// delivers a line, moves past it.
   Commit(record: Record, lines: List(Line), timers: List(TimerChange))
+  /// The command was recorded before, and its outcome settles what the
+  /// entry delivers: write nothing but the entry's place, which moves past
+  /// its line, if it delivers one.
+  Seen
   /// Write nothing.
   Rollback
+}
+
+/// What a turn is entered for: the id it runs under, and what must hold
+/// for it to run at all.
+pub type Entry {
+  Entry(id: Id, guard: Guard)
+}
+
+/// What must hold, read in the statement that takes the partition's lock,
+/// for a turn to run.
+pub type Guard {
+  /// Nothing: a command sent directly.
+  Unguarded
+  /// The line is its reader's head, recorded at its place by `claim`, and
+  /// is offered at `now`: not parked, not waiting to be tried again. The
+  /// reader is the context whose turn it is.
+  Delivering(line: LineId, now: Timestamp)
+  /// The instance is its timer's armed one, due at `now`, and offered.
+  Firing(timer: TimerId, now: Timestamp)
+}
+
+/// How far a reader has walked the lines of one source, in the order they
+/// were committed: past the line `(tx, partition, seq)`, where `tx` orders
+/// commits (on Postgres the writing transaction's id; in memory a count of
+/// commits). The mark of a reader that has walked nothing is `start`.
+pub type Mark {
+  Mark(tx: Int, partition: String, seq: Int)
+}
+
+/// The mark before every line.
+pub const start = Mark(tx: 0, partition: "", seq: 0)
+
+/// What a reader's store holds of the work waiting for it (`survey`).
+pub type Survey {
+  Survey(
+    /// The reader's mark in each source it has walked.
+    marks: List(#(Name, Mark)),
+    places: List(Candidate),
+    /// The reader's own timers due and offered, the earliest due first.
+    timers: List(Due),
+  )
+}
+
+/// A reader's place in one partition of a source that is behind and
+/// offered: its next line, the last line noted that it reads, and since
+/// when it has been behind, by the store's clock.
+pub type Candidate {
+  Candidate(
+    source: Name,
+    partition: Partition,
+    next: Int,
+    upto: Int,
+    since: Timestamp,
+  )
+}
+
+/// What one walk found for one reading: the lines it reads, each with
+/// when it was committed, its mark after the walk, and whether the walk
+/// stopped at its limit, so that more lines may be past the mark.
+pub type Walked {
+  Walked(
+    reading: Reading,
+    lines: List(#(LineId, Timestamp)),
+    mark: Mark,
+    more: Bool,
+  )
+}
+
+/// Who takes the work `claim` gives, at what time, and until when no
+/// other copy is given it.
+pub type Claim {
+  Claim(holder: String, now: Timestamp, until: Timestamp)
 }
 
 /// The answer a reader owes an ask it passes over: `line`, written in the
@@ -276,12 +410,6 @@ pub type Line {
 /// root.
 pub type Stored {
   Stored(id: LineId, cause: Id, root: Root, message: Message)
-}
-
-/// A line offered to a reader, and what is recorded of its delivery to
-/// that reader.
-pub type Head {
-  Head(line: Stored, track: Option(Track))
 }
 
 /// What one context reads of one source context: the facts of the kinds
@@ -389,9 +517,9 @@ pub type Timer {
   )
 }
 
-/// A due timer, offered to fire, and what is recorded of its firing.
+/// A due timer, offered to fire, and when it was due.
 pub type Due {
-  Due(timer: TimerId, due: Timestamp, track: Option(Track))
+  Due(timer: TimerId, due: Timestamp)
 }
 
 /// Whether a timer will fire.
@@ -418,4 +546,7 @@ pub type Failure {
   OutcomeUnknown(why: canton.Unknown)
   /// The turn's work crashed: the transaction was rolled back.
   TurnCrashed(reason: String)
+  /// The turn's guard did not hold: what it was entered for is no longer
+  /// offered. Nothing was written.
+  NotOffered
 }

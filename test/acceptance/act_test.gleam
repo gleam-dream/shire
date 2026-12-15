@@ -409,7 +409,7 @@ pub fn the_number_stays_held_while_its_order_lives_test() {
 }
 
 fn expire_first(s: App) -> Nil {
-  let assert Ok(work) = system.pending(s.system)
+  let assert Ok(work) = system.pending(s.system, at_most: 1000)
   list.each(work, fn(one) {
     case one {
       work.Fire(..) -> {

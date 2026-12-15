@@ -112,9 +112,9 @@ pub fn a_fact_reaches_every_listener_once_test() {
   assert heard_by(pending, "picky")
     == [Deliver(contract.name("picky"), line("t1", 2))]
   let work = Deliver(contract.name("counter"), line("t1", 2))
-  assert system.perform(world.system, work) == Settled
+  assert listing.perform(world.system, work) == Settled
   // Performed again, it is stale: nothing runs twice.
-  assert system.perform(world.system, work) == Stale
+  assert listing.perform(world.system, work) == Stale
   assert counted(world, "t1") == [5]
   assert heard_by(listing.pending(world.system), "counter") == []
   send(world, "c3", tabs.Add("t1", 7))
@@ -222,13 +222,13 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
     == Applied(Nil)
   let work = Deliver(contract.name("broken"), line("t1", 2))
   let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
-    system.perform(started, work)
+    listing.perform(started, work)
   // Not offered again until the clock passes the pause.
   assert heard_by(listing.pending(started), "broken") == []
   assert system.perform(started, work) == Stale
   memory.advance(clock, by: duration.minutes(10))
   let assert system.Parked(work.NotWritten(canton.Undecodable(_))) =
-    system.perform(started, work)
+    listing.perform(started, work)
   assert heard_by(listing.pending(started), "broken") == []
 }
 
@@ -259,7 +259,7 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
     },
   )
   // So the delivery still applies, as itself.
-  assert system.perform(world.system, work) == Settled
+  assert listing.perform(world.system, work) == Settled
   assert taken(world, "t1") == [1, 1, 5]
 }
 
@@ -296,7 +296,7 @@ pub fn a_fact_a_listener_ignores_settles_with_no_turn_test() {
       contract.name("big"),
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
-  assert system.perform(started, first) == Settled
+  assert listing.perform(started, first) == Settled
   let assert Ok(snapshot) =
     rig.snapshot(
       rig,

@@ -176,7 +176,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 1, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 2, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -191,13 +191,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 2",
+        <> "\".canton_version SET version = 3",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 1, Some(2))])
+    == Error([system.NotInstalled(contract.name("tabs"), 2, Some(3))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 2, known: 1))
+    == Error(postgres.NewerThanKnown(found: 3, known: 2))
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -220,7 +220,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(1, "canton tables")]
+    == [#(2, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -364,9 +364,12 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
     system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
   // A turn cannot begin: certainly not written.
-  assert backend.turn(contract.name("tabs"), t1(), fn(_) {
-      #(backend.Rollback, dynamic.nil())
-    })
+  assert backend.turn(
+      contract.name("tabs"),
+      t1(),
+      backend.Entry(contract.id("c"), backend.Unguarded),
+      fn(_) { #(backend.Rollback, dynamic.nil()) },
+    )
     |> result.map(fn(_) { Nil })
     |> result.map_error(fn(failure) {
       case failure {
@@ -435,31 +438,36 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
           let key = "p" <> string.inspect(worker * { partitions / 8 } + i)
           let id = contract.id("fill-" <> key)
           let assert Ok(_) =
-            backend.turn(contract.name("tabs"), contract.partition(key), fn(_) {
-              #(
-                backend.Commit(
-                  record: backend.Record(
-                    id:,
-                    digest: "",
-                    outcome: backend.WasApplied(""),
-                    source: backend.Direct("a test|it fills"),
-                  ),
-                  lines: [
-                    backend.Line(
-                      id,
-                      backend.Fact(
-                        of: contract.name("tabs"),
-                        kind: "filled",
-                        version: 1,
-                        body: "",
-                      ),
+            backend.turn(
+              contract.name("tabs"),
+              contract.partition(key),
+              backend.Entry(id, backend.Unguarded),
+              fn(_) {
+                #(
+                  backend.Commit(
+                    record: backend.Record(
+                      id:,
+                      digest: "",
+                      outcome: backend.WasApplied(""),
+                      source: backend.Direct("a test|it fills"),
                     ),
-                  ],
-                  timers: [],
-                ),
-                dynamic.nil(),
-              )
-            })
+                    lines: [
+                      backend.Line(
+                        id,
+                        backend.Fact(
+                          of: contract.name("tabs"),
+                          kind: "filled",
+                          version: 1,
+                          body: "",
+                        ),
+                      ),
+                    ],
+                    timers: [],
+                  ),
+                  dynamic.nil(),
+                )
+              },
+            )
           Nil
         },
       )
@@ -593,6 +601,7 @@ fn documented() -> List(Grant) {
         #("canton_outbox", written_once),
         #("canton_timers", all),
         #("canton_places", all),
+        #("canton_marks", all),
         #("canton_tracks", all),
         #("canton_documents", all),
       ],
@@ -711,7 +720,7 @@ fn through_roles(
   memory.advance(clock, by: duration.hours(2))
   use <- check(system.settle(started) |> result.is_ok, "fire")
   use <- check(system.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
-  use <- check(system.pending(started) == Ok([]), "at rest")
+  use <- check(system.pending(started, at_most: 1000) == Ok([]), "at rest")
   use report <- result.try(
     system.reconcile(started, duration.minutes(1), [])
     |> result.replace_error("reconcile"),

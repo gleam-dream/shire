@@ -35,6 +35,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{None}
 import gleam/result
+import gleam/string
 import gleam/time/duration
 import pog
 import support/origin.{type Origin}
@@ -167,7 +168,8 @@ fn drive_share(
   case stop() {
     True -> tally
     False -> {
-      let #(listed, took) = timed(fn() { system.pending(system) })
+      let #(listed, took) =
+        timed(fn() { system.pending(system, at_most: 1000) })
       let tally =
         Tally(..tally, pendings: tally.pendings + 1, pending_us: [
           took,
@@ -496,21 +498,26 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
           )
         let id = contract.id("fill-" <> int.to_string(n))
         let assert Ok(_) =
-          backend.turn(contract.name("src"), contract.partition(key), fn(_) {
-            #(
-              backend.Commit(
-                record: backend.Record(
-                  id:,
-                  digest: "",
-                  outcome: backend.WasApplied(""),
-                  source: backend.Direct("a bench|it fills"),
+          backend.turn(
+            contract.name("src"),
+            contract.partition(key),
+            backend.Entry(contract.id("forged"), backend.Unguarded),
+            fn(_) {
+              #(
+                backend.Commit(
+                  record: backend.Record(
+                    id:,
+                    digest: "",
+                    outcome: backend.WasApplied(""),
+                    source: backend.Direct("a bench|it fills"),
+                  ),
+                  lines: [backend.Line(id, line)],
+                  timers: [],
                 ),
-                lines: [backend.Line(id, line)],
-                timers: [],
-              ),
-              to_dynamic(Nil),
-            )
-          })
+                to_dynamic(Nil),
+              )
+            },
+          )
         Nil
       })
       process.send(done, Nil)
@@ -600,7 +607,7 @@ fn grow_bench() -> Nil {
       timed(fn() { fill(backend, partitions, partitions, True) })
     io.println("  filled in " <> ms(int.to_float(filled) /. 1000.0))
     // Behind: every line unread.
-    let #(listed, took) = timed(fn() { system.pending(started) })
+    let #(listed, took) = timed(fn() { system.pending(started, at_most: 1000) })
     let assert Ok(listed) = listed
     io.println(
       "  pending with the listener "
@@ -610,16 +617,12 @@ fn grow_bench() -> Nil {
       <> " pieces of work listed in "
       <> ms(int.to_float(took) /. 1000.0),
     )
-    let reading =
-      backend.Reading(contract.name("l1"), contract.name("src"), [
-        #("counted", 1),
-      ])
     let behind =
       list.map([1, 2, 3], fn(_) {
-        let #(_, t) = timed(fn() { backend.heads(reading, None) })
+        let #(_, t) = timed(fn() { system.pending(started, at_most: 100) })
         int.to_float(t) /. 1000.0
       })
-    spread("heads, all behind", "ms", behind)
+    spread("take of 100, all behind", "ms", behind)
     // Catch up: perform what is listed, page by page, timed.
     let #(caught, took) = timed(fn() { catch_up(started, 0) })
     io.println(
@@ -634,20 +637,19 @@ fn grow_bench() -> Nil {
     // Caught up: what an idle pending costs at this size.
     let idle =
       list.map([1, 2, 3], fn(_) {
-        let #(_, t) = timed(fn() { system.pending(started) })
+        let #(_, t) = timed(fn() { system.pending(started, at_most: 1000) })
         int.to_float(t) /. 1000.0
       })
     spread("pending, caught up", "ms", idle)
     let heads =
       list.map([1, 2, 3], fn(_) {
-        let #(_, t) = timed(fn() { backend.heads(reading, None) })
+        let #(_, t) = timed(fn() { system.pending(started, at_most: 100) })
         int.to_float(t) /. 1000.0
       })
-    spread("heads, caught up", "ms", heads)
+    spread("take of 100, caught up", "ms", heads)
     let due =
       list.map([1, 2, 3], fn(_) {
-        let #(_, t) =
-          timed(fn() { backend.due(contract.name("src"), memory.now(clock)) })
+        let #(_, t) = timed(fn() { survey_due(backend, clock) })
         int.to_float(t) /. 1000.0
       })
     spread("due", "ms", due)
@@ -670,7 +672,7 @@ fn grow_bench() -> Nil {
 
 /// Perform everything pending until nothing is: how many settled.
 fn catch_up(started: System(Origin), settled: Int) -> Int {
-  let assert Ok(listed) = system.pending(started)
+  let assert Ok(listed) = system.pending(started, at_most: 1000)
   case listed {
     [] -> settled
     works ->
@@ -711,15 +713,16 @@ fn explain_heads(pool: pog.Connection, stores) -> Nil {
     |> pog.execute(pool)
   let assert [l1] = rows.rows
   io.println("  plan (src " <> src <> ", reader " <> l1 <> "):")
-  let sql = heads_sql(src, l1)
-  let assert Ok(plan) =
-    pog.query("EXPLAIN (ANALYZE, BUFFERS) " <> sql)
-    |> pog.returning({
-      use s <- decode.field(0, decode.string)
-      decode.success(s)
-    })
-    |> pog.execute(pool)
-  list.each(plan.rows, fn(line) { io.println("    " <> line) })
+  list.each(string.split(heads_sql(src, l1), ";\n"), fn(sql) {
+    let assert Ok(plan) =
+      pog.query("EXPLAIN (ANALYZE, BUFFERS) " <> sql)
+      |> pog.returning({
+        use s <- decode.field(0, decode.string)
+        decode.success(s)
+      })
+      |> pog.execute(pool)
+    list.each(plan.rows, fn(line) { io.println("    " <> line) })
+  })
 }
 
 // 5. Fan-out.
@@ -787,8 +790,7 @@ fn timers_bench() -> Nil {
   memory.advance(clock, duration.seconds(60))
   let due =
     list.map([1, 2, 3], fn(_) {
-      let #(found, t) =
-        timed(fn() { backend.due(contract.name("src"), memory.now(clock)) })
+      let #(found, t) = timed(fn() { survey_due(backend, clock) })
       let assert Ok(found) = found
       #(int.to_float(t) /. 1000.0, list.length(found))
     })
@@ -804,7 +806,7 @@ fn timers_bench() -> Nil {
   )
   let pending =
     list.map([1, 2, 3], fn(_) {
-      let #(_, t) = timed(fn() { system.pending(started) })
+      let #(_, t) = timed(fn() { system.pending(started, at_most: 1000) })
       int.to_float(t) /. 1000.0
     })
   spread("pending", "ms", pending)
@@ -817,7 +819,7 @@ fn timers_bench() -> Nil {
   )
   let wakes =
     list.map([1], fn(_) {
-      let #(_, t) = timed(fn() { system.wakes(started) })
+      let #(_, t) = timed(fn() { system.next_wake(started) })
       int.to_float(t) /. 1000.0
     })
   spread("wakes (when the next timer is due)", "ms", wakes)
@@ -845,7 +847,9 @@ fn million_bench() -> Nil {
       })
     let #(_, caught) = timed(fn() { catch_up(started, 0) })
     let pendings =
-      list.map(upto(5), fn(_) { timed(fn() { system.pending(started) }).1 })
+      list.map(upto(5), fn(_) {
+        timed(fn() { system.pending(started, at_most: 1000) }).1
+      })
     io.println(
       "  "
       <> label
@@ -947,18 +951,28 @@ fn drop_schemas() -> Nil {
 
 /// The backend's heads query over the source's outbox, its places read
 /// from the reader's table where the backend passes them as two arrays.
+/// The source's timers due now, as `pending` finds them.
+fn survey_due(backend: backend.Backend, clock: memory.Clock) {
+  let now = memory.now(clock)
+  backend.survey(
+    contract.name("src"),
+    [],
+    1000,
+    backend.Claim(holder: "bench", now:, until: now),
+  )
+  |> result.map(fn(survey) { survey.timers })
+}
+
+/// What a caught-up `pending` asks of the listener's and the source's
+/// stores: the survey of the places behind, and the walk past the mark.
 fn heads_sql(src: String, reader: String) -> String {
-  "SELECT DISTINCT ON (o.partition) o.partition, o.seq FROM "
-  <> src
-  <> ".canton_outbox o LEFT JOIN (SELECT partition, next FROM "
-  <> reader
-  <> ".canton_places WHERE source = 'src') AS p(partition, next)
-  ON p.partition = o.partition
-WHERE o.seq >= coalesce(p.next, 1)
-  AND ((o.kind = 'fact' AND (o.topic, o.version) IN
-          (SELECT k, v FROM unnest(ARRAY['counted'], ARRAY[1]) AS f(k, v)))
-    OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = 'l1'))
-ORDER BY o.partition, o.seq"
+  "SELECT c.* FROM unnest(ARRAY['src']) AS s(source)
+CROSS JOIN LATERAL (SELECT p.source, p.partition, p.next, p.upto FROM " <> reader <> ".canton_places p WHERE p.source = s.source AND p.next <= p.upto
+  AND NOT p.parked ORDER BY p.since, p.partition LIMIT 100) c;
+SELECT o.partition, o.seq FROM " <> src <> ".canton_outbox o, (SELECT tx, partition, seq FROM " <> reader <> ".canton_marks WHERE source = 'src') m
+WHERE (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
+  AND o.tx < pg_snapshot_xmin(pg_current_snapshot())::text::bigint
+ORDER BY o.tx, o.partition, o.seq LIMIT 512"
 }
 
 @external(erlang, "erlang", "phash2")

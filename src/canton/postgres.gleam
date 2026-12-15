@@ -15,13 +15,14 @@
 //// | `canton_outbox`      | each line a turn wrote, numbered per partition             |
 //// | `canton_timers`      | one row per (partition, command), with its generation      |
 //// | `canton_places`      | this context's place in each partition it reads, as reader |
+//// | `canton_marks`       | how far this context has walked each source's lines        |
 //// | `canton_tracks`      | what is recorded of the tries of this context's work       |
 //// | `canton_documents`   | the states a `document` storage keeps                      |
 ////
-//// A reader's place in a source partition, and the tracks of its work,
-//// live in the READER's schema: the delivery's turn commits in the
-//// reader's database, and moving the place afterwards is the reader's own
-//// bookkeeping, in a transaction of its own. A source's lines are read
+//// A reader's place in a source partition, its scan marks, and the tracks
+//// of its work, live in the READER's schema: the delivery's turn commits
+//// in the reader's database, and moves the reader's place in that same
+//// commit. A source's lines are read
 //// from the source's `canton_outbox` through the SOURCE's own store. So
 //// every statement on a context's tables runs through that context's own
 //// pool, and a context's role needs exactly these grants on its own
@@ -33,7 +34,8 @@
 //// - `SELECT` and `INSERT` on `canton_records` and `canton_outbox`, which
 ////   are written once and never changed;
 //// - `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`,
-////   `canton_timers`, `canton_places` and `canton_tracks`, and on
+////   `canton_timers`, `canton_places`, `canton_marks` and `canton_tracks`,
+////   and on
 ////   `canton_documents` when the context keeps its states with `document`.
 ////
 //// Nothing is ever deleted. The process that runs a reader holds the
@@ -63,17 +65,17 @@
 
 import canton
 import canton/backend.{
-  type Backend, type Due, type Ending, type Failure, type Head, type Line,
-  type Reading, type Record, type Session, type Stored, type Timer,
-  type TimerChange, Backend, Commit, Due, Head, Installed, LockNotTaken,
-  NotInstalled, OutcomeUnknown, Record, Rollback, Session, StoreDown, Stored,
-  Timer, TurnCrashed,
+  type Backend, type Candidate, type Claim, type Ending, type Entry,
+  type Failure, type Line, type Mark, type Reading, type Record, type Session,
+  type Stored, type Timer, type TimerChange, type Walked, Backend, Candidate,
+  Commit, Due, Installed, LockNotTaken, Mark, NotInstalled, OutcomeUnknown,
+  Record, Rollback, Seen, Session, StoreDown, Stored, Timer, TurnCrashed, Walked,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type LineId, type Root, type Track, type Why, type Work, Call, Deliver, Fire,
-  LineId, Root, TimerId, Track,
+  type LineId, type Root, type TimerId, type Track, type Why, type Work, Call,
+  Deliver, Fire, LineId, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -228,9 +230,9 @@ pub fn backend(
       use store <- result.try(running(stores, context))
       installation(store)
     },
-    turn: fn(context, partition, work) {
+    turn: fn(context, partition, entry, work) {
       use store <- result.try(running(stores, context))
-      turn(store, partition, work)
+      turn(store, partition, entry, work)
     },
     query: fn(context, partition) {
       case dict.get(stores, context) {
@@ -249,24 +251,55 @@ pub fn backend(
       use store <- result.try(running(stores, context))
       recorded(store.connection, store.schema, partition, id)
     },
-    heads: fn(reading, partition) {
+    survey: fn(reader, sources, at_most, claim) {
       use <- guarded
-      heads(stores, reading, partition)
+      use store <- result.try(running(stores, reader))
+      survey(store, sources, at_most, claim)
+    },
+    walk: fn(source, readings, limit) {
+      use <- guarded
+      use store <- result.try(running(stores, source))
+      walk(store, readings, limit)
+    },
+    note: fn(reader, walked, claim) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      note(store, walked, claim)
+    },
+    heads: fn(source, places) {
+      use <- guarded
+      use store <- result.try(running(stores, source))
+      heads(store, places)
+    },
+    claim: fn(reader, places, timers, claim) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      claim_work(store, places, timers, claim)
     },
     advance: fn(reader, line) {
       use <- guarded
       use store <- result.try(running(stores, reader))
-      advance(store.connection, store.schema, line)
+      advance(store, line)
+    },
+    offered: fn(reader, line, at) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      offered(store, line, at)
+    },
+    places: fn(reader, source) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      places(store, source)
     },
     line: fn(id) {
       use <- guarded
       use store <- result.try(running(stores, id.of))
       line(store, id)
     },
-    due: fn(context, at) {
+    next_wake: fn(contexts, claim) {
       use <- guarded
-      use store <- result.try(running(stores, context))
-      due(store, at)
+      use stores <- result.try(list.try_map(contexts, running(stores, _)))
+      next_wake(stores, claim)
     },
     track: fn(work) {
       use <- guarded
@@ -366,7 +399,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 1
+const current_version = 2
 
 fn current() -> Int {
   current_version
@@ -375,12 +408,14 @@ fn current() -> Int {
 fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   let t = table(schema, _)
   [
-    #(1, "canton tables", [
+    // Version 1 kept no scan marks and no claims; there is no step from
+    // it: a store at version 1 is drained and installed afresh.
+    #(2, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (1)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (2)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL
@@ -412,8 +447,13 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   reply text CHECK (reply IN ('answered', 'refused', 'passed-over')),
   body text NOT NULL,
   root text NOT NULL,
+  tx bigint NOT NULL DEFAULT (pg_current_xact_id()::text::bigint),
+  at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (partition, seq)
 )",
+      "CREATE INDEX canton_outbox_commits ON "
+        <> t("canton_outbox")
+        <> " (tx, partition, seq)",
       "CREATE TABLE " <> t("canton_timers") <> " (
   partition text NOT NULL,
   command text NOT NULL,
@@ -421,16 +461,51 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   generation bigint NOT NULL,
   status text NOT NULL CHECK (status IN ('armed', 'disarmed', 'fired')),
   root text NOT NULL,
+  wait timestamptz,
+  parked boolean NOT NULL DEFAULT false,
+  holder text,
+  lease timestamptz,
   PRIMARY KEY (partition, command)
 )",
       "CREATE INDEX canton_timers_armed ON "
         <> t("canton_timers")
-        <> " (due) WHERE status = 'armed'",
+        <> " (due) WHERE status = 'armed' AND NOT parked",
+      "CREATE INDEX canton_timers_waiting ON "
+        <> t("canton_timers")
+        <> " (wait) WHERE wait IS NOT NULL",
+      "CREATE INDEX canton_timers_claimed ON "
+        <> t("canton_timers")
+        <> " (lease) WHERE holder IS NOT NULL",
       "CREATE TABLE " <> t("canton_places") <> " (
   source text NOT NULL,
   partition text NOT NULL,
   next bigint NOT NULL,
+  upto bigint NOT NULL,
+  since timestamptz NOT NULL,
+  head bigint,
+  wait timestamptz,
+  parked boolean NOT NULL DEFAULT false,
+  holder text,
+  lease timestamptz,
   PRIMARY KEY (source, partition)
+)",
+      "CREATE INDEX canton_places_behind ON "
+        <> t("canton_places")
+        <> " (source, since, partition) WHERE next <= upto AND NOT parked",
+      "CREATE INDEX canton_places_waiting ON "
+        <> t("canton_places")
+        <> " (wait) WHERE wait IS NOT NULL",
+      "CREATE INDEX canton_places_claimed ON "
+        <> t("canton_places")
+        <> " (lease) WHERE holder IS NOT NULL",
+      "CREATE INDEX canton_places_parked ON "
+        <> t("canton_places")
+        <> " (source) WHERE parked",
+      "CREATE TABLE " <> t("canton_marks") <> " (
+  source text PRIMARY KEY,
+  tx bigint NOT NULL,
+  partition text NOT NULL,
+  seq bigint NOT NULL
 )",
       "CREATE SEQUENCE " <> t("canton_track_order"),
       "CREATE TABLE " <> t("canton_tracks") <> " (
@@ -564,13 +639,14 @@ type Reached {
 fn turn(
   store: Store,
   partition: Partition,
+  entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Failure) {
   let reached = process.new_subject()
   let ran =
     rescue(fn() {
       pog.transaction(store.connection, fn(conn) {
-        case in_transaction(store, conn, partition, work) {
+        case in_transaction(store, conn, partition, entry, work) {
           Ok(carried) -> {
             // From here on, the transaction's end is the commit.
             process.send(reached, CommitSent)
@@ -620,11 +696,24 @@ fn in_transaction(
   store: Store,
   conn: pog.Connection,
   partition: Partition,
+  entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Stop) {
   use written <- result.try(
-    lock(store, conn, partition) |> result.map_error(Failed),
+    lock(store, conn, partition, entry.guard) |> result.map_error(Failed),
   )
+  // A delivery's commit moves its reader's place past its line.
+  let pass = fn() {
+    case entry.guard {
+      backend.Delivering(line:, ..) ->
+        pass_place(line)
+        |> query_in(store.schema)
+        |> pog.execute(conn)
+        |> result.replace(Nil)
+        |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
+      _ -> Ok(Nil)
+    }
+  }
   let session =
     Session(
       native: to_dynamic(PostgresTurn(conn, store.schema, partition, True)),
@@ -634,6 +723,10 @@ fn in_transaction(
   case rescue(fn() { work(session) }) {
     Error(reason) -> Error(Failed(TurnCrashed(reason)))
     Ok(#(Rollback, carried)) -> Error(RolledBack(carried))
+    Ok(#(Seen, carried)) -> {
+      use _ <- result.try(pass())
+      Ok(carried)
+    }
     Ok(#(Commit(record:, lines:, timers:), carried)) -> {
       // These statements come after everything the storage did: if one
       // of its statements failed and the error was swallowed, the
@@ -654,37 +747,73 @@ fn in_transaction(
           change_timer(conn, store.schema, partition, change, root)
         }),
       )
+      use _ <- result.try(pass())
       Ok(carried)
     }
   }
 }
 
 /// Take the partition's row lock, waiting at most the store's budget, and
-/// read how many lines it wrote. The budget is set inside this statement:
-/// no extra round trip, and a timeout means the lock was never taken.
+/// read how many lines it wrote; only if `guard` holds, read in the same
+/// statement (`NotOffered` if not). The budget is set inside this
+/// statement: no extra round trip, and a timeout means the lock was never
+/// taken.
 fn lock(
   store: Store,
   conn: pog.Connection,
   partition: Partition,
+  guard: backend.Guard,
 ) -> Result(Int, Failure) {
+  let #(condition, values) = case guard {
+    backend.Unguarded -> #("", [])
+    backend.Delivering(line:, now:) -> #(
+      "WHERE EXISTS (SELECT 1 FROM "
+        <> table(store.schema, "canton_places")
+        <> " WHERE source = $3 AND partition = $4 AND head = $5 AND NOT parked
+  AND (wait IS NULL OR wait <= $6))",
+      [
+        pog.text(contract.name_text(line.of)),
+        pog.text(contract.partition_text(line.partition)),
+        pog.int(line.seq),
+        pog.timestamp(now),
+      ],
+    )
+    backend.Firing(timer:, now:) -> #(
+      "WHERE EXISTS (SELECT 1 FROM "
+        <> table(store.schema, "canton_timers")
+        <> " WHERE partition = $1 AND command = $3 AND generation = $4
+  AND status = 'armed' AND due <= $5 AND NOT parked
+  AND (wait IS NULL OR wait <= $5))",
+      [pog.text(timer.command), pog.int(timer.generation), pog.timestamp(now)],
+    )
+  }
   let taken =
-    pog.query(
-      "INSERT INTO "
-      <> table(store.schema, "canton_partitions")
-      <> " AS p (partition, written)
+    list.fold(
+      values,
+      pog.query(
+        "INSERT INTO "
+        <> table(store.schema, "canton_partitions")
+        <> " AS p (partition, written)
 SELECT $1, 0 FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
+"
+        <> condition
+        <> "
 ON CONFLICT (partition) DO UPDATE SET written = p.written
 RETURNING written",
+      )
+        |> pog.parameter(pog.text(contract.partition_text(partition)))
+        |> pog.parameter(pog.text(int.to_string(store.lock_budget))),
+      pog.parameter,
     )
-    |> pog.parameter(pog.text(contract.partition_text(partition)))
-    |> pog.parameter(pog.text(int.to_string(store.lock_budget)))
     |> pog.returning(decode.field(0, decode.int, decode.success))
     |> pog.execute(conn)
-  case taken {
-    Ok(pog.Returned(rows: [written], ..)) -> Ok(written)
-    Ok(_) -> Error(StoreDown("the partition's lock row was not returned"))
-    Error(pog.PostgresqlError(code: "55P03", ..)) -> Error(LockNotTaken)
-    Error(error) -> Error(StoreDown(describe(error)))
+  case taken, guard {
+    Ok(pog.Returned(rows: [written], ..)), _ -> Ok(written)
+    Ok(_), backend.Unguarded ->
+      Error(StoreDown("the partition's lock row was not returned"))
+    Ok(_), _ -> Error(backend.NotOffered)
+    Error(pog.PostgresqlError(code: "55P03", ..)), _ -> Error(LockNotTaken)
+    Error(error), _ -> Error(StoreDown(describe(error)))
   }
 }
 
@@ -876,7 +1005,8 @@ fn change_timer(
 VALUES ($1, $2, $3, 1, 'armed', $4)
 ON CONFLICT (partition, command) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
-  root = excluded.root",
+  root = excluded.root, wait = NULL, parked = false, holder = NULL,
+  lease = NULL",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(command))
@@ -886,7 +1016,9 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       pog.query(
         "UPDATE "
         <> table(schema, "canton_timers")
-        <> " SET status = 'disarmed' WHERE partition = $1 AND command = $2",
+        <> " SET status = 'disarmed', holder = NULL, lease = NULL, wait = NULL,
+  parked = false
+WHERE partition = $1 AND command = $2",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(command))
@@ -1105,76 +1237,6 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   }
 }
 
-fn heads(
-  stores: Dict(Name, Store),
-  reading: Reading,
-  only: Option(Partition),
-) -> Result(List(Head), Failure) {
-  use reader <- result.try(running(stores, reading.reader))
-  use source <- result.try(running(stores, reading.source))
-  let only_text = option.map(only, contract.partition_text)
-  // The reader's places, in its own schema.
-  use places <- result.try(
-    pog.query(
-      "SELECT partition, next FROM "
-      <> table(reader.schema, "canton_places")
-      <> " WHERE source = $1 AND ($2::text IS NULL OR partition = $2)",
-    )
-    |> pog.parameter(pog.text(contract.name_text(reading.source)))
-    |> pog.parameter(pog.nullable(pog.text, only_text))
-    |> pog.returning({
-      use partition <- decode.field(0, decode.string)
-      use next <- decode.field(1, decode.int)
-      decode.success(#(partition, next))
-    })
-    |> pog.execute(reader.connection)
-    |> result.map(fn(returned) { returned.rows })
-    |> result.map_error(fn(error) { StoreDown(describe(error)) }),
-  )
-  // The first line at or after each place that the reader reads, from the
-  // source's outbox.
-  use lines <- result.try(
-    pog.query(
-      "SELECT DISTINCT ON (o.partition) "
-      <> prefixed("o.", line_columns)
-      <> " FROM "
-      <> table(source.schema, "canton_outbox")
-      <> " o LEFT JOIN unnest($1::text[], $2::bigint[]) AS p(partition, next)
-  ON p.partition = o.partition
-WHERE o.seq >= coalesce(p.next, 1)
-  AND ($3::text IS NULL OR o.partition = $3)
-  AND ((o.kind = 'fact' AND (o.topic, o.version) IN
-          (SELECT k, v FROM unnest($4::text[], $5::integer[]) AS f(k, v)))
-    OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = $6)
-    OR (o.kind = 'call' AND $7::boolean))
-ORDER BY o.partition, o.seq",
-    )
-    |> pog.parameter(pog.array(pog.text, list.map(places, fn(p) { p.0 })))
-    |> pog.parameter(pog.array(pog.int, list.map(places, fn(p) { p.1 })))
-    |> pog.parameter(pog.nullable(pog.text, only_text))
-    |> pog.parameter(pog.array(pog.text, list.map(reading.kinds, fn(k) { k.0 })))
-    |> pog.parameter(pog.array(pog.int, list.map(reading.kinds, fn(k) { k.1 })))
-    |> pog.parameter(pog.text(contract.name_text(reading.reader)))
-    |> pog.parameter(pog.bool(reading.source == reading.reader))
-    |> pog.returning(line_decoder(reading.source))
-    |> pog.execute(source.connection)
-    |> result.map(fn(returned) { by_partition(returned.rows) })
-    |> result.map_error(fn(error) { StoreDown(describe(error)) }),
-  )
-  let works = list.map(lines, backend.work_of(reading.reader, _))
-  use tracks <- result.map(tracks_of(reader, works))
-  list.map(lines, fn(line) {
-    let work = backend.work_of(reading.reader, line)
-    Head(line:, track: dict.get(tracks, work) |> option.from_result)
-  })
-}
-
-fn prefixed(prefix: String, columns: String) -> String {
-  string.split(columns, ", ")
-  |> list.map(fn(column) { prefix <> column })
-  |> string.join(", ")
-}
-
 /// Lines in the order of their partitions' keys, then of their numbers.
 fn by_partition(lines: List(Stored)) -> List(Stored) {
   list.sort(lines, fn(a, b) {
@@ -1186,30 +1248,544 @@ fn by_partition(lines: List(Stored)) -> List(Stored) {
   })
 }
 
-fn advance(
-  conn: pog.Connection,
-  schema: Schema,
-  line: LineId,
-) -> Result(Nil, Failure) {
-  move_place(line)
-  |> query_in(schema)
-  |> pog.execute(conn)
-  |> result.replace(Nil)
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+/// Microseconds since the epoch of a timestamp column, as SQL.
+fn micros(column: String) -> String {
+  "(extract(epoch FROM " <> column <> ") * 1000000)::bigint"
 }
 
-/// Move a place past `line`, never back. The table is named `{places}`, to
-/// be filled in with the schema.
-fn move_place(line: LineId) -> #(String, List(pog.Value)) {
+fn query_failed(error: pog.QueryError) -> Failure {
+  StoreDown(describe(error))
+}
+
+/// Who may be given a place or a timer row at `$now` by the holder
+/// `$holder`, as SQL over its columns prefixed by `p`.
+fn offered_sql(p: String, now: String, holder: String) -> String {
+  "NOT "
+  <> p
+  <> "parked AND ("
+  <> p
+  <> "wait IS NULL OR "
+  <> p
+  <> "wait <= "
+  <> now
+  <> ") AND ("
+  <> p
+  <> "holder IS NULL OR "
+  <> p
+  <> "lease <= "
+  <> now
+  <> " OR "
+  <> p
+  <> "holder = "
+  <> holder
+  <> ")"
+}
+
+/// One row of a survey, a note or a claim: a tag, two texts, two numbers
+/// and a time.
+type Row {
+  Row(tag: String, a: String, b: String, m: Int, n: Int, at: Option(Timestamp))
+}
+
+fn row_decoder() -> Decoder(Row) {
+  use tag <- decode.field(0, decode.string)
+  use a <- decode.field(1, decode.string)
+  use b <- decode.field(2, decode.string)
+  use m <- decode.field(3, decode.optional(decode.int))
+  use n <- decode.field(4, decode.optional(decode.int))
+  use at <- decode.field(5, decode.optional(micros_decoder()))
+  decode.success(Row(
+    tag:,
+    a:,
+    b:,
+    m: option.unwrap(m, 0),
+    n: option.unwrap(n, 0),
+    at:,
+  ))
+}
+
+fn candidate_of(row: Row) -> Candidate {
+  Candidate(
+    source: contract.name(row.a),
+    partition: contract.partition(row.b),
+    next: row.m,
+    upto: row.n,
+    since: option.unwrap(row.at, timestamp.from_unix_seconds(0)),
+  )
+}
+
+fn survey(
+  store: Store,
+  sources: List(Name),
+  at_most: Int,
+  claim: Claim,
+) -> Result(backend.Survey, Failure) {
+  let t = table(store.schema, _)
+  pog.query(
+    "SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
+    <> t("canton_marks")
+    <> " WHERE source = ANY($1::text[])
+UNION ALL
+SELECT 'p', c.source, c.partition, c.next, c.upto, "
+    <> micros("c.since")
+    <> " FROM unnest($1::text[]) AS s(source)
+CROSS JOIN LATERAL (
+  SELECT p.source, p.partition, p.next, p.upto, p.since FROM "
+    <> t("canton_places")
+    <> " p
+  WHERE p.source = s.source AND p.next <= p.upto AND "
+    <> offered_sql("p.", "$2", "$3")
+    <> "
+  ORDER BY p.since, p.partition LIMIT $4) c
+UNION ALL
+(SELECT 't', partition, command, generation, NULL::bigint, "
+    <> micros("due")
+    <> " FROM "
+    <> t("canton_timers")
+    <> "
+  WHERE status = 'armed' AND due <= $2 AND "
+    <> offered_sql("", "$2", "$3")
+    <> "
+  ORDER BY due, partition, command LIMIT $4)",
+  )
+  |> pog.parameter(pog.array(pog.text, list.map(sources, contract.name_text)))
+  |> pog.parameter(pog.timestamp(claim.now))
+  |> pog.parameter(pog.text(claim.holder))
+  |> pog.parameter(pog.int(at_most))
+  |> pog.returning(row_decoder())
+  |> pog.execute(store.connection)
+  |> result.map_error(query_failed)
+  |> result.map(fn(returned) {
+    let rows = returned.rows
+    backend.Survey(
+      marks: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "m" -> Ok(#(contract.name(row.a), Mark(row.m, row.b, row.n)))
+          _ -> Error(Nil)
+        }
+      }),
+      places: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "p" -> Ok(candidate_of(row))
+          _ -> Error(Nil)
+        }
+      }),
+      timers: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "t" ->
+            Ok(Due(
+              TimerId(store.context, contract.partition(row.a), row.b, row.m),
+              option.unwrap(row.at, claim.now),
+            ))
+          _ -> Error(Nil)
+        }
+      }),
+    )
+  })
+}
+
+/// Whether a line of these columns is one the reading reads.
+fn reads_columns(
+  reading: Reading,
+  kind: String,
+  addressee: Option(String),
+  topic: Option(String),
+  version: Option(Int),
+) -> Bool {
+  case kind, addressee, topic, version {
+    "fact", _, Some(topic), Some(version) ->
+      list.contains(reading.kinds, #(topic, version))
+    "tell", Some(to), _, _ | "ask", Some(to), _, _ | "answer", Some(to), _, _ ->
+      to == contract.name_text(reading.reader)
+    "call", _, _, _ -> reading.source == reading.reader
+    _, _, _, _ -> False
+  }
+}
+
+fn walk(
+  store: Store,
+  readings: List(#(Reading, Mark)),
+  limit: Int,
+) -> Result(List(Walked), Failure) {
+  let marks = list.map(readings, fn(one) { one.1 })
+  use rows <- result.map(
+    pog.query("WITH x AS MATERIALIZED (
+  SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin)
+SELECT r.i, o.partition, o.seq, o.tx, " <> micros("o.at") <> ", o.kind, o.addressee, o.topic, o.version
+FROM x, unnest($1::bigint[], $2::text[], $3::bigint[]) WITH ORDINALITY
+  AS r(tx, partition, seq, i)
+CROSS JOIN LATERAL (
+  SELECT o.partition, o.seq, o.tx, o.at, o.kind, o.addressee, o.topic, o.version
+  FROM " <> table(store.schema, "canton_outbox") <> " o
+  WHERE (o.tx, o.partition, o.seq) > (r.tx, r.partition, r.seq)
+    AND o.tx < x.xmin
+  ORDER BY o.tx, o.partition, o.seq LIMIT $4) o
+ORDER BY r.i, o.tx, o.partition, o.seq")
+    |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.tx })))
+    |> pog.parameter(pog.array(pog.text, list.map(marks, fn(m) { m.partition })))
+    |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.seq })))
+    |> pog.parameter(pog.int(limit))
+    |> pog.returning({
+      use i <- decode.field(0, decode.int)
+      use partition <- decode.field(1, decode.string)
+      use seq <- decode.field(2, decode.int)
+      use tx <- decode.field(3, decode.int)
+      use at <- decode.field(4, micros_decoder())
+      use kind <- decode.field(5, decode.string)
+      use addressee <- decode.field(6, decode.optional(decode.string))
+      use topic <- decode.field(7, decode.optional(decode.string))
+      use version <- decode.field(8, decode.optional(decode.int))
+      decode.success(#(
+        i,
+        partition,
+        seq,
+        tx,
+        at,
+        #(kind, addressee, topic, version),
+      ))
+    })
+    |> pog.execute(store.connection)
+    |> result.map_error(query_failed),
+  )
+  let by_reading = list.group(rows.rows, fn(row) { row.0 })
+  list.index_map(readings, fn(one, index) {
+    let #(reading, mark) = one
+    let walked =
+      dict.get(by_reading, index + 1) |> result.unwrap([]) |> list.reverse
+    let mark = case list.last(walked) {
+      Ok(#(_, partition, seq, tx, _, _)) -> Mark(tx:, partition:, seq:)
+      Error(Nil) -> mark
+    }
+    Walked(
+      reading:,
+      lines: list.filter_map(walked, fn(row) {
+        let #(_, partition, seq, _, at, #(kind, addressee, topic, version)) =
+          row
+        case reads_columns(reading, kind, addressee, topic, version) {
+          True ->
+            Ok(#(
+              LineId(
+                of: store.context,
+                partition: contract.partition(partition),
+                seq:,
+              ),
+              at,
+            ))
+          False -> Error(Nil)
+        }
+      }),
+      mark:,
+      more: list.length(walked) >= limit,
+    )
+  })
+}
+
+fn note(
+  store: Store,
+  walked: List(Walked),
+  claim: Claim,
+) -> Result(List(Candidate), Failure) {
+  let t = table(store.schema, _)
+  let lines =
+    list.flat_map(walked, fn(one) {
+      list.map(one.lines, fn(line) { #(one.reading.source, line.0, line.1) })
+    })
+  pog.query("WITH marked AS (
+  INSERT INTO " <> t("canton_marks") <> " AS m (source, tx, partition, seq)
+  SELECT * FROM unnest($1::text[], $2::bigint[], $3::text[], $4::bigint[])
+  ON CONFLICT (source) DO UPDATE
+  SET tx = excluded.tx, partition = excluded.partition, seq = excluded.seq),
+lines AS (
+  SELECT source, partition, max(seq) AS upto, min(at) AS since
+  FROM unnest($5::text[], $6::text[], $7::bigint[], $8::timestamptz[])
+    AS l(source, partition, seq, at)
+  GROUP BY source, partition),
+noted AS (
+  INSERT INTO " <> t("canton_places") <> " AS p (source, partition, next, upto, since)
+  SELECT source, partition, 1, upto, since FROM lines
+  ON CONFLICT (source, partition) DO UPDATE
+  SET upto = greatest(p.upto, excluded.upto),
+    since = CASE WHEN p.next > p.upto THEN excluded.since ELSE p.since END
+  RETURNING p.*)
+SELECT 'p', source, partition, next, upto, " <> micros("since") <> " FROM noted
+WHERE next <= upto AND " <> offered_sql("", "$9", "$10") <> "
+ORDER BY since, partition")
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(walked, fn(w) { contract.name_text(w.reading.source) }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(walked, fn(w) { w.mark.tx })))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(walked, fn(w) { w.mark.partition }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(walked, fn(w) { w.mark.seq })))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(lines, fn(l) { contract.name_text(l.0) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(lines, fn(l) { contract.partition_text({ l.1 }.partition) }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(lines, fn(l) { { l.1 }.seq })))
+  |> pog.parameter(pog.array(pog.timestamp, list.map(lines, fn(l) { l.2 })))
+  |> pog.parameter(pog.timestamp(claim.now))
+  |> pog.parameter(pog.text(claim.holder))
+  |> pog.returning(row_decoder())
+  |> pog.execute(store.connection)
+  |> result.map(fn(returned) { list.map(returned.rows, candidate_of) })
+  |> result.map_error(query_failed)
+}
+
+fn heads(
+  store: Store,
+  places: List(#(Reading, Candidate)),
+) -> Result(List(#(Name, LineId)), Failure) {
+  let readings = list.map(places, fn(one) { one.0 })
+  let kinds =
+    list.index_map(readings, fn(reading, index) {
+      list.map(reading.kinds, fn(kind) { #(index + 1, kind.0, kind.1) })
+    })
+    |> list.flatten
+  pog.query("SELECT r.i, h.seq
+FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[], $5::boolean[])
+  WITH ORDINALITY AS r(partition, next, upto, reader, calls, i)
+CROSS JOIN LATERAL (
+  SELECT o.seq FROM " <> table(store.schema, "canton_outbox") <> " o
+  WHERE o.partition = r.partition AND o.seq >= r.next AND o.seq <= r.upto
+    AND ((o.kind = 'fact' AND EXISTS (
+          SELECT 1 FROM unnest($6::bigint[], $7::text[], $8::integer[])
+            AS k(i, topic, version)
+          WHERE k.i = r.i AND k.topic = o.topic AND k.version = o.version))
+      OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = r.reader)
+      OR (o.kind = 'call' AND r.calls))
+  ORDER BY o.seq LIMIT 1) h")
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(places, fn(one) { contract.partition_text({ one.1 }.partition) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.int,
+    list.map(places, fn(one) { { one.1 }.next }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.int,
+    list.map(places, fn(one) { { one.1 }.upto }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(readings, fn(r) { contract.name_text(r.reader) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.bool,
+    list.map(readings, fn(r) { r.reader == r.source }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { k.0 })))
+  |> pog.parameter(pog.array(pog.text, list.map(kinds, fn(k) { k.1 })))
+  |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { k.2 })))
+  |> pog.returning({
+    use i <- decode.field(0, decode.int)
+    use seq <- decode.field(1, decode.int)
+    decode.success(#(i, seq))
+  })
+  |> pog.execute(store.connection)
+  |> result.map_error(query_failed)
+  |> result.map(fn(returned) {
+    list.filter_map(returned.rows, fn(row) {
+      list.drop(places, row.0 - 1)
+      |> list.first
+      |> result.map(fn(one) {
+        let #(reading, place) = one
+        #(
+          reading.reader,
+          LineId(of: store.context, partition: place.partition, seq: row.1),
+        )
+      })
+    })
+  })
+}
+
+fn claim_work(
+  store: Store,
+  places: List(#(Candidate, Int)),
+  timers: List(TimerId),
+  claim: Claim,
+) -> Result(#(List(LineId), List(TimerId)), Failure) {
+  let t = table(store.schema, _)
+  pog.query("WITH pl AS (
+  UPDATE " <> t("canton_places") <> " p SET holder = $1, lease = $2, head = v.head
+  FROM unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[])
+    AS v(source, partition, next, head)
+  WHERE p.source = v.source AND p.partition = v.partition AND p.next = v.next
+    AND p.next <= p.upto AND " <> offered_sql("p.", "$3", "$1") <> "
+  RETURNING 'p'::text, p.source, p.partition, v.head, 0::bigint),
+tm AS (
+  UPDATE " <> t("canton_timers") <> " t SET holder = $1, lease = $2
+  FROM unnest($8::text[], $9::text[], $10::bigint[])
+    AS v(partition, command, generation)
+  WHERE t.partition = v.partition AND t.command = v.command
+    AND t.generation = v.generation AND t.status = 'armed' AND " <> offered_sql(
+    "t.",
+    "$3",
+    "$1",
+  ) <> "
+  RETURNING 't'::text, t.partition, t.command, t.generation, 0::bigint)
+SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
+  |> pog.parameter(pog.text(claim.holder))
+  |> pog.parameter(pog.timestamp(claim.until))
+  |> pog.parameter(pog.timestamp(claim.now))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(places, fn(one) { contract.name_text({ one.0 }.source) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(places, fn(one) { contract.partition_text({ one.0 }.partition) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.int,
+    list.map(places, fn(one) { { one.0 }.next }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(places, fn(one) { one.1 })))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(timers, fn(timer) { contract.partition_text(timer.partition) }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(timers, fn(timer) { timer.command }),
+  ))
+  |> pog.parameter(pog.array(
+    pog.int,
+    list.map(timers, fn(timer) { timer.generation }),
+  ))
+  |> pog.returning(row_decoder())
+  |> pog.execute(store.connection)
+  |> result.map_error(query_failed)
+  |> result.map(fn(returned) {
+    #(
+      list.filter_map(returned.rows, fn(row) {
+        case row.tag {
+          "p" ->
+            Ok(LineId(
+              of: contract.name(row.a),
+              partition: contract.partition(row.b),
+              seq: row.m,
+            ))
+          _ -> Error(Nil)
+        }
+      }),
+      list.filter_map(returned.rows, fn(row) {
+        case row.tag {
+          "t" ->
+            Ok(TimerId(store.context, contract.partition(row.a), row.b, row.m))
+          _ -> Error(Nil)
+        }
+      }),
+    )
+  })
+}
+
+/// Move a reader's place past `line`, its head, as a delivery's commit
+/// does: never back. The table is named `{places}`.
+fn pass_place(line: LineId) -> #(String, List(pog.Value)) {
   #(
-    "INSERT INTO {places} AS p (source, partition, next) VALUES ($1, $2, $3)
-ON CONFLICT (source, partition) DO UPDATE SET next = greatest(p.next, excluded.next)",
+    "UPDATE {places} SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
+  holder = NULL, lease = NULL
+WHERE source = $1 AND partition = $2 AND next <= $3",
     [
       pog.text(contract.name_text(line.of)),
       pog.text(contract.partition_text(line.partition)),
-      pog.int(line.seq + 1),
+      pog.int(line.seq),
     ],
   )
+}
+
+fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
+  pog.query(
+    "UPDATE "
+    <> table(store.schema, "canton_places")
+    <> " SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
+  holder = NULL, lease = NULL
+WHERE source = $1 AND partition = $2 AND head = $3",
+  )
+  |> pog.parameter(pog.text(contract.name_text(line.of)))
+  |> pog.parameter(pog.text(contract.partition_text(line.partition)))
+  |> pog.parameter(pog.int(line.seq))
+  |> pog.execute(store.connection)
+  |> result.map(fn(returned) { returned.count == 1 })
+  |> result.map_error(query_failed)
+}
+
+fn offered(store: Store, line: LineId, at: Timestamp) -> Result(Bool, Failure) {
+  pog.query(
+    "SELECT 1 FROM "
+    <> table(store.schema, "canton_places")
+    <> " WHERE source = $1 AND partition = $2 AND head = $3 AND NOT parked
+  AND (wait IS NULL OR wait <= $4)",
+  )
+  |> pog.parameter(pog.text(contract.name_text(line.of)))
+  |> pog.parameter(pog.text(contract.partition_text(line.partition)))
+  |> pog.parameter(pog.int(line.seq))
+  |> pog.parameter(pog.timestamp(at))
+  |> pog.execute(store.connection)
+  |> result.map(fn(returned) { returned.count == 1 })
+  |> result.map_error(query_failed)
+}
+
+fn places(
+  store: Store,
+  source: Name,
+) -> Result(List(#(Partition, Int)), Failure) {
+  pog.query(
+    "SELECT partition, next FROM "
+    <> table(store.schema, "canton_places")
+    <> " WHERE source = $1 ORDER BY partition",
+  )
+  |> pog.parameter(pog.text(contract.name_text(source)))
+  |> pog.returning({
+    use partition <- decode.field(0, decode.string)
+    use next <- decode.field(1, decode.int)
+    decode.success(#(contract.partition(partition), next))
+  })
+  |> pog.execute(store.connection)
+  |> result.map(fn(returned) { returned.rows })
+  |> result.map_error(query_failed)
+}
+
+fn next_wake(
+  stores: List(Store),
+  claim: Claim,
+) -> Result(Option(Timestamp), Failure) {
+  list.try_map(stores, fn(store) {
+    let t = table(store.schema, _)
+    pog.query("SELECT " <> micros("min(w)") <> " FROM (
+  (SELECT due FROM " <> t("canton_timers") <> " WHERE status = 'armed' AND NOT parked AND due > $1 ORDER BY due LIMIT 1)
+  UNION ALL (SELECT wait FROM " <> t("canton_timers") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
+  UNION ALL (SELECT lease FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT wait FROM " <> t("canton_places") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
+  UNION ALL (SELECT lease FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
+) AS w(w)")
+    |> pog.parameter(pog.timestamp(claim.now))
+    |> pog.parameter(pog.text(claim.holder))
+    |> pog.returning(decode.field(
+      0,
+      decode.optional(micros_decoder()),
+      decode.success,
+    ))
+    |> pog.execute(store.connection)
+    |> result.map(fn(returned) {
+      list.first(returned.rows) |> result.unwrap(None)
+    })
+    |> result.map_error(query_failed)
+  })
+  |> result.map(fn(found) {
+    option.values(found)
+    |> list.sort(timestamp.compare)
+    |> list.first
+    |> option.from_result
+  })
 }
 
 /// Spend the instance `generation` of the timer of `command` if it is
@@ -1220,7 +1796,8 @@ fn spend_timer(
   generation: Int,
 ) -> #(String, List(pog.Value)) {
   #(
-    "UPDATE {timers} SET status = 'fired'
+    "UPDATE {timers} SET status = 'fired', holder = NULL, lease = NULL,
+  wait = NULL, parked = false
 WHERE partition = $1 AND command = $2 AND generation = $3 AND status = 'armed'",
     [
       pog.text(contract.partition_text(partition)),
@@ -1361,51 +1938,6 @@ fn contents(
   }
 }
 
-// Timers.
-
-fn due(store: Store, at: Timestamp) -> Result(List(Due), Failure) {
-  use armed <- result.try(
-    pog.query(
-      "SELECT partition, command, generation, (extract(epoch FROM due) * 1000000)::bigint FROM "
-      <> table(store.schema, "canton_timers")
-      <> " WHERE status = 'armed' AND due <= $1",
-    )
-    |> pog.parameter(pog.timestamp(at))
-    |> pog.returning({
-      use partition <- decode.field(0, decode.string)
-      use command <- decode.field(1, decode.string)
-      use generation <- decode.field(2, decode.int)
-      use due <- decode.field(3, micros_decoder())
-      let timer =
-        TimerId(
-          of: store.context,
-          partition: contract.partition(partition),
-          command:,
-          generation:,
-        )
-      decode.success(#(timer, due))
-    })
-    |> pog.execute(store.connection)
-    |> result.map(fn(returned) { returned.rows })
-    |> result.map_error(fn(error) { StoreDown(describe(error)) }),
-  )
-  use tracks <- result.map(tracks_of(
-    store,
-    list.map(armed, fn(one) { Fire(one.0) }),
-  ))
-  list.map(armed, fn(one) {
-    Due(one.0, one.1, dict.get(tracks, Fire(one.0)) |> option.from_result)
-  })
-  |> list.sort(fn(a, b) {
-    timestamp.compare(a.due, b.due)
-    |> order.break_tie(string.compare(
-      contract.partition_text(a.timer.partition),
-      contract.partition_text(b.timer.partition),
-    ))
-    |> order.break_tie(string.compare(a.timer.command, b.timer.command))
-  })
-}
-
 // Tracks.
 
 const track_columns =
@@ -1493,8 +2025,60 @@ fn keep_track(
   work: Work,
   track: Track,
 ) -> Result(Nil, Failure) {
-  record_track(work, track)
-  |> with_order(schema)
+  let #(wait, parked) = case track.status {
+    work.Open -> #(track.retry_at, False)
+    _ -> #(None, True)
+  }
+  let #(recorded, values) = record_track(work, track) |> with_order(schema)
+  let count = list.length(values)
+  let at = fn(i) { "$" <> int.to_string(count + i) }
+  let #(scheduled, more) = case work {
+    Deliver(_, line) | Call(line) -> #(
+      "UPDATE {places} SET wait = "
+        <> at(1)
+        <> ", parked = "
+        <> at(2)
+        <> ", holder = NULL, lease = NULL
+WHERE source = "
+        <> at(3)
+        <> " AND partition = "
+        <> at(4)
+        <> " AND head = "
+        <> at(5),
+      [
+        pog.text(contract.name_text(line.of)),
+        pog.text(contract.partition_text(line.partition)),
+        pog.int(line.seq),
+      ],
+    )
+    Fire(timer) -> #(
+      "UPDATE {timers} SET wait = "
+        <> at(1)
+        <> ", parked = "
+        <> at(2)
+        <> ", holder = NULL, lease = NULL
+WHERE partition = "
+        <> at(3)
+        <> " AND command = "
+        <> at(4)
+        <> " AND generation = "
+        <> at(5)
+        <> " AND status = 'armed'",
+      [
+        pog.text(contract.partition_text(timer.partition)),
+        pog.text(timer.command),
+        pog.int(timer.generation),
+      ],
+    )
+  }
+  #(
+    "WITH scheduled AS (" <> scheduled <> ") " <> recorded,
+    list.flatten([
+      values,
+      [pog.nullable(pog.timestamp, wait), pog.bool(parked)],
+      more,
+    ]),
+  )
   |> query_in(schema)
   |> pog.execute(conn)
   |> result.replace(Nil)
@@ -1523,8 +2107,8 @@ fn pass_over(
   owed: Option(backend.Owed),
 ) -> Result(Nil, Failure) {
   let passing = case work {
-    Deliver(_, line) -> move_place(line)
-    Call(call) -> move_place(call)
+    Deliver(_, line) -> skip_place(line)
+    Call(call) -> skip_place(call)
     Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
   }
   let done =
@@ -1555,6 +2139,24 @@ fn pass_over(
   }
 }
 
+/// Move a reader's place past `line`, a person's skip: never back. The
+/// table is named `{places}`.
+fn skip_place(line: LineId) -> #(String, List(pog.Value)) {
+  #(
+    "INSERT INTO {places} AS p (source, partition, next, upto, since)
+VALUES ($1, $2, $3 + 1, $3, now())
+ON CONFLICT (source, partition) DO UPDATE
+SET next = greatest(p.next, excluded.next),
+  head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END,
+  wait = NULL, parked = false, holder = NULL, lease = NULL",
+    [
+      pog.text(contract.name_text(line.of)),
+      pog.text(contract.partition_text(line.partition)),
+      pog.int(line.seq),
+    ],
+  )
+}
+
 /// Write the answer owed to an ask passed over, as the next line of its
 /// partition's outbox, under the partition's lock.
 fn write_owed(
@@ -1564,7 +2166,8 @@ fn write_owed(
 ) -> Result(Nil, Stop) {
   let partition = contract.partition_text(owed.partition)
   use written <- result.try(
-    lock(store, conn, owed.partition) |> result.map_error(Failed),
+    lock(store, conn, owed.partition, backend.Unguarded)
+    |> result.map_error(Failed),
   )
   let seq = written + 1
   let values = line_values(seq, owed.line, root_key(owed.root))

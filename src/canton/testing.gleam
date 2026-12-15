@@ -99,8 +99,13 @@ fn one(
   command: command,
   expected: state,
 ) -> Result(state, Mismatch(state, command, change, refusal)) {
+  let entry =
+    backend.Entry(
+      id: contract.id("canton/testing " <> int.to_string(at)),
+      guard: backend.Unguarded,
+    )
   let ran =
-    backend.turn(context, partition, fn(session) {
+    backend.turn(context, partition, entry, fn(session) {
       let turn =
         storage.open(
           context:,

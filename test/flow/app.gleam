@@ -109,6 +109,7 @@ pub fn options() -> system.Options {
     max_attempts: 3,
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
+    claim: duration.seconds(1),
   )
 }
 
@@ -290,6 +291,9 @@ pub fn try_start(
 /// The same flow started again on the same backend: a crash and restart,
 /// or a second copy running beside the first.
 pub fn restart(app: App) -> App {
+  // The copy that died held claims on what it was doing; the new one takes
+  // that work over once they lapse.
+  memory.advance(app.clock, by: options().claim)
   start(app.tag, app.rig, app.clock, app.backend, app.plan, app.handles)
 }
 
@@ -643,21 +647,26 @@ pub fn inject(
 ) -> Nil {
   let id = contract.id(cause)
   let assert Ok(_) =
-    app.backend.turn(context, contract.partition(partition), fn(_session) {
-      #(
-        backend.Commit(
-          record: backend.Record(
-            id:,
-            digest: cause,
-            outcome: backend.WasApplied(""),
-            source: backend.Direct("a forger|it injects"),
+    app.backend.turn(
+      context,
+      contract.partition(partition),
+      backend.Entry(id:, guard: backend.Unguarded),
+      fn(_session) {
+        #(
+          backend.Commit(
+            record: backend.Record(
+              id:,
+              digest: cause,
+              outcome: backend.WasApplied(""),
+              source: backend.Direct("a forger|it injects"),
+            ),
+            lines: list.map(lines, backend.Line(id, _)),
+            timers:,
           ),
-          lines: list.map(lines, backend.Line(id, _)),
-          timers:,
-        ),
-        dynamic.nil(),
-      )
-    })
+          dynamic.nil(),
+        )
+      },
+    )
   Nil
 }
 

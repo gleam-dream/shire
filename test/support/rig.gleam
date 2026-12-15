@@ -234,9 +234,9 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(name)
       now().installation(name)
     },
-    turn: fn(name, partition, work) {
+    turn: fn(name, partition, entry, work) {
       ensure(name)
-      now().turn(name, partition, work)
+      now().turn(name, partition, entry, work)
     },
     query: fn(name, partition) {
       ensure(name)
@@ -246,22 +246,46 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(name)
       now().recorded(name, partition, id)
     },
-    heads: fn(reading, partition) {
-      ensure(reading.reader)
-      ensure(reading.source)
-      now().heads(reading, partition)
+    survey: fn(reader, sources, at_most, claim) {
+      ensure(reader)
+      list.each(sources, ensure)
+      now().survey(reader, sources, at_most, claim)
+    },
+    walk: fn(source, readings, limit) {
+      ensure(source)
+      now().walk(source, readings, limit)
+    },
+    note: fn(reader, walked, claim) {
+      ensure(reader)
+      now().note(reader, walked, claim)
+    },
+    heads: fn(source, places) {
+      ensure(source)
+      now().heads(source, places)
+    },
+    claim: fn(reader, places, timers, claim) {
+      ensure(reader)
+      now().claim(reader, places, timers, claim)
     },
     advance: fn(reader, line) {
       ensure(reader)
       now().advance(reader, line)
     },
+    offered: fn(reader, line, at) {
+      ensure(reader)
+      now().offered(reader, line, at)
+    },
+    places: fn(reader, source) {
+      ensure(reader)
+      now().places(reader, source)
+    },
     line: fn(id) {
       ensure(id.of)
       now().line(id)
     },
-    due: fn(name, at) {
-      ensure(name)
-      now().due(name, at)
+    next_wake: fn(names, claim) {
+      list.each(names, ensure)
+      now().next_wake(names, claim)
     },
     track: fn(work) {
       ensure(owner(work))

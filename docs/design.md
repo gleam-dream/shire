@@ -240,9 +240,13 @@ pub fn armed(ctx: Context(s, command, a, r, o), partition: Partition) -> Result(
 /// The direct command at the root of a record, a line or a timer, and its origin.
 pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootError)
 
-pub fn pending(system: System(o)) -> Result(List(Work), StoreError)
+/// At most `at_most` pieces of work offered to this copy, claimed for it.
+pub fn pending(system: System(o), at_most at_most: Int) -> Result(List(Work), StoreError)
 pub fn perform(system: System(o), work: Work) -> Done
 pub fn settle(system: System(o)) -> Result(Int, StoreError)
+/// When the earliest thing not yet offered falls due: a timer, a pause, a
+/// lease another copy holds. `None`: nothing waits on the clock.
+pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
 
 pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
 /// The work parked in one context, its refusal as the context's own type.
@@ -257,7 +261,8 @@ pub fn view(of: Context(state, c, a, r, o), by: fn(Context(..), Partition) -> Re
 pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 ```
 
-`Options` are `max_attempts`, `pause` and `longest_pause`. A start reports
+`Options` are `max_attempts`, `pause`, `longest_pause` and `claim` (how
+long a copy holds work it was offered). A start reports
 every `Problem` at once: a fact cycle, two contexts with one name, a
 hearing for a context that is not there, one thing heard twice, an outside
 nobody performs or performed twice, a storage built for another kind of
@@ -283,9 +288,20 @@ crashes), options that make no sense.
   calls. Each reading context keeps its own place per source partition, so
   parked work holds back only the later lines of that partition for that
   reader. A new listener starts from the beginning.
+- Finding work costs what is found. Each reader keeps, per source, a mark
+  in the source's commit order; `pending` walks only the lines past it,
+  notes on the reader's places which partitions are behind, and offers
+  places behind, timers due, and nothing else. A caught-up reader costs
+  one indexed read per store. A walk never passes a line whose
+  transaction may still commit before it.
+- `pending` takes at most what it is asked for, fairly: every reader's
+  and source's first place before any one's second, then the longest
+  waiting first. Its list comes in one order whatever the backend.
 - A delivery's turn commits in the receiver's partition under an id derived
-  from the line and the reader; the reader's place moves in a later write.
-  A crash between the two is safe, because the turn finds its id recorded.
+  from the line and the reader, and moves the reader's place in that same
+  commit, checked under the partition's lock: a line that is no longer its
+  reader's next runs nothing. A line whose turn was recorded before only
+  moves the place.
 - An ask is answered in the receiver's own commit. An answer whose ask the
   reader never made is parked at once. A person's skip of a parked ask
   answers its asker that it was passed over (by whom, why), in the same
@@ -313,9 +329,16 @@ crashes), options that make no sense.
   owed to an asker, and records who and why, in one transaction.
 - A listing never hides a store failure behind an empty list.
 - **Copies.** Any number of copies of a system may run on one backend.
-  Nothing is claimed: two copies may do the same piece of work, and its
-  outcome applies once, through the derived ids. A second copy costs
-  duplicated turns and reads, never a wrong result.
+  `pending` claims what it offers, a place or a timer, for this copy until
+  the claim's lease lapses; another copy is offered it only then. Claims
+  divide the work and never decide an outcome: two copies that perform
+  one piece at once still apply it once, through the derived ids and the
+  place moved in the commit. A copy that dies holds its work back for at
+  most one lease. Claims are written in the store; nothing in the core
+  sleeps or keeps a process.
+- Work that waits, tried again after a pause, is not offered until the
+  pause is over; `next_wake` reads, from indexes, when the earliest such
+  thing falls due.
 - A fact cycle is refused at start. Contexts that tell each other forever
   are not detected: a driver bounds its steps.
 

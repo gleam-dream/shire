@@ -66,10 +66,16 @@ import gleam/time/timestamp.{type Timestamp}
 
 /// A backend operation other than a turn that a fault can fail.
 pub type Operation {
+  Survey
+  Walk
+  Note
   Heads
+  Claim
   Advance
+  Offered
+  Places
   Line
-  Due
+  NextWake
   Track
   KeepTrack
   PassOver
@@ -98,7 +104,8 @@ pub type Fault {
   /// The next `operation` is done, and its answer lost: it fails as a
   /// store that does not answer, though what it writes was written, as a
   /// single statement does whose reply never came. Of an operation that
-  /// writes (`Advance`, `KeepTrack`, `PassOver`); of a read, it
+  /// writes (`Note`, `Claim`, `Advance`, `KeepTrack`, `PassOver`); of a
+  /// read, it
   /// is `Fail`.
   LoseAnswer(operation: Operation)
   /// The next outside call is performed, and its answer lost: it answers
@@ -137,10 +144,10 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       kind: backend.kind,
       now: backend.now,
       installation: backend.installation,
-      turn: fn(context, partition, work) {
+      turn: fn(context, partition, entry, work) {
         case take(faulty, is_turn) {
           Some(LoseReply) ->
-            case backend.turn(context, partition, work) {
+            case backend.turn(context, partition, entry, work) {
               Ok(_) ->
                 Error(
                   backend.OutcomeUnknown(canton.CommitUnanswered(lost_reply)),
@@ -149,7 +156,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
             }
           Some(LoseCommit) ->
             case
-              backend.turn(context, partition, fn(session) {
+              backend.turn(context, partition, entry, fn(session) {
                 let #(_, carried) = work(session)
                 #(backend.Rollback, carried)
               })
@@ -162,7 +169,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
             }
           Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)
           Some(_) -> Error(StoreDown(injected_failure))
-          None -> backend.turn(context, partition, work)
+          None -> backend.turn(context, partition, entry, work)
         }
       },
       query: backend.query,
@@ -171,15 +178,37 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
           backend.recorded(context, partition, id)
         })
       },
-      heads: fn(reading, partition) {
-        fails(faulty, Heads, fn() { backend.heads(reading, partition) })
+      survey: fn(reader, sources, at_most, claim) {
+        fails(faulty, Survey, fn() {
+          backend.survey(reader, sources, at_most, claim)
+        })
+      },
+      walk: fn(source, readings, limit) {
+        fails(faulty, Walk, fn() { backend.walk(source, readings, limit) })
+      },
+      note: fn(reader, walked, claim) {
+        fails(faulty, Note, fn() { backend.note(reader, walked, claim) })
+      },
+      heads: fn(source, places) {
+        fails(faulty, Heads, fn() { backend.heads(source, places) })
+      },
+      claim: fn(reader, places, timers, claim) {
+        fails(faulty, Claim, fn() {
+          backend.claim(reader, places, timers, claim)
+        })
       },
       advance: fn(reader, line) {
         fails(faulty, Advance, fn() { backend.advance(reader, line) })
       },
+      offered: fn(reader, line, at) {
+        fails(faulty, Offered, fn() { backend.offered(reader, line, at) })
+      },
+      places: fn(reader, source) {
+        fails(faulty, Places, fn() { backend.places(reader, source) })
+      },
       line: fn(id) { fails(faulty, Line, fn() { backend.line(id) }) },
-      due: fn(context, at) {
-        fails(faulty, Due, fn() { backend.due(context, at) })
+      next_wake: fn(contexts, claim) {
+        fails(faulty, NextWake, fn() { backend.next_wake(contexts, claim) })
       },
       track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
       keep_track: fn(work, track) {
@@ -979,6 +1008,13 @@ fn chaos(
   case source {
     Replaying([]) -> Ok(state)
     Replaying([step, ..rest]) -> {
+      // As the seeded run does before each step: pending notes and claims
+      // what it offers, which the step's work then runs under.
+      use pending <- result.try(listed(
+        state,
+        system.pending(sim.system, at_most: 1000),
+      ))
+      let state = State(..state, seen: remember(state.seen, pending))
       use state <- result.try(take_step(sim, state, step.action, step.armed))
       chaos(sim, state, Replaying(rest))
     }
@@ -987,7 +1023,10 @@ fn chaos(
         state.steps >= sim.budget,
         Error(#(state, [Runaway(sim.budget)])),
       )
-      use pending <- result.try(listed(state, system.pending(sim.system)))
+      use pending <- result.try(listed(
+        state,
+        system.pending(sim.system, at_most: 1000),
+      ))
       let state = State(..state, seen: remember(state.seen, pending))
       case state.next >= sim.inputs && pending == [] {
         True -> Ok(state)
@@ -1116,14 +1155,19 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
     #(faults.bookkeeping, [
       Fail(Advance),
       Fail(KeepTrack),
+      Fail(Note),
       LoseAnswer(Advance),
       LoseAnswer(KeepTrack),
       LoseAnswer(PassOver),
+      LoseAnswer(Note),
+      LoseAnswer(Claim),
     ]),
     #(faults.reads, [
+      Fail(Survey),
+      Fail(Walk),
       Fail(Heads),
       Fail(Line),
-      Fail(Due),
+      Fail(Offered),
       Fail(Track),
       Fail(Recorded),
       Fail(SetAside),
@@ -1378,7 +1422,7 @@ fn settle_rounds(
   use #(state, problems) <- result.try(holds(sim, state))
   use <- bool.guard(problems != [], Error(#(state, problems)))
   use <- bool.guard(round >= rounds, Ok(state))
-  use wake <- result.try(listed(state, system.wakes(sim.system)))
+  use wake <- result.try(listed(state, system.next_wake(sim.system)))
   case wake {
     None ->
       case list.any(state.outstanding, fn(one) { insists(sim, one.0) }) {
@@ -1438,7 +1482,10 @@ fn drain_from(
     state.steps >= sim.budget,
     Error(#(state, [Runaway(sim.budget)])),
   )
-  use pending <- result.try(listed(state, system.pending(sim.system)))
+  use pending <- result.try(listed(
+    state,
+    system.pending(sim.system, at_most: 1000),
+  ))
   case list.find(pending, fn(work) { !set.contains(done, work) }) {
     Error(Nil) -> Ok(state)
     Ok(work) -> {

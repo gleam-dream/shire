@@ -6,9 +6,9 @@ import canton/contract
 import canton/memory
 import canton/postgres
 import canton/system.{
-  Answers, Cycle, DuplicateName, Edge, Facts, HeardTwice, LongestPauseBelowPause,
-  MaxAttemptsBelowOne, NotInstalled, NotOfThisSystem, Options, PauseNotPositive,
-  Results, StoreUnavailable, UnknownContext,
+  Answers, ClaimNotPositive, Cycle, DuplicateName, Edge, Facts, HeardTwice,
+  LongestPauseBelowPause, MaxAttemptsBelowOne, NotInstalled, NotOfThisSystem,
+  Options, PauseNotPositive, Results, StoreUnavailable, UnknownContext,
 }
 import gleam/option.{None, Some}
 import gleam/time/duration
@@ -261,6 +261,7 @@ pub fn options_out_of_range_are_refused_test() {
       max_attempts: 0,
       pause: duration.seconds(0),
       longest_pause: duration.seconds(-1),
+      claim: duration.seconds(0),
     )
   assert system.start_with(
       system.plan(origins: origin.codec()),
@@ -275,6 +276,7 @@ pub fn options_out_of_range_are_refused_test() {
         pause: duration.seconds(0),
         longest: duration.seconds(-1),
       ),
+      ClaimNotPositive(duration.seconds(0)),
     ])
   assert system.defaults().max_attempts >= 1
 }

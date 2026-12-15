@@ -26,7 +26,6 @@ import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order
 import gleam/result
 import gleam/time/timestamp
 
@@ -89,55 +88,59 @@ fn source(arrival: Arrival) -> backend.Source {
   }
 }
 
-/// What firing a timer did.
-pub type Fired(answer, refusal) {
-  /// This instance of the timer is not the armed one, or it is not due by
-  /// the backend's clock: nothing ran.
+/// What a turn entered with a guard did.
+pub type Run(answer, refusal) {
+  /// What it was entered for is no longer offered (a delivery whose line
+  /// is not its reader's head, a firing whose instance is not the armed
+  /// one or not due): nothing ran.
   Moot
-  /// Its command ran, with this answer.
-  Ran(answer: Answer(answer, refusal))
+  /// Its command ran, with this answer. `passed`: its commit moved the
+  /// delivering reader's place past the line.
+  Ran(answer: Answer(answer, refusal), passed: Bool)
+  /// No turn ran, and the answer came without one (a fact its listener
+  /// ignores, a line that cannot become a command): whether what it was
+  /// for is still offered was not read.
+  Unturned(answer: Answer(answer, refusal))
 }
 
-/// Fire `timer`, under `id`, in a turn of its partition: only if, read in
-/// that turn under the partition's lock, this instance is still the armed
-/// one and due by the backend's clock. Its command is the one it is named
-/// by.
+/// Fire `timer`, under `id`, in a turn of its partition: only if, read
+/// under the partition's lock, this instance is still the armed one, due by
+/// the backend's clock and offered. Its command is the one it is named by.
 pub fn fire(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
   directory: Directory,
   timer: TimerId,
   id: Id,
-) -> Fired(answer, refusal) {
-  let now = backend.now()
+) -> Run(answer, refusal) {
+  let entry =
+    backend.Entry(id:, guard: backend.Firing(timer:, now: backend.now()))
   let ran =
-    backend.turn(rules.name, timer.partition, fn(session) {
-      let #(ending, fired) = case session.timer(timer.command) {
-        Error(failure) -> #(Rollback, Ran(failed(failure)))
+    backend.turn(rules.name, timer.partition, entry, fn(session) {
+      let #(ending, answer) = case session.timer(timer.command) {
+        Error(failure) -> #(Rollback, failed(failure))
         Ok(Some(row))
           if row.status == Armed && row.generation == timer.generation
         ->
-          case timestamp.compare(row.due, now) {
-            order.Gt -> #(Rollback, Moot)
-            _ ->
-              fire_armed(
-                backend,
-                rules,
-                directory,
-                session,
-                timer,
-                id,
-                row.command,
-                row.root,
-              )
-          }
-        Ok(_) -> #(Rollback, Moot)
+          fire_armed(
+            backend,
+            rules,
+            directory,
+            session,
+            timer,
+            id,
+            row.command,
+            row.root,
+          )
+        // The guard read it armed under the lock: not reached.
+        Ok(_) -> #(Rollback, NotWritten(Crashed("the timer moved in its turn")))
       }
-      #(ending, to_dynamic(fired))
+      #(ending, to_dynamic(answer))
     })
   case ran {
-    Ok(fired) -> from_dynamic(fired)
-    Error(failure) -> Ran(failed(failure))
+    Ok(answer) -> Ran(from_dynamic(answer), passed: False)
+    Error(backend.NotOffered) -> Moot
+    Error(failure) -> Ran(failed(failure), passed: False)
   }
 }
 
@@ -150,10 +153,10 @@ fn fire_armed(
   id: Id,
   body: String,
   root: Root,
-) -> #(Ending, Fired(answer, refusal)) {
+) -> #(Ending, Answer(answer, refusal)) {
   case rescue(fn() { rules.commands.decode(body) }) {
-    Error(reason) -> #(Rollback, Ran(NotWritten(Crashed(reason))))
-    Ok(Error(error)) -> #(Rollback, Ran(undecodable(error)))
+    Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+    Ok(Error(error)) -> #(Rollback, undecodable(error))
     Ok(Ok(command)) -> {
       let #(ending, answer) =
         in_turn(
@@ -176,14 +179,15 @@ fn fire_armed(
             backend.Spend(command: timer.command, generation: timer.generation),
             ..timers
           ])
-        Rollback -> Rollback
+        other -> other
       }
-      #(ending, Ran(answer))
+      #(ending, answer)
     }
   }
 }
 
-/// Run `command`, under `id`, in a turn of its partition, as it arrived.
+/// Run `command`, under `id`, in a turn of its partition, as it arrived,
+/// if `guard` holds under the partition's lock.
 pub fn run(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
@@ -191,40 +195,55 @@ pub fn run(
   id: Id,
   command: command,
   arrival: Arrival,
-) -> Answer(answer, refusal) {
+  guard: backend.Guard,
+) -> Run(answer, refusal) {
   let addressed =
     rescue(fn() {
       #(rules.key(command), digest(rules.commands.encode(command)))
     })
+  let delivering = case guard {
+    backend.Delivering(..) -> True
+    _ -> False
+  }
   case addressed, arrival {
-    Error(reason), _ -> NotWritten(Crashed(reason))
+    Error(reason), _ -> Unturned(NotWritten(Crashed(reason)))
     Ok(#(partition, _)), Back(to:, ..) if partition != to ->
-      NotWritten(Crashed(back_to_another_partition))
+      Unturned(NotWritten(Crashed(back_to_another_partition)))
     Ok(#(partition, digest)), _ -> {
       let owed = case arrival {
         Asked(ask:, ..) -> Some(ask)
         Direct(..) | Delivered(..) | Back(..) -> None
       }
       let ran =
-        backend.turn(rules.name, partition, fn(session) {
-          let #(ending, outcome) =
-            in_turn(
-              backend,
-              rules,
-              directory,
-              session,
-              partition,
-              id,
-              digest,
-              command,
-              owed,
-              source(arrival),
-            )
-          #(ending, to_dynamic(outcome))
-        })
+        backend.turn(
+          rules.name,
+          partition,
+          backend.Entry(id:, guard:),
+          fn(session) {
+            let #(ending, outcome) =
+              in_turn(
+                backend,
+                rules,
+                directory,
+                session,
+                partition,
+                id,
+                digest,
+                command,
+                owed,
+                source(arrival),
+              )
+            let passed = case ending {
+              Commit(..) | backend.Seen -> delivering
+              Rollback -> False
+            }
+            #(ending, to_dynamic(Ran(outcome, passed:)))
+          },
+        )
       case ran {
         Ok(outcome) -> from_dynamic(outcome)
-        Error(failure) -> failed(failure)
+        Error(backend.NotOffered) -> Moot
+        Error(failure) -> Ran(failed(failure), passed: False)
       }
     }
   }
@@ -254,13 +273,13 @@ fn in_turn(
     Ok(Some(record)) if record.digest != digest -> #(Rollback, Conflict)
     Ok(Some(Record(outcome: WasApplied(text), ..))) ->
       case rescue(fn() { rules.answers.decode(text) }) {
-        Ok(Ok(answer)) -> #(Rollback, Applied(answer))
+        Ok(Ok(answer)) -> #(backend.Seen, Applied(answer))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
       }
     Ok(Some(Record(outcome: WasRefused(text), ..))) ->
       case rescue(fn() { rules.refusals.decode(text) }) {
-        Ok(Ok(refusal)) -> #(Rollback, Refused(refusal))
+        Ok(Ok(refusal)) -> #(backend.Seen, Refused(refusal))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
       }
@@ -490,6 +509,8 @@ fn failed(failure: Failure) -> Answer(answer, refusal) {
     backend.StoreDown(_) -> NotWritten(Unavailable)
     backend.OutcomeUnknown(reason) -> Unknown(reason)
     backend.TurnCrashed(reason) -> NotWritten(Crashed(reason))
+    // Only a guarded turn is not offered, and its caller reads that first.
+    backend.NotOffered -> NotWritten(canton.Busy)
   }
 }
 

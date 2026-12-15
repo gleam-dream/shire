@@ -75,7 +75,7 @@ pub fn a_timer_fired_twice_applies_once_test() {
   app.settle(s)
   let first = deadline(s, "i1")
   memory.advance(s.clock, duration.minutes(15))
-  let assert Ok(due) = system.pending(s.system)
+  let assert Ok(due) = system.pending(s.system, at_most: 1000)
   let assert [fire] =
     list.filter(due, fn(w) {
       case w {

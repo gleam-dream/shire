@@ -7,10 +7,10 @@ import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/simulation.{
-  Advance, AnswerUncertain, CrashAfterPerforming, Fail, Heads, LoseAnswer,
-  LoseCommit, LoseReply, PerformTwice, RefuseTurn,
+  Advance, AnswerUncertain, CrashAfterPerforming, Fail, LoseAnswer, LoseCommit,
+  LoseReply, Note, PerformTwice, RefuseTurn, Survey,
 }
-import canton/system.{type Context, type System, Settled, StoreFailed}
+import canton/system.{type Context, type System, Settled}
 import canton/work.{Call, Deliver, LineId}
 import gleam/erlang/process
 import gleam/list
@@ -164,13 +164,14 @@ pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
       contract.name("counter"),
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
-  simulation.inject(world.faulty, [LoseAnswer(Advance)])
-  let assert StoreFailed(_) = system.perform(world.system, fact)
-  assert simulation.injected(world.faulty) == [LoseAnswer(Advance)]
-  // The place moved though its answer was lost: the line is not offered
-  // again, and performing it again runs nothing.
-  assert !list.contains(listing.pending(world.system), fact)
-  assert system.perform(world.system, fact) == system.Stale
+  simulation.inject(world.faulty, [LoseAnswer(Note)])
+  let assert Error(_) = system.pending(world.system, at_most: 1000)
+  assert simulation.injected(world.faulty) == [LoseAnswer(Note)]
+  // The lines were noted and the marks moved though the answer was lost:
+  // the line is offered all the same, once.
+  assert list.contains(listing.pending(world.system), fact)
+  assert system.perform(world.system, fact) == Settled
+  assert listing.perform(world.system, fact) == system.Stale
   let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
   assert state.seen == [5]
 }
@@ -198,7 +199,7 @@ pub fn a_refused_turn_writes_nothing_test() {
   assert recorded(world, "tabs", "t1", "o1") == option.None
 }
 
-pub fn a_crash_between_a_turn_and_its_bookkeeping_delivers_again_once_test() {
+pub fn a_delivery_whose_commit_reply_is_lost_is_not_delivered_again_test() {
   let world = world()
   assert system.send(
       world.tabs,
@@ -219,23 +220,24 @@ pub fn a_crash_between_a_turn_and_its_bookkeeping_delivers_again_once_test() {
       contract.name("counter"),
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
-  simulation.inject(world.faulty, [Fail(Advance)])
-  let assert StoreFailed(_) = system.perform(world.system, fact)
-  assert simulation.injected(world.faulty) == [Fail(Advance)]
-  // Its turn committed; the place did not move, so it is offered again,
-  // and applies once.
-  assert list.contains(listing.pending(world.system), fact)
-  assert system.perform(world.system, fact) == Settled
+  simulation.inject(world.faulty, [LoseReply])
+  let assert system.Retrying(work.Unknown(_), _) =
+    listing.perform(world.system, fact)
+  assert simulation.injected(world.faulty) == [LoseReply]
+  // Its turn committed, and moved the place in the same commit: the line
+  // is not offered again, and performing it runs nothing.
+  assert !list.contains(listing.pending(world.system), fact)
+  assert listing.perform(world.system, fact) == system.Stale
   let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
   assert state.seen == [5]
 }
 
 pub fn a_failed_read_is_a_store_failure_test() {
   let world = world()
-  simulation.inject(world.faulty, [Fail(Heads)])
-  let assert Error(_) = system.pending(world.system)
-  assert simulation.injected(world.faulty) == [Fail(Heads)]
-  let assert Ok(_) = system.pending(world.system)
+  simulation.inject(world.faulty, [Fail(Survey)])
+  let assert Error(_) = system.pending(world.system, at_most: 1000)
+  assert simulation.injected(world.faulty) == [Fail(Survey)]
+  let assert Ok(_) = system.pending(world.system, at_most: 1000)
 }
 
 pub fn an_outside_performed_twice_and_unsure_test() {
@@ -249,7 +251,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
     == Applied(Nil)
   let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [AnswerUncertain])
-  assert system.perform(world.system, call) == Settled
+  assert listing.perform(world.system, call) == Settled
   assert mailed(world) == 1
   let assert Ok(notices.Unsure(_)) =
     system.read(world.notices, contract.partition("n1"))
@@ -262,7 +264,7 @@ pub fn an_outside_performed_twice_and_unsure_test() {
     == Applied(Nil)
   let call = Call(LineId(contract.name("notices"), contract.partition("n2"), 1))
   simulation.inject(world.faulty, [PerformTwice])
-  assert system.perform(world.system, call) == Settled
+  assert listing.perform(world.system, call) == Settled
   assert mailed(world) == 2
   assert system.read(world.notices, contract.partition("n2"))
     == Ok(notices.Sent("receipt:hi"))
@@ -281,14 +283,14 @@ pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
   let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [CrashAfterPerforming])
   let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
-    system.perform(world.system, call)
+    listing.perform(world.system, call)
   assert mailed(world) == 1
   assert simulation.injected(world.faulty) == [CrashAfterPerforming]
   // A second injected crash on the same call is not taken: injected
   // crashes alone never park a call.
   simulation.inject(world.faulty, [CrashAfterPerforming])
   memory.advance(world.clock, by: duration.minutes(1))
-  assert system.perform(world.system, call) == Settled
+  assert listing.perform(world.system, call) == Settled
   assert simulation.injected(world.faulty) == []
 }
 

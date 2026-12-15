@@ -109,6 +109,7 @@ fn world(rig: Rig) -> World {
       max_attempts: 2,
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
+      claim: duration.seconds(30),
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(tabs) = system.get(started, tabs)
@@ -153,6 +154,7 @@ fn commit(
     world.backend.turn(
       contract.name(context),
       contract.partition(partition),
+      backend.Entry(contract.id("forged"), backend.Unguarded),
       fn(_) { #(ending, dynamic.nil()) },
     )
   Nil
@@ -205,9 +207,11 @@ pub fn a_line_passed_without_its_turn_is_lost_test() {
   let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
-  // The counter's place moves past the fact, which it never applied.
+  // The counter's place moves past the fact, which it never applied: the
+  // fact is offered, then passed with no turn.
   let fact = line("tabs", "t1", 2)
-  let assert Ok(Nil) = world.backend.advance(contract.name("counter"), fact)
+  let _ = listing.pending(world.system)
+  let assert Ok(True) = world.backend.advance(contract.name("counter"), fact)
   assert list.contains(
     violations(world),
     system.LineLost(contract.name("counter"), fact),
@@ -219,7 +223,8 @@ pub fn a_call_passed_without_its_result_is_lost_test() {
   let world = world(rig)
   send(world.notices, "n1", notices.Send("n1", "hello"))
   let call = line("notices", "n1", 1)
-  let assert Ok(Nil) = world.backend.advance(contract.name("notices"), call)
+  let _ = listing.pending(world.system)
+  let assert Ok(True) = world.backend.advance(contract.name("notices"), call)
   assert violations(world) == [system.ResultLost(call)]
 }
 

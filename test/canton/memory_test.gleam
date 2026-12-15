@@ -45,7 +45,12 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
   let backend = memory.backend(memory.clock(at: start()))
   let fact = backend.Fact(of: tabs(), kind: "a", version: 1, body: "1")
   let run = fn(ending) {
-    backend.turn(tabs(), t1(), fn(_) { #(ending, dynamic.nil()) })
+    backend.turn(
+      tabs(),
+      t1(),
+      backend.Entry(contract.id("c1"), backend.Unguarded),
+      fn(_) { #(ending, dynamic.nil()) },
+    )
   }
   let record =
     Record(

@@ -3,12 +3,12 @@
 //// that called.
 
 import canton.{Applied, Crashed, NotWritten}
-import canton/backend.{type Backend, Backend, StoreDown, TurnCrashed}
+import canton/backend.{type Backend, Backend, TurnCrashed}
 import canton/contract.{type Id, Uncertain}
 import canton/memory
 import canton/system.{
   type Context, type System, NoPerformer, Parked, PerformedTwice, Retrying,
-  Settled, Stale, StoreFailed,
+  Settled, Stale,
 }
 import canton/work.{type Work, Call, LineId}
 import gleam/erlang/process.{type Subject}
@@ -80,6 +80,7 @@ fn on(
       max_attempts: 2,
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
+      claim: duration.seconds(30),
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(notices) = system.get(started, handle)
@@ -144,12 +145,12 @@ pub fn a_call_is_performed_and_its_result_delivered_test() {
   let world = world(rig)
   send(world, "n1", "hello")
   assert listing.pending(world.system) == [call("n1")]
-  assert system.perform(world.system, call("n1")) == Settled
+  assert listing.perform(world.system, call("n1")) == Settled
   assert notice(world, "n1") == notices.Sent("receipt:hello")
   // Performed once, with the call's own id.
   assert called(world.calls) == [#(system.id_of(call("n1")), "hello")]
   assert listing.pending(world.system) == []
-  assert system.perform(world.system, call("n1")) == Stale
+  assert listing.perform(world.system, call("n1")) == Stale
   assert called(world.calls) == []
 }
 
@@ -157,7 +158,7 @@ pub fn an_uncertain_result_reaches_the_rules_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world, "n2", "unsure")
-  assert system.perform(world.system, call("n2")) == Settled
+  assert listing.perform(world.system, call("n2")) == Settled
   assert notice(world, "n2") == notices.Unsure("no reply")
   // An uncertain result is a result: the library does not call again.
   assert list.length(called(world.calls)) == 1
@@ -169,10 +170,10 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   let world = world(rig)
   send(world, "n3", "crash")
   let assert Retrying(work.NotWritten(Crashed(_)), at:) =
-    system.perform(world.system, call("n3"))
+    listing.perform(world.system, call("n3"))
   memory.set(world.clock, to: at)
   let assert Parked(work.NotWritten(Crashed(_))) =
-    system.perform(world.system, call("n3"))
+    listing.perform(world.system, call("n3"))
   // Each attempt gave the performer the same id: the call's own.
   let id = system.id_of(call("n3"))
   assert called(world.calls) == [#(id, "crash"), #(id, "crash")]
@@ -196,7 +197,7 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   let again =
     Call(LineId(contract.name("notices"), contract.partition("n3"), 2))
   assert listing.pending(world.system) == [again]
-  assert system.perform(world.system, again) == Settled
+  assert listing.perform(world.system, again) == Settled
   assert notice(world, "n3") == notices.Sent("receipt:hello")
 }
 
@@ -208,26 +209,34 @@ pub fn a_call_performed_twice_applies_its_result_once_test() {
   // least once more, always with the same id.
   let crashing =
     with(world, fn(backend) {
-      Backend(..backend, turn: fn(name, partition, work) {
+      Backend(..backend, turn: fn(name, partition, entry, work) {
         case name == contract.name("notices") {
           True -> Error(TurnCrashed("the notices crashed"))
-          False -> backend.turn(name, partition, work)
+          False -> backend.turn(name, partition, entry, work)
         }
       })
     })
   let assert Retrying(work.NotWritten(Crashed(_)), at:) =
-    system.perform(crashing.system, call("n4"))
+    listing.perform(crashing.system, call("n4"))
   memory.set(world.clock, to: at)
-  // The result's turn commits, and its place is lost.
+  // The result's turn commits, and its reply is lost.
   let lost =
     with(world, fn(backend) {
-      Backend(..backend, advance: fn(_, _) { Error(StoreDown("lost")) })
+      Backend(..backend, turn: fn(name, partition, entry, work) {
+        case backend.turn(name, partition, entry, work) {
+          Ok(_) ->
+            Error(backend.OutcomeUnknown(canton.CommitUnanswered("lost")))
+          Error(failure) -> Error(failure)
+        }
+      })
     })
-  let assert StoreFailed(_) = system.perform(lost.system, call("n4"))
+  let assert Retrying(work.Unknown(_), _) =
+    listing.perform(lost.system, call("n4"))
   let id = system.id_of(call("n4"))
   assert called(world.calls) == [#(id, "hello"), #(id, "hello")]
-  // Its result committed, the call is not performed again; it settles.
-  assert system.perform(world.system, call("n4")) == Settled
+  // Its result committed with its place moved: the call is not performed
+  // again.
+  assert listing.perform(world.system, call("n4")) == Stale
   assert called(world.calls) == []
   assert notice(world, "n4") == notices.Sent("receipt:hello")
   assert recorded(world, "n4") == 2

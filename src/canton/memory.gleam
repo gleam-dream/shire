@@ -4,10 +4,11 @@
 //// here reads the wall clock, sleeps, or starts a timer.
 
 import canton/backend.{
-  type Backend, type Due, type Ending, type Failure, type Head, type Line,
-  type Reading, type Record, type Session, type Stored, type Timer,
-  type TimerChange, Armed, Backend, Commit, Disarmed, Due, Fired, Head, Rollback,
-  Session, StoreDown, Stored, Timer, TurnCrashed,
+  type Backend, type Candidate, type Claim, type Ending, type Entry,
+  type Failure, type Guard, type Line, type Mark, type Reading, type Record,
+  type Session, type Stored, type Timer, type TimerChange, type Walked, Armed,
+  Backend, Candidate, Claim, Commit, Disarmed, Due, Fired, Mark, Rollback, Seen,
+  Session, StoreDown, Stored, Timer, TurnCrashed, Walked,
 }
 import canton/contract.{type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
@@ -24,6 +25,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/otp/actor
 import gleam/result
+import gleam/set
 import gleam/string
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
@@ -76,8 +78,8 @@ pub fn backend(clock: Clock) -> Backend {
     now: fn() { now(clock) },
     // Nothing to install: the keeper holds everything.
     installation: fn(_) { Ok(backend.Installed) },
-    turn: fn(context, partition, work) {
-      turn(keeper, context, partition, work)
+    turn: fn(context, partition, entry, work) {
+      turn(keeper, clock, context, partition, entry, work)
     },
     query: fn(context, partition) {
       to_dynamic(MemoryTurn(keeper, context, partition, None))
@@ -85,14 +87,28 @@ pub fn backend(clock: Clock) -> Backend {
     recorded: fn(context, partition, id) {
       ask(keeper, Recorded(#(context, partition), id, _))
     },
-    heads: fn(reading, partition) { ask(keeper, Heads(reading, partition, _)) },
+    survey: fn(reader, sources, at_most, claim) {
+      ask(keeper, SurveyOf(reader, sources, at_most, claim, _))
+    },
+    walk: fn(source, readings, limit) {
+      ask(keeper, Walk(source, readings, limit, _))
+    },
+    note: fn(reader, walked, claim) {
+      ask(keeper, Note(reader, walked, claim, _))
+    },
+    heads: fn(source, places) { ask(keeper, HeadsOf(source, places, _)) },
+    claim: fn(reader, places, timers, claim) {
+      ask(keeper, ClaimFor(reader, places, timers, claim, _))
+    },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
+    offered: fn(reader, line, at) { ask(keeper, Offered(reader, line, at, _)) },
+    places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
-    due: fn(context, at) { ask(keeper, DueAt(context, at, _)) },
+    next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
     pass_over: fn(work, track, owed) {
-      ask(keeper, PassOver(work, track, owed, _))
+      ask(keeper, PassOver(work, track, owed, now(clock), _))
     },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
@@ -159,7 +175,7 @@ pub fn snapshot(
         string.compare(contract.id_key(a.id), contract.id_key(b.id))
       }),
     lines: list.reverse(kept.lines)
-      |> list.map(fn(stored) { backend.Line(stored.cause, stored.message) }),
+      |> list.map(fn(one) { backend.Line(one.stored.cause, one.stored.message) }),
     timers: dict.values(kept.timers)
       |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
   )
@@ -218,27 +234,43 @@ pub fn storage(initial: state) -> Storage(state, command, change) {
 
 fn turn(
   keeper: Subject(Message),
+  clock: Clock,
   context: Name,
   partition: Partition,
+  entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Failure) {
   let key = #(context, partition)
   case
-    rescue(fn() { process.call_forever(keeper, Begin(key, process.self(), _)) })
+    rescue(fn() {
+      process.call_forever(keeper, Begin(key, entry.guard, process.self(), _))
+    })
   {
     Error(reason) -> Error(StoreDown(reason))
-    Ok(tx) -> {
+    Ok(Error(Nil)) -> Error(backend.NotOffered)
+    Ok(Ok(tx)) -> {
       let session =
         Session(
           native: to_dynamic(MemoryTurn(keeper, context, partition, Some(tx))),
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
           timer: fn(timer) { ask(keeper, TimerRow(key, timer, _)) },
         )
+      let passing = case entry.guard {
+        backend.Delivering(line:, ..) -> Some(line)
+        _ -> None
+      }
       case rescue(fn() { work(session) }) {
         Ok(#(ending, carried)) ->
           case
             rescue(fn() {
-              process.call_forever(keeper, End(key, tx, ending, _))
+              process.call_forever(keeper, End(
+                key,
+                tx,
+                ending,
+                passing,
+                now(clock),
+                _,
+              ))
             })
           {
             Ok(Ok(Nil)) -> Ok(carried)
@@ -248,7 +280,14 @@ fn turn(
         Error(reason) -> {
           let _ =
             rescue(fn() {
-              process.call_forever(keeper, End(key, tx, Rollback, _))
+              process.call_forever(keeper, End(
+                key,
+                tx,
+                Rollback,
+                None,
+                now(clock),
+                _,
+              ))
             })
           Error(TurnCrashed(reason))
         }
@@ -277,12 +316,18 @@ type MemoryTurn {
   )
 }
 
+/// A line as kept: when it was committed, in the order of every commit of
+/// the backend (`stamp`) and by the clock (`at`).
+type KeptLine {
+  KeptLine(stored: Stored, stamp: Int, at: Timestamp)
+}
+
 /// What one partition holds.
 type Kept {
   Kept(
     recorded: Dict(Id, Record),
     /// The lines, the last written first.
-    lines: List(Stored),
+    lines: List(KeptLine),
     /// How many lines were written.
     written: Int,
     timers: Dict(String, Timer),
@@ -300,6 +345,35 @@ fn empty() -> Kept {
   )
 }
 
+/// A reader's place in one partition of one source: the next line it has
+/// not passed, the last line noted that it reads, the head recorded by
+/// `offer`, and how the head is scheduled.
+type Place {
+  Place(
+    next: Int,
+    upto: Int,
+    head: Option(Int),
+    schedule: Schedule,
+    /// Since when the place has been behind.
+    behind_since: Option(Timestamp),
+  )
+}
+
+/// How a piece of work is offered: not before `wait`, not while parked,
+/// and not to another copy than `holder` before `lease`.
+type Schedule {
+  Schedule(
+    wait: Option(Timestamp),
+    parked: Bool,
+    holder: Option(String),
+    lease: Option(Timestamp),
+  )
+}
+
+fn free() -> Schedule {
+  Schedule(wait: None, parked: False, holder: None, lease: None)
+}
+
 /// Who holds a partition, its transaction's staged values, and who waits
 /// for it, in the order they asked.
 type Held {
@@ -307,7 +381,7 @@ type Held {
     tx: Int,
     monitor: Monitor,
     staged: Dict(Int, Dynamic),
-    waiting: List(#(Pid, Subject(Int))),
+    waiting: List(#(Pid, Guard, Subject(Result(Int, Nil)))),
   )
 }
 
@@ -316,9 +390,15 @@ type State {
     kept: Dict(Key, Kept),
     held: Dict(Key, Held),
     next_tx: Int,
-    /// Each reading context's next line, per source partition: by reader,
+    /// How many commits wrote lines: the order lines are scanned in.
+    stamp: Int,
+    /// Each reading context's scan mark in each source.
+    marks: Dict(#(Name, Name), Mark),
+    /// Each reading context's place, per source partition: by reader,
     /// source context and partition.
-    places: Dict(#(Name, Name, Partition), Int),
+    places: Dict(#(Name, Name, Partition), Place),
+    /// How each timer is scheduled: by context, partition and command.
+    schedules: Dict(#(Name, Partition, String), Schedule),
     /// What is recorded of each piece of work, with when it was recorded.
     tracks: Dict(Work, #(Int, Track)),
     /// How many tracks were recorded: the order of `set_aside`.
@@ -327,7 +407,7 @@ type State {
 }
 
 type Message {
-  Begin(key: Key, holder: Pid, reply: Subject(Int))
+  Begin(key: Key, guard: Guard, holder: Pid, reply: Subject(Result(Int, Nil)))
   Recorded(key: Key, id: Id, reply: Subject(Option(Record)))
   Value(key: Key, slot: Int, tx: Option(Int), reply: Subject(Option(Dynamic)))
   Stage(
@@ -337,23 +417,63 @@ type Message {
     value: Dynamic,
     reply: Subject(Result(Nil, Nil)),
   )
-  End(key: Key, tx: Int, ending: Ending, reply: Subject(Result(Nil, Nil)))
+  End(
+    key: Key,
+    tx: Int,
+    ending: Ending,
+    passing: Option(LineId),
+    at: Timestamp,
+    reply: Subject(Result(Nil, Nil)),
+  )
   Get(key: Key, reply: Subject(Option(Kept)))
   TimerRow(key: Key, timer: String, reply: Subject(Option(Timer)))
-  Heads(
-    reading: Reading,
-    partition: Option(Partition),
-    reply: Subject(List(Head)),
+  SurveyOf(
+    reader: Name,
+    sources: List(Name),
+    at_most: Int,
+    claim: Claim,
+    reply: Subject(backend.Survey),
   )
-  Advance(reader: Name, line: LineId, reply: Subject(Nil))
+  Walk(
+    source: Name,
+    readings: List(#(Reading, Mark)),
+    limit: Int,
+    reply: Subject(List(Walked)),
+  )
+  Note(
+    reader: Name,
+    walked: List(Walked),
+    claim: Claim,
+    reply: Subject(List(Candidate)),
+  )
+  HeadsOf(
+    source: Name,
+    places: List(#(Reading, Candidate)),
+    reply: Subject(List(#(Name, LineId))),
+  )
+  ClaimFor(
+    reader: Name,
+    places: List(#(Candidate, Int)),
+    timers: List(TimerId),
+    claim: Claim,
+    reply: Subject(#(List(LineId), List(TimerId))),
+  )
+  Advance(reader: Name, line: LineId, reply: Subject(Bool))
+  Offered(reader: Name, line: LineId, at: Timestamp, reply: Subject(Bool))
+  PlacesOf(reader: Name, source: Name, reply: Subject(List(#(Partition, Int))))
   LineOf(id: LineId, reply: Subject(Option(Stored)))
-  DueAt(context: Name, at: Timestamp, reply: Subject(List(Due)))
+  NextWake(
+    contexts: List(Name),
+    claim: Claim,
+    reply: Subject(Option(Timestamp)),
+  )
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
   PassOver(
     work: Work,
     track: Track,
     owed: Option(backend.Owed),
+    at: Timestamp,
     reply: Subject(Nil),
   )
   SetAside(reply: Subject(List(#(Work, Track))))
@@ -374,7 +494,10 @@ fn start_keeper() -> Subject(Message) {
         kept: dict.new(),
         held: dict.new(),
         next_tx: 1,
+        stamp: 0,
+        marks: dict.new(),
         places: dict.new(),
+        schedules: dict.new(),
         tracks: dict.new(),
         recorded: 0,
       ))
@@ -394,11 +517,12 @@ fn start_keeper() -> Subject(Message) {
 
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   case message {
-    Begin(key, holder, reply) ->
+    Begin(key, guard, holder, reply) ->
       case dict.get(state.held, key) {
-        Error(Nil) -> actor.continue(grant(state, key, [#(holder, reply)]))
+        Error(Nil) ->
+          actor.continue(grant(state, key, [#(holder, guard, reply)]))
         Ok(held) -> {
-          let waiting = list.append(held.waiting, [#(holder, reply)])
+          let waiting = list.append(held.waiting, [#(holder, guard, reply)])
           let held = dict.insert(state.held, key, Held(..held, waiting:))
           actor.continue(State(..state, held:))
         }
@@ -435,32 +559,56 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           actor.continue(state)
         }
       }
-    End(key, tx, ending, reply) ->
+    End(key, tx, ending, passing, at, reply) ->
       case dict.get(state.held, key) {
         Ok(held) if held.tx == tx -> {
           process.send(reply, Ok(Nil))
           let state = case ending {
             Rollback -> state
+            Seen -> pass(state, key.0, passing)
             Commit(record, lines, timers) -> {
               let before = kept(state, key)
               let root = backend.root_of(key.0, key.1, record)
+              let stamp = state.stamp + 1
               let #(stored, written) =
                 list.fold(lines, #(before.lines, before.written), fn(acc, line) {
                   let seq = acc.1 + 1
                   let id = LineId(of: key.0, partition: key.1, seq:)
-                  #([Stored(id, line.cause, root, line.message), ..acc.0], seq)
+                  #(
+                    [
+                      KeptLine(
+                        Stored(id, line.cause, root, line.message),
+                        stamp,
+                        at,
+                      ),
+                      ..acc.0
+                    ],
+                    seq,
+                  )
                 })
+              let #(timers_after, schedules) =
+                list.fold(
+                  timers,
+                  #(before.timers, state.schedules),
+                  fn(acc, change) {
+                    change_timer(acc.0, acc.1, key, change, root)
+                  },
+                )
               let after =
                 Kept(
                   recorded: dict.insert(before.recorded, record.id, record),
                   lines: stored,
                   written:,
-                  timers: list.fold(timers, before.timers, fn(timers, change) {
-                    change_timer(timers, change, root)
-                  }),
+                  timers: timers_after,
                   values: dict.merge(before.values, held.staged),
                 )
-              State(..state, kept: dict.insert(state.kept, key, after))
+              State(
+                ..state,
+                kept: dict.insert(state.kept, key, after),
+                stamp:,
+                schedules:,
+              )
+              |> pass(key.0, passing)
             }
           }
           actor.continue(release(state, key))
@@ -481,62 +629,291 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       )
       actor.continue(state)
     }
-    Heads(reading, partition, reply) -> {
-      let heads =
-        partitions_of(state, reading.source, partition)
-        |> list.filter_map(fn(one) {
-          let #(partition, kept) = one
-          let place =
-            dict.get(state.places, #(reading.reader, reading.source, partition))
-            |> result.unwrap(1)
-          list.reverse(kept.lines)
-          |> list.find(fn(line) {
-            line.id.seq >= place && backend.reads(reading, line.message)
-          })
-          |> result.map(fn(line) {
-            let work = backend.work_of(reading.reader, line)
-            Head(line:, track: track_of(state, work))
-          })
+    SurveyOf(reader, sources, at_most, claim, reply) -> {
+      let marks =
+        list.filter_map(sources, fn(source) {
+          dict.get(state.marks, #(reader, source))
+          |> result.map(fn(mark) { #(source, mark) })
         })
-      process.send(reply, heads)
+      let places =
+        list.flat_map(sources, fn(source) {
+          candidates(state, reader, source, claim, fn(_) { True })
+          |> list.take(at_most)
+        })
+      let timers =
+        armed_of(state, reader)
+        |> list.filter(fn(one) {
+          timestamp.compare({ one.1 }.due, claim.now) != order.Gt
+          && offered_now(one.2, claim)
+        })
+        |> list.sort(fn(a, b) {
+          timestamp.compare({ a.1 }.due, { b.1 }.due)
+          |> order.break_tie(string.compare(
+            contract.partition_text({ a.0 }.partition),
+            contract.partition_text({ b.0 }.partition),
+          ))
+          |> order.break_tie(string.compare({ a.0 }.command, { b.0 }.command))
+        })
+        |> list.take(at_most)
+        |> list.map(fn(one) { Due(one.0, { one.1 }.due) })
+      process.send(reply, backend.Survey(marks:, places:, timers:))
+      actor.continue(state)
+    }
+    Walk(source, readings, limit, reply) -> {
+      let lines =
+        partitions_of(state, source, None)
+        |> list.flat_map(fn(one) { one.1.lines })
+        |> list.sort(fn(a, b) { compare_marks(mark_of(a), mark_of(b)) })
+      list.map(readings, fn(one) {
+        let #(reading, mark) = one
+        let walked =
+          list.filter(lines, fn(line) {
+            compare_marks(mark_of(line), mark) == order.Gt
+          })
+        let more = list.length(walked) > limit
+        let walked = list.take(walked, limit)
+        let mark = case list.last(walked) {
+          Ok(line) -> mark_of(line)
+          Error(Nil) -> mark
+        }
+        Walked(
+          reading:,
+          lines: list.filter_map(walked, fn(line) {
+            case backend.reads(reading, line.stored.message) {
+              True -> Ok(#(line.stored.id, line.at))
+              False -> Error(Nil)
+            }
+          }),
+          mark:,
+          more:,
+        )
+      })
+      |> process.send(reply, _)
+      actor.continue(state)
+    }
+    Note(reader, walked, claim, reply) -> {
+      let #(state, noted) =
+        list.fold(walked, #(state, []), fn(acc, one) {
+          let #(state, noted) = acc
+          let source = one.reading.source
+          let state =
+            State(
+              ..state,
+              marks: dict.insert(state.marks, #(reader, source), one.mark),
+            )
+          let state =
+            list.fold(one.lines, state, fn(state, line) {
+              note(state, reader, line.0, line.1)
+            })
+          let partitions =
+            list.map(one.lines, fn(line) { { line.0 }.partition })
+            |> set.from_list
+          #(
+            state,
+            list.append(
+              noted,
+              candidates(state, reader, source, claim, set.contains(
+                partitions,
+                _,
+              )),
+            ),
+          )
+        })
+      process.send(reply, noted)
+      actor.continue(state)
+    }
+    HeadsOf(source, places, reply) -> {
+      list.filter_map(places, fn(one) {
+        let #(reading, place) = one
+        list.reverse(kept(state, #(source, place.partition)).lines)
+        |> list.find(fn(line) {
+          line.stored.id.seq >= place.next
+          && backend.reads(reading, line.stored.message)
+        })
+        |> result.map(fn(line) { #(reading.reader, line.stored.id) })
+      })
+      |> process.send(reply, _)
+      actor.continue(state)
+    }
+    ClaimFor(reader, places, timers, claim, reply) -> {
+      let held =
+        Schedule(..free(), holder: Some(claim.holder), lease: Some(claim.until))
+      let #(state, lines) =
+        list.fold(places, #(state, []), fn(acc, one) {
+          let #(state, lines) = acc
+          let #(candidate, head) = one
+          let key = #(reader, candidate.source, candidate.partition)
+          case dict.get(state.places, key) {
+            Ok(place)
+              if place.next == candidate.next
+              && place.next <= place.upto
+              && head >= place.next
+            ->
+              case offered_now(place.schedule, claim) {
+                False -> acc
+                True -> {
+                  let place =
+                    Place(
+                      ..place,
+                      head: Some(head),
+                      schedule: Schedule(
+                        ..place.schedule,
+                        holder: held.holder,
+                        lease: held.lease,
+                      ),
+                    )
+                  #(
+                    State(
+                      ..state,
+                      places: dict.insert(state.places, key, place),
+                    ),
+                    [
+                      LineId(
+                        of: candidate.source,
+                        partition: candidate.partition,
+                        seq: head,
+                      ),
+                      ..lines
+                    ],
+                  )
+                }
+              }
+            _ -> acc
+          }
+        })
+      let #(state, fired) =
+        list.fold(timers, #(state, []), fn(acc, timer) {
+          let #(state, fired) = acc
+          let key = #(timer.of, timer.partition, timer.command)
+          let row =
+            dict.get(
+              kept(state, #(timer.of, timer.partition)).timers,
+              timer.command,
+            )
+          let schedule = dict.get(state.schedules, key) |> result.unwrap(free())
+          case row {
+            Ok(row)
+              if row.status == Armed && row.generation == timer.generation
+            ->
+              case offered_now(schedule, claim) {
+                False -> acc
+                True -> #(
+                  State(
+                    ..state,
+                    schedules: dict.insert(
+                      state.schedules,
+                      key,
+                      Schedule(
+                        ..schedule,
+                        holder: held.holder,
+                        lease: held.lease,
+                      ),
+                    ),
+                  ),
+                  [timer, ..fired],
+                )
+              }
+            _ -> acc
+          }
+        })
+      process.send(reply, #(list.reverse(lines), list.reverse(fired)))
+      actor.continue(state)
+    }
+    Advance(reader, line, reply) -> {
+      let key = #(reader, line.of, line.partition)
+      case dict.get(state.places, key) {
+        Ok(Place(head: Some(head), ..)) if head == line.seq -> {
+          process.send(reply, True)
+          actor.continue(pass(state, reader, Some(line)))
+        }
+        _ -> {
+          process.send(reply, False)
+          actor.continue(state)
+        }
+      }
+    }
+    Offered(reader, line, at, reply) -> {
+      process.send(reply, is_offered(state, reader, line, at))
+      actor.continue(state)
+    }
+    PlacesOf(reader, source, reply) -> {
+      dict.to_list(state.places)
+      |> list.filter_map(fn(one) {
+        let #(#(r, s, partition), place) = one
+        case r == reader && s == source {
+          True -> Ok(#(partition, place.next))
+          False -> Error(Nil)
+        }
+      })
+      |> list.sort(fn(a, b) {
+        string.compare(
+          contract.partition_text(a.0),
+          contract.partition_text(b.0),
+        )
+      })
+      |> process.send(reply, _)
       actor.continue(state)
     }
     LineOf(id, reply) -> {
       kept(state, #(id.of, id.partition)).lines
-      |> list.find(fn(line) { line.id == id })
+      |> list.find(fn(line) { line.stored.id == id })
+      |> result.map(fn(line) { line.stored })
       |> option.from_result
       |> process.send(reply, _)
       actor.continue(state)
     }
-    Advance(reader, line, reply) -> {
-      process.send(reply, Nil)
-      actor.continue(move_place(state, reader, line))
-    }
-    DueAt(context, at, reply) -> {
-      let due =
-        partitions_of(state, context, None)
+    NextWake(contexts, claim, reply) -> {
+      let later = fn(at: Timestamp) {
+        timestamp.compare(at, claim.now) == order.Gt
+      }
+      let others = fn(schedule: Schedule) {
+        case schedule.holder, schedule.lease {
+          Some(holder), Some(lease) if holder != claim.holder -> [lease]
+          _, _ -> []
+        }
+      }
+      let timers =
+        list.flat_map(contexts, fn(context) {
+          armed_of(state, context)
+          |> list.flat_map(fn(one) {
+            let #(_, timer, schedule) = one
+            case schedule.parked {
+              True -> []
+              False -> [
+                case schedule.wait {
+                  Some(wait) -> latest(timer.due, wait)
+                  None -> timer.due
+                },
+                ..others(schedule)
+              ]
+            }
+          })
+        })
+      let places =
+        dict.to_list(state.places)
         |> list.flat_map(fn(one) {
-          let #(partition, kept) = one
-          dict.values(kept.timers)
-          |> list.filter(fn(timer) {
-            timer.status == Armed
-            && timestamp.compare(timer.due, at) != order.Gt
-          })
-          |> list.map(fn(timer) {
-            let id =
-              TimerId(context, partition, timer.command, timer.generation)
-            Due(id, timer.due, track_of(state, Fire(id)))
-          })
+          let #(#(reader, _, _), place) = one
+          case list.contains(contexts, reader) && behind(place) {
+            False -> []
+            True ->
+              case place.schedule.parked {
+                True -> []
+                False ->
+                  list.append(
+                    option.to_result(place.schedule.wait, Nil)
+                      |> result.map(fn(wait) { [wait] })
+                      |> result.unwrap([]),
+                    others(place.schedule),
+                  )
+              }
+          }
         })
-        |> list.sort(fn(a, b) {
-          timestamp.compare(a.due, b.due)
-          |> order.break_tie(string.compare(
-            contract.partition_text(a.timer.partition),
-            contract.partition_text(b.timer.partition),
-          ))
-          |> order.break_tie(string.compare(a.timer.command, b.timer.command))
-        })
-      process.send(reply, due)
+      list.append(timers, places)
+      |> list.filter(later)
+      |> list.sort(timestamp.compare)
+      |> list.first
+      |> option.from_result
+      |> process.send(reply, _)
       actor.continue(state)
     }
     TrackOf(work, reply) -> {
@@ -545,10 +922,22 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     }
     KeepTrack(work, track, reply) -> {
       process.send(reply, Nil)
-      actor.continue(record_track(state, work, track))
+      let schedule =
+        Schedule(
+          wait: case track.status {
+            Open -> track.retry_at
+            _ -> None
+          },
+          parked: track.status != Open,
+          holder: None,
+          lease: None,
+        )
+      actor.continue(
+        record_track(state, work, track) |> reschedule(work, schedule),
+      )
     }
     // One message to the one process: both or neither.
-    PassOver(work, track, owed, reply) -> {
+    PassOver(work, track, owed, at, reply) -> {
       process.send(reply, Nil)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
@@ -560,17 +949,18 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           let key = #(reader, partition)
           let before = kept(state, key)
           let seq = before.written + 1
+          let stamp = state.stamp + 1
           let id = LineId(of: reader, partition:, seq:)
           let after =
             Kept(
               ..before,
               lines: [
-                Stored(id, line.cause, root, line.message),
+                KeptLine(Stored(id, line.cause, root, line.message), stamp, at),
                 ..before.lines
               ],
               written: seq,
             )
-          State(..state, kept: dict.insert(state.kept, key, after))
+          State(..state, kept: dict.insert(state.kept, key, after), stamp:)
         }
         _, _ -> state
       }
@@ -587,7 +977,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     Unread(source, readers, reply) -> {
       partitions_of(state, source, None)
       |> list.flat_map(fn(one) {
-        list.reverse({ one.1 }.lines)
+        lines_of(one.1)
         |> list.filter(fn(line) { backend.unread_by(readers, line.message) })
       })
       |> process.send(reply, _)
@@ -599,7 +989,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         let #(partition, kept) = one
         backend.Contents(
           partition:,
-          lines: list.reverse(kept.lines),
+          lines: lines_of(kept),
           timers: dict.values(kept.timers)
             |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
         )
@@ -620,13 +1010,245 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   }
 }
 
-fn move_place(state: State, reader: Name, line: LineId) -> State {
-  let place = #(reader, line.of, line.partition)
+/// A partition's lines, in order.
+fn lines_of(kept: Kept) -> List(Stored) {
+  list.reverse(kept.lines) |> list.map(fn(line) { line.stored })
+}
+
+fn latest(a: Timestamp, b: Timestamp) -> Timestamp {
+  case timestamp.compare(a, b) {
+    order.Lt -> b
+    _ -> a
+  }
+}
+
+fn behind(place: Place) -> Bool {
+  place.next <= place.upto
+}
+
+/// Whether work so scheduled is offered to the claim's copy at its time.
+fn offered_now(schedule: Schedule, claim: Claim) -> Bool {
+  !schedule.parked
+  && case schedule.wait {
+    Some(wait) -> timestamp.compare(wait, claim.now) != order.Gt
+    None -> True
+  }
+  && case schedule.holder, schedule.lease {
+    Some(holder), _ if holder == claim.holder -> True
+    _, Some(lease) -> timestamp.compare(lease, claim.now) != order.Gt
+    _, None -> True
+  }
+}
+
+fn mark_of(line: KeptLine) -> Mark {
+  Mark(
+    tx: line.stamp,
+    partition: contract.partition_text(line.stored.id.partition),
+    seq: line.stored.id.seq,
+  )
+}
+
+fn compare_marks(a: Mark, b: Mark) -> order.Order {
+  int.compare(a.tx, b.tx)
+  |> order.break_tie(string.compare(a.partition, b.partition))
+  |> order.break_tie(int.compare(a.seq, b.seq))
+}
+
+/// Note a line a reader reads on its place.
+fn note(state: State, reader: Name, line: LineId, at: Timestamp) -> State {
   let places =
-    dict.upsert(state.places, place, fn(next) {
-      int.max(option.unwrap(next, 1), line.seq + 1)
+    dict.upsert(state.places, #(reader, line.of, line.partition), fn(place) {
+      case place {
+        None ->
+          Place(
+            next: 1,
+            upto: line.seq,
+            head: None,
+            schedule: free(),
+            behind_since: Some(at),
+          )
+        Some(place) ->
+          Place(
+            ..place,
+            upto: int.max(place.upto, line.seq),
+            behind_since: case behind(place) {
+              True -> place.behind_since
+              False -> Some(at)
+            },
+          )
+      }
     })
   State(..state, places:)
+}
+
+/// The places of `reader` in `source` that are behind and offered, of the
+/// partitions `only` keeps, those behind the longest first.
+fn candidates(
+  state: State,
+  reader: Name,
+  source: Name,
+  claim: Claim,
+  only: fn(Partition) -> Bool,
+) -> List(Candidate) {
+  dict.to_list(state.places)
+  |> list.filter_map(fn(one) {
+    let #(#(r, s, partition), place) = one
+    case
+      r == reader
+      && s == source
+      && behind(place)
+      && only(partition)
+      && offered_now(place.schedule, claim),
+      place.behind_since
+    {
+      True, Some(since) ->
+        Ok(Candidate(
+          source:,
+          partition:,
+          next: place.next,
+          upto: place.upto,
+          since:,
+        ))
+      _, _ -> Error(Nil)
+    }
+  })
+  |> list.sort(fn(a, b) {
+    timestamp.compare(a.since, b.since)
+    |> order.break_tie(string.compare(
+      contract.partition_text(a.partition),
+      contract.partition_text(b.partition),
+    ))
+  })
+}
+
+fn is_offered(state: State, reader: Name, line: LineId, at: Timestamp) -> Bool {
+  case dict.get(state.places, #(reader, line.of, line.partition)) {
+    Ok(Place(head: Some(head), schedule:, ..)) if head == line.seq ->
+      offered_now(
+        Schedule(..schedule, holder: None, lease: None),
+        Claim(holder: "", now: at, until: at),
+      )
+    _ -> False
+  }
+}
+
+/// Whether a firing's guard holds: the instance is the armed one, due at
+/// `at`, and offered.
+fn is_firing(state: State, timer: TimerId, at: Timestamp) -> Bool {
+  case
+    dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.command)
+  {
+    Ok(row) if row.status == Armed && row.generation == timer.generation -> {
+      let schedule =
+        dict.get(state.schedules, #(timer.of, timer.partition, timer.command))
+        |> result.unwrap(free())
+      timestamp.compare(row.due, at) != order.Gt
+      && offered_now(
+        Schedule(..schedule, holder: None, lease: None),
+        Claim(holder: "", now: at, until: at),
+      )
+    }
+    _ -> False
+  }
+}
+
+fn guarded(state: State, key: Key, guard: Guard) -> Bool {
+  case guard {
+    backend.Unguarded -> True
+    backend.Delivering(line:, now:) -> is_offered(state, key.0, line, now)
+    backend.Firing(timer:, now:) -> is_firing(state, timer, now)
+  }
+}
+
+/// The armed timers of a context, with how each is scheduled.
+fn armed_of(state: State, context: Name) -> List(#(TimerId, Timer, Schedule)) {
+  partitions_of(state, context, None)
+  |> list.flat_map(fn(one) {
+    let #(partition, kept) = one
+    dict.values(kept.timers)
+    |> list.filter(fn(timer) { timer.status == Armed })
+    |> list.map(fn(timer) {
+      #(
+        TimerId(context, partition, timer.command, timer.generation),
+        timer,
+        dict.get(state.schedules, #(context, partition, timer.command))
+          |> result.unwrap(free()),
+      )
+    })
+  })
+}
+
+/// Move a reader's place past the line a turn delivered, if any.
+fn pass(state: State, reader: Name, passing: Option(LineId)) -> State {
+  case passing {
+    None -> state
+    Some(line) -> move_place(state, reader, line)
+  }
+}
+
+fn move_place(state: State, reader: Name, line: LineId) -> State {
+  let key = #(reader, line.of, line.partition)
+  let places =
+    dict.upsert(state.places, key, fn(place) {
+      case place {
+        None ->
+          Place(
+            next: line.seq + 1,
+            upto: 0,
+            head: None,
+            schedule: free(),
+            behind_since: None,
+          )
+        Some(place) if place.next > line.seq -> place
+        Some(place) -> {
+          let place =
+            Place(..place, next: line.seq + 1, head: None, schedule: free())
+          case behind(place) {
+            True -> place
+            False -> Place(..place, behind_since: None)
+          }
+        }
+      }
+    })
+  State(..state, places:)
+}
+
+/// Set how a piece of work is scheduled: on its place while its line is
+/// the head there, or on its timer while the instance is armed.
+fn reschedule(state: State, work: Work, schedule: Schedule) -> State {
+  let on_place = fn(reader: Name, line: LineId) {
+    let key = #(reader, line.of, line.partition)
+    case dict.get(state.places, key) {
+      Ok(Place(head: Some(head), ..) as place) if head == line.seq ->
+        State(
+          ..state,
+          places: dict.insert(state.places, key, Place(..place, schedule:)),
+        )
+      _ -> state
+    }
+  }
+  case work {
+    Deliver(reader, line) -> on_place(reader, line)
+    Call(call) -> on_place(call.of, call)
+    Fire(timer) ->
+      case
+        dict.get(
+          kept(state, #(timer.of, timer.partition)).timers,
+          timer.command,
+        )
+      {
+        Ok(row) if row.status == Armed && row.generation == timer.generation ->
+          State(
+            ..state,
+            schedules: dict.insert(
+              state.schedules,
+              #(timer.of, timer.partition, timer.command),
+              schedule,
+            ),
+          )
+        _ -> state
+      }
+  }
 }
 
 fn spend_timer(state: State, timer: TimerId) -> State {
@@ -639,6 +1261,11 @@ fn spend_timer(state: State, timer: TimerId) -> State {
       State(
         ..state,
         kept: dict.insert(state.kept, key, Kept(..before, timers:)),
+        schedules: dict.delete(state.schedules, #(
+          timer.of,
+          timer.partition,
+          timer.command,
+        )),
       )
     }
     _ -> state
@@ -684,58 +1311,81 @@ fn track_of(state: State, work: Work) -> Option(Track) {
 
 fn change_timer(
   timers: Dict(String, Timer),
+  schedules: Dict(#(Name, Partition, String), Schedule),
+  key: Key,
   change: TimerChange,
   root: work.Root,
-) -> Dict(String, Timer) {
+) -> #(Dict(String, Timer), Dict(#(Name, Partition, String), Schedule)) {
   case change {
     backend.Arm(command, due) -> {
       let generation = case dict.get(timers, command) {
         Ok(timer) -> timer.generation + 1
         Error(Nil) -> 1
       }
-      dict.insert(
-        timers,
-        command,
-        Timer(command:, due:, generation:, status: Armed, root:),
+      #(
+        dict.insert(
+          timers,
+          command,
+          Timer(command:, due:, generation:, status: Armed, root:),
+        ),
+        // A new instance is scheduled afresh.
+        dict.delete(schedules, #(key.0, key.1, command)),
       )
     }
     backend.Disarm(command) ->
       case dict.get(timers, command) {
-        Ok(timer) ->
-          dict.insert(timers, command, Timer(..timer, status: Disarmed))
-        Error(Nil) -> timers
+        Ok(timer) -> #(
+          dict.insert(timers, command, Timer(..timer, status: Disarmed)),
+          schedules,
+        )
+        Error(Nil) -> #(timers, schedules)
       }
     backend.Spend(command, generation) ->
       case dict.get(timers, command) {
-        Ok(timer) if timer.status == Armed && timer.generation == generation ->
-          dict.insert(timers, command, Timer(..timer, status: Fired))
-        _ -> timers
+        Ok(timer) if timer.status == Armed && timer.generation == generation -> #(
+          dict.insert(timers, command, Timer(..timer, status: Fired)),
+          dict.delete(schedules, #(key.0, key.1, command)),
+        )
+        _ -> #(timers, schedules)
       }
   }
 }
 
-/// The partition is free: the next waiter still alive takes it.
+/// The partition is free: the next waiter still alive whose guard holds
+/// takes it; a waiter whose guard does not hold is told so.
 fn release(state: State, key: Key) -> State {
   case dict.get(state.held, key) {
     Error(Nil) -> state
     Ok(held) -> {
       process.demonitor_process(held.monitor)
-      grant(state, key, held.waiting)
+      grant(
+        State(..state, held: dict.delete(state.held, key)),
+        key,
+        held.waiting,
+      )
     }
   }
 }
 
-fn grant(state: State, key: Key, waiting: List(#(Pid, Subject(Int)))) -> State {
+fn grant(
+  state: State,
+  key: Key,
+  waiting: List(#(Pid, Guard, Subject(Result(Int, Nil)))),
+) -> State {
   case waiting {
     [] -> State(..state, held: dict.delete(state.held, key))
-    [#(holder, reply), ..rest] ->
-      case process.is_alive(holder) {
-        False -> grant(state, key, rest)
-        True -> {
+    [#(holder, guard, reply), ..rest] ->
+      case process.is_alive(holder), guarded(state, key, guard) {
+        False, _ -> grant(state, key, rest)
+        True, False -> {
+          process.send(reply, Error(Nil))
+          grant(state, key, rest)
+        }
+        True, True -> {
           // Its end, however it ends, lets the partition go.
           let monitor = process.monitor(holder)
           let tx = state.next_tx
-          process.send(reply, tx)
+          process.send(reply, Ok(tx))
           let held = Held(tx:, monitor:, staged: dict.new(), waiting: rest)
           State(
             ..state,

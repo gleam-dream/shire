@@ -55,6 +55,7 @@ fn options() -> system.Options {
     max_attempts: 3,
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
+    claim: duration.seconds(30),
   )
 }
 

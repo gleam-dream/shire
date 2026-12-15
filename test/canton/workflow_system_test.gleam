@@ -223,7 +223,7 @@ fn perform_only(world: World, which: fn(Work) -> Bool) -> Nil {
   case list.find(listing.pending(world.system), which) {
     Error(Nil) -> Nil
     Ok(work) -> {
-      assert system.perform(world.system, work) == Settled
+      assert listing.perform(world.system, work) == Settled
       perform_only(world, which)
     }
   }
@@ -338,7 +338,7 @@ pub fn a_late_firing_of_a_wait_left_runs_nothing_test() {
   perform_only(world, is_call)
   let after = an_approval(world, "a5")
   assert after.state == approval.WithPerson("slow", 0)
-  assert system.perform(world.system, late) == Stale
+  assert listing.perform(world.system, late) == Stale
   assert an_approval(world, "a5") == after
 }
 
@@ -364,7 +364,7 @@ pub fn a_late_firing_of_the_same_timeout_runs_nothing_test() {
   // The wait entered armed the same timeout again: the earlier instance
   // does not fire into it, even once the new one is due too.
   later(world, minutes(20))
-  assert system.perform(world.system, late) == Stale
+  assert listing.perform(world.system, late) == Stale
   assert an_order(world, "o1").state == checkout.Held("acc1", 5)
   // The new one does.
   perform_only(world, is_fire)
@@ -510,10 +510,10 @@ fn shuffled(world: World, random: Random) -> Random {
     [] -> random
     pending -> {
       let #(work, random) = pick(random, pending)
-      let _ = system.perform(world.system, work)
+      let _ = listing.perform(world.system, work)
       let #(again, random) = next(random, 3)
       let _ = case again {
-        0 -> system.perform(world.system, work)
+        0 -> listing.perform(world.system, work)
         _ -> Stale
       }
       shuffled(world, random)

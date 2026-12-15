@@ -136,6 +136,7 @@ fn world(rig: Rig) -> World {
       max_attempts: 3,
       pause: duration.seconds(1),
       longest_pause: duration.seconds(30),
+      claim: duration.seconds(30),
     )
   let assert Ok(started) =
     system.start_with(plan, on: rig.backend(rig, clock), options:)
@@ -273,12 +274,12 @@ fn drain(
     [] -> #(random, done)
     pending -> {
       let #(work, random) = pick(random, pending)
-      let _ = system.perform(world.system, work)
+      let _ = listing.perform(world.system, work)
       let #(again, random) = next(random, 4)
       let random = case again, done {
         0, [_, ..] -> {
           let #(old, random) = pick(random, done)
-          let _ = system.perform(world.system, old)
+          let _ = listing.perform(world.system, old)
           random
         }
         _, _ -> random

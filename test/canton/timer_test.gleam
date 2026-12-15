@@ -107,13 +107,13 @@ pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
   assert fires(world) == []
   memory.advance(world.clock, by: duration.minutes(59))
   assert fires(world) == []
-  assert system.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(1)) == Stale
   memory.advance(world.clock, by: duration.minutes(1))
   assert fires(world) == [reminder(1)]
-  assert system.perform(world.system, reminder(1)) == Settled
+  assert listing.perform(world.system, reminder(1)) == Settled
   assert timers(world, "tabs") == [#("remind|t1", Fired)]
   // Fired twice, it applies once.
-  assert system.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(1)) == Stale
   assert fires(world) == []
 }
 
@@ -126,11 +126,11 @@ pub fn a_replaced_timer_never_fires_test() {
   send(world, "c3", tabs.Add("t1", 2))
   memory.advance(world.clock, by: duration.minutes(55))
   assert fires(world) == []
-  assert system.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(1)) == Stale
   memory.advance(world.clock, by: duration.minutes(5))
   assert fires(world) == [reminder(2)]
-  assert system.perform(world.system, reminder(1)) == Stale
-  assert system.perform(world.system, reminder(2)) == Settled
+  assert listing.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(2)) == Settled
 }
 
 pub fn a_disarmed_timer_never_fires_test() {
@@ -141,7 +141,7 @@ pub fn a_disarmed_timer_never_fires_test() {
   send(world, "c3", tabs.Close("t1"))
   memory.advance(world.clock, by: duration.hours(2))
   assert fires(world) == []
-  assert system.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(1)) == Stale
   assert timers(world, "tabs") == [#("remind|t1", Disarmed)]
 }
 
@@ -169,7 +169,7 @@ pub fn a_timer_armed_by_a_delivered_fact_fires_test() {
   assert timers(world, "counter") == [#("summarize|t1", Armed)]
   memory.advance(world.clock, by: duration.hours(1))
   assert list.contains(fires(world), summary(1))
-  assert system.perform(world.system, summary(1)) == Settled
+  assert listing.perform(world.system, summary(1)) == Settled
   assert summarized(world) == counter.State(seen: [5], summarized: 1)
 }
 
@@ -189,7 +189,7 @@ pub fn a_timer_that_fires_late_changes_nothing_test() {
     == Applied(Nil)
   let before = summarized(world)
   memory.advance(world.clock, by: duration.hours(3))
-  assert system.perform(world.system, summary(1)) == Settled
+  assert listing.perform(world.system, summary(1)) == Settled
   assert summarized(world) == before
 }
 
@@ -213,14 +213,14 @@ pub fn a_timer_armed_again_after_it_fired_is_another_instance_test() {
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   memory.advance(world.clock, by: duration.hours(1))
-  assert system.perform(world.system, reminder(1)) == Settled
+  assert listing.perform(world.system, reminder(1)) == Settled
   // The same command armed again: the same timer, a new instance.
   send(world, "c3", tabs.Add("t1", 2))
   assert timers(world, "tabs") == [#("remind|t1", Armed)]
-  assert system.perform(world.system, reminder(1)) == Stale
+  assert listing.perform(world.system, reminder(1)) == Stale
   memory.advance(world.clock, by: duration.hours(1))
   assert fires(world) == [reminder(2)]
-  assert system.perform(world.system, reminder(2)) == Settled
+  assert listing.perform(world.system, reminder(2)) == Settled
 }
 
 pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
@@ -285,8 +285,8 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
       }
     })
     == [expires("expire|a|h2", 1)]
-  assert system.perform(started, expires("expire|a|h1", 1)) == Stale
-  assert system.perform(started, expires("expire|a|h2", 1)) == Settled
+  assert listing.perform(started, expires("expire|a|h1", 1)) == Stale
+  assert listing.perform(started, expires("expire|a|h2", 1)) == Settled
   assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Used(10))])))
 }
@@ -301,8 +301,8 @@ pub fn a_timer_whose_firing_committed_is_not_armed_test() {
   // Once `lose` is up, every turn of the tabs commits and its answer is
   // lost: nothing after the commit is written.
   let backend =
-    backend.Backend(..inner, turn: fn(name, partition, work) {
-      let ran = inner.turn(name, partition, work)
+    backend.Backend(..inner, turn: fn(name, partition, entry, work) {
+      let ran = inner.turn(name, partition, entry, work)
       case name == contract.name("tabs") && count_of(lose) > 0 {
         True -> Error(backend.OutcomeUnknown(canton.CommitUnanswered("lost")))
         False -> ran
@@ -314,7 +314,7 @@ pub fn a_timer_whose_firing_committed_is_not_armed_test() {
   let assert Ok([_]) = system.armed(world.tabs, contract.partition("t1"))
   memory.advance(world.clock, by: duration.hours(1))
   let _ = count_up(lose)
-  let assert system.Retrying(_, _) = system.perform(world.system, reminder(1))
+  let assert system.Retrying(_, _) = listing.perform(world.system, reminder(1))
   // The firing committed: whatever is still to be written, it will not
   // fire again.
   assert system.armed(world.tabs, contract.partition("t1")) == Ok([])

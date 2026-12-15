@@ -17,8 +17,7 @@ fn down(rig: Rig) -> system.System(Origin) {
   let backend =
     Backend(
       ..inner,
-      heads: fn(_, _) { Error(failure) },
-      due: fn(_, _) { Error(failure) },
+      survey: fn(_, _, _, _) { Error(failure) },
       set_aside: fn() { Error(failure) },
       unread: fn(_, _) { Error(failure) },
     )
@@ -42,7 +41,7 @@ pub fn every_listing_surfaces_a_store_failure_test() {
   use rig <- rig.each()
   let started = down(rig)
   let error = StoreError("the store is away")
-  assert system.pending(started) == Error(error)
+  assert system.pending(started, at_most: 1000) == Error(error)
   assert system.settle(started) == Error(error)
   assert system.parked(started) == Error(error)
   assert system.skipped(started) == Error(error)
@@ -56,7 +55,7 @@ pub fn a_store_that_answers_lists_nothing_when_there_is_nothing_test() {
       rig,
       rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0))),
     )
-  assert system.pending(started) == Ok([])
+  assert system.pending(started, at_most: 1000) == Ok([])
   assert system.settle(started) == Ok(0)
   assert system.parked(started) == Ok([])
   assert system.skipped(started) == Ok([])

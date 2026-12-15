@@ -12,6 +12,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/timestamp
 import support/ledger
+import support/listing
 import support/origin.{type Origin}
 import support/rig.{type Rig}
 import support/tabs
@@ -22,7 +23,7 @@ fn line(partition: String, seq: Int) -> work.LineId {
 
 /// What `reader` is offered.
 fn read_by(system: System(Origin), reader: String) -> List(Work) {
-  let assert Ok(pending) = system.pending(system)
+  let assert Ok(pending) = system.pending(system, at_most: 1000)
   list.filter(pending, fn(work) {
     case work {
       Deliver(name, _) -> name == contract.name(reader)
@@ -90,8 +91,8 @@ pub fn a_tell_reaches_the_context_it_addresses_once_test() {
     == Applied(Nil)
   // One partition: its tells go in order, the first one first.
   assert read_by(started, "ledger") == [to("ledger", "t1", 1)]
-  assert system.perform(started, to("ledger", "t1", 1)) == Settled
-  assert system.perform(started, to("ledger", "t1", 1)) == Stale
+  assert listing.perform(started, to("ledger", "t1", 1)) == Settled
+  assert listing.perform(started, to("ledger", "t1", 1)) == Stale
   assert read_by(started, "ledger") == [to("ledger", "t1", 3)]
   let assert Ok(_) = system.settle(started)
   assert entries("ledger") == Some(["t1", "t1"])
@@ -116,7 +117,7 @@ pub fn a_parked_tell_holds_back_only_its_own_reader_test() {
   assert read_by(started, "x") == [to("x", "t1", 1)]
   assert read_by(started, "y") == [to("y", "t1", 2)]
   // Nobody is owed the ledger's refusal: the tell to x parks at once.
-  assert system.perform(started, to("x", "t1", 1))
+  assert listing.perform(started, to("x", "t1", 1))
     == Parked(work.Refused("unwelcome"))
   let assert Ok(_) = system.settle(started)
   // y read on past x's parked line, in its own order; x waits behind it.
@@ -199,14 +200,14 @@ pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
     == Applied(Nil)
   // Nobody is owed the refusal: parked, and nothing recorded.
   let told = to("x", "t1", 1)
-  assert system.perform(started, told) == Parked(work.Refused("unwelcome"))
+  assert listing.perform(started, told) == Parked(work.Refused("unwelcome"))
   assert backend.recorded(contract.name("x"), book, system.id_of(told))
     == Ok(None)
   // The state changes; a person's retry decides again, against it.
   assert system.send(x, contract.id("w"), origin.a_test(), "welcome bad")
     == Applied(Nil)
   let assert Ok(Nil) = system.retry(started, told)
-  assert system.perform(started, told) == Settled
+  assert listing.perform(started, told) == Settled
   assert system.read(x, book) == Ok(["welcome bad", "bad"])
 }
 
@@ -232,7 +233,7 @@ pub fn a_parked_refusal_reads_as_the_receivers_own_type_test() {
       tabs.Copy("t1", "x", "bad"),
     )
     == Applied(Nil)
-  let assert Parked(_) = system.perform(started, to("x", "t1", 1))
+  let assert Parked(_) = listing.perform(started, to("x", "t1", 1))
   // A screen reads the refusal as the ledger's own type.
   let assert Ok([parked]) = system.parked_in(x)
   assert parked.work == to("x", "t1", 1)

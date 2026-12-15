@@ -1,7 +1,7 @@
 -module(canton_ffi).
 -export([identity/1, rescue/1, digest/1, unique/0, new_cell/1, cell_get/1,
          cell_set/2, memory_turn/1, memory_backend/1, term_cell/1, term_get/1,
-         term_set/2, term_drop/1]).
+         term_set/2, term_drop/1, holder/0]).
 
 %% A value as another type: used only where the library itself put the
 %% value in under the type it is read back as.
@@ -21,6 +21,10 @@ digest(Text) ->
 
 %% An integer unique within this node.
 unique() -> erlang:unique_integer([positive]).
+
+%% A name for one start of a system, unique across nodes and restarts:
+%% sixteen random bytes, in hex.
+holder() -> binary:encode_hex(crypto:strong_rand_bytes(16), lowercase).
 
 %% A mutable integer cell, without a process.
 new_cell(Value) ->

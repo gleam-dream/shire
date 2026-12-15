@@ -8,8 +8,15 @@ import canton/work.{type Work}
 import support/origin.{type Origin}
 
 pub fn pending(system: System(Origin)) -> List(Work) {
-  let assert Ok(pending) = system.pending(system)
+  let assert Ok(pending) = system.pending(system, at_most: 1000)
   pending
+}
+
+/// Perform a piece of work as a driver does: offered by `pending` first,
+/// which claims it for this copy, then performed.
+pub fn perform(system: System(Origin), work: Work) -> system.Done {
+  let _ = system.pending(system, at_most: 1000)
+  system.perform(system, work)
 }
 
 pub fn settle(system: System(Origin)) -> Int {

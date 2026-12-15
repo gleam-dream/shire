@@ -4,12 +4,14 @@
 
 import canton.{Applied, Crashed, NotWritten, Refused}
 import canton/backend.{
-  type Backend, Answer, Backend, Line, StoreDown, TurnCrashed, WasApplied,
+  type Backend, Answer, Backend, Line, OutcomeUnknown, TurnCrashed, WasApplied,
   WasRefused,
 }
 import canton/contract
 import canton/memory
-import canton/system.{type Context, type System, Parked, Settled, StoreFailed}
+import canton/system.{
+  type Context, type System, Parked, Retrying, Settled, Stale,
+}
 import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dict
 import gleam/dynamic
@@ -72,6 +74,7 @@ fn on(rig: Rig, plan: Plan, backend: Backend, clock: memory.Clock) -> World {
       max_attempts: 2,
       pause: duration.seconds(1),
       longest_pause: duration.seconds(8),
+      claim: duration.seconds(30),
     )
   let assert Ok(started) = system.start_with(plan.plan, on: backend, options:)
   let assert Ok(orders) = system.get(started, plan.orders)
@@ -140,10 +143,14 @@ fn with(world: World, change: fn(Backend) -> Backend) -> World {
   on(world.rig, world.plan, change(world.backend), world.clock)
 }
 
-/// A backend on which no reader's place moves: as if each delivery's
-/// bookkeeping were lost after its turn committed.
-fn places_lost(backend: Backend) -> Backend {
-  Backend(..backend, advance: fn(_, _) { Error(StoreDown("lost")) })
+/// A backend on which each turn commits and its reply is lost.
+fn replies_lost(backend: Backend) -> Backend {
+  Backend(..backend, turn: fn(name, partition, entry, work) {
+    case backend.turn(name, partition, entry, work) {
+      Ok(_) -> Error(OutcomeUnknown(canton.CommitUnanswered("lost")))
+      Error(failure) -> Error(failure)
+    }
+  })
 }
 
 pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
@@ -151,7 +158,7 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
   let world = world(rig)
   start(world, "o1", 30)
   assert list.contains(listing.pending(world.system), ask("o1"))
-  assert system.perform(world.system, ask("o1")) == Settled
+  assert listing.perform(world.system, ask("o1")) == Settled
   assert system.read(world.holds, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
   // The answer is the context's own, written with the inbox's codec, in
@@ -173,7 +180,7 @@ pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
   let world = world(rig)
   start(world, "o2", 500)
   // Owed an answer, the refusal settles: it is the answer.
-  assert system.perform(world.system, ask("o2")) == Settled
+  assert listing.perform(world.system, ask("o2")) == Settled
   assert listing.parked(world.system) == []
   assert list.contains(recorded(world), #(
     system.id_of(ask("o2")),
@@ -196,15 +203,18 @@ pub fn an_ask_delivered_twice_writes_one_answer_test() {
   let world = world(rig)
   start(world, "o1", 30)
   start(world, "o2", 500)
-  let lost = with(world, places_lost)
-  // Each turn commits, its place is lost: delivered again, it answers
-  // as the first time and writes nothing more.
-  let assert StoreFailed(_) = system.perform(lost.system, ask("o1"))
-  let assert StoreFailed(_) = system.perform(lost.system, ask("o2"))
+  let lost = with(world, replies_lost)
+  // Each turn commits and its reply is lost: its place moved in that
+  // commit, so it is not delivered again, and writes nothing more.
+  let assert Retrying(work.Unknown(_), _) =
+    listing.perform(lost.system, ask("o1"))
+  let assert Retrying(work.Unknown(_), _) =
+    listing.perform(lost.system, ask("o2"))
   let before = holds_lines(world)
   assert list.length(before) == 2
-  assert system.perform(world.system, ask("o1")) == Settled
-  assert system.perform(world.system, ask("o2")) == Settled
+  assert !list.contains(listing.pending(world.system), ask("o1"))
+  assert listing.perform(world.system, ask("o1")) == Stale
+  assert listing.perform(world.system, ask("o2")) == Stale
   assert holds_lines(world) == before
   assert system.read(world.holds, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
@@ -266,24 +276,24 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
   start(world, "o1", 30)
   let crashing =
     with(world, fn(backend) {
-      Backend(..backend, turn: fn(name, partition, work) {
+      Backend(..backend, turn: fn(name, partition, entry, work) {
         case name == holds.name() {
           True -> Error(TurnCrashed("the holds crashed"))
-          False -> backend.turn(name, partition, work)
+          False -> backend.turn(name, partition, entry, work)
         }
       })
     })
-  let assert system.Retrying(..) = system.perform(crashing.system, ask("o1"))
+  let assert system.Retrying(..) = listing.perform(crashing.system, ask("o1"))
   memory.advance(world.clock, by: duration.minutes(1))
   let assert Parked(work.NotWritten(Crashed(_))) =
-    system.perform(crashing.system, ask("o1"))
+    listing.perform(crashing.system, ask("o1"))
   // Nothing was answered: the asker simply waits.
   assert holds_lines(world) == []
   assert system.read(world.orders, contract.partition("o1"))
     == Ok(orders.Waiting("a", 30))
   // A person retries it once the holds are well again.
   assert system.retry(world.system, ask("o1")) == Ok(Nil)
-  assert system.perform(world.system, ask("o1")) == Settled
+  assert listing.perform(world.system, ask("o1")) == Settled
   let assert [Line(message: Answer(came: contract.Answered(_), ..), ..)] =
     holds_lines(world)
   // And the answer flows to the asker.
@@ -297,16 +307,16 @@ pub fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over_test() {
   start(world, "o1", 30)
   let crashing =
     with(world, fn(backend) {
-      Backend(..backend, turn: fn(name, partition, work) {
+      Backend(..backend, turn: fn(name, partition, entry, work) {
         case name == holds.name() {
           True -> Error(TurnCrashed("the holds crashed"))
-          False -> backend.turn(name, partition, work)
+          False -> backend.turn(name, partition, entry, work)
         }
       })
     })
-  let assert system.Retrying(..) = system.perform(crashing.system, ask("o1"))
+  let assert system.Retrying(..) = listing.perform(crashing.system, ask("o1"))
   memory.advance(world.clock, by: duration.minutes(1))
-  let assert Parked(_) = system.perform(crashing.system, ask("o1"))
+  let assert Parked(_) = listing.perform(crashing.system, ask("o1"))
   // A person skips it: the holds answer, in the skip's transaction, that
   // it was passed over, by whom and why.
   let assert Ok(Nil) =
@@ -405,9 +415,9 @@ pub fn an_answer_reaches_the_asker_as_its_own_command_test() {
   use rig <- rig.each()
   let world = world(rig)
   start(world, "o1", 30)
-  assert system.perform(world.system, ask("o1")) == Settled
+  assert listing.perform(world.system, ask("o1")) == Settled
   assert listing.pending(world.system) == [answer(1)]
-  assert system.perform(world.system, answer(1)) == Settled
+  assert listing.perform(world.system, answer(1)) == Settled
   assert order(world, "o1") == orders.Held(30)
   // The order went on: its deadline is disarmed.
   let assert [backend.Timer(status: backend.Disarmed, ..)] =
@@ -428,11 +438,12 @@ pub fn an_answer_delivered_twice_applies_once_test() {
   use rig <- rig.each()
   let world = world(rig)
   start(world, "o1", 30)
-  assert system.perform(world.system, ask("o1")) == Settled
-  let lost = with(world, places_lost)
-  let assert StoreFailed(_) = system.perform(lost.system, answer(1))
+  assert listing.perform(world.system, ask("o1")) == Settled
+  let lost = with(world, replies_lost)
+  let assert Retrying(work.Unknown(_), _) =
+    listing.perform(lost.system, answer(1))
   let before = order_snapshot(world, "o1")
-  assert system.perform(world.system, answer(1)) == Settled
+  assert listing.perform(world.system, answer(1)) == Stale
   assert order_snapshot(world, "o1") == before
   assert list.length(before.recorded) == 2
   // The answer ran under the id derived from its line.
@@ -447,21 +458,26 @@ pub fn an_answer_delivered_twice_applies_once_test() {
 fn forge(world: World, partition: String, message: backend.Message) -> Nil {
   let cause = contract.id("forged-" <> partition)
   let assert Ok(_) =
-    world.backend.turn(holds.name(), contract.partition(partition), fn(_) {
-      #(
-        backend.Commit(
-          record: backend.Record(
-            cause,
-            "d",
-            WasApplied(""),
-            backend.Direct("a forger|it forges"),
+    world.backend.turn(
+      holds.name(),
+      contract.partition(partition),
+      backend.Entry(contract.id("forged"), backend.Unguarded),
+      fn(_) {
+        #(
+          backend.Commit(
+            record: backend.Record(
+              cause,
+              "d",
+              WasApplied(""),
+              backend.Direct("a forger|it forges"),
+            ),
+            lines: [Line(cause:, message:)],
+            timers: [],
           ),
-          lines: [Line(cause:, message:)],
-          timers: [],
-        ),
-        dynamic.nil(),
-      )
-    })
+          dynamic.nil(),
+        )
+      },
+    )
   Nil
 }
 
@@ -480,7 +496,7 @@ pub fn an_answer_to_an_ask_never_made_parks_test() {
       LineId(holds.name(), contract.partition("z"), 1),
     )
   assert listing.pending(world.system) == [forged]
-  assert system.perform(world.system, forged)
+  assert listing.perform(world.system, forged)
     == Parked(work.NoSuchAsk(ask_line("o9")))
   // An ask the order did write, answered from a partition it never asked.
   start(world, "o1", 30)
@@ -494,7 +510,7 @@ pub fn an_answer_to_an_ask_never_made_parks_test() {
       contract.name("orders"),
       LineId(holds.name(), contract.partition("y"), 1),
     )
-  assert system.perform(world.system, elsewhere)
+  assert listing.perform(world.system, elsewhere)
     == Parked(work.NoSuchAsk(ask_line("o1")))
   assert order(world, "o1") == orders.Waiting("a", 30)
 }
@@ -511,7 +527,7 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
       "give-up|o3",
       1,
     ))
-  assert system.perform(world.system, deadline) == Settled
+  assert listing.perform(world.system, deadline) == Settled
   assert order(world, "o3") == orders.GaveUp
   // The ask is still answered, and the answer arrives late.
   let _ = listing.settle(world.system)
@@ -541,9 +557,9 @@ pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
     )
     == Applied(holds.Done)
   start(world, "o1", 30)
-  assert system.perform(world.system, ask("o1")) == Settled
+  assert listing.perform(world.system, ask("o1")) == Settled
   let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
-    system.perform(world.system, answer(1))
+    listing.perform(world.system, answer(1))
   assert order(world, "o1") == orders.Waiting("a", 30)
   assert order(world, "elsewhere") == orders.New
 }

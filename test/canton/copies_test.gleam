@@ -1,11 +1,11 @@
 //// Two systems started from one plan on one backend stand for two copies
 //// of a service; and turns of one partition from many processes.
 ////
-//// Copies do not claim work: two copies may perform the same piece at
-//// once. Each piece still applies once, by the id its turn runs under; the
-//// cost is the second copy's turn, which finds that id recorded and runs
-//// no rules, an outside call performed twice, and a try that is not
-//// counted. The racing tests below pin all three.
+//// Copies divide the work by claims (see `driving_test`); a claim only
+//// divides it. Two copies that perform one piece at once (a claim lapsed
+//// under a slow copy) apply it once, by the id its turn runs under and
+//// the place its commit moves; the cost is an outside call performed
+//// twice, and a try that is not counted. The racing tests below pin it.
 
 import canton.{Applied}
 import canton/backend.{type Backend, Backend}
@@ -16,7 +16,7 @@ import canton/work.{type Work, Call, Deliver, LineId, Track}
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/set
 import gleam/string
 import gleam/time/duration
@@ -65,21 +65,24 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   send("c3", tabs.Add("t1", 5))
   send("c4", tabs.Add("t2", 6))
   send("c5", tabs.Add("t1", 7))
-  // Round after round, both copies see the same pending work and both
-  // perform all of it, in opposite orders: each piece settles once, on
-  // whichever copy came first, and is stale on the other.
+  // Round after round, the copies take disjoint work; each performs its
+  // own, then the other's: each piece settles once, on whichever copy came
+  // first, and is stale on the other.
   let rounds =
     list.map(list.repeat(Nil, 6), fn(_) {
-      let pending = listing.pending(one)
-      assert listing.pending(two) == pending
+      let mine = listing.pending(one)
+      let theirs = listing.pending(two)
+      assert set.intersection(set.from_list(mine), set.from_list(theirs))
+        == set.new()
       let firsts =
-        list.map(pending, fn(work) {
+        list.map(mine, fn(work) {
           let first = system.perform(one, work)
           assert system.perform(two, work) == Stale
           first
         })
-      list.each(list.reverse(pending), fn(work) {
+      list.each(list.reverse(theirs), fn(work) {
         let _ = system.perform(two, work)
+        let _ = system.perform(one, work)
         Nil
       })
       // Then timers come due.
@@ -203,29 +206,35 @@ fn held(hold: Hold, then: fn() -> a) -> a {
   }
 }
 
-/// `inner`, with every turn of `context` counted, and the first `advance`
-/// and the first `keep_track` held.
+/// Run `then`, held first by `hold` if there is one.
+fn maybe_held(hold: Option(Hold), then: fn() -> a) -> a {
+  case hold {
+    Some(hold) -> held(hold, then)
+    None -> then()
+  }
+}
+
+/// `inner`, with every turn of `context` counted, and the first read of
+/// a line and the first `keep_track` held.
 fn racing(
   inner: Backend,
   context: String,
   turns: Count,
-  advance: Hold,
-  keep_track: Hold,
+  line: Option(Hold),
+  keep_track: Option(Hold),
 ) -> Backend {
   Backend(
     ..inner,
-    turn: fn(name, partition, work) {
+    turn: fn(name, partition, entry, work) {
       case name == contract.name(context) {
         True -> count_up(turns)
         False -> 0
       }
-      inner.turn(name, partition, work)
+      inner.turn(name, partition, entry, work)
     },
-    advance: fn(reader, line) {
-      held(advance, fn() { inner.advance(reader, line) })
-    },
+    line: fn(id) { maybe_held(line, fn() { inner.line(id) }) },
     keep_track: fn(work, track) {
-      held(keep_track, fn() { inner.keep_track(work, track) })
+      maybe_held(keep_track, fn() { inner.keep_track(work, track) })
     },
   )
 }
@@ -252,9 +261,9 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   use rig <- rig.each()
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let turns = count_new()
-  let advance = hold()
+  let reading = hold()
   let backend =
-    racing(rig.backend(rig, clock), "counter", turns, advance, hold())
+    racing(rig.backend(rig, clock), "counter", turns, Some(reading), None)
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
@@ -282,11 +291,11 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
   assert list.contains(listing.pending(one), work)
-  // Copy one's turn commits and it is held before its place moves; copy
-  // two, seeing the same line next, delivers it too.
-  assert race(one, two, work, advance) == #(Settled, Settled)
-  // Two turns ran; the second found the line's id recorded and ran no
-  // rules: the counter saw 5 once.
+  // Copy one is held as it reads the line; copy two delivers it to the
+  // end; then copy one finds it no longer its reader's head, under the
+  // lock its turn takes, and runs nothing.
+  assert race(one, two, work, reading) == #(Stale, Settled)
+  // The counter saw 5 once.
   assert count_of(turns) == 2
   let assert Ok(counter) = system.get(two, counter_handle)
   assert system.read(counter, contract.partition("t1"))
@@ -324,8 +333,9 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
   let work = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   assert listing.pending(one) == [work]
   // Copy one is held inside the mailer; copy two, finding no result
-  // recorded, calls the mailer too, and its result applies.
-  assert race(one, two, work, performing) == #(Settled, Settled)
+  // recorded, calls the mailer too, and its result applies; copy one's
+  // result finds the call passed, and is dropped.
+  assert race(one, two, work, performing) == #(Stale, Settled)
   // The mailer was called twice; the result applied once, the second's.
   assert count_of(calls) == 2
   assert system.read(notices, contract.partition("n1"))
@@ -338,7 +348,13 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let keep_track = hold()
   let backend =
-    racing(rig.backend(rig, clock), "mirror", count_new(), hold(), keep_track)
+    racing(
+      rig.backend(rig, clock),
+      "mirror",
+      count_new(),
+      None,
+      Some(keep_track),
+    )
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
