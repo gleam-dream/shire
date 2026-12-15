@@ -12,7 +12,7 @@ import canton/system.{
   type Context, type System, NotParked, Parked, ParkedWork, Retrying, Settled,
   SkippedWork, Stale,
 }
-import canton/work.{type Work, Deliver, Fire, LineId, Listener, TimerId}
+import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dynamic
 import gleam/int
 import gleam/list
@@ -167,7 +167,7 @@ const world_max_attempts = 2
 /// `listener`. Each addition writes a tell, then a fact.
 fn fact(listener: String, tab: String, nth: Int) -> Work {
   Deliver(
-    Listener(contract.name(listener)),
+    contract.name(listener),
     LineId(contract.name("tabs"), contract.partition(tab), nth * 2),
   )
 }
@@ -175,7 +175,7 @@ fn fact(listener: String, tab: String, nth: Int) -> Work {
 fn heard_by(world: World, listener: String) -> List(Work) {
   list.filter(listing.pending(world.system), fn(work) {
     case work {
-      Deliver(Listener(name), _) -> name == contract.name(listener)
+      Deliver(name, _) -> name == contract.name(listener)
       _ -> False
     }
   })

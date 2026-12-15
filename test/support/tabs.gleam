@@ -31,6 +31,8 @@ pub type Command {
   Stray(tab: String, other: String)
   /// Disarms a timer whose command belongs to another partition.
   Unstray(tab: String, other: String)
+  /// Tells the ledger named `to` the entry given.
+  Copy(tab: String, to: String, entry: String)
 }
 
 pub type Change {
@@ -105,6 +107,7 @@ pub fn commands() -> Codec(Command) {
         Explode(tab) -> "explode|" <> tab
         Stray(tab, other) -> "stray|" <> tab <> "|" <> other
         Unstray(tab, other) -> "unstray|" <> tab <> "|" <> other
+        Copy(tab, to, entry) -> "copy|" <> tab <> "|" <> to <> "|" <> entry
       }
     },
     decode: fn(text) {
@@ -121,6 +124,7 @@ pub fn commands() -> Codec(Command) {
         ["explode", tab] -> Ok(Explode(tab))
         ["stray", tab, other] -> Ok(Stray(tab, other))
         ["unstray", tab, other] -> Ok(Unstray(tab, other))
+        ["copy", tab, to, entry] -> Ok(Copy(tab, to, entry))
         _ -> Error(DecodeError("not a command: " <> text))
       }
     },
@@ -189,6 +193,8 @@ pub fn decide(
     Stray(_, other) ->
       Accept([], [canton.arm(duration.minutes(1), Remind(other))])
     Unstray(_, other) -> Accept([], [canton.disarm(Remind(other))])
+    Copy(_, to, entry) ->
+      Accept([], [canton.tell(ledger.inbox_named(to), entry)])
   }
 }
 

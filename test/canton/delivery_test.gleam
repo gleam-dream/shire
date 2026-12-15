@@ -5,7 +5,7 @@ import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Retrying, Settled, Stale}
-import canton/work.{type Work, Deliver, LineId, Listener}
+import canton/work.{type Work, Deliver, LineId}
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
@@ -85,7 +85,7 @@ fn taken(world: World, tab: String) -> List(Int) {
 fn heard_by(work: List(Work), name: String) -> List(Work) {
   list.filter(work, fn(work) {
     case work {
-      Deliver(Listener(listener), _) -> listener == contract.name(name)
+      Deliver(listener, _) -> listener == contract.name(name)
       _ -> False
     }
   })
@@ -103,10 +103,10 @@ pub fn a_fact_reaches_every_listener_once_test() {
   // fact is offered to its listeners.
   let pending = listing.pending(world.system)
   assert heard_by(pending, "counter")
-    == [Deliver(Listener(contract.name("counter")), line("t1", 2))]
+    == [Deliver(contract.name("counter"), line("t1", 2))]
   assert heard_by(pending, "picky")
-    == [Deliver(Listener(contract.name("picky")), line("t1", 2))]
-  let work = Deliver(Listener(contract.name("counter")), line("t1", 2))
+    == [Deliver(contract.name("picky"), line("t1", 2))]
+  let work = Deliver(contract.name("counter"), line("t1", 2))
   assert system.perform(world.system, work) == Settled
   // Performed again, it is stale: nothing runs twice.
   assert system.perform(world.system, work) == Stale
@@ -147,7 +147,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   let assert Ok(second) = system.start(plan, on: backend)
   let assert Ok(late) = system.get(second, late_handle)
   assert heard_by(listing.pending(second), "late")
-    == [Deliver(Listener(contract.name("late")), line("t1", 2))]
+    == [Deliver(contract.name("late"), line("t1", 2))]
   let _ = listing.settle(second)
   assert system.read(late, contract.partition("t1")) == Ok([5, 6])
   // The first listeners heard each fact once.
@@ -209,7 +209,7 @@ pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {
   let assert Ok(tabs) = system.get(started, tabs_handle)
   assert system.send(tabs, contract.id("c1"), tabs.Open("t1")) == Applied
   assert system.send(tabs, contract.id("c2"), tabs.Add("t1", 5)) == Applied
-  let work = Deliver(Listener(contract.name("broken")), line("t1", 2))
+  let work = Deliver(contract.name("broken"), line("t1", 2))
   let assert Retrying(why: work.NotWritten(canton.Undecodable(_)), at: _) =
     system.perform(started, work)
   // Not offered again until the clock passes the pause.
@@ -225,7 +225,7 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
   let world = world()
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let work = Deliver(Listener(contract.name("picky")), line("t1", 2))
+  let work = Deliver(contract.name("picky"), line("t1", 2))
   let derived = system.id_of(work)
   // Whatever text a caller picks, even the text that names the derived
   // id, its id is another id: `contract.id` builds only a caller's.

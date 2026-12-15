@@ -15,10 +15,10 @@ fn down() -> system.System {
   let backend =
     Backend(
       ..inner,
-      heads: fn(_, _, _, _) { Error(failure) },
+      heads: fn(_, _) { Error(failure) },
       due: fn(_, _) { Error(failure) },
       set_aside: fn() { Error(failure) },
-      scan: fn(_, _) { Error(failure) },
+      unread: fn(_, _) { Error(failure) },
     )
   start(backend)
 }

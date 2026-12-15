@@ -1,16 +1,15 @@
 //// The memory backend through the port, with no context above it.
 
 import canton/backend.{
-  type Ending, type Filter, type Session, Arm, Armed, Commit, Disarm, Disarmed,
-  Facts, Fired, Line, Record, Rollback, Tell, Tells, Timer, TurnCrashed,
-  WasApplied, WasRefused,
+  type Ending, type Reading, type Session, Arm, Armed, Commit, Disarm, Disarmed,
+  Fired, Line, Reading, Record, Rollback, Tell, Timer, TurnCrashed, WasApplied,
+  WasRefused,
 }
 import canton/contract
 import canton/memory
 import canton/storage.{For, Whole}
 import canton/work.{
-  type LineId, type Reader, Deliver, Fire, LineId, Listener, Open, Parked,
-  Teller, TimerId, Track,
+  type LineId, Deliver, Fire, LineId, Open, Parked, TimerId, Track,
 }
 import gleam/dict
 import gleam/dynamic
@@ -237,9 +236,17 @@ fn line_id(partition: String, seq: Int) -> LineId {
   LineId(of: tabs(), partition: contract.partition(partition), seq:)
 }
 
-fn heads(backend: backend.Backend, reader: Reader, filter: Filter) {
-  let assert Ok(heads) = backend.heads(reader, tabs(), None, filter)
+fn heads(backend: backend.Backend, reading: Reading) {
+  let assert Ok(heads) = backend.heads(reading, None)
   list.map(heads, fn(head: backend.Head) { #(head.line.id, head.track) })
+}
+
+fn reading(reader: String, kinds: List(#(String, Int))) -> Reading {
+  Reading(reader: contract.name(reader), source: tabs(), kinds:)
+}
+
+fn tell(to: String, body: String) -> backend.Message {
+  Tell(to: contract.name(to), version: 1, partition: t1(), body:)
 }
 
 pub fn lines_are_numbered_in_their_partition_in_commit_order_test() {
@@ -247,17 +254,19 @@ pub fn lines_are_numbered_in_their_partition_in_commit_order_test() {
   commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
   commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
   commit_lines(backend, t1(), "c3", [fact("a", "4")])
-  let assert Ok(scanned) = backend.scan(tabs(), Facts([#("a", 1), #("b", 1)]))
-  assert list.map(scanned, fn(line) {
-      let assert backend.Fact(body:, ..) = line.message
-      #(line.id, body)
+  let x = reading("x", [#("a", 1), #("b", 1)])
+  let read = fn() {
+    let assert Ok(heads) = backend.heads(x, None)
+    list.map(heads, fn(head: backend.Head) {
+      let assert backend.Fact(body:, ..) = head.line.message
+      #(head.line.id, body)
     })
-    == [
-      #(line_id("t1", 1), "1"),
-      #(line_id("t1", 2), "2"),
-      #(line_id("t1", 3), "4"),
-      #(line_id("t2", 1), "3"),
-    ]
+  }
+  assert read() == [#(line_id("t1", 1), "1"), #(line_id("t2", 1), "3")]
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 1))
+  assert read() == [#(line_id("t1", 2), "2"), #(line_id("t2", 1), "3")]
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 2))
+  assert read() == [#(line_id("t1", 3), "4"), #(line_id("t2", 1), "3")]
 }
 
 pub fn a_reader_reads_from_its_own_place_and_never_moves_back_test() {
@@ -265,27 +274,48 @@ pub fn a_reader_reads_from_its_own_place_and_never_moves_back_test() {
   commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
   commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
   commit_lines(backend, t1(), "c3", [fact("a", "4")])
-  let only_a = Facts([#("a", 1)])
-  let x = Listener(contract.name("x"))
-  let y = Listener(contract.name("y"))
-  assert heads(backend, x, only_a)
+  let x = reading("x", [#("a", 1)])
+  let y = reading("y", [#("a", 1)])
+  assert heads(backend, x)
     == [#(line_id("t1", 1), None), #(line_id("t2", 1), None)]
-  let assert Ok(Nil) = backend.advance(x, line_id("t1", 1))
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 1))
   // Line 2 is of a kind `x` does not read: its next is line 3.
-  assert heads(backend, x, only_a)
+  assert heads(backend, x)
     == [#(line_id("t1", 3), None), #(line_id("t2", 1), None)]
   // A place does not move back.
-  let assert Ok(Nil) = backend.advance(x, line_id("t1", 3))
-  let assert Ok(Nil) = backend.advance(x, line_id("t1", 1))
-  assert heads(backend, x, only_a) == [#(line_id("t2", 1), None)]
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 3))
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 1))
+  assert heads(backend, x) == [#(line_id("t2", 1), None)]
   // Another reader keeps its own place, from the beginning.
-  assert heads(backend, y, only_a)
+  assert heads(backend, y)
     == [#(line_id("t1", 1), None), #(line_id("t2", 1), None)]
   // One partition only.
-  let assert Ok([head]) =
-    backend.heads(y, tabs(), Some(contract.partition("t2")), only_a)
+  let assert Ok([head]) = backend.heads(y, Some(contract.partition("t2")))
   assert head.line.id == line_id("t2", 1)
-  assert heads(backend, Teller, Tells) == []
+  // A reader that hears no fact kind reads none of them.
+  assert heads(backend, reading("z", [])) == []
+}
+
+pub fn a_reader_reads_the_lines_addressed_to_it_and_no_others_test() {
+  let backend = memory.backend(memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [
+    tell("x", "1"),
+    fact("a", "2"),
+    tell("y", "3"),
+    tell("x", "4"),
+    tell("nowhere", "5"),
+  ])
+  assert heads(backend, reading("x", [])) == [#(line_id("t1", 1), None)]
+  assert heads(backend, reading("y", [])) == [#(line_id("t1", 3), None)]
+  assert heads(backend, reading("y", [#("a", 1)]))
+    == [#(line_id("t1", 2), None)]
+  let assert Ok(Nil) = backend.advance(contract.name("x"), line_id("t1", 1))
+  assert heads(backend, reading("x", [])) == [#(line_id("t1", 4), None)]
+  // Lines addressed to a context none of those given: nobody of them
+  // reads it.
+  let assert Ok(unread) =
+    backend.unread(tabs(), [contract.name("x"), contract.name("y")])
+  assert list.map(unread, fn(line) { line.id }) == [line_id("t1", 5)]
 }
 
 pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
@@ -327,7 +357,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
 
 pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   let backend = memory.backend(memory.clock(at: start()))
-  let one = Deliver(Teller, line_id("t1", 1))
+  let one = Deliver(contract.name("x"), line_id("t1", 1))
   let two = Fire(TimerId(tabs(), t1(), "k", 1))
   let open = Track(1, 1, Some(start()), Some(work.Conflict), Open)
   let parked =

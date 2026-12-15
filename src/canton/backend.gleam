@@ -45,10 +45,9 @@
 //// so a second copy passes over that work instead of waiting on it.
 
 import canton/contract.{type Id, type Name, type Partition}
-import canton/work.{
-  type LineId, type Reader, type TimerId, type Track, type Work,
-}
+import canton/work.{type LineId, type TimerId, type Track, type Work}
 import gleam/dynamic.{type Dynamic}
+import gleam/list
 import gleam/option.{type Option}
 import gleam/time/timestamp.{type Timestamp}
 
@@ -75,19 +74,23 @@ pub type Backend {
     /// The native handle for a query of a partition: it reads what is
     /// committed, takes no lock, and cannot write.
     query: fn(Name, Partition) -> Dynamic,
-    /// For each partition of `source` (or only the partition given), the
-    /// first line at or after `reader`'s place there that `filter` keeps,
-    /// with what is recorded of its delivery to `reader`; in the order of
-    /// the partitions' keys. A reader with no place in a partition starts
-    /// at its first line. A read of what is committed.
+    /// For each partition of the reading's source (or only the partition
+    /// given), the first line at or after the reader's place there that
+    /// the reader reads (`reads`), with what is recorded of its delivery to
+    /// the reader; in the order of the partitions' keys. A reader with no
+    /// place in a partition starts at its first line. A read of what is
+    /// committed.
     ///
     /// Postgres: one query, `SELECT DISTINCT ON (o.partition) ... FROM
-    /// outbox o LEFT JOIN places p ... LEFT JOIN tracks t ... WHERE
-    /// o.context = $source AND o.seq >= coalesce(p.next, 1) AND <filter>
-    /// ORDER BY o.partition, o.seq`.
-    heads: fn(Reader, Name, Option(Partition), Filter) ->
-      Result(List(Head), Failure),
-    /// Move `reader`'s place in the line's partition past the line, never
+    /// outbox o LEFT JOIN places p ON (p.reader, p.context, p.partition) =
+    /// ($reader, o.context, o.partition) LEFT JOIN tracks t ... WHERE
+    /// o.context = $source AND o.seq >= coalesce(p.next, 1) AND ((o.kind =
+    /// 'fact' AND (o.fact_kind, o.version) IN <kinds>) OR (o.kind IN
+    /// ('tell', 'ask', 'answer') AND o.addressee = $reader)) ORDER BY
+    /// o.partition, o.seq`.
+    heads: fn(Reading, Option(Partition)) -> Result(List(Head), Failure),
+    /// Move the place of the context `reader` in the line's source
+    /// partition past the line, never
     /// back: the lines it passes are not offered to `reader` again. Its
     /// own transaction, after the receiver's turn committed.
     ///
@@ -96,7 +99,7 @@ pub type Backend {
     /// first claims the place's row (`FOR UPDATE SKIP LOCKED`) in this
     /// transaction and holds it across the delivery, so two copies do not
     /// deliver one partition's lines to one reader at once.
-    advance: fn(Reader, LineId) -> Result(Nil, Failure),
+    advance: fn(Name, LineId) -> Result(Nil, Failure),
     /// The armed timers of every partition of `context` due at or before
     /// `at`, with what is recorded of their firing, the earliest due first.
     /// A read of what is committed.
@@ -128,12 +131,14 @@ pub type Backend {
     /// Postgres: `SELECT ... FROM tracks WHERE status <> 'open' ORDER BY
     /// recorded_at`.
     set_aside: fn() -> Result(List(#(Work, Track)), Failure),
-    /// Every line of `source` that `filter` keeps, whatever any reader's
-    /// place, in the order of the partitions' keys and then of the lines.
+    /// Every line of `source` that none of the contexts `readers` reads
+    /// and that is addressed to a context (`unread_by`), whatever any
+    /// place: in the order of the partitions' keys and then of the lines.
     ///
-    /// Postgres: `SELECT ... FROM outbox WHERE context = $1 AND <filter>
-    /// ORDER BY partition, seq`.
-    scan: fn(Name, Filter) -> Result(List(Stored), Failure),
+    /// Postgres: `SELECT ... FROM outbox WHERE context = $1 AND kind IN
+    /// ('tell', 'ask', 'answer', 'call') AND (addressee IS NULL OR NOT
+    /// addressee = ANY($2)) ORDER BY partition, seq`.
+    unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
   )
 }
 
@@ -189,14 +194,10 @@ pub type Head {
   Head(line: Stored, track: Option(Track))
 }
 
-/// Which lines a reader reads.
-pub type Filter {
-  /// Facts of these kinds, each at its version.
-  Facts(kinds: List(#(String, Int)))
-  /// Tells, to any context.
-  Tells
-  /// Asks, answers and calls: the lines no reader delivers yet.
-  Unrouted
+/// What one context reads of one source context: the facts of the kinds
+/// it hears, each at its version, and the lines addressed to it.
+pub type Reading {
+  Reading(reader: Name, source: Name, kinds: List(#(String, Int)))
 }
 
 /// What a line carries and where it goes. Bodies are written with their
@@ -214,14 +215,24 @@ pub type Message {
   Call(outside: String, body: String)
 }
 
-/// Whether `filter` keeps a message.
-pub fn keeps(filter: Filter, message: Message) -> Bool {
-  case filter, message {
-    Facts(kinds), Fact(kind:, version:, ..) ->
-      kinds_contain(kinds, kind, version)
-    Tells, Tell(..) -> True
-    Unrouted, Ask(..) | Unrouted, Answer(..) | Unrouted, Call(..) -> True
-    _, _ -> False
+/// Whether a reading reads a message of its source: a fact of a kind it
+/// hears, or a tell addressed to its reader.
+pub fn reads(reading: Reading, message: Message) -> Bool {
+  case message {
+    Fact(kind:, version:, ..) -> kinds_contain(reading.kinds, kind, version)
+    Tell(to:, ..) -> to == reading.reader
+    Ask(..) | Answer(..) | Call(..) -> False
+  }
+}
+
+/// Whether a message is one that none of the contexts `readers` can read,
+/// though it is meant for a context: a tell addressed to another context.
+/// Asks, answers and calls are not routed yet, so none of them is read.
+pub fn unread_by(readers: List(Name), message: Message) -> Bool {
+  case message {
+    Fact(..) -> False
+    Tell(to:, ..) -> !list.contains(readers, to)
+    Ask(..) | Answer(..) | Call(..) -> True
   }
 }
 

@@ -27,7 +27,7 @@ import canton.{
   Refused, Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{
-  type Backend, type Due, type Failure, type Head, Facts, Head, Tells,
+  type Backend, type Due, type Failure, type Head, type Reading, Head, Reading,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/internal/rules.{type Rules, OnFact}
@@ -35,7 +35,7 @@ import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
   type LineId, type TimerId, type Track, type Why, type Work, Deliver, Fire,
-  Listener, NoSuchContext, Teller, TimerId, Track,
+  TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -476,19 +476,9 @@ pub type StoreError {
 @internal
 pub fn id_of(work: Work) -> Id {
   case work {
-    Deliver(Listener(name), line) ->
+    Deliver(reader, line) ->
       contract.delivery_id(
-        reader: name,
-        of: line.of,
-        partition: line.partition,
-        seq: line.seq,
-      )
-    // The relay of tells reads as the context it delivers to: not known
-    // here, so the relay's own name stands for it until each context reads
-    // its own tells.
-    Deliver(Teller, line) ->
-      contract.delivery_id(
-        reader: contract.name(""),
+        reader:,
         of: line.of,
         partition: line.partition,
         seq: line.seq,
@@ -503,23 +493,17 @@ pub fn id_of(work: Work) -> Id {
 /// except what is parked or waits for the clock.
 pub fn pending(system: System) -> Result(List(Work), StoreError) {
   let now = system.backend.now()
-  let heads = fn(reader, source, filter) {
-    system.backend.heads(reader, source, None, filter)
-    |> result.map(fn(heads) {
-      list.filter(heads, fn(head: Head) { offered(head.track, now) })
-      |> list.map(fn(head: Head) { Deliver(reader, head.line.id) })
-    })
-  }
   {
-    use facts <- result.try(
-      every(system.members, fn(member) {
-        every(owners(member), fn(owner) {
-          heads(Listener(member.name), owner, Facts(kinds(member, owner)))
+    use lines <- result.try(
+      every(system.members, fn(reader) {
+        every(system.members, fn(source) {
+          system.backend.heads(reading(reader, source.name), None)
+          |> result.map(fn(heads) {
+            list.filter(heads, fn(head: Head) { offered(head.track, now) })
+            |> list.map(fn(head: Head) { Deliver(reader.name, head.line.id) })
+          })
         })
       }),
-    )
-    use tells <- result.try(
-      every(system.members, fn(member) { heads(Teller, member.name, Tells) }),
     )
     use timers <- result.map(
       every(system.members, fn(member) {
@@ -530,9 +514,15 @@ pub fn pending(system: System) -> Result(List(Work), StoreError) {
         })
       }),
     )
-    list.flatten([facts, tells, timers])
+    list.append(lines, timers)
   }
   |> result.map_error(store_error)
+}
+
+/// What a member reads of the context `source`: the facts of the kinds it
+/// hears and the lines addressed to it.
+fn reading(reader: Member, source: Name) -> Reading {
+  Reading(reader: reader.name, source:, kinds: kinds(reader, source))
 }
 
 /// `each` of every item, in order, until one fails.
@@ -541,11 +531,6 @@ fn every(
   each: fn(a) -> Result(List(b), e),
 ) -> Result(List(b), e) {
   list.try_map(items, each) |> result.map(list.flatten)
-}
-
-/// The owners a member hears facts of, each once.
-fn owners(member: Member) -> List(Name) {
-  list.map(member.heard, fn(heard) { heard.owner }) |> list.unique
 }
 
 /// The kinds and versions of `owner`'s facts a member hears.
@@ -573,61 +558,32 @@ fn offered(track: Option(Track), now: Timestamp) -> Bool {
 pub fn perform(system: System, work: Work) -> Done {
   let now = system.backend.now()
   case work {
-    Deliver(Listener(name) as reader, line) -> {
-      use member <- found(member(system, name))
-      let kinds = kinds(member, line.of)
-      use <- bool.guard(kinds == [], Stale)
+    Deliver(reader, line) -> {
+      use member <- found(member(system, reader))
       let heads =
-        system.backend.heads(
-          reader,
-          line.of,
-          Some(line.partition),
-          Facts(kinds),
-        )
+        system.backend.heads(reading(member, line.of), Some(line.partition))
       case heads {
         Error(failure) -> store_failed(failure)
         Ok([Head(line: stored, track:)]) if stored.id == line -> {
           use <- bool.guard(!offered(track, now), Stale)
-          case stored.message {
-            backend.Fact(of:, kind:, version:, body:, ..) -> {
-              let answer =
-                member.hear(
-                  system.backend,
-                  id_of(work),
-                  Heard(of, kind, version),
-                  body,
-                )
+          let answer = case stored.message {
+            backend.Fact(of:, kind:, version:, body:, ..) ->
+              Ok(member.hear(
+                system.backend,
+                id_of(work),
+                Heard(of, kind, version),
+                body,
+              ))
+            backend.Tell(version:, body:, ..) ->
+              Ok(member.take(system.backend, id_of(work), version, body))
+            _ -> Error(Nil)
+          }
+          case answer {
+            Error(Nil) -> Stale
+            Ok(answer) ->
               conclude(system, work, track, answer, fn() {
                 system.backend.advance(reader, line)
               })
-            }
-            _ -> Stale
-          }
-        }
-        Ok(_) -> Stale
-      }
-    }
-    Deliver(Teller, line) -> {
-      use _source <- found(member(system, line.of))
-      let heads =
-        system.backend.heads(Teller, line.of, Some(line.partition), Tells)
-      case heads {
-        Error(failure) -> store_failed(failure)
-        Ok([Head(line: stored, track:)]) if stored.id == line -> {
-          use <- bool.guard(!offered(track, now), Stale)
-          case stored.message {
-            backend.Tell(to:, version:, body:, ..) ->
-              case member(system, to) {
-                Error(Nil) -> park(system, work, track, NoSuchContext(to))
-                Ok(target) -> {
-                  let answer =
-                    target.take(system.backend, id_of(work), version, body)
-                  conclude(system, work, track, answer, fn() {
-                    system.backend.advance(Teller, line)
-                  })
-                }
-              }
-            _ -> Stale
           }
         }
         Ok(_) -> Stale
@@ -852,8 +808,7 @@ fn set_aside(system: System) -> Result(List(#(Work, Track)), StoreError) {
 /// Whether a piece of work belongs to one of this system's contexts.
 fn is_of(system: System, work: Work) -> Bool {
   let name = case work {
-    Deliver(Listener(name), _) -> name
-    Deliver(Teller, line) -> line.of
+    Deliver(reader, _) -> reader
     Fire(timer) -> timer.of
   }
   result.is_ok(member(system, name))
@@ -909,35 +864,38 @@ fn parked_track(
   }
 }
 
-/// An outbox line this system writes but does not deliver yet: asks,
-/// their answers and outside calls are not routed.
+/// An outbox line of this system's contexts that nobody reads.
 pub type Unrouted {
-  /// An ask of the context `to`.
+  /// A tell addressed to `to`, which is not in the system: no context
+  /// reads it, so it holds nothing back.
+  TellUnread(line: LineId, to: Name)
+  /// An ask of the context `to`: asks are not routed yet.
   AskNotRouted(line: LineId, to: Name)
-  /// An answer for the context `to`.
+  /// An answer for the context `to`: answers are not routed yet.
   AnswerNotRouted(line: LineId, to: Name)
-  /// A call of the outside system `outside`.
+  /// A call of the outside system `outside`: calls are not made yet.
   CallNotMade(line: LineId, outside: String)
 }
 
-/// Every line of this system's contexts that waits for routing that does
-/// not exist yet, by context in the order they were added, then by
-/// partition and line. None of them is ever in `pending`.
+/// Every line of this system's contexts that nobody reads, by context in
+/// the order they were added, then by partition and line. None of them is
+/// ever in `pending`.
 pub fn unrouted(system: System) -> Result(List(Unrouted), StoreError) {
-  list.try_map(system.members, fn(member) {
-    system.backend.scan(member.name, backend.Unrouted)
+  let readers = list.map(system.members, fn(member) { member.name })
+  every(system.members, fn(member) {
+    system.backend.unread(member.name, readers)
     |> result.map(
       list.filter_map(_, fn(stored) {
         case stored.message {
+          backend.Tell(to:, ..) -> Ok(TellUnread(stored.id, to))
           backend.Ask(to:, ..) -> Ok(AskNotRouted(stored.id, to))
           backend.Answer(to:, ..) -> Ok(AnswerNotRouted(stored.id, to))
           backend.Call(outside:, ..) -> Ok(CallNotMade(stored.id, outside))
-          _ -> Error(Nil)
+          backend.Fact(..) -> Error(Nil)
         }
       }),
     )
   })
-  |> result.map(list.flatten)
   |> result.map_error(store_error)
 }
 

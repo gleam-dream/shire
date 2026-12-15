@@ -10,20 +10,12 @@ import gleam/time/timestamp.{type Timestamp}
 
 /// One piece of work.
 pub type Work {
-  /// Deliver the outbox line `line` to `reader`.
-  Deliver(reader: Reader, line: LineId)
+  /// Deliver the outbox line `line` to the context `reader`, which reads
+  /// it: a fact it hears, or a line addressed to it. Each context keeps its
+  /// own place in each source partition, and reads its lines in order.
+  Deliver(reader: Name, line: LineId)
   /// Fire the timer `timer` in its partition.
   Fire(timer: TimerId)
-}
-
-/// Who reads a context's outbox, keeping its own place in each of the
-/// context's partitions.
-pub type Reader {
-  /// The context `name`, which hears facts of the line's context.
-  Listener(name: Name)
-  /// The relay of tells, which delivers each tell to the context it
-  /// addresses.
-  Teller
 }
 
 /// An outbox line: the `seq`th line written in `partition` of `of`,
@@ -53,8 +45,6 @@ pub type Why {
   NotWritten(why: canton.NotWritten)
   /// The receiver may or may not have written it.
   Unknown(reason: String)
-  /// A tell addresses a context that is not in the system.
-  NoSuchContext(name: Name)
 }
 
 /// What is recorded of the tries of one piece of work.

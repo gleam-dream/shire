@@ -5,16 +5,16 @@
 
 import canton.{type Decider}
 import canton/backend.{
-  type Backend, type Due, type Ending, type Failure, type Filter, type Head,
-  type Line, type Record, type Session, type Stored, type Timer,
+  type Backend, type Due, type Ending, type Failure, type Head, type Line,
+  type Reading, type Record, type Session, type Stored, type Timer,
   type TimerChange, Armed, Backend, Commit, Disarmed, Due, Fired, Head, Rollback,
   Session, StoreDown, Stored, Timer, TurnCrashed,
 }
 import canton/contract.{type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/work.{
-  type LineId, type Reader, type TimerId, type Track, type Work, Deliver, Fire,
-  LineId, Open, TimerId,
+  type LineId, type TimerId, type Track, type Work, Deliver, Fire, LineId, Open,
+  TimerId,
 }
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -80,16 +80,14 @@ pub fn backend(clock: Clock) -> Backend {
     query: fn(context, partition) {
       to_dynamic(MemoryTurn(keeper, context, partition, None))
     },
-    heads: fn(reader, source, partition, filter) {
-      ask(keeper, Heads(reader, source, partition, filter, _))
-    },
+    heads: fn(reading, partition) { ask(keeper, Heads(reading, partition, _)) },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
     due: fn(context, at) { ask(keeper, DueAt(context, at, _)) },
     spend: fn(timer) { ask(keeper, Spend(timer, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
     set_aside: fn() { ask(keeper, SetAside) },
-    scan: fn(source, filter) { ask(keeper, Scan(source, filter, _)) },
+    unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
   )
 }
 
@@ -294,8 +292,9 @@ type State {
     kept: Dict(Key, Kept),
     held: Dict(Key, Held),
     next_tx: Int,
-    /// Each reader's next line, per partition of a context.
-    places: Dict(#(Reader, Name, Partition), Int),
+    /// Each reading context's next line, per source partition: by reader,
+    /// source context and partition.
+    places: Dict(#(Name, Name, Partition), Int),
     /// What is recorded of each piece of work, with when it was recorded.
     tracks: Dict(Work, #(Int, Track)),
     /// How many tracks were recorded: the order of `set_aside`.
@@ -318,19 +317,17 @@ type Message {
   Get(key: Key, reply: Subject(Option(Kept)))
   TimerRow(key: Key, timer: String, reply: Subject(Option(Timer)))
   Heads(
-    reader: Reader,
-    source: Name,
+    reading: Reading,
     partition: Option(Partition),
-    filter: Filter,
     reply: Subject(List(Head)),
   )
-  Advance(reader: Reader, line: LineId, reply: Subject(Nil))
+  Advance(reader: Name, line: LineId, reply: Subject(Nil))
   DueAt(context: Name, at: Timestamp, reply: Subject(List(Due)))
   Spend(timer: TimerId, reply: Subject(Nil))
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
   SetAside(reply: Subject(List(#(Work, Track))))
-  Scan(source: Name, filter: Filter, reply: Subject(List(Stored)))
+  Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
   Down(process.Down)
 }
 
@@ -445,20 +442,21 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       )
       actor.continue(state)
     }
-    Heads(reader, source, partition, filter, reply) -> {
+    Heads(reading, partition, reply) -> {
       let heads =
-        partitions_of(state, source, partition)
+        partitions_of(state, reading.source, partition)
         |> list.filter_map(fn(one) {
           let #(partition, kept) = one
           let place =
-            dict.get(state.places, #(reader, source, partition))
+            dict.get(state.places, #(reading.reader, reading.source, partition))
             |> result.unwrap(1)
           list.reverse(kept.lines)
           |> list.find(fn(line) {
-            line.id.seq >= place && backend.keeps(filter, line.message)
+            line.id.seq >= place && backend.reads(reading, line.message)
           })
           |> result.map(fn(line) {
-            Head(line:, track: track_of(state, Deliver(reader, line.id)))
+            let work = Deliver(reading.reader, line.id)
+            Head(line:, track: track_of(state, work))
           })
         })
       process.send(reply, heads)
@@ -536,11 +534,11 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    Scan(source, filter, reply) -> {
+    Unread(source, readers, reply) -> {
       partitions_of(state, source, None)
       |> list.flat_map(fn(one) {
         list.reverse({ one.1 }.lines)
-        |> list.filter(fn(line) { backend.keeps(filter, line.message) })
+        |> list.filter(fn(line) { backend.unread_by(readers, line.message) })
       })
       |> process.send(reply, _)
       actor.continue(state)
