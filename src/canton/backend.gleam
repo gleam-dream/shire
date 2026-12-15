@@ -207,11 +207,13 @@ pub type Backend {
     /// Record what is known of the tries of a piece of work, replacing
     /// what was, and schedule it so: while open, it is offered again from
     /// its `retry_at`; parked, not until a person retries it. Its claim is
-    /// let go. Its own transaction.
+    /// let go. Its own transaction. Only while the work still waits at
+    /// its place (its line the place's head, or its timer instance armed):
+    /// work passed over, delivered or fired meanwhile keeps its track.
     ///
-    /// Postgres: `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE`, and
-    /// the place (while the work's line is its head) or the timer row
-    /// (while the instance is armed) updated, in one statement.
+    /// Postgres: the place or the timer row updated, and the track written
+    /// with `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE` only if
+    /// that update found the row, in one statement.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the

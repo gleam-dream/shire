@@ -11,6 +11,7 @@
 //// The default run takes `seeds()` seeds per scenario. Set the variable
 //// `CANTON_SEEDS` to run more: `CANTON_SEEDS=5000 gleam test`.
 
+import canton
 import canton/backend.{type Backend}
 import canton/contract.{type Partition}
 import canton/memory
@@ -313,6 +314,8 @@ pub fn checkout_scenario(backend: Backend) {
     #("o4", "acc2", 12, 10, True),
     #("o5", "acc2", 10, 60, True),
     #("o6", "acc2", 3, 5, False),
+    // Its hold request crashes until a person passes it over.
+    #("o7", "frozen", 2, 10, False),
   ]
   let script =
     list.flatten([
@@ -347,6 +350,13 @@ pub fn checkout_scenario(backend: Backend) {
         ]
       }),
       [simulation.advance(by: duration.minutes(3))],
+      // A person passes over what is parked by then: the frozen
+      // account's hold request, owed an answer, or a refused confirmation.
+      [
+        simulation.advance(by: duration.minutes(1)),
+        simulation.skip_parked(by: "ana", because: "the account is frozen"),
+        simulation.skip_parked(by: "ana", because: "the account is frozen"),
+      ],
     ])
   let runs = states(out)
   let accounts_view = states(held)
@@ -419,8 +429,9 @@ pub fn checkout_scenario(backend: Backend) {
     )
     |> simulation.expect_parked(fn(parked) {
       case parked.work, parked.why {
-        work.Deliver(reader, _), work.Refused(_) ->
-          reader == contract.name("holds")
+        work.Deliver(reader, _), work.Refused(_)
+        | work.Deliver(reader, _), work.NotWritten(canton.Crashed(_))
+        -> reader == contract.name("holds")
         _, _ -> False
       }
     })

@@ -2164,27 +2164,30 @@ fn track(store: Store, work: Work) -> Result(Option(Track), Failure) {
 }
 
 /// Record a track, replacing what was. The table is named `{tracks}`.
-fn record_track(work: Work, track: Track) -> #(String, List(pog.Value)) {
+/// The statement that writes the track of `work`, if `when` (a `WHERE`
+/// clause, or nothing) holds.
+fn record_track(
+  work: Work,
+  track: Track,
+  when when: String,
+) -> #(String, List(pog.Value)) {
   let #(status, detail) = status_to(track.status)
-  #(
-    "INSERT INTO {tracks} AS t
+  #("INSERT INTO {tracks} AS t
   (work, tries, counted, retry_at, last, status, detail, recorded_at, recorded)
-VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), nextval('{order}'))
+SELECT $1, $2, $3, $4, $5, $6, $7, clock_timestamp(), nextval('{order}')" <> when <> "
 ON CONFLICT (work) DO UPDATE SET
   tries = excluded.tries, counted = excluded.counted,
   retry_at = excluded.retry_at, last = excluded.last, status = excluded.status,
   detail = excluded.detail, recorded_at = excluded.recorded_at,
-  recorded = excluded.recorded",
-    [
-      pog.text(work_key(work)),
-      pog.int(track.tries),
-      pog.int(track.counted),
-      pog.nullable(pog.timestamp, track.retry_at),
-      pog.nullable(pog.text, option.map(track.last, why_text)),
-      pog.text(status),
-      pog.text(detail),
-    ],
-  )
+  recorded = excluded.recorded", [
+    pog.text(work_key(work)),
+    pog.int(track.tries),
+    pog.int(track.counted),
+    pog.nullable(pog.timestamp, track.retry_at),
+    pog.nullable(pog.text, option.map(track.last, why_text)),
+    pog.text(status),
+    pog.text(detail),
+  ])
 }
 
 fn keep_track(
@@ -2197,7 +2200,9 @@ fn keep_track(
     work.Open -> #(track.retry_at, False)
     _ -> #(None, True)
   }
-  let #(recorded, values) = record_track(work, track) |> with_order(schema)
+  let #(recorded, values) =
+    record_track(work, track, when: " WHERE EXISTS (SELECT 1 FROM scheduled)")
+    |> with_order(schema)
   let count = list.length(values)
   let at = fn(i) { "$" <> int.to_string(count + i) }
   let #(scheduled, more) = case work {
@@ -2212,7 +2217,8 @@ WHERE source = "
         <> " AND partition = "
         <> at(4)
         <> " AND head = "
-        <> at(5),
+        <> at(5)
+        <> " RETURNING 1",
       [
         pog.text(contract.name_text(line.of)),
         pog.text(contract.partition_text(line.partition)),
@@ -2231,7 +2237,7 @@ WHERE partition = "
         <> at(4)
         <> " AND generation = "
         <> at(5)
-        <> " AND status = 'armed'",
+        <> " AND status = 'armed' RETURNING 1",
       [
         pog.text(contract.partition_text(timer.partition)),
         pog.text(timer.command),
@@ -2239,6 +2245,8 @@ WHERE partition = "
       ],
     )
   }
+  // Work that no longer waits at its place (passed over, delivered,
+  // fired) keeps the track it has.
   #(
     "WITH scheduled AS (" <> scheduled <> ") " <> recorded,
     list.flatten([
@@ -2292,7 +2300,7 @@ fn pass_over(
         None -> Ok(Nil)
         Some(owed) -> write_owed(store, conn, owed)
       })
-      record_track(work, track)
+      record_track(work, track, when: "")
       |> with_order(store.schema)
       |> query_in(store.schema)
       |> pog.execute(conn)

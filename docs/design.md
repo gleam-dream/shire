@@ -335,6 +335,9 @@ crashes), options that make no sense.
 
 - A person's skip moves the place (or spends the timer), writes the answer
   owed to an asker, and records who and why, in one transaction.
+- A track is written only while its work waits at its place: a copy whose
+  turn failed never undoes a skip, a delivery or a firing that another
+  made meanwhile.
 - A listing never hides a store failure behind an empty list.
 - **Copies.** Any number of copies of a system may run on one backend.
   `pending` claims what it offers, a place or a timer, for this copy until

@@ -163,6 +163,9 @@ pub fn decide(
 ) -> Decision(Command, Change, Refusal) {
   case command {
     SetLimit(_, limit) -> Accept([LimitSet(limit)], [])
+    // An account nobody can hold on: every turn on it crashes, until a
+    // person passes the request over.
+    Place("frozen", _, _) -> panic as "the account is frozen"
     Place(account, hold, amount) ->
       case available(state) >= amount {
         False -> Refuse(OverLimit(available(state)))

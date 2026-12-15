@@ -542,6 +542,16 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
 pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
+  // A line x reads, and a timer, both waiting at their places.
+  commit_lines(backend, t1(), "c1", [fact("a", "1")])
+  let assert [_] =
+    offer_to(backend, reading("x", [#("a", 1)]), claim_at("one", start()))
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
+        Arm(command: "k", due: start()),
+      ])
+    })
   let one = Deliver(contract.name("x"), line_id("t1", 1))
   let two = Fire(TimerId(tabs(), t1(), "k", 1))
   let open = Track(1, 1, Some(start()), Some(work.Conflict), Open)
@@ -554,6 +564,39 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   assert backend.set_aside() == Ok([#(two, parked)])
   let assert Ok(Nil) = backend.keep_track(two, open)
   assert backend.set_aside() == Ok([])
+}
+
+pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1")])
+  let x = reading("x", [#("a", 1)])
+  assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 1)]
+  let work = Deliver(contract.name("x"), line_id("t1", 1))
+  // A person passes it over while a copy's turn on it fails: the copy's
+  // track, written after, does not undo the skip.
+  let skipped = Track(1, 1, None, None, work.Skipped("ana", "why", start()))
+  let assert Ok(Nil) = backend.pass_over(work, skipped, None)
+  let assert Ok(Nil) =
+    backend.keep_track(work, Track(2, 2, None, Some(work.Conflict), Open))
+  assert backend.track(work) == Ok(Some(skipped))
+  // Nor is a timer that has fired tracked.
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
+        Arm(command: "k", due: start()),
+      ])
+    })
+  let k = Fire(TimerId(tabs(), t1(), "k", 1))
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(record: record("f1", WasApplied("")), lines: [], timers: [
+        Spend(command: "k", generation: 1),
+      ])
+    })
+  let assert Ok(Nil) =
+    backend.keep_track(k, Track(1, 1, None, Some(work.Conflict), Open))
+  assert backend.track(k) == Ok(None)
 }
 
 pub fn contents_are_every_partitions_lines_and_timers_test() {

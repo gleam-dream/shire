@@ -1006,9 +1006,12 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           holder: None,
           lease: None,
         )
-      actor.continue(
-        record_track(state, work, track) |> reschedule(work, schedule),
-      )
+      // Work that no longer waits at its place (passed over, delivered,
+      // fired) keeps the track it has.
+      actor.continue(case waiting(state, work, schedule) {
+        Ok(state) -> record_track(state, work, track)
+        Error(Nil) -> state
+      })
     }
     // One message to the one process: both or neither.
     PassOver(work, track, owed, at, reply) -> {
@@ -1289,16 +1292,21 @@ fn move_place(state: State, reader: Name, line: LineId) -> State {
 
 /// Set how a piece of work is scheduled: on its place while its line is
 /// the head there, or on its timer while the instance is armed.
-fn reschedule(state: State, work: Work, schedule: Schedule) -> State {
+/// The state with the schedule of `work` set to `schedule`, if the work
+/// still waits at its place: its reader's place is at its line, or its
+/// timer is armed as that instance.
+fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   let on_place = fn(reader: Name, line: LineId) {
     let key = #(reader, line.of, line.partition)
     case dict.get(state.places, key) {
       Ok(Place(head: Some(head), ..) as place) if head == line.seq ->
-        State(
-          ..state,
-          places: dict.insert(state.places, key, Place(..place, schedule:)),
+        Ok(
+          State(
+            ..state,
+            places: dict.insert(state.places, key, Place(..place, schedule:)),
+          ),
         )
-      _ -> state
+      _ -> Error(Nil)
     }
   }
   case work {
@@ -1312,15 +1320,17 @@ fn reschedule(state: State, work: Work, schedule: Schedule) -> State {
         )
       {
         Ok(row) if row.status == Armed && row.generation == timer.generation ->
-          State(
-            ..state,
-            schedules: dict.insert(
-              state.schedules,
-              #(timer.of, timer.partition, timer.command),
-              schedule,
+          Ok(
+            State(
+              ..state,
+              schedules: dict.insert(
+                state.schedules,
+                #(timer.of, timer.partition, timer.command),
+                schedule,
+              ),
             ),
           )
-        _ -> state
+        _ -> Error(Nil)
       }
   }
 }

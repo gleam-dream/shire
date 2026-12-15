@@ -417,6 +417,8 @@ pub fn a_skip_that_did_not_pass_the_line_is_found_test() {
   let world = world(rig)
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
+  // The counter's place waits at the line it reads.
+  let _ = listing.pending(world.system)
   let work = Deliver(contract.name("counter"), line("tabs", "t1", 2))
   // Recorded as skipped, but the place never moved.
   let assert Ok(Nil) =
