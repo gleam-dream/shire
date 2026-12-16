@@ -691,3 +691,43 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
   assert backend.contents(tabs(), Some(contract.partition("none"))) == Ok([])
   assert backend.contents(contract.name("other"), None) == Ok([])
 }
+
+pub fn a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  // A fact x reads, a call tabs made, and a timer of tabs due.
+  commit_lines(backend, t1(), "c1", [fact("a", "1")])
+  commit_lines(backend, contract.partition("t2"), "c2", [
+    backend.Call(outside: "mail", body: "hi"),
+  ])
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(record: record("c3", WasApplied("")), lines: [], timers: [
+        Arm(command: "k", due: start()),
+      ])
+    })
+  let x = reading("x", ["a"])
+  let own = Reading(reader: tabs(), source: tabs(), kinds: [])
+  let k = TimerId(tabs(), t1(), "k", 1)
+  let call = line_id("t2", 1)
+  let one = claim_at("one", start())
+  let two = claim_at("two", start())
+  // The copy `one` takes all three, and begins the call.
+  assert offer_to(backend, x, one) == [line_id("t1", 1)]
+  assert offer_to(backend, own, one) == [call]
+  assert backend.claim(tabs(), [], [k], one) == Ok(#([], [k]))
+  assert backend.begin_call(tabs(), call, one) == Ok(backend.Began)
+  // Another holder's letting go lets go of nothing of `one`'s.
+  assert backend.release(x.reader, "two") == Ok(Nil)
+  assert backend.release(tabs(), "two") == Ok(Nil)
+  assert offer_to(backend, x, two) == []
+  assert backend.claim(tabs(), [], [k], two) == Ok(#([], []))
+  // `one` lets go: what it took is the other copy's at once, by the same
+  // clock; the call it began stays held for its patience.
+  assert backend.release(x.reader, "one") == Ok(Nil)
+  assert backend.release(tabs(), "one") == Ok(Nil)
+  assert offer_to(backend, x, two) == [line_id("t1", 1)]
+  assert backend.claim(tabs(), [], [k], two) == Ok(#([], [k]))
+  assert offer_to(backend, own, two) == []
+  assert backend.begin_call(tabs(), call, two) == Ok(backend.NotBegun)
+}

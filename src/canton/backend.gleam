@@ -70,8 +70,8 @@
 //// Copies of a system on one backend divide the work by claims: `claim`
 //// gives each copy only work no other copy holds a live claim on, and
 //// claims it until a time by the backend's clock. A
-//// copy that stops holds its claims until they lapse; then any copy takes
-//// the work. A claim only divides the work: each piece still applies
+//// copy that dies holds its claims until they lapse; then any copy takes
+//// the work. A copy that stops lets go of them (`release`). A claim only divides the work: each piece still applies
 //// once, by the id its turn runs under, and its bookkeeping only moves
 //// forward (a place never moves back, a timer's instance is spent once),
 //// so two copies that do the same piece (a claim lapsed under a slow
@@ -215,6 +215,16 @@ pub type Backend {
     /// = ..., lease = ... WHERE (source, partition, head) = ($1, $2, $3)
     /// AND (begun IS NULL OR begun <= $now) AND <offered> RETURNING begun`.
     begin_call: fn(Name, LineId, Claim) -> Result(Begun, Failure),
+    /// Let go of every claim the holder given holds in the reader's store,
+    /// on its places and its timers, so that any copy is offered the work
+    /// at once: for a copy that stops. A call begun is not let go: it is
+    /// held for its outside's patience, as `begin_call` holds it. Its own
+    /// transaction; doing it again is safe.
+    ///
+    /// Postgres: `UPDATE places SET holder = NULL, lease = NULL WHERE
+    /// holder = $1 AND begun IS NULL` and `UPDATE timers SET holder = NULL,
+    /// lease = NULL WHERE holder = $1`, in one statement.
+    release: fn(Name, String) -> Result(Nil, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
     places: fn(Name, Name) -> Result(List(#(Partition, Int)), Failure),

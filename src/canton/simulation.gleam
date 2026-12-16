@@ -220,6 +220,8 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
           backend.begin_call(reader, line, claim)
         })
       },
+      // A copy that stops lets go: the simulation never calls it.
+      release: backend.release,
       places: fn(reader, source) {
         fails(faulty, Places, fn() { backend.places(reader, source) })
       },
@@ -1432,6 +1434,7 @@ fn cannot_write(inner: Backend) -> Backend {
     keep_track: fn(_, _) { Error(down()) },
     advance: fn(_, _) { Error(down()) },
     begin_call: fn(_, _, _) { Error(down()) },
+    release: fn(_, _) { Error(down()) },
     pass_over: fn(_, _, _) { Error(down()) },
   )
 }

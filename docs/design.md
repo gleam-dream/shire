@@ -279,6 +279,8 @@ pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootEr
 pub fn pending(system: System(o), at_most at_most: Int) -> Result(List(Work), StoreError)
 pub fn perform(system: System(o), work: Work) -> Done
 pub fn settle(system: System(o)) -> Result(Int, StoreError)
+/// Let go of every claim this copy holds, but a call it began.
+pub fn release(system: System(o)) -> Result(Nil, StoreError)
 /// When the earliest thing not yet offered falls due: a timer, a pause, a
 /// lease another copy holds. `None`: nothing waits on the clock.
 pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
@@ -441,7 +443,8 @@ known), never a crash of the caller or of its driver.
   the world is not a turn: beginning it is the one write two copies
   cannot both make, so a call is performed at most once, whatever the
   claims. A copy that dies holds its work back for at
-  most one lease. A claim is never extended, by listing again or
+  most one lease; a copy that stops lets go of its claims (`release`), and
+  holds back nothing but the calls it began. A claim is never extended, by listing again or
   otherwise; a lease that lapsed in a copy's hands is offered to the other
   copies at once and back to that copy only a lease later. So work
   claimed by a copy that cannot finish it is offered to others after at
@@ -552,7 +555,8 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   system: it takes at most a batch from `pending`, performs it, backs off
   while the store fails (doubling, within bounds), sleeps until
   `next_wake` and at most a longest sleep (other copies' work wakes
-  nobody), wakes early on `nudge`, and stops after its round. Its time is
+  nobody), wakes early on `nudge`, and stops after its round, releasing
+  what it took and did not do. Its time is
   injected (`Time(now, after)`); its `Status` is data: rounds, work done,
   settled, stale and dropped, failures, the last error, the backoff, when
   it wakes.

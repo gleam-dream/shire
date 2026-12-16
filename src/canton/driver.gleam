@@ -20,7 +20,8 @@
 ////   brings a look forward.
 //// - Its time is injected: `real_time` for a service, a manual one for a
 ////   test, which then sleeps for real never.
-//// - It stops after the round it is in.
+//// - It stops after the round it is in, and lets go of the work it took
+////   and did not do, so that another copy takes it at once.
 
 import canton/system.{type Done, type StoreError, type System, StoreFailed}
 import gleam/erlang/process.{type Subject}
@@ -182,7 +183,9 @@ pub fn status(driver: Subject(Message), within: Int) -> Status {
   process.call(driver, within, Look)
 }
 
-/// Stop the driver after the round it is in.
+/// Stop the driver after the round it is in, letting go of the work it
+/// took and did not do (`system.release`), so that another copy takes it at
+/// once.
 pub fn stop(driver: Subject(Message), within: Int) -> Nil {
   process.call(driver, within, Stop)
 }
@@ -197,6 +200,9 @@ fn on_message(
       actor.continue(state)
     }
     Stop(reply) -> {
+      // What it took and did not do goes to the other copies at once; if
+      // the store does not answer, its claims lapse as any claim does.
+      let _ = system.release(state.system)
       process.send(reply, Nil)
       actor.stop()
     }

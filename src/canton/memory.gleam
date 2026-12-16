@@ -105,6 +105,7 @@ pub fn backend(clock: Clock) -> Backend {
     begin_call: fn(reader, line, claim) {
       ask(keeper, BeginCall(reader, line, claim, _))
     },
+    release: fn(reader, holder) { ask(keeper, Release(reader, holder, _)) },
     places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
     next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
@@ -476,6 +477,7 @@ type Message {
     claim: Claim,
     reply: Subject(backend.Begun),
   )
+  Release(reader: Name, holder: String, reply: Subject(Nil))
   PlacesOf(reader: Name, source: Name, reply: Subject(List(#(Partition, Int))))
   LineOf(id: LineId, reply: Subject(Option(Stored)))
   NextWake(
@@ -908,6 +910,30 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     Offered(reader, line, at, reply) -> {
       process.send(reply, is_offered(state, reader, line, at))
       actor.continue(state)
+    }
+    Release(reader, holder, reply) -> {
+      let let_go = fn(schedule: Schedule) {
+        case schedule.holder == Some(holder) && schedule.begun == None {
+          True -> Schedule(..schedule, holder: None, lease: None)
+          False -> schedule
+        }
+      }
+      let places =
+        dict.map_values(state.places, fn(key, place) {
+          case key.0 == reader {
+            True -> Place(..place, schedule: let_go(place.schedule))
+            False -> place
+          }
+        })
+      let schedules =
+        dict.map_values(state.schedules, fn(key, schedule) {
+          case key.0 == reader {
+            True -> let_go(schedule)
+            False -> schedule
+          }
+        })
+      process.send(reply, Nil)
+      actor.continue(State(..state, places:, schedules:))
     }
     BeginCall(reader, line, claim, reply) -> {
       let key = #(reader, line.of, line.partition)

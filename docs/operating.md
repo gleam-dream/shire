@@ -19,7 +19,10 @@ are in [design.md](design.md).
 - A copy that dies, or lives and cannot finish its work (its store
   connections broken, say), holds back the work it claimed for at most
   one claim: a claim is never extended. Nobody has to do anything: the
-  next copy to look takes it over.
+  next copy to look takes it over. A copy that stops its driver
+  (`driver.stop`) holds back nothing: the driver lets go of what it took
+  and did not do (`system.release`), and the next copy to look takes it at
+  once. A call it began stays held for the call's patience.
 - Calling `pending` takes work. A health check, a status page or an audit
   that wants to know whether work is waiting reads `system.watch`. A
   shorter claim hands work over sooner, and should stay longer than the

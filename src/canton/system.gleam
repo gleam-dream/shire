@@ -601,6 +601,7 @@ fn rescued(inner: Backend) -> Backend {
     advance: fn(a, b) { down(fn() { inner.advance(a, b) }) },
     offered: fn(a, b, c) { down(fn() { inner.offered(a, b, c) }) },
     begin_call: fn(a, b, c) { down(fn() { inner.begin_call(a, b, c) }) },
+    release: fn(a, b) { down(fn() { inner.release(a, b) }) },
     places: fn(a, b) { down(fn() { inner.places(a, b) }) },
     line: fn(a) { down(fn() { inner.line(a) }) },
     next_wake: fn(a, b) { down(fn() { inner.next_wake(a, b) }) },
@@ -2175,6 +2176,19 @@ pub fn next_wake(
       until: timestamp.add(now, system.options.claim),
     ),
   )
+  |> result.map_error(store_error)
+}
+
+/// Let go of every claim this copy holds, so that the work it took and
+/// did not do is offered to the other copies at once, not a claim later:
+/// for a copy that stops. An outside call it began is not let go: it stays
+/// held for its outside's patience, and is never performed twice. Taking
+/// work after this claims it again. If the store does not answer, the
+/// claims lapse as any claim does.
+pub fn release(system: System(origin)) -> Result(Nil, StoreError) {
+  list.try_each(system.members, fn(member) {
+    system.backend.release(member.name, system.holder)
+  })
   |> result.map_error(store_error)
 }
 

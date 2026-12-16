@@ -310,3 +310,80 @@ pub fn a_named_driver_is_nudged_by_each_commit_test() {
   assert sleeps_until(asked, fn() { seen(world) == [5] }, 10)
   driver.stop(running.data, 1000)
 }
+
+// A stop.
+
+/// The plan the world runs, and its handles.
+fn world_plan(
+  rig: rig.Rig,
+) -> #(
+  system.Plan(Origin),
+  system.Handle(tabs.Tab, tabs.Command, Nil, tabs.Refusal),
+) {
+  let #(plan, tabs) =
+    system.plan(origins: origin.codec())
+    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+  let plan = ledger.joins(plan, rig.storage(rig, []))
+  let #(plan, _) =
+    system.add(
+      plan,
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+    )
+  #(plan, tabs)
+}
+
+pub fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  // In its second phase, every turn and every read of a track fails: what
+  // the driver takes then, it cannot do.
+  let phase = count_new()
+  let inner = rig.backend(rig, clock)
+  let failing = fn() { count_of(phase) == 1 }
+  let backend =
+    Backend(
+      ..inner,
+      turn: fn(context, partition, entry, work) {
+        case failing() {
+          True -> Error(StoreDown("away"))
+          False -> inner.turn(context, partition, entry, work)
+        }
+      },
+      track: fn(work) {
+        case failing() {
+          True -> Error(StoreDown("away"))
+          False -> inner.track(work)
+        }
+      },
+    )
+  let #(plan, tabs) = world_plan(rig)
+  let assert Ok(one) = system.start(plan, on: backend)
+  let assert Ok(other) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(one, tabs)
+  assert system.send(tabs, contract.id("o"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert system.send(
+      tabs,
+      contract.id("a1"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied(Nil)
+  // The store fails for the driver: it takes the work and cannot do it.
+  let _ = count_up(phase)
+  let asked = process.new_subject()
+  let assert Ok(started) = driver.start(one, options(), manual(clock, asked))
+  let _ = next_sleep(asked)
+  let assert Status(failures: 1, ..) = driver.status(started.data, 1000)
+  // While it runs, the work is its own.
+  assert system.pending(other, at_most: 10) == Ok([])
+  // It stops: what it took and did not do is offered to the other copy at
+  // once, by the same clock.
+  let _ = count_up(phase)
+  driver.stop(started.data, 1000)
+  let assert Ok(work) = system.pending(other, at_most: 10)
+  assert work != []
+}
+
+@external(erlang, "canton_test_ffi", "count_of")
+fn count_of(count: Count) -> Int

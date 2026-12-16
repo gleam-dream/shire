@@ -288,6 +288,11 @@ pub fn backend(
       use store <- result.try(running(stores, reader))
       begin_call(store, line, claim)
     },
+    release: fn(reader, holder) {
+      use <- guarded
+      use store <- result.try(running(stores, reader))
+      release(store, holder)
+    },
     places: fn(reader, source) {
       use <- guarded
       use store <- result.try(running(stores, reader))
@@ -2043,6 +2048,23 @@ WHERE p.source = $1 AND p.partition = $2 AND p.head = $3 AND "
       _ -> backend.NotBegun
     }
   })
+  |> result.map_error(query_failed)
+}
+
+/// Let go of the holder's claims on its places, but a call begun, and on
+/// its timers, in one statement.
+fn release(store: Store, holder: String) -> Result(Nil, Failure) {
+  let t = table(store.schema, _)
+  pog.query("WITH pl AS (
+  UPDATE " <> t("canton_places") <> " SET holder = NULL, lease = NULL
+  WHERE holder = $1 AND begun IS NULL RETURNING 1),
+tm AS (
+  UPDATE " <> t("canton_timers") <> " SET holder = NULL, lease = NULL
+  WHERE holder = $1 RETURNING 1)
+SELECT (SELECT count(*) FROM pl) + (SELECT count(*) FROM tm)")
+  |> pog.parameter(pog.text(holder))
+  |> execute(store)
+  |> result.replace(Nil)
   |> result.map_error(query_failed)
 }
 
