@@ -11,7 +11,7 @@ code is never an argument against it.
 
 Design rules that follow:
 
-- `decide` returns effects and never performs them. Effects are plain data
+- `decide` and `react` return effects and never perform them. Effects are plain data
   and hold no functions.
 - Time comes only from the backend's clock.
 - Every input and output goes through the one backend port.
@@ -25,13 +25,13 @@ Design rules that follow:
 
 | Part       | What it is                                                    | Module             |
 | ---------- | ------------------------------------------------------------- | ------------------ |
-| `Decider`  | pure rules: `decide` and `evolve`                             | `canton`           |
+| `Decider`  | pure rules: `decide`, `react` and `evolve`                    | `canton`           |
 | contract   | what a context accepts, answers and announces, with codecs    | `canton/contract`  |
 | `Storage`  | `load` and `save` on the author's own tables                  | `canton/storage`   |
 | context    | a decider, its storage and its contract                       | `canton`           |
 | system     | contexts started on a backend, stepped, and their parked work | `canton/system`    |
 | backend    | where turns, the outbox and timers live: memory or Postgres   | `canton/memory`, … |
-| `Workflow` | a decider whose every wait has a deadline                     | `canton/workflow`  |
+| `Workflow` | a decider whose runs wait on deadlines or rest                | `canton/workflow`  |
 
 `canton` holds only what rules are written with and imports nothing that
 runs. `canton/system` holds running.
@@ -39,39 +39,61 @@ runs. `canton/system` holds running.
 ## 1. The decider
 
 ```gleam
-pub type Decider(state, command, change, refusal) {
+pub type Decider(state, command, signal, change, refusal) {
   Decider(
-    decide: fn(state, command) -> Decision(command, change, refusal),
+    decide: fn(state, Timestamp, command) -> Decision(signal, change, refusal),
+    react: fn(state, Timestamp, signal) -> Reaction(signal, change),
     evolve: fn(state, change) -> state,
   )
 }
 
-pub type Decision(command, change, refusal) {
-  Accept(changes: List(change), effects: List(Effect(command)))
+pub type Decision(signal, change, refusal) {
+  Accept(changes: List(change), effects: List(Effect(signal)))
   Refuse(refusal)
-  /// Cannot be decided until something else arrives. Nothing is written.
-  Defer(reason: String)
 }
 
-pub opaque type Effect(command)
+pub type Reaction(signal, change) {
+  Reaction(changes: List(change), effects: List(Effect(signal)))
+}
 
-pub fn announce(topic: Topic(fact), fact: fact) -> Effect(command)
-pub fn tell(to: Inbox(other, answer, refusal), command: other) -> Effect(command)
-pub fn ask(to: Inbox(other, answer, refusal), command: other) -> Effect(command)
-pub fn call(outside: Outside(input, output), input: input) -> Effect(command)
-/// Fire `command` in this partition after `after`.
-pub fn arm(after: Duration, command: command) -> Effect(command)
-pub fn disarm(command: command) -> Effect(command)
+pub opaque type Effect(signal)
+
+pub fn announce(topic: Topic(fact), fact: fact) -> Effect(signal)
+pub fn tell(to: Inbox(other, answer, refusal), command: other) -> Effect(signal)
+pub fn ask(to: Inbox(other, answer, refusal), command: other) -> Effect(signal)
+pub fn call(outside: Outside(input, output), input: input) -> Effect(signal)
+/// Fire `signal` in this partition at `at`.
+pub fn arm(at: Timestamp, signal: signal) -> Effect(signal)
+pub fn disarm(signal: signal) -> Effect(signal)
 ```
 
+- **Two kinds of input.** A **command** is public: it is what an inbox
+  carries, it has a codec, it comes from a caller, a tell or an ask, and
+  `decide` may refuse it. A **signal** is the context's own: a timer
+  coming due, the answer to an ask it made, the result of a call it made,
+  a fact it heard. `react` cannot refuse it: nobody is there to hear a
+  refusal. A signal is a type of its own, which no inbox carries, so there
+  is no way to write a send, a tell or an ask of one: `send`, `tell` and
+  `ask` take the inbox's command type only.
+- **The time of the turn** is an input of every decision. It is read once
+  per turn from the backend's clock and recorded with the turn, so a
+  command sent again answers from its record and is never decided again
+  at another time. `decide` and `react` stay pure: a decision is a value
+  of its inputs, the time included.
 - There is no `answer` effect. An answer is declared once per context
   (section 4), so a decider behaves the same however its command arrived.
-- A timer is identified by the command it fires, as a value: two equal
-  commands are one timer, whatever text their codec writes. Arming the
-  same command again replaces its due time; `disarm` names the command.
-  There are no timer keys.
+- A timer is identified by the signal it fires, as a value: two equal
+  signals are one timer, whatever text their codec writes. Arming the
+  same signal again replaces its due instant; `disarm` names the signal.
+  There are no timer keys. A timer fires in the partition that armed it,
+  so a timer of another partition cannot be written.
+- A timer is a wake-up, not a rule: a decision sees the time, so a rule
+  that refuses a late command compares instants, whether or not a timer
+  has fired.
+- A context that must wait for something records that in its state; no
+  decision puts its input off.
 - Two equal effects compare equal with `==`, so a decider is tested by
-  comparing `Decision` values, with no backend.
+  comparing `Decision` and `Reaction` values, with no backend.
 
 ## 2. The contract
 
@@ -101,6 +123,8 @@ pub opaque type Outside(input, output)
 pub fn outside(called: String, input: Codec(input), output: Codec(output),
   patience: Duration) -> Outside(input, output)
 pub type Uncertain { Uncertain(reason: String) }
+/// Nothing, written as nothing: the codec of a type with one value.
+pub fn nothing() -> Codec(Nil)
 
 // The codecs a contract holds are public reads.
 pub fn inbox_commands(inbox) -> Codec(command)
@@ -112,7 +136,11 @@ pub fn outside_output(outside) -> Codec(output)
 ```
 
 - A command names its own partition through its inbox: it cannot be sent
-  to the wrong one.
+  to the wrong one. A signal names none: it runs in the partition that
+  armed it, asked or called, or that its hearing of a fact names.
+- A signal is not part of any contract: no inbox carries one. Only an
+  armed signal is ever written as text, with the codec of signals its
+  context declares (section 4).
 - A contract has no version. An inbox has one command type and a topic
   one fact type; an inbox is addressed by its context's name, a topic by
   its owner and kind, and that is all a line, an edge or a hearing names
@@ -145,8 +173,8 @@ writes nothing.
 as written, and a turn reads it back with the codec of the day and
 compares it with `==`: the same value is the same command, whatever
 format wrote it. A turn that arms or disarms reads its partition's armed
-timers back the same way, so a timer armed in an older format is the
-timer of an equal command now. A codec may therefore write an existing
+timers back the same way, with the codec of signals, so a timer armed in
+an older format is the timer of an equal signal now. A codec may therefore write an existing
 value anew. A recorded command or an armed timer that a turn needs and
 cannot read answers `NotWritten(Undecodable)` and writes nothing, as any
 body does.
@@ -167,6 +195,9 @@ pub type Need(command) { For(command)  Whole }
 pub opaque type Turn
 ```
 
+A command's turn loads `For(command)`; a signal's turn, like a query,
+loads the whole partition (`Whole`).
+
 `load` of a partition that holds nothing returns the initial state: the
 storage owns it, and nothing else is given one. A storage holds no rules:
 `save` is given the state the changes lead to, folded once with the
@@ -180,7 +211,7 @@ another kind does not start.
 
 `canton/testing.storage_conforms(storage:, decider:, initial:, commands:,
 on:, context:, partition:) -> Result(Nil, Mismatch)` checks an author's
-storage against the decider on a real backend. After each command, a
+storage against the decider on a real backend, at the backend's time. After each command, a
 `Whole` load must equal the fold of `evolve`. A `For(command)` load may
 hold less than the whole state, so it is checked by what it makes the
 rules decide: the decision must be the one the whole state gives.
@@ -189,36 +220,45 @@ rules decide: the decision must be the one the whole state gives.
 
 ```gleam
 pub fn context(
-  decider: Decider(state, command, change, refusal),
+  decider: Decider(state, command, signal, change, refusal),
   storage: Storage(state, command, change),
   accepts: Inbox(command, answer, refusal),
+  signals: Codec(signal),
   answer: fn(command, state, List(change)) -> answer,
-  hears: List(Hearing(command)),
-) -> Definition(state, command, answer, refusal)
+  hears: List(Hearing(signal)),
+) -> Definition(state, command, signal, answer, refusal)
 pub fn no_answer(command, state, List(change)) -> Nil
+/// The reaction of a context that has no signals.
+pub fn no_reaction(state, Timestamp, signal) -> Reaction(signal, change)
 
-/// `None`: the fact is ignored, its line settles with no turn.
-pub fn on_fact(topic: Topic(fact), as_command: fn(fact) -> Option(command)) -> Hearing(command)
+/// `None`: the fact is ignored, its line settles with no turn. `Some`: the
+/// signal, and the partition it runs in.
+pub fn on_fact(topic: Topic(fact), as_signal: fn(fact) -> Option(#(Partition, signal)))
+  -> Hearing(signal)
 /// The answer to something this context asked: the partition that asked,
-/// what it asked, and what came back.
+/// what it asked, and what came back. The signal runs in that partition.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_command: fn(Partition, other, Reply(answer, refusal)) -> command,
-) -> Hearing(command)
+  as_signal: fn(Partition, other, Reply(answer, refusal)) -> signal,
+) -> Hearing(signal)
 /// The result of a call of `outside`, heard as an answer is.
 pub fn on_result(
   outside: Outside(input, output),
-  as_command: fn(Partition, input, Reply(output, Uncertain)) -> command,
-) -> Hearing(command)
+  as_signal: fn(Partition, input, Reply(output, Uncertain)) -> signal,
+) -> Hearing(signal)
 ```
 
 - The context's name is its inbox's.
+- `signals` is the codec of the context's signals. Only an armed signal is
+  written with it; the library never writes any other signal as text.
+  A context with no signals has `Nil` for them, `contract.nothing()` for
+  their codec and `no_reaction` for `react`.
 - `answer` is a pure function of an accepted command, the state its
   changes lead to, and the changes. It is recorded, encoded, with the
   command, so the sender hears it in `Applied` and a repeat of the id hears
   the same; an asker hears the same answer as `Answered`. A refusal reaches
   the asker as the same typed refusal a direct caller gets. All are written
-  in the receiver's own turn.
+  in the receiver's own turn. A signal answers nothing.
 - An `on_fact` function that makes `None` of a fact ignores it: the line
   settles with no turn and nothing recorded, and the reconciliation counts
   it as delivered. It must say the same of the same fact every time.
@@ -238,18 +278,20 @@ pub type Answer(answer, refusal) {
   /// Not known: it may have been saved. Ask again with the same id.
   Unknown(why: Unknown)
 }
-pub type NotWritten { Deferred(reason: String)  Busy  Unavailable  Crashed(reason: String)  Undecodable(reason: String) }
+pub type NotWritten { Busy  Unavailable  Crashed(reason: String)  Undecodable(reason: String) }
 pub type Unknown { CommitUnanswered(detail: String) }
 ```
 
-One answer type, whoever asked. Whether a refusal is an outcome follows
-from how the command arrived: from a direct caller or an ask, it is owed,
-recorded and sent; from a fact, a tell, an answer, a result or a timer,
-nobody is owed it, nothing is written, and the work is parked for a
-person. A retry of that work decides again against the state it then
-finds. A result is stored before it is delivered (section 5), so a retry
-delivers the same result again: refusing a result never performs the
-call again.
+One answer type, whoever asked. A refusal is a command's only: whether it
+is an outcome follows from how the command arrived. From a direct caller
+or an ask, it is owed, recorded and sent; from a tell, nobody is owed it,
+nothing is written, and the tell is parked for a person, who retries it
+against the state it then finds, or skips it. A signal is never refused:
+its turn applies what `react` says, or, if the rules, the storage or a
+codec crash, or a body does not decode, writes nothing and is tried again
+and parked as any work is (section 5). A result is stored before it is
+delivered (section 5), so a retry delivers the same result again: it never
+performs the call again.
 
 ## 5. A system
 
@@ -257,7 +299,7 @@ call again.
 // canton/system
 /// A plan whose direct commands are sent with an origin written with `origins`.
 pub fn plan(origins: Codec(origin)) -> Plan(origin)
-pub fn add(plan: Plan(o), definition: Definition(s, c, a, r)) -> #(Plan(o), Handle(s, c, a, r))
+pub fn add(plan: Plan(o), definition: Definition(s, c, sg, a, r)) -> #(Plan(o), Handle(s, c, sg, a, r))
 /// Who performs an outside call, at most once per call, with the call's
 /// own id.
 pub fn performs(plan: Plan(o), outside: Outside(input, output),
@@ -265,13 +307,15 @@ pub fn performs(plan: Plan(o), outside: Outside(input, output),
 pub fn edges(plan: Plan(o)) -> List(Edge)
 pub fn start(plan: Plan(o), on: Backend) -> Result(System(o), List(Problem))
 pub fn start_with(plan: Plan(o), on: Backend, options: Options) -> Result(System(o), List(Problem))
-pub fn get(system: System(o), handle: Handle(s, c, a, r)) -> Result(Context(s, c, a, r, o), GetError)
+pub fn get(system: System(o), handle: Handle(s, c, sg, a, r)) -> Result(Context(s, c, sg, a, r, o), GetError)
 
-pub fn send(ctx: Context(s, command, answer, refusal, origin), id: Id, origin: origin,
+/// A command, never a signal: no function sends a signal.
+pub fn send(ctx: Context(s, command, sg, answer, refusal, origin), id: Id, origin: origin,
   command: command) -> Answer(answer, refusal)
-pub fn read(ctx: Context(state, c, a, r, o), partition: Partition) -> Result(state, LoadError)
-/// The timers of a partition that will fire, with when each is due.
-pub fn armed(ctx: Context(s, command, a, r, o), partition: Partition) -> Result(List(Armed(command)), LoadError)
+pub fn read(ctx: Context(state, c, sg, a, r, o), partition: Partition) -> Result(state, LoadError)
+/// The timers of a partition that will fire: the signal each fires, and
+/// when it is due.
+pub fn armed(ctx: Context(s, c, signal, a, r, o), partition: Partition) -> Result(List(Armed(signal)), LoadError)
 /// The direct command at the root of a record, a line or a timer, and its origin.
 pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootError)
 
@@ -292,13 +336,13 @@ pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
 pub fn watch(system: System(o)) -> Result(Watch, StoreError)
 pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
 /// The work parked in one context, its refusal as the context's own type.
-pub fn parked_in(ctx: Context(s, c, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
+pub fn parked_in(ctx: Context(s, c, sg, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
 pub fn skipped(system: System(o)) -> Result(List(SkippedWork), StoreError)
 pub fn unrouted(system: System(o)) -> Result(List(Unrouted), StoreError)
 pub fn retry(system: System(o), work: Work) -> Result(Nil, AsideError)
 pub fn skip(system: System(o), work: Work, by: String, because: String) -> Result(Nil, AsideError)
 
-pub fn view(of: Context(state, c, a, r, o), by: fn(Context(..), Partition) -> Result(x, LoadError))
+pub fn view(of: Context(state, c, sg, a, r, o), by: fn(Context(..), Partition) -> Result(x, LoadError))
   -> View(List(#(Partition, x)))
 pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 ```
@@ -329,6 +373,11 @@ known), never a crash of the caller or of its driver.
   direct command, by whom and why, is at the root. Deliveries and firings
   carry no origin of their own. Sending an id again
   answers from its record, whatever origin the repeat carries.
+- **Time.** A turn reads the backend's clock once, before it decides:
+  that instant is what its guard is checked at (a timer due, a line
+  offered) and what `decide` or `react` is given, and it is recorded with
+  the turn's record. A command sent again answers from its record and
+  runs nothing, so it is never decided at another time.
 - **Addressing.** A turn tells or asks only an inbox the system has:
   otherwise the sender's turn is `Crashed`, naming the target, and writes
   nothing. A line is unrouted only when the system starts again without
@@ -409,10 +458,11 @@ known), never a crash of the caller or of its driver.
 - A person's skip of a parked call writes its result as `PassedOver`, in
   one transaction, as for an ask. A call parks only before it is begun
   (its input unreadable); a begun call never parks.
-- A timer instance is its partition, its command and a generation that
-  rises on every arming. Its row is kept under the command as written
-  when it was armed; arming or disarming a command reaches every armed
-  row of an equal command, and arms anew under today's text. A firing
+- A timer instance is its partition, its signal and a generation that
+  rises on every arming. Its row is kept under the signal as written
+  when it was armed, due at the instant it was armed for; arming or
+  disarming a signal reaches every armed row of an equal signal, and
+  arms anew under today's text. A firing
   runs only if its instance is still the armed one, checked under the
   partition's lock. The firing's turn spends its instance in its own
   commit, so `armed` lists exactly the timers that will fire: a timer
@@ -420,13 +470,16 @@ known), never a crash of the caller or of its driver.
   be written.
 - One rule decides what becomes of any delivery or timer:
 
-  | Answer                                           | Owed an answer | Becomes                                    |
-  | ------------------------------------------------ | -------------- | ------------------------------------------ |
-  | `Applied`                                        | any            | settled                                    |
-  | `Refused`, `Conflict`                            | yes            | settled: the refusal was recorded and sent |
-  | `Refused`, `Conflict`                            | no             | parked at once; nothing recorded           |
-  | `NotWritten(Busy \| Unavailable)`, `Unknown`     | any            | tried again after a pause, never parked    |
-  | `NotWritten(Deferred \| Crashed \| Undecodable)` | any            | counted; parked at `max_attempts`          |
+  | Answer                                       | Owed an answer | Becomes                                    |
+  | -------------------------------------------- | -------------- | ------------------------------------------ |
+  | `Applied`                                    | any            | settled                                    |
+  | `Refused`, `Conflict`                        | yes            | settled: the refusal was recorded and sent |
+  | `Refused`, `Conflict`                        | no             | parked at once; nothing recorded           |
+  | `NotWritten(Busy \| Unavailable)`, `Unknown` | any            | tried again after a pause, never parked    |
+  | `NotWritten(Crashed \| Undecodable)`         | any            | counted; parked at `max_attempts`          |
+
+  Only a told command is refused with nobody owed the refusal: a signal
+  is never refused.
 
 - A person's skip moves the place (or spends the timer), writes the answer
   owed to an asker or the result owed to a caller, and records who and
@@ -482,57 +535,72 @@ a context a committed turn wrote, as it is when looked at.
 ## 6. A workflow
 
 ```gleam
-pub type Workflow(state, command, refusal) {
+pub type Workflow(state, command, signal, refusal) {
   Workflow(
     initial: state,
-    step: fn(state, command) -> Result(Next(state, command), refusal),
-    /// What a run that ended does with a command: the effects it takes, or a refusal.
-    after: fn(state, command) -> Result(List(Effect(command)), refusal),
+    decide: fn(state, Timestamp, command) -> Result(Next(state, signal), refusal),
+    react: fn(state, Timestamp, signal) -> Next(state, signal),
   )
 }
-pub type Next(state, command) {
-  Wait(state: state, within: Duration, timeout: command, effects: List(Effect(command)))
-  End(state: state, effects: List(Effect(command)))
-  /// Nothing changes: the run stays as it stands, its deadline running on.
-  Stay(effects: List(Effect(command)))
+pub type Next(state, signal) {
+  /// Wait in `state` for the deadlines `until`.
+  Wait(state: state, until: Deadlines(signal), effects: List(Effect(signal)))
+  /// Rest in `state`: want nothing, with nothing armed.
+  Rest(state: state, effects: List(Effect(signal)))
+  /// Nothing changes: the run stands as it is, its deadlines with it.
+  Stay(effects: List(Effect(signal)))
 }
-pub type Run(state, command) { Run(state: state, standing: Standing(command)) }
-pub type Standing(command) { NotStarted  Waiting(within: Duration, timeout: command)  Ended }
-pub fn not_started(workflow) -> Run(state, command)
-pub fn decider(workflow: Workflow(state, command, refusal))
-  -> Decider(Run(state, command), command, Moved(state, command), refusal)
-pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(state, command))
+pub type Deadline(signal) { Deadline(at: Timestamp, fires: signal) }
+/// A set of deadlines that is never empty, one per signal.
+pub opaque type Deadlines(signal)
+pub fn deadline(at: Timestamp, fires: signal) -> Deadlines(signal)
+pub fn also(deadlines: Deadlines(signal), at: Timestamp, fires: signal) -> Deadlines(signal)
+pub fn deadlines(of: Deadlines(signal)) -> List(Deadline(signal))
+
+pub type Run(state, signal) { Run(state: state, standing: Standing(signal)) }
+pub type Standing(signal) { Waiting(until: Deadlines(signal))  Resting }
+pub type Moved(state, signal) { MovedToWait(state: state, until: Deadlines(signal))  MovedToRest(state: state) }
+/// The workflow's initial state, resting.
+pub fn initial_run(workflow) -> Run(state, signal)
+pub fn decider(workflow: Workflow(state, command, signal, refusal))
+  -> Decider(Run(state, signal), command, signal, Moved(state, signal), refusal)
+pub fn run_codec(state: Codec(state), signal: Codec(signal)) -> Codec(Run(state, signal))
+/// The reconciliation's check that every waiting run has a deadline armed.
+pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 ```
 
-- A wait cannot be built without its deadline and the command the deadline
-  fires. A workflow is a decider; there is no second runtime. The storage
-  of a workflow's context is given `not_started(workflow)`.
-- A run records the timeout it waits on, so it can tell its own deadline
-  from any other command and a screen can show it (`system.armed` gives
-  when it is due).
-- Entering a wait arms its deadline after the step's own effects; leaving
-  it disarms it. After the end the library arms no deadline.
-- A deadline armed by an earlier move never reaches `step`, even when both
-  waits name the same timeout: the earlier instance is no longer the armed
-  one.
-- A current deadline that `step` refuses is armed again, never forgotten.
-- A `Stay`, or a command that leaves the run in the same wait, does not
-  restart the deadline; the deadline firing into the same wait, or into a
-  `Stay`, does.
-- After the end a command never reaches `step`: it goes to `after`, with
-  the state the run ended in. `Ok(effects)` is accepted with exactly those
-  effects, in their order, and no change; `Error` is a refusal, which goes
-  by the rule of section 5: recorded and sent to a direct caller or an
-  asker owed it, parked for a person when it came of an answer, a result,
-  a fact, a tell or a timer. Whatever `after` says, the run's state and
-  standing never change again, and the library arms nothing.
-- Every wait has a deadline, so a run can end while an ask or a call it
-  made is still unanswered; that cannot be forbidden, so it is handled
-  where it can be seen: the late answer or result goes to `after`, which
-  lets it go, undoes what it did, or refuses it to a person. The author
-  always writes `after`; there is no default that takes everything. The
-  library neither refuses an end while asks are outstanding nor counts the
-  answers a run is owed.
+- A workflow is a decider; there is no second runtime. It mirrors the
+  decider: `decide` may refuse a command, `react` takes every signal. Both
+  see every input in every state: a run that rests still hears a late
+  answer, and may correct its record or go back to a wait. There is no
+  end and no frozen state. The storage of a workflow's context is given
+  `initial_run(workflow)`.
+- A run **waits** or **rests**. A wait names a non-empty set of deadlines,
+  each an instant and the signal it fires; a wait without a deadline
+  cannot be built. One signal is one deadline: naming a signal again in a
+  set replaces its instant. A run that rests has nothing armed.
+- A run records its deadlines (`Waiting(until:)`), so a screen shows them
+  from the run alone, and `system.armed` says which of them are still to
+  fire.
+- **The library keeps the difference.** After a move's own effects, in
+  their order, it disarms each signal the run no longer waits on, then
+  arms each deadline that is new or whose instant changed. A deadline
+  declared again unchanged moves nothing: a change of state never moves a
+  deadline. A deadline whose signal the move's own effects arm or disarm
+  is armed again after them, at its instant, so the run's timers end as
+  the run says.
+- A `Stay`, or a move that leaves state and deadlines as they were, writes
+  no change and arms nothing.
+- **A deadline fires once.** A deadline that fired is spent. Declared
+  again unchanged, it is not armed again, so it can never fire in a loop;
+  a run that waits with every deadline spent has nothing armed, and
+  `awake`, given to the reconciliation, reports it. To wait again on the
+  same signal, a run names a new instant.
+- An earlier instance of a deadline never reaches `react`: a moved or
+  dropped deadline is disarmed or armed anew in the move's own commit, and
+  a timer fires only if its instance is still the armed one.
+- A late command is refused by its time: `decide` compares the turn's
+  instant with the run's deadlines. A timer is only a wake-up.
 
 ## 7. Backends and testing
 
@@ -596,6 +664,10 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
 
 - A command over two partitions of one context: use a message.
 - A recurring timer primitive: a decider arms the next one.
+- Sending a signal, or refusing one: a signal is the context's own.
+- Putting a decision off: a context that must wait records it in its
+  state.
+- An end of a workflow's run that nothing may correct: a run rests.
 - Ordering across partitions.
 - Read-your-writes across contexts. Within a context, `read` after
   `Applied` sees it.
@@ -603,19 +675,25 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   process per partition.
 - What the core does not own. The core has no codec combinators: a
   `Codec` is a pair of functions, and the library gives codecs only for
-  its own types (`workflow.run_codec`). Codec helpers over a JSON library,
-  decision points and job-queue integration are companion packages,
-  shaped by a first real use, not by the core.
+  its own types (`workflow.run_codec`, `contract.nothing`). Codec helpers
+  over a JSON library, decision points and job-queue integration are
+  companion packages, shaped by a first real use, not by the core.
 
 ## 9. Open
 
-1. `Defer`: kept while a listener that waits for another fact needs it.
-2. Relay throughput and backpressure: the benchmarks decide.
-3. A system reads every member's store itself: contexts split across
+1. Relay throughput and backpressure: the benchmarks decide.
+2. A system reads every member's store itself: contexts split across
    services are not supported.
-4. The pool library (pgo 0.20, the latest) keeps a dead connection after
+3. The pool library (pgo 0.20, the latest) keeps a dead connection after
    the server closes one, for good. Every operation, a turn or a read,
    gets its connection one way: one whose connection turns out closed
    before anything of it reached the database is tried again on another
    checkout, a millisecond later, at most three times in all. Each time
    the server closes a connection, the pool keeps one more dead one.
+4. A run that rests may still ask or call: it waits for an answer with no
+   deadline. The answer always comes (an ask is answered or passed over
+   by a person; a call's result is stored within its patience), and
+   `react` hears it in any state, so nothing is lost; but nothing in the
+   types says that a rest wants nothing.
+5. A context's codec of signals covers every signal, though only those it
+   arms are ever written with it.
