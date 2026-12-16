@@ -151,13 +151,37 @@ fn copy() -> Nil {
   let assert Ok(port) = getenv("CHAOS_PORT") |> result.try(int.parse)
   let assert Ok(schemas) = getenv("CHAOS_SCHEMAS") |> result.map(schemas_of)
   let assert Ok(name) = getenv("CHAOS_NAME")
-  let pool = rig.pool_on(port, user: "canton", size: 4)
+  let pool = boot_pool(port, name, 1)
   let s = start_copy_flow(pool, schemas, name, 0)
   say("copy " <> name <> " up")
   let assert Ok(started) =
     driver.start(s.system, driver.defaults(), driver.real_time())
   watch_driver(started.data, name, None)
 }
+
+/// A copy's pool, once it answers: with the database dropping connections
+/// a first probe can fail, or crash in the client; a copy tries again,
+/// as a service restarted by its host would.
+fn boot_pool(port: Int, name: String, tries: Int) -> pog.Connection {
+  case rescue(fn() { rig.pool_on(port, user: "canton", size: 4) }) {
+    Ok(pool) -> pool
+    Error(why) -> {
+      say(
+        "copy "
+        <> name
+        <> " found no database (try "
+        <> int.to_string(tries)
+        <> "): "
+        <> string.slice(why, 0, 120),
+      )
+      process.sleep(500)
+      boot_pool(port, name, tries + 1)
+    }
+  }
+}
+
+@external(erlang, "canton_ffi", "rescue")
+fn rescue(work: fn() -> a) -> Result(a, String)
 
 /// Starting checks every context's tables through the pool; with the
 /// database dropping connections that can fail, and says so: a copy tries
@@ -524,15 +548,14 @@ fn faults(
   }
 }
 
-/// Wait until nothing is pending for two seconds in a row, and no order
-/// is in flight.
+/// Wait until the system has been at rest for two seconds in a row.
 fn wait_quiet(caller: app.App, quiet_since: Int, deadline: Int) {
   case monotonic_ms() > deadline {
     True -> Error("not quiet in time")
     False -> {
-      process.sleep(250)
-      case system.pending(caller.system, at_most: 1000) {
-        Ok([]) ->
+      process.sleep(500)
+      case resting(caller) {
+        True ->
           case quiet_since {
             0 -> wait_quiet(caller, monotonic_ms(), deadline)
             since ->
@@ -541,9 +564,27 @@ fn wait_quiet(caller: app.App, quiet_since: Int, deadline: Int) {
                 False -> wait_quiet(caller, since, deadline)
               }
           }
-        _ -> wait_quiet(caller, 0, deadline)
+        False -> wait_quiet(caller, 0, deadline)
       }
     }
+  }
+}
+
+/// Whether the copies have brought the system to rest, read without
+/// taking any work (`pending` would claim what it lists, and hold it from
+/// the copies): no reader behind, nothing tried again, no timer overdue
+/// and nothing else the reconciliation finds two seconds late.
+fn resting(s: app.App) -> Bool {
+  case
+    system.watch(s.system),
+    system.reconcile(s.system, duration.seconds(2), [])
+  {
+    Ok(watch), Ok(report) ->
+      watch.retrying == 0
+      && list.all(watch.lag, fn(lag) { lag.lines == 0 })
+      && report.violations == []
+      && report.trying == []
+    _, _ -> False
   }
 }
 
