@@ -168,9 +168,10 @@ pub type Backend {
     /// not done and offered, the earliest written first. Reads only.
     ///
     /// Postgres: one statement in the reader's schema, `marks` and, per
-    /// source, `places WHERE next <= upto AND NOT parked ... ORDER BY since
+    /// source, `places WHERE next <= upto AND <offered> ... ORDER BY since
     /// LIMIT $n` (a partial index), and `timers WHERE status = 'armed' AND
-    /// due <= $now ... ORDER BY due LIMIT $n`.
+    /// due <= $now AND <offered> ... ORDER BY due LIMIT $n`, `<offered>`
+    /// being `offered` rendered over the schedule columns.
     survey: fn(Name, List(Name), Int, Claim) -> Result(Survey, Failure),
     /// The lines of `source` committed past each reading's mark, in commit
     /// order, at most `limit` walked per reading: of them, those the reader
@@ -233,30 +234,28 @@ pub type Backend {
     offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
     /// Begin the outside call written as the line, at the claim's `now`, for
     /// its holder: the durable mark, written before the call is performed,
-    /// that makes a call performed at most once. Only while the call's row
-    /// is not done and is offered to the holder (as `claim` offers it). A
-    /// call not begun is begun: it is claimed for the
-    /// holder until `claim.until`, the end of the outside's patience, and
-    /// no copy is offered it before then, its holder included (`Began`).
-    /// A call begun whose patience lapsed is not begun again: it is
-    /// `Lapsed`, and its result is uncertain. Otherwise `NotBegun`. One
+    /// that makes a call performed at most once. Only while the call is
+    /// offered to the holder (`call_offered`). A call pending is begun
+    /// until `claim.until`, the end of the outside's patience, free of any
+    /// claim, and no copy is offered it before then, its holder included
+    /// (`Began`). A call begun whose patience lapsed is not begun again: it
+    /// is `Lapsed`, and its result is uncertain. Otherwise `NotBegun`. One
     /// statement in the reader's store, which waits on no lock but its
     /// row's: two copies never both begin one call. A write whose answer
     /// was lost may have begun the call (`StoreDown`).
     ///
-    /// Postgres: `UPDATE calls SET begun = COALESCE(begun, $until), holder
-    /// = ..., lease = ... WHERE (partition, seq) = ($1, $2) AND NOT done
-    /// AND (begun IS NULL OR begun <= $now) AND <offered> RETURNING begun`.
+    /// Postgres: `UPDATE calls SET begun = COALESCE(begun, $until), ...
+    /// WHERE (partition, seq) = ($1, $2) AND <offered> RETURNING begun =
+    /// $until`.
     begin_call: fn(Name, LineId, Claim) -> Result(Beginning, Failure),
     /// Let go of every claim the holder given holds in the reader's store,
-    /// on its places and its timers, so that any copy is offered the work
-    /// at once: for a copy that stops. A call begun is not let go: it is
-    /// held for its outside's patience, as `begin_call` holds it. Its own
+    /// on its places, its timers and its calls, so that any copy is offered
+    /// the work at once: for a copy that stops. A call begun stays begun:
+    /// it is held for its outside's patience, which no claim is. Its own
     /// transaction; doing it again is safe.
     ///
-    /// Postgres: `UPDATE places SET holder = NULL, lease = NULL WHERE
-    /// holder = $1`, the same of `timers`, and of `calls ... AND begun IS
-    /// NULL`, in one statement.
+    /// Postgres: `UPDATE places SET schedule = 'free', ... WHERE holder =
+    /// $1`, the same of `timers` and of `calls`, in one statement.
     release: fn(Name, String) -> Result(Nil, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
@@ -268,8 +267,8 @@ pub type Backend {
     /// ($1, $2, $3)`.
     line: fn(LineId) -> Result(Option(Stored), Failure),
     /// The earliest time after which one of the contexts given has work
-    /// that waits on the clock: an armed timer coming due, work tried again
-    /// after a pause, or a claim of another copy lapsing. A read of indexes.
+    /// that waits on the clock: an armed timer coming due, or an instant of
+    /// `wakes` (of a call, `call_wakes`). A read of indexes.
     next_wake: fn(List(Name), Claim) -> Result(Option(Timestamp), Failure),
     /// What the reader's store says of its backlog, for watching: never a
     /// scan of the store, only of what is behind, waiting or parked.
