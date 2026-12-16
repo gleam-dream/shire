@@ -561,7 +561,7 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
     |> result.map(fn(_) { Nil })
     |> result.map_error(fn(failure) {
       case failure {
-        backend.StoreDown(_) -> "store down"
+        backend.Unanswered(_) -> "store down"
         _ -> "other"
       }
     })

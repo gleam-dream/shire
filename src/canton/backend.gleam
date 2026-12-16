@@ -136,7 +136,7 @@ pub type Backend {
     /// `max(seq) + 1` of the partition, read inside the turn: the
     /// partition's lock makes it safe.
     turn: fn(Name, Partition, Entry, fn(Session) -> #(Ending, Dynamic)) ->
-      Result(Dynamic, Failure),
+      Result(Dynamic, TurnFailure),
     /// Run `read` with the native handle for a query of a partition, and
     /// read beside it how the partition stands: its count of turns and its
     /// armed timer rows, all of one moment with what `read` reads. It
@@ -786,17 +786,22 @@ pub type TimerStatus {
   Fired
 }
 
-/// Why an operation has no result from the backend.
+/// Why an operation other than a turn has no result: the store did not
+/// answer. Of an operation that writes, whose one statement commits on
+/// its own, it may have been written, its answer lost. Each such write is
+/// idempotent (a place moves only forward, a timer's instance is spent
+/// once, a track is replaced), so doing it again is safe.
 pub type Failure {
+  StoreDown(reason: String)
+}
+
+/// Why a turn has no result.
+pub type TurnFailure {
   /// The partition's lock was not taken in time: nothing was written.
   LockNotTaken
-  /// The store did not answer. Of a turn: before anything was committed,
-  /// so nothing was written. Of any other operation that writes, whose
-  /// one statement commits on its own: it may have been written, its
-  /// answer lost. Each such write is idempotent (a place moves only
-  /// forward, a timer's instance is spent once, a track is replaced), so
-  /// doing it again is safe.
-  StoreDown(reason: String)
+  /// The store did not answer before anything was committed: nothing was
+  /// written.
+  Unanswered(reason: String)
   /// The commit was sent and its answer lost: it may have been written.
   OutcomeUnknown(why: canton.Unknown)
   /// The turn's work crashed: the transaction was rolled back.

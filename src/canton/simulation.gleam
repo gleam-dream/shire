@@ -191,7 +191,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
               Error(failure) -> Error(failure)
             }
           Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)
-          Some(_) -> Error(StoreDown(injected_failure))
+          Some(_) -> Error(backend.Unanswered(injected_failure))
           None -> backend.turn(context, partition, entry, work)
         }
       },
@@ -1601,7 +1601,7 @@ fn cannot_write(inner: Backend) -> Backend {
   let down = fn() { StoreDown("this copy cannot write") }
   Backend(
     ..inner,
-    turn: fn(_, _, _, _) { Error(down()) },
+    turn: fn(_, _, _, _) { Error(backend.Unanswered(down().reason)) },
     keep_track: fn(_, _) { Error(down()) },
     advance: fn(_, _) { Error(down()) },
     begin_call: fn(_, _, _) { Error(down()) },

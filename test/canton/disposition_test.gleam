@@ -193,7 +193,7 @@ fn world(rig: Rig, max_attempts: Int, amounts: List(#(String, Int))) -> World {
 fn failing(
   world: World,
   context: String,
-  failure: backend.Failure,
+  failure: backend.TurnFailure,
   after_commit: Bool,
 ) -> World {
   let inner = world.backend
@@ -292,7 +292,7 @@ pub fn a_receiver_that_cannot_answer_is_tried_again_and_never_parked_test() {
   list.each(
     [
       #(LockNotTaken, work.NotWritten(Busy)),
-      #(StoreDown("away"), work.NotWritten(Unavailable)),
+      #(backend.Unanswered("away"), work.NotWritten(Unavailable)),
       #(
         OutcomeUnknown(CommitUnanswered("lost")),
         work.Unknown(CommitUnanswered("lost")),

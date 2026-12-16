@@ -72,7 +72,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
     )
   assert memory.stop(backend) == Ok(Nil)
   let assert Error(backend.StoreDown(_)) = backend.contents(tabs(), None)
-  let assert Error(backend.StoreDown(_)) = run(Rollback)
+  let assert Error(backend.Unanswered(_)) = run(Rollback)
   // Stopping it again does nothing more.
   assert memory.stop(backend) == Ok(Nil)
 }

@@ -326,7 +326,7 @@ pub fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do_test() {
       ..inner,
       turn: fn(context, partition, entry, work) {
         case failing() {
-          True -> Error(StoreDown("away"))
+          True -> Error(backend.Unanswered("away"))
           False -> inner.turn(context, partition, entry, work)
         }
       },

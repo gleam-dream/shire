@@ -77,9 +77,10 @@ import canton
 import canton/backend.{
   type Backend, type Candidate, type Claim, type Ending, type Entry,
   type Failure, type Line, type Mark, type Reading, type Record, type Session,
-  type Stored, type Timer, type TimerChange, type Walked, Backend, Candidate,
-  Commit, Due, Installed, LockNotTaken, Mark, NotInstalled, OutcomeUnknown,
-  Record, Rollback, Seen, Session, StoreDown, Stored, Timer, TurnCrashed, Walked,
+  type Stored, type Timer, type TimerChange, type TurnFailure, type Walked,
+  Backend, Candidate, Commit, Due, Installed, LockNotTaken, Mark, NotInstalled,
+  OutcomeUnknown, Record, Rollback, Seen, Session, StoreDown, Stored, Timer,
+  TurnCrashed, Unanswered, Walked,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
@@ -241,7 +242,10 @@ pub fn backend(
       installation(store)
     },
     turn: fn(context, partition, entry, work) {
-      use store <- result.try(running(stores, context))
+      use store <- result.try(
+        running(stores, context)
+        |> result.map_error(fn(failure) { Unanswered(failure.reason) }),
+      )
       turn(store, partition, entry, work)
     },
     query: fn(context, partition, read) {
@@ -870,13 +874,13 @@ fn query(
         |> result.map_error(fn(error) {
           case error {
             pog.QueryTimeout -> Closed
-            error -> Failed(StoreDown(describe(error)))
+            error -> Failed(Unanswered(describe(error)))
           }
         }),
       )
       use standing <- result.try(
         standing(conn, store.schema, partition)
-        |> result.map_error(Failed),
+        |> result.map_error(fn(failure) { Failed(Unanswered(failure.reason)) }),
       )
       use owed <- result.try(
         owed_query(store.schema, Some(partition))
@@ -884,7 +888,7 @@ fn query(
         |> result.map(fn(returned) {
           list.map(returned.rows, fn(row) { row.1 })
         })
-        |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) }),
+        |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) }),
       )
       let standing = backend.Standing(..standing, owed:)
       Ok(#(
@@ -896,7 +900,8 @@ fn query(
     Ok(Ok(done)) -> Ok(done)
     Ok(Error(pog.TransactionQueryError(error))) ->
       Error(StoreDown(describe(error)))
-    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) ->
+      Error(StoreDown(turn_failure_reason(failure)))
     Ok(Error(pog.TransactionRolledBack(_))) ->
       Error(StoreDown("the query's transaction rolled back"))
     Error(reason) -> Error(StoreDown(reason))
@@ -951,7 +956,7 @@ ORDER BY t.signal",
 /// How the work of a transaction stopped short of a commit.
 type Stop {
   /// It failed: roll back and say why.
-  Failed(Failure)
+  Failed(TurnFailure)
   /// The connection turned out closed at the work's first statement:
   /// nothing of it reached the database.
   Closed
@@ -972,7 +977,7 @@ fn turn(
   partition: Partition,
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
-) -> Result(Dynamic, Failure) {
+) -> Result(Dynamic, TurnFailure) {
   connected(
     fn() {
       let reached = process.new_subject()
@@ -996,17 +1001,17 @@ fn turn(
           Came(ended(ran, process.receive(reached, 0) |> option.from_result))
       }
     },
-    fn() { Error(StoreDown(describe(pog.QueryTimeout))) },
+    fn() { Error(Unanswered(describe(pog.QueryTimeout))) },
   )
 }
 
 fn ended(
   ran: Result(Result(Dynamic, pog.TransactionError(Stop)), String),
   reached: Option(Reached),
-) -> Result(Dynamic, Failure) {
+) -> Result(Dynamic, TurnFailure) {
   case ran, reached {
     Ok(Ok(carried)), _ -> Ok(carried)
-    _, Some(Stopped(Closed)) -> Error(StoreDown(describe(pog.QueryTimeout)))
+    _, Some(Stopped(Closed)) -> Error(Unanswered(describe(pog.QueryTimeout)))
     // The callback stopped; its rollback, if it failed, still wrote
     // nothing: a transaction that never commits is never written.
     _, Some(Stopped(Failed(failure))) -> Error(failure)
@@ -1015,17 +1020,17 @@ fn ended(
     // rolled back; or it did not answer, and the outcome is unknown.
     Ok(Error(pog.TransactionQueryError(error))), Some(CommitSent) ->
       case answered(error) {
-        True -> Error(StoreDown(describe(error)))
+        True -> Error(Unanswered(describe(error)))
         False -> Error(OutcomeUnknown(canton.CommitUnanswered(describe(error))))
       }
     Error(reason), Some(CommitSent) ->
       Error(OutcomeUnknown(canton.CommitUnanswered(reason)))
     // The connection was not checked out, or BEGIN failed.
     Ok(Error(pog.TransactionQueryError(error))), None ->
-      Error(StoreDown(describe(error)))
+      Error(Unanswered(describe(error)))
     Ok(Error(pog.TransactionRolledBack(_))), _ ->
-      Error(StoreDown("the turn's transaction rolled back"))
-    Error(reason), None -> Error(StoreDown(reason))
+      Error(Unanswered("the turn's transaction rolled back"))
+    Error(reason), None -> Error(Unanswered(reason))
   }
 }
 
@@ -1053,7 +1058,7 @@ fn in_transaction(
         |> query_in(store.schema)
         |> pog.execute(conn)
         |> result.replace(Nil)
-        |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
+        |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
       _ -> Ok(Nil)
     }
   }
@@ -1174,7 +1179,7 @@ RETURNING written",
   case taken, guard {
     Ok(pog.Returned(rows: [written], ..)), _ -> Ok(written)
     Ok(_), backend.Unguarded ->
-      Error(Failed(StoreDown("the partition's lock row was not returned")))
+      Error(Failed(Unanswered("the partition's lock row was not returned")))
     Ok(_), _ -> Error(Failed(backend.NotOffered))
     Error(pog.PostgresqlError(code: "55P03", ..)), _ ->
       Error(Failed(LockNotTaken))
@@ -1182,7 +1187,7 @@ RETURNING written",
     // it was idle at once, with a closed socket, which pog reads as a
     // timeout.
     Error(pog.QueryTimeout), _ -> Error(Closed)
-    Error(error), _ -> Error(Failed(StoreDown(describe(error))))
+    Error(error), _ -> Error(Failed(Unanswered(describe(error))))
   }
 }
 
@@ -1424,7 +1429,7 @@ fn write_record(
   list.fold(values, pog.query(sql), pog.parameter)
   |> pog.execute(conn)
   |> result.replace(Nil)
-  |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
+  |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
 }
 
 /// The values of a line's row after its partition: seq, cause, kind,
@@ -1566,7 +1571,7 @@ WHERE partition = $1 AND signal = $2",
   }
   pog.execute(query, conn)
   |> result.replace(Nil)
-  |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
+  |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
 }
 
 /// The statement that reads what a partition recorded under an id.
@@ -1871,6 +1876,16 @@ fn micros(column: String) -> String {
 
 fn query_failed(error: pog.QueryError) -> Failure {
   StoreDown(describe(error))
+}
+
+/// Why a transaction outside a turn stopped short, as the store's failure.
+fn turn_failure_reason(failure: TurnFailure) -> String {
+  case failure {
+    LockNotTaken -> "the lock was not taken"
+    Unanswered(reason) | TurnCrashed(reason) -> reason
+    OutcomeUnknown(canton.CommitUnanswered(reason)) -> reason
+    backend.NotOffered -> "the work is no longer offered"
+  }
 }
 
 /// Who may be given a place or a timer row at `$now` by the holder
@@ -2843,7 +2858,7 @@ fn contents(
         |> result.map_error(fn(error) {
           case error {
             pog.QueryTimeout -> Closed
-            error -> Failed(StoreDown(describe(error)))
+            error -> Failed(Unanswered(describe(error)))
           }
         })
       }
@@ -2905,7 +2920,8 @@ fn contents(
       #(partitions, lines, timers, calls)
     })
   case read {
-    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) ->
+      Error(StoreDown(turn_failure_reason(failure)))
     Ok(Error(pog.TransactionRolledBack(_))) ->
       Error(StoreDown(describe(pog.QueryTimeout)))
     Ok(Error(pog.TransactionQueryError(error))) ->
@@ -3140,7 +3156,7 @@ fn pass_over(
   }
   let done =
     transacted(store, fn(conn) {
-      let failed = fn(error) { Failed(StoreDown(describe(error))) }
+      let failed = fn(error) { Failed(Unanswered(describe(error))) }
       use _ <- result.try(
         passing
         |> query_in(store.schema)
@@ -3166,7 +3182,8 @@ fn pass_over(
     })
   case done {
     Ok(Ok(_)) -> Ok(Nil)
-    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) ->
+      Error(StoreDown(turn_failure_reason(failure)))
     Ok(Error(pog.TransactionRolledBack(RolledBack(_)))) ->
       Error(StoreDown("the skip rolled back"))
     Ok(Error(pog.TransactionRolledBack(Closed))) ->
@@ -3207,7 +3224,7 @@ fn write_owed(
     lock(store, conn, owed.partition, backend.Unguarded)
     |> result.map_error(fn(stop) {
       case stop {
-        Closed -> Failed(StoreDown(describe(pog.QueryTimeout)))
+        Closed -> Failed(Unanswered(describe(pog.QueryTimeout)))
         stop -> stop
       }
     }),
@@ -3233,7 +3250,7 @@ fn write_owed(
   )
   |> pog.execute(conn)
   |> result.replace(Nil)
-  |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
+  |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
 }
 
 fn set_aside(

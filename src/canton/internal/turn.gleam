@@ -10,8 +10,8 @@ import canton.{
 }
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Owing, type Session,
-  type Settled, type Timer, type TimerChange, Commit, Line, Record, Rollback,
-  WasApplied, WasOwed, WasRefused,
+  type Settled, type Timer, type TimerChange, type TurnFailure, Commit, Line,
+  Record, Rollback, WasApplied, WasOwed, WasRefused,
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
@@ -101,9 +101,6 @@ pub type Run(answer, refusal) {
   /// Its input ran, with this answer. `passed`: its commit moved the
   /// delivering reader's place past the line.
   Ran(answer: Answer(answer, refusal), passed: Bool)
-  /// Its input is `depth` turns down its chain, past the system's
-  /// deepest: nothing ran.
-  TooDeep(depth: Int)
   /// No turn ran, and the answer came without one (a fact its listener
   /// ignores, a line that cannot become an input): whether what it was
   /// for is still offered was not read.
@@ -111,7 +108,8 @@ pub type Run(answer, refusal) {
 }
 
 /// The time of a turn: the instant its guard is checked at, or, for a
-/// command sent directly, the backend's clock read once.
+/// command sent directly or a call's result stored, the backend's clock
+/// read once.
 fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
   case guard {
     backend.Delivering(now:, ..) | backend.Firing(now:, ..) -> now
@@ -119,9 +117,48 @@ fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
   }
 }
 
+/// A turn of `partition`, entered with `guard`, at the time of the guard:
+/// `work` gives its ending, the depth of the input it handled, and what it
+/// carries out, which comes back with whether its commit passed the
+/// delivering reader's place. Its lines and armings are written at their
+/// depths from the input's (`deepened`).
+fn turned(
+  backend: Backend,
+  context: Name,
+  partition: Partition,
+  id: Id,
+  guard: backend.Guard,
+  work: fn(Session, Timestamp) -> #(Ending, Int, a),
+) -> Result(#(a, Bool), TurnFailure) {
+  let now = time_of(backend, guard)
+  let delivering = case guard {
+    backend.Delivering(passes:, ..) -> passes
+    _ -> False
+  }
+  backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {
+    let #(ending, depth, carried) = work(session, now)
+    let passed = case ending {
+      Commit(..) | backend.Seen -> delivering
+      Rollback -> False
+    }
+    #(deepened(ending, depth, now), to_dynamic(#(carried, passed)))
+  })
+  |> result.map(from_dynamic)
+}
+
+/// What a guarded turn that answers came to.
+fn ran(turned: Result(#(Answer(a, r), Bool), TurnFailure)) -> Run(a, r) {
+  case turned {
+    Ok(#(answer, passed)) -> Ran(answer, passed:)
+    Error(backend.NotOffered) -> Moot
+    Error(failure) -> Ran(failed(failure), passed: False)
+  }
+}
+
 /// Fire `timer`, under `id`, in a turn of its partition: only if, read
 /// under the partition's lock, this instance is still the armed one, due by
 /// the backend's clock and offered. Its signal is the one its row keeps.
+/// `Error(depth)`: its row's depth is past `deepest`, and nothing ran.
 pub fn fire(
   backend: Backend,
   rules: Rules(state, command, signal, answer, refusal),
@@ -129,19 +166,22 @@ pub fn fire(
   timer: TimerId,
   id: Id,
   deepest: Int,
-) -> Run(Nil, String) {
-  let now = backend.now()
-  let entry = backend.Entry(id:, guard: backend.Firing(timer:, now:))
-  let ran =
-    backend.turn(rules.name, timer.partition, entry, fn(session) {
-      let #(ending, run) = case session.armed() {
-        Error(failure) -> #(Rollback, Ran(failed(failure), passed: False))
+) -> Result(Run(Nil, String), Int) {
+  let guard = backend.Firing(timer:, now: backend.now())
+  let turned =
+    turned(backend, rules.name, timer.partition, id, guard, fn(session, now) {
+      case session.armed() {
+        Error(failure) -> #(Rollback, 0, Ok(unavailable(failure)))
         Ok(rows) ->
           case list.partition(rows, fn(row) { row.signal == timer.signal }) {
-            #([row], _) if row.depth > deepest -> #(Rollback, TooDeep(row.depth))
-            #([row], others) if row.generation == timer.generation -> {
-              // The instance is spent first: the others are what stays
-              // armed for the signal's own turn.
+            #([row], _) if row.depth > deepest -> #(
+              Rollback,
+              0,
+              Error(row.depth),
+            )
+            // The instance is spent first: the others are what stays
+            // armed for the signal's own turn.
+            #([row], others) -> {
               let #(ending, answer) =
                 fire_armed(
                   rules,
@@ -153,26 +193,21 @@ pub fn fire(
                   others,
                   now,
                 )
-              #(deepened(ending, row.depth, now), Ran(answer, passed: False))
+              #(ending, row.depth, Ok(answer))
             }
-            // The guard read it armed under the lock: not reached.
-            _ -> #(
-              Rollback,
-              Ran(
-                NotWritten(Crashed("the timer moved in its turn")),
-                passed: False,
-              ),
-            )
+            // The guard read it armed under the lock.
+            _ -> #(Rollback, 0, Ok(NotWritten(Crashed(timer_moved))))
           }
       }
-      #(ending, to_dynamic(run))
     })
-  case ran {
-    Ok(run) -> from_dynamic(run)
-    Error(backend.NotOffered) -> Moot
-    Error(failure) -> Ran(failed(failure), passed: False)
+  case turned {
+    Ok(#(Error(depth), _)) -> Error(depth)
+    Ok(#(Ok(answer), passed)) -> Ok(Ran(answer, passed:))
+    Error(failure) -> Ok(ran(Error(failure)))
   }
 }
+
+const timer_moved = "the timer moved in its turn"
 
 /// A commit's lines and armings at their depths: a line one turn down from
 /// the turn's input at `depth`; a timer as well when it is due at or before
@@ -246,12 +281,25 @@ fn fire_armed(
   }
 }
 
-/// Store what came of the call written as the line `call`, under `id`, in
-/// a turn of the partition that called: the result as the call's answer,
-/// a line of that partition, with the record of `id` and the calling
-/// context's place moved past the call, in one commit; only while the call
-/// is still its reader's head and offered. No rule runs: the answer line
-/// is delivered as an ask's answer is.
+/// What storing a call's result did.
+pub type Storing {
+  /// Stored now, as the call's answer.
+  Stored
+  /// The call is done: a result was stored before, or a person passed it
+  /// over. Nothing was written.
+  AlreadyDone
+  /// Certain: nothing was stored.
+  NotStored(why: NotWritten)
+  /// Not known whether it was stored.
+  StoreUnsure(why: canton.Unknown)
+}
+
+/// Store what came of the call written as the line `call`, at `depth`,
+/// under `id`, in a turn of the partition that called: the result as the
+/// call's answer, a line of that partition one deeper than the call, with
+/// the record of `id`, in one commit that makes the call done; only while
+/// the call is not done. No rule runs: the answer line is delivered as an
+/// ask's answer is.
 pub fn store(
   backend: Backend,
   call: LineId,
@@ -260,43 +308,80 @@ pub fn store(
   root: Root,
   depth: Int,
   came: contract.Reply(String, String),
-) -> Run(Nil, refusal) {
-  let now = backend.now()
-  let entry = backend.Entry(id:, guard: backend.Storing(call))
-  let ran =
-    backend.turn(call.of, call.partition, entry, fn(_session) {
-      #(
-        Commit(
-          record: Record(
-            id:,
-            command: input,
-            outcome: WasApplied(""),
-            source: backend.Derived(root),
-            at: now,
-          ),
-          lines: [
-            Line(
-              cause: id,
-              message: backend.Answer(ask: call, came:),
-              depth: depth + 1,
+) -> Storing {
+  let turned =
+    turned(
+      backend,
+      call.of,
+      call.partition,
+      id,
+      backend.Storing(call),
+      fn(_session, now) {
+        #(
+          Commit(
+            record: Record(
+              id:,
+              command: input,
+              outcome: WasApplied(""),
+              source: backend.Derived(root),
+              at: now,
             ),
-          ],
-          timers: [],
-          owes: None,
-          settled: [],
-        ),
-        to_dynamic(Nil),
-      )
-    })
-  case ran {
-    Ok(_) -> Ran(Applied(Nil), passed: True)
-    Error(backend.NotOffered) -> Moot
-    Error(failure) -> Ran(failed(failure), passed: False)
+            lines: [
+              Line(
+                cause: id,
+                message: backend.Answer(ask: call, came:),
+                depth: 0,
+              ),
+            ],
+            timers: [],
+            owes: None,
+            settled: [],
+          ),
+          depth,
+          Nil,
+        )
+      },
+    )
+  case turned {
+    Ok(_) -> Stored
+    Error(backend.NotOffered) -> AlreadyDone
+    Error(backend.OutcomeUnknown(why)) -> StoreUnsure(why)
+    Error(backend.LockNotTaken) -> NotStored(canton.Busy)
+    Error(backend.Unanswered(_)) -> NotStored(Unavailable)
+    Error(backend.TurnCrashed(reason)) -> NotStored(Crashed(reason))
   }
 }
 
-/// Run `command`, under `id`, in a turn of its partition, as it arrived,
-/// if `guard` holds under the partition's lock.
+/// Send `command` directly, under `id`, with its origin as the plan's codec
+/// wrote it, in a turn of its partition: a direct command is its own root,
+/// and begins its chain.
+pub fn send(
+  backend: Backend,
+  rules: Rules(state, command, signal, answer, refusal),
+  directory: Directory,
+  id: Id,
+  command: command,
+  origin: String,
+) -> Answer(answer, refusal) {
+  case
+    command_turn(
+      backend,
+      rules,
+      directory,
+      id,
+      command,
+      Direct(origin),
+      backend.Unguarded,
+    )
+  {
+    Error(answer) -> answer
+    Ok(Ok(#(answer, _))) -> answer
+    Ok(Error(failure)) -> failed(failure)
+  }
+}
+
+/// Run `command`, delivered under `id`, in a turn of its partition, as it
+/// arrived, if `guard` holds under the partition's lock.
 pub fn run(
   backend: Backend,
   rules: Rules(state, command, signal, answer, refusal),
@@ -306,38 +391,52 @@ pub fn run(
   arrival: Arrival,
   guard: backend.Guard,
 ) -> Run(answer, refusal) {
+  case command_turn(backend, rules, directory, id, command, arrival, guard) {
+    Error(answer) -> Unturned(answer)
+    Ok(turned) -> ran(turned)
+  }
+}
+
+/// A command's turn, or, if its key or its codec crashes, the answer of no
+/// turn.
+fn command_turn(
+  backend: Backend,
+  rules: Rules(state, command, signal, answer, refusal),
+  directory: Directory,
+  id: Id,
+  command: command,
+  arrival: Arrival,
+  guard: backend.Guard,
+) -> Result(
+  Result(#(Answer(answer, refusal), Bool), TurnFailure),
+  Answer(answer, refusal),
+) {
   case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
-    Error(reason) -> Unturned(NotWritten(Crashed(reason)))
-    Ok(#(partition, body)) -> {
-      let depth = depth_of(arrival)
-      guarded(
-        backend,
-        rules.name,
-        partition,
-        id,
-        depth,
-        guard,
-        fn(session, now) {
-          decided(
-            rules,
-            directory,
-            session,
-            partition,
-            id,
-            body,
-            command,
-            arrival,
-            now,
-          )
-        },
+    Error(reason) -> Error(NotWritten(Crashed(reason)))
+    Ok(#(partition, body)) ->
+      Ok(
+        turned(backend, rules.name, partition, id, guard, fn(session, now) {
+          let #(ending, answer) =
+            decided(
+              rules,
+              directory,
+              session,
+              partition,
+              id,
+              body,
+              command,
+              arrival,
+              now,
+            )
+          #(ending, depth_of(arrival), answer)
+        }),
       )
-    }
   }
 }
 
 /// Run `signal`, under `id`, in a turn of `partition`, as having come of
-/// `root`, if `guard` holds under the partition's lock. Its answer's
-/// refusal is the reason it was set aside, if it was.
+/// `root` at `depth`, if `guard` holds under the partition's lock. Its
+/// answer's refusal is the reason it was set aside, if it was.
 pub fn react(
   backend: Backend,
   rules: Rules(state, command, signal, answer, refusal),
@@ -349,52 +448,22 @@ pub fn react(
   depth: Int,
   guard: backend.Guard,
 ) -> Run(Nil, String) {
-  guarded(backend, rules.name, partition, id, depth, guard, fn(session, now) {
-    reacted(
-      rules,
-      directory,
-      session,
-      partition,
-      id,
-      signal,
-      root,
-      now,
-      session.armed,
-    )
+  turned(backend, rules.name, partition, id, guard, fn(session, now) {
+    let #(ending, answer) =
+      reacted(
+        rules,
+        directory,
+        session,
+        partition,
+        id,
+        signal,
+        root,
+        now,
+        session.armed,
+      )
+    #(ending, depth, answer)
   })
-}
-
-/// A turn of `partition`, entered with `guard`, at the time of the guard,
-/// for an input at `depth`.
-fn guarded(
-  backend: Backend,
-  context: Name,
-  partition: Partition,
-  id: Id,
-  depth: Int,
-  guard: backend.Guard,
-  work: fn(Session, Timestamp) -> #(Ending, Answer(answer, refusal)),
-) -> Run(answer, refusal) {
-  let now = time_of(backend, guard)
-  let delivering = case guard {
-    backend.Delivering(passes:, ..) -> passes
-    _ -> False
-  }
-  let ran =
-    backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {
-      let #(ending, answer) = work(session, now)
-      let ending = deepened(ending, depth, now)
-      let passed = case ending {
-        Commit(..) | backend.Seen -> delivering
-        Rollback -> False
-      }
-      #(ending, to_dynamic(Ran(answer, passed:)))
-    })
-  case ran {
-    Ok(outcome) -> from_dynamic(outcome)
-    Error(backend.NotOffered) -> Moot
-    Error(failure) -> Ran(failed(failure), passed: False)
-  }
+  |> ran
 }
 
 /// A command's turn: answered from its record if its id was recorded
@@ -421,7 +490,7 @@ fn decided(
     }
   }
   case session.recorded(id) {
-    Error(failure) -> #(Rollback, failed(failure))
+    Error(failure) -> #(Rollback, unavailable(failure))
     // The id was used before: for the same command if the one recorded,
     // read with today's codec, is equal to it, whatever text wrote it.
     Ok(Some(record)) ->
@@ -576,7 +645,7 @@ fn reacted(
   armed: fn() -> Result(List(Timer), Failure),
 ) -> #(Ending, Answer(Nil, String)) {
   case session.recorded(id) {
-    Error(failure) -> #(Rollback, failed(failure))
+    Error(failure) -> #(Rollback, unavailable(failure))
     // An id derived from the work it runs for, taken by a direct command:
     // another's.
     Ok(Some(Record(source: backend.Direct(_), ..))) -> #(Rollback, Conflict)
@@ -766,7 +835,7 @@ fn owed_commands(
   session: Session,
 ) -> Result(List(#(Owing, command)), Answer(a, r)) {
   case session.owed() {
-    Error(failure) -> Error(failed(failure))
+    Error(failure) -> Error(unavailable(failure))
     Ok(rows) ->
       list.try_map(rows, fn(owing) {
         case rescue(fn() { rules.commands.decode(owing.command) }) {
@@ -943,7 +1012,7 @@ fn armed_signals(
     })
   use <- bool.guard(!timed, Ok([]))
   case armed() {
-    Error(failure) -> Error(failed(failure))
+    Error(failure) -> Error(unavailable(failure))
     Ok(rows) ->
       list.try_map(rows, fn(row) {
         case rescue(fn() { rules.signals.decode(row.signal) }) {
@@ -974,17 +1043,7 @@ pub fn read(
   case read {
     Ok(#(loaded, standing)) ->
       from_dynamic(loaded) |> result.map(fn(state) { #(state, standing) })
-    Error(failure) -> Error(LoadFailed(unread(failure)))
-  }
-}
-
-/// Why a query got no handle from its backend.
-fn unread(failure: Failure) -> String {
-  case failure {
-    backend.StoreDown(reason) | backend.TurnCrashed(reason) -> reason
-    backend.OutcomeUnknown(canton.CommitUnanswered(reason)) -> reason
-    backend.LockNotTaken -> "the lock was not taken"
-    backend.NotOffered -> "the work is no longer offered"
+    Error(failure) -> Error(LoadFailed(failure.reason))
   }
 }
 
@@ -992,13 +1051,21 @@ fn undecodable(error: DecodeError) -> Answer(answer, refusal) {
   NotWritten(Undecodable(error.reason))
 }
 
-fn failed(failure: Failure) -> Answer(answer, refusal) {
+/// The answer of a turn whose store did not answer a read: nothing was
+/// written.
+fn unavailable(_failure: Failure) -> Answer(answer, refusal) {
+  NotWritten(Unavailable)
+}
+
+/// The answer of a turn that failed: nothing was written, or it is not
+/// known whether it was.
+fn failed(failure: TurnFailure) -> Answer(answer, refusal) {
   case failure {
     backend.LockNotTaken -> NotWritten(canton.Busy)
-    backend.StoreDown(_) -> NotWritten(Unavailable)
+    backend.Unanswered(_) -> NotWritten(Unavailable)
     backend.OutcomeUnknown(reason) -> Unknown(reason)
     backend.TurnCrashed(reason) -> NotWritten(Crashed(reason))
-    // Only a guarded turn is not offered, and its caller reads that first.
+    // Nothing was written: what it was entered for is not offered now.
     backend.NotOffered -> NotWritten(canton.Busy)
   }
 }

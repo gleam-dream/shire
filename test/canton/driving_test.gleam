@@ -383,7 +383,7 @@ pub fn a_copy_whose_every_turn_fails_loses_its_claims_within_a_lease_test() {
   let failing =
     backend.Backend(
       ..backend,
-      turn: fn(_, _, _, _) { Error(down()) },
+      turn: fn(_, _, _, _) { Error(backend.Unanswered(down().reason)) },
       keep_track: fn(_, _) { Error(down()) },
       advance: fn(_, _) { Error(down()) },
     )

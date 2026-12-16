@@ -65,7 +65,7 @@ fn changed(
 fn run(
   backend: backend.Backend,
   work: fn(Session) -> Ending,
-) -> Result(dynamic.Dynamic, backend.Failure) {
+) -> Result(dynamic.Dynamic, backend.TurnFailure) {
   backend.turn(
     tabs(),
     t1(),

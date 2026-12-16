@@ -266,14 +266,14 @@ fn turn(
   partition: Partition,
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
-) -> Result(Dynamic, Failure) {
+) -> Result(Dynamic, backend.TurnFailure) {
   let key = #(context, partition)
   case
     rescue(fn() {
       process.call_forever(keeper, Begin(key, entry.guard, process.self(), _))
     })
   {
-    Error(reason) -> Error(StoreDown(reason))
+    Error(reason) -> Error(backend.Unanswered(reason))
     Ok(Error(Nil)) -> Error(backend.NotOffered)
     Ok(Ok(tx)) -> {
       let session =
@@ -302,8 +302,9 @@ fn turn(
             })
           {
             Ok(Ok(Nil)) -> Ok(carried)
-            Ok(Error(Nil)) -> Error(StoreDown("the turn lost its partition"))
-            Error(reason) -> Error(StoreDown(reason))
+            Ok(Error(Nil)) ->
+              Error(backend.Unanswered("the turn lost its partition"))
+            Error(reason) -> Error(backend.Unanswered(reason))
           }
         Error(reason) -> {
           let _ =

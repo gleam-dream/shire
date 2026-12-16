@@ -109,8 +109,9 @@ type Member {
     /// The outside systems whose results it hears, in the order its
     /// definition lists them.
     results: List(String),
-    /// Fire one of its timers under the id given.
-    fire: fn(On, TimerId, Id, Int) -> turn.Run(Nil, String),
+    /// Fire one of its timers under the id given, unless it is deeper
+    /// than the depth given (`Error`, with its depth).
+    fire: fn(On, TimerId, Id, Int) -> Result(turn.Run(Nil, String), Int),
   )
 }
 
@@ -515,7 +516,6 @@ pub fn add(
               )
             {
               turn.Moot -> turn.Moot
-              turn.TooDeep(depth) -> turn.TooDeep(depth)
               turn.Ran(answer, passed) ->
                 turn.Ran(written_with(answer, rules.refusals), passed:)
               turn.Unturned(answer) ->
@@ -949,22 +949,7 @@ pub fn send(
   let answer = case rescue(fn() { ctx.origins.encode(origin) }) {
     Error(reason) -> NotWritten(Crashed(reason))
     Ok(origin) ->
-      case
-        turn.run(
-          ctx.backend,
-          ctx.rules,
-          ctx.directory,
-          id,
-          command,
-          turn.Direct(origin),
-          backend.Unguarded,
-        )
-      {
-        turn.Ran(answer, ..) | turn.Unturned(answer) -> answer
-        // An unguarded turn is always offered, and a direct command is at
-        // depth zero.
-        turn.Moot | turn.TooDeep(_) -> NotWritten(Busy)
-      }
+      turn.send(ctx.backend, ctx.rules, ctx.directory, id, command, origin)
   }
   observed(ctx.observe, fn() {
     Sent(
@@ -1378,13 +1363,10 @@ pub fn complete_written(
                       reply,
                     )
                   {
-                    turn.Ran(Applied(_), _) -> Completed
-                    turn.Moot -> stored_as(system, call, reply)
-                    turn.Ran(NotWritten(why), _)
-                    | turn.Unturned(NotWritten(why)) -> NotStored(why)
-                    turn.Ran(Unknown(why), _) | turn.Unturned(Unknown(why)) ->
-                      Unsure(why)
-                    _ -> NotStored(Unavailable)
+                    turn.Stored -> Completed
+                    turn.AlreadyDone -> stored_as(system, call, reply)
+                    turn.NotStored(why) -> NotStored(why)
+                    turn.StoreUnsure(why) -> Unsure(why)
                   }
                 Ok(backend.CallRow(done: True, ..)) ->
                   stored_as(system, call, reply)
@@ -1947,8 +1929,6 @@ fn performed(system: System(origin), work: Work) -> Done {
       case ran {
         Error(done) -> done
         Ok(#(turn.Moot, _)) -> Stale
-        // Checked before any turn: not reached.
-        Ok(#(turn.TooDeep(depth), _)) -> park(system, work, work.TooDeep(depth))
         Ok(#(turn.Ran(answer, passed), input)) ->
           conclude(system, work, answer, input, passed)
         // No turn read whether the line is still offered: read it now.
@@ -1983,7 +1963,6 @@ fn performed(system: System(origin), work: Work) -> Done {
       case ran {
         Error(done) -> done
         Ok(#(turn.Moot, _)) -> Stale
-        Ok(#(turn.TooDeep(depth), _)) -> park(system, work, work.TooDeep(depth))
         Ok(#(turn.Ran(answer, passed), input)) ->
           conclude(system, work, answer, input, passed)
         Ok(#(turn.Unturned(answer), input)) ->
@@ -2004,11 +1983,11 @@ fn performed(system: System(origin), work: Work) -> Done {
           system.options.deepest,
         )
       {
-        turn.Moot -> Stale
-        turn.TooDeep(depth) -> park(system, work, work.TooDeep(depth))
+        Ok(turn.Moot) -> Stale
+        Error(depth) -> park(system, work, work.TooDeep(depth))
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
-        turn.Ran(answer, _) | turn.Unturned(answer) ->
+        Ok(turn.Ran(answer, _)) | Ok(turn.Unturned(answer)) ->
           conclude(system, work, answer, OwnSignal, True)
       }
     }
@@ -2182,30 +2161,25 @@ const lapsed = "the call's patience lapsed with no result stored"
 /// stored first, the performance's own answer dropped (`came`, if this
 /// copy performed it), or the store failed and nothing was stored.
 fn stored(
-  ran: turn.Run(Nil, String),
+  storing: turn.Storing,
   came: Option(Result(String, NotDone(String))),
 ) -> Done {
-  case ran, came {
-    turn.Ran(Applied(_), _), _ -> Settled
-    turn.Moot, Some(came) -> Dropped(came)
-    turn.Moot, None -> Stale
-    // Storing a result checks no depth: not reached.
-    turn.TooDeep(_), _ -> Stale
-    turn.Ran(answer, _), _ | turn.Unturned(answer), _ ->
-      StoreFailed(StoreError(unstored(answer)))
+  case storing, came {
+    turn.Stored, _ -> Settled
+    turn.AlreadyDone, Some(came) -> Dropped(came)
+    turn.AlreadyDone, None -> Stale
+    turn.NotStored(Busy), _ -> unstored("the lock was not taken")
+    turn.NotStored(Unavailable), _ -> unstored("the store did not answer")
+    turn.NotStored(Crashed(reason)), _
+    | turn.NotStored(Undecodable(reason)), _
+    -> unstored(reason)
+    turn.StoreUnsure(canton.CommitUnanswered(detail)), _ -> unstored(detail)
   }
 }
 
-/// Why a call's result was not stored.
-fn unstored(answer: Answer(Nil, String)) -> String {
-  case answer {
-    NotWritten(Busy) -> "the lock was not taken"
-    NotWritten(Unavailable) -> "the store did not answer"
-    NotWritten(Crashed(reason)) | NotWritten(Undecodable(reason)) -> reason
-    Unknown(canton.CommitUnanswered(detail)) -> detail
-    Applied(_) | canton.Owed | Refused(_) | Conflict ->
-      "the result was not stored"
-  }
+/// A call's result that was not stored.
+fn unstored(reason: String) -> Done {
+  StoreFailed(StoreError(reason))
 }
 
 /// Where a line owed an answer is answered: an ask's receiver and the
@@ -2239,13 +2213,7 @@ fn store_error(failure: Failure) -> StoreError {
 }
 
 fn describe(failure: Failure) -> String {
-  case failure {
-    backend.LockNotTaken -> "the lock was not taken"
-    backend.StoreDown(reason) -> reason
-    backend.OutcomeUnknown(canton.CommitUnanswered(detail)) -> detail
-    backend.TurnCrashed(reason) -> reason
-    backend.NotOffered -> "the work is no longer offered"
-  }
+  failure.reason
 }
 
 /// What a relay or a timer does with an answer.

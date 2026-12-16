@@ -2,7 +2,7 @@
 //// storage against its decider.
 
 import canton.{type Decider, type Decision, Accept, Owe, Refuse}
-import canton/backend.{type Backend, type Failure, Commit, Record, Rollback}
+import canton/backend.{type Backend, type TurnFailure, Commit, Record, Rollback}
 import canton/contract.{type Name, type Partition}
 import canton/storage.{type LoadError, type SaveError, type Storage}
 import gleam/dynamic.{type Dynamic}
@@ -34,7 +34,7 @@ pub type Mismatch(state, command, signal, change, refusal) {
   /// The `at`th command's save failed.
   SaveBroke(at: Int, error: SaveError)
   /// The `at`th command's turn failed in the backend.
-  TurnBroke(at: Int, failure: Failure)
+  TurnBroke(at: Int, failure: TurnFailure)
 }
 
 /// Whether `storage` keeps what `decider` decides: on `backend`, in
