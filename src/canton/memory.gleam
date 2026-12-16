@@ -81,8 +81,8 @@ pub fn backend(clock: Clock) -> Backend {
     turn: fn(context, partition, entry, work) {
       turn(keeper, clock, context, partition, entry, work)
     },
-    query: fn(context, partition) {
-      to_dynamic(MemoryTurn(keeper, context, partition, None))
+    query: fn(context, partition, read) {
+      Ok(read(to_dynamic(MemoryTurn(keeper, context, partition, None))))
     },
     recorded: fn(context, partition, id) {
       ask(keeper, Recorded(#(context, partition), id, _))

@@ -540,12 +540,14 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
 
 /// A known limitation of pgo 0.20, not of this library: pgo does not
 /// notice that the server closed an idle pooled connection. Observed here,
-/// on a pool of one, after the server ends its connection: of five queries
-/// in a row, the 1st, 3rd and 5th fail with `QueryTimeout` (pog's reading
-/// of a closed socket), at once, and the 2nd and 4th succeed; the
-/// connection's process crashes on the late `tcp_closed` and is restarted.
-/// This test records that at least one query fails; if it starts failing,
-/// pgo was fixed.
+/// on a pool of one, after the server ends its connection: the
+/// connection's process crashes on the late `tcp_closed` and is restarted,
+/// and the pool keeps the dead connection beside the new one for good. Of
+/// five queries in a row 100 ms apart, the 1st, 3rd and 5th fail with
+/// `QueryTimeout` (pog's reading of a closed socket), at once, and the 2nd
+/// and 4th succeed; queries back to back within a millisecond all meet the
+/// dead one after the first success. This test records that at least one
+/// query fails; if it starts failing, pgo was fixed.
 pub fn pgo_keeps_a_connection_the_server_closed_test() {
   use pool <- rig.on_postgres()
   let lonely = rig.pool(user: "canton", size: 1)
@@ -576,10 +578,9 @@ pub fn pgo_keeps_a_connection_the_server_closed_test() {
 
 /// The cure for the limitation above, inside the backend: a turn whose
 /// connection turns out closed at BEGIN or at its lock, before anything
-/// of it reached the database, is tried once more on the next checkout.
-/// On a store whose one pooled connection the server closed while idle,
-/// every send applies. Reads outside a turn are not cured: a driver backs
-/// off and reads again.
+/// of it reached the database, is tried again on another checkout. On a
+/// store whose one pooled connection the server closed while idle, every
+/// send applies.
 pub fn a_store_whose_idle_connection_the_server_closed_heals_test() {
   use pool <- rig.on_postgres()
   let lonely = rig.pool(user: "canton", size: 1)
@@ -621,6 +622,66 @@ pub fn a_store_whose_idle_connection_the_server_closed_heals_test() {
       sent
     })
   assert answers == list.repeat(Applied(Nil), 5)
+}
+
+/// The same cure for reads: every read outside a turn gets its connection
+/// the way a turn does, and is tried once more when the connection turned
+/// out closed. On a store whose one pooled connection the server closed
+/// while idle, every read answers, back to back.
+pub fn reads_on_a_connection_the_server_closed_heal_test() {
+  use pool <- rig.on_postgres()
+  let lonely = rig.pool(user: "canton", size: 1)
+  let assert Ok(backend) =
+    postgres.backend(
+      [
+        postgres.store(
+          contract.name("ledger"),
+          lonely,
+          installed(pool, "ledger"),
+        ),
+        postgres.store(contract.name("tabs"), lonely, installed(pool, "tabs")),
+      ],
+      fn() { t0() },
+    )
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> with_ledger
+    |> system.add(tabs.definition("tabs", document()))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  assert system.send(tabs, id("c0"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Add("t1", 1))
+    == Applied(Nil)
+  let assert Ok(pog.Returned(rows: [pid], ..)) =
+    pog.query("SELECT pg_backend_pid()")
+    |> pog.returning(pog_int())
+    |> pog.execute(lonely)
+  let assert Ok(_) =
+    pog.query("SELECT pg_terminate_backend($1)")
+    |> pog.parameter(pog.int(pid))
+    |> pog.execute(pool)
+  process.sleep(300)
+  let reads = [
+    #("read", fn() { system.read(tabs, t1()) |> result.replace(Nil) |> ok }),
+    #("armed", fn() { system.armed(tabs, t1()) |> result.replace(Nil) |> ok }),
+    #("watch", fn() { system.watch(started) |> result.replace(Nil) |> ok }),
+    #("parked", fn() { system.parked(started) |> result.replace(Nil) |> ok }),
+    #("next_wake", fn() {
+      system.next_wake(started) |> result.replace(Nil) |> ok
+    }),
+    #("pending", fn() {
+      system.pending(started, at_most: 100) |> result.replace(Nil) |> ok
+    }),
+  ]
+  // Back to back, twice over: the pool keeps the closed connection.
+  let reads = list.append(reads, reads)
+  let answers = list.map(reads, fn(read) { #(read.0, { read.1 }()) })
+  assert answers == list.map(reads, fn(read) { #(read.0, Ok(Nil)) })
+}
+
+fn ok(answer: Result(Nil, e)) -> Result(Nil, String) {
+  result.map_error(answer, string.inspect)
 }
 
 fn int_range(from: Int, to: Int) -> List(Int) {

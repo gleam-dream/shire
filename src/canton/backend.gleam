@@ -124,9 +124,15 @@ pub type Backend {
     /// partition's lock makes it safe.
     turn: fn(Name, Partition, Entry, fn(Session) -> #(Ending, Dynamic)) ->
       Result(Dynamic, Failure),
-    /// The native handle for a query of a partition: it reads what is
-    /// committed, takes no lock, and cannot write.
-    query: fn(Name, Partition) -> Dynamic,
+    /// Run `read` with the native handle for a query of a partition: it
+    /// reads what is committed, takes no lock, and cannot write. What
+    /// `read` returns passes through untouched. A failure is the store's:
+    /// it gave no handle to read with.
+    ///
+    /// Postgres: `read` runs in a transaction on a connection of the
+    /// context's pool, got the way a turn gets one.
+    query: fn(Name, Partition, fn(Dynamic) -> Dynamic) ->
+      Result(Dynamic, Failure),
     /// What a partition of a context recorded under an id, as committed,
     /// outside any turn: how a call whose result already applied is not
     /// performed again.

@@ -59,11 +59,11 @@
 //// the commit itself was in flight, which is unknown.
 ////
 //// Do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
-//// on these connections: pgo 0.20 does not notice a connection the server
-//// closed, and queries on it fail until its process crashes and restarts
-//// (see the tests). A turn whose connection turns out closed at BEGIN or
-//// at its lock, before anything of it reached the database, is tried
-//// once more, on the next checkout.
+//// on these connections: pgo 0.20 keeps a connection the server closed
+//// among its pool's connections, and every statement on it fails (see the
+//// tests). Every operation, a turn or a read, gets its connection one way
+//// (`connected`): one whose connection turns out closed before anything of
+//// it reached the database is tried again on another checkout.
 
 import canton
 import canton/backend.{
@@ -236,22 +236,17 @@ pub fn backend(
       use store <- result.try(running(stores, context))
       turn(store, partition, entry, work)
     },
-    query: fn(context, partition) {
-      case dict.get(stores, context) {
-        Ok(store) ->
-          to_dynamic(PostgresTurn(
-            store.connection,
-            store.schema,
-            partition,
-            False,
-          ))
-        Error(Nil) -> to_dynamic(Nil)
-      }
+    query: fn(context, partition, read) {
+      use <- guarded
+      use store <- result.try(running(stores, context))
+      query(store, partition, read)
     },
     recorded: fn(context, partition, id) {
       use <- guarded
       use store <- result.try(running(stores, context))
-      recorded(store.connection, store.schema, partition, id)
+      recorded_query(store.schema, partition, id)
+      |> execute(store)
+      |> recorded
     },
     survey: fn(reader, sources, at_most, claim) {
       use <- guarded
@@ -321,7 +316,7 @@ pub fn backend(
     keep_track: fn(work, track) {
       use <- guarded
       use store <- result.try(running(stores, owner(work)))
-      keep_track(store.connection, store.schema, work, track)
+      keep_track(store, work, track)
     },
     pass_over: fn(work, track, owed) {
       use <- guarded
@@ -618,7 +613,7 @@ fn installation(store: Store) -> Result(backend.Installation, Failure) {
   let found =
     pog.query("SELECT version FROM " <> table(store.schema, "canton_version"))
     |> pog.returning(decode.field(0, decode.int, decode.success))
-    |> pog.execute(store.connection)
+    |> execute(store)
   case found {
     Ok(pog.Returned(rows: [version], ..)) if version == current_version ->
       Ok(Installed)
@@ -633,14 +628,158 @@ fn installation(store: Store) -> Result(backend.Installation, Failure) {
   }
 }
 
+// Connections.
+
+/// What one try of an operation on a connection of a pool came to.
+type Try(a) {
+  /// The connection turned out closed before anything of the operation
+  /// reached the database.
+  Dead
+  Came(a)
+}
+
+/// The one way every operation of this backend gets a connection, a turn
+/// and a read alike: `attempt` checks one out of the pool and runs the
+/// operation on it. pgo 0.20 keeps a connection the server closed among
+/// its pool's idle connections for good, and answers each statement on it
+/// at once with a closed socket; an attempt that met that before anything
+/// of the operation reached the database is made again, on another
+/// checkout, a millisecond later. `gave_up` is the answer when the third
+/// attempt meets a dead connection too.
+///
+/// Why a millisecond, and why three: the pool hands out first the idle
+/// connection checked back in earliest, by the millisecond, and of two
+/// checked in within the same millisecond, the older one, which is the
+/// dead one. So an attempt made at once meets the dead connection again,
+/// and one a millisecond later may still, if the live one was checked in
+/// within the millisecond the dead one first was; the one after that meets
+/// the live one.
+fn connected(attempt: fn() -> Try(a), gave_up: fn() -> a) -> a {
+  connected_within(attempt, 3, gave_up)
+}
+
+fn connected_within(
+  attempt: fn() -> Try(a),
+  attempts: Int,
+  gave_up: fn() -> a,
+) -> a {
+  case attempt(), attempts {
+    Came(done), _ -> done
+    Dead, 1 -> gave_up()
+    Dead, _ -> {
+      process.sleep(1)
+      connected_within(attempt, attempts - 1, gave_up)
+    }
+  }
+}
+
+/// One statement on the store's pool, outside any turn, through
+/// `connected`: a read, which is always safe to make again; or a write
+/// outside a turn, which is one statement and idempotent (see
+/// `canton/backend`), so making it again is safe whatever of the first
+/// reached the database. A closed socket is what pog reads as a timeout:
+/// its own timeout is the pool's checkout, `ConnectionUnavailable`.
+fn execute(
+  query: pog.Query(a),
+  store: Store,
+) -> Result(pog.Returned(a), pog.QueryError) {
+  connected(
+    fn() {
+      case pog.execute(query, store.connection) {
+        Error(pog.QueryTimeout) -> Dead
+        done -> Came(done)
+      }
+    },
+    fn() { Error(pog.QueryTimeout) },
+  )
+}
+
+/// How far the work of one try of a transaction got, sent to the process
+/// that runs it.
+type Stage {
+  /// BEGIN was answered and the work began.
+  Began
+  /// The work's first statement found the connection closed.
+  FoundClosed
+}
+
+/// What a transaction's try came to: its result, or the reason it crashed.
+type Transacted(a) =
+  Result(Result(a, pog.TransactionError(Stop)), String)
+
+/// One try of `work` in a transaction on a connection of the store's pool,
+/// for `connected`: `Dead` when the connection turned out closed at BEGIN,
+/// or at the work's first statement (the work stops with `Closed`).
+fn transaction(
+  store: Store,
+  work: fn(pog.Connection) -> Result(a, Stop),
+) -> Try(Transacted(a)) {
+  let stages = process.new_subject()
+  let ran =
+    rescue(fn() {
+      pog.transaction(store.connection, fn(conn) {
+        process.send(stages, Began)
+        let done = work(conn)
+        case done {
+          Error(Closed) -> process.send(stages, FoundClosed)
+          _ -> Nil
+        }
+        done
+      })
+    })
+  let began = process.receive(stages, 0)
+  let closed = process.receive(stages, 0)
+  case ran, began, closed {
+    _, _, Ok(FoundClosed) -> Dead
+    Ok(Error(pog.TransactionQueryError(pog.QueryTimeout))), Error(Nil), _ ->
+      Dead
+    _, _, _ -> Came(ran)
+  }
+}
+
+/// `work`, as `transaction` runs it, through `connected`.
+fn transacted(
+  store: Store,
+  work: fn(pog.Connection) -> Result(a, Stop),
+) -> Transacted(a) {
+  connected(fn() { transaction(store, work) }, fn() {
+    Ok(Error(pog.TransactionQueryError(pog.QueryTimeout)))
+  })
+}
+
+// A query.
+
+/// `read`, with a handle on a connection of the store's pool that it
+/// reads with, in a transaction of its own got through `connected`: so a
+/// read of an author's storage is cured of a dead connection as a turn
+/// is.
+fn query(
+  store: Store,
+  partition: Partition,
+  read: fn(Dynamic) -> Dynamic,
+) -> Result(Dynamic, Failure) {
+  case
+    transacted(store, fn(conn) {
+      Ok(read(to_dynamic(PostgresTurn(conn, store.schema, partition, False))))
+    })
+  {
+    Ok(Ok(done)) -> Ok(done)
+    Ok(Error(pog.TransactionQueryError(error))) ->
+      Error(StoreDown(describe(error)))
+    Ok(Error(pog.TransactionRolledBack(_))) ->
+      Error(StoreDown("the query's transaction rolled back"))
+    Error(reason) -> Error(StoreDown(reason))
+  }
+}
+
 // A turn.
 
-/// How the work of a turn's transaction stopped short of a commit.
+/// How the work of a transaction stopped short of a commit.
 type Stop {
-  /// The turn failed: roll back and say why.
+  /// It failed: roll back and say why.
   Failed(Failure)
-  /// The connection turned out closed at the turn's first statement, the
-  /// lock: nothing of the turn reached the database.
+  /// The connection turned out closed at the work's first statement:
+  /// nothing of it reached the database.
   Closed
   /// The turn's work ended in `Rollback`: roll back and pass on what it
   /// carried.
@@ -660,46 +799,31 @@ fn turn(
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Failure) {
-  case turn_once(store, partition, entry, work) {
-    // Nothing reached the database: once more, on the next checkout.
-    Error(Nil) ->
-      turn_once(store, partition, entry, work)
-      |> result.unwrap(Error(StoreDown(describe(pog.QueryTimeout))))
-    Ok(done) -> done
-  }
-}
-
-/// One try of a turn; `Error(Nil)` when its connection turned out closed
-/// before anything of it reached the database: at BEGIN, or at the lock.
-fn turn_once(
-  store: Store,
-  partition: Partition,
-  entry: Entry,
-  work: fn(Session) -> #(Ending, Dynamic),
-) -> Result(Result(Dynamic, Failure), Nil) {
-  let reached = process.new_subject()
-  let ran =
-    rescue(fn() {
-      pog.transaction(store.connection, fn(conn) {
-        case in_transaction(store, conn, partition, entry, work) {
-          Ok(carried) -> {
-            // From here on, the transaction's end is the commit.
-            process.send(reached, CommitSent)
-            Ok(carried)
+  connected(
+    fn() {
+      let reached = process.new_subject()
+      let tried =
+        transaction(store, fn(conn) {
+          case in_transaction(store, conn, partition, entry, work) {
+            Ok(carried) -> {
+              // From here on, the transaction's end is the commit.
+              process.send(reached, CommitSent)
+              Ok(carried)
+            }
+            Error(stop) -> {
+              process.send(reached, Stopped(stop))
+              Error(stop)
+            }
           }
-          Error(stop) -> {
-            process.send(reached, Stopped(stop))
-            Error(stop)
-          }
-        }
-      })
-    })
-  let reached = process.receive(reached, 0) |> option.from_result
-  case ran, reached {
-    _, Some(Stopped(Closed)) -> Error(Nil)
-    Ok(Error(pog.TransactionQueryError(pog.QueryTimeout))), None -> Error(Nil)
-    _, _ -> Ok(ended(ran, reached))
-  }
+        })
+      case tried {
+        Dead -> Dead
+        Came(ran) ->
+          Came(ended(ran, process.receive(reached, 0) |> option.from_result))
+      }
+    },
+    fn() { Error(StoreDown(describe(pog.QueryTimeout))) },
+  )
 }
 
 fn ended(
@@ -762,7 +886,11 @@ fn in_transaction(
   let session =
     Session(
       native: to_dynamic(PostgresTurn(conn, store.schema, partition, True)),
-      recorded: fn(id) { recorded(conn, store.schema, partition, id) },
+      recorded: fn(id) {
+        recorded_query(store.schema, partition, id)
+        |> pog.execute(conn)
+        |> recorded
+      },
       timer: fn(command) { timer_row(conn, store.schema, partition, command) },
     )
   case rescue(fn() { work(session) }) {
@@ -1110,24 +1238,28 @@ WHERE partition = $1 AND command = $2",
   |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) })
 }
 
-fn recorded(
-  conn: pog.Connection,
+/// The statement that reads what a partition recorded under an id.
+fn recorded_query(
   schema: Schema,
   partition: Partition,
   id: Id,
+) -> pog.Query(Record) {
+  pog.query(
+    "SELECT id, "
+    <> record_columns
+    <> " FROM "
+    <> table(schema, "canton_records")
+    <> " WHERE partition = $1 AND id = $2",
+  )
+  |> pog.parameter(pog.text(contract.partition_text(partition)))
+  |> pog.parameter(pog.text(contract.id_key(id)))
+  |> pog.returning(record_decoder(id))
+}
+
+/// What `recorded_query` found.
+fn recorded(
+  found: Result(pog.Returned(Record), pog.QueryError),
 ) -> Result(Option(Record), Failure) {
-  let found =
-    pog.query(
-      "SELECT id, "
-      <> record_columns
-      <> " FROM "
-      <> table(schema, "canton_records")
-      <> " WHERE partition = $1 AND id = $2",
-    )
-    |> pog.parameter(pog.text(contract.partition_text(partition)))
-    |> pog.parameter(pog.text(contract.id_key(id)))
-    |> pog.returning(record_decoder(id))
-    |> pog.execute(conn)
   case found {
     Ok(pog.Returned(rows: [record, ..], ..)) -> Ok(Some(record))
     Ok(_) -> Ok(None)
@@ -1460,7 +1592,7 @@ UNION ALL
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.int(at_most))
   |> pog.returning(row_decoder())
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
     let rows = returned.rows
@@ -1551,7 +1683,7 @@ ORDER BY r.i, o.tx, o.partition, o.seq")
         #(kind, addressee, topic, version),
       ))
     })
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map_error(query_failed),
   )
   let by_reading = list.group(rows.rows, fn(row) { row.0 })
@@ -1660,7 +1792,7 @@ ORDER BY since, partition")
   |> pog.parameter(pog.timestamp(claim.now))
   |> pog.parameter(pog.text(claim.holder))
   |> pog.returning(row_decoder())
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { list.map(returned.rows, candidate_of) })
   |> result.map_error(query_failed)
 }
@@ -1716,7 +1848,7 @@ CROSS JOIN LATERAL (
     use seq <- decode.field(1, decode.int)
     decode.success(#(i, seq))
   })
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
     list.filter_map(returned.rows, fn(row) {
@@ -1792,7 +1924,7 @@ SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
     list.map(timers, fn(timer) { timer.generation }),
   ))
   |> pog.returning(row_decoder())
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
     #(
@@ -1844,7 +1976,7 @@ WHERE source = $1 AND partition = $2 AND head = $3",
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { returned.count == 1 })
   |> result.map_error(query_failed)
 }
@@ -1860,7 +1992,7 @@ fn offered(store: Store, line: LineId, at: Timestamp) -> Result(Bool, Failure) {
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
   |> pog.parameter(pog.timestamp(at))
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { returned.count == 1 })
   |> result.map_error(query_failed)
 }
@@ -1880,7 +2012,7 @@ fn places(
     use next <- decode.field(1, decode.int)
     decode.success(#(contract.partition(partition), next))
   })
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { returned.rows })
   |> result.map_error(query_failed)
 }
@@ -1922,7 +2054,7 @@ SELECT 'n', '', '', NULL::bigint, NULL::bigint, "
     <> micros("now()"),
   )
   |> pog.returning(row_decoder())
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
     let rows = returned.rows
@@ -1990,7 +2122,7 @@ CROSS JOIN LATERAL (
     use at <- decode.field(1, micros_decoder())
     decode.success(#(i, at))
   })
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
     let found = dict.from_list(returned.rows)
@@ -2026,7 +2158,7 @@ fn next_wake(
       decode.optional(micros_decoder()),
       decode.success,
     ))
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map(fn(returned) {
       list.first(returned.rows) |> result.unwrap(None)
     })
@@ -2083,7 +2215,7 @@ fn line(store: Store, id: LineId) -> Result(Option(Stored), Failure) {
   |> pog.parameter(pog.text(contract.partition_text(id.partition)))
   |> pog.parameter(pog.int(id.seq))
   |> pog.returning(line_decoder(id.of))
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { list.first(returned.rows) |> option.from_result })
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
@@ -2098,7 +2230,7 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
   )
   |> pog.parameter(pog.array(pog.text, list.map(readers, contract.name_text)))
   |> pog.returning(line_decoder(store.context))
-  |> pog.execute(store.connection)
+  |> execute(store)
   |> result.map(fn(returned) { by_partition(returned.rows) })
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
@@ -2114,10 +2246,18 @@ fn contents(
 ) -> Result(List(backend.Contents), Failure) {
   let only = pog.nullable(pog.text, option.map(only, contract.partition_text))
   let read =
-    pog.transaction(store.connection, fn(conn) {
+    transacted(store, fn(conn) {
+      // A read is always safe to make again: a connection found closed at
+      // any of its statements is tried once more.
       let run = fn(query) {
         pog.execute(query, conn)
         |> result.map(fn(returned: pog.Returned(a)) { returned.rows })
+        |> result.map_error(fn(error) {
+          case error {
+            pog.QueryTimeout -> Closed
+            error -> Failed(StoreDown(describe(error)))
+          }
+        })
       }
       use _ <- result.try(
         run(pog.query(
@@ -2160,10 +2300,13 @@ fn contents(
       #(partitions, lines, timers)
     })
   case read {
-    Error(pog.TransactionRolledBack(error))
-    | Error(pog.TransactionQueryError(error)) ->
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
+    Ok(Error(pog.TransactionRolledBack(_))) ->
+      Error(StoreDown(describe(pog.QueryTimeout)))
+    Ok(Error(pog.TransactionQueryError(error))) ->
       Error(StoreDown(describe(error)))
-    Ok(#(partitions, lines, timers)) -> {
+    Error(reason) -> Error(StoreDown(reason))
+    Ok(Ok(#(partitions, lines, timers))) -> {
       // Grouped once, so the read grows with the lines and timers, not
       // with them times the partitions.
       let lines =
@@ -2231,7 +2374,7 @@ fn tracks_of(
       )
       |> pog.parameter(pog.array(pog.text, list.map(works, work_key)))
       |> pog.returning(track_decoder())
-      |> pog.execute(store.connection)
+      |> execute(store)
       |> result.map_error(fn(error) { StoreDown(describe(error)) })
       |> result.try(fn(returned) {
         list.try_map(returned.rows, fn(row) {
@@ -2274,12 +2417,8 @@ ON CONFLICT (work) DO UPDATE SET
   ])
 }
 
-fn keep_track(
-  conn: pog.Connection,
-  schema: Schema,
-  work: Work,
-  track: Track,
-) -> Result(Nil, Failure) {
+fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
+  let schema = store.schema
   let #(wait, parked) = case track.status {
     work.Open -> #(track.retry_at, False)
     _ -> #(None, True)
@@ -2340,7 +2479,7 @@ WHERE partition = "
     ]),
   )
   |> query_in(schema)
-  |> pog.execute(conn)
+  |> execute(store)
   |> result.replace(Nil)
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
@@ -2372,13 +2511,20 @@ fn pass_over(
     Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
   }
   let done =
-    pog.transaction(store.connection, fn(conn) {
+    transacted(store, fn(conn) {
       let failed = fn(error) { Failed(StoreDown(describe(error))) }
       use _ <- result.try(
         passing
         |> query_in(store.schema)
         |> pog.execute(conn)
-        |> result.map_error(failed),
+        |> result.map_error(fn(error) {
+          case error {
+            // The skip's first statement: nothing of it reached the
+            // database.
+            pog.QueryTimeout -> Closed
+            error -> failed(error)
+          }
+        }),
       )
       use _ <- result.try(case owed {
         None -> Ok(Nil)
@@ -2391,13 +2537,15 @@ fn pass_over(
       |> result.map_error(failed)
     })
   case done {
-    Ok(_) -> Ok(Nil)
-    Error(pog.TransactionRolledBack(Failed(failure))) -> Error(failure)
-    Error(pog.TransactionRolledBack(RolledBack(_))) ->
+    Ok(Ok(_)) -> Ok(Nil)
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
+    Ok(Error(pog.TransactionRolledBack(RolledBack(_)))) ->
       Error(StoreDown("the skip rolled back"))
-    Error(pog.TransactionRolledBack(Closed)) ->
+    Ok(Error(pog.TransactionRolledBack(Closed))) ->
       Error(StoreDown(describe(pog.QueryTimeout)))
-    Error(pog.TransactionQueryError(error)) -> Error(StoreDown(describe(error)))
+    Ok(Error(pog.TransactionQueryError(error))) ->
+      Error(StoreDown(describe(error)))
+    Error(reason) -> Error(StoreDown(reason))
   }
 }
 
@@ -2472,7 +2620,7 @@ fn set_aside(
       use recorded <- decode.field(8, decode.int)
       decode.success(#(track, at, recorded))
     })
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map_error(fn(error) { StoreDown(describe(error)) })
     |> result.try(fn(returned) {
       list.try_map(returned.rows, fn(row) {
@@ -2830,7 +2978,7 @@ pub fn snapshot(
           )
       }
     })
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map_error(fail)
     |> result.map(fn(returned) {
       list.sort(returned.rows, fn(a, b) {
@@ -2849,7 +2997,7 @@ pub fn snapshot(
     )
     |> pog.parameter(p)
     |> pog.returning(line_decoder(context))
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map(fn(returned) {
       list.map(returned.rows, fn(stored) {
         backend.Line(stored.cause, stored.message)
@@ -2865,7 +3013,7 @@ pub fn snapshot(
     )
     |> pog.parameter(p)
     |> pog.returning(timer_decoder())
-    |> pog.execute(store.connection)
+    |> execute(store)
     |> result.map(fn(returned) {
       list.sort(returned.rows, fn(a, b) { string.compare(a.command, b.command) })
     })

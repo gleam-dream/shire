@@ -486,16 +486,28 @@ pub fn read(
   rules: Rules(state, command, answer, refusal),
   partition: Partition,
 ) -> Result(state, LoadError) {
-  let turn =
-    storage.open(
-      context: rules.name,
-      partition:,
-      native: backend.query(rules.name, partition),
-      writable: False,
-    )
-  case rescue(fn() { rules.load(turn, Whole) }) {
-    Ok(loaded) -> loaded
-    Error(reason) -> Error(LoadFailed("the load crashed: " <> reason))
+  let read =
+    backend.query(rules.name, partition, fn(native) {
+      let turn =
+        storage.open(context: rules.name, partition:, native:, writable: False)
+      to_dynamic(case rescue(fn() { rules.load(turn, Whole) }) {
+        Ok(loaded) -> loaded
+        Error(reason) -> Error(LoadFailed("the load crashed: " <> reason))
+      })
+    })
+  case read {
+    Ok(loaded) -> from_dynamic(loaded)
+    Error(failure) -> Error(LoadFailed(unread(failure)))
+  }
+}
+
+/// Why a query got no handle from its backend.
+fn unread(failure: Failure) -> String {
+  case failure {
+    backend.StoreDown(reason) | backend.TurnCrashed(reason) -> reason
+    backend.OutcomeUnknown(canton.CommitUnanswered(reason)) -> reason
+    backend.LockNotTaken -> "the lock was not taken"
+    backend.NotOffered -> "the work is no longer offered"
   }
 }
 

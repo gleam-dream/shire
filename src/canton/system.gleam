@@ -625,6 +625,7 @@ fn rescued(inner: Backend) -> Backend {
           )
       }
     },
+    query: fn(a, b, c) { down(fn() { inner.query(a, b, c) }) },
     recorded: fn(a, b, c) { down(fn() { inner.recorded(a, b, c) }) },
     survey: fn(a, b, c, d) { down(fn() { inner.survey(a, b, c, d) }) },
     walk: fn(a, b, c) { down(fn() { inner.walk(a, b, c) }) },

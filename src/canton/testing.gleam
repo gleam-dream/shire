@@ -9,6 +9,7 @@ import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
 import gleam/result
+import gleam/string
 
 /// Where a storage first disagreed with its decider. Commands are counted
 /// from 1, in the order given; `after: 0` is before any command.
@@ -55,14 +56,17 @@ pub fn storage_conforms(
   partition partition: Partition,
 ) -> Result(Nil, Mismatch(state, command, change, refusal)) {
   let whole = fn(after, expected) {
-    let turn =
-      storage.open(
-        context:,
-        partition:,
-        native: backend.query(context, partition),
-        writable: False,
-      )
-    case storage.load(turn, storage.Whole) {
+    let loaded =
+      backend.query(context, partition, fn(native) {
+        let turn = storage.open(context:, partition:, native:, writable: False)
+        to_dynamic(storage.load(turn, storage.Whole))
+      })
+      |> result.map(from_dynamic)
+      |> result.map_error(fn(failure) {
+        storage.LoadFailed(string.inspect(failure))
+      })
+      |> result.flatten
+    case loaded {
       Error(error) -> Error(LoadBroke(at: after, error:))
       Ok(loaded) if loaded == expected -> Ok(Nil)
       Ok(loaded) -> Error(StateDiffers(after:, loaded:, expected:))

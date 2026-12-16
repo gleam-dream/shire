@@ -251,9 +251,9 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(name)
       now().turn(name, partition, entry, work)
     },
-    query: fn(name, partition) {
+    query: fn(name, partition, read) {
       ensure(name)
-      now().query(name, partition)
+      now().query(name, partition, read)
     },
     recorded: fn(name, partition, id) {
       ensure(name)

@@ -197,10 +197,7 @@ pub fn a_rolled_back_turn_writes_nothing_test() {
     })
   assert snapshot(rig, backend) == memory.Snapshot([], [], [])
   let assert Ok(state) =
-    store.load(
-      storage.open(tabs(), t1(), backend.query(tabs(), t1()), False),
-      Whole,
-    )
+    querying(backend, t1(), fn(query) { store.load(query, Whole) })
   assert state == holds.initial()
 }
 
@@ -242,22 +239,35 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
       assert holds.available(seen) == 50
       Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
     })
-  let query = storage.open(tabs(), t1(), backend.query(tabs(), t1()), False)
+  use query <- querying(backend, t1())
   let assert Ok(state) = store.load(query, Whole)
   assert state == holds.State(70, dict.from_list([#("h1", holds.Held(20))]))
   // A query cannot save.
   let assert Error(storage.SaveFailed(_)) =
     store.save(query, changed(state, []))
   // Another partition does not see it.
-  let other =
-    storage.open(
-      tabs(),
-      contract.partition("t2"),
-      backend.query(tabs(), contract.partition("t2")),
-      False,
-    )
+  use other <- querying(backend, contract.partition("t2"))
   assert store.load(other, Whole) == Ok(holds.initial())
 }
+
+/// What `read` makes of a query of `partition` of the tabs.
+fn querying(
+  backend: backend.Backend,
+  partition: contract.Partition,
+  read: fn(storage.Turn) -> a,
+) -> a {
+  let assert Ok(done) =
+    backend.query(tabs(), partition, fn(native) {
+      dynamic_of(read(storage.open(tabs(), partition, native, False)))
+    })
+  as_is(done)
+}
+
+@external(erlang, "canton_test_ffi", "identity")
+fn dynamic_of(value: a) -> dynamic.Dynamic
+
+@external(erlang, "canton_test_ffi", "identity")
+fn as_is(value: dynamic.Dynamic) -> a
 
 // The port's reading side: line numbers, places, due timers and tracks.
 
