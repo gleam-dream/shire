@@ -113,16 +113,26 @@ Each item: what I wanted to write, what I had to write, and what it costs
 any of it in `test/flow/`; where a helper belongs in the library, the item
 says so. The ten that cost the most come first.
 
-1. **A workflow that ends swallows the answers still owed to it.** I
-   wanted the order to end the moment a part refused. An ended run accepts
-   every command with no change, so an answer still in flight (a hold
-   granted after the refusal) is taken and dropped, and the hold leaks for
-   good (numbers never expire). I had to keep the run in `Holding` until
-   all three answers are in (`Got`/`Asked`/`Denied` per part), and only
-   then end. Invalid state allowed: `End` with asks outstanding. The
-   library knows which asks a run has outstanding; `End` with any
-   outstanding should be refused by the workflow module, or the run should
-   stay open to them.
+1. **A workflow that ends swallows the answers still owed to it.**
+   (Closed by the revision: `after`.) I wanted the order to end the
+   moment a part refused. An ended run accepted every command with no
+   change, so an answer still in flight (a hold granted after the refusal)
+   was taken and dropped, and the hold leaked for good (numbers never
+   expire). I had to keep the run in `Holding` until all three answers
+   were in (`Got`/`Asked`/`Denied` per part), and only then end. Invalid
+   state allowed: `End` with asks outstanding. I proposed that the library
+   refuse `End` while asks are outstanding, or keep the run open to them.
+   The revision does neither: every wait has a deadline, so a run may
+   always end with an ask in flight, and the library does not count the
+   answers owed. Instead a workflow writes `after`, which every command
+   to an ended run reaches: it gives effects or a refusal, which parks
+   what came late or answers a caller refused, and the run never changes.
+   The order now ends at the first refusal or lapse of a part, lets every
+   part go, and its `after` lets go a number or hold granted late. With
+   the simulation and the acceptance tests, `after`'s own letting go is
+   not load-bearing: the release the end tells each part reaches it after
+   the ask it follows, since a reader takes one source partition's lines
+   in order, so a late grant is already let go when its answer arrives.
 2. **Every wait needs a deadline, even one that means nothing.** Waiting
    for an answer from a receiver that is down, or for a person, has no
    business deadline. I had to give each such wait a heartbeat (a minute,
@@ -172,8 +182,9 @@ says so. The ten that cost the most come first.
 9. **Three codecs per inbox, one per topic, two per outside.** Every
    contract repeats `rig.term()` (a test shortcut) six or seven times;
    a real application writes each by hand. No derived codec exists.
-10. **Waiting for parts in parallel is bookkeeping.** `Holding` carries a
-    `Got(a)` per part and `gathered` reads all three. A join ("ask these
+10. **Waiting for parts in parallel is bookkeeping.** `Holding` carries
+    what each part granted so far and `gathered` waits for all three (a
+    refusal ends it at once). A join ("ask these
     three, step when all have answered, with what each said") is the
     commonest orchestration and has no help.
 11. **`system.armed` hides the generation.** To check that a firing that
