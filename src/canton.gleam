@@ -46,8 +46,16 @@ pub type Decider(state, command, signal, change, refusal) {
 
 /// What `decide` answers for one command.
 pub type Decision(signal, change, refusal) {
-  /// The changes to apply and the effects to perform, in one commit.
+  /// The changes to apply and the effects to perform, in one commit, and
+  /// the command answered in it.
   Accept(changes: List(change), effects: List(Effect(signal)))
+  /// The changes to apply and the effects to perform, in one commit, and
+  /// the command's answer owed: a later turn of the same partition, a
+  /// `decide` or a `react`, settles it (`settle`, `settle_all`). The command
+  /// is the name of the answer owed; the state keeps what the context needs
+  /// to settle it. Owed to nobody when the command was told: it is applied,
+  /// and nothing is owed.
+  Owe(changes: List(change), effects: List(Effect(signal)))
   /// A decided "no". Recorded, and sent, when it is owed: to the sender of
   /// a direct command, or to an asker. A told command refused writes
   /// nothing: it is parked, and decided again when a person retries it.
@@ -154,12 +162,38 @@ pub fn call(
   ))
 }
 
+/// Answer, in this turn, the earliest answer this partition owes to a
+/// command equal to `command` (compared as values, with `==`, as timers
+/// are), with what the context answers it (`context`'s `answer`), of the
+/// state as loaded for that command once this turn's changes are saved, and
+/// of this turn's changes. Settling with nothing owed to an equal command
+/// does nothing. `own` must be the context's own inbox, and `command` one
+/// of the turn's partition: otherwise the turn is a defect of the rules,
+/// and writes nothing.
+pub fn settle(
+  own: Inbox(command, answer, refusal),
+  command: command,
+) -> Effect(signal) {
+  let #(name, partition, body) = addressed(own, command)
+  Effect(effect.Settle(of: name, partition:, body:))
+}
+
+/// Answer, in this turn, every answer this partition owes, each as `settle`
+/// answers one.
+pub fn settle_all() -> Effect(signal) {
+  Effect(effect.SettleAll)
+}
+
 /// What a context answers for one command sent to it.
 pub type Answer(answer, refusal) {
   /// Applied: its changes, its effects and its record are written, with
   /// its answer, so the same id answers the same again. Whoever sent it
   /// hears this answer, and so does whoever asked it.
   Applied(answer: answer)
+  /// Applied: its changes and its effects are written, and its answer is
+  /// owed. Send the same id again to hear it once a later turn settled it:
+  /// `Owed` until then, `Applied` from then on.
+  Owed
   /// Refused by the rules. Sent directly, the refusal is recorded, so the
   /// same id answers the same refusal again.
   Refused(refusal)
@@ -312,6 +346,10 @@ fn defined(
       storage.save(turn, storage.Changed(before: state, changes:, after:))
     })
   }
+  // What a turn answers a command owed before and settled in it.
+  let settling = fn(changes) {
+    fn(owed, loaded) { answer(owed, loaded, changes) }
+  }
   let decide = fn(state, at, command) {
     case decider.decide(state, at, command) {
       Refuse(refusal) -> rules.Refused(refusal)
@@ -321,6 +359,15 @@ fn defined(
           apply:,
           effects: list.map(effects, effect_data),
           answer: fn() { answer(command, after, changes) },
+          settling: settling(changes),
+        )
+      }
+      Owe(changes, effects) -> {
+        let #(_, apply) = saved(state, changes)
+        rules.Owing(
+          apply:,
+          effects: list.map(effects, effect_data),
+          settling: settling(changes),
         )
       }
     }
@@ -329,7 +376,11 @@ fn defined(
     case decider.react(state, at, signal) {
       Reaction(changes, effects) -> {
         let #(_, apply) = saved(state, changes)
-        rules.Reacted(apply:, effects: list.map(effects, effect_data))
+        rules.Reacted(
+          apply:,
+          effects: list.map(effects, effect_data),
+          settling: settling(changes),
+        )
       }
       SetAside(because) -> rules.SetAside(because)
     }

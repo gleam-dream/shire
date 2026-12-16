@@ -17,6 +17,7 @@ import canton/workflow.{
 }
 import gleam/dynamic
 import gleam/list
+import gleam/option
 import gleam/order
 import gleam/string
 import gleam/time/duration
@@ -353,6 +354,8 @@ pub fn a_signal_the_run_cannot_take_is_set_aside_at_once_test() {
             ),
             lines: [],
             timers: [backend.Arm(signal: "expire", due: t0(), depth: 0)],
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )

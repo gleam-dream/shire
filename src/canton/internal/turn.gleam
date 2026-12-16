@@ -5,17 +5,19 @@
 //// writes nothing.
 
 import canton.{
-  type Answer, type NotWritten, Applied, Conflict, Crashed, NotWritten, Refused,
-  Unavailable, Undecodable, Unknown,
+  type Answer, type NotWritten, Applied, Conflict, Crashed, NotWritten, Owed,
+  Refused, Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{
-  type Backend, type Ending, type Failure, type Line, type Session, type Timer,
-  type TimerChange, Commit, Line, Record, Rollback, WasApplied, WasRefused,
+  type Backend, type Ending, type Failure, type Line, type Owing, type Session,
+  type Settled, type Timer, type TimerChange, Commit, Line, Record, Rollback,
+  WasApplied, WasOwed, WasRefused,
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
 import canton/internal/rules.{
-  type Rules, Accepted, Reacted, Refused as Declined, SetAside,
+  type Rules, type Settling, Accepted, Owing as Owes, Reacted,
+  Refused as Declined, SetAside,
 }
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
@@ -39,6 +41,12 @@ const ask_without_hearing =
 
 const call_without_hearing =
   "an outside was called whose results the context declared no hearing for"
+
+const settle_of_another_context =
+  "an answer owed was settled through another context's inbox"
+
+const settle_of_another_partition =
+  "an answer owed was settled for a command of another partition"
 
 /// The inboxes of a system's contexts: the only ones a turn may tell or
 /// ask.
@@ -172,9 +180,11 @@ pub fn fire(
 /// which begins a new chain.
 fn deepened(ending: Ending, depth: Int, now: Timestamp) -> Ending {
   case ending {
-    Commit(record:, lines:, timers:) ->
+    Commit(record:, lines:, timers:, owes:, settled:) ->
       Commit(
         record:,
+        owes:,
+        settled:,
         lines: list.map(lines, fn(line) { Line(..line, depth: depth + 1) }),
         timers: list.map(timers, fn(change) {
           case change {
@@ -224,8 +234,8 @@ fn fire_armed(
       // A firing that commits spends its instance in the same commit,
       // first, so that the signal it arms again is a new instance.
       let ending = case ending {
-        Commit(record:, lines:, timers:) ->
-          Commit(record:, lines:, timers: [
+        Commit(timers:, ..) ->
+          Commit(..ending, timers: [
             backend.Spend(signal: timer.signal, generation: timer.generation),
             ..timers
           ])
@@ -272,6 +282,8 @@ pub fn store(
             ),
           ],
           timers: [],
+          owes: None,
+          settled: [],
         ),
         to_dynamic(Nil),
       )
@@ -297,10 +309,6 @@ pub fn run(
   case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
     Error(reason) -> Unturned(NotWritten(Crashed(reason)))
     Ok(#(partition, body)) -> {
-      let owed = case arrival {
-        Asked(ask:, ..) -> Some(ask)
-        Direct(..) | Delivered(..) -> None
-      }
       let depth = depth_of(arrival)
       guarded(
         backend,
@@ -318,8 +326,7 @@ pub fn run(
             id,
             body,
             command,
-            owed,
-            source(arrival),
+            arrival,
             now,
           )
         },
@@ -400,17 +407,17 @@ fn decided(
   id: Id,
   body: String,
   command: command,
-  owed: Option(LineId),
-  source: backend.Source,
+  arrival: Arrival,
   now: Timestamp,
 ) -> #(Ending, Answer(answer, refusal)) {
+  let source = source(arrival)
   // The answer owed to an ask, if any, as a line of this turn.
   let answering = fn(came) {
-    case owed {
-      None -> []
-      Some(ask) -> [
+    case arrival {
+      Asked(ask:, ..) -> [
         Line(cause: id, message: backend.Answer(ask:, came:), depth: 0),
       ]
+      Direct(..) | Delivered(..) -> []
     }
   }
   case session.recorded(id) {
@@ -440,9 +447,9 @@ fn decided(
         // and sent; one nobody is owed writes nothing, so it is decided
         // again against the state of its next try.
         Ok(Declined(refusal)) ->
-          case source, owed {
-            backend.Derived(_), None -> #(Rollback, Refused(refusal))
-            _, _ ->
+          case arrival {
+            Delivered(..) -> #(Rollback, Refused(refusal))
+            Direct(..) | Asked(..) ->
               case rescue(fn() { rules.refusals.encode(refusal) }) {
                 Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
                 Ok(text) -> #(
@@ -450,12 +457,14 @@ fn decided(
                     record: record(WasRefused(text)),
                     lines: answering(contract.Refused(text)),
                     timers: [],
+                    owes: None,
+                    settled: [],
                   ),
                   Refused(refusal),
                 )
               }
           }
-        Ok(Accepted(apply:, effects:, answer:)) ->
+        Ok(Accepted(apply:, effects:, answer:, settling:)) ->
           case
             rescue(fn() {
               let answer = answer()
@@ -463,31 +472,90 @@ fn decided(
             })
           {
             Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-            Ok(#(answer, text)) -> {
-              let owed_line = answering(contract.Answered(text))
+            Ok(#(answer, text)) ->
               case
                 applied(
                   rules,
                   directory,
+                  session,
                   turn,
+                  partition,
                   id,
                   apply,
                   effects,
-                  session.armed,
+                  settling,
+                  None,
                 )
               {
                 Error(answer) -> #(Rollback, answer)
-                Ok(#(lines, timers)) -> #(
+                Ok(Written(lines:, timers:, settled:, ..)) -> #(
                   Commit(
                     record: record(WasApplied(text)),
-                    lines: list.append(lines, owed_line),
+                    lines: list.append(
+                      lines,
+                      answering(contract.Answered(text)),
+                    ),
                     timers:,
+                    owes: None,
+                    settled:,
                   ),
                   Applied(answer),
                 )
               }
-            }
           }
+        Ok(Owes(apply:, effects:, settling:)) -> {
+          // Owed to whoever is owed the command's outcome: its caller, or
+          // its asker; a told command owes nobody.
+          let owing = case arrival {
+            Direct(..) ->
+              Some(backend.Owing(id:, command: body, asked: None, since: now))
+            Asked(ask:, root:, depth:) ->
+              Some(backend.Owing(
+                id:,
+                command: body,
+                asked: Some(backend.Asked(ask:, root:, depth:)),
+                since: now,
+              ))
+            Delivered(..) -> None
+          }
+          case
+            applied(
+              rules,
+              directory,
+              session,
+              turn,
+              partition,
+              id,
+              apply,
+              effects,
+              settling,
+              option.map(owing, fn(owing) { #(owing, command) }),
+            )
+          {
+            Error(answer) -> #(Rollback, answer)
+            // Its own effects settled it: answered at once, as accepted.
+            Ok(Written(lines:, timers:, settled:, own: Some(#(answer, text)))) -> #(
+              Commit(
+                record: record(WasApplied(text)),
+                lines: list.append(lines, answering(contract.Answered(text))),
+                timers:,
+                owes: None,
+                settled:,
+              ),
+              Applied(answer),
+            )
+            Ok(Written(lines:, timers:, settled:, own: None)) -> #(
+              Commit(
+                record: record(WasOwed),
+                lines:,
+                timers:,
+                owes: owing,
+                settled:,
+              ),
+              Owed,
+            )
+          }
+        }
       }
     }
   }
@@ -526,10 +594,23 @@ fn reacted(
         // Set aside: nothing is written, and the answer is the one an
         // input not taken gives, which nobody is owed.
         Ok(SetAside(because)) -> #(Rollback, Refused(because))
-        Ok(Reacted(apply:, effects:)) ->
-          case applied(rules, directory, turn, id, apply, effects, armed) {
+        Ok(Reacted(apply:, effects:, settling:)) ->
+          case
+            applied(
+              rules,
+              directory,
+              backend.Session(..session, armed:),
+              turn,
+              partition,
+              id,
+              apply,
+              effects,
+              settling,
+              None,
+            )
+          {
             Error(answer) -> #(Rollback, answer)
-            Ok(#(lines, timers)) -> #(
+            Ok(Written(lines:, timers:, settled:, ..)) -> #(
               Commit(
                 record: Record(
                   id:,
@@ -540,6 +621,8 @@ fn reacted(
                 ),
                 lines:,
                 timers:,
+                owes: None,
+                settled:,
               ),
               Applied(Nil),
             )
@@ -563,27 +646,161 @@ fn writable(
   )
 }
 
-/// The effects written and the changes saved, in the turn: its lines and
-/// timer changes, or the answer of a turn that writes nothing.
+/// What a turn writes beside its record: its lines and timer changes, the
+/// answers owed before that it settles, and, when the turn's own command is
+/// owed and its own effects settle it, that command's answer and its text.
+type Written(answer) {
+  Written(
+    lines: List(Line),
+    timers: List(TimerChange),
+    settled: List(Settled),
+    own: Option(#(answer, String)),
+  )
+}
+
+/// The effects written and the changes saved, in the turn, and the answers
+/// owed that its effects settle, each answered from the state loaded for
+/// its command after the save; or the answer of a turn that writes nothing.
+/// `own`: the answer the turn's command is owed, owed before its effects
+/// settle anything.
 fn applied(
   rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
+  session: Session,
   turn: Turn,
+  partition: Partition,
   id: Id,
   apply: fn(Turn) -> Result(Nil, storage.SaveError),
   effects: List(Effect(signal)),
-  armed: fn() -> Result(List(Timer), Failure),
-) -> Result(#(List(Line), List(TimerChange)), Answer(a, r)) {
-  use armed <- result.try(armed_signals(rules, effects, armed))
-  use written <- result.try(
+  settling: Settling(state, command, answer),
+  own: Option(#(Owing, command)),
+) -> Result(Written(answer), Answer(a, r)) {
+  use armed <- result.try(armed_signals(rules, effects, session.armed))
+  use #(lines, timers) <- result.try(
     effects_written(rules, directory, id, effects, armed)
     |> result.map_error(NotWritten),
   )
-  case rescue(fn() { apply(turn) }) {
+  use settles <- result.try(
+    settles(rules, partition, effects) |> result.map_error(NotWritten),
+  )
+  use owed <- result.try(case settles {
+    [] -> Ok([])
+    _ -> owed_commands(rules, session)
+  })
+  let owed = case own {
+    Some(own) -> list.append(owed, [own])
+    None -> owed
+  }
+  let settled = settled_by(settles, owed)
+  use Nil <- result.try(case rescue(fn() { apply(turn) }) {
     Error(reason) -> Error(NotWritten(Crashed(reason)))
     Ok(Error(storage.SaveFailed(_))) -> Error(NotWritten(Unavailable))
-    Ok(Ok(Nil)) -> Ok(written)
+    Ok(Ok(Nil)) -> Ok(Nil)
+  })
+  use answered <- result.map(
+    list.try_map(settled, fn(one) {
+      let #(owing, command) = one
+      use state <- result.try(
+        load(rules, turn, For(command)) |> result.map_error(NotWritten),
+      )
+      case
+        rescue(fn() {
+          let answer = settling(command, state)
+          #(answer, rules.answers.encode(answer))
+        })
+      {
+        Error(reason) -> Error(NotWritten(Crashed(reason)))
+        Ok(#(answer, text)) -> Ok(#(owing, answer, text))
+      }
+    }),
+  )
+  let #(mine, others) =
+    list.partition(answered, fn(one) {
+      option.map(own, fn(own) { own.0.id }) == Some({ one.0 }.id)
+    })
+  Written(
+    lines:,
+    timers:,
+    settled: list.map(others, fn(one) {
+      backend.Settled(owing: one.0, answer: one.2)
+    }),
+    own: case mine {
+      [#(_, answer, text), ..] -> Some(#(answer, text))
+      [] -> None
+    },
+  )
+}
+
+/// What the effects settle, in their order: a command, by its value, or
+/// everything owed (`None`). A settle through another context's inbox, or
+/// of a command of another partition, is a defect of the rules.
+fn settles(
+  rules: Rules(state, command, signal, answer, refusal),
+  partition: Partition,
+  effects: List(Effect(signal)),
+) -> Result(List(Option(command)), NotWritten) {
+  list.try_fold(effects, [], fn(settles, effect) {
+    case effect {
+      effect.Settle(of:, ..) if of != rules.name ->
+        Error(Crashed(settle_of_another_context))
+      effect.Settle(partition: other, ..) if other != partition ->
+        Error(Crashed(settle_of_another_partition))
+      effect.Settle(body:, ..) ->
+        case rescue(fn() { rules.commands.decode(body) }) {
+          Error(reason) -> Error(Crashed(reason))
+          Ok(Error(error)) -> Error(Undecodable(error.reason))
+          Ok(Ok(command)) -> Ok([Some(command), ..settles])
+        }
+      effect.SettleAll -> Ok([None, ..settles])
+      _ -> Ok(settles)
+    }
+  })
+  |> result.map(list.reverse)
+}
+
+/// The answers the partition owes, in the order owed, each with its
+/// command read with today's codec. One that cannot be read may be the
+/// answer a settle names, so the turn writes nothing.
+fn owed_commands(
+  rules: Rules(state, command, signal, answer, refusal),
+  session: Session,
+) -> Result(List(#(Owing, command)), Answer(a, r)) {
+  case session.owed() {
+    Error(failure) -> Error(failed(failure))
+    Ok(rows) ->
+      list.try_map(rows, fn(owing) {
+        case rescue(fn() { rules.commands.decode(owing.command) }) {
+          Ok(Ok(command)) -> Ok(#(owing, command))
+          Ok(Error(error)) -> Error(undecodable(error))
+          Error(reason) -> Error(NotWritten(Crashed(reason)))
+        }
+      })
   }
+}
+
+/// The answers owed that `settles` answer, in the order they are settled:
+/// each settle of a command takes the earliest still owed to an equal
+/// command, and a settle of everything takes all still owed.
+fn settled_by(
+  settles: List(Option(command)),
+  owed: List(#(Owing, command)),
+) -> List(#(Owing, command)) {
+  let #(settled, _) =
+    list.fold(settles, #([], owed), fn(acc, settle) {
+      let #(settled, open) = acc
+      case settle {
+        None -> #(list.append(settled, open), [])
+        Some(command) ->
+          case list.split_while(open, fn(one) { one.1 != command }) {
+            #(before, [one, ..after]) -> #(
+              list.append(settled, [one]),
+              list.append(before, after),
+            )
+            #(_, []) -> #(settled, open)
+          }
+      }
+    })
+  settled
 }
 
 /// The answer recorded for a command sent again, read with today's codecs.
@@ -598,6 +815,8 @@ fn answered_before(
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
       }
+    // Owed still: the answer is a later turn's to write.
+    WasOwed -> #(backend.Seen, Owed)
     WasRefused(text) ->
       case rescue(fn() { rules.refusals.decode(text) }) {
         Ok(Ok(refusal)) -> #(backend.Seen, Refused(refusal))
@@ -653,6 +872,8 @@ fn effects_written(
           False -> Error(Crashed(call_without_hearing))
           True -> line(backend.Call(outside:, body:))
         }
+      // Settled after the save (`applied`): no line of its own.
+      effect.Settle(..) | effect.SettleAll -> Ok(written)
       // The timer of a signal is every armed row whose signal reads as an
       // equal value: the rows an earlier format wrote are disarmed, and
       // the signal is armed or disarmed as written today.

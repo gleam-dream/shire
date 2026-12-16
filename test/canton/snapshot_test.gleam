@@ -67,14 +67,14 @@ pub fn a_partition_never_reads_as_nothing_happened_test() {
     system.start(plan, on: rig.backend(rig, memory.clock(at: t0())))
   let assert Ok(pushes) = system.get(started, pushes)
   assert system.read(pushes, contract.partition("one"))
-    == Ok(Snapshot(state: 0, armed: [], turns: 0))
+    == Ok(Snapshot(state: 0, armed: [], turns: 0, owed: []))
   assert system.send(pushes, contract.id("p"), origin.a_test(), Nil)
     == Applied(Nil)
   // Sent again: answered from its record, no turn.
   assert system.send(pushes, contract.id("p"), origin.a_test(), Nil)
     == Applied(Nil)
   assert system.read(pushes, contract.partition("one"))
-    == Ok(Snapshot(state: 1, armed: [Armed(Due, hours(1))], turns: 1))
+    == Ok(Snapshot(state: 1, armed: [Armed(Due, hours(1))], turns: 1, owed: []))
 }
 
 pub fn the_one_read_agrees_with_itself_under_concurrent_turns_test() {

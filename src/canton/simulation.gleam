@@ -48,8 +48,9 @@ import canton/contract.{
 }
 import canton/memory
 import canton/system.{
-  type Context, type Invariant, type ParkedWork, type StoreError, type System,
-  type TryingWork, type Unseen, type View, type Violation,
+  type Context, type Invariant, type OwedAnswer, type ParkedWork,
+  type StoreError, type System, type TryingWork, type Unseen, type View,
+  type Violation,
 }
 import canton/work.{type LineId, type Work}
 import gleam/bool
@@ -258,6 +259,9 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       contents: fn(context, partition) {
         fails(faulty, Contents, fn() { backend.contents(context, partition) })
       },
+      // A read for watching and the reconciliation's report: the simulation
+      // reads it with faults off.
+      owed: backend.owed,
     )
   #(wrapped, faulty)
 }
@@ -559,6 +563,7 @@ pub fn skip_parked(by by: String, because because: String) -> Input {
 fn written(answer: Answer(answer, refusal)) -> Answer(String, String) {
   case answer {
     Applied(answer) -> Applied(string.inspect(answer))
+    canton.Owed -> canton.Owed
     Refused(refusal) -> Refused(string.inspect(refusal))
     Conflict -> Conflict
     NotWritten(why) -> NotWritten(why)
@@ -577,6 +582,7 @@ pub opaque type Scenario(origin) {
     finally: List(Invariant),
     watches: List(Watch),
     expected: fn(ParkedWork(String)) -> Bool,
+    owing: fn(OwedAnswer) -> Bool,
     same: Option(fn() -> Result(String, Unseen)),
   )
 }
@@ -601,6 +607,7 @@ pub fn scenario(
     finally: [],
     watches: [],
     expected: fn(_) { False },
+    owing: fn(_) { False },
     same: None,
   )
 }
@@ -658,6 +665,16 @@ pub fn expect_parked(
   expected: fn(ParkedWork(String)) -> Bool,
 ) -> Scenario(origin) {
   Scenario(..scenario, expected:)
+}
+
+/// The answers still owed at the end that the script expects: anything
+/// else owed then fails the run. Once the clock passed every deadline and
+/// every patience, a context that settles what it owes owes nothing.
+pub fn expect_owed(
+  scenario: Scenario(origin),
+  expected: fn(OwedAnswer) -> Bool,
+) -> Scenario(origin) {
+  Scenario(..scenario, owing: expected)
 }
 
 /// Declare the scenario insensitive to order: at the end, what `view`
@@ -728,6 +745,8 @@ pub type Problem {
   Changed(check: String, detail: String)
   /// Work parked at the end that the script did not expect.
   ParkedAtEnd(parked: ParkedWork(String))
+  /// An answer still owed at the end that the script did not expect.
+  OwedAtEnd(owed: OwedAnswer)
   /// Work still tried again at the end, with faults off and the clock past
   /// every pause.
   TryingAtEnd(trying: TryingWork)
@@ -973,7 +992,7 @@ type State {
     trace: List(Step),
     /// Commands whose sender is to send them again, by the script's
     /// input.
-    outstanding: List(#(Int, Owed)),
+    outstanding: List(#(Int, Awaited)),
     /// The commands answered for good, the last first.
     told: List(Told),
     /// Work seen pending, the last seen first, without repeats.
@@ -992,10 +1011,11 @@ type State {
 }
 
 /// A command its sender is to send again: under the id of `attempt`,
-/// and whether an earlier send of that id may have been written, which
-/// keeps its sender from giving up on it.
-type Owed {
-  Owed(attempt: Int, in_doubt: Bool)
+/// whether an earlier send of that id may have been written, which keeps
+/// its sender from giving up on it, and whether one heard that its answer
+/// is owed, after which only `Owed` or `Applied` may follow.
+type Awaited {
+  Awaited(attempt: Int, in_doubt: Bool, owed: Bool)
 }
 
 /// The outcome a sender took as final, of an input's attempt.
@@ -1399,7 +1419,8 @@ fn act(
     Input(index:, gives_up:, parked:) -> {
       let state = State(..state, next: index + 1)
       case dict.get(sim.script, index) {
-        Ok(Send(..)) -> sent(sim, state, index, Owed(1, False), gives_up, False)
+        Ok(Send(..)) ->
+          sent(sim, state, index, Awaited(1, False, False), gives_up, False)
         Ok(Move(by:)) -> {
           memory.advance(sim.clock, by:)
           #(state, [])
@@ -1600,11 +1621,11 @@ fn sent(
   sim: Sim(origin),
   state: State,
   index: Int,
-  owed: Owed,
+  awaited: Awaited,
   gives_up: Bool,
   at_rest: Bool,
 ) -> #(State, List(Problem)) {
-  let Owed(attempt:, in_doubt:) = owed
+  let Awaited(attempt:, in_doubt:, owed:) = awaited
   case dict.get(sim.script, index) {
     Ok(Send(context:, id:, sender:, send:, ..)) -> {
       let id = attempt_id(id, attempt)
@@ -1614,10 +1635,10 @@ fn sent(
           ..state,
           outstanding: list.filter(state.outstanding, fn(one) { one.0 != index }),
         )
-      let again = fn(owed) {
+      let again = fn(awaited) {
         State(
           ..state,
-          outstanding: list.append(state.outstanding, [#(index, owed)]),
+          outstanding: list.append(state.outstanding, [#(index, awaited)]),
         )
       }
       let told = fn(answer) {
@@ -1625,18 +1646,25 @@ fn sent(
       }
       case answer {
         Applied(_) -> #(told(answer), [])
+        // Applied, its answer owed: sent again until it is settled.
+        canton.Owed -> #(again(Awaited(attempt, True, True)), [])
+        // Once owed, the answer is the settling turn's: never a refusal or
+        // a conflict.
+        Refused(_) | Conflict if owed -> #(state, [
+          AnsweredOtherwise(context, id, canton.Owed, answer),
+        ])
         Refused(_) if sender == Insists && !at_rest -> #(
-          again(Owed(attempt + 1, False)),
+          again(Awaited(attempt + 1, False, False)),
           [],
         )
         Refused(_) -> #(told(answer), [])
         Conflict -> #(state, [Conflicted(context, id)])
-        Unknown(_) -> #(again(Owed(attempt, True)), [])
+        Unknown(_) -> #(again(Awaited(..awaited, in_doubt: True)), [])
         NotWritten(_) if gives_up && sender == MayGiveUp && !in_doubt -> #(
           told(answer),
           [],
         )
-        NotWritten(_) -> #(again(owed), [])
+        NotWritten(_) -> #(again(awaited), [])
       }
     }
     _ -> #(state, [])
@@ -1822,12 +1850,17 @@ fn end(
   ))
   let unexpected =
     list.filter(report.parked, fn(parked) { !scenario.expected(parked) })
+  let owing =
+    list.filter(report.owed, fn(owed) { !scenario.owing(owed) })
+    |> list.map(OwedAtEnd)
+  // A command still owed is the owed answers' to report.
   let unanswered =
     list.filter_map(state.outstanding, fn(one) {
-      case dict.get(sim.script, one.0) {
-        Ok(Send(context:, id:, ..)) ->
+      case dict.get(sim.script, one.0), one.1 {
+        _, Awaited(owed: True, ..) -> Error(Nil)
+        Ok(Send(context:, id:, ..)), _ ->
           Ok(NeverAnswered(context, attempt_id(id, { one.1 }.attempt)))
-        _ -> Error(Nil)
+        _, _ -> Error(Nil)
       }
     })
   use told <- result.try(told_checks(sim, state))
@@ -1837,6 +1870,7 @@ fn end(
     list.flatten([
       list.map(report.violations, Violated),
       list.map(unexpected, ParkedAtEnd),
+      owing,
       list.map(report.trying, TryingAtEnd),
       unanswered,
       told,

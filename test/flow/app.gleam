@@ -699,6 +699,8 @@ pub fn inject(
             ),
             lines: list.map(lines, backend.Line(id, _, 0)),
             timers:,
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )

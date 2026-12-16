@@ -494,10 +494,12 @@ pub fn get(system: System(o), handle: Handle(s, c, sg, a, r)) -> Result(Context(
 pub fn send(ctx: Context(s, command, sg, answer, refusal, origin), id: Id, origin: origin,
   command: command) -> Answer(answer, refusal)
 /// A partition as committed, all of one moment: its state, the timers that
-/// will fire in it, and how many turns committed in it.
+/// will fire in it, how many turns committed in it, and what it owes.
 pub fn read(ctx: Context(state, c, signal, a, r, o), partition: Partition)
   -> Result(Snapshot(state, signal), LoadError)
-pub type Snapshot(state, signal) { Snapshot(state: state, armed: List(Armed(signal)), turns: Int) }
+pub type Snapshot(state, signal) {
+  Snapshot(state: state, armed: List(Armed(signal)), turns: Int, owed: List(OwedAnswer))
+}
 pub type Armed(signal) { Armed(signal: signal, due: Timestamp) }
 /// The facts of a topic past a position, in their envelopes, at most
 /// `at_most` of them, and the position the next read starts from.
@@ -610,11 +612,11 @@ known), never a crash of the caller or of its driver.
   otherwise the sender's turn is `Crashed`, naming the target, and writes
   nothing. A listener has no inbox. A line is unrouted only when the
   system starts again without its reader.
-- **Reading.** `read` reads a partition's state, its armed timers and its
-  count of turns in one transaction of one moment, so the state and the
-  timers never disagree, and of two reads the one with more turns is the
+- **Reading.** `read` reads a partition's state, its armed timers, its
+  count of turns and the answers it owes in one transaction of one moment,
+  so the state and the timers never disagree, and of two reads the one with more turns is the
   newer. A partition no turn wrote reads as the storage's initial state,
-  nothing armed, no turns.
+  nothing armed, no turns, nothing owed.
 - **Facts by position.** `facts` reads a topic as the relay does, the
   same read: the lines of the topic's owner past a position, in commit
   order, of the topic's kind, each read with the topic's codec into its

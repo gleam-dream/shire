@@ -14,22 +14,36 @@ import gleam/time/timestamp.{type Timestamp}
 /// What `decide` said of a command, with what it needs to be written: the
 /// changes are held by `apply`, which folds `evolve` over the state as
 /// loaded and saves, and by `answer`.
-pub type Decided(signal, answer, refusal) {
+pub type Decided(state, command, signal, answer, refusal) {
   Accepted(
     apply: fn(Turn) -> Result(Nil, SaveError),
     effects: List(Effect(signal)),
     /// The answer to the command: computed in the turn, recorded, and sent
     /// to whoever asked.
     answer: fn() -> answer,
+    settling: Settling(state, command, answer),
+  )
+  /// Applied, its answer owed: written by the turn that settles it.
+  Owing(
+    apply: fn(Turn) -> Result(Nil, SaveError),
+    effects: List(Effect(signal)),
+    settling: Settling(state, command, answer),
   )
   Refused(refusal: refusal)
 }
 
+/// The answer this turn writes for a command owed before, settled in it:
+/// the context's `answer` of that command, of its state as loaded for it
+/// once the turn's changes are saved, and of the turn's changes.
+pub type Settling(state, command, answer) =
+  fn(command, state) -> answer
+
 /// What `react` said of a signal, with what it needs to be written.
-pub type Reacted(signal) {
+pub type Reacted(state, command, signal, answer) {
   Reacted(
     apply: fn(Turn) -> Result(Nil, SaveError),
     effects: List(Effect(signal)),
+    settling: Settling(state, command, answer),
   )
   /// Set aside for a person, `because`: nothing is written.
   SetAside(because: String)
@@ -51,8 +65,10 @@ pub type Rules(state, command, signal, answer, refusal) {
     /// The kind of backend its storage runs on.
     runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    decide: fn(state, Timestamp, command) -> Decided(signal, answer, refusal),
-    react: fn(state, Timestamp, signal) -> Reacted(signal),
+    decide: fn(state, Timestamp, command) ->
+      Decided(state, command, signal, answer, refusal),
+    react: fn(state, Timestamp, signal) ->
+      Reacted(state, command, signal, answer),
     /// The inboxes whose answers the context hears: the only ones it may
     /// ask.
     asks: List(Name),

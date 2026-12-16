@@ -1,13 +1,14 @@
 //// Checks for what an author writes against the library: today, a
 //// storage against its decider.
 
-import canton.{type Decider, type Decision, Accept, Refuse}
+import canton.{type Decider, type Decision, Accept, Owe, Refuse}
 import canton/backend.{type Backend, type Failure, Commit, Record, Rollback}
 import canton/contract.{type Name, type Partition}
 import canton/storage.{type LoadError, type SaveError, type Storage}
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
+import gleam/option.{None}
 import gleam/result
 import gleam/string
 
@@ -133,7 +134,7 @@ fn one(
                 expected: wanted,
               )),
             )
-            True, Accept(changes, _) ->
+            True, Accept(changes, _) | True, Owe(changes, _) ->
               case
                 storage.save(
                   turn,
@@ -156,6 +157,8 @@ fn one(
                     ),
                     lines: [],
                     timers: [],
+                    owes: None,
+                    settled: [],
                   ),
                   Ok(list.fold(changes, expected, decider.evolve)),
                 )

@@ -64,6 +64,8 @@ fn model(
       dict.insert(states, command.tab, list.fold(changes, state, tabs.evolve)),
     )
     Refuse(refusal) -> #(Refused(refusal), states)
+    // A tab answers every command at once.
+    canton.Owe(..) -> panic as "a tab owes no answer"
   }
 }
 

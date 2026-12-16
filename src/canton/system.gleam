@@ -603,6 +603,7 @@ fn written_with(
 ) -> Answer(Nil, String) {
   case answer {
     Applied(_) -> Applied(Nil)
+    canton.Owed -> canton.Owed
     Conflict -> Conflict
     NotWritten(why) -> NotWritten(why)
     Unknown(reason) -> Unknown(reason)
@@ -1006,7 +1007,13 @@ pub fn read(
       }
     }),
   )
-  Snapshot(state:, armed:, turns: standing.turns)
+  let now = ctx.backend.now()
+  Snapshot(
+    state:,
+    armed:,
+    turns: standing.turns,
+    owed: list.map(standing.owed, owed_answer(ctx.rules.name, partition, _, now)),
+  )
 }
 
 /// A partition as one read found it (`read`).
@@ -1019,7 +1026,59 @@ pub type Snapshot(state, signal) {
     armed: List(Armed(signal)),
     /// How many turns committed in the partition.
     turns: Int,
+    /// The answers the partition owes, in the order owed, each with its
+    /// age at the time of the read.
+    owed: List(OwedAnswer),
   )
+}
+
+/// An answer a partition owes: to the direct caller of `id` (`asked` is
+/// `None`), or to the ask `asked`, whose delivery `id` is; owed since
+/// `since`, for `age`.
+pub type OwedAnswer {
+  OwedAnswer(
+    context: Name,
+    partition: Partition,
+    id: Id,
+    asked: Option(LineId),
+    since: Timestamp,
+    age: Duration,
+  )
+}
+
+fn owed_answer(
+  context: Name,
+  partition: Partition,
+  owing: backend.Owing,
+  now: Timestamp,
+) -> OwedAnswer {
+  OwedAnswer(
+    context:,
+    partition:,
+    id: owing.id,
+    asked: option.map(owing.asked, fn(asked) { asked.ask }),
+    since: owing.since,
+    age: timestamp.difference(owing.since, now),
+  )
+}
+
+/// Every answer the system's contexts owe, with its age by the backend's
+/// clock: in the order the contexts were added, then of the partitions'
+/// keys, then as owed. Read from the rows still owed, never a scan of what
+/// was settled. An answer owed is not work: the owing context settles it;
+/// one owed past every deadline and patience its context declares is one
+/// it will not settle by itself.
+pub fn owed(system: System(origin)) -> Result(List(OwedAnswer), StoreError) {
+  let now = system.backend.now()
+  list.reverse(system.members)
+  |> list.try_map(fn(member) {
+    system.backend.owed(member.name)
+    |> result.map(
+      list.map(_, fn(one) { owed_answer(member.name, one.0, one.1, now) }),
+    )
+  })
+  |> result.map(list.flatten)
+  |> result.map_error(store_error)
 }
 
 /// A timer a partition has armed: the signal it will fire, and when it is
@@ -2144,7 +2203,8 @@ fn unstored(answer: Answer(Nil, String)) -> String {
     NotWritten(Unavailable) -> "the store did not answer"
     NotWritten(Crashed(reason)) | NotWritten(Undecodable(reason)) -> reason
     Unknown(canton.CommitUnanswered(detail)) -> detail
-    Applied(_) | Refused(_) | Conflict -> "the result was not stored"
+    Applied(_) | canton.Owed | Refused(_) | Conflict ->
+      "the result was not stored"
   }
 }
 
@@ -2237,7 +2297,8 @@ fn disposition(
   max_attempts max_attempts: Int,
 ) -> Disposition {
   case answer, input {
-    Applied(_), _ -> Settle
+    // An answer owed is the owing context's to write: the work is done.
+    Applied(_), _ | canton.Owed, _ -> Settle
     Refused(_), AskedCommand | Conflict, AskedCommand -> Settle
     Refused(refusal), ToldCommand -> Park(work.Refused(refusal))
     Refused(because), OwnSignal -> Park(work.SetAside(because))
@@ -2850,6 +2911,9 @@ pub type Report {
     parked: List(ParkedWork(String)),
     skipped: List(SkippedWork),
     trying: List(TryingWork),
+    /// Every answer owed, with its age (`owed`): not a violation, the one
+    /// failure a decision that owes can make, so it is never hidden.
+    owed: List(OwedAnswer),
   )
 }
 
@@ -2904,8 +2968,10 @@ pub fn reconcile(
     list.try_map(invariants, check) |> result.map(list.flatten),
   )
   use parked <- result.try(parked(system))
-  use skipped <- result.map(skipped(system))
+  use skipped <- result.try(skipped(system))
+  use owed <- result.map(owed(system))
   Report(
+    owed:,
     violations: list.flatten([
       violations,
       asks,

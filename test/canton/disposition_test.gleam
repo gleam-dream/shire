@@ -18,6 +18,7 @@ import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dynamic
 import gleam/int
 import gleam/list
+import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
@@ -459,6 +460,8 @@ fn arm(world: World, signal: String) -> Work {
             timers: [
               Arm(signal:, due: memory.now(world.clock), depth: 0),
             ],
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )

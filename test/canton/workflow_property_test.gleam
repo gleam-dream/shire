@@ -186,7 +186,7 @@ fn check(
       let #(run, timers) = case input {
         Send(command) ->
           case decider.decide(run, now, command) {
-            Accept(changes, effects) -> {
+            Accept(changes, effects) | canton.Owe(changes, effects) -> {
               let moved = list.fold(changes, run, decider.evolve)
               let assert Ok(next) = decide(run.state, now, command)
               assert moved == after(run, next)

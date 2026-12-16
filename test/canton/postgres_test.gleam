@@ -180,7 +180,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 7, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 8, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -195,13 +195,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 8",
+        <> "\".canton_version SET version = 9",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(8))])
+    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(9))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 8, known: 7))
+    == Error(postgres.NewerThanKnown(found: 9, known: 8))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -223,12 +223,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -251,7 +251,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(7, "canton tables")]
+    == [#(8, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -769,6 +769,8 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                       ),
                     ],
                     timers: [],
+                    owes: option.None,
+                    settled: [],
                   ),
                   dynamic.nil(),
                 )
@@ -908,6 +910,7 @@ fn documented() -> List(Grant) {
         #("canton_timers", all),
         #("canton_places", all),
         #("canton_calls", all),
+        #("canton_owed", all),
         #("canton_marks", all),
         #("canton_edges", written_once),
         #("canton_tracks", all),
@@ -915,7 +918,12 @@ fn documented() -> List(Grant) {
       ],
       fn(one) { list.map(one.1, Grant(_, one.0)) },
     ),
-    [Grant("USAGE", "SEQUENCE canton_track_order")],
+    [
+      // A record is written once, but for its answer, when it was owed.
+      Grant("UPDATE (answer)", "canton_records"),
+      Grant("USAGE", "SEQUENCE canton_track_order"),
+      Grant("USAGE", "SEQUENCE canton_owed_order"),
+    ],
   ])
 }
 
@@ -1031,6 +1039,56 @@ fn through_roles(
   use <- check(system.settle(started) |> result.is_ok, "fire")
   use <- check(reads.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
   use <- check(system.pending(started, at_most: 1000) == Ok([]), "at rest")
+  // An answer owed by one turn of the tabs and settled by a later one.
+  let t8 = contract.partition("t8")
+  let owing =
+    backend.Owing(
+      id: contract.id("owe-t8"),
+      command: "",
+      asked: option.None,
+      since: t0(),
+    )
+  let forged = fn(id, outcome, owes, settled) {
+    backend.turn(
+      contract.name("tabs"),
+      t8,
+      backend.Entry(contract.id(id), backend.Unguarded),
+      fn(_) {
+        #(
+          backend.Commit(
+            record: backend.Record(
+              contract.id(id),
+              "",
+              outcome,
+              backend.Direct("a forger|it forges"),
+              t0(),
+            ),
+            lines: [],
+            timers: [],
+            owes:,
+            settled:,
+          ),
+          dynamic.nil(),
+        )
+      },
+    )
+  }
+  use <- check(
+    forged("owe-t8", backend.WasOwed, option.Some(owing), []) |> result.is_ok,
+    "owe",
+  )
+  use <- check(
+    system.owed(started) |> result.map(list.length) == Ok(1),
+    "list owed",
+  )
+  use <- check(
+    forged("settle-t8", backend.WasApplied(""), option.None, [
+      backend.Settled(owing:, answer: ""),
+    ])
+      |> result.is_ok,
+    "settle owed",
+  )
+  use <- check(system.owed(started) == Ok([]), "owed no more")
   use report <- result.try(
     system.reconcile(started, duration.minutes(1), [])
     |> result.replace_error("reconcile"),
@@ -1063,6 +1121,8 @@ fn through_roles(
               ),
             ],
             timers: [],
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )

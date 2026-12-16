@@ -565,6 +565,8 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                   ),
                   lines: [backend.Line(id, line, 0)],
                   timers: [],
+                  owes: option.None,
+                  settled: [],
                 ),
                 to_dynamic(Nil),
               )

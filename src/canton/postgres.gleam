@@ -16,6 +16,7 @@
 //// | `canton_timers`      | one row per (partition, signal), with its generation       |
 //// | `canton_places`      | its place in each partition it reads                       |
 //// | `canton_calls`       | each outside call it made: begun, claimed, done            |
+//// | `canton_owed`        | each answer it owed: to whom, since when, and if settled   |
 //// | `canton_marks`       | how far this context has walked each source's lines        |
 //// | `canton_edges`       | where each of its edges from now starts                    |
 //// | `canton_tracks`      | what is recorded of the tries of this context's work       |
@@ -31,13 +32,16 @@
 //// schema, and none at all on another context's schema, whether it reads
 //// that context or not:
 ////
-//// - `USAGE` on the schema, and on its `canton_track_order` sequence;
+//// - `USAGE` on the schema, and on its `canton_track_order` and
+////   `canton_owed_order` sequences;
 //// - `SELECT` on `canton_version`;
 //// - `SELECT` and `INSERT` on `canton_records` and `canton_outbox`, which
-////   are written once and never changed;
+////   are written once and never changed, and `UPDATE` of the `answer`
+////   column of `canton_records` only: a record owed its answer is answered
+////   by the turn that settles it;
 //// - `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`,
-////   `canton_timers`, `canton_places`, `canton_calls`, `canton_marks` and
-////   `canton_tracks`,
+////   `canton_timers`, `canton_places`, `canton_calls`, `canton_owed`,
+////   `canton_marks` and `canton_tracks`,
 ////   and on `canton_documents` when the context keeps its states with
 ////   `document`;
 //// - `SELECT` and `INSERT` on `canton_edges`.
@@ -361,6 +365,14 @@ pub fn backend(
       use store <- result.try(running(stores, context))
       contents(store, partition)
     },
+    owed: fn(context) {
+      use <- guarded
+      use store <- result.try(running(stores, context))
+      owed_query(store.schema, None)
+      |> execute(store)
+      |> result.map(fn(returned) { returned.rows })
+      |> result.map_error(fn(error) { StoreDown(describe(error)) })
+    },
   )
 }
 
@@ -430,7 +442,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 7
+const current_version = 8
 
 fn current() -> Int {
   current_version
@@ -442,15 +454,15 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
     // Version 1 kept no scan marks and no claims, version 2 kept a digest
     // of each command recorded, not the command, versions 3 and 4 kept no
     // time with a record and keyed timers by a command, and version 5
-    // counted no turns, and version 6 kept a call on its caller's place;
-    // there is no step from any of them: such a store is drained and
-    // installed afresh.
-    #(7, "canton tables", [
+    // counted no turns, version 6 kept a call on its caller's place, and
+    // version 7 owed no answer; there is no step from any of them: such a
+    // store is drained and installed afresh.
+    #(8, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (7)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (8)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL,
@@ -465,7 +477,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   origin text,
   root text,
   at timestamptz NOT NULL,
-  CHECK ((answer IS NULL) <> (refusal IS NULL)),
+  CHECK (answer IS NULL OR refusal IS NULL),
   CHECK ((origin IS NULL) <> (root IS NULL)),
   PRIMARY KEY (partition, id)
 )",
@@ -602,6 +614,31 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
       "CREATE INDEX canton_calls_parked ON "
         <> t("canton_calls")
         <> " (partition) WHERE parked AND NOT done",
+      // An answer owed, until the turn that settles it: to the direct caller
+      // of the record `id`, or to the ask (`ask_of`, `ask_partition`,
+      // `ask_seq`) at `root` and `depth`; `n` orders them as owed.
+      "CREATE SEQUENCE " <> t("canton_owed_order"),
+      "CREATE TABLE " <> t("canton_owed") <> " (
+  partition text NOT NULL,
+  id text NOT NULL,
+  n bigint NOT NULL,
+  command text NOT NULL,
+  ask_of text,
+  ask_partition text,
+  ask_seq bigint,
+  root text,
+  depth integer,
+  since timestamptz NOT NULL,
+  settled boolean NOT NULL DEFAULT false,
+  CHECK ((ask_of IS NULL) = (ask_partition IS NULL)
+    AND (ask_of IS NULL) = (ask_seq IS NULL)
+    AND (ask_of IS NULL) = (root IS NULL)
+    AND (ask_of IS NULL) = (depth IS NULL)),
+  PRIMARY KEY (partition, id)
+)",
+      "CREATE INDEX canton_owed_open ON "
+        <> t("canton_owed")
+        <> " (partition, n) WHERE NOT settled",
     ]),
   ]
 }
@@ -841,6 +878,15 @@ fn query(
         standing(conn, store.schema, partition)
         |> result.map_error(Failed),
       )
+      use owed <- result.try(
+        owed_query(store.schema, Some(partition))
+        |> pog.execute(conn)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.1 })
+        })
+        |> result.map_error(fn(error) { Failed(StoreDown(describe(error))) }),
+      )
+      let standing = backend.Standing(..standing, owed:)
       Ok(#(
         read(to_dynamic(PostgresTurn(conn, store.schema, partition, False))),
         standing,
@@ -894,6 +940,7 @@ ORDER BY t.signal",
       armed: list.filter_map(returned.rows, fn(row) {
         option.to_result(row.1, Nil)
       }),
+      owed: [],
     )
   })
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
@@ -1019,6 +1066,14 @@ fn in_transaction(
         |> recorded
       },
       armed: fn() { armed_rows(conn, store.schema, partition) },
+      owed: fn() {
+        owed_query(store.schema, Some(partition))
+        |> pog.execute(conn)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.1 })
+        })
+        |> result.map_error(fn(error) { StoreDown(describe(error)) })
+      },
     )
   case rescue(fn() { work(session) }) {
     Error(reason) -> Error(Failed(TurnCrashed(reason)))
@@ -1027,7 +1082,7 @@ fn in_transaction(
       use _ <- result.try(pass())
       Ok(carried)
     }
-    Ok(#(Commit(record:, lines:, timers:), carried)) -> {
+    Ok(#(Commit(record:, lines:, timers:, owes:, settled:), carried)) -> {
       // These statements come after everything the storage did: if one
       // of its statements failed and the error was swallowed, the
       // transaction is aborted and these fail too, so it is never
@@ -1041,6 +1096,8 @@ fn in_transaction(
         record,
         written,
         lines,
+        owes,
+        settled,
         entry.guard,
       ))
       let root = root_key(backend.root_of(store.context, partition, record))
@@ -1137,11 +1194,14 @@ fn write_record(
   record: Record,
   written: Int,
   lines: List(Line),
+  owes: Option(backend.Owing),
+  settled: List(backend.Settled),
   guard: backend.Guard,
 ) -> Result(Nil, Stop) {
   let #(answer, refusal) = case record.outcome {
     backend.WasApplied(answer) -> #(Some(answer), None)
     backend.WasRefused(refusal) -> #(None, Some(refusal))
+    backend.WasOwed -> #(None, None)
   }
   let #(origin, root) = case record.source {
     backend.Direct(origin) -> #(Some(origin), None)
@@ -1158,6 +1218,17 @@ fn write_record(
     pog.timestamp(record.at),
   ]
   let root = root_key(backend.root_of(context, partition, record))
+  // The answer lines of what the turn settles come after its own, each at
+  // its ask's root.
+  let lines =
+    list.append(
+      list.map(lines, fn(line) { #(line, root) }),
+      list.filter_map(settled, fn(one) {
+        backend.settled_line(one)
+        |> option.map(fn(line) { #(line.0, root_key(line.1)) })
+        |> option.to_result(Nil)
+      }),
+    )
   let insert_record =
     "INSERT INTO "
     <> table(schema, "canton_records")
@@ -1176,7 +1247,7 @@ fn write_record(
       let rows =
         list.index_map(lines, fn(line, index) {
           let base = 10 + index * 13
-          let values = line_values(written + index + 1, line, root)
+          let values = line_values(written + index + 1, line.0, line.1)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
           #("($1, " <> string.join(placeholders, ", ") <> ", $8)", values)
@@ -1201,7 +1272,7 @@ fn write_record(
   // Each call written gets its row: `WITH called AS (INSERT ...)`.
   let calls =
     list.index_map(lines, fn(line, index) {
-      case line.message {
+      case { line.0 }.message {
         backend.Call(..) -> Ok(written + index + 1)
         _ -> Error(Nil)
       }
@@ -1222,6 +1293,84 @@ fn write_record(
           sql,
         ),
         list.append(values, [pog.array(pog.int, calls)]),
+      )
+    }
+  }
+  // The answer the record's command is owed: `WITH owing AS (INSERT ...)`.
+  let #(sql, values) = case owes {
+    None -> #(sql, values)
+    Some(owing) -> {
+      let n = list.length(values)
+      let at = fn(i) { "$" <> int.to_string(n + i) }
+      let asked = owing.asked
+      #(
+        with(
+          "owing",
+          "INSERT INTO "
+            <> table(schema, "canton_owed")
+            <> " (partition, id, n, command, ask_of, ask_partition, ask_seq, root, depth, since) VALUES ($1, $2, nextval('"
+            <> table(schema, "canton_owed_order")
+            <> "'), $3, "
+            <> string.join(list.map([1, 2, 3, 4, 5], at), ", ")
+            <> ", $8)",
+          sql,
+        ),
+        list.append(values, [
+          pog.nullable(
+            pog.text,
+            option.map(asked, fn(one) { contract.name_text(one.ask.of) }),
+          ),
+          pog.nullable(
+            pog.text,
+            option.map(asked, fn(one) {
+              contract.partition_text(one.ask.partition)
+            }),
+          ),
+          pog.nullable(pog.int, option.map(asked, fn(one) { one.ask.seq })),
+          pog.nullable(
+            pog.text,
+            option.map(asked, fn(one) { root_key(one.root) }),
+          ),
+          pog.nullable(pog.int, option.map(asked, fn(one) { one.depth })),
+        ]),
+      )
+    }
+  }
+  // The answers settled: each record answered, and owed no more, in
+  // `WITH answered AS (UPDATE ...), unowed AS (UPDATE ...)`.
+  let #(sql, values) = case settled {
+    [] -> #(sql, values)
+    _ -> {
+      let n = list.length(values)
+      let ids = "$" <> int.to_string(n + 1)
+      let answers = "$" <> int.to_string(n + 2)
+      #(
+        with(
+          "unowed",
+          "UPDATE "
+            <> table(schema, "canton_owed")
+            <> " SET settled = true WHERE partition = $1 AND NOT settled AND id = ANY("
+            <> ids
+            <> "::text[])",
+          with(
+            "answered",
+            "UPDATE "
+              <> table(schema, "canton_records")
+              <> " AS r SET answer = s.answer FROM unnest("
+              <> ids
+              <> "::text[], "
+              <> answers
+              <> "::text[]) AS s (id, answer) WHERE r.partition = $1 AND r.id = s.id AND r.answer IS NULL AND r.refusal IS NULL",
+            sql,
+          ),
+        ),
+        list.append(values, [
+          pog.array(
+            pog.text,
+            list.map(settled, fn(one) { contract.id_key(one.owing.id) }),
+          ),
+          pog.array(pog.text, list.map(settled, fn(one) { one.answer })),
+        ]),
       )
     }
   }
@@ -1482,6 +1631,7 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   let outcome = case answer, refusal {
     Some(answer), None -> Ok(backend.WasApplied(answer))
     None, Some(refusal) -> Ok(backend.WasRefused(refusal))
+    None, None -> Ok(backend.WasOwed)
     _, _ -> Error(Nil)
   }
   case outcome {
@@ -1493,6 +1643,74 @@ fn record_decoder(id: Id) -> Decoder(Record) {
       decode.failure(
         Record(id, command, backend.WasRefused(""), backend.Direct(""), at),
         "a record's outcome",
+      )
+  }
+}
+
+/// The answers owed of one partition, or of every partition, each with
+/// its partition, in the order of the partitions' keys and then in the
+/// order owed.
+fn owed_query(
+  schema: Schema,
+  partition: Option(Partition),
+) -> pog.Query(#(Partition, backend.Owing)) {
+  let #(condition, values) = case partition {
+    Some(partition) -> #(" WHERE NOT settled AND partition = $1", [
+      pog.text(contract.partition_text(partition)),
+    ])
+    None -> #(" WHERE NOT settled", [])
+  }
+  list.fold(
+    values,
+    pog.query(
+      "SELECT partition, id, command, ask_of, ask_partition, ask_seq, root, depth, "
+      <> micros("since")
+      <> " FROM "
+      <> table(schema, "canton_owed")
+      <> condition
+      <> " ORDER BY partition, n",
+    ),
+    pog.parameter,
+  )
+  |> pog.returning(owing_decoder())
+}
+
+fn owing_decoder() -> Decoder(#(Partition, backend.Owing)) {
+  use partition <- decode.field(0, decode.string)
+  use id <- decode.field(1, decode.string)
+  use command <- decode.field(2, decode.string)
+  use ask_of <- decode.field(3, decode.optional(decode.string))
+  use ask_partition <- decode.field(4, decode.optional(decode.string))
+  use ask_seq <- decode.field(5, decode.optional(decode.int))
+  use root <- decode.field(6, decode.optional(decode.string))
+  use depth <- decode.field(7, decode.optional(decode.int))
+  use since <- decode.field(8, micros_decoder())
+  let asked = case ask_of, ask_partition, ask_seq, root, depth {
+    None, None, None, None, None -> Ok(None)
+    Some(of), Some(at), Some(seq), Some(root), Some(depth) ->
+      root_from_key(root)
+      |> result.map(fn(root) {
+        Some(backend.Asked(
+          ask: LineId(contract.name(of), contract.partition(at), seq),
+          root:,
+          depth:,
+        ))
+      })
+    _, _, _, _, _ -> Error(Nil)
+  }
+  case contract.id_from_key(id), asked {
+    Ok(id), Ok(asked) ->
+      decode.success(#(
+        contract.partition(partition),
+        backend.Owing(id:, command:, asked:, since:),
+      ))
+    _, _ ->
+      decode.failure(
+        #(
+          contract.partition(partition),
+          backend.Owing(contract.id(id), command, None, since),
+        ),
+        "an answer owed",
       )
   }
 }

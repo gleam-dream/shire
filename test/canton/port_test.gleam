@@ -97,9 +97,15 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
   let assert Ok(_) =
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1")) == Ok(None)
-      Commit(record: record("c1", WasApplied("")), lines: [line], timers: [
-        Arm(signal: "remind|t1", due:, depth: 2),
-      ])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [line],
+        timers: [
+          Arm(signal: "remind|t1", due:, depth: 2),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   assert snapshot(rig, backend)
     == memory.Snapshot(
@@ -120,7 +126,13 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1"))
         == Ok(Some(record("c1", WasApplied(""))))
-      Commit(record: record("c2", WasRefused("no")), lines: [], timers: [])
+      Commit(
+        record: record("c2", WasRefused("no")),
+        lines: [],
+        timers: [],
+        owes: option.None,
+        settled: [],
+      )
     })
   assert snapshot(rig, backend).recorded
     == [record("c1", WasApplied("")), record("c2", WasRefused("no"))]
@@ -131,13 +143,25 @@ pub fn an_id_is_recorded_per_partition_test() {
   let backend = rig.backend(rig, memory.clock(at: start()))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [],
+        timers: [],
+        owes: option.None,
+        settled: [],
+      )
     })
   let assert Ok(_) =
     backend.turn(tabs(), contract.partition("t2"), unguarded("t2"), fn(session) {
       assert session.recorded(contract.id("c1")) == Ok(None)
       #(
-        Commit(record: record("c1", WasRefused("no")), lines: [], timers: []),
+        Commit(
+          record: record("c1", WasRefused("no")),
+          lines: [],
+          timers: [],
+          owes: option.None,
+          settled: [],
+        ),
         dynamic.nil(),
       )
     })
@@ -154,17 +178,29 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
   let late = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied("")), lines: [], timers: [
-        Arm(signal: "a", due: early, depth: 0),
-        Arm(signal: "b", due: early, depth: 0),
-        Disarm(signal: "unknown"),
-      ])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "a", due: early, depth: 0),
+          Arm(signal: "b", due: early, depth: 0),
+          Disarm(signal: "unknown"),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(signal: "a", due: late, depth: 0),
-      ])
+      Commit(
+        record: record("c2", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "a", due: late, depth: 0),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   // Two signals are two timers; the same signal again is the same
   // timer, armed a second time.
@@ -175,9 +211,15 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
     ]
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c3", WasApplied("")), lines: [], timers: [
-        Disarm(signal: "a"),
-      ])
+      Commit(
+        record: record("c3", WasApplied("")),
+        lines: [],
+        timers: [
+          Disarm(signal: "a"),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   assert snapshot(rig, backend).timers
     == [
@@ -218,7 +260,13 @@ pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
   // The partition is free again.
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [],
+        timers: [],
+        owes: option.None,
+        settled: [],
+      )
     })
 }
 
@@ -239,7 +287,13 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
       // The turn reads its own writes.
       let assert Ok(seen) = store.load(turn, Whole)
       assert holds.available(seen) == 50
-      Commit(record: record("c1", WasApplied("")), lines: [], timers: [])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [],
+        timers: [],
+        owes: option.None,
+        settled: [],
+      )
     })
   use query <- querying(backend, t1())
   let assert Ok(state) = store.load(query, Whole)
@@ -294,6 +348,8 @@ fn commit_lines(
             depth: 0,
           )),
           timers: [],
+          owes: option.None,
+          settled: [],
         ),
         dynamic.nil(),
       )
@@ -533,12 +589,18 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   let assert Ok(_) =
     run(backend, fn(session) {
       assert session.armed() == Ok([])
-      Commit(record: record("c1", WasApplied("")), lines: [], timers: [
-        Arm(signal: "k", due: soon, depth: 0),
-        Arm(signal: "j", due: later, depth: 0),
-        Arm(signal: "off", due: soon, depth: 0),
-        Disarm(signal: "off"),
-      ])
+      Commit(
+        record: record("c1", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "k", due: soon, depth: 0),
+          Arm(signal: "j", due: later, depth: 0),
+          Arm(signal: "off", due: soon, depth: 0),
+          Disarm(signal: "off"),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let due = fn(at) {
     let assert Ok(survey) = backend.survey(tabs(), [], 100, claim_at("one", at))
@@ -570,9 +632,15 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   let spend = fn(id, generation) {
     let assert Ok(_) =
       run(backend, fn(_) {
-        Commit(record: record(id, WasApplied("")), lines: [], timers: [
-          Spend(signal: "k", generation:),
-        ])
+        Commit(
+          record: record(id, WasApplied("")),
+          lines: [],
+          timers: [
+            Spend(signal: "k", generation:),
+          ],
+          owes: option.None,
+          settled: [],
+        )
       })
     Nil
   }
@@ -596,9 +664,15 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
     offer_to(backend, reading("x", ["a"]), claim_at("one", start()))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(signal: "k", due: start(), depth: 0),
-      ])
+      Commit(
+        record: record("c2", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "k", due: start(), depth: 0),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let one = Deliver(contract.name("x"), line_id("t1", 1))
   let two = Fire(TimerId(tabs(), t1(), "k", 1))
@@ -631,16 +705,28 @@ pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
   // Nor is a timer that has fired tracked.
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(signal: "k", due: start(), depth: 0),
-      ])
+      Commit(
+        record: record("c2", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "k", due: start(), depth: 0),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let k = Fire(TimerId(tabs(), t1(), "k", 1))
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("f1", WasApplied("")), lines: [], timers: [
-        Spend(signal: "k", generation: 1),
-      ])
+      Commit(
+        record: record("f1", WasApplied("")),
+        lines: [],
+        timers: [
+          Spend(signal: "k", generation: 1),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let assert Ok(Nil) =
     backend.keep_track(k, Track(1, 1, None, Some(work.Conflict), Open))
@@ -661,6 +747,8 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
           Arm(signal: "k", due:, depth: 0),
           Arm(signal: "b", due:, depth: 0),
         ],
+        owes: option.None,
+        settled: [],
       )
     })
   let t1_lines = [
@@ -694,7 +782,13 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
   let assert Ok(_) =
     backend.turn(tabs(), contract.partition("t3"), unguarded("c3"), fn(_) {
       #(
-        Commit(record: record("c3", WasApplied("")), lines: [], timers: []),
+        Commit(
+          record: record("c3", WasApplied("")),
+          lines: [],
+          timers: [],
+          owes: option.None,
+          settled: [],
+        ),
         dynamic.nil(),
       )
     })
@@ -737,9 +831,15 @@ pub fn a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once_t
   ])
   let assert Ok(_) =
     run(backend, fn(_) {
-      Commit(record: record("c3", WasApplied("")), lines: [], timers: [
-        Arm(signal: "k", due: start(), depth: 0),
-      ])
+      Commit(
+        record: record("c3", WasApplied("")),
+        lines: [],
+        timers: [
+          Arm(signal: "k", due: start(), depth: 0),
+        ],
+        owes: option.None,
+        settled: [],
+      )
     })
   let x = reading("x", ["a"])
   let k = TimerId(tabs(), t1(), "k", 1)

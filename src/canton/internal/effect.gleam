@@ -19,4 +19,10 @@ pub type Effect(signal) {
   Disarm(signal: signal)
   /// Call the outside system `outside` with `body`.
   Call(outside: String, body: String)
+  /// Answer the earliest answer owed to a command equal to `body`, a
+  /// command of `partition` of the context `of`: the turn's own, or the
+  /// turn writes nothing.
+  Settle(of: Name, partition: Partition, body: String)
+  /// Answer every answer the turn's partition owes.
+  SettleAll
 }

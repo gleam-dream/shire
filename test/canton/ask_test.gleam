@@ -16,6 +16,7 @@ import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dict
 import gleam/dynamic
 import gleam/list
+import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp
 import support/holds
@@ -495,6 +496,8 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
             ),
             lines: [Line(cause:, message:, depth: 0)],
             timers: [],
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )

@@ -265,6 +265,8 @@ pub fn a_call_passed_without_its_result_stored_is_lost_test() {
             ),
             lines: [],
             timers: [],
+            owes: option.None,
+            settled: [],
           ),
           dynamic.nil(),
         )
@@ -295,6 +297,8 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
       ),
       lines: [],
       timers: [],
+      owes: option.None,
+      settled: [],
     ),
   )
   assert violations(world) == [system.Unanswered(ask)]
@@ -323,6 +327,8 @@ pub fn an_ask_answered_twice_is_found_test() {
       ),
       lines: [Line(delivery, Answer(ask:, came: contract.Answered("done")), 0)],
       timers: [],
+      owes: option.None,
+      settled: [],
     ),
   )
   assert violations(world)
@@ -358,6 +364,8 @@ pub fn an_answer_with_no_ask_is_found_test() {
         ),
       ],
       timers: [],
+      owes: option.None,
+      settled: [],
     ),
   )
   assert violations(world) == [system.AnswerWithoutAsk(line("holds", "acc", 1))]
@@ -390,6 +398,8 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
         ),
       ],
       timers: [],
+      owes: option.None,
+      settled: [],
     ),
   )
   assert violations(world) == [system.AnswerWithoutAsk(line("holds", "acc", 1))]
@@ -435,6 +445,8 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
       ),
       lines: [],
       timers: [Arm("lapse|h1", t0(), 0)],
+      owes: option.None,
+      settled: [],
     ),
   )
   let timer =
@@ -454,6 +466,8 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
       ),
       lines: [],
       timers: [backend.Spend("lapse|h1", 1)],
+      owes: option.None,
+      settled: [],
     ),
   )
   assert violations(world) == [system.TimerSpent(timer)]
@@ -562,6 +576,8 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
       ),
       lines: [],
       timers: [],
+      owes: option.None,
+      settled: [],
     ),
   )
   let view = system.view(of: world.counter, by: reads.state)

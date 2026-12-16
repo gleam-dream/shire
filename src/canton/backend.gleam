@@ -328,13 +328,55 @@ pub type Backend {
     /// partition FROM partitions [WHERE partition = $2]`, then the
     /// partitions' lines from `outbox` and their rows from `timers`.
     contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
+    /// Every answer `context` owes, with the partition that owes it, in
+    /// the order of the partitions' keys and then in the order owed. A
+    /// read of what is committed, of the rows still owed only.
+    ///
+    /// Postgres: `SELECT ... FROM owed ORDER BY partition, n`.
+    owed: fn(Name) -> Result(List(#(Partition, Owing)), Failure),
   )
 }
 
+/// An answer a partition owes: to the direct caller of the command recorded
+/// under `id`, or to the ask `asked`, whose delivery `id` is. `command` is
+/// the command as its codec wrote it, and `since` the time of the turn that
+/// owed it. Kept until a turn of the partition settles it.
+pub type Owing {
+  Owing(id: Id, command: String, asked: Option(Asked), since: Timestamp)
+}
+
+/// The ask an answer is owed to: its line, its root, and its depth.
+pub type Asked {
+  Asked(ask: LineId, root: Root, depth: Int)
+}
+
+/// An answer owed before, settled in a turn: `answer`, as the inbox's codec
+/// wrote it, becomes the record's answer, and the answer is no longer owed.
+pub type Settled {
+  Settled(owing: Owing, answer: String)
+}
+
+/// The answer line a settled answer writes, to an ask, with the ask's root:
+/// the line the ask's own turn would have written, one deeper than the ask.
+/// A direct caller's answer is its record, and writes no line.
+pub fn settled_line(settled: Settled) -> Option(#(Line, Root)) {
+  option.map(settled.owing.asked, fn(asked) {
+    #(
+      Line(
+        cause: settled.owing.id,
+        message: Answer(ask: asked.ask, came: contract.Answered(settled.answer)),
+        depth: asked.depth + 1,
+      ),
+      asked.root,
+    )
+  })
+}
+
 /// How a partition stands beside its state (`query`): how many turns
-/// committed in it, and its armed timer rows in the order of their keys.
+/// committed in it, its armed timer rows in the order of their keys, and
+/// the answers it owes, in the order owed.
 pub type Standing {
-  Standing(turns: Int, armed: List(Timer))
+  Standing(turns: Int, armed: List(Timer), owed: List(Owing))
 }
 
 /// What `claim` claimed: delivered lines, timer instances, and calls.
@@ -399,6 +441,11 @@ pub type Session {
     /// Postgres: `SELECT ... FROM timers WHERE partition = $1 AND status =
     /// 'armed' ORDER BY signal`.
     armed: fn() -> Result(List(Timer), Failure),
+    /// The answers this partition owes, in the order owed, read in the
+    /// turn.
+    ///
+    /// Postgres: `SELECT ... FROM owed WHERE partition = $1 ORDER BY n`.
+    owed: fn() -> Result(List(Owing), Failure),
   )
 }
 
@@ -408,8 +455,17 @@ pub type Ending {
   /// with what storage wrote, count the turn, and commit. Each line and each arming names
   /// the root of the record (`root_of`). The entry's place, if it
   /// delivers a line, moves past it; the entry's call, if it stores one,
-  /// is done. Each line that is a call writes its call's row.
-  Commit(record: Record, lines: List(Line), timers: List(TimerChange))
+  /// is done. Each line that is a call writes its call's row. `owes`: the
+  /// answer the record's command is owed, kept until settled. `settled`:
+  /// answers owed before, each its record's answer now and owed no more,
+  /// with its answer line (`settled_line`) written after `lines`.
+  Commit(
+    record: Record,
+    lines: List(Line),
+    timers: List(TimerChange),
+    owes: Option(Owing),
+    settled: List(Settled),
+  )
   /// The command was recorded before, and its outcome settles what the
   /// entry delivers: write nothing but the entry's place, which moves past
   /// its line, if it delivers one.
@@ -565,6 +621,10 @@ pub fn root_of(context: Name, partition: Partition, record: Record) -> Root {
 pub type Outcome {
   /// Applied, with its answer as its codec wrote it.
   WasApplied(answer: String)
+  /// Applied, its answer owed: a later turn that settles it makes it
+  /// `WasApplied`. A told command owed is applied and owes nobody: it
+  /// stays so.
+  WasOwed
   /// Refused, with the refusal as its codec wrote it.
   WasRefused(refusal: String)
 }

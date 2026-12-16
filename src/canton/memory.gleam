@@ -95,6 +95,7 @@ pub fn backend(clock: Clock) -> Backend {
           armed: dict.values(kept.timers)
             |> list.filter(fn(timer) { timer.status == Armed })
             |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
+          owed: kept.owed,
         ),
       )
     },
@@ -137,6 +138,7 @@ pub fn backend(clock: Clock) -> Backend {
     contents: fn(context, partition) {
       ask(keeper, ContentsOf(context, partition, _))
     },
+    owed: fn(context) { ask(keeper, OwedOf(context, _)) },
   )
 }
 
@@ -285,6 +287,12 @@ fn turn(
           )),
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
           armed: fn() { ask(keeper, ArmedRows(key, _)) },
+          owed: fn() {
+            ask(keeper, Get(key, _))
+            |> result.map(fn(kept) {
+              option.map(kept, fn(kept) { kept.owed }) |> option.unwrap([])
+            })
+          },
         )
       case rescue(fn() { work(session) }) {
         Ok(#(ending, carried)) ->
@@ -350,6 +358,8 @@ type Kept {
     timers: Dict(String, Timer),
     /// The state its storage saved, if it saved one.
     value: Option(Dynamic),
+    /// The answers it owes, in the order owed.
+    owed: List(backend.Owing),
   )
 }
 
@@ -361,6 +371,7 @@ fn empty() -> Kept {
     turns: 0,
     timers: dict.new(),
     value: None,
+    owed: [],
   )
 }
 
@@ -528,6 +539,7 @@ type Message {
     partition: Option(Partition),
     reply: Subject(List(backend.Contents)),
   )
+  OwedOf(context: Name, reply: Subject(List(#(Partition, backend.Owing))))
   Stop(reply: Subject(Nil))
   Down(process.Down)
 }
@@ -617,30 +629,68 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           let state = case ending {
             Rollback -> state
             Seen -> pass(state, key.0, passing) |> done(storing)
-            Commit(record, lines, timers) -> {
+            Commit(record, lines, timers, owes, settled) -> {
               let before = kept(state, key)
               let root = backend.root_of(key.0, key.1, record)
               let stamp = state.stamp + 1
+              // The answer lines of what it settles come after its own, each
+              // at its ask's root.
+              let rooted =
+                list.append(
+                  list.map(lines, fn(line) { #(line, root) }),
+                  list.filter_map(settled, fn(one) {
+                    backend.settled_line(one) |> option.to_result(Nil)
+                  }),
+                )
               let #(stored, written) =
-                list.fold(lines, #(before.lines, before.written), fn(acc, line) {
-                  let seq = acc.1 + 1
-                  let id = LineId(of: key.0, partition: key.1, seq:)
-                  #(
-                    [
-                      Stored(
-                        id:,
-                        cause: line.cause,
-                        root:,
-                        message: line.message,
-                        tx: stamp,
-                        at: record.at,
-                        depth: line.depth,
-                      ),
-                      ..acc.0
-                    ],
-                    seq,
-                  )
+                list.fold(
+                  rooted,
+                  #(before.lines, before.written),
+                  fn(acc, rooted) {
+                    let #(line, root) = rooted
+                    let seq = acc.1 + 1
+                    let id = LineId(of: key.0, partition: key.1, seq:)
+                    #(
+                      [
+                        Stored(
+                          id:,
+                          cause: line.cause,
+                          root:,
+                          message: line.message,
+                          tx: stamp,
+                          at: record.at,
+                          depth: line.depth,
+                        ),
+                        ..acc.0
+                      ],
+                      seq,
+                    )
+                  },
+                )
+              let recorded =
+                list.fold(
+                  settled,
+                  dict.insert(before.recorded, record.id, record),
+                  fn(recorded, one) {
+                    case dict.get(recorded, one.owing.id) {
+                      Ok(found) ->
+                        dict.insert(
+                          recorded,
+                          one.owing.id,
+                          backend.Record(
+                            ..found,
+                            outcome: backend.WasApplied(one.answer),
+                          ),
+                        )
+                      Error(Nil) -> recorded
+                    }
+                  },
+                )
+              let owed =
+                list.filter(before.owed, fn(owing) {
+                  !list.any(settled, fn(one) { one.owing.id == owing.id })
                 })
+                |> list.append(option.values([owes]))
               let #(timers_after, schedules) =
                 list.fold(
                   timers,
@@ -651,12 +701,13 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                 )
               let after =
                 Kept(
-                  recorded: dict.insert(before.recorded, record.id, record),
+                  recorded:,
                   lines: stored,
                   written:,
                   turns: before.turns + 1,
                   timers: timers_after,
                   value: option.or(held.staged, before.value),
+                  owed:,
                 )
               let calls =
                 list.fold(stored, state.calls, fn(calls, line) {
@@ -1330,6 +1381,14 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             })
             |> list.sort(fn(a, b) { int.compare(a.seq, b.seq) }),
         )
+      })
+      |> process.send(reply, _)
+      actor.continue(state)
+    }
+    OwedOf(context, reply) -> {
+      partitions_of(state, context, None)
+      |> list.flat_map(fn(one) {
+        list.map({ one.1 }.owed, fn(owing) { #(one.0, owing) })
       })
       |> process.send(reply, _)
       actor.continue(state)

@@ -346,6 +346,10 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(name)
       now().contents(name, partition)
     },
+    owed: fn(name) {
+      ensure(name)
+      now().owed(name)
+    },
   )
 }
 
