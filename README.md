@@ -182,11 +182,19 @@ instead of skipping the Postgres half.
 
 ## The long simulation
 
-The simulation runs each of its scenarios over 150 seeds with every fault on.
-To run more, and to print how many seeds a second each scenario runs:
+The simulation runs each of its five scenarios over 150 seeds with every fault
+on. To run more, and to print how many seeds a second each scenario runs:
 
 ```sh
 CANTON_SEEDS=5000 nix develop --command gleam test
+```
+
+`CANTON_SEEDS` reaches those five scenarios only. The reference flow's
+simulation in the tests runs 8 seeds, set by `CANTON_FLOW_SEEDS`; its long
+sweep runs on its own, with `FIRST` and `SEEDS`:
+
+```sh
+FIRST=1 SEEDS=2000 nix develop --command gleam run -m flow_simulate
 ```
 
 A failing seed prints one line that names the seed and how to run it again;

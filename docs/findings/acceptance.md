@@ -842,7 +842,11 @@ system, a copy that dies with what it took and a copy whose every write
 fails and which keeps taking work; a run that leaves work in that copy's
 hands for two of its leases fails. With claims renewed as before, the
 first failing seeds of the five scenarios are 4, 1, 3, 1 and 2; with
-the rule, 2,000 seeds of each pass, and so does the flow's simulation. A store
+the rule, 2,000 seeds of each pass (`CANTON_SEEDS=2000 gleam test`). That
+variable sets only the five scenarios of `test/canton/simulation_test.gleam`:
+the flow's simulation in the tests reads `CANTON_FLOW_SEEDS` (8 by default),
+and its long sweep `FIRST` and `SEEDS` (`gleam run -m flow_simulate`), so
+the flow did not run 2,000 seeds then; when it did, four failed (below). A store
 call that crashes is now a store failure, never a crash of the caller or
 the driver (`driving_test.a_store_call_that_crashes_is_a_store_failure_test`,
 with a panicking backend; pog's own `einval` was not reproduced). The
@@ -936,6 +940,25 @@ The flow's simulation over seeds 1 to 2,000, every fault on: 1,996 pass;
 seeds 667, 1327, 1582 and 1782 end with work held back
 (`HeldBack`), and fail the same way, at the same step, on the code before
 both changes.
+
+**The check was wrong, not the library.** The simulation notes when the
+copy whose writes fail was first offered a piece of work, and forgot it
+only when that copy's own listing missed the work. In seed 667 that copy
+listed 1,000 pieces at once and performed one; its leases lapsed, the
+healthy copy was offered the work and took it, and the failing copy, a
+lease later, was offered it back: the check counted from the first offer,
+as if the work had been held all along. The promise is that once a lease
+lapses the work is offered to every other copy at once, so the check now
+forgets the work whenever another copy's listing includes it (the healthy
+copy's, while the run is scheduled and while it drains, and the dying
+copy's). The four seeds pass
+(`acceptance/simulation_test.work_offered_to_another_copy_is_not_held_back_test`,
+which failed before), and so do seeds 1 to 2,000 of the flow
+(`FIRST=1 SEEDS=2000 gleam run -m flow_simulate`). The corrected check
+still catches the defect it was written for: with the old lease renewal
+put back in the memory backend (a holder offered its own live claim again,
+and its lease renewed on each claim), 34 of seeds 1 to 40 fail
+with `HeldBack`.
 
 Chaos with the driver after both changes, seeds 1 to 6: 43, 41, 52, 46,
 47 and 37 faults; every seed came to rest 4.6 to 4.9 s after its faults,

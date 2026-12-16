@@ -25,6 +25,10 @@ are in [design.md](design.md).
   shorter claim hands work over sooner, and must stay longer than the
   slowest piece of work, an outside call included, or two copies perform
   it at once. That is safe (it applies once) but wasted.
+- A copy should list no more work (`pending(at_most:)`) than it can
+  perform within one claim: work it lists and has not performed when the
+  claim lapses goes to the other copies, and comes back to it only a claim
+  later.
 - A driver looks for work at least every `longest_sleep` (1 second by
   default), because work written by another copy does not wake it.
   `driver.nudge` brings a look forward. To run a copy's own new work at
