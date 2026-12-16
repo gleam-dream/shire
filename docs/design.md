@@ -126,6 +126,19 @@ pub type Reply(answer, refusal) {
 pub opaque type Topic(fact)
 pub fn topic(of: Name, kind: String, codec: Codec(fact)) -> Topic(fact)
 
+/// A place in the order a context's lines were committed: where a read
+/// of one of its topics resumes. Written as text to be kept.
+pub opaque type Position
+pub fn beginning() -> Position
+pub fn position_text(position: Position) -> String
+pub fn position_from_text(text: String) -> Result(Position, Nil)
+
+/// A fact and its envelope: the partition that announced it, the time of
+/// the turn that announced it, and its position.
+pub type Envelope(fact) {
+  Envelope(fact: fact, from: Partition, at: Timestamp, position: Position)
+}
+
 pub opaque type Outside(input, output)
 pub fn outside(called: String, input: Codec(input), output: Codec(output),
   patience: Duration) -> Outside(input, output)
@@ -157,7 +170,14 @@ pub fn outside_output(outside) -> Codec(output)
   `Nil` until `answering` and `refusing` give it codecs: a context nobody
   asks writes no codec it never uses.
 - A fact's line is in the outbox of the partition that announced it; that
-  is the partition it comes from. A topic names nothing else about a fact.
+  is the partition it comes from. A fact travels in its envelope: that
+  partition, the time of the turn that announced it, and its position. A
+  fact names no listener: whoever hears it reads the envelope, so a fact
+  carries no subscriber's routing key, and a projection knows how old
+  what it heard is.
+- A position orders the lines of one context as they were committed. It
+  is the same order the relay reads them in: a position read once is
+  never overtaken by a line committed later.
 - An id a caller gives and an id the library derives for a delivery or a
   timer are different constructors of `Id`: they cannot collide.
 - A call's result is heard as a `Reply(output, Uncertain)`: the outside's
@@ -238,10 +258,26 @@ pub fn no_answer(command, state, List(change)) -> Nil
 /// The reaction of a context that has no signals.
 pub fn no_reaction(state, Timestamp, signal) -> Reaction(signal, change)
 
-/// `None`: the fact is ignored, its line settles with no turn. `Some`: the
-/// signal, and the partition it runs in.
-pub fn on_fact(topic: Topic(fact), as_signal: fn(fact) -> Option(#(Partition, signal)))
-  -> Hearing(signal)
+/// A context that only listens: no inbox, no `decide`, no answer.
+pub fn listener(
+  named: Name,
+  react: fn(state, Timestamp, signal) -> Reaction(signal, change),
+  evolve: fn(state, change) -> state,
+  storage: Storage(state, NoCommand, change),
+  signals: Codec(signal),
+  hears: List(Hearing(signal)),
+) -> Definition(state, NoCommand, signal, Nil, Nil)
+/// The command type of a listener: a type with no value.
+pub type NoCommand
+
+/// Where an edge starts reading its topic: from its first fact, or from
+/// the moment the edge is first started.
+pub type Start { FromBeginning  FromNow }
+/// The signals a fact makes, each with the partition it runs in: none (the
+/// fact is ignored, its line settles with no turn), one, or several, at
+/// most one per partition.
+pub fn on_fact(topic: Topic(fact), from: Start,
+  as_signals: fn(Envelope(fact)) -> List(#(Partition, signal))) -> Hearing(signal)
 /// The answer to something this context asked: the partition that asked,
 /// what it asked, and what came back. The signal runs in that partition.
 pub fn on_answer(
@@ -266,13 +302,34 @@ pub fn on_result(
   the same; an asker hears the same answer as `Answered`. A refusal reaches
   the asker as the same typed refusal a direct caller gets. All are written
   in the receiver's own turn. A signal answers nothing.
-- An `on_fact` function that makes `None` of a fact ignores it: the line
-  settles with no turn and nothing recorded, and the reconciliation counts
-  it as delivered. It must say the same of the same fact every time.
+- An `on_fact` function sees the fact in its envelope and makes a list of
+  signals, each in its partition. An empty list ignores the fact: the
+  line settles with no turn and nothing recorded, and the reconciliation
+  counts it as delivered. Each signal of the list runs in a turn of its
+  own partition, under an id derived from the line, the reader and that
+  partition, so each is applied once however often the line is
+  delivered; the reader's place passes the line in the commit of the
+  last. The function must say the same of the same fact every time; a
+  list that names one partition twice is a defect of the rules, as a
+  crash is.
+- Every hearing of a topic declares where it starts: `FromBeginning`
+  reads every fact the topic has, `FromNow` only those committed after
+  the edge was first started. There is no default. The start of an edge
+  from now is fixed, in the listener's store, by the first start that
+  meets it; a later start, of any copy, keeps it.
 - A turn that asks an inbox, or calls an outside, for which the context
   declared no hearing is a defect of the rules: nothing is written.
 - Fact edges are derived from `on_fact` hearings. There is no second
   declaration to disagree with them; `system.edges` returns the graph.
+- **A listener** declares no inbox, no `decide` and no answer. Its command
+  type, `NoCommand`, has no value, and no `Inbox` names it: `tell` and
+  `ask` take an inbox, so neither can be written to it, and `send` takes
+  a command, of which a listener has none. A tell or an ask of an inbox
+  built with a listener's name is addressed to an inbox the system does
+  not have (section 5).
+- **Deadlines are their owner's.** A listener never times out on another
+  context's silence: the context that owns a deadline arms it, and
+  announces its lapse as a fact; whoever waits on it hears that fact.
 
 ```gleam
 pub type Answer(answer, refusal) {
@@ -321,10 +378,17 @@ pub fn get(system: System(o), handle: Handle(s, c, sg, a, r)) -> Result(Context(
 /// A command, never a signal: no function sends a signal.
 pub fn send(ctx: Context(s, command, sg, answer, refusal, origin), id: Id, origin: origin,
   command: command) -> Answer(answer, refusal)
-pub fn read(ctx: Context(state, c, sg, a, r, o), partition: Partition) -> Result(state, LoadError)
-/// The timers of a partition that will fire: the signal each fires, and
-/// when it is due.
-pub fn armed(ctx: Context(s, c, signal, a, r, o), partition: Partition) -> Result(List(Armed(signal)), LoadError)
+/// A partition as committed, all of one moment: its state, the timers that
+/// will fire in it, and how many turns committed in it.
+pub fn read(ctx: Context(state, c, signal, a, r, o), partition: Partition)
+  -> Result(Snapshot(state, signal), LoadError)
+pub type Snapshot(state, signal) { Snapshot(state: state, armed: List(Armed(signal)), turns: Int) }
+pub type Armed(signal) { Armed(signal: signal, due: Timestamp) }
+/// The facts of a topic past a position, in their envelopes, at most
+/// `at_most` of them, and the position the next read starts from.
+pub fn facts(system: System(o), topic: Topic(fact), after: Position, at_most: Int)
+  -> Result(Facts(fact), FactsError)
+pub type Facts(fact) { Facts(facts: List(Envelope(fact)), next: Position) }
 /// The direct command at the root of a record, a line or a timer, and its origin.
 pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootError)
 
@@ -357,13 +421,28 @@ pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)
 ```
 
 `Options` are `max_attempts`, `pause`, `longest_pause`, `claim` (how
-long a copy holds work it was offered) and `on_commit`, a function told
-the context and partition after a turn of this copy commits. `on_commit`
-is outside every guarantee: it may miss a commit, it never hears another
-copy's, a failure in it is dropped, and it must return at once (a
-driver's `nudge` does). There is no publish and subscribe of the
-library's own. A start reports
-every `Problem` at once: a fact cycle, two contexts with one name, a
+long a copy holds work it was offered), `deepest` (the greatest depth of
+a message, below) and `observe`, a function given each `Event` as it
+happens:
+
+```gleam
+pub type Event {
+  /// A direct command's turn: how long it took, and its answer.
+  Sent(context: Name, partition: Partition, took: Duration, answer: Answer(Nil, String))
+  /// A piece of work performed: how long it took, and what became of it,
+  /// parked included.
+  Performed(work: Work, took: Duration, done: Done)
+}
+```
+
+`observe` is for telemetry only. It is given values, never a handle on
+the store; it is called after what it reports is over, and a crash in it
+is dropped, so it cannot change a turn. It must return at once. Its
+durations are read on the backend's clock. What must be observed
+reliably is announced as a fact and read by position (`facts`); there is
+no notice of a commit and no publish and subscribe of the library's own.
+A start reports
+every `Problem` at once: two contexts with one name, a
 hearing for a context that is not there, one thing heard twice, an outside
 nobody performs or performed twice, an outside whose patience is not
 longer than zero, a storage built for another kind of
@@ -392,14 +471,45 @@ known), never a crash of the caller or of its driver.
   runs nothing, so it is never decided at another time.
 - **Addressing.** A turn tells or asks only an inbox the system has:
   otherwise the sender's turn is `Crashed`, naming the target, and writes
-  nothing. A line is unrouted only when the system starts again without
-  its reader.
+  nothing. A listener has no inbox. A line is unrouted only when the
+  system starts again without its reader.
+- **Reading.** `read` reads a partition's state, its armed timers and its
+  count of turns in one transaction of one moment, so the state and the
+  timers never disagree, and of two reads the one with more turns is the
+  newer. A partition no turn wrote reads as the storage's initial state,
+  nothing armed, no turns.
+- **Facts by position.** `facts` reads a topic as the relay does, the
+  same read: the lines of the topic's owner past a position, in commit
+  order, of the topic's kind, each read with the topic's codec into its
+  envelope. A page ends at `at_most` facts, or where no line is yet safe
+  to read; `next` is past every line the read passed, read or not, so
+  paging from it misses nothing and repeats nothing. A fact that does not
+  decode is an error naming its position. A partner's feed, a screen
+  that follows a partition, a projection outside the system: each is
+  this read, kept at its own position.
+- **Depth.** Every message carries a depth: a line made in a turn carries
+  the depth of the input that turn handled, plus one; a direct command is
+  depth zero. A line past the system's `deepest` is not delivered: it
+  parks at once for a person, its reason `TooDeep` with its depth. A
+  person skips it, which ends the chain; a retry checks it again against
+  the `deepest` of the system that retries it, so a chain that is long by
+  design is let through by declaring a greater depth. Conversation
+  between contexts, an ask and its answer, a tell back, is ordinary: it
+  is bounded by its length, not by its shape, so no graph of the plan is
+  checked.
+- **A timer starts a new chain** when it is due later than the turn that
+  armed it, and continues its chain (the arming turn's depth, plus one)
+  when it is due at or before that turn's time. A chain that waits for
+  the clock at every step is a schedule, as a decider that arms its next
+  reminder is, and the clock bounds it: each step waits for its instant.
+  A chain that does not wait is bounded by depth, through timers as
+  through messages.
 
 - A context reads each source partition's lines in order: the facts it
   hears and the lines addressed to it (tells, asks, answers), and its own
   calls. Each reading context keeps its own place per source partition, so
   parked work holds back only the later lines of that partition for that
-  reader. A new listener starts from the beginning.
+  reader. A listener reads a topic from where its edge starts.
 - Finding work costs what is found. Each reader keeps, per source, a mark
   in the source's commit order; `pending` walks only the lines past it,
   notes on the reader's places which partitions are behind, and offers
@@ -488,6 +598,7 @@ known), never a crash of the caller or of its driver.
   | `Refused`, `Conflict`                        | asked command | settled: the refusal was recorded and sent |
   | `Refused`                                    | told command  | parked at once; nothing recorded           |
   | set aside                                    | signal        | parked at once; nothing recorded           |
+  | past `deepest`                               | any           | parked at once; nothing run                |
   | `Conflict`                                   | told, signal  | parked at once; nothing recorded           |
   | `NotWritten(Busy \| Unavailable)`, `Unknown` | any           | tried again after a pause, never parked    |
   | `NotWritten(Crashed \| Undecodable)`         | any           | counted; parked at `max_attempts`          |
@@ -534,8 +645,6 @@ known), never a crash of the caller or of its driver.
 - Work that waits, tried again after a pause, is not offered until the
   pause is over; `next_wake` reads, from indexes, when the earliest such
   thing falls due.
-- A fact cycle is refused at start. Contexts that tell each other forever
-  are not detected: a driver bounds its steps.
 
 The reconciliation reads only. Its `Report` holds the violations and,
 apart from them, what is parked, skipped or still being tried: work with a
@@ -600,8 +709,8 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
   cannot be built. One signal is one deadline: naming a signal again in a
   set replaces its instant. A run that rests has nothing armed.
 - A run records its deadlines (`Waiting(until:)`), so a screen shows them
-  from the run alone, and `system.armed` says which of them are still to
-  fire.
+  from the run alone, and the `armed` of `system.read`, of the same
+  moment, says which of them are still to fire.
 - **The library keeps the difference.** After a move's own effects, in
   their order, it disarms each signal the run no longer waits on, then
   arms each deadline that is new or whose instant changed. A deadline
@@ -658,9 +767,15 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
   pub fn supervised(system: System(o), options: Options, time: Time)
     -> supervision.ChildSpecification(Subject(Message))
   pub fn nudge(driver: Subject(Message)) -> Nil
-  pub fn status(driver: Subject(Message), within: Int) -> Status
+  /// `Error(Nil)`: the driver does not run, or did not answer within.
+  pub fn status(driver: Subject(Message), within: Int) -> Result(Status, Nil)
   pub fn stop(driver: Subject(Message), within: Int) -> Nil
   ```
+
+  None of `nudge`, `status` and `stop` crashes its caller when the driver
+  does not run: a nudge is dropped, a status is an error, a stop does
+  nothing. Whoever sends a command and wants it relayed at once nudges
+  the driver; nothing else wakes it but its own sleep.
 
 - `canton/simulation`: a seeded scheduler over `pending` and `perform`, on
   the memory backend and its manual clock by default (`run_on` takes
@@ -692,6 +807,10 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 - Ordering across partitions.
 - Read-your-writes across contexts. Within a context, `read` after
   `Applied` sees it.
+- A cycle check of the plan: rules are functions, so the graph of what
+  they send cannot be read from a plan; depth bounds a chain instead.
+- A listener that times out on another context's silence: the owner of a
+  deadline announces its lapse.
 - Event sourcing, replayed workflows, transactions across contexts, a
   process per partition.
 - What the core does not own. The core has no codec combinators: a
@@ -718,3 +837,11 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
    types says that a rest wants nothing.
 5. A context's codec of signals covers every signal, though only those it
    arms are ever written with it.
+6. A context's place in a source is one per source partition, whatever
+   it reads there, so that a fact and a tell of one partition keep their
+   order. So a hearing from the beginning added to a context that already
+   reads that source reads only what its places have not passed; and a
+   hearing removed passes its topic's unread lines without a word. Lag is
+   counted per source, not per topic, for the same reason.
+7. A chain that waits for the clock at every step is not bounded by
+   depth, and may fan out at each step.
