@@ -94,9 +94,8 @@ pub type Fault {
   /// answers that its outcome is unknown, as a store does whose connection
   /// broke once the commit was sent.
   LoseCommit
-  /// The next turn is refused before it writes anything: the partition's
-  /// lock is not taken (`busy`), or else the store does not answer.
-  RefuseTurn(busy: Bool)
+  /// The next turn is refused before it writes anything, for `reason`.
+  RefuseTurn(reason: TurnRefusal)
   /// The next `operation` fails before it writes anything, as a store
   /// that does not answer: after a turn, it is a crash between the turn
   /// and its bookkeeping.
@@ -124,6 +123,14 @@ pub type Fault {
   /// own (`Complete`), before its patience lapses or after, once or again,
   /// with the same result or another, or never.
   TakeCall
+}
+
+/// Why a turn is refused before it writes anything.
+pub type TurnRefusal {
+  /// The partition's lock is not taken.
+  LockBusy
+  /// The store does not answer.
+  NoAnswer
 }
 
 /// The hand that injects faults into a backend wrapped by `faulty`.
@@ -183,7 +190,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
                 )
               Error(failure) -> Error(failure)
             }
-          Some(RefuseTurn(busy: True)) -> Error(LockNotTaken)
+          Some(RefuseTurn(LockBusy)) -> Error(LockNotTaken)
           Some(_) -> Error(backend.Unanswered(injected_failure))
           None -> backend.turn(context, partition, entry, work)
         }
@@ -687,12 +694,18 @@ pub type Action {
   Repeat(index: Int)
   /// Move the clock on.
   Tick(by: Duration)
-  /// Another copy lists work and takes it: the copy that dies with it
-  /// (`failing` false), or the one whose every write fails, which also
-  /// tries it.
-  Rival(failing: Bool)
+  /// Another copy lists work and takes it: `copy` says which.
+  Rival(copy: Copy)
   /// The outside completes a call its performer took (`TakeCall`).
   Complete(call: LineId, how: Completing)
+}
+
+/// One of the other copies that take work beside the run's.
+pub type Copy {
+  /// The copy that dies with what it took.
+  Dying
+  /// The copy whose every write fails, which also tries what it took.
+  CannotWrite
 }
 
 /// How the outside completes a call it took.
@@ -982,12 +995,22 @@ type State {
   )
 }
 
-/// A command its sender is to send again: under the id of `attempt`,
-/// whether an earlier send of that id may have been written, which keeps
-/// its sender from giving up on it, and whether one heard that its answer
-/// is owed, after which only `Owed` or `Applied` may follow.
+/// A command its sender is to send again: under the id of `attempt`, and
+/// what its sender knows of the sends of that id so far.
 type Awaited {
-  Awaited(attempt: Int, in_doubt: Bool, owed: Bool)
+  Awaited(attempt: Int, known: Known)
+}
+
+/// What a sender knows of the earlier sends of an attempt's id.
+type Known {
+  /// None of them may have been written.
+  Unwritten
+  /// One may have been written, which keeps its sender from giving up on
+  /// it.
+  MaybeWritten
+  /// One was applied and its answer is owed: only `Owed` or `Applied` may
+  /// follow.
+  AnswerOwed
 }
 
 /// The outcome a sender took as final, of an input's attempt.
@@ -1241,8 +1264,8 @@ fn choose(
       Ok(#(Repeat(one.index), random))
     }
     "rival" -> {
-      let #(failing, random) = below(random, 2)
-      Ok(#(Rival(failing == 1), random))
+      let #(copy, random) = pick(random, [Dying, CannotWrite])
+      Ok(#(Rival(copy), random))
     }
     "complete" -> {
       let #(one, random) = pick(random, taken(sim.faulty))
@@ -1281,7 +1304,7 @@ fn repeatable(answer: Answer(String, String)) -> Bool {
 fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
   let kinds = [
     #(faults.lost_replies, [LoseReply, LoseCommit]),
-    #(faults.refused_turns, [RefuseTurn(True), RefuseTurn(False)]),
+    #(faults.refused_turns, [RefuseTurn(LockBusy), RefuseTurn(NoAnswer)]),
     #(faults.bookkeeping, [
       Fail(Advance),
       Fail(KeepTrack),
@@ -1393,7 +1416,7 @@ fn act(
       let state = State(..state, next: index + 1)
       case dict.get(sim.script, index) {
         Ok(Send(..)) ->
-          sent(sim, state, index, Awaited(1, False, False), gives_up, False)
+          sent(sim, state, index, Awaited(1, Unwritten), gives_up, False)
         Ok(Move(by:)) -> {
           memory.advance(sim.clock, by:)
           #(state, [])
@@ -1435,7 +1458,7 @@ fn act(
       memory.advance(sim.clock, by:)
       #(state, [])
     }
-    Rival(failing:) -> #(rival(sim, state, failing, 3), [])
+    Rival(copy:) -> #(rival(sim, state, copy, 3), [])
     Complete(call:, how:) ->
       case list.find(taken(sim.faulty), fn(one) { one.1 == call }) {
         Error(Nil) -> #(state, [])
@@ -1525,15 +1548,15 @@ fn call_results(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
 
 /// Another copy lists at most `at_most` pieces of work: the one that dies
 /// leaves it; the one whose every write fails tries each.
-fn rival(sim: Sim(origin), state: State, failing: Bool, at_most: Int) -> State {
-  case sim.rivals, failing {
+fn rival(sim: Sim(origin), state: State, copy: Copy, at_most: Int) -> State {
+  case sim.rivals, copy {
     None, _ -> state
-    Some(#(dying, _)), False ->
+    Some(#(dying, _)), Dying ->
       case system.pending(dying, at_most:) {
         Ok(listed) -> offered_elsewhere(state, listed)
         Error(_) -> state
       }
-    Some(#(_, broken)), True -> {
+    Some(#(_, broken)), CannotWrite -> {
       let listed = system.pending(broken, at_most:) |> result.unwrap([])
       let now = memory.now(sim.clock)
       let held =
@@ -1596,7 +1619,7 @@ fn sent(
   gives_up: Bool,
   at_rest: Bool,
 ) -> #(State, List(Problem)) {
-  let Awaited(attempt:, in_doubt:, owed:) = awaited
+  let Awaited(attempt:, known:) = awaited
   case dict.get(sim.script, index) {
     Ok(Send(context:, id:, sender:, send:, ..)) -> {
       let id = attempt_id(id, attempt)
@@ -1618,20 +1641,20 @@ fn sent(
       case answer {
         Applied(_) -> #(told(answer), [])
         // Applied, its answer owed: sent again until it is settled.
-        canton.Owed -> #(again(Awaited(attempt, True, True)), [])
+        canton.Owed -> #(again(Awaited(attempt, AnswerOwed)), [])
         // Once owed, the answer is the settling turn's: never a refusal or
         // a conflict.
-        Refused(_) | Conflict if owed -> #(state, [
+        Refused(_) | Conflict if known == AnswerOwed -> #(state, [
           AnsweredOtherwise(context, id, canton.Owed, answer),
         ])
         Refused(_) if sender == Insists && !at_rest -> #(
-          again(Awaited(attempt + 1, False, False)),
+          again(Awaited(attempt + 1, Unwritten)),
           [],
         )
         Refused(_) -> #(told(answer), [])
         Conflict -> #(state, [Conflicted(context, id)])
-        Unknown(_) -> #(again(Awaited(..awaited, in_doubt: True)), [])
-        NotWritten(_) if gives_up && sender == MayGiveUp && !in_doubt -> #(
+        Unknown(_) -> #(again(Awaited(attempt, doubted(known))), [])
+        NotWritten(_) if gives_up && sender == MayGiveUp && known == Unwritten -> #(
           told(answer),
           [],
         )
@@ -1639,6 +1662,15 @@ fn sent(
       }
     }
     _ -> #(state, [])
+  }
+}
+
+/// What a sender knows once a send's outcome is unknown: that it may have
+/// been written, unless its answer is already owed.
+fn doubted(known: Known) -> Known {
+  case known {
+    Unwritten -> MaybeWritten
+    MaybeWritten | AnswerOwed -> known
   }
 }
 
@@ -1703,7 +1735,7 @@ fn settle_rounds(
   round: Int,
 ) -> Result(State, Stop) {
   // The copy that cannot finish its work keeps trying to the end.
-  let state = rival(sim, state, True, 1000)
+  let state = rival(sim, state, CannotWrite, 1000)
   use state <- result.try(drain(sim, state))
   use state <- result.try(resend_all(sim, state, False))
   use state <- result.try(drain(sim, state))
@@ -1828,7 +1860,7 @@ fn end(
   let unanswered =
     list.filter_map(state.outstanding, fn(one) {
       case dict.get(sim.script, one.0), one.1 {
-        _, Awaited(owed: True, ..) -> Error(Nil)
+        _, Awaited(known: AnswerOwed, ..) -> Error(Nil)
         Ok(Send(context:, id:, ..)), _ ->
           Ok(NeverAnswered(context, attempt_id(id, { one.1 }.attempt)))
         _, _ -> Error(Nil)

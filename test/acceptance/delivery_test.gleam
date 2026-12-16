@@ -197,7 +197,7 @@ pub fn the_store_down_is_never_a_no_test() {
   limited(s, 100)
   let #(faulty, hand) = simulation.faulty(s.backend)
   let through = app.on(s, faulty)
-  simulation.inject(hand, [simulation.RefuseTurn(busy: False)])
+  simulation.inject(hand, [simulation.RefuseTurn(simulation.NoAnswer)])
   let assert NotWritten(canton.Unavailable) =
     app.set_limit_as(through, "l2", "cu", 200)
   assert app.set_limit_as(through, "l2", "cu", 200) == Applied(Nil)

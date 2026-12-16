@@ -7,8 +7,8 @@ import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/simulation.{
-  Advance, AnswerUncertain, CrashAfterPerforming, Fail, LoseAnswer, LoseCommit,
-  LoseReply, Note, RefuseTurn, Survey, TakeLong,
+  Advance, AnswerUncertain, CrashAfterPerforming, Fail, LockBusy, LoseAnswer,
+  LoseCommit, LoseReply, NoAnswer, Note, RefuseTurn, Survey, TakeLong,
 }
 import canton/system.{type Context, type System, Settled}
 import canton/work.{Deliver, LineId}
@@ -189,7 +189,7 @@ pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
 
 pub fn a_refused_turn_writes_nothing_test() {
   let world = world()
-  simulation.inject(world.faulty, [RefuseTurn(busy: True)])
+  simulation.inject(world.faulty, [RefuseTurn(LockBusy)])
   assert system.send(
       world.tabs,
       contract.id("o1"),
@@ -197,7 +197,7 @@ pub fn a_refused_turn_writes_nothing_test() {
       tabs.Open("t1"),
     )
     == NotWritten(Busy)
-  simulation.inject(world.faulty, [RefuseTurn(busy: False)])
+  simulation.inject(world.faulty, [RefuseTurn(NoAnswer)])
   assert system.send(
       world.tabs,
       contract.id("o1"),
@@ -206,7 +206,7 @@ pub fn a_refused_turn_writes_nothing_test() {
     )
     == NotWritten(Unavailable)
   assert simulation.injected(world.faulty)
-    == [RefuseTurn(busy: True), RefuseTurn(busy: False)]
+    == [RefuseTurn(LockBusy), RefuseTurn(NoAnswer)]
   assert recorded(world, "tabs", "t1", "o1") == option.None
 }
 
