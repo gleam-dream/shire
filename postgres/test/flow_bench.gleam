@@ -485,14 +485,10 @@ fn listener(name: String, store) {
   })
   |> canton.hears(
     [
-      canton.on_fact(
-        counted(),
-        from: canton.FromBeginning,
-        as_signals: fn(heard) {
-          let c: #(String, Int) = heard.fact
-          [#(contract.partition(c.0), c)]
-        },
-      ),
+      canton.on_fact(counted(), from: canton.FromBeginning, as_heard: fn(heard) {
+        let c: #(String, Int) = heard.fact
+        [#(contract.partition(c.0), c)]
+      }),
     ],
     react: fn(_, _, _) { Reaction([1], []) },
   )

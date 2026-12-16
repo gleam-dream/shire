@@ -52,11 +52,12 @@ pub type LineId {
   LineId(of: Name, partition: Partition, seq: Int)
 }
 
-/// A timer as armed once. A timer of `partition` of `of` is the signal it
-/// fires: two signals are the same timer exactly when they are equal
-/// values. Its row is kept under `signal`, the signal as its context's
-/// codec wrote it when the row was armed; arming the signal after its codec
-/// writes it anew arms it under the new text and disarms the old row. Each
+/// A timer as armed once. A timer of `partition` of `of` is a value of its
+/// context's timer type: two are the same timer exactly when they are
+/// equal values. Its row is kept under `signal`, the timer as its
+/// context's codec wrote it when the row was armed; arming the timer after
+/// its codec writes it anew arms it under the new text and disarms the old
+/// row. Each
 /// arming of a row is its next instance, counted from 1: arming it again,
 /// even after it fired or was disarmed, makes the instance after, and only
 /// the last instance armed can fire.
@@ -70,8 +71,8 @@ pub type Why(refusal) {
   /// refusal: as the receiver's codec wrote it (`Why(String)`, as kept), or
   /// as the receiver's own type (`system.parked_in`).
   Refused(refusal: refusal)
-  /// The receiver set a signal aside for a person, `because`: it cannot
-  /// take it.
+  /// The receiver set something it heard, or a timer, aside for a person,
+  /// `because`: it cannot take it.
   SetAside(because: String)
   /// The receiver recorded other content under the id this work runs as.
   Conflict

@@ -3,8 +3,8 @@
 ## About this repo
 
 `canton` (working name) turns a business area into an isolated context: pure
-rules per partition that decide on its commands and react to its own
-signals, one transaction per turn under a partition lock, a transactional outbox with a relay, timers as rows, workflows
+rules per partition that decide on its commands, react to what it hears
+and fire its own timers, one transaction per turn under a partition lock, a transactional outbox with a relay, timers as rows, workflows
 as state machines, and a reconciliation, on a backend behind one port, with
 an in-memory backend used for deterministic simulation testing. Erlang
 target. The Postgres backend is its own package, `canton_postgres` in
@@ -15,15 +15,15 @@ and the public API exists in part. Built so far:
 
 | Module              | Holds                                                                                                                     |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `canton`            | what rules are written with: deciders, decisions, effects, answers, definitions                                           |
+| `canton`            | what a context is defined with: the builder, decisions, reactions, effects, answers                                       |
 | `canton/contract`   | the handles others talk to a context through, and their codecs                                                            |
 | `canton/storage`    | how a context keeps its state                                                                                             |
 | `canton/system`     | running: plans, start-time checks, edges, send and read, origins, stepping, parked work, armed timers, the reconciliation |
-| `canton/workflow`   | workflows as state machines waiting on sets of deadlines, compiled to a decider                                           |
+| `canton/workflow`   | workflows as state machines waiting on sets of deadlines, lifted onto the builder                                         |
 | `canton/work`       | the work a system steps through, as data                                                                                  |
 | `canton/backend`    | the port a backend implements                                                                                             |
 | `canton/memory`     | the memory backend, its clock and its storage                                                                             |
-| `canton/testing`    | checks for what an author writes: a storage against its decider                                                           |
+| `canton/testing`    | checks for what an author writes: a storage against its `decide` and `evolve`                                             |
 | `canton/simulation` | faults injected around any backend, and seeded runs of a scenario that replay                                             |
 | `canton/driver`     | the supervised process that runs a started system: bounded takes, backoff, sleeping until the next wake, nudges           |
 

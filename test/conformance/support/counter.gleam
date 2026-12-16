@@ -165,7 +165,7 @@ pub fn definition(
       canton.on_fact(
         tabs.added(source),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let fact = heard.fact
           [#(contract.partition(fact.0), Count(fact.0, fact.1))]
         },

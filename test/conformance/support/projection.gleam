@@ -59,7 +59,7 @@ pub fn definition(
       canton.on_fact(
         meter.moved("east"),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let fact = heard.fact
           [#(contract.partition(fact.0), FromEast(fact.0, fact.1))]
         },
@@ -67,7 +67,7 @@ pub fn definition(
       canton.on_fact(
         meter.moved("west"),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let fact = heard.fact
           [#(contract.partition(fact.0), FromWest(fact.0, fact.1))]
         },

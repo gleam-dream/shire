@@ -770,7 +770,7 @@ pub fn definition(
       canton.on_fact(
         credit.ended(),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let ended = heard.fact
           [#(contract.partition(ended.order), HoldEnded(CreditPart, ended.why))]
         },
@@ -778,7 +778,7 @@ pub fn definition(
       canton.on_fact(
         payment.ended(),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let ended = heard.fact
           [
             #(

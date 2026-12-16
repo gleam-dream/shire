@@ -99,30 +99,30 @@ pub type Hearing(made) {
     from_now: Bool,
     /// What a fact makes, in its envelope, each with the partition it runs
     /// in.
-    as_signals: fn(Envelope(String)) ->
+    as_heard: fn(Envelope(String)) ->
       Result(List(#(Partition, made)), DecodeError),
   )
   /// The reply to a line this context wrote that is owed one, from
   /// `from`: what it makes of what the line carried and what came back.
   OnReply(
     from: Replier,
-    as_signal: fn(String, Reply(String, String)) -> Result(made, DecodeError),
+    as_heard: fn(String, Reply(String, String)) -> Result(made, DecodeError),
   )
 }
 
 /// A hearing whose every message makes what `with` makes of it.
 pub fn map_hearing(hearing: Hearing(a), with: fn(a) -> b) -> Hearing(b) {
   case hearing {
-    OnFact(of:, kind:, from_now:, as_signals:) ->
-      OnFact(of:, kind:, from_now:, as_signals: fn(envelope) {
-        case as_signals(envelope) {
+    OnFact(of:, kind:, from_now:, as_heard:) ->
+      OnFact(of:, kind:, from_now:, as_heard: fn(envelope) {
+        case as_heard(envelope) {
           Ok(made) -> Ok(list.map(made, fn(one) { #(one.0, with(one.1)) }))
           Error(error) -> Error(error)
         }
       })
-    OnReply(from:, as_signal:) ->
-      OnReply(from:, as_signal: fn(body, came) {
-        case as_signal(body, came) {
+    OnReply(from:, as_heard:) ->
+      OnReply(from:, as_heard: fn(body, came) {
+        case as_heard(body, came) {
           Ok(made) -> Ok(with(made))
           Error(error) -> Error(error)
         }

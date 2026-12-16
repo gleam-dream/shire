@@ -125,7 +125,7 @@ pub fn listening(
   |> canton.accepts(inbox(name), decide:)
   |> canton.hears(
     [
-      canton.on_fact(topic, from:, as_signals: fn(envelope) {
+      canton.on_fact(topic, from:, as_heard: fn(envelope) {
         [heard(envelope.fact)]
       }),
     ],
@@ -145,17 +145,13 @@ pub fn ignoring(
   |> canton.accepts(inbox(name), decide:)
   |> canton.hears(
     [
-      canton.on_fact(
-        topic,
-        from: canton.FromBeginning,
-        as_signals: fn(envelope) {
-          let fact = envelope.fact
-          case fact.1 < below {
-            True -> []
-            False -> [heard(fact)]
-          }
-        },
-      ),
+      canton.on_fact(topic, from: canton.FromBeginning, as_heard: fn(envelope) {
+        let fact = envelope.fact
+        case fact.1 < below {
+          True -> []
+          False -> [heard(fact)]
+        }
+      }),
     ],
     react:,
   )

@@ -107,8 +107,8 @@ own partition, for its own reader.
 
 1. List it: `system.parked(system)`, or `system.parked_in(context)` for a
    context's refusals of told commands in its own type. Each says why it parked and since
-   when: a told command refused, a signal set aside (`SetAside`, with the
-   rules' reason), a conflict, or the last failure of its tries.
+   when: a told command refused, something heard or a timer set aside
+   (`SetAside`, with the rules' reason), a conflict, or the last failure of its tries.
 2. Fix the cause: the receiver's code, its data, or what it waits for.
 3. Either `system.retry(system, work)` to try it again, or
    `system.skip(system, work, by:, because:)` to pass it over. A skip is
@@ -131,7 +131,7 @@ calls).
   read as they are.
 - That holds for every codec whose text another copy reads: commands,
   answers and refusals, facts, an outside's input and output, origins,
-  the signals a context arms, and the codecs of stored states and workflow
+  the timers a context arms, and the codecs of stored states and workflow
   runs.
 - Roll back only to a release whose codecs read every format already
   written.
@@ -142,9 +142,9 @@ calls).
   meets one. If one did, `system.retry` the parked work once every copy
   reads the format.
 - A codec may write an existing value anew. A command's record is matched
-  by the command's value and a timer by its signal's, each read back with
+  by the command's value and a timer by its own, each read back with
   its codec: a command sent again under an older id answers from its
-  record, and the same signal disarms or replaces a timer armed in an
+  record, and an equal timer disarms or replaces a timer armed in an
   older format. A copy that cannot read a recorded command or an armed
   timer a turn needs answers `NotWritten(Undecodable)` for that turn and
   writes nothing, as for any body.

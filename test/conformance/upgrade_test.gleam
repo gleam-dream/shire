@@ -207,7 +207,7 @@ fn start(
         canton.on_fact(
           sent(format),
           from: canton.FromBeginning,
-          as_signals: fn(heard) { [#(r(), heard.fact)] },
+          as_heard: fn(heard) { [#(r(), heard.fact)] },
         ),
       ],
       react: fn(_, _, n) { Reaction(said("heard", n), []) },

@@ -112,14 +112,10 @@ pub fn c(storage: Storage(State, Link, Change)) {
       }
     },
     [
-      canton.on_fact(
-        hopped(),
-        from: canton.FromBeginning,
-        as_signals: fn(heard) {
-          let link = heard.fact
-          [#(contract.partition(link.chain), link)]
-        },
-      ),
+      canton.on_fact(hopped(), from: canton.FromBeginning, as_heard: fn(heard) {
+        let link = heard.fact
+        [#(contract.partition(link.chain), link)]
+      }),
     ],
   )
 }

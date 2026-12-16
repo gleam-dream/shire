@@ -81,14 +81,10 @@ pub fn totals() {
   )
   |> canton.hears(
     [
-      canton.on_fact(
-        placed(),
-        from: canton.FromBeginning,
-        as_signals: fn(heard) {
-          let amount = heard.fact
-          [#(contract.partition("all"), amount)]
-        },
-      ),
+      canton.on_fact(placed(), from: canton.FromBeginning, as_heard: fn(heard) {
+        let amount = heard.fact
+        [#(contract.partition("all"), amount)]
+      }),
     ],
     react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
   )

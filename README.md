@@ -1,8 +1,8 @@
 # canton
 
 canton (working name) is a small Gleam library that turns a business area into
-an isolated context: pure rules per partition that decide on its commands
-and react to its own signals, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
+an isolated context: pure rules per partition that decide on its commands,
+react to what it hears and fire its own timers, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
 as rows, workflows as state machines, and a reconciliation, on a backend
 behind one port, with an in-memory backend used for deterministic simulation
 testing. It targets Erlang. The Postgres backend is a package of its own,
@@ -23,8 +23,8 @@ runs a started system in each copy of a service.
 ## Using it
 
 Two contexts on the memory backend: `orders` takes a direct command, sent with
-its origin (who sent it and why), and announces a fact; `totals` takes no
-command, hears the fact as a signal of its own, and adds it up. `system.settle` performs the pending work, here the one
+its origin (who sent it and why), and announces a fact; `totals` accepts no
+command (sending it one does not compile), hears the fact, and adds it up. `system.settle` performs the pending work, here the one
 delivery; an application runs a `canton/driver` under its supervisor
 instead. This is `test/readme_example.gleam`, run by
 `test/readme_test.gleam`:
@@ -113,14 +113,10 @@ pub fn totals() {
   )
   |> canton.hears(
     [
-      canton.on_fact(
-        placed(),
-        from: canton.FromBeginning,
-        as_signals: fn(heard) {
-          let amount = heard.fact
-          [#(contract.partition("all"), amount)]
-        },
-      ),
+      canton.on_fact(placed(), from: canton.FromBeginning, as_heard: fn(heard) {
+        let amount = heard.fact
+        [#(contract.partition("all"), amount)]
+      }),
     ],
     react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
   )

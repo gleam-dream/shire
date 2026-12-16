@@ -1,21 +1,29 @@
-//// What an author writes a context's rules with: a `Decider` (pure
-//// `decide`, `react` and `evolve`), the `Decision`s and `Reaction`s it
-//// answers and the `Effect`s they ask for, and a `Definition` that puts
-//// the rules together with a `Storage` (see `canton/storage`), the inbox
-//// it accepts commands through (see `canton/contract`), the codec of its
-//// signals, what it answers, and what it hears from others. Every outcome
-//// of a command is an `Answer`.
+//// What an author defines a context with: one builder, its capabilities
+//// added as they are used. `context` names it and says where its states
+//// are kept and how a change moves one; `accepts` (or
+//// `accepts_answering`) gives it an inbox and the `decide` of its
+//// commands; `hears` gives it what it hears of others and the `react`
+//// that takes it; `timers` gives it the codec of its timers and the
+//// `fire` that takes one come due. All are pure, are given the time of
+//// their turn, read once from the backend's clock, and answer a
+//// `Decision` or a `Reaction`, whose `Effect`s the library performs once
+//// the turn commits. Every outcome of a command is an `Answer`.
 ////
-//// A context has two kinds of input. A **command** is public: an inbox
-//// carries it, a caller sends it, another context tells or asks it, and
-//// `decide` may refuse it. A **signal** is the context's own: a timer
-//// coming due, the answer to an ask it made, the result of a call it made,
-//// a fact it heard. No inbox carries a signal, so nothing can send one;
-//// and nobody is owed a refusal of one: `react` takes it, or sets it aside
-//// for a person when the context cannot take it (a fact that contradicts
-//// its state), which parks it at once.
-//// Both are given the time of their turn, read once from the backend's
-//// clock.
+//// A context has three kinds of input, each with its own type. A
+//// **command** is public: an inbox carries it, a caller sends it, another
+//// context tells or asks it, and `decide` may refuse it. What it
+//// **hears** (a fact announced, the answer to an ask it made, the result
+//// of a call it made) and its **timers** are its own: no inbox carries
+//// them, so nothing can send one, and nobody is owed a refusal of one:
+//// `react` and `fire` take it, or set it aside for a person when the
+//// context cannot take it, which parks it at once. Only a timer is ever
+//// written, with the codec its context declared.
+////
+//// What a definition declared is in its type (`Declared`): a context that
+//// accepts nothing has the command type `NoCommand`, so nothing can be
+//// sent to it; one that declared no timers has the timer type `NoTimer`,
+//// so its rules cannot arm one. `system.add` takes only a complete
+//// definition (`Defined`).
 ////
 //// Running contexts is `canton/system`'s: a plan of definitions, started
 //// on a backend, sent commands, and stepped through its deliveries and
@@ -32,18 +40,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/time/timestamp.{type Timestamp}
-
-/// A context's pure rules: `decide` says what a command does to a state,
-/// and may refuse it; `react` says what a signal does to it, or sets it
-/// aside for a person; `evolve` applies one change. Each decision is given the time
-/// of its turn. None of them performs anything.
-pub type Decider(state, command, signal, change, refusal) {
-  Decider(
-    decide: fn(state, Timestamp, command) -> Decision(change, signal, refusal),
-    react: fn(state, Timestamp, signal) -> Reaction(change, signal),
-    evolve: fn(state, change) -> state,
-  )
-}
 
 /// What `decide` answers for one command.
 pub type Decision(change, timer, refusal) {
@@ -63,7 +59,7 @@ pub type Decision(change, timer, refusal) {
   Refuse(refusal)
 }
 
-/// What `react` answers for one signal.
+/// What `react` answers for one message heard, and `fire` for one timer.
 pub type Reaction(change, timer) {
   /// Taken: the changes to apply and the effects to perform, in one commit.
   Reaction(changes: List(change), effects: List(Effect(timer)))
@@ -73,30 +69,21 @@ pub type Reaction(change, timer) {
   SetAside(because: String)
 }
 
-/// The reaction of a context that has no signals: nothing.
-pub fn no_reaction(
-  _state: state,
-  _at: Timestamp,
-  _signal: signal,
-) -> Reaction(change, signal) {
-  Reaction([], [])
-}
-
 /// Something a decision asks the library to do once its turn commits.
 /// Effects are pure data: they hold no function, and two equal effects
 /// compare equal with `==`.
-pub opaque type Effect(signal) {
-  Effect(data: effect.Effect(signal))
+pub opaque type Effect(timer) {
+  Effect(data: effect.Effect(timer))
 }
 
 /// Internal: an effect as the library reads it.
 @internal
-pub fn effect_data(effect: Effect(signal)) -> effect.Effect(signal) {
+pub fn effect_data(effect: Effect(timer)) -> effect.Effect(timer) {
   effect.data
 }
 
 /// Announce a fact to whoever listens.
-pub fn announce(topic: Topic(fact), fact: fact) -> Effect(signal) {
+pub fn announce(topic: Topic(fact), fact: fact) -> Effect(timer) {
   Effect(effect.Announce(
     of: contract.topic_name(topic),
     kind: contract.topic_kind(topic),
@@ -108,19 +95,16 @@ pub fn announce(topic: Topic(fact), fact: fact) -> Effect(signal) {
 pub fn tell(
   to: Inbox(other, answer, refusal),
   command: other,
-) -> Effect(signal) {
+) -> Effect(timer) {
   let #(name, partition, body) = addressed(to, command)
   Effect(effect.Tell(to: name, partition:, body:))
 }
 
-/// Ask another context. Its answer, or its refusal, comes back as the
-/// signal this context declared for that inbox (`on_answer`): a turn that
+/// Ask another context. Its answer, or its refusal, comes back as what
+/// this context declared it hears of that inbox (`on_answer`): a turn that
 /// asks an inbox it declared no hearing for is a defect of the rules, and
 /// writes nothing.
-pub fn ask(
-  to: Inbox(other, answer, refusal),
-  command: other,
-) -> Effect(signal) {
+pub fn ask(to: Inbox(other, answer, refusal), command: other) -> Effect(timer) {
   let #(name, partition, body) = addressed(to, command)
   Effect(effect.Ask(to: name, partition:, body:))
 }
@@ -151,13 +135,13 @@ pub fn disarm(timer: timer) -> Effect(timer) {
   Effect(effect.Disarm(timer:))
 }
 
-/// Call the outside. Its result comes back as the signal this context
-/// declared for that outside (`on_result`): a turn that calls an outside it
+/// Call the outside. Its result comes back as what this context declared
+/// it hears of that outside (`on_result`): a turn that calls an outside it
 /// declared no hearing for is a defect of the rules, and writes nothing.
 pub fn call(
   outside: Outside(input, output, failure),
   input: input,
-) -> Effect(signal) {
+) -> Effect(timer) {
   Effect(effect.Call(
     outside: contract.outside_called(outside),
     body: contract.outside_input(outside).encode(input),
@@ -175,14 +159,14 @@ pub fn call(
 pub fn settle(
   own: Inbox(command, answer, refusal),
   command: command,
-) -> Effect(signal) {
+) -> Effect(timer) {
   let #(name, partition, body) = addressed(own, command)
   Effect(effect.Settle(of: name, partition:, body:))
 }
 
 /// Answer, in this turn, every answer this partition owes, each as `settle`
 /// answers one.
-pub fn settle_all() -> Effect(signal) {
+pub fn settle_all() -> Effect(timer) {
   Effect(effect.SettleAll)
 }
 
@@ -448,44 +432,6 @@ pub fn timers(
   )
 }
 
-/// Define a context from a decider. Its name is its inbox's.
-pub fn from_decider(
-  decider decider: Decider(state, command, signal, change, refusal),
-  storage storage: Storage(state, command, change),
-  accepts inbox: Inbox(command, answer, refusal),
-  signals signals: Codec(signal),
-  answer answer: fn(command, state, List(change)) -> answer,
-  hears hearings: List(Hearing(signal)),
-) -> Defined(state, change, command, signal, answer, refusal) {
-  context(named: contract.inbox_name(inbox), storage:, evolve: decider.evolve)
-  |> accepts_answering(inbox, decide: decider.decide, answer:)
-  |> hears(hearings, react: decider.react)
-  |> timers(codec: signals, fire: decider.react)
-}
-
-/// Define a context that only listens.
-pub fn listener(
-  named name: Name,
-  react react: fn(state, Timestamp, signal) -> Reaction(change, signal),
-  evolve evolve: fn(state, change) -> state,
-  storage storage: Storage(state, NoCommand, change),
-  signals signals: Codec(signal),
-  hears hearings: List(Hearing(signal)),
-) -> Defined(state, change, NoCommand, signal, Nil, Nil) {
-  context(named: name, storage:, evolve:)
-  |> hears(hearings, react:)
-  |> timers(codec: signals, fire: react)
-}
-
-/// The answer of a context whose inbox answers nothing.
-pub fn no_answer(
-  _command: command,
-  _state: state,
-  _changes: List(change),
-) -> Nil {
-  Nil
-}
-
 /// Internal: a definition's name.
 @internal
 pub fn definition_name(
@@ -665,9 +611,10 @@ fn reacted(
   }
 }
 
-/// Something a context hears from others, as its own signal.
-pub opaque type Hearing(signal) {
-  Hearing(data: rules.Hearing(signal))
+/// Something a context hears from others, as a value of its own type of
+/// what it hears (`heard`).
+pub opaque type Hearing(heard) {
+  Hearing(data: rules.Hearing(heard))
 }
 
 /// Where an edge starts reading its topic: from the topic's first fact, or
@@ -679,12 +626,12 @@ pub type Start {
   FromNow
 }
 
-/// What a context hears of a topic, as its own signals: each fact, in its
-/// envelope, makes a list of signals, each with the partition it runs in.
+/// What a context hears of a topic: each fact, in its envelope, makes a
+/// list of values heard, each with the partition it runs in.
 /// Hearing a topic makes the context a listener of the topic's owner: the
 /// system's edges are the union of these hearings, and each starts where
-/// `from` says. A fact that makes no signal is ignored: its line settles
-/// with no turn and nothing recorded. Each signal runs in a turn of its
+/// `from` says. A fact that makes none is ignored: its line settles
+/// with no turn and nothing recorded. Each runs in a turn of its
 /// own, under an id derived from the fact's line, the listener and its
 /// partition, so each applies once however often the line is delivered.
 /// The list must name a partition at most once, and must say the same of
@@ -692,17 +639,17 @@ pub type Start {
 pub fn on_fact(
   topic: Topic(fact),
   from from: Start,
-  as_signals as_signals: fn(Envelope(fact)) -> List(#(Partition, signal)),
-) -> Hearing(signal) {
+  as_heard as_heard: fn(Envelope(fact)) -> List(#(Partition, heard)),
+) -> Hearing(heard) {
   Hearing(
     rules.OnFact(
       of: contract.topic_name(topic),
       kind: contract.topic_kind(topic),
       from_now: from == FromNow,
-      as_signals: fn(envelope: Envelope(String)) {
+      as_heard: fn(envelope: Envelope(String)) {
         contract.topic_codec(topic).decode(envelope.fact)
         |> result.map(fn(fact) {
-          as_signals(Envelope(
+          as_heard(Envelope(
             fact:,
             from: envelope.from,
             at: envelope.at,
@@ -715,38 +662,38 @@ pub fn on_fact(
 }
 
 /// The answer to something this context asked of the inbox `to`, as its
-/// own signal: what it asked, and what came back: the answer, the asked
+/// own value heard: what it asked, and what came back: the answer, the asked
 /// context's own typed refusal, or that a person passed the ask over where
-/// it was parked, who and why. The signal runs in the partition that
+/// it was parked, who and why. It runs in the partition that
 /// asked, under an id derived from the answer's line. Declaring it is what
 /// lets this context ask `to`.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_signal: fn(other, Reply(answer, refusal)) -> signal,
-) -> Hearing(signal) {
+  as_heard: fn(other, Reply(answer, refusal)) -> heard,
+) -> Hearing(heard) {
   on_reply(
     rules.Asked(contract.inbox_name(to)),
     contract.inbox_commands(to),
     contract.inbox_answers(to).decode,
     contract.inbox_refusals(to).decode,
-    as_signal,
+    as_heard,
   )
 }
 
-/// The result of a call of `outside`, as this context's own signal, heard
+/// The result of a call of `outside`, as this context's own value heard,
 /// as the answer to an ask is: what it called with, and what came back:
 /// the output (`Answered`); or that it did not come to its output
 /// (`Refused`): the outside's own typed failure, when it certainly did not
 /// perform the call, or its uncertainty, which the rules decide the
 /// meaning of; or that a person passed the call over (`PassedOver`). The
 /// result is stored before it is delivered, so a retry delivers the same
-/// result without calling again. The signal runs in the partition that
+/// result without calling again. It runs in the partition that
 /// called. Declaring it is what lets this context call `outside`, and a
 /// system starts only if someone performs it (`system.performs`).
 pub fn on_result(
   outside: Outside(input, output, failure),
-  as_signal: fn(input, Reply(output, NotDone(failure))) -> signal,
-) -> Hearing(signal) {
+  as_heard: fn(input, Reply(output, NotDone(failure))) -> heard,
+) -> Hearing(heard) {
   on_reply(
     rules.Called(contract.outside_called(outside)),
     contract.outside_input(outside),
@@ -760,7 +707,7 @@ pub fn on_result(
         Error(error) -> Error(error)
       }
     },
-    as_signal,
+    as_heard,
   )
 }
 
@@ -771,10 +718,10 @@ fn on_reply(
   carried: Codec(carried),
   answered: fn(String) -> Result(answer, DecodeError),
   refused: fn(String) -> Result(refusal, DecodeError),
-  as_signal: fn(carried, Reply(answer, refusal)) -> signal,
-) -> Hearing(signal) {
+  as_heard: fn(carried, Reply(answer, refusal)) -> heard,
+) -> Hearing(heard) {
   Hearing(
-    rules.OnReply(from:, as_signal: fn(body, came) {
+    rules.OnReply(from:, as_heard: fn(body, came) {
       use carried <- result.try(carried.decode(body))
       use came <- result.map(case came {
         contract.Answered(answer) ->
@@ -784,7 +731,7 @@ fn on_reply(
         contract.PassedOver(by:, because:) ->
           Ok(contract.PassedOver(by:, because:))
       })
-      as_signal(carried, came)
+      as_heard(carried, came)
     }),
   )
 }

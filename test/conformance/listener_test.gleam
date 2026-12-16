@@ -30,7 +30,7 @@ fn summing(
       canton.on_fact(
         tabs.added("tabs"),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let heard = heard.fact
           let #(tab, amount) = heard
           [#(contract.partition(tab), #(tab, amount))]

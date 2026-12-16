@@ -171,7 +171,7 @@ pub fn definition(
       canton.on_fact(
         order.issued(),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let fact = heard.fact
           [#(contract.partition(fact.order), Tell(fact.order, fact.customer))]
         },

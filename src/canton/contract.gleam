@@ -65,7 +65,7 @@ pub opaque type Id {
     into: Partition,
   )
   /// The id of the firing of an instance of a timer: the `generation`th
-  /// arming of the timer of `signal` in `partition` of `of`.
+  /// arming of the timer whose key is `signal` in `partition` of `of`.
   Firing(of: Name, partition: Partition, signal: String, generation: Int)
   /// The id of the outside call written as the `seq`th line of `partition`
   /// of `of`: what its performer is given, and its result is stored under.
@@ -217,8 +217,8 @@ pub fn firing_id(
 /// How a value is written as text and read back. `decode(encode(a))` must
 /// give `a` back. A codec reads every format its type was ever written in
 /// and writes the latest, which may write an existing value anew: the
-/// library matches a command sent again, and a timer's signal, by the
-/// value it reads back, never by its text.
+/// library matches a command sent again, and a timer, by the value it
+/// reads back, never by its text.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, DecodeError))
 }
@@ -278,8 +278,7 @@ pub fn refusing(
 }
 
 /// Nothing, written as nothing: the codec of a type with one value, as the
-/// answers and refusals of an inbox that has none, or the signals of a
-/// context that has none.
+/// answers and refusals of an inbox that has none.
 pub fn nothing() -> Codec(Nil) {
   Codec(encode: fn(_) { "" }, decode: fn(text) {
     case text {

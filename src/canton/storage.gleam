@@ -12,7 +12,7 @@ import gleam/dynamic.{type Dynamic}
 /// the turn decided and writes it; it runs inside the turn's transaction,
 /// so what it writes commits with the turn's record, outbox lines and
 /// timers, or not at all. A storage holds no rules of its own: the state
-/// the changes lead to comes from the context's one decider. It runs on
+/// the changes lead to comes from the context's one `evolve`. It runs on
 /// the kind of backend `runs_on` names, whose turns it can load and save
 /// in: a system on another kind does not start.
 pub type Storage(state, command, change) {

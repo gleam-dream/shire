@@ -79,7 +79,7 @@ type Member {
     /// The facts it hears, each with where its edge starts, in the order
     /// its definition lists them.
     heard: List(#(Fact, canton.Start)),
-    /// The signals a fact it hears makes, of the line given: each with the
+    /// What a fact it hears makes, of the line given: each value heard with the
     /// partition it runs in and its turn there, under the id given, as
     /// standing in the chain given. `Error`: the fact makes none it can
     /// run, and this is why.
@@ -88,8 +88,8 @@ type Member {
     /// Run a command told or asked of it, of the body given, under the id
     /// given, as it arrived.
     take: fn(On, Id, String, turn.Arrival) -> turn.Run,
-    /// Run the answer to an ask, or the result of a call, as the signal
-    /// its hearing makes of it, under the id given, in the partition that
+    /// Run the answer to an ask, or the result of a call, as the value
+    /// heard its hearing makes of it, under the id given, in the partition that
     /// asked: of the message asked (the ask or the call), that partition,
     /// and what came back, as written; as standing in the chain given.
     answered: fn(
@@ -430,8 +430,8 @@ pub fn add(
   let fact_hearing = fn(heard) {
     list.find_map(hearings, fn(hearing) {
       case hearing {
-        OnFact(of:, kind:, as_signals:, ..) if Fact(of, kind) == heard ->
-          Ok(as_signals)
+        OnFact(of:, kind:, as_heard:, ..) if Fact(of, kind) == heard ->
+          Ok(as_heard)
         _ -> Error(Nil)
       }
     })
@@ -445,7 +445,7 @@ pub fn add(
       runs_on: rules.runs_on,
       heard:,
       hear: fn(heard, line: backend.Stored) {
-        use as_signals <- result.try(
+        use as_heard <- result.try(
           fact_hearing(heard)
           |> result.replace_error(Crashed(no_hearing)),
         )
@@ -456,7 +456,7 @@ pub fn add(
             at: line.at,
             position: position_of(line),
           )
-        case rescue(fn() { as_signals(envelope) }) {
+        case rescue(fn() { as_heard(envelope) }) {
           Error(reason) -> Error(Crashed(reason))
           Ok(Error(error)) -> Error(Undecodable(error.reason))
           Ok(Ok(signals)) -> {
@@ -514,8 +514,8 @@ pub fn add(
           })
           list.find_map(hearings, fn(hearing) {
             case hearing {
-              OnReply(from: heard, as_signal:) if heard == from ->
-                Ok(fn() { as_signal(body, came) })
+              OnReply(from: heard, as_heard:) if heard == from ->
+                Ok(fn() { as_heard(body, came) })
               _ -> Error(Nil)
             }
           })
@@ -1929,11 +1929,11 @@ fn concluded(
   }
 }
 
-/// Deliver a fact to a member that hears it: each signal it makes runs in
+/// Deliver a fact to a member that hears it: each value heard it makes runs in
 /// a turn of its own partition, in the order made, each under its own id;
 /// only the last turn's commit passes the reader's place, so a delivery cut
 /// short is delivered again, its turns that committed found recorded and
-/// run no more. A fact that makes no signal runs no turn.
+/// run no more. A fact that makes none runs no turn.
 fn hear(
   system: System(origin),
   member: Member,
@@ -1961,7 +1961,7 @@ fn hear(
             )
           }
           // A turn that did not take it ends the delivery: it is tried
-          // again from its first signal.
+          // again from the first value heard.
           _ -> ran
         }
       })
@@ -2180,8 +2180,8 @@ type Disposition {
 /// | not taken otherwise: refused, set aside, `Conflict`, too deep | parked at once              |
 ///
 /// A refusal or a conflict owed to an asker is taken: the asker's turn
-/// recorded it and wrote it as the answer. A refusal nobody is owed, or a
-/// signal set aside, wrote nothing: parked, it is decided again when a
+/// recorded it and wrote it as the answer. A refusal nobody is owed, or
+/// something heard or a timer set aside, wrote nothing: parked, it is decided again when a
 /// person retries it.
 fn disposition(
   verdict: turn.Verdict,
@@ -2998,7 +2998,7 @@ fn outcome(
 }
 
 /// The partitions of a reader whose turns a line it reads makes: those of
-/// the signals a fact makes, or the one a tell, an ask, an answer or a
+/// the values heard a fact makes, or the one a tell, an ask, an answer or a
 /// call runs in. `Error`: the fact cannot be read.
 fn targets(
   reader: Member,

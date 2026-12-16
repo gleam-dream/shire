@@ -256,7 +256,7 @@ pub type Backend {
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
     /// What each partition of `context` that a committed turn wrote (or
     /// only the partition given) holds outside its storage: its lines, in
-    /// order, and its timer rows, in the order of their signals; in the
+    /// order, and its timer rows, in the order of their keys; in the
     /// order of the partitions' keys. A read of what is committed, all of
     /// one moment, that takes no lock and writes nothing: for the
     /// reconciliation, which checks every line and timer, and for a screen
@@ -581,9 +581,9 @@ pub type Guard {
   /// reader is the context whose turn it is. The turn's commit moves the
   /// reader's place past the line.
   Delivering(line: LineId, now: Timestamp)
-  /// As `Delivering`, for a turn of one of the signals a fact is heard as,
+  /// As `Delivering`, for a turn of one of the values a fact is heard as,
   /// before the last: its commit leaves the reader's place where it is,
-  /// and the turn of the last signal moves it.
+  /// and the turn of the last one moves it.
   Hearing(line: LineId, now: Timestamp)
   /// The instance is its timer's armed one, due at `now`, and offered.
   Firing(timer: TimerId, now: Timestamp)
@@ -705,7 +705,8 @@ pub type Record {
     source: Source,
     at: Timestamp,
   )
-  /// A turn that decided no command, and so answers nothing: a signal's,
+  /// A turn that decided no command, and so answers nothing: a hearing's
+  /// or a timer's,
   /// or a call's result stored, which stands in `chain`.
   Noted(id: Id, chain: Chain, at: Timestamp)
 }
@@ -888,27 +889,27 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 }
 
 /// A change a turn makes to its partition's timers. A timer row is keyed
-/// by the signal it fires, as its context's codec of signals wrote it when
-/// the row was first armed. A turn finds the rows of a signal by its value,
-/// among the armed rows (`Session.armed`), and names them here by their
-/// keys.
+/// by its timer, as its context's codec of timers wrote it when the row
+/// was first armed (the field `signal` holds that key). A turn finds the
+/// rows of a timer by its value, among the armed rows (`Session.armed`),
+/// and names them here by their keys.
 pub type TimerChange {
   /// Arm the timer of the key `signal` to fire at `due`: its next
   /// instance, whether or not it was armed, fired or disarmed before, in
   /// the chain `arming_chain` gives it.
   Arm(signal: String, due: Timestamp)
-  /// Disarm the timer of `signal`. Disarming a signal that has no timer
-  /// does nothing.
+  /// Disarm the timer of the key `signal`. Disarming a key that has no
+  /// row does nothing.
   Disarm(signal: String)
   /// Spend the instance `generation` of the timer of `signal`: mark it
   /// fired, if it is still the armed one; otherwise do nothing. A firing's
   /// turn spends its instance first, so that the instance is fired exactly
-  /// when its signal's turn committed.
+  /// when its firing's turn committed.
   Spend(signal: String, generation: Int)
 }
 
-/// A timer row of a partition: the signal it fires, as written when the
-/// row was first armed, which is the row's key; when; its last instance
+/// A timer row of a partition: its timer, as written when the row was
+/// first armed, which is the row's key (`signal`); when; its last instance
 /// (the number of times it was armed); whether it will fire; and the
 /// chain its firing's turn runs in.
 pub type Timer {
@@ -925,7 +926,7 @@ pub type Timer {
 pub type TimerStatus {
   Armed
   Disarmed
-  /// Spent: its signal was applied, or a person skipped it. It does not
+  /// Spent: its firing was applied, or a person skipped it. It does not
   /// fire again.
   Fired
 }

@@ -208,7 +208,7 @@ pub fn definition(
       canton.on_fact(
         holds.hold_ended(),
         from: canton.FromBeginning,
-        as_signals: fn(heard) {
+        as_heard: fn(heard) {
           let ended = heard.fact
           [#(contract.partition(ended), HoldEnded)]
         },

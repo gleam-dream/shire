@@ -89,7 +89,7 @@ The tables, by role: an outbox of lines with a primary key on
 `(partition, seq)` and an index on `(tx, partition, seq)`, `tx` being the
 writing transaction's id; marks per source; places per source and
 partition (`next`, `upto`, `head`, and a schedule); timers keyed by
-`(partition, signal)`, where an arming bumps the row's generation; calls
+`(partition, signal)`, `signal` being the timer as its codec wrote it, where an arming bumps the row's generation; calls
 per line; answers owed; tracks per piece of work. The columns
 `schedule, ends, holder` of a place, a timer or a call are a `Schedule`:
 its state, when its pause or lease ends, and its holder. Whether a row is
@@ -120,7 +120,7 @@ over those columns.
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
 | `owed`         | the answers owed still open, by partition and the order owed                                                                                                                                    |
 
-In a turn's session, `armed` reads the partition's armed timers by signal,
+In a turn's session, `armed` reads the partition's armed timers by key,
 and `owed` its answers owed in the order owed.
 
 A call's row and an answer owed are rows of the calling or owing context's

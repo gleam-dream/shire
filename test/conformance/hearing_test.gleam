@@ -64,7 +64,7 @@ fn split(
   )
   |> canton.hears(
     [
-      canton.on_fact(tabs.added("tabs"), from:, as_signals: fn(envelope) {
+      canton.on_fact(tabs.added("tabs"), from:, as_heard: fn(envelope) {
         let #(tab, amount) = envelope.fact
         [
           #(contract.partition(tab), #(False, tab, amount, envelope.at)),
@@ -186,7 +186,7 @@ pub fn a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing_
             canton.on_fact(
               tabs.added("tabs"),
               from: canton.FromBeginning,
-              as_signals: fn(envelope) {
+              as_heard: fn(envelope) {
                 let partition = contract.partition(envelope.fact.0)
                 [#(partition, 1), #(partition, 2)]
               },
@@ -270,7 +270,7 @@ fn edge_world(
       )
         |> canton.hears(
           [
-            canton.on_fact(tabs.added("tabs"), from:, as_signals: fn(envelope) {
+            canton.on_fact(tabs.added("tabs"), from:, as_heard: fn(envelope) {
               [#(contract.partition(envelope.fact.0), envelope.fact.1)]
             }),
           ],
