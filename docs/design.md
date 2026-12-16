@@ -365,6 +365,24 @@ pub fn on_result(
   answers owed back with the codec of the day and compares them with
   `==`, as it reads armed timers. One it cannot read answers
   `NotWritten(Undecodable)` and writes nothing.
+- A settled answer is computed from the state as the owed command needs
+  it: the settling turn loads the partition for the owed command
+  (`For(command)`) after its own changes are saved, and gives `answer`
+  that state, never what the settling command loaded. With a storage
+  that loads the whole state for every need, as both built-in ones do,
+  that load is the state the turn just saved.
+- The answer line a later turn writes for an asker carries the ask's
+  root and the ask's depth plus one, as if the ask had been answered in
+  its own turn, not the settling turn's depth plus one: the answer
+  belongs to the asker's chain, and a chain that settles another's
+  answer must not deepen it, nor make it look shallower than it is.
+- What a partition owes is listed with how long it has been owed
+  (`system.owed`, and the report's `owed`). A workflow owes for every
+  wait, so an owed answer alone is normal; the check that means
+  something is age: an answer owed past every deadline and patience the
+  owing context declares is stuck, since a waiting run always has a
+  deadline armed and settles when it next rests. The snapshot read of a
+  partition shows what it owes beside its armed timers.
 - An `on_fact` function sees the fact in its envelope and makes a list of
   signals, each in its partition. An empty list ignores the fact: the
   line settles with no turn and nothing recorded, and the reconciliation
@@ -459,7 +477,7 @@ pub type Completion {
   /// This result is the call's: stored now, or before by the same.
   Completed
   /// Another result was stored first: this one is dropped.
-  Dropped
+  Superseded
   /// No call of `outside` under this id was begun.
   NoSuchCall
   /// Certain: nothing was stored. Complete again later.
@@ -532,9 +550,12 @@ pub type OwedAnswer {
 
 `work.Work` gains a third kind, `Call(line: LineId)`: perform the call
 written as `line`, by the context that made it, beside `Deliver` and
-`Fire`. `Done` gains `Taken`: the performer took the call and will not
-give its result now; and `Dropped` carries the performance's
-`Result(String, NotDone(String))`.
+`Fire`. `Done` gains `CallTaken`: the performer took the call and will
+not give its result now; and `Dropped` carries the performance's
+`Result(String, NotDone(String))`. (`Taken` and `Dropped` name the
+performer's and the performance's outcomes, so the completion's own
+"dropped" is `Superseded`: one module cannot name two constructors
+alike.)
 
 `Options` are `max_attempts`, `pause`, `longest_pause`, `claim` (how
 long a copy holds work it was offered), `deepest` (the greatest depth of
@@ -694,7 +715,7 @@ known), never a crash of the caller or of its driver.
   that called, guarded by the call's row: begun, and no result stored.
   It is safe to repeat: completing again with an equal result (compared
   as values) answers `Completed` again; with another, or after another
-  result was stored first, `Dropped`. It never invokes the performer. A
+  result was stored first, `Superseded`. It never invokes the performer. A
   person at a decision point is a call completed later: the performer
   shows the call to the person and takes it, and the person's verdict is
   completed.
@@ -718,7 +739,7 @@ known), never a crash of the caller or of its driver.
   answers after another result was stored (its patience lapsed and the
   call was stored uncertain, or a person passed it over) has its answer
   dropped: the perform is `Dropped(came)`, which a driver counts, and
-  the completion `Dropped`. What the outside did stands; rules that
+  the completion `Superseded`. What the outside did stands; rules that
   called again on the uncertain result have two calls' worth of effects,
   by their own choice. A result that could not be stored (the store
   failed, its commit lost) is lost: the call is uncertain once its
@@ -730,6 +751,8 @@ known), never a crash of the caller or of its driver.
   `longest_sleep`, or less: `next_wake` names the lapse), as long as any
   copy runs. A copy that dies holding a call it has not begun holds it
   for at most one claim first, as for any work.
+- A call not done counts as behind in its own context's lag, from when
+  it was written: a watcher that waits for quiet waits for calls too.
 - A person's skip of a parked call writes its result as `PassedOver`, in
   one transaction, as for an ask. A call parks only before it is begun
   (its input unreadable); a begun call never parks.
