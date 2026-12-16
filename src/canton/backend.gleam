@@ -91,6 +91,7 @@
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
+import canton/storage
 import canton/work.{
   type Chain, type LineId, type TimerId, type Track, type Work, Chain, Root,
 }
@@ -337,6 +338,31 @@ pub type Backend {
     /// Postgres: `SELECT ... FROM owed ORDER BY partition, n`.
     owed: fn(Name) -> Result(List(#(Partition, Owing)), Failure),
   )
+}
+
+/// The backend's own handle on the turn a storage loads and saves in: the
+/// `Session.native` of the turn, or the handle a `query` gave. A backend's
+/// own storages read it to reach the backend's transaction; a storage
+/// written for one kind of backend reads only that backend's handle.
+pub fn native_of(turn: storage.Turn) -> Dynamic {
+  storage.native(turn)
+}
+
+/// The turn of `partition` that holds the backend's handle `native`, as
+/// the library opens one around every load and save: for a backend's own
+/// tests, which run a storage inside a turn of the port with no context
+/// above it.
+pub fn storage_turn(
+  partition partition: Partition,
+  native native: Dynamic,
+) -> storage.Turn {
+  storage.open(partition:, native:)
+}
+
+/// The id whose key is `key` (`contract.id_key`): how a backend that keeps
+/// ids by their keys reads one back.
+pub fn id_from_key(key: String) -> Result(Id, Nil) {
+  contract.id_from_key(key)
 }
 
 /// An answer a partition owes for the command recorded under `id`, as its

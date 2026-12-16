@@ -152,7 +152,7 @@ pub fn a_backend_takes_one_store_per_context_test() {
 }
 
 pub fn the_connection_is_only_a_postgres_turns_test() {
-  let turn = storage.open(partition: t1(), native: dynamic.nil())
+  let turn = backend.storage_turn(partition: t1(), native: dynamic.nil())
   assert postgres.connection(turn) == Error(postgres.NotPostgres)
   let assert Error(LoadFailed(_)) = document().load(turn, storage.Whole)
   let assert Error(SaveFailed(_)) =

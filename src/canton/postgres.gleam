@@ -1672,7 +1672,7 @@ fn owing_decoder() -> Decoder(#(Partition, backend.Owing)) {
   use asked <- decode.field(3, decode.optional(decode.string))
   use since <- decode.field(4, micros_decoder())
   let owing = {
-    use id <- result.try(contract.id_from_key(id))
+    use id <- result.try(backend.id_from_key(id))
     case asked {
       None -> Ok(backend.OwedToCaller(id:, command:, since:))
       Some(asked) -> {
@@ -1852,7 +1852,7 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
       }
     _, _, _, _, _, _ -> Error(Nil)
   }
-  case message, contract.id_from_key(cause), root_from_key(root) {
+  case message, backend.id_from_key(cause), root_from_key(root) {
     Ok(message), Ok(cause), Ok(root) ->
       decode.success(Stored(
         id:,
@@ -3448,7 +3448,7 @@ fn root_from_key(key: String) -> Result(Root, Nil) {
   use parts <- result.try(from_fields(key))
   case parts {
     [of, partition, id] -> {
-      use id <- result.map(contract.id_from_key(id))
+      use id <- result.map(backend.id_from_key(id))
       Root(contract.name(of), contract.partition(partition), id)
     }
     _ -> Error(Nil)
@@ -3606,7 +3606,7 @@ pub fn document(
     runs_on: kind,
     load: fn(turn, _need) {
       use PostgresTurn(connection:, schema:, partition:, ..) <- result.try(
-        postgres_turn(storage.native(turn))
+        postgres_turn(backend.native_of(turn))
         |> result.replace_error(LoadFailed("not a Postgres backend's turn")),
       )
       let found =
@@ -3628,7 +3628,7 @@ pub fn document(
     },
     save: fn(turn, changed: storage.Changed(state, change)) {
       use PostgresTurn(connection:, schema:, partition:, writable:) <- result.try(
-        postgres_turn(storage.native(turn))
+        postgres_turn(backend.native_of(turn))
         |> result.replace_error(SaveFailed("not a Postgres backend's turn")),
       )
       case writable, changed.changes {
@@ -3666,7 +3666,7 @@ pub type NotPostgres {
 /// or `SaveFailed`. A swallowed error still aborts the turn, which then
 /// writes nothing.
 pub fn connection(turn: storage.Turn) -> Result(pog.Connection, NotPostgres) {
-  postgres_turn(storage.native(turn))
+  postgres_turn(backend.native_of(turn))
   |> result.map(fn(turn) { turn.connection })
   |> result.replace_error(NotPostgres)
 }
@@ -3700,7 +3700,7 @@ pub fn snapshot(
     |> pog.parameter(p)
     |> pog.returning({
       use id <- decode.field(0, decode.string)
-      case contract.id_from_key(id) {
+      case backend.id_from_key(id) {
         Ok(id) -> record_decoder(id) |> decode.map(fn(record) { #(id, record) })
         Error(Nil) ->
           decode.failure(

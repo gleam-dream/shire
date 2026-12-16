@@ -328,7 +328,7 @@ pub fn a_rolled_back_turn_writes_nothing_test() {
   let store = rig.storage(rig, holds.initial())
   let assert Ok(_) =
     run(backend, fn(session) {
-      let turn = storage.open(t1(), session.native)
+      let turn = backend.storage_turn(t1(), session.native)
       let assert Ok(Nil) =
         store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       Rollback
@@ -345,7 +345,7 @@ pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
   let store = rig.storage(rig, holds.initial())
   let assert Error(TurnCrashed(_)) =
     run(backend, fn(session) {
-      let turn = storage.open(t1(), session.native)
+      let turn = backend.storage_turn(t1(), session.native)
       let assert Ok(Nil) =
         store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       panic as "a defect"
@@ -370,7 +370,7 @@ pub fn the_memory_storage_keeps_states_as_values_test() {
   let store = rig.storage(rig, holds.initial())
   let assert Ok(_) =
     run(backend, fn(session) {
-      let turn = storage.open(t1(), session.native)
+      let turn = backend.storage_turn(t1(), session.native)
       let assert Ok(loaded) = store.load(turn, For(holds.SetLimit("t1", 70)))
       assert loaded == holds.initial()
       let assert Ok(Nil) =
@@ -408,7 +408,7 @@ fn querying(
 ) -> a {
   let assert Ok(done) =
     backend.query(tabs(), partition, fn(native) {
-      dynamic_of(read(storage.open(partition, native)))
+      dynamic_of(read(backend.storage_turn(partition, native)))
     })
   as_is(done.0)
 }
