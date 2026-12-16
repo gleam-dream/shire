@@ -72,6 +72,8 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
+    /// Whether it has an inbox: a listener has none.
+    addressable: Bool,
     /// The kind of backend its storage runs on.
     runs_on: String,
     /// The facts it hears, in the order its definition lists them.
@@ -121,9 +123,14 @@ fn on(system: System(origin), guard: backend.Guard) -> On {
   On(backend: system.backend, directory: directory(system.members), guard:)
 }
 
-/// The inbox of each member.
+/// The inbox of each member that has one: a listener has none.
 fn directory(members: List(Member)) -> turn.Directory {
-  list.map(members, fn(member) { member.name })
+  list.filter_map(members, fn(member) {
+    case member.addressable {
+      True -> Ok(member.name)
+      False -> Error(Nil)
+    }
+  })
 }
 
 /// A topic a member hears: `owner`'s facts of `kind`.
@@ -422,6 +429,7 @@ pub fn add(
     Member(
       slot:,
       name:,
+      addressable: rules.addressable,
       runs_on: rules.runs_on,
       heard:,
       hear: fn(on, id, heard, body, root) {

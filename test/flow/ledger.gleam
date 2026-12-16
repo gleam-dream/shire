@@ -5,8 +5,8 @@
 //// is about, and set the same order with another amount aside, which
 //// parks it for a person (see the findings).
 
-import canton.{type Reaction, Accept, Decider, Reaction}
-import canton/contract.{type Inbox, type Name}
+import canton.{type Reaction, Reaction}
+import canton/contract.{type Name}
 import canton/storage.{type Storage}
 import flow/order
 import gleam/dict.{type Dict}
@@ -21,7 +21,7 @@ pub type State {
 
 /// The ledger takes no command of anyone: it only hears.
 pub type Command =
-  Nil
+  canton.NoCommand
 
 pub type Signal {
   Post(customer: String, order: String, number: Int, amount: Int)
@@ -35,23 +35,12 @@ pub fn name() -> Name {
   contract.name("ledger")
 }
 
-pub fn inbox() -> Inbox(Command, Nil, Nil) {
-  contract.inbox(of: name(), commands: contract.nothing(), key: fn(_) {
-    contract.partition("")
-  })
-  |> contract.refusing(with: contract.nothing())
-}
-
 pub fn initial() -> State {
   Books(dict.new())
 }
 
 pub fn total(state: State) -> Int {
   dict.fold(state.posted, 0, fn(sum, _, amount) { sum + amount })
-}
-
-pub fn decider() -> canton.Decider(State, Command, Signal, Change, Nil) {
-  Decider(decide: fn(_, _, _) { Accept([], []) }, react:, evolve:)
 }
 
 fn react(
@@ -76,12 +65,12 @@ fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Signal, Nil, Nil) {
-  canton.context(
-    decider: decider(),
+  canton.listener(
+    named: name(),
+    react:,
+    evolve:,
     storage:,
-    accepts: inbox(),
     signals: rig.term(),
-    answer: canton.no_answer,
     hears: [
       canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
         option.Some(#(

@@ -2,8 +2,8 @@
 //// order issued (one partition per customer); the listener added last.
 //// Like the ledger, it hears each order once by its own rules.
 
-import canton.{type Reaction, Accept, Decider, Reaction}
-import canton/contract.{type Inbox, type Name}
+import canton.{type Reaction, Reaction}
+import canton/contract.{type Name}
 import canton/storage.{type Storage}
 import flow/ledger
 import flow/order
@@ -18,7 +18,7 @@ pub type State {
 
 /// The points take no command of anyone: they only hear.
 pub type Command =
-  Nil
+  canton.NoCommand
 
 pub type Signal {
   Award(customer: String, order: String, amount: Int)
@@ -32,23 +32,12 @@ pub fn name() -> Name {
   contract.name("points")
 }
 
-pub fn inbox() -> Inbox(Command, Nil, Nil) {
-  contract.inbox(of: name(), commands: contract.nothing(), key: fn(_) {
-    contract.partition("")
-  })
-  |> contract.refusing(with: contract.nothing())
-}
-
 pub fn initial() -> State {
   Points(dict.new())
 }
 
 pub fn total(state: State) -> Int {
   dict.fold(state.by_order, 0, fn(sum, _, amount) { sum + amount / 10 })
-}
-
-pub fn decider() -> canton.Decider(State, Command, Signal, Change, Nil) {
-  Decider(decide: fn(_, _, _) { Accept([], []) }, react:, evolve:)
 }
 
 fn react(
@@ -72,12 +61,12 @@ fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Signal, Nil, Nil) {
-  canton.context(
-    decider: decider(),
+  canton.listener(
+    named: name(),
+    react:,
+    evolve:,
     storage:,
-    accepts: inbox(),
     signals: rig.term(),
-    answer: canton.no_answer,
     hears: [
       canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
         option.Some(#(

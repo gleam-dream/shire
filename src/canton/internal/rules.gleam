@@ -39,6 +39,9 @@ pub type Reacted(signal) {
 pub type Rules(state, command, signal, answer, refusal) {
   Rules(
     name: Name,
+    /// Whether it has an inbox: a listener has none, and nothing tells or
+    /// asks it.
+    addressable: Bool,
     commands: Codec(command),
     key: fn(command) -> Partition,
     /// What an armed signal is written with.

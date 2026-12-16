@@ -2,8 +2,8 @@
 //// counter has counted for that tab. An amount that arrives first waits
 //// in the gate's state until the count arrives.
 
-import canton.{type Reaction, Accept, Decider, Reaction}
-import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
+import canton.{type Reaction, Reaction}
+import canton/contract.{type Codec, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
@@ -21,7 +21,7 @@ pub type State {
 
 /// The gate takes no command of anyone: it only hears.
 pub type Command =
-  Nil
+  canton.NoCommand
 
 pub type Signal {
   Arrive(tab: String, amount: Int)
@@ -34,18 +34,9 @@ pub type Change {
   SeenUpTo(Int)
 }
 
-pub type Refusal {
-  Never
-}
-
-pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
-  contract.inbox(
-    of: contract.name(name),
-    commands: contract.nothing(),
-    key: fn(_) { contract.partition("") },
-  )
-  |> contract.refusing(with: refusals())
-}
+/// The gate refuses nothing: it has no command.
+pub type Refusal =
+  Nil
 
 pub fn signals() -> Codec(Signal) {
   Codec(
@@ -75,16 +66,8 @@ fn number(
   }
 }
 
-fn refusals() -> Codec(Refusal) {
-  Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) })
-}
-
 pub fn initial() -> State {
   State(counted: 0, passed: [], waiting: [])
-}
-
-pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
-  Decider(decide: fn(_, _, _) { Accept([], []) }, react:, evolve:)
 }
 
 pub fn react(
@@ -124,12 +107,12 @@ pub fn definition(
   counter_name: String,
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
-    decider: decider(),
+  canton.listener(
+    named: contract.name(name),
+    react:,
+    evolve:,
     storage:,
-    accepts: inbox(name),
     signals: signals(),
-    answer: canton.no_answer,
     hears: [
       canton.on_fact(tabs.added(source), fn(fact) {
         option.Some(#(contract.partition(fact.0), Arrive(fact.0, fact.1)))

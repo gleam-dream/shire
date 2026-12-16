@@ -2,8 +2,8 @@
 //// of two meter contexts ("east" and "west"), one partition per meter. It
 //// keeps, per meter, the sum heard from each, and how many it heard.
 
-import canton.{Accept, Decider, Reaction}
-import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
+import canton.{Reaction}
+import canton/contract.{type Codec, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/option
@@ -16,7 +16,7 @@ pub type State {
 
 /// The projection takes no command of anyone: it only hears.
 pub type Command =
-  Nil
+  canton.NoCommand
 
 /// A reading heard from one of the two meters.
 pub type Signal {
@@ -28,9 +28,9 @@ pub type Change {
   Heard(signal: Signal)
 }
 
-pub type Refusal {
-  Never
-}
+/// The projection refuses nothing: it has no command.
+pub type Refusal =
+  Nil
 
 pub fn initial() -> State {
   State(0, 0, 0)
@@ -58,17 +58,6 @@ pub fn signals() -> Codec(Signal) {
   )
 }
 
-pub fn inbox() -> Inbox(Command, Nil, Refusal) {
-  contract.inbox(
-    of: contract.name("projection"),
-    commands: contract.nothing(),
-    key: fn(_) { contract.partition("") },
-  )
-  |> contract.refusing(
-    with: Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) }),
-  )
-}
-
 pub fn evolve(state: State, change: Change) -> State {
   case change {
     Heard(FromEast(_, amount)) ->
@@ -78,23 +67,23 @@ pub fn evolve(state: State, change: Change) -> State {
   }
 }
 
-pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
-  Decider(
-    decide: fn(_, _, _) { Accept([], []) },
-    react: fn(_, _, signal) { Reaction([Heard(signal)], []) },
-    evolve:,
-  )
+fn react(
+  _state: State,
+  _at,
+  signal: Signal,
+) -> canton.Reaction(Signal, Change) {
+  Reaction([Heard(signal)], [])
 }
 
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
-    decider: decider(),
+  canton.listener(
+    named: contract.name("projection"),
+    react:,
+    evolve:,
     storage:,
-    accepts: inbox(),
     signals: signals(),
-    answer: canton.no_answer,
     hears: [
       canton.on_fact(meter.moved("east"), fn(fact) {
         option.Some(#(contract.partition(fact.0), FromEast(fact.0, fact.1)))

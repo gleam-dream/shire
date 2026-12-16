@@ -225,6 +225,84 @@ pub fn context(
   answer answer: fn(command, state, List(change)) -> answer,
   hears hears: List(Hearing(signal)),
 ) -> Definition(state, command, signal, answer, refusal) {
+  defined(
+    decider:,
+    storage:,
+    name: contract.inbox_name(accepts),
+    addressable: True,
+    commands: contract.inbox_commands(accepts),
+    key: contract.inbox_key(accepts),
+    answers: contract.inbox_answers(accepts),
+    refusals: contract.inbox_refusals(accepts),
+    signals:,
+    answer:,
+    hears:,
+  )
+}
+
+/// The command type of a listener: a type with no value, so no command
+/// can be written for a listener, nor sent to it.
+pub type NoCommand
+
+/// Define a context that only listens: it has no inbox, no `decide` and no
+/// answer, so nothing can be sent, told or asked of it. It hears what
+/// `hears` declares, and takes each signal with `react`, as any context
+/// does; its name is `named`. A storage generic in its command type, as
+/// `canton/memory.storage` and `canton/postgres.document` are, keeps its
+/// state.
+pub fn listener(
+  named name: Name,
+  react react: fn(state, Timestamp, signal) -> Reaction(signal, change),
+  evolve evolve: fn(state, change) -> state,
+  storage storage: Storage(state, NoCommand, change),
+  signals signals: Codec(signal),
+  hears hears: List(Hearing(signal)),
+) -> Definition(state, NoCommand, signal, Nil, Nil) {
+  defined(
+    decider: Decider(decide: no_decision, react:, evolve:),
+    storage:,
+    name:,
+    addressable: False,
+    commands: no_commands(),
+    key: fn(_) { panic as "a listener has no command" },
+    answers: contract.nothing(),
+    refusals: contract.nothing(),
+    signals:,
+    answer: fn(_, _, _) { Nil },
+    hears:,
+  )
+}
+
+/// A listener's codec of commands: it has none to write, and reads none.
+fn no_commands() -> Codec(NoCommand) {
+  contract.Codec(
+    encode: fn(_) { panic as "a listener has no command" },
+    decode: fn(_) { Error(contract.DecodeError("a listener has no command")) },
+  )
+}
+
+/// A listener's `decide`: it has no command to decide.
+fn no_decision(
+  _state: state,
+  _at: Timestamp,
+  _command: NoCommand,
+) -> Decision(signal, change, Nil) {
+  panic as "a listener has no command"
+}
+
+fn defined(
+  decider decider: Decider(state, command, signal, change, refusal),
+  storage storage: Storage(state, command, change),
+  name name: Name,
+  addressable addressable: Bool,
+  commands commands: Codec(command),
+  key key: fn(command) -> Partition,
+  answers answers: Codec(answer),
+  refusals refusals: Codec(refusal),
+  signals signals: Codec(signal),
+  answer answer: fn(command, state, List(change)) -> answer,
+  hears hears: List(Hearing(signal)),
+) -> Definition(state, command, signal, answer, refusal) {
   // Evolved in the turn's decision: a crash in `evolve` writes nothing.
   let saved = fn(state, changes) {
     let after = list.fold(changes, state, decider.evolve)
@@ -254,15 +332,15 @@ pub fn context(
       SetAside(because) -> rules.SetAside(because)
     }
   }
-  let name = contract.inbox_name(accepts)
   let rules =
     rules.Rules(
       name:,
-      commands: contract.inbox_commands(accepts),
-      key: contract.inbox_key(accepts),
+      addressable:,
+      commands:,
+      key:,
       signals:,
-      answers: contract.inbox_answers(accepts),
-      refusals: contract.inbox_refusals(accepts),
+      answers:,
+      refusals:,
       runs_on: storage.runs_on,
       load: storage.load,
       decide:,

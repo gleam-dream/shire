@@ -106,24 +106,14 @@ pub fn orders() {
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
-// takes no command: what it hears is its own signal.
+// only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  let inbox =
-    contract.inbox(
-      of: contract.name("totals"),
-      commands: contract.nothing(),
-      key: fn(_) { contract.partition("all") },
-    )
-  canton.context(
-    decider: Decider(
-      decide: fn(_total, _at, _nothing) { Accept([], []) },
-      react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
-      evolve: fn(total, amount) { total + amount },
-    ),
+  canton.listener(
+    named: contract.name("totals"),
+    react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
+    evolve: fn(total, amount) { total + amount },
     storage: memory.storage(0),
-    accepts: inbox,
     signals: amounts(),
-    answer: canton.no_answer,
     hears: [
       canton.on_fact(placed(), fn(amount) {
         Some(#(contract.partition("all"), amount))
