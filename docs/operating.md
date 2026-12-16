@@ -13,7 +13,9 @@ are in [design.md](design.md).
 - Any number of copies may run on one store. `pending` claims what it
   offers to a copy for `Options.claim` (30 seconds by default); the other
   copies take other work. Throughput rises with copies while the store has
-  room.
+  room; on one store, short turns did not go faster with four copies than
+  with two in the benchmarks, as copies still queue on a reader's places
+  when they note and claim new work.
 - A copy that dies, or lives and cannot finish its work (its store
   connections broken, say), holds back the work it claimed for at most
   one claim: a claim is never extended. Nobody has to do anything: the
@@ -31,7 +33,11 @@ are in [design.md](design.md).
   `on_commit: Some(fn(_, _) { driver.nudge(process.named_subject(name)) })`.
 - On Postgres, keep each pool's checkout limit above the lock budget, and
   do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
-  on its connections.
+  on its connections. The pool library keeps a connection the server
+  closed; the backend tries an operation that met one again on another
+  connection, but each connection the server closes stays dead in its
+  pool. After the database restarted, or dropped connections, restart
+  the copies (or their pools) when convenient.
 
 ## What to watch
 
