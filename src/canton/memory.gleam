@@ -775,18 +775,26 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         |> list.filter(fn(one) { one.0.0 == reader })
       let behind =
         list.filter(places, fn(one) { behind(one.1) })
-        |> list.group(fn(one) { one.0.1 })
+        |> list.map(fn(one) {
+          #(
+            one.0.1,
+            { one.1 }.upto - { one.1 }.next + 1,
+            { one.1 }.behind_since,
+          )
+        })
+        // A call not done is behind in its own context.
+        |> list.append(
+          calls_of(state, reader)
+          |> list.map(fn(one) { #(reader, 1, Some({ one.1 }.at)) }),
+        )
+        |> list.group(fn(one) { one.0 })
         |> dict.to_list
         |> list.map(fn(group) {
           let #(source, places) = group
           #(
             source,
-            list.fold(places, 0, fn(sum, one) {
-              sum + { one.1 }.upto - { one.1 }.next + 1
-            }),
-            list.filter_map(places, fn(one) {
-              option.to_result({ one.1 }.behind_since, Nil)
-            })
+            list.fold(places, 0, fn(sum, one) { sum + one.1 }),
+            list.filter_map(places, fn(one) { option.to_result(one.2, Nil) })
               |> list.sort(timestamp.compare)
               |> list.first
               |> option.from_result,

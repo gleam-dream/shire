@@ -2396,6 +2396,12 @@ SELECT 'b', source, '', sum(upto - next + 1)::bigint, NULL::bigint, "
     <> t("canton_places")
     <> " WHERE parked GROUP BY source
 UNION ALL
+SELECT 'b', $1, '', count(*), NULL::bigint, "
+    <> micros("min(at)")
+    <> " FROM "
+    <> t("canton_calls")
+    <> " WHERE NOT done HAVING count(*) > 0
+UNION ALL
 SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
     <> t("canton_marks")
     <> "
@@ -2418,6 +2424,7 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
     <> " WHERE parked AND NOT done), NULL::bigint, NULL::bigint
 ",
   )
+  |> pog.parameter(pog.text(contract.name_text(store.context)))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)

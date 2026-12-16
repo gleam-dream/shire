@@ -516,6 +516,19 @@ pub fn a_begun_call_has_a_result_once_its_patience_lapses_test() {
   simulation.close(hand)
 }
 
+pub fn a_call_not_done_is_watched_as_behind_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n31", "hello")
+  let assert Ok(watch) = system.watch(world.system)
+  assert list.map(watch.lag, fn(lag) { #(lag.reader, lag.source, lag.lines) })
+    == [#(contract.name("notices"), contract.name("notices"), 1)]
+  assert listing.perform(world.system, call("n31")) == Settled
+  assert listing.perform(world.system, line("n31", 2)) == Settled
+  let assert Ok(watch) = system.watch(world.system)
+  assert watch.lag == []
+}
+
 pub fn a_second_call_is_not_held_behind_a_begun_one_test() {
   use rig <- rig.each()
   let world = world(rig)

@@ -1514,7 +1514,8 @@ pub type Lag {
     /// The lines noted behind on the reader's places, as the last take
     /// from `pending` walked them: in each partition behind, from the
     /// line it reads next to the last it reads, lines between it does not
-    /// read included.
+    /// read included; and, in a context read by itself, its calls not
+    /// done.
     lines: Int,
     /// How long, by the backend's clock, the oldest line it has not
     /// passed has waited: the longest behind of its places, or the first

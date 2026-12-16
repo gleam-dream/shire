@@ -457,7 +457,8 @@ pub const start = Mark(tx: 0, partition: "", seq: 0)
 pub type Watched {
   Watched(
     /// Per source: the lines noted behind on its places, parked or not,
-    /// and since when the longest behind has been.
+    /// and since when the longest behind has been; in the reader itself,
+    /// its calls not done count as behind, since they were written.
     behind: List(#(Name, Int, Option(Timestamp))),
     /// Its marks, per source.
     marks: List(#(Name, Mark)),
