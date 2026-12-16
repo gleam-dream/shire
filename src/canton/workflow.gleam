@@ -1,9 +1,13 @@
 //// A workflow: a decider whose every wait has a deadline. An author writes
 //// one `step` from a state and a command to what comes `Next`: a `Wait`,
 //// which cannot be built without its deadline (`within`) and the command
-//// the deadline fires (`timeout`), or an `End`. `decider` compiles the
-//// workflow into an ordinary `Decider` over a `Run`, run as any context's:
-//// there is no second runtime.
+//// the deadline fires (`timeout`), or an `End`. And one `after`, from an
+//// ended run's state and a command to the effects it takes, or a refusal:
+//// since every wait has a deadline, a run can end while something it
+//// asked or called is still to answer, and what comes after the end is
+//// handled where it can be seen. `decider` compiles the workflow into an
+//// ordinary `Decider` over a `Run`, run as any context's: there is no
+//// second runtime.
 ////
 //// ## The deadline
 ////
@@ -28,9 +32,14 @@
 ////   the move, and a timer fires only if the instance offered is still the
 ////   one armed (`canton/work.TimerId`): a late firing of an earlier
 ////   instance runs nothing, even when the new wait has the same timeout.
-//// - Once a run has ended, every command is accepted with no change and no
-////   effect, and never reaches `step`: a late answer, result or deadline
-////   changes nothing, and an end stays an end.
+//// - Once a run has ended, a command never reaches `step`: it goes to
+////   `after`, with the state the run ended in. `Ok(effects)` is accepted
+////   with no change and exactly those effects, in their order; `Error` is
+////   refused. Either way the run's state and standing never change again,
+////   an end stays an end, and the library arms no deadline. A refusal
+////   follows the system's rule: owed to a direct caller or an asker, it is
+////   recorded and sent; a late answer, result, fact or tell refused is
+////   parked for a person.
 ////
 //// ## The order of effects
 ////
@@ -61,12 +70,14 @@ import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
 
-/// A workflow's rules: its `initial` state, and the `step` from a state and
-/// a command to what comes next, or a refusal.
+/// A workflow's rules: its `initial` state; the `step` from a state and a
+/// command to what comes next, or a refusal; and what a run that ended
+/// does `after` with a command: the effects it takes, or a refusal.
 pub type Workflow(state, command, refusal) {
   Workflow(
     initial: state,
     step: fn(state, command) -> Result(Next(state, command), refusal),
+    after: fn(state, command) -> Result(List(Effect(command)), refusal),
   )
 }
 
@@ -80,7 +91,8 @@ pub type Next(state, command) {
     timeout: command,
     effects: List(Effect(command)),
   )
-  /// End in `state`. Nothing reaches `step` after this.
+  /// End in `state`. Nothing reaches `step` after this: every later
+  /// command goes to `after`.
   End(state: state, effects: List(Effect(command)))
   /// Nothing changes: the run stays as it stands, in its wait with its
   /// deadline running on from when it was armed (or not started), with
@@ -102,7 +114,8 @@ pub type Standing(command) {
   /// It waits, for at most `within` from the move that entered the wait,
   /// after which its deadline fires `timeout`.
   Waiting(within: Duration, timeout: command)
-  /// It ended: no deadline is armed, and nothing changes it any more.
+  /// It ended: no deadline is armed, nothing changes it any more, and a
+  /// command goes to the workflow's `after`.
   Ended
 }
 
@@ -251,7 +264,11 @@ fn decide(
   command: command,
 ) -> canton.Decision(command, Moved(state, command), refusal) {
   case run.standing {
-    Ended -> Accept([], [])
+    Ended ->
+      case workflow.after(run.state, command) {
+        Ok(effects) -> Accept([], effects)
+        Error(refusal) -> Refuse(refusal)
+      }
     NotStarted ->
       case workflow.step(run.state, command) {
         Error(refusal) -> Refuse(refusal)

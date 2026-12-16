@@ -376,7 +376,12 @@ a context a committed turn wrote, as it is when looked at.
 
 ```gleam
 pub type Workflow(state, command, refusal) {
-  Workflow(initial: state, step: fn(state, command) -> Result(Next(state, command), refusal))
+  Workflow(
+    initial: state,
+    step: fn(state, command) -> Result(Next(state, command), refusal),
+    /// What a run that ended does with a command: the effects it takes, or a refusal.
+    after: fn(state, command) -> Result(List(Effect(command)), refusal),
+  )
 }
 pub type Next(state, command) {
   Wait(state: state, within: Duration, timeout: command, effects: List(Effect(command)))
@@ -399,7 +404,7 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   from any other command and a screen can show it (`system.armed` gives
   when it is due).
 - Entering a wait arms its deadline after the step's own effects; leaving
-  it disarms it. After the end nothing of the run's is armed.
+  it disarms it. After the end the library arms no deadline.
 - A deadline armed by an earlier move never reaches `step`, even when both
   waits name the same timeout: the earlier instance is no longer the armed
   one.
@@ -407,9 +412,20 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
 - A `Stay`, or a command that leaves the run in the same wait, does not
   restart the deadline; the deadline firing into the same wait, or into a
   `Stay`, does.
-- After the end every command is accepted and changes nothing (see Open).
-- Nothing stops a run from ending while an ask or a call it made is still
-  unanswered (see Open).
+- After the end a command never reaches `step`: it goes to `after`, with
+  the state the run ended in. `Ok(effects)` is accepted with exactly those
+  effects, in their order, and no change; `Error` is a refusal, which goes
+  by the rule of section 5: recorded and sent to a direct caller or an
+  asker owed it, parked for a person when it came of an answer, a result,
+  a fact, a tell or a timer. Whatever `after` says, the run's state and
+  standing never change again, and the library arms nothing.
+- Every wait has a deadline, so a run can end while an ask or a call it
+  made is still unanswered; that cannot be forbidden, so it is handled
+  where it can be seen: the late answer or result goes to `after`, which
+  lets it go, undoes what it did, or refuses it to a person. The author
+  always writes `after`; there is no default that takes everything. The
+  library neither refuses an end while asks are outstanding nor counts the
+  answers a run is owed.
 
 ## 7. Backends and testing
 
@@ -478,22 +494,14 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
 
 ## 9. Open
 
-1. After a workflow ends, a direct caller's command answers `Applied`
-   though nothing happened, and an answer still owed to the run is taken
-   and dropped. No small sound rule refuses `End` while asks or calls are
-   outstanding: a run's decider is pure and cannot tell an answer from any
-   other command, and a count of outstanding asks kept by the system can
-   never reach zero once a person skips an answer at its asker or a call,
-   so the rule would forbid the end for good, or allow it and lose the
-   answer again.
-2. `Defer`: kept while a listener that waits for another fact needs it.
-3. Relay throughput, backpressure and retention: the benchmarks decide.
-4. A system reads every member's store itself: contexts split across
+1. `Defer`: kept while a listener that waits for another fact needs it.
+2. Relay throughput, backpressure and retention: the benchmarks decide.
+3. A system reads every member's store itself: contexts split across
    services are not supported.
-5. The pool library (pgo 0.20, the latest) keeps a dead connection after
+4. The pool library (pgo 0.20, the latest) keeps a dead connection after
    the server closes one. A turn whose connection turns out closed at
    BEGIN or at its lock, before anything of it reached the database, is
    tried once more; a read outside a turn is not, and a driver backs off
    and reads again.
-6. A refused result of an outside call, parked and retried, performs the
+5. A refused result of an outside call, parked and retried, performs the
    call again under the same call id: its refusal wrote no record.

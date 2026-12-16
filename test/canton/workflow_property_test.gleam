@@ -1,8 +1,10 @@
 //// For random command sequences, from a seeded generator, over a small
 //// workflow whose own effects meddle with its timeouts: a run that waits
 //// has exactly one armed deadline, its own timeout; a run that has not
-//// started or has ended has none; after the end nothing reaches `step`;
-//// and `evolve` over a decision's changes gives the state `step` returned.
+//// started or has ended has none; after the end a command reaches `after`,
+//// never `step`, its effects pass through as they are, and the run never
+//// changes again; and `evolve` over a decision's changes gives the state
+//// `step` returned.
 
 import canton.{type Effect, Accept, Defer, Refuse}
 import canton/internal/effect
@@ -79,8 +81,21 @@ fn step(
   }
 }
 
+/// After the end: a rejection is refused, a timeout is taken with nothing,
+/// and anything else is taken with a timer of the workflow's own.
+fn after(
+  state: State,
+  command: Command,
+) -> Result(List(Effect(Command)), String) {
+  case command {
+    Reject -> Error("ended after " <> int.to_string(state.moves))
+    Timeout(_) -> Ok([])
+    _ -> Ok([canton.arm(duration.minutes(1), Stay), canton.disarm(Stay)])
+  }
+}
+
 fn flow() -> workflow.Workflow(State, Command, String) {
-  Workflow(initial: State(0, 0), step:)
+  Workflow(initial: State(0, 0), step:, after:)
 }
 
 fn generate(random: Random) -> #(Command, Random) {
@@ -132,7 +147,7 @@ fn check(
       let decision = decider.decide(run, command)
       let #(run, timers) = case decision {
         Accept(changes, effects) -> {
-          let after = list.fold(changes, run, decider.evolve)
+          let moved = list.fold(changes, run, decider.evolve)
           // The state is the one `step` moved to, unless the run had
           // ended or `step` refused its deadline.
           let expected = case run.standing, step(run.state, command) {
@@ -143,8 +158,10 @@ fn check(
             _, Ok(workflow.Stay(_)) -> run.state
             _, Error(_) -> run.state
           }
-          assert after.state == expected
-          #(after, armed(timers, effects))
+          assert moved.state == expected
+          // An end stays an end.
+          assert run.standing != Ended || changes == []
+          #(moved, armed(timers, effects))
         }
         Refuse(_) -> #(run, timers)
         Defer(_) -> panic as "a workflow never defers"
@@ -158,9 +175,15 @@ fn check(
         }
         Ended -> {
           assert armed_deadlines(timers) == []
-          // Nothing reaches `step` any more.
+          // A command reaches `after`, never `step`: its effects pass
+          // through as they are, and the run stays as it ended.
           let #(late, _) = generate(random)
-          assert decider.decide(run, late) == Accept([], [])
+          let decision = decider.decide(run, late)
+          assert decision
+            == case after(run.state, late) {
+              Ok(effects) -> Accept([], effects)
+              Error(refusal) -> Refuse(refusal)
+            }
         }
       }
       check(random, left - 1, run, timers)

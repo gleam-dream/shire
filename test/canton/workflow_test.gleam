@@ -1,7 +1,8 @@
 //// A workflow's decider, compared as `Decision` values with no backend:
 //// every wait arms its deadline, every move out of a wait disarms it, a
-//// refused deadline is armed again, nothing reaches the rules after the
-//// end, and the workflow's own effects pass through before the deadline's.
+//// refused deadline is armed again, after the end a command reaches
+//// `after` and never `step`, and the workflow's own effects pass through
+//// before the deadline's.
 
 import canton.{type Decision, Accept, Refuse}
 import canton/contract
@@ -69,8 +70,24 @@ fn step(
   }
 }
 
+/// What an ended run says to a command: a late `Answer` is let go with an
+/// effect of its own, `Remind` gives effects that touch the timeouts, a
+/// late deadline is taken, and anything else is refused.
+fn after(
+  state: String,
+  command: Command,
+) -> Result(List(canton.Effect(Command)), String) {
+  case command {
+    Answer(text) -> Ok([own("let go: " <> text)])
+    Remind(text) ->
+      Ok([own(text), canton.arm(hour(), Late), canton.disarm(LateAnswer)])
+    Late | LateAnswer -> Ok([])
+    _ -> Error("ended " <> state)
+  }
+}
+
 fn flow() -> workflow.Workflow(String, Command, String) {
-  Workflow(initial: "new", step:)
+  Workflow(initial: "new", step:, after:)
 }
 
 fn decide(
@@ -142,12 +159,43 @@ pub fn a_refused_command_before_the_first_move_is_refused_test() {
   assert decide(workflow.not_started(flow()), Bad) == Refuse("bad")
 }
 
-pub fn after_the_end_every_command_changes_nothing_test() {
+pub fn after_the_end_a_command_reaches_after_not_step_test() {
   let ended = Run("closed", Ended)
-  // Not even a command the rules would take, nor a late deadline.
-  list.each([Open, Bad, Late, LateAnswer, Close], fn(command) {
-    assert decide(ended, command) == Accept([], [])
-  })
+  // `step` would refuse a late answer in "closed"; `after` lets it go.
+  assert decide(ended, Answer("yes")) == Accept([], [own("let go: yes")])
+  // `step` would take `Open` from "new"; after the end it is refused.
+  assert decide(Run("new", Ended), Open) == Refuse("ended new")
+  assert decide(ended, Bad) == Refuse("ended closed")
+  assert decide(ended, Close) == Refuse("ended closed")
+  assert decide(ended, Late) == Accept([], [])
+}
+
+pub fn after_the_end_own_effects_pass_through_and_no_deadline_is_armed_test() {
+  // Its own effects touch a timeout: the library adds nothing after them.
+  assert decide(Run("closed", Ended), Remind("x"))
+    == Accept([], [
+      own("x"),
+      canton.arm(hour(), Late),
+      canton.disarm(LateAnswer),
+    ])
+}
+
+pub fn an_ended_run_never_changes_test() {
+  let ended = Run("closed", Ended)
+  let decider = workflow.decider(flow())
+  list.each(
+    [Open, Poke, Answer("a"), Touch, Meddle, Close, CloseAndArm, Bad, Late],
+    fn(command) {
+      case decide(ended, command) {
+        Accept(changes, _) -> {
+          assert changes == []
+          assert list.fold(changes, ended, decider.evolve) == ended
+        }
+        Refuse(_) -> Nil
+        canton.Defer(_) -> panic as "a workflow never defers"
+      }
+    },
+  )
 }
 
 pub fn own_effects_that_touch_the_timeout_without_a_move_restart_it_test() {

@@ -117,9 +117,9 @@ pub fn a_refusal_before_the_verdict_ends_the_order_refused_test() {
   assert app.next_number(s) == 1
   assert app.charged(s, "cu") == 0
   assert app.credit(s, "cu").available == 20
-  // A decline after the order ended is taken and changes nothing: no
+  // A decline after the order ended is refused and changes nothing: no
   // verdict is recorded.
-  assert app.decline(s, "i1", "late") == Applied(Nil)
+  assert app.decline(s, "i1", "late") == Refused(order.NotNow)
   assert app.decision(s, "i1") == Error("no such occurrence")
   assert app.act(s, "i1") == refused
   clean(s)

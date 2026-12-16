@@ -1,7 +1,9 @@
 //// The reference flow's notifier, a workflow (one partition per order):
 //// once an order is issued it tells the customer through the provider,
 //// tries three times with a pause between, then waits on a person, whose
-//// word tries again. It never undoes the order.
+//// word tries again. It never undoes the order. Once the customer is
+//// told, the order heard again or the provider's late answer is taken
+//// with nothing to do, and a person's word is refused.
 
 import canton
 import canton/contract.{type Inbox, type Name, type Uncertain}
@@ -60,7 +62,7 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 }
 
 pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:)
+  Workflow(initial: New, step:, after:)
 }
 
 fn telling(order, customer, try) -> Next(State, Command) {
@@ -69,12 +71,24 @@ fn telling(order, customer, try) -> Next(State, Command) {
   ])
 }
 
-/// Changes nothing: the run waits on as it stands; before it began, or
-/// after it ended, nothing is expected.
+/// Changes nothing: the run waits on as it stands; before it began,
+/// nothing is expected.
 fn stay(state: State) -> Result(Next(State, Command), Refusal) {
   case state {
     Telling(..) | Pausing(..) | WithPerson(..) -> Ok(Stay([]))
     New | Told(_) -> Error(NotNow)
+  }
+}
+
+/// Once told: what comes late is taken with nothing to do, and a person's
+/// word is refused.
+pub fn after(
+  _state: State,
+  command: Command,
+) -> Result(List(canton.Effect(Command)), Refusal) {
+  case command {
+    Tell(..) | Came(..) | Late(_) | Again(_) -> Ok([])
+    Resend(..) -> Error(NotNow)
   }
 }
 

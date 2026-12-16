@@ -221,7 +221,7 @@ pub fn backoff(try: Int) -> Duration {
 // The rules.
 
 pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:)
+  Workflow(initial: New, step:, after:)
 }
 
 /// Wait in `state` on its stage's deadline, with `effects`.
@@ -483,8 +483,32 @@ pub fn step(
     // Anything else that arrives (a late answer, a hold ending after the
     // verdict, a deadline with nothing to do) changes nothing: never a
     // refusal, which would park what only arrived late.
-    Done(_), _ -> Error(NotNow)
     _, _ -> stay()
+  }
+}
+
+/// Once the order is done: what arrives late (an answer, a result, a hold
+/// ending, a deadline) is taken with nothing to do; an open or a person's
+/// word is refused.
+pub fn after(
+  _state: State,
+  command: Command,
+) -> Result(List(Effect(Command)), Refusal) {
+  case command {
+    Open(..) -> Error(AlreadyOpen)
+    Approve(..)
+    | ApproveAnyway(..)
+    | Decline(..)
+    | Resolve(..)
+    | AnswerIssue(..) -> Error(NotNow)
+    NumberCame(..)
+    | CreditCame(..)
+    | PaymentCame(..)
+    | HoldEnded(..)
+    | Recommended(..)
+    | IssueCame(..)
+    | Late(..)
+    | Wake(..) -> Ok([])
   }
 }
 

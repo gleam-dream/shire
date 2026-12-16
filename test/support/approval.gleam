@@ -6,7 +6,8 @@
 //// person has two days more, up to three reminders: after that the rules
 //// refuse the deadline, and the library keeps it armed anyway. A person's
 //// verdict ends it. A model's result while a person has it changes
-//// nothing, and so does anything after the end.
+//// nothing, and so does one after the end; anything else after the end is
+//// refused.
 
 import canton
 import canton/contract.{
@@ -149,7 +150,7 @@ fn bool(yes: Bool) -> String {
 // The rules.
 
 pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:)
+  Workflow(initial: New, step:, after:)
 }
 
 fn to_person(approval: String, subject: String) -> Next(State, Command) {
@@ -198,6 +199,17 @@ pub fn step(
     WithPerson(..), Verdict(_, by, True) -> Ok(End(Approved(by), []))
     WithPerson(..), Verdict(_, by, False) -> Ok(End(Rejected(by), []))
     _, _ -> Error(Unexpected)
+  }
+}
+
+pub fn after(
+  _state: State,
+  command: Command,
+) -> Result(List(canton.Effect(Command)), Refusal) {
+  case command {
+    Open(..) -> Error(AlreadyOpen)
+    Modelled(..) -> Ok([])
+    ModelLate(_) | Verdict(..) | Overdue(_) -> Error(Unexpected)
   }
 }
 

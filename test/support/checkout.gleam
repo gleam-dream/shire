@@ -3,8 +3,10 @@
 //// the order, and waits five minutes for the answer. Held, it waits the
 //// minutes its start gave for the payment, on the same timeout: paid, it
 //// confirms the hold; past its deadline it gives up; and if the hold
-//// expires first, the order ends expired. Whatever comes after the end
-//// changes nothing.
+//// expires first, the order ends expired. After the end, a late answer
+//// of the holds or a hold's end is taken with nothing to do (a hold
+//// granted late expires on its own); a start, a payment or a deadline is
+//// refused.
 
 import canton
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
@@ -127,7 +129,7 @@ pub fn commands() -> Codec(Command) {
 // The rules.
 
 pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:)
+  Workflow(initial: New, step:, after:)
 }
 
 pub fn step(
@@ -166,6 +168,17 @@ pub fn step(
       )
     Held(..), HoldEnded(_) -> Ok(End(Expired, []))
     _, _ -> Error(Unexpected)
+  }
+}
+
+pub fn after(
+  _state: State,
+  command: Command,
+) -> Result(List(canton.Effect(Command)), Refusal) {
+  case command {
+    Start(..) -> Error(AlreadyStarted)
+    Answered(..) | HoldEnded(_) -> Ok([])
+    Pay(_) | GiveUp(_) -> Error(Unexpected)
   }
 }
 
