@@ -3,7 +3,7 @@
 //// hears, in the order heard; forwarding tells the desk, and hears
 //// nothing back.
 
-import canton.{Accept, Decider, Reaction}
+import canton.{Accept, Reaction}
 import canton/contract.{type Inbox, type Reply}
 import canton/storage.{type Storage}
 import conformance/support/codecs
@@ -18,7 +18,8 @@ pub type Command {
   Forward(clerk: String, desk: String, ticket: String)
 }
 
-pub type Signal {
+/// What the clerk hears: the desk's answer to a ticket.
+pub type Heard {
   Heard(ticket: String, came: Reply(desk.Verdict, Nil))
 }
 
@@ -42,31 +43,21 @@ pub fn initial() -> State {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Nil, Nil) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(_state, _at, command) {
-        case command {
-          File(desk:, ticket:, ..) ->
-            Accept([], [canton.ask(desk.inbox(), desk.Request(desk, ticket))])
-          Forward(desk:, ticket:, ..) ->
-            Accept([], [canton.tell(desk.inbox(), desk.Request(desk, ticket))])
-        }
-      },
-      react: fn(_state, _at, signal) {
-        let Heard(ticket:, came:) = signal
-        Reaction([Kept(ticket, came)], [])
-      },
-      evolve: fn(state: State, change) {
-        let Kept(ticket:, came:) = change
-        State([#(ticket, came), ..state.heard])
-      },
-    ),
-    storage:,
-    accepts: inbox(),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [
+) -> canton.Defined(State, Change, Command, canton.NoTimer, Nil, Nil) {
+  canton.context(named: name(), storage:, evolve: fn(state: State, change) {
+    let Kept(ticket:, came:) = change
+    State([#(ticket, came), ..state.heard])
+  })
+  |> canton.accepts(inbox(), decide: fn(_state, _at, command) {
+    case command {
+      File(desk:, ticket:, ..) ->
+        Accept([], [canton.ask(desk.inbox(), desk.Request(desk, ticket))])
+      Forward(desk:, ticket:, ..) ->
+        Accept([], [canton.tell(desk.inbox(), desk.Request(desk, ticket))])
+    }
+  })
+  |> canton.hears(
+    [
       canton.on_answer(desk.inbox(), fn(asked, came) {
         case asked {
           desk.Request(ticket:, ..) -> Heard(ticket, came)
@@ -74,5 +65,9 @@ pub fn definition(
         }
       }),
     ],
+    react: fn(_state, _at, heard) {
+      let Heard(ticket:, came:) = heard
+      Reaction([Kept(ticket, came)], [])
+    },
   )
 }

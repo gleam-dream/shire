@@ -6,7 +6,7 @@
 //// settle what they must not: another desk's ticket, or through another
 //// context's inbox.
 
-import canton.{type Decision, type Reaction, Accept, Decider, Owe, Reaction}
+import canton.{type Decision, type Reaction, Accept, Owe, Reaction}
 import canton/contract.{type Codec, type Inbox}
 import canton/storage.{type Storage}
 import conformance/support/codecs
@@ -55,7 +55,7 @@ pub type Settles {
   Nothing
 }
 
-pub type Signal {
+pub type Timer {
   /// A ticket's hour ran out.
   Lapse(desk: String, ticket: String)
 }
@@ -89,7 +89,7 @@ fn inbox_named(name: contract.Name) -> Inbox(Command, Nil, Nil) {
   })
 }
 
-pub fn signals() -> Codec(Signal) {
+pub fn timers() -> Codec(Timer) {
   codecs.term()
 }
 
@@ -106,7 +106,7 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Decision(Signal, Change, Nil) {
+) -> Decision(Change, Timer, Nil) {
   case command {
     Request(desk:, ticket:) ->
       case dict.get(state.tickets, ticket) {
@@ -116,7 +116,7 @@ pub fn decide(
           Owe([Opened(ticket)], [
             canton.arm(
               at: timestamp.add(at, patience()),
-              signal: Lapse(desk, ticket),
+              timer: Lapse(desk, ticket),
             ),
           ])
       }
@@ -144,12 +144,12 @@ pub fn decide(
   }
 }
 
-pub fn react(
+pub fn fire(
   state: State,
   _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  let Lapse(desk:, ticket:) = signal
+  timer: Timer,
+) -> Reaction(Change, Timer) {
+  let Lapse(desk:, ticket:) = timer
   case dict.get(state.tickets, ticket) {
     Ok(Pending(_)) ->
       Reaction([Decided(ticket, False)], every_request(state, desk, ticket))
@@ -162,7 +162,7 @@ fn every_request(
   state: State,
   desk: String,
   ticket: String,
-) -> List(canton.Effect(Signal)) {
+) -> List(canton.Effect(Timer)) {
   case dict.get(state.tickets, ticket) {
     Ok(Pending(waiting)) ->
       list.repeat(canton.settle(inbox(), Request(desk, ticket)), waiting)
@@ -221,15 +221,10 @@ pub fn answer(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Verdict, Nil) {
-  canton.from_decider(
-    decider: Decider(decide:, react:, evolve:),
-    storage:,
-    accepts: inbox(),
-    signals: signals(),
-    answer:,
-    hears: [],
-  )
+) -> canton.Defined(State, Change, Command, Timer, Verdict, Nil) {
+  canton.context(named: name(), storage:, evolve:)
+  |> canton.accepts_answering(inbox(), decide:, answer:)
+  |> canton.timers(codec: timers(), fire:)
 }
 
 /// A storage that loads, for a command of one ticket, only that ticket:

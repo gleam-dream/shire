@@ -179,7 +179,7 @@ fn run(world: World) -> Run(State, Timer) {
 
 fn armed(world: World) -> List(#(Timer, Timestamp)) {
   let assert Ok(armed) = reads.armed(world.shipments, contract.partition("s1"))
-  list.map(armed, fn(one) { #(one.signal, one.due) })
+  list.map(armed, fn(one) { #(one.timer, one.due) })
   |> list.sort(fn(a, b) { timestamp.compare(a.1, b.1) })
 }
 

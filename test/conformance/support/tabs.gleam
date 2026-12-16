@@ -4,7 +4,7 @@
 //// context may hear what other tab contexts added, as its own additions:
 //// one heard for a tab not open is set aside for a person.
 
-import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
+import canton.{type Decision, type Reaction, Accept, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import conformance/support/ledger
@@ -30,10 +30,13 @@ pub type Command {
   Copy(tab: String, to: String, entry: String)
 }
 
-/// A tab's own: its reminder coming due, and an addition heard from
-/// another tab context.
-pub type Signal {
+/// What a tab arms: its reminder.
+pub type Timer {
   Remind(tab: String)
+}
+
+/// What a tab hears: an addition another tab context announced.
+pub type Heard {
   Heard(tab: String, amount: Int)
 }
 
@@ -113,23 +116,16 @@ pub fn commands() -> Codec(Command) {
   )
 }
 
-pub fn signals() -> Codec(Signal) {
+pub fn timers() -> Codec(Timer) {
   Codec(
-    encode: fn(signal) {
-      case signal {
-        Remind(tab) -> "remind|" <> tab
-        Heard(tab, amount) -> "heard|" <> tab <> "|" <> int.to_string(amount)
-      }
+    encode: fn(timer) {
+      let Remind(tab) = timer
+      "remind|" <> tab
     },
     decode: fn(text) {
       case string.split(text, "|") {
         ["remind", tab] -> Ok(Remind(tab))
-        ["heard", tab, amount] ->
-          case int.parse(amount) {
-            Ok(amount) -> Ok(Heard(tab, amount))
-            Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
-          }
-        _ -> Error(DecodeError("not a signal: " <> text))
+        _ -> Error(DecodeError("not a timer: " <> text))
       }
     },
   )
@@ -165,15 +161,11 @@ pub fn initial() -> Tab {
   Tab(open: False, total: 0)
 }
 
-pub fn decider() -> canton.Decider(Tab, Command, Signal, Change, Refusal) {
-  Decider(decide:, react:, evolve:)
-}
-
 pub fn decide(
   tab: Tab,
   at: Timestamp,
   command: Command,
-) -> Decision(Signal, Change, Refusal) {
+) -> Decision(Change, Timer, Refusal) {
   case command {
     Open(_) if tab.open -> Refuse(AlreadyOpen)
     Open(_) -> Accept([Opened], [])
@@ -196,21 +188,30 @@ fn added_effects(
   at: Timestamp,
   name: String,
   amount: Int,
-) -> List(canton.Effect(Signal)) {
+) -> List(canton.Effect(Timer)) {
   [
     canton.tell(ledger.inbox(), name),
     canton.announce(added("tabs"), #(name, amount)),
-    canton.arm(at: timestamp.add(at, duration.hours(1)), signal: Remind(name)),
+    canton.arm(at: timestamp.add(at, duration.hours(1)), timer: Remind(name)),
   ]
 }
 
-pub fn react(
+/// The reminder does nothing on an open tab. One that fires for a tab not
+/// open (closing disarms it, so only a timer forged by a test can) is set
+/// aside for a person.
+pub fn fire(
   tab: Tab,
-  at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  case signal {
-    Remind(_) -> Reaction([], [])
+  _at: Timestamp,
+  _timer: Timer,
+) -> Reaction(Change, Timer) {
+  case tab.open {
+    True -> Reaction([], [])
+    False -> canton.SetAside("a reminder for a tab not open")
+  }
+}
+
+pub fn react(tab: Tab, at: Timestamp, heard: Heard) -> Reaction(Change, Timer) {
+  case heard {
     Heard(_, _) if !tab.open ->
       canton.SetAside("an addition heard for a tab not open")
     Heard(_, amount) if amount <= 0 -> Reaction([], [])
@@ -231,7 +232,7 @@ pub fn evolve(tab: Tab, change: Change) -> Tab {
 pub fn definition(
   name: String,
   storage: Storage(Tab, Command, Change),
-) -> canton.Defined(Tab, _, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(Tab, Change, Command, Timer, Nil, Refusal) {
   hearing(name, storage, [])
 }
 
@@ -241,14 +242,11 @@ pub fn hearing(
   name: String,
   storage: Storage(Tab, Command, Change),
   sources: List(String),
-) -> canton.Defined(Tab, _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: decider(),
-    storage:,
-    accepts: inbox(name),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: list.map(sources, fn(source) {
+) -> canton.Defined(Tab, Change, Command, Timer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve:)
+  |> canton.accepts(inbox(name), decide:)
+  |> canton.hears(
+    list.map(sources, fn(source) {
       canton.on_fact(
         added(source),
         from: canton.FromBeginning,
@@ -258,5 +256,7 @@ pub fn hearing(
         },
       )
     }),
+    react:,
   )
+  |> canton.timers(codec: timers(), fire:)
 }

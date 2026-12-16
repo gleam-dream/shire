@@ -6,7 +6,7 @@
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
 //// canton_bench` while the test database runs.
 
-import canton.{Accept, Applied, Decider, Reaction}
+import canton.{Accept, Applied, Reaction}
 import canton/contract.{Codec, DecodeError}
 import canton/system
 import canton_postgres as postgres
@@ -247,31 +247,25 @@ fn counter(pool, schema, arms: Bool) {
       }),
       key: contract.partition,
     )
-  let decider =
-    Decider(
-      decide: fn(_, at, p) {
-        Accept([1], case arms {
-          True -> [
-            canton.arm(at: timestamp.add(at, duration.minutes(1)), signal: p),
-          ]
-          False -> []
-        })
-      },
-      react: fn(_, _, _) { Reaction([1], []) },
+  let definition =
+    canton.context(
+      named: contract.name("count"),
+      storage: postgres.document(codec: codecs.term(), initial: 0),
       evolve: fn(n, by) { n + by },
     )
+    |> canton.accepts(inbox, decide: fn(_, at, p) {
+      Accept([1], case arms {
+        True -> [
+          canton.arm(at: timestamp.add(at, duration.minutes(1)), timer: p),
+        ]
+        False -> []
+      })
+    })
+    |> canton.timers(codec: contract.inbox_commands(inbox), fire: fn(_, _, _) {
+      Reaction([1], [])
+    })
   let #(plan, handle) =
-    system.plan(origins: origin.codec())
-    |> system.add(
-      canton.from_decider(
-        decider:,
-        storage: postgres.document(codec: codecs.term(), initial: 0),
-        accepts: inbox,
-        signals: contract.inbox_commands(inbox),
-        answer: canton.no_answer,
-        hears: [],
-      ),
-    )
+    system.plan(origins: origin.codec()) |> system.add(definition)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(count) = system.get(started, handle)
   count

@@ -140,11 +140,11 @@ type Fact {
 }
 
 /// A handle on a context added to a plan, to get it once the system starts.
-pub opaque type Handle(state, command, signal, answer, refusal) {
+pub opaque type Handle(state, command, timer, answer, refusal) {
   Handle(
     slot: Int,
     name: Name,
-    rules: Rules(state, command, signal, answer, refusal),
+    rules: Rules(state, command, timer, answer, refusal),
   )
 }
 
@@ -263,9 +263,9 @@ pub fn performs(
 }
 
 /// A started context, sent commands with origins of the system's type.
-pub opaque type Context(state, command, signal, answer, refusal, origin) {
+pub opaque type Context(state, command, timer, answer, refusal, origin) {
   Context(
-    rules: Rules(state, command, signal, answer, refusal),
+    rules: Rules(state, command, timer, answer, refusal),
     backend: Backend,
     directory: turn.Directory,
     origins: Codec(origin),
@@ -909,8 +909,8 @@ fn nanoseconds(duration: Duration) -> Int {
 /// context it never checked.
 pub fn get(
   system: System(origin),
-  handle: Handle(state, command, signal, answer, refusal),
-) -> Result(Context(state, command, signal, answer, refusal, origin), GetError) {
+  handle: Handle(state, command, timer, answer, refusal),
+) -> Result(Context(state, command, timer, answer, refusal, origin), GetError) {
   case list.any(system.members, fn(member) { member.slot == handle.slot }) {
     True ->
       Ok(Context(
@@ -930,7 +930,7 @@ pub fn get(
 /// again answers from its record, whatever origin is sent with the
 /// repeat: the origin is not part of the command's content.
 pub fn send(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  ctx: Context(state, command, timer, answer, refusal, origin),
   id: Id,
   origin: origin,
   command: command,
@@ -965,9 +965,9 @@ fn observed(observe: fn(Event) -> Nil, event: fn() -> Event) -> Nil {
 /// timers never disagree. A partition no turn wrote reads as its storage's
 /// initial state, with nothing armed and no turns.
 pub fn read(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  ctx: Context(state, command, timer, answer, refusal, origin),
   partition: Partition,
-) -> Result(Snapshot(state, signal), LoadError) {
+) -> Result(Snapshot(state, timer), LoadError) {
   use #(state, standing) <- result.try(turn.read(
     ctx.backend,
     ctx.rules,
@@ -976,7 +976,7 @@ pub fn read(
   use armed <- result.map(
     list.try_map(standing.armed, fn(timer) {
       case rescue(fn() { ctx.rules.timers.decode(timer.signal) }) {
-        Ok(Ok(signal)) -> Ok(Armed(signal:, due: timer.due))
+        Ok(Ok(armed)) -> Ok(Armed(timer: armed, due: timer.due))
         Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
         Error(reason) -> Error(storage.Unreadable(reason))
       }
@@ -992,13 +992,13 @@ pub fn read(
 }
 
 /// A partition as one read found it (`read`).
-pub type Snapshot(state, signal) {
+pub type Snapshot(state, timer) {
   Snapshot(
     state: state,
-    /// The timers that will fire, in the order of their signals as written:
+    /// The timers that will fire, in the order of their keys as written:
     /// what a workflow run waits on, and until when. A timer disarmed,
     /// fired or skipped is not armed.
-    armed: List(Armed(signal)),
+    armed: List(Armed(timer)),
     /// How many turns committed in the partition.
     turns: Int,
     /// The answers the partition owes, in the order owed, each with its
@@ -1059,10 +1059,10 @@ pub fn owed(system: System(origin)) -> Result(List(OwedAnswer), StoreError) {
   |> result.map_error(store_error)
 }
 
-/// A timer a partition has armed: the signal it will fire, and when it is
-/// due by the backend's clock.
-pub type Armed(signal) {
-  Armed(signal: signal, due: Timestamp)
+/// A timer a partition has armed, and when it is due by the backend's
+/// clock.
+pub type Armed(timer) {
+  Armed(timer: timer, due: Timestamp)
 }
 
 // Roots.
@@ -2365,7 +2365,7 @@ fn set_aside(
 /// was parked, its refusal read as the context's own type: what a person
 /// sees on a screen.
 pub fn parked_in(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  ctx: Context(state, command, timer, answer, refusal, origin),
 ) -> Result(List(ParkedWork(refusal)), LoadError) {
   use set_aside <- result.try(
     ctx.backend.set_aside()
@@ -2568,7 +2568,7 @@ const settle_batch = 100
 /// partition it belongs to, if its key does not crash.
 @internal
 pub fn address(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  ctx: Context(state, command, timer, answer, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
   #(
@@ -2651,9 +2651,9 @@ pub type Unseen {
 /// turn wrote, in the order of their keys, as they are when the view is
 /// looked at: `read` for their snapshots, or any read of the same shape.
 pub fn view(
-  of ctx: Context(state, command, signal, answer, refusal, origin),
+  of ctx: Context(state, command, timer, answer, refusal, origin),
   by read: fn(
-    Context(state, command, signal, answer, refusal, origin),
+    Context(state, command, timer, answer, refusal, origin),
     Partition,
   ) -> Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {

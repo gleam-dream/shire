@@ -33,7 +33,7 @@ fn t0() -> Timestamp {
 type Started {
   Started(
     rig: Rig,
-    tabs: Context(Tab, Command, tabs.Signal, Nil, Refusal, Origin),
+    tabs: Context(Tab, Command, tabs.Timer, Nil, Refusal, Origin),
     backend: Backend,
     clock: memory.Clock,
   )

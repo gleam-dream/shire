@@ -5,7 +5,7 @@
 //// shown outside). Nothing expires: a number held by a live order stays
 //// held, and the reconciliation finds one that leaked.
 
-import canton.{type Decision, Accept, Decider, Refuse}
+import canton.{type Decision, Accept, Refuse}
 import canton/contract.{type Inbox, type Name}
 import canton/storage.{type Storage}
 import conformance/support/codecs
@@ -71,10 +71,6 @@ pub fn initial() -> State {
   State(dict.new())
 }
 
-pub fn decider() -> canton.Decider(State, Command, Nil, Change, Refusal) {
-  Decider(decide:, react: canton.no_reaction, evolve:)
-}
-
 /// The number an order holds or used, if any.
 pub fn of_order(state: State, order: String) -> Result(#(Int, Entry), Nil) {
   dict.to_list(state.taken)
@@ -97,7 +93,7 @@ pub fn decide(
   state: State,
   _at: Timestamp,
   command: Command,
-) -> Decision(Nil, Change, Refusal) {
+) -> Decision(Change, timer, Refusal) {
   case command {
     Take(_, order) ->
       case of_order(state, order) {
@@ -156,13 +152,7 @@ pub fn answer(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Nil, Answer, Refusal) {
-  canton.from_decider(
-    decider: decider(),
-    storage:,
-    accepts: inbox(),
-    signals: contract.nothing(),
-    answer:,
-    hears: [],
-  )
+) -> canton.Defined(State, Change, Command, canton.NoTimer, Answer, Refusal) {
+  canton.context(named: name(), storage:, evolve:)
+  |> canton.accepts_answering(inbox(), decide:, answer:)
 }

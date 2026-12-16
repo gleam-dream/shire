@@ -14,7 +14,6 @@ import canton/system.{
   Settled, Stale,
 }
 import canton/work.{Deliver, LineId}
-import conformance/support/codecs
 import conformance/support/ledger
 import conformance/support/listing
 import conformance/support/origin.{type Origin}
@@ -52,25 +51,19 @@ fn split(
   crashing: fn() -> Bool,
 ) -> canton.Defined(
   Heard,
-  _,
+  #(String, Int, Timestamp),
   canton.NoCommand,
-  #(Bool, String, Int, Timestamp),
+  canton.NoTimer,
   Nil,
   Nil,
 ) {
-  canton.listener(
+  canton.context(
     named: contract.name("split"),
-    react: fn(_, _, signal: #(Bool, String, Int, Timestamp)) {
-      let #(in_all, tab, amount, at) = signal
-      case in_all && crashing() {
-        True -> panic as "the turn in all crashed"
-        False -> Reaction([#(tab, amount, at)], [])
-      }
-    },
+    storage: storage,
     evolve: fn(heard, one) { list.append(heard, [one]) },
-    storage:,
-    signals: codecs.term(),
-    hears: [
+  )
+  |> canton.hears(
+    [
       canton.on_fact(tabs.added("tabs"), from:, as_signals: fn(envelope) {
         let #(tab, amount) = envelope.fact
         [
@@ -79,28 +72,21 @@ fn split(
         ]
       }),
     ],
+    react: fn(_, _, signal: #(Bool, String, Int, Timestamp)) {
+      let #(in_all, tab, amount, at) = signal
+      case in_all && crashing() {
+        True -> panic as "the turn in all crashed"
+        False -> Reaction([#(tab, amount, at)], [])
+      }
+    },
   )
 }
 
 pub type World {
   World(
     system: System(Origin),
-    tabs: Context(
-      tabs.Tab,
-      tabs.Command,
-      tabs.Signal,
-      Nil,
-      tabs.Refusal,
-      Origin,
-    ),
-    split: Context(
-      Heard,
-      canton.NoCommand,
-      #(Bool, String, Int, Timestamp),
-      Nil,
-      Nil,
-      Origin,
-    ),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
+    split: Context(Heard, canton.NoCommand, canton.NoTimer, Nil, Nil, Origin),
   )
 }
 
@@ -190,23 +176,24 @@ pub fn a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing_
   let #(plan, twice_handle) =
     system.add(
       plan,
-      canton.listener(
+      canton.context(
         named: contract.name("twice"),
-        react: fn(_, _, amount: Int) { Reaction([amount], []) },
-        evolve: fn(sum, amount) { sum + amount },
         storage: rig.storage(rig, 0),
-        signals: codecs.term(),
-        hears: [
-          canton.on_fact(
-            tabs.added("tabs"),
-            from: canton.FromBeginning,
-            as_signals: fn(envelope) {
-              let partition = contract.partition(envelope.fact.0)
-              [#(partition, 1), #(partition, 2)]
-            },
-          ),
-        ],
-      ),
+        evolve: fn(sum, amount) { sum + amount },
+      )
+        |> canton.hears(
+          [
+            canton.on_fact(
+              tabs.added("tabs"),
+              from: canton.FromBeginning,
+              as_signals: fn(envelope) {
+                let partition = contract.partition(envelope.fact.0)
+                [#(partition, 1), #(partition, 2)]
+              },
+            ),
+          ],
+          react: fn(_, _, amount: Int) { Reaction([amount], []) },
+        ),
     )
   let assert Ok(started) =
     system.start(plan, on: rig.backend(rig, memory.clock(at: t0())))
@@ -267,7 +254,7 @@ fn edge_world(
   from: canton.Start,
 ) -> #(
   System(Origin),
-  Context(List(Int), canton.NoCommand, Int, Nil, Nil, Origin),
+  Context(List(Int), canton.NoCommand, canton.NoTimer, Nil, Nil, Origin),
 ) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
@@ -276,18 +263,19 @@ fn edge_world(
   let #(plan, handle) =
     system.add(
       plan,
-      canton.listener(
+      canton.context(
         named: contract.name(name),
-        react: fn(_, _, amount: Int) { Reaction([amount], []) },
-        evolve: fn(kept, amount) { list.append(kept, [amount]) },
         storage: rig.storage(rig, []),
-        signals: codecs.term(),
-        hears: [
-          canton.on_fact(tabs.added("tabs"), from:, as_signals: fn(envelope) {
-            [#(contract.partition(envelope.fact.0), envelope.fact.1)]
-          }),
-        ],
-      ),
+        evolve: fn(kept, amount) { list.append(kept, [amount]) },
+      )
+        |> canton.hears(
+          [
+            canton.on_fact(tabs.added("tabs"), from:, as_signals: fn(envelope) {
+              [#(contract.partition(envelope.fact.0), envelope.fact.1)]
+            }),
+          ],
+          react: fn(_, _, amount: Int) { Reaction([amount], []) },
+        ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ctx) = system.get(started, handle)

@@ -25,20 +25,20 @@ pub fn a_hold_over_the_limit_is_refused_test() {
 pub fn a_hold_within_the_limit_is_placed_and_armed_test() {
   assert holds.decide(State(100, dict.new()), t0(), Place("a", "h1", 60))
     == Accept([Placed("h1", 60)], [
-      canton.arm(at: later(30), signal: Lapse("h1")),
+      canton.arm(at: later(30), timer: Lapse("h1")),
     ])
 }
 
 pub fn equal_effects_built_apart_are_equal_test() {
-  assert canton.arm(at: later(30), signal: Lapse("h1"))
+  assert canton.arm(at: later(30), timer: Lapse("h1"))
     == canton.arm(
       at: timestamp.add(t0(), duration.seconds(1800)),
-      signal: Lapse("h1"),
+      timer: Lapse("h1"),
     )
-  assert canton.arm(at: later(30), signal: Lapse("h1"))
-    != canton.arm(at: later(31), signal: Lapse("h1"))
-  assert canton.arm(at: later(30), signal: Lapse("h1"))
-    != canton.arm(at: later(30), signal: Lapse("h2"))
+  assert canton.arm(at: later(30), timer: Lapse("h1"))
+    != canton.arm(at: later(31), timer: Lapse("h1"))
+  assert canton.arm(at: later(30), timer: Lapse("h1"))
+    != canton.arm(at: later(30), timer: Lapse("h2"))
   assert canton.announce(holds.hold_ended(), "h1")
     == canton.announce(holds.hold_ended(), "h1")
   assert canton.announce(holds.hold_ended(), "h1")
@@ -69,7 +69,7 @@ pub fn an_expiry_ends_a_held_hold_and_announces_it_test() {
   let state = State(100, dict.from_list([#("h1", Held(30))]))
   assert holds.decide(state, t0(), Expire("a", "h1"))
     == Accept([Ended("h1")], [canton.announce(holds.hold_ended(), "h1")])
-  assert holds.react(state, t0(), Lapse("h1"))
+  assert holds.fire(state, t0(), Lapse("h1"))
     == Reaction([Ended("h1")], [canton.announce(holds.hold_ended(), "h1")])
   assert holds.evolve(state, Ended("h1")) == State(100, dict.new())
 }
@@ -77,8 +77,8 @@ pub fn an_expiry_ends_a_held_hold_and_announces_it_test() {
 pub fn an_expiry_that_fires_late_changes_nothing_test() {
   let used = State(100, dict.from_list([#("h1", Used(30))]))
   assert holds.decide(used, t0(), Expire("a", "h1")) == Accept([], [])
-  assert holds.react(used, t0(), Lapse("h1")) == Reaction([], [])
-  assert holds.react(State(100, dict.new()), t0(), Lapse("h1"))
+  assert holds.fire(used, t0(), Lapse("h1")) == Reaction([], [])
+  assert holds.fire(State(100, dict.new()), t0(), Lapse("h1"))
     == Reaction([], [])
 }
 

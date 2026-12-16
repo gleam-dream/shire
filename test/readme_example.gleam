@@ -1,4 +1,4 @@
-import canton.{Accept, Applied, Decider, Reaction, Refuse}
+import canton.{Accept, Applied, Reaction, Refuse}
 import canton/contract.{Codec, DecodeError}
 import canton/memory
 import canton/system
@@ -30,19 +30,6 @@ pub fn placed() {
 }
 
 pub fn orders() {
-  let decider =
-    Decider(
-      decide: fn(placed_already: Bool, _at, command: Place) {
-        case command.amount > 0, placed_already {
-          False, _ -> Refuse(TooSmall)
-          True, True -> Accept([], [])
-          True, False ->
-            Accept([command.amount], [canton.announce(placed(), command.amount)])
-        }
-      },
-      react: canton.no_reaction,
-      evolve: fn(_placed, _amount) { True },
-    )
   let inbox =
     contract.inbox(
       of: contract.name("orders"),
@@ -66,26 +53,34 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  canton.from_decider(
-    decider:,
+  canton.context(
+    named: contract.name("orders"),
     storage: memory.storage(False),
-    accepts: inbox,
-    signals: contract.nothing(),
-    answer: canton.no_answer,
-    hears: [],
+    evolve: fn(_placed, _amount) { True },
+  )
+  |> canton.accepts(
+    inbox,
+    decide: fn(placed_already: Bool, _at, command: Place) {
+      case command.amount > 0, placed_already {
+        False, _ -> Refuse(TooSmall)
+        True, True -> Accept([], [])
+        True, False ->
+          Accept([command.amount], [canton.announce(placed(), command.amount)])
+      }
+    },
   )
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  canton.listener(
+  canton.context(
     named: contract.name("totals"),
-    react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
-    evolve: fn(total, amount) { total + amount },
     storage: memory.storage(0),
-    signals: amounts(),
-    hears: [
+    evolve: fn(total, amount) { total + amount },
+  )
+  |> canton.hears(
+    [
       canton.on_fact(
         placed(),
         from: canton.FromBeginning,
@@ -95,6 +90,7 @@ pub fn totals() {
         },
       ),
     ],
+    react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
   )
 }
 

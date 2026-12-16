@@ -4,7 +4,7 @@
 //// "a" the next ping. Each keeps every number it took, in the order it
 //// took them, so a number taken twice or out of order shows.
 
-import canton.{Accept, Decider, Reaction}
+import canton.{Accept, Reaction}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
@@ -77,21 +77,16 @@ fn took(state: State, change: Change) -> State {
 fn context(
   name: String,
   storage: Storage(State, Link, Change),
-  then: fn(Link) -> List(canton.Effect(Link)),
+  then: fn(Link) -> List(canton.Effect(canton.NoTimer)),
   hears: List(canton.Hearing(Link)),
-) -> canton.Defined(State, _, Link, Link, Nil, Refusal) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(_, _at, link: Link) { Accept([Took(link.n)], then(link)) },
-      react: fn(_, _at, link: Link) { Reaction([Took(link.n)], then(link)) },
-      evolve: took,
-    ),
-    storage:,
-    accepts: inbox(name),
-    signals: link(),
-    answer: canton.no_answer,
-    hears:,
-  )
+) -> canton.Defined(State, Change, Link, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve: took)
+  |> canton.accepts(inbox(name), decide: fn(_, _at, link: Link) {
+    Accept([Took(link.n)], then(link))
+  })
+  |> canton.hears(hears, react: fn(_, _at, link: Link) {
+    Reaction([Took(link.n)], then(link))
+  })
 }
 
 /// "a": a ping tells "b" to hop.

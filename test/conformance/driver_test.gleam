@@ -64,7 +64,7 @@ type World {
     tabs: system.Context(
       tabs.Tab,
       tabs.Command,
-      tabs.Signal,
+      tabs.Timer,
       Nil,
       tabs.Refusal,
       Origin,
@@ -72,7 +72,7 @@ type World {
     counter: system.Context(
       counter.State,
       counter.Command,
-      counter.Signal,
+      counter.Timer,
       Nil,
       counter.Refusal,
       Origin,
@@ -299,7 +299,7 @@ fn world_plan(
   rig: Rig,
 ) -> #(
   system.Plan(Origin),
-  system.Handle(tabs.Tab, tabs.Command, tabs.Signal, Nil, tabs.Refusal),
+  system.Handle(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal),
 ) {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())

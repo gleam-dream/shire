@@ -42,25 +42,25 @@ fn t0() {
 type Plan {
   Plan(
     plan: system.Plan(Origin),
-    tabs: system.Handle(tabs.Tab, tabs.Command, tabs.Signal, Nil, tabs.Refusal),
+    tabs: system.Handle(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal),
     counter: system.Handle(
       counter.State,
       counter.Command,
-      counter.Signal,
+      counter.Timer,
       Nil,
       counter.Refusal,
     ),
     gate: system.Handle(
       gate.State,
       gate.Command,
-      gate.Signal,
+      canton.NoTimer,
       Nil,
       gate.Refusal,
     ),
     picky: system.Handle(
       List(Int),
       picky.Command,
-      picky.Signal,
+      canton.NoTimer,
       Nil,
       picky.Refusal,
     ),
@@ -106,18 +106,11 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(
-      tabs.Tab,
-      tabs.Command,
-      tabs.Signal,
-      Nil,
-      tabs.Refusal,
-      Origin,
-    ),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
     counter: Context(
       counter.State,
       counter.Command,
-      counter.Signal,
+      counter.Timer,
       Nil,
       counter.Refusal,
       Origin,
@@ -125,7 +118,7 @@ type World {
     gate: Context(
       gate.State,
       gate.Command,
-      gate.Signal,
+      canton.NoTimer,
       Nil,
       gate.Refusal,
       Origin,
@@ -133,7 +126,7 @@ type World {
     picky: Context(
       List(Int),
       picky.Command,
-      picky.Signal,
+      canton.NoTimer,
       Nil,
       picky.Refusal,
       Origin,
@@ -480,11 +473,11 @@ pub fn timers_follow_the_same_rule_test() {
       tabs.Close("t1"),
     )
     == Applied(Nil)
-  // A timer whose signal the rules set aside parks at once: an addition
-  // heard for a tab not open.
-  let aside = arm(world, "heard|t1|5")
+  // A timer whose firing the rules set aside parks at once: a reminder
+  // for a tab not open.
+  let aside = arm(world, "remind|t1")
   assert listing.perform(world.system, aside)
-    == Parked(work.SetAside("an addition heard for a tab not open"))
+    == Parked(work.SetAside("a reminder for a tab not open"))
   // One that does not decode parks once its tries reach max_attempts.
   let unreadable = arm(world, "garbage")
   let assert Parked(work.NotWritten(Undecodable(_))) =

@@ -68,7 +68,7 @@ fn due() -> Timestamp {
 }
 
 fn own(text: String) -> canton.Effect(Timer) {
-  canton.arm(at: at(5), signal: Remind(text))
+  canton.arm(at: at(5), timer: Remind(text))
 }
 
 fn late() -> workflow.Deadlines(Timer) {
@@ -112,7 +112,7 @@ fn decide_open(
       Ok(Wait("answered", until: late_answer(), effects: [own(text)]))
     "open", Close -> Ok(Rest("closed", [own("closed")]))
     "open", CloseAndArm ->
-      Ok(Rest("closed", [canton.arm(at: due(), signal: Late)]))
+      Ok(Rest("closed", [canton.arm(at: due(), timer: Late)]))
     "open", Ship ->
       case timestamp.compare(now, due()) {
         order.Gt -> Error("too late")
@@ -160,7 +160,7 @@ fn fire(
 fn decide(
   run: Run(String, Timer),
   command: Command,
-) -> Decision(Timer, Moved(String, Timer), String) {
+) -> Decision(Moved(String, Timer), Timer, String) {
   workflow.deciding(decide_open)(run, now(), command)
 }
 
@@ -168,14 +168,14 @@ fn decide_at(
   run: Run(String, Timer),
   now: Timestamp,
   command: Command,
-) -> Decision(Timer, Moved(String, Timer), String) {
+) -> Decision(Moved(String, Timer), Timer, String) {
   workflow.deciding(decide_open)(run, now, command)
 }
 
 fn react(
   run: Run(String, Timer),
   timer: Timer,
-) -> Reaction(Timer, Moved(String, Timer)) {
+) -> Reaction(Moved(String, Timer), Timer) {
   workflow.reacting(fire)(run, at(70), timer)
 }
 
@@ -200,7 +200,7 @@ pub fn entering_a_wait_arms_its_deadline_after_the_own_effects_test() {
   assert decide(workflow.resting("new"), Open)
     == Owe([MovedToWait("open", late())], [
       own("opened"),
-      canton.arm(at: due(), signal: Late),
+      canton.arm(at: due(), timer: Late),
     ])
 }
 
@@ -209,7 +209,7 @@ pub fn moving_to_another_wait_disarms_the_old_deadline_and_arms_the_new_test() {
     == Owe([MovedToWait("answered", late_answer())], [
       own("yes"),
       canton.disarm(Late),
-      canton.arm(at: at(120), signal: LateAnswer),
+      canton.arm(at: at(120), timer: LateAnswer),
     ])
 }
 
@@ -221,7 +221,7 @@ pub fn a_deadline_named_at_another_instant_is_armed_again_test() {
   let later = workflow.deadline(at: at(90), fires: Late)
   assert decide(open(), Postpone)
     == Owe([MovedToWait("open", later)], [
-      canton.arm(at: at(90), signal: Late),
+      canton.arm(at: at(90), timer: Late),
     ])
 }
 
@@ -229,7 +229,7 @@ pub fn a_deadline_added_is_armed_and_the_one_kept_is_not_test() {
   let both = workflow.also(late(), at: at(120), fires: LateAnswer)
   assert decide(open(), Both)
     == Owe([MovedToWait("both", both)], [
-      canton.arm(at: at(120), signal: LateAnswer),
+      canton.arm(at: at(120), timer: LateAnswer),
     ])
 }
 
@@ -270,7 +270,7 @@ pub fn a_run_waits_again_from_the_time_of_its_turn_test() {
   let again = workflow.deadline(at: at(130), fires: Late)
   assert react(Run("touched", Waiting(late())), Late)
     == Reaction([MovedToWait("touched", again)], [
-      canton.arm(at: at(130), signal: Late),
+      canton.arm(at: at(130), timer: Late),
     ])
 }
 
@@ -295,7 +295,7 @@ pub fn a_resting_run_hears_every_signal_test() {
   assert react(Run("gave up", Resting), Remind("again"))
     == Reaction([MovedToWait("open", late())], [
       own("again"),
-      canton.arm(at: due(), signal: Late),
+      canton.arm(at: due(), timer: Late),
     ])
   // Or stays as it rests.
   assert react(Run("gave up", Resting), Late) == Reaction([], [])
@@ -304,7 +304,7 @@ pub fn a_resting_run_hears_every_signal_test() {
 pub fn a_resting_run_may_take_a_command_and_wait_again_test() {
   assert decide(Run("closed", Resting), Open)
     == Owe([MovedToWait("open", late())], [
-      canton.arm(at: due(), signal: Late),
+      canton.arm(at: due(), timer: Late),
     ])
 }
 
@@ -318,13 +318,13 @@ pub fn a_deadline_reaction_moves_to_rest_test() {
 
 pub fn own_effects_that_touch_a_deadline_are_followed_by_it_test() {
   assert decide(open(), Meddle)
-    == Owe([], [canton.disarm(Late), canton.arm(at: due(), signal: Late)])
+    == Owe([], [canton.disarm(Late), canton.arm(at: due(), timer: Late)])
 }
 
 pub fn the_deadline_wins_over_own_effects_on_the_wait_it_leaves_test() {
   assert decide(open(), CloseAndArm)
     == Accept([MovedToRest("closed")], [
-      canton.arm(at: due(), signal: Late),
+      canton.arm(at: due(), timer: Late),
       canton.disarm(Late),
       canton.settle_all(),
     ])

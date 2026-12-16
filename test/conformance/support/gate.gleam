@@ -3,13 +3,12 @@
 //// in the gate's state until the count arrives.
 
 import canton.{type Reaction, Reaction}
-import canton/contract.{type Codec, Codec, DecodeError}
+import canton/contract
 import canton/storage.{type Storage}
 import conformance/support/counter
 import conformance/support/tabs
 import gleam/int
 import gleam/list
-import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 
 pub type State {
@@ -22,7 +21,8 @@ pub type State {
 pub type Command =
   canton.NoCommand
 
-pub type Signal {
+/// What the gate hears.
+pub type Heard {
   Arrive(tab: String, amount: Int)
   Seen(tab: String, count: Int)
 }
@@ -37,34 +37,6 @@ pub type Change {
 pub type Refusal =
   Nil
 
-pub fn signals() -> Codec(Signal) {
-  Codec(
-    encode: fn(signal) {
-      case signal {
-        Arrive(tab, amount) -> "arrive|" <> tab <> "|" <> int.to_string(amount)
-        Seen(tab, count) -> "seen|" <> tab <> "|" <> int.to_string(count)
-      }
-    },
-    decode: fn(text) {
-      case string.split(text, "|") {
-        ["arrive", tab, n] -> number(n, fn(n) { Arrive(tab, n) })
-        ["seen", tab, n] -> number(n, fn(n) { Seen(tab, n) })
-        _ -> Error(DecodeError("not a signal: " <> text))
-      }
-    },
-  )
-}
-
-fn number(
-  text: String,
-  make: fn(Int) -> Signal,
-) -> Result(Signal, contract.DecodeError) {
-  case int.parse(text) {
-    Ok(n) -> Ok(make(n))
-    Error(Nil) -> Error(DecodeError("not a number: " <> text))
-  }
-}
-
 pub fn initial() -> State {
   State(counted: 0, passed: [], waiting: [])
 }
@@ -72,9 +44,9 @@ pub fn initial() -> State {
 pub fn react(
   state: State,
   _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  case signal {
+  heard: Heard,
+) -> Reaction(Change, canton.NoTimer) {
+  case heard {
     // Not counted yet: it waits in the state for the count.
     Arrive(_, amount) if state.counted == 0 -> Reaction([Waited(amount)], [])
     Arrive(_, amount) -> Reaction([Passed(amount)], [])
@@ -105,14 +77,10 @@ pub fn definition(
   source: String,
   counter_name: String,
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
-  canton.listener(
-    named: contract.name(name),
-    react:,
-    evolve:,
-    storage:,
-    signals: signals(),
-    hears: [
+) -> canton.Defined(State, Change, Command, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve:)
+  |> canton.hears(
+    [
       canton.on_fact(
         tabs.added(source),
         from: canton.FromBeginning,
@@ -130,5 +98,6 @@ pub fn definition(
         },
       ),
     ],
+    react:,
   )
 }

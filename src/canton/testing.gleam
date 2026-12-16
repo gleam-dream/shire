@@ -1,7 +1,7 @@
 //// Checks for what an author writes against the library: today, a
-//// storage against its decider.
+//// storage against the rules it stores.
 
-import canton.{type Decider, type Decision, Accept, Owe, Refuse}
+import canton.{type Decision, Accept, Owe, Refuse}
 import canton/backend.{type Backend, type TurnFailure, Commit, Noted, Rollback}
 import canton/contract.{type Name, type Partition}
 import canton/storage.{type LoadError, type SaveError, type Storage}
@@ -12,10 +12,11 @@ import gleam/list
 import gleam/option.{None}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
 
-/// Where a storage first disagreed with its decider. Commands are counted
+/// Where a storage first disagreed with its rules. Commands are counted
 /// from 1, in the order given; `after: 0` is before any command.
-pub type Mismatch(state, command, signal, change, refusal) {
+pub type Mismatch(state, command, timer, change, refusal) {
   /// After the first `after` commands, `load` of the whole partition gave
   /// `loaded`, where the fold of `evolve` over the accepted changes gives
   /// `expected`.
@@ -26,8 +27,8 @@ pub type Mismatch(state, command, signal, change, refusal) {
   DecidesOtherwise(
     at: Int,
     command: command,
-    loaded: Decision(signal, change, refusal),
-    expected: Decision(signal, change, refusal),
+    loaded: Decision(change, timer, refusal),
+    expected: Decision(change, timer, refusal),
   )
   /// The `at`th command's load (`0`: a load of the whole partition before
   /// any command) failed.
@@ -38,7 +39,7 @@ pub type Mismatch(state, command, signal, change, refusal) {
   TurnBroke(at: Int, failure: TurnFailure)
 }
 
-/// Whether `storage` keeps what `decider` decides: on `backend`, in
+/// Whether `storage` keeps what `decide` decides and `evolve` folds: on `backend`, in
 /// `partition` of `context`, which must hold nothing yet, each command of
 /// `commands` runs in a turn of its own, as the library runs it: `load`
 /// for the command, `decide` at the backend's time, and `save` of the
@@ -50,13 +51,15 @@ pub type Mismatch(state, command, signal, change, refusal) {
 /// the answer.
 pub fn storage_conforms(
   storage storage: Storage(state, command, change),
-  decider decider: Decider(state, command, signal, change, refusal),
+  decide decide: fn(state, Timestamp, command) ->
+    Decision(change, timer, refusal),
+  evolve evolve: fn(state, change) -> state,
   initial initial: state,
   commands commands: List(command),
   on backend: Backend,
   context context: Name,
   partition partition: Partition,
-) -> Result(Nil, Mismatch(state, command, signal, change, refusal)) {
+) -> Result(Nil, Mismatch(state, command, timer, change, refusal)) {
   let whole = fn(after, expected) {
     let loaded =
       backend.query(context, partition, fn(native) {
@@ -80,7 +83,8 @@ pub fn storage_conforms(
     let #(at, command) = step
     use after <- result.try(one(
       storage,
-      decider,
+      decide,
+      evolve,
       backend,
       context,
       partition,
@@ -97,14 +101,15 @@ pub fn storage_conforms(
 /// The `at`th command, in a turn of its own: the state after it.
 fn one(
   storage: Storage(state, command, change),
-  decider: Decider(state, command, signal, change, refusal),
+  decide: fn(state, Timestamp, command) -> Decision(change, timer, refusal),
+  evolve: fn(state, change) -> state,
   backend: Backend,
   context: Name,
   partition: Partition,
   at: Int,
   command: command,
   expected: state,
-) -> Result(state, Mismatch(state, command, signal, change, refusal)) {
+) -> Result(state, Mismatch(state, command, timer, change, refusal)) {
   let now = backend.now()
   let id = contract.id("canton/testing " <> int.to_string(at))
   let entry = backend.Entry(id:, guard: backend.Unguarded)
@@ -114,8 +119,8 @@ fn one(
       let #(ending, outcome) = case storage.load(turn, storage.For(command)) {
         Error(error) -> #(Rollback, Error(LoadBroke(at:, error:)))
         Ok(loaded) -> {
-          let decided = decider.decide(loaded, now, command)
-          let wanted = decider.decide(expected, now, command)
+          let decided = decide(loaded, now, command)
+          let wanted = decide(expected, now, command)
           case decided == wanted, decided {
             False, _ -> #(
               Rollback,
@@ -133,7 +138,7 @@ fn one(
                   storage.Changed(
                     before: loaded,
                     changes:,
-                    after: list.fold(changes, loaded, decider.evolve),
+                    after: list.fold(changes, loaded, evolve),
                   ),
                 )
               {
@@ -151,7 +156,7 @@ fn one(
                     owes: None,
                     settled: [],
                   ),
-                  Ok(list.fold(changes, expected, decider.evolve)),
+                  Ok(list.fold(changes, expected, evolve)),
                 )
               }
             True, Refuse(_) -> #(Rollback, Ok(expected))

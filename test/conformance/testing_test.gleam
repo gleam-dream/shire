@@ -31,7 +31,8 @@ pub fn conforms(
 ) {
   testing.storage_conforms(
     storage:,
-    decider: tabs.decider(),
+    decide: tabs.decide,
+    evolve: tabs.evolve,
     initial: tabs.initial(),
     commands: commands(),
     on: backend,

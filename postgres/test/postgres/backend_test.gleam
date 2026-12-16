@@ -18,7 +18,7 @@ import conformance/support/origin.{type Origin}
 import conformance/support/picky
 import conformance/support/reads
 import conformance/support/tabs.{
-  type Change, type Command, type Refusal, type Signal, type Tab, Tab,
+  type Change, type Command, type Refusal, type Tab, type Timer, Tab,
 }
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -70,7 +70,7 @@ fn document() -> Storage(Tab, Command, Change) {
 fn tabs_on(
   backend: Backend,
   storage: Storage(Tab, Command, Change),
-) -> Context(Tab, Command, Signal, Nil, Refusal, Origin) {
+) -> Context(Tab, Command, Timer, Nil, Refusal, Origin) {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> with_ledger
@@ -340,7 +340,7 @@ fn tabs_and_ledger(
   pool: pog.Connection,
 ) -> #(
   system.System(Origin),
-  Context(Tab, Command, Signal, Nil, Refusal, Origin),
+  Context(Tab, Command, Timer, Nil, Refusal, Origin),
   postgres.Schema,
 ) {
   let ledger_schema = installed(pool, "ledger")

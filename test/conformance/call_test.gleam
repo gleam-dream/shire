@@ -73,7 +73,7 @@ type World {
     handle: system.Handle(
       notices.State,
       notices.Command,
-      notices.Signal,
+      canton.NoTimer,
       Nil,
       notices.Refusal,
     ),
@@ -83,7 +83,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
-      notices.Signal,
+      canton.NoTimer,
       Nil,
       notices.Refusal,
       Origin,

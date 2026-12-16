@@ -3,11 +3,9 @@
 //// keeps, per meter, the sum heard from each, and how many it heard.
 
 import canton.{Reaction}
-import canton/contract.{type Codec, Codec, DecodeError}
+import canton/contract
 import canton/storage.{type Storage}
 import conformance/support/meter
-import gleam/int
-import gleam/string
 
 pub type State {
   State(east: Int, west: Int, heard: Int)
@@ -18,13 +16,13 @@ pub type Command =
   canton.NoCommand
 
 /// A reading heard from one of the two meters.
-pub type Signal {
+pub type Reading {
   FromEast(tab: String, amount: Int)
   FromWest(tab: String, amount: Int)
 }
 
 pub type Change {
-  Heard(signal: Signal)
+  Heard(reading: Reading)
 }
 
 /// The projection refuses nothing: it has no command.
@@ -33,28 +31,6 @@ pub type Refusal =
 
 pub fn initial() -> State {
   State(0, 0, 0)
-}
-
-pub fn signals() -> Codec(Signal) {
-  Codec(
-    encode: fn(signal) {
-      case signal {
-        FromEast(tab, amount) -> "east|" <> tab <> "|" <> int.to_string(amount)
-        FromWest(tab, amount) -> "west|" <> tab <> "|" <> int.to_string(amount)
-      }
-    },
-    decode: fn(text) {
-      case string.split(text, "|") {
-        [from, tab, amount] ->
-          case from, int.parse(amount) {
-            "east", Ok(amount) -> Ok(FromEast(tab, amount))
-            "west", Ok(amount) -> Ok(FromWest(tab, amount))
-            _, _ -> Error(DecodeError("not a signal: " <> text))
-          }
-        _ -> Error(DecodeError("not a signal: " <> text))
-      }
-    },
-  )
 }
 
 pub fn evolve(state: State, change: Change) -> State {
@@ -69,21 +45,17 @@ pub fn evolve(state: State, change: Change) -> State {
 fn react(
   _state: State,
   _at,
-  signal: Signal,
-) -> canton.Reaction(Signal, Change) {
-  Reaction([Heard(signal)], [])
+  reading: Reading,
+) -> canton.Reaction(Change, canton.NoTimer) {
+  Reaction([Heard(reading)], [])
 }
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
-  canton.listener(
-    named: contract.name("projection"),
-    react:,
-    evolve:,
-    storage:,
-    signals: signals(),
-    hears: [
+) -> canton.Defined(State, Change, Command, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name("projection"), storage:, evolve:)
+  |> canton.hears(
+    [
       canton.on_fact(
         meter.moved("east"),
         from: canton.FromBeginning,
@@ -101,5 +73,6 @@ pub fn definition(
         },
       ),
     ],
+    react:,
   )
 }

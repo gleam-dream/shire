@@ -5,7 +5,7 @@
 //// once continues its chain. An outside call's result begins a new chain,
 //// however it came; an ask's answer is one deeper than the ask.
 
-import canton.{Accept, Decider, Reaction}
+import canton.{Accept, Reaction}
 import canton/contract.{type Inbox}
 import canton/memory
 import canton/system.{type Context, type System, Options}
@@ -46,27 +46,22 @@ fn player(
   rig: Rig,
   name: String,
   other: String,
-) -> canton.Defined(List(Int), _, Stroke, Int, Nil, Nil) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(_, at, stroke) {
-        case stroke {
-          Volley(0) -> Accept([0], [])
-          Volley(n) -> Accept([n], [canton.tell(court(other), Volley(n - 1))])
-          Spin -> Accept([0], [canton.arm(at:, signal: 1)])
-        }
-      },
-      react: fn(_, at, spun) {
-        Reaction([spun], [canton.arm(at:, signal: spun + 1)])
-      },
-      evolve: fn(taken, stroke) { list.append(taken, [stroke]) },
-    ),
+) -> canton.Defined(List(Int), Int, Stroke, Int, Nil, Nil) {
+  canton.context(
+    named: contract.name(name),
     storage: rig.storage(rig, []),
-    accepts: court(name),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [],
+    evolve: fn(taken, stroke) { list.append(taken, [stroke]) },
   )
+  |> canton.accepts(court(name), decide: fn(_, at, stroke) {
+    case stroke {
+      Volley(0) -> Accept([0], [])
+      Volley(n) -> Accept([n], [canton.tell(court(other), Volley(n - 1))])
+      Spin -> Accept([0], [canton.arm(at:, timer: 1)])
+    }
+  })
+  |> canton.timers(codec: codecs.term(), fire: fn(_, at, spun) {
+    Reaction([spun], [canton.arm(at:, timer: spun + 1)])
+  })
 }
 
 type Players {
@@ -240,18 +235,18 @@ fn oracle_inbox() -> Inbox(Int, Int, Nil) {
   |> contract.answering(codecs.term())
 }
 
-fn oracle(rig: Rig) -> canton.Defined(List(Int), _, Int, Nil, Int, Nil) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(_, _, n) { Accept([n], []) },
-      react: canton.no_reaction,
-      evolve: fn(asked, n) { list.append(asked, [n]) },
-    ),
+fn oracle(
+  rig: Rig,
+) -> canton.Defined(List(Int), Int, Int, canton.NoTimer, Int, Nil) {
+  canton.context(
+    named: contract.name("oracle"),
     storage: rig.storage(rig, []),
-    accepts: oracle_inbox(),
-    signals: codecs.term(),
+    evolve: fn(asked, n) { list.append(asked, [n]) },
+  )
+  |> canton.accepts_answering(
+    oracle_inbox(),
+    decide: fn(_, _, n) { Accept([n], []) },
     answer: fn(n, _, _) { n },
-    hears: [],
   )
 }
 
@@ -274,31 +269,22 @@ fn courier_inbox() -> Inbox(Errand, Nil, Nil) {
 
 /// A courier keeps the rounds stamped, and the negative numbers the oracle
 /// told it while it asks for ever.
-fn courier(rig: Rig) -> canton.Defined(List(Int), _, Errand, Heard, Nil, Nil) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(_, _, errand) {
-        case errand {
-          Rounds(n) -> Accept([], [canton.ask(oracle_inbox(), n)])
-          Endless -> Accept([], [canton.ask(oracle_inbox(), -1)])
-        }
-      },
-      react: fn(_, _, heard) {
-        case heard {
-          Told(n) if n < 0 -> Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
-          Told(n) -> Reaction([], [canton.call(stamp(), n)])
-          Stamped(n) if n > 1 ->
-            Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
-          Stamped(n) -> Reaction([n], [])
-        }
-      },
-      evolve: fn(kept, n) { list.append(kept, [n]) },
-    ),
+fn courier(
+  rig: Rig,
+) -> canton.Defined(List(Int), Int, Errand, canton.NoTimer, Nil, Nil) {
+  canton.context(
+    named: contract.name("courier"),
     storage: rig.storage(rig, []),
-    accepts: courier_inbox(),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [
+    evolve: fn(kept, n) { list.append(kept, [n]) },
+  )
+  |> canton.accepts(courier_inbox(), decide: fn(_, _, errand) {
+    case errand {
+      Rounds(n) -> Accept([], [canton.ask(oracle_inbox(), n)])
+      Endless -> Accept([], [canton.ask(oracle_inbox(), -1)])
+    }
+  })
+  |> canton.hears(
+    [
       canton.on_answer(oracle_inbox(), fn(asked, came) {
         case came {
           contract.Answered(n) -> Told(n)
@@ -307,13 +293,21 @@ fn courier(rig: Rig) -> canton.Defined(List(Int), _, Errand, Heard, Nil, Nil) {
       }),
       canton.on_result(stamp(), fn(n, _) { Stamped(n) }),
     ],
+    react: fn(_, _, heard) {
+      case heard {
+        Told(n) if n < 0 -> Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
+        Told(n) -> Reaction([], [canton.call(stamp(), n)])
+        Stamped(n) if n > 1 -> Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
+        Stamped(n) -> Reaction([n], [])
+      }
+    },
   )
 }
 
 type Couriers {
   Couriers(
     system: System(Origin),
-    courier: Context(List(Int), Errand, Heard, Nil, Nil, Origin),
+    courier: Context(List(Int), Errand, canton.NoTimer, Nil, Nil, Origin),
   )
 }
 

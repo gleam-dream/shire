@@ -34,7 +34,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
-      holds.Signal,
+      holds.Timer,
       holds.Answer,
       holds.Refusal,
       Origin,

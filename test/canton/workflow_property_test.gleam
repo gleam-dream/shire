@@ -93,7 +93,7 @@ fn decide(
         Error(Nil), _ -> Ok(workflow.Stay([]))
         Ok(_), Disarm(_) -> Ok(workflow.Stay([canton.disarm(Timeout(wait))]))
         Ok(_), _ ->
-          Ok(workflow.Stay([canton.arm(at: minute(99), signal: Timeout(wait))]))
+          Ok(workflow.Stay([canton.arm(at: minute(99), timer: Timeout(wait))]))
       }
     Finish -> Ok(Rest(State(..moved, waits: []), []))
     Reject -> Error("rejected")

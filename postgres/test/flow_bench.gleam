@@ -20,7 +20,7 @@
 //// and the machine's load. Run one at a time, and not beside the chaos
 //// run, which terminates connections.
 
-import canton.{Accept, Applied, Decider, Reaction}
+import canton.{Accept, Applied, Reaction}
 import canton/backend
 import canton/contract.{type Name}
 import canton/driver
@@ -449,47 +449,42 @@ fn counted() {
 /// A counter on `name` that, when `announces`, announces each count, and
 /// when `arms` > 0, arms a timer that many seconds on.
 fn source(store, announces: Bool) {
-  let decider =
-    Decider(
-      decide: fn(_, at, c: #(String, Int)) {
-        Accept([1], case announces, c.1 {
-          _, n if n < 0 -> [
-            canton.arm(at: timestamp.add(at, duration.seconds(-n)), signal: #(
-              c.0,
-              0,
-            )),
-          ]
-          True, _ -> [canton.announce(counted(), c)]
-          False, _ -> []
-        })
-      },
-      react: fn(_, _, _) { Reaction([1], []) },
-      evolve: fn(n, by) { n + by },
-    )
-  canton.from_decider(
-    decider:,
+  canton.context(
+    named: contract.name("src"),
     storage: store(),
-    accepts: counter_inbox(contract.name("src")),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [],
+    evolve: fn(n, by) { n + by },
   )
+  |> canton.accepts(
+    counter_inbox(contract.name("src")),
+    decide: fn(_, at, c: #(String, Int)) {
+      Accept([1], case announces, c.1 {
+        _, n if n < 0 -> [
+          canton.arm(at: timestamp.add(at, duration.seconds(-n)), timer: #(
+            c.0,
+            0,
+          )),
+        ]
+        True, _ -> [canton.announce(counted(), c)]
+        False, _ -> []
+      })
+    },
+  )
+  |> canton.timers(codec: codecs.term(), fire: fn(_, _, _: #(String, Int)) {
+    Reaction([1], [])
+  })
 }
 
 fn listener(name: String, store) {
-  let decider =
-    Decider(
-      decide: fn(_, _, _) { Accept([1], []) },
-      react: fn(_, _, _) { Reaction([1], []) },
-      evolve: fn(n, by) { n + by },
-    )
-  canton.from_decider(
-    decider:,
+  canton.context(
+    named: contract.name(name),
     storage: store(),
-    accepts: counter_inbox(contract.name(name)),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [
+    evolve: fn(n, by) { n + by },
+  )
+  |> canton.accepts(counter_inbox(contract.name(name)), decide: fn(_, _, _) {
+    Accept([1], [])
+  })
+  |> canton.hears(
+    [
       canton.on_fact(
         counted(),
         from: canton.FromBeginning,
@@ -499,6 +494,7 @@ fn listener(name: String, store) {
         },
       ),
     ],
+    react: fn(_, _, _) { Reaction([1], []) },
   )
 }
 

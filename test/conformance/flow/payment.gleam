@@ -5,7 +5,7 @@
 //// ones until it is honoured again. Captured money is given back only by
 //// a refund.
 
-import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
+import canton.{type Decision, type Reaction, Accept, Reaction, Refuse}
 import canton/contract.{type Inbox, type Name, type Topic}
 import canton/storage.{type Storage}
 import conformance/support/codecs
@@ -43,7 +43,7 @@ pub type Command {
   HonourMethod(customer: String)
 }
 
-pub type Signal {
+pub type Timer {
   /// The charge's time is up (its timer).
   Expire(customer: String, order: String)
 }
@@ -96,22 +96,12 @@ pub fn charge_of(state: State, order: String) -> Result(Charge, Nil) {
   list.find(state.charges, fn(charge) { charge.order == order })
 }
 
-pub fn decider(
-  hold_for: Duration,
-) -> canton.Decider(State, Command, Signal, Change, Refusal) {
-  Decider(
-    decide: fn(state, at, command) { decide(hold_for, state, at, command) },
-    react:,
-    evolve:,
-  )
-}
-
 fn decide(
   hold_for: Duration,
   state: State,
   at: Timestamp,
   command: Command,
-) -> Decision(Signal, Change, Refusal) {
+) -> Decision(Change, Timer, Refusal) {
   case command {
     Place(customer, order, amount) ->
       case charge_of(state, order), state.declined {
@@ -121,7 +111,7 @@ fn decide(
           Accept([Placed(order, amount)], [
             canton.arm(
               at: timestamp.add(at, hold_for),
-              signal: Expire(customer, order),
+              timer: Expire(customer, order),
             ),
           ])
       }
@@ -184,12 +174,8 @@ fn decide(
   }
 }
 
-fn react(
-  state: State,
-  _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  let Expire(customer, order) = signal
+fn fire(state: State, _at: Timestamp, timer: Timer) -> Reaction(Change, Timer) {
+  let Expire(customer, order) = timer
   case charge_of(state, order) {
     Ok(Charge(status: Held, ..)) ->
       Reaction([Became(order, Expired)], [
@@ -223,15 +209,12 @@ pub fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   hold_for: Duration,
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: decider(hold_for),
-    storage:,
-    accepts: inbox(),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [],
-  )
+) -> canton.Defined(State, Change, Command, Timer, Nil, Refusal) {
+  canton.context(named: name(), storage:, evolve:)
+  |> canton.accepts(inbox(), decide: fn(state, at, command) {
+    decide(hold_for, state, at, command)
+  })
+  |> canton.timers(codec: codecs.term(), fire:)
 }
 
 pub fn describe(refusal: Refusal) -> String {

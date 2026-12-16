@@ -7,6 +7,7 @@
 //// see them in another order. Each order asks for a hold on an account of
 //// its own, so no holds partition hears two orders.
 
+import canton
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System}
@@ -50,18 +51,11 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    tabs: Context(
-      tabs.Tab,
-      tabs.Command,
-      tabs.Signal,
-      Nil,
-      tabs.Refusal,
-      Origin,
-    ),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
     counter: Context(
       counter.State,
       counter.Command,
-      counter.Signal,
+      counter.Timer,
       Nil,
       counter.Refusal,
       Origin,
@@ -69,7 +63,7 @@ type World {
     gate: Context(
       gate.State,
       gate.Command,
-      gate.Signal,
+      canton.NoTimer,
       Nil,
       gate.Refusal,
       Origin,
@@ -77,16 +71,23 @@ type World {
     picky: Context(
       List(Int),
       picky.Command,
-      picky.Signal,
+      canton.NoTimer,
       Nil,
       picky.Refusal,
       Origin,
     ),
-    ledger: Context(List(String), String, Nil, Nil, ledger.Refusal, Origin),
+    ledger: Context(
+      List(String),
+      String,
+      canton.NoTimer,
+      Nil,
+      ledger.Refusal,
+      Origin,
+    ),
     orders: Context(
       orders.State,
       orders.Command,
-      orders.Signal,
+      orders.Timer,
       Nil,
       orders.Refusal,
       Origin,
@@ -94,7 +95,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
-      holds.Signal,
+      holds.Timer,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -102,7 +103,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
-      notices.Signal,
+      canton.NoTimer,
       Nil,
       notices.Refusal,
       Origin,

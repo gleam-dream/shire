@@ -4,7 +4,7 @@
 //// read: every read finds the timer where the state says, the count of
 //// turns the state's, and a later read is never older.
 
-import canton.{Accept, Applied, Decider}
+import canton.{Accept, Applied}
 import canton/contract.{type Codec, Codec, DecodeError}
 import canton/memory
 import canton/system.{type Snapshot, Armed, Snapshot}
@@ -24,38 +24,38 @@ fn hours(n: Int) -> Timestamp {
   timestamp.add(t0(), duration.hours(n))
 }
 
-type Signal {
+type Timer {
   Due
 }
 
-fn signals() -> Codec(Signal) {
+fn timers() -> Codec(Timer) {
   Codec(encode: fn(_) { "due" }, decode: fn(text) {
     case text {
       "due" -> Ok(Due)
-      _ -> Error(DecodeError("not a signal: " <> text))
+      _ -> Error(DecodeError("not a timer: " <> text))
     }
   })
 }
 
-fn definition(storage) -> canton.Defined(Int, _, Nil, Signal, Nil, Nil) {
-  canton.from_decider(
-    decider: Decider(
-      decide: fn(pushed, _at, _) {
-        Accept([Nil], [canton.arm(at: hours(pushed + 1), signal: Due)])
-      },
-      react: canton.no_reaction,
-      evolve: fn(pushed, _) { pushed + 1 },
-    ),
+fn definition(storage) -> canton.Defined(Int, Nil, Nil, Timer, Nil, Nil) {
+  canton.context(
+    named: contract.name("pushes"),
     storage:,
-    accepts: contract.inbox(
+    evolve: fn(pushed, _) { pushed + 1 },
+  )
+  |> canton.accepts(
+    contract.inbox(
       of: contract.name("pushes"),
       commands: contract.nothing(),
       key: fn(_) { contract.partition("one") },
     ),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [],
+    decide: fn(pushed, _at, _) {
+      Accept([Nil], [canton.arm(at: hours(pushed + 1), timer: Due)])
+    },
   )
+  |> canton.timers(codec: timers(), fire: fn(_, _, _) {
+    canton.Reaction([], [])
+  })
 }
 
 pub fn a_partition_never_reads_as_nothing_happened_test() {
@@ -103,7 +103,7 @@ pub fn the_one_read_agrees_with_itself_under_concurrent_turns_test() {
   })
   // Each read is of one moment: the timer is where the state puts it, and
   // the state counts the turns.
-  list.each(reads, fn(read: Snapshot(Int, Signal)) {
+  list.each(reads, fn(read: Snapshot(Int, Timer)) {
     case read.state {
       0 -> {
         assert read.armed == []
@@ -131,8 +131,8 @@ fn send_until_applied(pushes, id: String) -> Nil {
 fn read_until(
   pushes,
   all: Int,
-  reads: List(Snapshot(Int, Signal)),
-) -> List(Snapshot(Int, Signal)) {
+  reads: List(Snapshot(Int, Timer)),
+) -> List(Snapshot(Int, Timer)) {
   let assert Ok(read) = system.read(pushes, contract.partition("one"))
   let reads = [read, ..reads]
   case read.state >= all {

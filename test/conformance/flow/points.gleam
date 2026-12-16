@@ -7,7 +7,6 @@ import canton/contract.{type Name}
 import canton/storage.{type Storage}
 import conformance/flow/ledger
 import conformance/flow/order
-import conformance/support/codecs
 import gleam/dict.{type Dict}
 import gleam/time/timestamp.{type Timestamp}
 
@@ -19,7 +18,8 @@ pub type State {
 pub type Command =
   canton.NoCommand
 
-pub type Signal {
+/// What is heard: an order issued.
+pub type Heard {
   Award(customer: String, order: String, amount: Int)
 }
 
@@ -42,9 +42,9 @@ pub fn total(state: State) -> Int {
 fn react(
   state: State,
   _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  let Award(_, order, amount) = signal
+  heard: Heard,
+) -> Reaction(Change, canton.NoTimer) {
+  let Award(_, order, amount) = heard
   case dict.get(state.by_order, order) {
     Error(Nil) -> Reaction([Awarded(order, amount)], [])
     Ok(was) if was == amount -> Reaction([], [])
@@ -59,14 +59,10 @@ fn evolve(state: State, change: Change) -> State {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Nil, Nil) {
-  canton.listener(
-    named: name(),
-    react:,
-    evolve:,
-    storage:,
-    signals: codecs.term(),
-    hears: [
+) -> canton.Defined(State, Change, Command, canton.NoTimer, Nil, Nil) {
+  canton.context(named: name(), storage:, evolve:)
+  |> canton.hears(
+    [
       canton.on_fact(
         order.issued(),
         from: canton.FromBeginning,
@@ -81,5 +77,6 @@ pub fn definition(
         },
       ),
     ],
+    react:,
   )
 }

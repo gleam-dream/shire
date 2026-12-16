@@ -2,6 +2,7 @@
 //// checks: each reads the states of the contexts it is about (and one,
 //// the outside issuer's record) and names what is wrong, and where.
 
+import canton
 import canton/contract.{type Partition}
 import canton/system.{type Context, type Invariant}
 import canton/workflow.{type Run}
@@ -42,7 +43,7 @@ pub type Scope {
     numbers: Context(
       numbers.State,
       numbers.Command,
-      Nil,
+      canton.NoTimer,
       numbers.Answer,
       numbers.Refusal,
       Origin,
@@ -50,7 +51,7 @@ pub type Scope {
     credit: Context(
       credit.State,
       credit.Command,
-      credit.Signal,
+      credit.Timer,
       Nil,
       credit.Refusal,
       Origin,
@@ -58,7 +59,7 @@ pub type Scope {
     payment: Context(
       payment.State,
       payment.Command,
-      payment.Signal,
+      payment.Timer,
       Nil,
       payment.Refusal,
       Origin,
@@ -66,7 +67,7 @@ pub type Scope {
     ledger: Context(
       ledger.State,
       ledger.Command,
-      ledger.Signal,
+      canton.NoTimer,
       Nil,
       Nil,
       Origin,
@@ -80,7 +81,7 @@ pub type Scope {
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, points.Signal, Nil, Nil, Origin),
+      Context(points.State, points.Command, canton.NoTimer, Nil, Nil, Origin),
     ),
   )
 }

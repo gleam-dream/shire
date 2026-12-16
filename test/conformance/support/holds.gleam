@@ -4,7 +4,7 @@
 //// a hold answers what was placed, and an over-limit hold is refused with
 //// what is available.
 
-import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
+import canton.{type Decision, type Reaction, Accept, Reaction, Refuse}
 import canton/contract.{
   type Codec, type Inbox, type Name, type Topic, Codec, DecodeError,
 }
@@ -32,7 +32,7 @@ pub type Command {
 }
 
 /// A hold's own expiry coming due.
-pub type Signal {
+pub type Timer {
   Lapse(hold: String)
 }
 
@@ -138,16 +138,13 @@ pub fn refusals() -> Codec(Refusal) {
   )
 }
 
-pub fn signals() -> Codec(Signal) {
-  Codec(
-    encode: fn(signal: Signal) { "lapse|" <> signal.hold },
-    decode: fn(text) {
-      case text {
-        "lapse|" <> hold -> Ok(Lapse(hold))
-        _ -> Error(DecodeError("not a signal: " <> text))
-      }
-    },
-  )
+pub fn timers() -> Codec(Timer) {
+  Codec(encode: fn(timer: Timer) { "lapse|" <> timer.hold }, decode: fn(text) {
+    case text {
+      "lapse|" <> hold -> Ok(Lapse(hold))
+      _ -> Error(DecodeError("not a timer: " <> text))
+    }
+  })
 }
 
 fn text() -> Codec(String) {
@@ -171,15 +168,11 @@ pub fn initial() -> State {
   State(0, dict.new())
 }
 
-pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
-  Decider(decide:, react:, evolve:)
-}
-
 pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Decision(Signal, Change, Refusal) {
+) -> Decision(Change, Timer, Refusal) {
   case command {
     SetLimit(_, limit) -> Accept([LimitSet(limit)], [])
     // An account nobody can hold on: every turn on it crashes, until a
@@ -192,7 +185,7 @@ pub fn decide(
           Accept([Placed(hold, amount)], [
             canton.arm(
               at: timestamp.add(at, duration.minutes(30)),
-              signal: Lapse(hold),
+              timer: Lapse(hold),
             ),
           ])
       }
@@ -208,12 +201,12 @@ pub fn decide(
   }
 }
 
-pub fn react(
+pub fn fire(
   state: State,
   _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  let Lapse(hold) = signal
+  timer: Timer,
+) -> Reaction(Change, Timer) {
+  let Lapse(hold) = timer
   let #(changes, effects) = ended(state, hold)
   Reaction(changes, effects)
 }
@@ -223,7 +216,7 @@ pub fn react(
 fn ended(
   state: State,
   hold: String,
-) -> #(List(Change), List(canton.Effect(Signal))) {
+) -> #(List(Change), List(canton.Effect(Timer))) {
   case dict.get(state.holds, hold) {
     Ok(Held(_)) -> #([Ended(hold)], [canton.announce(hold_ended(), hold)])
     _ -> #([], [])
@@ -264,13 +257,8 @@ pub fn answer(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Defined(State, _, Command, Signal, Answer, Refusal) {
-  canton.from_decider(
-    decider: decider(),
-    storage:,
-    accepts: inbox(),
-    signals: signals(),
-    answer:,
-    hears: [],
-  )
+) -> canton.Defined(State, Change, Command, Timer, Answer, Refusal) {
+  canton.context(named: contract.name("holds"), storage:, evolve:)
+  |> canton.accepts_answering(inbox(), decide:, answer:)
+  |> canton.timers(codec: timers(), fire:)
 }

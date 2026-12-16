@@ -45,25 +45,25 @@ pub type Handles {
     numbers: Handle(
       numbers.State,
       numbers.Command,
-      Nil,
+      canton.NoTimer,
       numbers.Answer,
       numbers.Refusal,
     ),
     credit: Handle(
       credit.State,
       credit.Command,
-      credit.Signal,
+      credit.Timer,
       Nil,
       credit.Refusal,
     ),
     payment: Handle(
       payment.State,
       payment.Command,
-      payment.Signal,
+      payment.Timer,
       Nil,
       payment.Refusal,
     ),
-    ledger: Handle(ledger.State, ledger.Command, ledger.Signal, Nil, Nil),
+    ledger: Handle(ledger.State, ledger.Command, canton.NoTimer, Nil, Nil),
     notifier: Handle(
       Run(notifier.State, notifier.Timer),
       notifier.Command,
@@ -72,7 +72,7 @@ pub type Handles {
       notifier.Refusal,
     ),
     points: Option(
-      Handle(points.State, points.Command, points.Signal, Nil, Nil),
+      Handle(points.State, points.Command, canton.NoTimer, Nil, Nil),
     ),
   )
 }
@@ -91,7 +91,7 @@ pub type App {
     numbers: Context(
       numbers.State,
       numbers.Command,
-      Nil,
+      canton.NoTimer,
       numbers.Answer,
       numbers.Refusal,
       Origin,
@@ -99,7 +99,7 @@ pub type App {
     credit: Context(
       credit.State,
       credit.Command,
-      credit.Signal,
+      credit.Timer,
       Nil,
       credit.Refusal,
       Origin,
@@ -107,7 +107,7 @@ pub type App {
     payment: Context(
       payment.State,
       payment.Command,
-      payment.Signal,
+      payment.Timer,
       Nil,
       payment.Refusal,
       Origin,
@@ -115,7 +115,7 @@ pub type App {
     ledger: Context(
       ledger.State,
       ledger.Command,
-      ledger.Signal,
+      canton.NoTimer,
       Nil,
       Nil,
       Origin,
@@ -129,7 +129,7 @@ pub type App {
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, points.Signal, Nil, Nil, Origin),
+      Context(points.State, points.Command, canton.NoTimer, Nil, Nil, Origin),
     ),
   )
 }

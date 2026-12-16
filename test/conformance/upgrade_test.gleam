@@ -7,10 +7,10 @@
 ////
 //// A command's identity is its value, not its text: a command sent again
 //// under its id, and a timer armed or disarmed, are matched by what the
-//// codec reads (of commands, or of signals), so a format that writes an
+//// codec reads (of commands, or of timers), so a format that writes an
 //// existing value anew changes neither.
 
-import canton.{Accept, Decider, Reaction, Undecodable}
+import canton.{Accept, Reaction, Undecodable}
 import canton/backend.{type Backend}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/memory
@@ -47,9 +47,8 @@ type Command {
   Stop(n: Int)
 }
 
-/// The receiver's own: a fact it hears, and its timer firing (`Ring`).
-type Signal {
-  Heard(n: Int)
+/// The receiver's timer (`Ring`). What it hears is the number sent.
+type Timer {
   Ring(n: Int)
 }
 
@@ -99,12 +98,10 @@ fn commands(format: Format) -> Codec(Command) {
   })
 }
 
-fn signals(format: Format) -> Codec(Signal) {
-  words(format, [#("heard", Heard), #("ring", Ring)], fn(signal) {
-    case signal {
-      Heard(n) -> #("heard", n)
-      Ring(n) -> #("ring", n)
-    }
+fn timers(format: Format) -> Codec(Timer) {
+  words(format, [#("ring", Ring)], fn(timer) {
+    let Ring(n) = timer
+    #("ring", n)
   })
 }
 
@@ -170,67 +167,55 @@ fn start(
   kept: Storage(List(String), Command, String),
 ) -> #(
   System(Origin),
-  Context(Int, Int, Nil, Nil, Nil, Origin),
-  Context(List(String), Command, Signal, Nil, Nil, Origin),
+  Context(Int, Int, canton.NoTimer, Nil, Nil, Origin),
+  Context(List(String), Command, Timer, Nil, Nil, Origin),
 ) {
   let sender =
-    canton.from_decider(
-      decider: Decider(
-        decide: fn(_, _, n) {
-          Accept([n], [
-            canton.tell(receiver_inbox(format), Add(n)),
-            canton.announce(sent(format), n),
-          ])
-        },
-        react: canton.no_reaction,
-        evolve: fn(_, n) { n },
-      ),
+    canton.context(
+      named: contract.name("sender"),
       storage: rig.storage(rig, 0),
-      accepts: sender_inbox(),
-      signals: contract.nothing(),
-      answer: canton.no_answer,
-      hears: [],
+      evolve: fn(_, n) { n },
     )
+    |> canton.accepts(sender_inbox(), decide: fn(_, _, n) {
+      Accept([n], [
+        canton.tell(receiver_inbox(format), Add(n)),
+        canton.announce(sent(format), n),
+      ])
+    })
   let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
   let receiver =
-    canton.from_decider(
-      decider: Decider(
-        decide: fn(_, at, command) {
-          case command {
-            Add(n) -> Accept(said("add", n), [])
-            Arm(n) ->
-              Accept(said("arm", n), [
-                canton.arm(
-                  at: timestamp.add(at, duration.minutes(1)),
-                  signal: Ring(n),
-                ),
-              ])
-            Stop(n) -> Accept(said("stop", n), [canton.disarm(Ring(n))])
-          }
-        },
-        react: fn(_, _, signal) {
-          case signal {
-            Heard(n) -> Reaction(said("heard", n), [])
-            Ring(n) -> Reaction(said("ring", n), [])
-          }
-        },
-        evolve: fn(kept, entry) { list.append(kept, [entry]) },
-      ),
+    canton.context(
+      named: contract.name("receiver"),
       storage: kept,
-      accepts: receiver_inbox(format),
-      signals: signals(format),
-      answer: canton.no_answer,
-      hears: [
+      evolve: fn(kept, entry) { list.append(kept, [entry]) },
+    )
+    |> canton.accepts(receiver_inbox(format), decide: fn(_, at, command) {
+      case command {
+        Add(n) -> Accept(said("add", n), [])
+        Arm(n) ->
+          Accept(said("arm", n), [
+            canton.arm(
+              at: timestamp.add(at, duration.minutes(1)),
+              timer: Ring(n),
+            ),
+          ])
+        Stop(n) -> Accept(said("stop", n), [canton.disarm(Ring(n))])
+      }
+    })
+    |> canton.hears(
+      [
         canton.on_fact(
           sent(format),
           from: canton.FromBeginning,
-          as_signals: fn(heard) {
-            let n = heard.fact
-            [#(r(), Heard(n))]
-          },
+          as_signals: fn(heard) { [#(r(), heard.fact)] },
         ),
       ],
+      react: fn(_, _, n) { Reaction(said("heard", n), []) },
     )
+    |> canton.timers(codec: timers(format), fire: fn(_, _, timer) {
+      let Ring(n) = timer
+      Reaction(said("ring", n), [])
+    })
   let #(plan, sender_handle) =
     system.plan(origins: origin.codec()) |> system.add(sender)
   let #(plan, receiver_handle) = system.add(plan, receiver)
@@ -240,7 +225,11 @@ fn start(
   #(started, sender, receiver)
 }
 
-fn send(sender: Context(Int, Int, Nil, Nil, Nil, Origin), id: String, n: Int) {
+fn send(
+  sender: Context(Int, Int, canton.NoTimer, Nil, Nil, Origin),
+  id: String,
+  n: Int,
+) {
   assert system.send(sender, contract.id(id), origin.a_test(), n)
     == canton.Applied(Nil)
 }
@@ -321,7 +310,7 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
 }
 
 fn tell(
-  receiver: Context(List(String), Command, Signal, Nil, Nil, Origin),
+  receiver: Context(List(String), Command, Timer, Nil, Nil, Origin),
   id: String,
   command: Command,
 ) -> canton.Answer(Nil, Nil) {
@@ -435,7 +424,7 @@ pub fn a_timer_the_codec_cannot_read_writes_nothing_test() {
 fn waiting(
   backend: Backend,
   format: Format,
-  kept: Storage(workflow.Run(Nil, Signal), Command, workflow.Moved(Nil, Signal)),
+  kept: Storage(workflow.Run(Nil, Timer), Command, workflow.Moved(Nil, Timer)),
 ) {
   let definition =
     canton.context(
@@ -468,7 +457,7 @@ fn waiting(
       }),
     )
     |> canton.timers(
-      codec: signals(format),
+      codec: timers(format),
       fire: workflow.reacting(fn(_, _, _) { Ok(workflow.Stay([])) }),
     )
   let #(plan, handle) =

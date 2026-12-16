@@ -41,18 +41,11 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(
-      tabs.Tab,
-      tabs.Command,
-      tabs.Signal,
-      Nil,
-      tabs.Refusal,
-      Origin,
-    ),
+    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
     counter: Context(
       counter.State,
       counter.Command,
-      counter.Signal,
+      counter.Timer,
       Nil,
       counter.Refusal,
       Origin,
@@ -60,7 +53,7 @@ type World {
     orders: Context(
       orders.State,
       orders.Command,
-      orders.Signal,
+      orders.Timer,
       Nil,
       orders.Refusal,
       Origin,
@@ -68,7 +61,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
-      holds.Signal,
+      holds.Timer,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -76,7 +69,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
-      notices.Signal,
+      canton.NoTimer,
       Nil,
       notices.Refusal,
       Origin,
@@ -412,7 +405,7 @@ pub fn a_timer_past_due_beyond_the_grace_is_overdue_test() {
     TimerId(
       contract.name("holds"),
       contract.partition("acc"),
-      holds.signals().encode(holds.Lapse("h1")),
+      holds.timers().encode(holds.Lapse("h1")),
       1,
     )
   let due = timestamp.add(t0(), duration.minutes(30))

@@ -34,12 +34,12 @@ type World {
     desk: Context(
       desk.State,
       desk.Command,
-      desk.Signal,
+      desk.Timer,
       desk.Verdict,
       Nil,
       Origin,
     ),
-    clerk: Context(clerk.State, clerk.Command, clerk.Signal, Nil, Nil, Origin),
+    clerk: Context(clerk.State, clerk.Command, canton.NoTimer, Nil, Nil, Origin),
   )
 }
 

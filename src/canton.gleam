@@ -39,24 +39,24 @@ import gleam/time/timestamp.{type Timestamp}
 /// of its turn. None of them performs anything.
 pub type Decider(state, command, signal, change, refusal) {
   Decider(
-    decide: fn(state, Timestamp, command) -> Decision(signal, change, refusal),
-    react: fn(state, Timestamp, signal) -> Reaction(signal, change),
+    decide: fn(state, Timestamp, command) -> Decision(change, signal, refusal),
+    react: fn(state, Timestamp, signal) -> Reaction(change, signal),
     evolve: fn(state, change) -> state,
   )
 }
 
 /// What `decide` answers for one command.
-pub type Decision(signal, change, refusal) {
+pub type Decision(change, timer, refusal) {
   /// The changes to apply and the effects to perform, in one commit, and
   /// the command answered in it.
-  Accept(changes: List(change), effects: List(Effect(signal)))
+  Accept(changes: List(change), effects: List(Effect(timer)))
   /// The changes to apply and the effects to perform, in one commit, and
   /// the command's answer owed: a later turn of the same partition, a
   /// `decide` or a `react`, settles it (`settle`, `settle_all`). The command
   /// is the name of the answer owed; the state keeps what the context needs
   /// to settle it. Owed to nobody when the command was told: it is applied,
   /// and nothing is owed.
-  Owe(changes: List(change), effects: List(Effect(signal)))
+  Owe(changes: List(change), effects: List(Effect(timer)))
   /// A decided "no". Recorded, and sent, when it is owed: to the sender of
   /// a direct command, or to an asker. A told command refused writes
   /// nothing: it is parked, and decided again when a person retries it.
@@ -64,9 +64,9 @@ pub type Decision(signal, change, refusal) {
 }
 
 /// What `react` answers for one signal.
-pub type Reaction(signal, change) {
+pub type Reaction(change, timer) {
   /// Taken: the changes to apply and the effects to perform, in one commit.
-  Reaction(changes: List(change), effects: List(Effect(signal)))
+  Reaction(changes: List(change), effects: List(Effect(timer)))
   /// Not taken: the context cannot take it, `because`. Nothing is written,
   /// and it is parked at once for a person, with no tries and no pauses;
   /// the later lines of its partition wait behind it, for this context.
@@ -78,7 +78,7 @@ pub fn no_reaction(
   _state: state,
   _at: Timestamp,
   _signal: signal,
-) -> Reaction(signal, change) {
+) -> Reaction(change, signal) {
   Reaction([], [])
 }
 
@@ -136,18 +136,19 @@ fn addressed(
   )
 }
 
-/// Fire `signal` in this partition at the instant `at`, by the backend's
-/// clock. A timer is the signal it fires: arming the same signal again
-/// replaces its instant, and two different signals are two timers. An
-/// instant already past fires as soon as the timer is taken.
-pub fn arm(at at: Timestamp, signal signal: signal) -> Effect(signal) {
-  Effect(effect.Arm(at:, timer: signal))
+/// Arm `timer` in this partition to fire at the instant `at`, by the
+/// backend's clock. A timer is its value: arming an equal timer again
+/// replaces its instant, and two different values are two timers. An
+/// instant already past fires as soon as the timer is taken. Only a
+/// context that declared timers of this type (`timers`) can be completed
+/// with this effect.
+pub fn arm(at at: Timestamp, timer timer: timer) -> Effect(timer) {
+  Effect(effect.Arm(at:, timer:))
 }
 
-/// Stop the timer that fires `signal`. Disarming a signal that is not
-/// armed does nothing.
-pub fn disarm(signal: signal) -> Effect(signal) {
-  Effect(effect.Disarm(timer: signal))
+/// Stop `timer`. Disarming a timer that is not armed does nothing.
+pub fn disarm(timer: timer) -> Effect(timer) {
+  Effect(effect.Disarm(timer:))
 }
 
 /// Call the outside. Its result comes back as the signal this context
@@ -263,7 +264,7 @@ pub opaque type Definition(
     storage: Storage(state, command, change),
     evolve: fn(state, change) -> state,
     accepts: Option(Accepting(state, change, command, timer, answer, refusal)),
-    hears: List(rules.Hearing(fn(state, Timestamp) -> Reaction(timer, change))),
+    hears: List(rules.Hearing(fn(state, Timestamp) -> Reaction(change, timer))),
     timers: Option(Timing(state, change, timer)),
   )
 }
@@ -285,7 +286,7 @@ pub type Defined(state, change, command, timer, answer, refusal) =
 type Accepting(state, change, command, timer, answer, refusal) {
   Accepting(
     inbox: Inbox(command, answer, refusal),
-    decide: fn(state, Timestamp, command) -> Decision(timer, change, refusal),
+    decide: fn(state, Timestamp, command) -> Decision(change, timer, refusal),
     answer: fn(command, state, List(change)) -> answer,
   )
 }
@@ -293,7 +294,7 @@ type Accepting(state, change, command, timer, answer, refusal) {
 type Timing(state, change, timer) {
   Timing(
     codec: Codec(timer),
-    fire: fn(state, Timestamp, timer) -> Reaction(timer, change),
+    fire: fn(state, Timestamp, timer) -> Reaction(change, timer),
   )
 }
 
@@ -332,7 +333,7 @@ pub fn accepts(
   ),
   inbox: Inbox(command, Nil, refusal),
   decide decide: fn(state, Timestamp, command) ->
-    Decision(timer, change, refusal),
+    Decision(change, timer, refusal),
 ) -> Definition(
   state,
   change,
@@ -363,7 +364,7 @@ pub fn accepts_answering(
   ),
   inbox: Inbox(command, answer, refusal),
   decide decide: fn(state, Timestamp, command) ->
-    Decision(timer, change, refusal),
+    Decision(change, timer, refusal),
   answer answer: fn(command, state, List(change)) -> answer,
 ) -> Definition(
   state,
@@ -401,7 +402,7 @@ pub fn hears(
     declared,
   ),
   hearings: List(Hearing(heard)),
-  react react: fn(state, Timestamp, heard) -> Reaction(timer, change),
+  react react: fn(state, Timestamp, heard) -> Reaction(change, timer),
 ) -> Definition(state, change, command, timer, answer, refusal, declared) {
   let heard =
     list.map(hearings, fn(hearing) {
@@ -426,7 +427,7 @@ pub fn timers(
     Declared(accepting, NoTimer),
   ),
   codec codec: Codec(timer),
-  fire fire: fn(state, Timestamp, timer) -> Reaction(timer, change),
+  fire fire: fn(state, Timestamp, timer) -> Reaction(change, timer),
 ) -> Definition(
   state,
   change,
@@ -465,7 +466,7 @@ pub fn from_decider(
 /// Define a context that only listens.
 pub fn listener(
   named name: Name,
-  react react: fn(state, Timestamp, signal) -> Reaction(signal, change),
+  react react: fn(state, Timestamp, signal) -> Reaction(change, signal),
   evolve evolve: fn(state, change) -> state,
   storage storage: Storage(state, NoCommand, change),
   signals signals: Codec(signal),
@@ -645,7 +646,7 @@ fn settling(
 /// A reaction as the turn writes it.
 fn reacted(
   definition: Definition(state, change, command, timer, answer, refusal, d),
-) -> fn(state, Reaction(timer, change)) ->
+) -> fn(state, Reaction(change, timer)) ->
   rules.Reacted(state, command, timer, answer) {
   let saved = saved(definition)
   let settling = settling(definition)

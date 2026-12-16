@@ -35,7 +35,7 @@ type World {
     desk: Context(
       desk.State,
       desk.Command,
-      desk.Signal,
+      desk.Timer,
       desk.Verdict,
       Nil,
       Origin,

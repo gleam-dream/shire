@@ -3,7 +3,7 @@
 //// own fact and told to the ledger; a reading of nothing or less is
 //// refused. A note tells the ledger any entry.
 
-import canton.{Accept, Decider, Refuse}
+import canton.{Accept, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import conformance/support/ledger
@@ -92,40 +92,26 @@ pub fn moved(name: String) -> Topic(#(String, Int)) {
   )
 }
 
-pub fn decider(
-  name: String,
-) -> canton.Decider(Meter, Command, Nil, Change, Refusal) {
-  Decider(
-    decide: fn(_, _at, command) {
-      case command {
-        Read(_, amount) if amount <= 0 -> Refuse(NotPositive)
-        Read(meter, amount) ->
-          Accept([Moved(amount)], [
-            canton.announce(moved(name), #(meter, amount)),
-            canton.tell(ledger.inbox(), meter),
-          ])
-        Note(_, entry) -> Accept([], [canton.tell(ledger.inbox(), entry)])
-      }
-    },
-    react: canton.no_reaction,
-    evolve: fn(meter: Meter, change) {
-      let Moved(amount) = change
-      Meter(meter.total + amount, meter.readings + 1)
-    },
-  )
+fn evolve(meter: Meter, change: Change) -> Meter {
+  let Moved(amount) = change
+  Meter(meter.total + amount, meter.readings + 1)
 }
 
 /// A meter context named `name`.
 pub fn definition(
   name: String,
   storage: Storage(Meter, Command, Change),
-) -> canton.Defined(Meter, _, Command, Nil, Nil, Refusal) {
-  canton.from_decider(
-    decider: decider(name),
-    storage:,
-    accepts: inbox(name),
-    signals: contract.nothing(),
-    answer: canton.no_answer,
-    hears: [],
-  )
+) -> canton.Defined(Meter, Change, Command, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve:)
+  |> canton.accepts(inbox(name), decide: fn(_, _at, command) {
+    case command {
+      Read(_, amount) if amount <= 0 -> Refuse(NotPositive)
+      Read(meter, amount) ->
+        Accept([Moved(amount)], [
+          canton.announce(moved(name), #(meter, amount)),
+          canton.tell(ledger.inbox(), meter),
+        ])
+      Note(_, entry) -> Accept([], [canton.tell(ledger.inbox(), entry)])
+    }
+  })
 }

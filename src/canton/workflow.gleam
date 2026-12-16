@@ -175,7 +175,7 @@ pub fn resting(initial: state) -> Run(state, timer) {
 pub fn deciding(
   decide: fn(state, Timestamp, command) -> Result(Next(state, timer), refusal),
 ) -> fn(Run(state, timer), Timestamp, command) ->
-  Decision(timer, Moved(state, timer), refusal) {
+  Decision(Moved(state, timer), timer, refusal) {
   fn(run: Run(state, timer), at, command) {
     case decide(run.state, at, command) {
       Error(refusal) -> Refuse(refusal)
@@ -197,7 +197,7 @@ pub fn deciding(
 pub fn reacting(
   react: fn(state, Timestamp, input) -> Result(Next(state, timer), String),
 ) -> fn(Run(state, timer), Timestamp, input) ->
-  Reaction(timer, Moved(state, timer)) {
+  Reaction(Moved(state, timer), timer) {
   fn(run: Run(state, timer), at, input) {
     case react(run.state, at, input) {
       Error(because) -> SetAside(because)
@@ -276,7 +276,7 @@ fn kept(
       dict.get(before, one.fires) != Ok(one.at)
       || list.any(effects, touches(_, one.fires))
     })
-    |> list.map(fn(one) { canton.arm(at: one.at, signal: one.fires) })
+    |> list.map(fn(one) { canton.arm(at: one.at, timer: one.fires) })
   list.append(left, entered)
 }
 
@@ -322,7 +322,7 @@ pub fn awake(
           Waiting(until:) ->
             case
               list.any(deadlines(until), fn(deadline) {
-                list.any(armed, fn(timer) { timer.signal == deadline.fires })
+                list.any(armed, fn(timer) { timer.timer == deadline.fires })
               })
             {
               True -> Error(Nil)

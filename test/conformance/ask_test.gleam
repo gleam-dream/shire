@@ -37,14 +37,14 @@ type Plan {
     orders: system.Handle(
       orders.State,
       orders.Command,
-      orders.Signal,
+      orders.Timer,
       Nil,
       orders.Refusal,
     ),
     holds: system.Handle(
       holds.State,
       holds.Command,
-      holds.Signal,
+      holds.Timer,
       holds.Answer,
       holds.Refusal,
     ),
@@ -61,7 +61,7 @@ type World {
     orders: Context(
       orders.State,
       orders.Command,
-      orders.Signal,
+      orders.Timer,
       Nil,
       orders.Refusal,
       Origin,
@@ -69,7 +69,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
-      holds.Signal,
+      holds.Timer,
       holds.Answer,
       holds.Refusal,
       Origin,

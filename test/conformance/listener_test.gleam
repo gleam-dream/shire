@@ -9,7 +9,6 @@ import canton/contract
 import canton/memory
 import canton/storage.{type Storage}
 import canton/system.{Edge}
-import conformance/support/codecs
 import conformance/support/ledger
 import conformance/support/origin
 import conformance/support/reads
@@ -20,14 +19,14 @@ import rig
 /// A listener that sums what the tabs added, per tab.
 fn summing(
   storage: Storage(Int, canton.NoCommand, Int),
-) -> canton.Defined(Int, _, canton.NoCommand, #(String, Int), Nil, Nil) {
-  canton.listener(
+) -> canton.Defined(Int, Int, canton.NoCommand, canton.NoTimer, Nil, Nil) {
+  canton.context(
     named: contract.name("sums"),
-    react: fn(_sum, _at, heard: #(String, Int)) { Reaction([heard.1], []) },
-    evolve: fn(sum, amount) { sum + amount },
     storage:,
-    signals: codecs.term(),
-    hears: [
+    evolve: fn(sum, amount) { sum + amount },
+  )
+  |> canton.hears(
+    [
       canton.on_fact(
         tabs.added("tabs"),
         from: canton.FromBeginning,
@@ -38,6 +37,7 @@ fn summing(
         },
       ),
     ],
+    react: fn(_sum, _at, heard: #(String, Int)) { Reaction([heard.1], []) },
   )
 }
 

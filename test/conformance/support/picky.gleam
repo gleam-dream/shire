@@ -2,7 +2,7 @@
 //// sets a larger one heard aside for a person; sent one directly, it
 //// refuses it.
 
-import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
+import canton.{type Decision, type Reaction, Accept, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import conformance/support/tabs
@@ -16,7 +16,7 @@ pub type Command {
 }
 
 /// An amount a tab added, heard.
-pub type Signal {
+pub type Heard {
   Heard(tab: String, amount: Int)
 }
 
@@ -77,33 +77,11 @@ pub fn initial() -> List(Int) {
   []
 }
 
-pub fn signals() -> Codec(Signal) {
-  Codec(
-    encode: fn(signal: Signal) {
-      "heard|" <> signal.tab <> "|" <> int.to_string(signal.amount)
-    },
-    decode: fn(text) {
-      case string.split(text, "|") {
-        ["heard", tab, n] ->
-          case int.parse(n) {
-            Ok(n) -> Ok(Heard(tab, n))
-            Error(Nil) -> Error(DecodeError("not a number: " <> n))
-          }
-        _ -> Error(DecodeError("not a signal: " <> text))
-      }
-    },
-  )
-}
-
-pub fn decider() -> canton.Decider(List(Int), Command, Signal, Change, Refusal) {
-  Decider(decide:, react:, evolve:)
-}
-
 pub fn decide(
   _taken: List(Int),
   _at: Timestamp,
   command: Command,
-) -> Decision(Signal, Change, Refusal) {
+) -> Decision(Change, canton.NoTimer, Refusal) {
   case command.amount > 50 {
     True -> Refuse(TooMuch(command.amount))
     False -> Accept([Took(command.amount)], [])
@@ -113,11 +91,11 @@ pub fn decide(
 pub fn react(
   _taken: List(Int),
   _at: Timestamp,
-  signal: Signal,
-) -> Reaction(Signal, Change) {
-  case signal.amount > 50 {
-    True -> canton.SetAside("too much: " <> int.to_string(signal.amount))
-    False -> Reaction([Took(signal.amount)], [])
+  heard: Heard,
+) -> Reaction(Change, canton.NoTimer) {
+  case heard.amount > 50 {
+    True -> canton.SetAside("too much: " <> int.to_string(heard.amount))
+    False -> Reaction([Took(heard.amount)], [])
   }
 }
 
@@ -132,7 +110,7 @@ pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
   storage: Storage(List(Int), Command, Change),
-) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(List(Int), Change, Command, canton.NoTimer, Nil, Refusal) {
   listening(name, topic, canton.FromBeginning, storage)
 }
 
@@ -142,18 +120,16 @@ pub fn listening(
   topic: Topic(#(String, Int)),
   from: canton.Start,
   storage: Storage(List(Int), Command, Change),
-) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: decider(),
-    storage:,
-    accepts: inbox(name),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [
+) -> canton.Defined(List(Int), Change, Command, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve:)
+  |> canton.accepts(inbox(name), decide:)
+  |> canton.hears(
+    [
       canton.on_fact(topic, from:, as_signals: fn(envelope) {
         [heard(envelope.fact)]
       }),
     ],
+    react:,
   )
 }
 
@@ -164,14 +140,11 @@ pub fn ignoring(
   topic: Topic(#(String, Int)),
   below below: Int,
   storage storage: Storage(List(Int), Command, Change),
-) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: decider(),
-    storage:,
-    accepts: inbox(name),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [
+) -> canton.Defined(List(Int), Change, Command, canton.NoTimer, Nil, Refusal) {
+  canton.context(named: contract.name(name), storage:, evolve:)
+  |> canton.accepts(inbox(name), decide:)
+  |> canton.hears(
+    [
       canton.on_fact(
         topic,
         from: canton.FromBeginning,
@@ -184,10 +157,11 @@ pub fn ignoring(
         },
       ),
     ],
+    react:,
   )
 }
 
-fn heard(fact: #(String, Int)) -> #(contract.Partition, Signal) {
+fn heard(fact: #(String, Int)) -> #(contract.Partition, Heard) {
   #(contract.partition(fact.0), Heard(fact.0, fact.1))
 }
 

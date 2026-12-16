@@ -190,7 +190,7 @@ pub fn a_context_named_otherwise_than_its_inbox_is_refused_test() {
         evolve: tabs.evolve,
       )
       |> canton.accepts(tabs.inbox("tabs"), decide: tabs.decide)
-      |> canton.timers(codec: tabs.signals(), fire: fn(_, _, _) {
+      |> canton.timers(codec: tabs.timers(), fire: fn(_, _, _) {
         canton.Reaction([], [])
       }),
     )
@@ -218,16 +218,48 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let answered = fn(_asked, came) { orders.Answered(came) }
   let twice =
-    canton.from_decider(
-      decider: orders.decider(),
+    canton.context(
+      named: name("orders"),
       storage: rig.storage(rig, orders.initial()),
-      accepts: orders.inbox(),
-      signals: orders.signals(),
-      answer: canton.no_answer,
-      hears: [
+      evolve: orders.evolve,
+    )
+    |> canton.accepts(orders.inbox(), decide: orders.decide)
+    |> canton.hears(
+      [
         canton.on_answer(holds.inbox(), answered),
         canton.on_answer(holds.inbox(), answered),
       ],
+      react: orders.react,
+    )
+    |> canton.timers(codec: orders.timers(), fire: orders.fire)
+  let #(plan, _) =
+    system.plan(origins: origin.codec())
+    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
+  let #(plan, _) = system.add(plan, twice)
+  assert system.start(plan, on: backend(rig)) |> result_error
+    == Ok([
+      HeardTwice(listener: name("orders"), heard: Answers(to: name("holds"))),
+    ])
+}
+
+pub fn an_inbox_heard_in_two_groups_of_hearings_is_refused_test() {
+  use rig <- rig.each()
+  let answered = fn(_asked, came) { orders.Answered(came) }
+  let twice =
+    canton.context(
+      named: name("orders"),
+      storage: rig.storage(rig, orders.initial()),
+      evolve: orders.evolve,
+    )
+    |> canton.accepts(orders.inbox(), decide: orders.decide)
+    |> canton.hears(
+      [canton.on_answer(holds.inbox(), answered)],
+      react: orders.react,
+    )
+    |> canton.timers(codec: orders.timers(), fire: orders.fire)
+    |> canton.hears(
+      [canton.on_answer(holds.inbox(), fn(_asked, _came) { Nil })],
+      react: fn(_, _, _) { canton.Reaction([], []) },
     )
   let #(plan, _) =
     system.plan(origins: origin.codec())
@@ -243,16 +275,18 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let resulted = fn(input, came) { notices.Delivered(input, came) }
   let twice =
-    canton.from_decider(
-      decider: notices.decider(),
+    canton.context(
+      named: name("notices"),
       storage: rig.storage(rig, notices.initial()),
-      accepts: notices.inbox(),
-      signals: notices.signals(),
-      answer: canton.no_answer,
-      hears: [
+      evolve: notices.evolve,
+    )
+    |> canton.accepts(notices.inbox(), decide: notices.decide)
+    |> canton.hears(
+      [
         canton.on_result(notices.mailer(), resulted),
         canton.on_result(notices.mailer(), resulted),
       ],
+      react: notices.react,
     )
   let #(plan, _) = system.plan(origins: origin.codec()) |> system.add(twice)
   let plan =
