@@ -125,10 +125,10 @@ fn timed(body: fn() -> a) -> #(a, Int) {
   #(done, monotonic_us() - began)
 }
 
-/// The time of a driver on the bench: the backends' manual clock, which
-/// `tick` moves with the wall clock, and the runtime's timers.
-fn bench_time(clock: memory.Clock) -> driver.Time {
-  driver.Time(..driver.real_time(), now: fn() { memory.now(clock) })
+/// The time of a driver on the bench: the runtime's timers. It measures
+/// by the backends' manual clock, which `tick` moves with the wall clock.
+fn bench_time(_clock: memory.Clock) -> driver.Time {
+  driver.real_time()
 }
 
 /// Move the manual clock on as real time passes, every 50 ms, for ever:

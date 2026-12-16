@@ -281,6 +281,8 @@ pub fn perform(system: System(o), work: Work) -> Done
 pub fn settle(system: System(o)) -> Result(Int, StoreError)
 /// Let go of every claim this copy holds, but a call it began.
 pub fn release(system: System(o)) -> Result(Nil, StoreError)
+/// The time now by the backend's clock.
+pub fn now(system: System(o)) -> Timestamp
 /// When the earliest thing not yet offered falls due: a timer, a pause, a
 /// lease another copy holds. `None`: nothing waits on the clock.
 pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
@@ -556,8 +558,9 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   while the store fails (doubling, within bounds), sleeps until
   `next_wake` and at most a longest sleep (other copies' work wakes
   nobody), wakes early on `nudge`, and stops after its round, releasing
-  what it took and did not do. Its time is
-  injected (`Time(now, after)`); its `Status` is data: rounds, work done,
+  what it took and did not do. Every instant it compares is the
+  backend's (`system.now`); only what schedules a wake-up is injected
+  (`Time(after)`). Its `Status` is data: rounds, work done,
   settled, stale and dropped, failures, the last error, the backoff, when
   it wakes.
 

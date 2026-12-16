@@ -18,8 +18,10 @@
 ////   so a driver looks again at least that often.
 //// - `nudge` wakes it at once. A nudge is lossy, as any wake is: it only
 ////   brings a look forward.
-//// - Its time is injected: `real_time` for a service, a manual one for a
-////   test, which then sleeps for real never.
+//// - Every instant it compares comes from the backend's clock, through
+////   `system.now`. Only what schedules a wake-up is injected: `real_time`
+////   for a service, a manual one for a test, which then sleeps for real
+////   never.
 //// - It stops after the round it is in, and lets go of the work it took
 ////   and did not do, so that another copy takes it at once.
 
@@ -65,17 +67,17 @@ pub fn defaults() -> Options {
   )
 }
 
-/// Where a driver's time comes from: `now` to measure how long to sleep,
-/// and `after`, which calls its function once that many milliseconds have
-/// passed. A driver calls `after` from its own process and never blocks on
-/// it.
+/// How a driver schedules a wake-up: `after` calls its function once that
+/// many milliseconds have passed. A driver calls `after` from its own
+/// process and never blocks on it. How long to sleep it measures by the
+/// backend's clock, never by one of its own.
 pub type Time {
-  Time(now: fn() -> Timestamp, after: fn(Int, fn() -> Nil) -> Nil)
+  Time(after: fn(Int, fn() -> Nil) -> Nil)
 }
 
-/// The system clock, and the runtime's timers.
+/// The runtime's timers.
 pub fn real_time() -> Time {
-  Time(now: timestamp.system_time, after: apply_after)
+  Time(after: apply_after)
 }
 
 @external(erlang, "canton_ffi", "apply_after")
@@ -296,7 +298,8 @@ fn idle(state: State(origin)) -> State(origin) {
     Error(error) -> failed(state, error)
     Ok(None) -> sleep(cleared(state), longest)
     Ok(Some(at)) -> {
-      let until = milliseconds(timestamp.difference(state.time.now(), at))
+      let now = system.now(state.system)
+      let until = milliseconds(timestamp.difference(now, at))
       sleep(cleared(state), int.clamp(until, min: 0, max: longest))
     }
   }
@@ -316,7 +319,8 @@ fn sleep(state: State(origin), for: Int) -> State(origin) {
   let generation = state.generation + 1
   let self = state.self
   state.time.after(for, fn() { process.send(self, Wake(generation)) })
-  let until = timestamp.add(state.time.now(), duration.milliseconds(for))
+  let until =
+    timestamp.add(system.now(state.system), duration.milliseconds(for))
   State(
     ..state,
     generation:,

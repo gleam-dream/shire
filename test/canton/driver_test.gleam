@@ -27,10 +27,11 @@ type Asked {
   Asked(milliseconds: Int, wake: fn() -> Nil)
 }
 
-/// A manual time: `now` is the clock's; each sleep asked for is sent to
-/// `asked`, and nothing wakes the driver but the test.
-fn manual(clock: memory.Clock, asked: Subject(Asked)) -> driver.Time {
-  driver.Time(now: fn() { memory.now(clock) }, after: fn(milliseconds, wake) {
+/// A manual time: each sleep asked for is sent to `asked`, and nothing
+/// wakes the driver but the test. The driver measures by the backend's
+/// clock.
+fn manual(asked: Subject(Asked)) -> driver.Time {
+  driver.Time(after: fn(milliseconds, wake) {
     process.send(asked, Asked(milliseconds, wake))
   })
 }
@@ -122,8 +123,7 @@ pub fn a_driver_runs_the_work_to_rest_and_sleeps_until_the_next_timer_test() {
   open(world)
   add(world, "a1", 5)
   let asked = process.new_subject()
-  let assert Ok(started) =
-    driver.start(world.system, options(), manual(world.clock, asked))
+  let assert Ok(started) = driver.start(world.system, options(), manual(asked))
   // It performs the delivery, then sleeps until the counter's timer, an
   // hour on.
   let sleep = next_sleep(asked)
@@ -142,12 +142,28 @@ pub fn a_driver_runs_the_work_to_rest_and_sleeps_until_the_next_timer_test() {
   assert !process.is_alive(started.pid)
 }
 
+pub fn a_driver_measures_its_sleep_by_the_backends_clock_test() {
+  use rig <- rig.each()
+  let world = world(rig, fn(backend) { backend })
+  open(world)
+  add(world, "a1", 5)
+  let asked = process.new_subject()
+  // The time given the driver schedules its wake-ups and nothing else:
+  // how long it sleeps, and until when, are by the backend's clock.
+  let assert Ok(started) = driver.start(world.system, options(), manual(asked))
+  let sleep = next_sleep(asked)
+  assert sleep.milliseconds == 3_600_000
+  let assert Status(sleeping_until: Some(until), ..) =
+    driver.status(started.data, 1000)
+  assert until == timestamp.add(t0(), duration.hours(1))
+  driver.stop(started.data, 1000)
+}
+
 pub fn a_nudge_wakes_a_sleeping_driver_test() {
   use rig <- rig.each()
   let world = world(rig, fn(backend) { backend })
   let asked = process.new_subject()
-  let assert Ok(started) =
-    driver.start(world.system, options(), manual(world.clock, asked))
+  let assert Ok(started) = driver.start(world.system, options(), manual(asked))
   let first = next_sleep(asked)
   assert first.milliseconds == 7_200_000
   open(world)
@@ -178,8 +194,7 @@ pub fn a_driver_backs_off_while_the_store_fails_test() {
   open(world)
   add(world, "a1", 5)
   let asked = process.new_subject()
-  let assert Ok(started) =
-    driver.start(world.system, options(), manual(world.clock, asked))
+  let assert Ok(started) = driver.start(world.system, options(), manual(asked))
   let #(pauses, last) = backoffs(asked, 8)
   assert pauses == [10, 20, 40, 80, 160, 320, 500, 500]
   let assert Status(
@@ -300,7 +315,7 @@ pub fn a_named_driver_is_nudged_by_each_commit_test() {
     driver.start(
       started,
       driver.Options(..options(), name: Some(name)),
-      manual(clock, asked),
+      manual(asked),
     )
   let first = next_sleep(asked)
   assert first.milliseconds == 7_200_000
@@ -372,7 +387,7 @@ pub fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do_test() {
   // The store fails for the driver: it takes the work and cannot do it.
   let _ = count_up(phase)
   let asked = process.new_subject()
-  let assert Ok(started) = driver.start(one, options(), manual(clock, asked))
+  let assert Ok(started) = driver.start(one, options(), manual(asked))
   let _ = next_sleep(asked)
   let assert Status(failures: 1, ..) = driver.status(started.data, 1000)
   // While it runs, the work is its own.

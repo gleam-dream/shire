@@ -2179,6 +2179,12 @@ pub fn next_wake(
   |> result.map_error(store_error)
 }
 
+/// The time now by the backend's clock: the one clock every instant the
+/// system compares comes from.
+pub fn now(system: System(origin)) -> Timestamp {
+  system.backend.now()
+}
+
 /// Let go of every claim this copy holds, so that the work it took and
 /// did not do is offered to the other copies at once, not a claim later:
 /// for a copy that stops. An outside call it began is not let go: it stays
