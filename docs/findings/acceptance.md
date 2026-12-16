@@ -641,6 +641,16 @@ version 2"))` and so parks after its tries. An upgrade must drain the
   can hear answers of both versions; the inbox itself cannot take both.
   A test can show the parking; it cannot show both versions taken.
 
+**Since then:** a contract has no version. An inbox has one command type
+and a topic one fact type; the codec reads every format ever written and
+writes the latest, and copies are upgraded readers first, so two formats
+in flight need no second hearing and no drain. `definition_version`, the
+version check on a line and the version in hearings, edges and lines are
+gone. `test/canton/upgrade_test.gleam` shows old-format lines in flight
+applied by a system restarted with a codec that reads both, and a reader
+that cannot read a body answering `Undecodable` until one that can takes
+the same line.
+
 ### 5. One fact to 1, 5 and 20 listeners
 
 200 facts, each heard by every listener, delivered by one driver:
