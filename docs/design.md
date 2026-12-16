@@ -120,8 +120,6 @@ pub fn outside_output(outside) -> Codec(output)
   asks writes no codec it never uses.
 - A fact's line is in the outbox of the partition that announced it; that
   is the partition it comes from. A topic names nothing else about a fact.
-- There is no general codec combinator; `workflow.run_codec` builds the
-  codec of a run from its state's and its command's.
 - An id a caller gives and an id the library derives for a delivery or a
   timer are different constructors of `Id`: they cannot collide.
 - A call's result is heard as a `Reply(output, Uncertain)`: the outside's
@@ -392,6 +390,14 @@ known), never a crash of the caller or of its driver.
   claimed by a copy that cannot finish it is offered to others after at
   most one lease, whatever that copy does. Claims are written in the
   store; nothing in the core sleeps or keeps a process.
+- **Retention** (promised; not built, built when a table's size asks for
+  it). One duration per system, `keep`. The same id answers the same for
+  at least `keep`. A line is kept until every declared reader has passed
+  it and it is older than `keep`; an ask or a call is read again when its
+  answer is delivered, so it is passed only once its answer is. The sweep
+  is a timer of the library's own, run as ordinary work: no second
+  mechanism. A new listener starts from the oldest line kept. A state row
+  belongs to the application's storage: the library never deletes one.
 - Work that waits, tried again after a pause, is not offered until the
   pause is over; `next_wake` reads, from indexes, when the earliest such
   thing falls due.
@@ -519,7 +525,6 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   then the reconciliation and the scenario's invariants are checked. A
   failure carries its seed and its trace, replays exactly, and can be
   shrunk.
-- Decision points and job queues are integration packages outside the core.
 
 ## 8. What is refused by design
 
@@ -530,11 +535,16 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   `Applied` sees it.
 - Event sourcing, replayed workflows, transactions across contexts, a
   process per partition.
+- What the core does not own. The core has no codec combinators: a
+  `Codec` is a pair of functions, and the library gives codecs only for
+  its own types (`workflow.run_codec`). Codec helpers over a JSON library,
+  decision points and job-queue integration are companion packages,
+  shaped by a first real use, not by the core.
 
 ## 9. Open
 
 1. `Defer`: kept while a listener that waits for another fact needs it.
-2. Relay throughput, backpressure and retention: the benchmarks decide.
+2. Relay throughput and backpressure: the benchmarks decide.
 3. A system reads every member's store itself: contexts split across
    services are not supported.
 4. The pool library (pgo 0.20, the latest) keeps a dead connection after
