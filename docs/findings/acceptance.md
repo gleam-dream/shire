@@ -244,6 +244,13 @@ says so. The ten that cost the most come first.
    turn are not cured: retrying one on the next checkout fails again, as
    the pool keeps handing out the dead connection; a driver backs off and
    reads again.
+7. **A copy that cannot finish its work held it for ever** (closed:
+   a claim is never extended; `driving_test`'s two
+   `..._loses_its_claims_within_a_lease_test`, both backends, and the
+   simulation's copy that cannot write). Listing claimed work again
+   renewed its lease, so a process that listed and never finished, or a
+   copy whose every turn failed, kept the work from the other copies.
+   Chaos seeds 2 and 6 stalled on it; see below.
 
 ## Where canton answers otherwise, by design
 
@@ -736,11 +743,47 @@ places behind (0.03 ms); before, it was a sequential scan of the outbox.
 
 Copies now divide the work: turns per order stay at 18 with 1, 2 and 4
 copies, and stale performs (a piece of work another copy took first)
-are under half a turn per order. Two copies beat one. Four did not beat
-two on this laptop: the database, the copies and the other load share
-its cores, and round trips per order rise from 216 to 246 as claims
-lapse and are retaken under that load. Not shown here: that four copies
-help on a database with cores of its own.
+are under a tenth of a turn per order. Two copies beat one. Four do not
+beat two, and the numbers say why. Run again after the claim fix below:
+three runs each of 1, 2 and 4 copies in one process, then three more of
+4 copies (load average 13 to 17 on 12 cores); the 4-copy row is the
+second set.
+
+| Copies | orders/s         | Round trips per order | Round trips/s, all copies | `pending` calls per order | Stale per order | Busy server connections waiting on a lock |
+| -----: | ---------------- | --------------------: | ------------------------: | ------------------------: | --------------: | ----------------------------------------: |
+|      1 | 33.5 (29.4–37.3) |                   212 |                     7,100 |                      0.23 |               0 |                                         0 |
+|      2 | 45.6 (40.5–54.3) |                   214 |                     9,760 |                      0.55 |            0.01 |                                 0 to 0.27 |
+|      4 | 41.4 (34.9–47.2) |                   235 |                     9,720 |                      1.26 |            0.06 |                                0.5 to 1.4 |
+
+Each copy is one driver doing one thing at a time, so a copy's speed is
+its round trip time; the store's work per order hardly moves (212, 214,
+235 round trips). What stops growing is round trips per second: 9,760
+with two copies, 9,720 with four. Two things share the blame.
+
+- The design: every copy's `pending` writes the same rows. Sampling the
+  server every 20 ms puts the lock waits (`transactionid`) on three
+  statements, all on one reader's bookkeeping: the note that upserts the
+  reader's mark (one row per reader and source) and its places, the
+  claim that updates those places, and the advance that moves a place
+  past a delivery. Four copies listing the same new work queue behind
+  each other's transactions on those rows, then find it claimed: 12 to
+  33 percent of each copy's time in the three runs, and `pending` calls
+  per order rise fivefold. The hot partition is not an application's:
+  it is the reader's place and mark for a busy source, which every copy
+  writes to discover work.
+- The machine: the copies, the proxy and the server share 12 cores that
+  other work already loaded past their count. Only 0.5 to 0.9 server
+  connections were on a CPU on average; the rest of a copy's round trip
+  is spent in its own BEAM. The best run of four (67 orders/s in an
+  earlier run in this process, with almost no lock waits) and the worst
+  (34) differ by more than four copies differ from two.
+
+What an application author should know: copies divide work and survive
+each other, but on one store they do not multiply throughput past two
+for short turns, because discovering work is serialized per reader.
+Copies pay off when a piece of work is long (outside calls) beside its
+bookkeeping. Not tuned here: a note that skips a mark another copy is
+writing would remove the queue.
 
 ### Chaos with the driver
 
@@ -758,13 +801,57 @@ plans as above; timing is the machine's):
 Every answer was true: nothing answered as applied is missing, nothing
 answered as not written is there, and every `Unknown` asked again was
 applied once. Seeds 3 to 5 came to rest and reconciled clean. Seeds 2
-and 6 did not come to rest within the audit's 180 s: their violations
-are work not done (orders in flight, timers overdue, lines unread), not
-work done wrong. In seed 6 the two pieces of work left trying were due
-again long before the audit, and no copy took them. Open: the likeliest
-cause is a copy whose pool hands out connections the server closed (the
-open half of finding 6): it still claims work with its reads but fails
-every turn, and as the claim's holder it is offered that work again
-before its claim lapses, so the other copies never take it. Not
-verified. In seed 2, one copy also failed to start: pog 4.1.0 crashes
-(`pog_ffi:convert_error(einval)`, no clause) when pgo answers `einval`.
+and 6 did not come to rest within the audit's 180 s.
+
+**Why.** In a stuck run of seed 2 the store was dumped every 15 s while
+the audit waited. Every place and timer row left (orders o117 to o120 in
+`numbers`, `credit` and `payment`, and the orders' timers) had one
+holder, and its lease moved forward at each dump (20:33:34 → 20:33:49 →
+20:34:04), while open tracks were due again from 20:32:36. That holder
+was none of the copies, whose holders each copy logged at start: it was
+the audit itself, which waited for rest by calling `pending` every
+250 ms. `pending` claims what it lists, and a holder listing its own
+claimed work again was offered it and renewed the lease. So a process
+that lists and never finishes held work from every copy for ever. The
+same holds for a copy whose pool hands out dead connections: its reads
+succeed, its turns fail, and its claims never lapsed. Seed 2 also lost
+every copy at its last restart: a copy whose first probe failed
+(`ConnectionUnavailable`, or pog's `einval` crash) died and was never
+started again.
+
+**The rule now.** A claim is never extended. Once its lease lapses the
+work is offered to every other copy at once, and to the holder that let
+it lapse only one lease later; `next_wake` says when that is. So work
+claimed by a copy that cannot finish it is offered to others after at
+most one lease, whatever that copy does
+(`driving_test.a_copy_that_lists_and_never_performs_loses_its_claims_within_a_lease_test`,
+`driving_test.a_copy_whose_every_turn_fails_loses_its_claims_within_a_lease_test`,
+both backends; both failed before). The simulation now runs, beside the
+system, a copy that dies with what it took and a copy whose every write
+fails and which keeps taking work; a run that leaves work in that copy's
+hands for two of its leases fails. With claims renewed as before, the
+first failing seeds of the five scenarios are 4, 1, 3, 1 and 2; with
+the rule, 2,000 seeds of each pass, and so does the flow's simulation. A store
+call that crashes is now a store failure, never a crash of the caller or
+the driver (`driving_test.a_store_call_that_crashes_is_a_store_failure_test`,
+with a panicking backend; pog's own `einval` was not reproduced). The
+chaos audit now waits for rest by reading `watch` and a reconciliation,
+and a copy that finds no database at boot tries again.
+
+After, seeds 1 to 6:
+
+| Seed | Faults injected | Applied | Not written | Unknown | Came to rest | Quiet after faults | Violations |
+| ---- | --------------: | ------: | ----------: | ------: | ------------ | -----------------: | ---------: |
+| 1    |              44 |     102 |          14 |       4 | yes          |              3.9 s |          0 |
+| 2    |              41 |     111 |           7 |       2 | yes          |              3.9 s |          0 |
+| 3    |              52 |     113 |           3 |       4 | yes          |              4.0 s |          0 |
+| 4    |              46 |     108 |           8 |       4 | yes          |              4.2 s |          0 |
+| 5    |              46 |      93 |          21 |       6 | yes          |              3.9 s |          0 |
+| 6    |              38 |     114 |           6 |       0 | yes          |              3.9 s |          0 |
+
+"Quiet after faults" includes the two seconds at rest the audit waits
+for. Nothing applied was missing and nothing not written was there, in
+every seed. With the old audit put back (calling `pending` while it waits),
+seeds 2 and 6 still came to rest, in 3.0 s and 3.3 s: under the new rule
+a process that lists and never finishes delays work by one lease at
+most.
