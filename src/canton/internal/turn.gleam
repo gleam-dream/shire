@@ -107,7 +107,7 @@ pub type Run(answer, refusal) {
 fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
   case guard {
     backend.Delivering(now:, ..) | backend.Firing(now:, ..) -> now
-    backend.Unguarded -> backend.now()
+    backend.Unguarded | backend.Storing(_) -> backend.now()
   }
 }
 
@@ -252,11 +252,7 @@ pub fn store(
   came: contract.Reply(String, String),
 ) -> Run(Nil, refusal) {
   let now = backend.now()
-  let entry =
-    backend.Entry(
-      id:,
-      guard: backend.Delivering(line: call, now:, passes: True),
-    )
+  let entry = backend.Entry(id:, guard: backend.Storing(call))
   let ran =
     backend.turn(call.of, call.partition, entry, fn(_session) {
       #(

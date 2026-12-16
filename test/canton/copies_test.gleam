@@ -332,10 +332,7 @@ pub fn two_copies_performing_one_call_at_once_perform_it_once_test() {
     )
     == Applied(Nil)
   let work =
-    Deliver(
-      contract.name("notices"),
-      LineId(contract.name("notices"), contract.partition("n1"), 1),
-    )
+    work.Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   assert listing.pending(one) == [work]
   // Copy one is held inside the mailer, the call begun; copy two finds it
   // begun and performs nothing; copy one's result is stored.

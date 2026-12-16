@@ -285,9 +285,9 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(source)
       now().heads(source, places)
     },
-    claim: fn(reader, places, timers, claim) {
+    claim: fn(reader, places, timers, calls, claim) {
       ensure(reader)
-      now().claim(reader, places, timers, claim)
+      now().claim(reader, places, timers, calls, claim)
     },
     advance: fn(reader, line) {
       ensure(reader)
@@ -363,6 +363,7 @@ fn current(backend: Backend) -> Backend {
 fn owner(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
+    work.Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }

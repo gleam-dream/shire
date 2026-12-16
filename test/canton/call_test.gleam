@@ -190,7 +190,12 @@ fn send(world: World, notice: String, text: String) -> Nil {
 
 /// The call the notice `notice` wrote.
 fn call(notice: String) -> Work {
-  line(notice, 1)
+  call_at(notice, 1)
+}
+
+/// The call written as the `seq`th line of the notice `notice`.
+fn call_at(notice: String, seq: Int) -> Work {
+  work.Call(LineId(contract.name("notices"), contract.partition(notice), seq))
 }
 
 /// The delivery of the `seq`th line of the notice `notice` to the notices.
@@ -326,7 +331,7 @@ pub fn a_call_whose_input_cannot_be_read_parks_and_a_skip_passes_it_test() {
       notices.Send("n3", "hello"),
     )
     == Applied(Nil)
-  let again = line("n3", 3)
+  let again = call_at("n3", 3)
   assert listing.pending(world.system) == [again]
   assert listing.perform(world.system, again) == Settled
   assert listing.perform(world.system, line("n3", 4)) == Settled
@@ -511,6 +516,33 @@ pub fn a_begun_call_has_a_result_once_its_patience_lapses_test() {
   simulation.close(hand)
 }
 
+pub fn a_second_call_is_not_held_behind_a_begun_one_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n30", "first")
+  // A copy begins the first call and loses its result: the call stays
+  // begun for the mailer's patience.
+  let #(backend, hand) = simulation.faulty(world.backend)
+  let lossy = with(world, fn(_) { backend })
+  simulation.inject(hand, [LoseCommit])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n30"))
+  simulation.close(hand)
+  assert called(world.calls) == [#(ids.of(call("n30"), into: "n30"), "first")]
+  // The notice calls again: its second call is performed at once, not
+  // after the first one's patience.
+  assert system.send(
+      world.notices,
+      contract.id("again-n30"),
+      origin.a_test(),
+      notices.Send("n30", "second"),
+    )
+    == Applied(Nil)
+  assert listing.pending(world.system) == [call_at("n30", 2)]
+  assert listing.perform(world.system, call_at("n30", 2)) == Settled
+  assert called(world.calls)
+    == [#(ids.of(call_at("n30", 2), into: "n30"), "second")]
+}
+
 pub fn rules_that_call_again_on_an_uncertain_result_make_a_new_call_test() {
   use rig <- rig.each()
   let world = world(rig)
@@ -519,12 +551,12 @@ pub fn rules_that_call_again_on_an_uncertain_result_make_a_new_call_test() {
   // the mailer again, under a call of its own.
   assert listing.perform(world.system, call("n12")) == Settled
   assert listing.perform(world.system, line("n12", 2)) == Settled
-  assert listing.pending(world.system) == [line("n12", 3)]
-  assert listing.perform(world.system, line("n12", 3)) == Settled
+  assert listing.pending(world.system) == [call_at("n12", 3)]
+  assert listing.perform(world.system, call_at("n12", 3)) == Settled
   assert listing.perform(world.system, line("n12", 4)) == Settled
   assert notice(world, "n12") == notices.Sent("receipt:hello")
   let first = ids.of(call("n12"), into: "n12")
-  let second = ids.of(line("n12", 3), into: "n12")
+  let second = ids.of(call_at("n12", 3), into: "n12")
   assert first != second
   assert called(world.calls) == [#(first, "again:hello"), #(second, "hello")]
 }

@@ -7,6 +7,14 @@ import canton/work.{type Work, Deliver, Fire}
 /// `into`; of a firing, the id of its instance.
 pub fn of(work: Work, into into: String) -> Id {
   case work {
+    work.Call(line) ->
+      contract.delivery_id(
+        reader: line.of,
+        of: line.of,
+        partition: line.partition,
+        seq: line.seq,
+        into: contract.partition(into),
+      )
     Deliver(reader, line) ->
       contract.delivery_id(
         reader:,

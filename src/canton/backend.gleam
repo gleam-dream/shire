@@ -77,11 +77,15 @@
 //// so two copies that do the same piece (a claim lapsed under a slow
 //// copy) cost work done twice, never a wrong result.
 ////
-//// An outside call is the one piece of work that is not done twice:
-//// `begin_call` claims it for the outside's patience, and marks it begun,
-//// in one statement, before it is performed. A call begun is offered to no
-//// copy until its patience lapses, and then only to have its result stored
-//// as uncertain. A place's mark goes when the place moves past the call.
+//// An outside call is the one piece of work that is not done twice. Each
+//// call is a row of its own, written in the commit that writes its line
+//// (`calls(partition, seq, at, wait, parked, holder, lease, begun,
+//// done)`), not a line read through a place: so a call begun holds back
+//// no other work. `begin_call` claims it for the outside's patience, and
+//// marks it begun, in one statement, before it is performed. A call begun
+//// is offered to no copy until its patience lapses, and then only to have
+//// its result stored as uncertain. The row is done in the commit that
+//// stores the call's result (`Storing`), or in a person's skip.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
@@ -158,7 +162,8 @@ pub type Backend {
     /// behind and offered (not parked, not waiting to be tried again, not
     /// claimed by another copy), those behind the longest first; and at
     /// most `at_most` of the reader's own armed timers due and offered, the
-    /// earliest due first. Reads only.
+    /// earliest due first; and at most `at_most` of the reader's own calls
+    /// not done and offered, the earliest written first. Reads only.
     ///
     /// Postgres: one statement in the reader's schema, `marks` and, per
     /// source, `places WHERE next <= upto AND NOT parked ... ORDER BY since
@@ -205,11 +210,12 @@ pub type Backend {
     /// Claim, for the claim's holder until `claim.until`, each place given
     /// with its head, if it is still at the `next` given and is offered,
     /// and record the head on it; and each timer instance given, if it is
-    /// still armed and offered. What was claimed. One statement in the
-    /// reader's store. A live claim of the holder's own keeps its lease:
-    /// a claim is never extended.
-    claim: fn(Name, List(#(Candidate, Int)), List(TimerId), Claim) ->
-      Result(#(List(LineId), List(TimerId)), Failure),
+    /// still armed and offered; and each call given, if it is still not
+    /// done and offered. What was claimed. One statement in the reader's
+    /// store. A live claim of the holder's own keeps its lease: a claim is
+    /// never extended.
+    claim: fn(Name, List(#(Candidate, Int)), List(TimerId), List(LineId), Claim) ->
+      Result(Claimed, Failure),
     /// Move the place of `reader` in the line's source partition past the
     /// line, if the line is the head recorded there: whether it moved. Its
     /// own transaction: for a line delivered with no turn (a fact the
@@ -219,13 +225,14 @@ pub type Backend {
     /// WHERE (source, partition) = ($1, $2) AND head = $seq`.
     advance: fn(Name, LineId) -> Result(Bool, Failure),
     /// Whether the line is the head recorded at its reader's place, and
-    /// offered at `now`: not parked, not waiting to be tried again.
+    /// offered at `now`: not parked, not waiting to be tried again. Of a
+    /// call, whether its row is not done and is so offered.
     offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
     /// Begin the outside call written as the line, at the claim's `now`, for
     /// its holder: the durable mark, written before the call is performed,
-    /// that makes a call performed at most once. Only while the line is the
-    /// head recorded at its reader's place and offered to the holder (as
-    /// `claim` offers it). A call not begun is begun: it is claimed for the
+    /// that makes a call performed at most once. Only while the call's row
+    /// is not done and is offered to the holder (as `claim` offers it). A
+    /// call not begun is begun: it is claimed for the
     /// holder until `claim.until`, the end of the outside's patience, and
     /// no copy is offered it before then, its holder included (`Began`).
     /// A call begun whose patience lapsed is not begun again: it is
@@ -234,8 +241,8 @@ pub type Backend {
     /// row's: two copies never both begin one call. A write whose answer
     /// was lost may have begun the call (`StoreDown`).
     ///
-    /// Postgres: `UPDATE places SET begun = COALESCE(begun, $until), holder
-    /// = ..., lease = ... WHERE (source, partition, head) = ($1, $2, $3)
+    /// Postgres: `UPDATE calls SET begun = COALESCE(begun, $until), holder
+    /// = ..., lease = ... WHERE (partition, seq) = ($1, $2) AND NOT done
     /// AND (begun IS NULL OR begun <= $now) AND <offered> RETURNING begun`.
     begin_call: fn(Name, LineId, Claim) -> Result(Begun, Failure),
     /// Let go of every claim the holder given holds in the reader's store,
@@ -245,8 +252,8 @@ pub type Backend {
     /// transaction; doing it again is safe.
     ///
     /// Postgres: `UPDATE places SET holder = NULL, lease = NULL WHERE
-    /// holder = $1 AND begun IS NULL` and `UPDATE timers SET holder = NULL,
-    /// lease = NULL WHERE holder = $1`, in one statement.
+    /// holder = $1`, the same of `timers`, and of `calls ... AND begun IS
+    /// NULL`, in one statement.
     release: fn(Name, String) -> Result(Nil, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
@@ -330,6 +337,23 @@ pub type Standing {
   Standing(turns: Int, armed: List(Timer))
 }
 
+/// What `claim` claimed: delivered lines, timer instances, and calls.
+pub type Claimed {
+  Claimed(lines: List(LineId), timers: List(TimerId), calls: List(LineId))
+}
+
+/// A call not done, offered, and when it was written (`survey`).
+pub type Waiting {
+  Waiting(call: LineId, since: Timestamp)
+}
+
+/// The row of one outside call of a partition: the line that wrote it,
+/// until when it is begun, if it is, and whether its result is stored or
+/// a person passed it over.
+pub type CallRow {
+  CallRow(seq: Int, begun: Option(Timestamp), done: Bool)
+}
+
 /// What beginning an outside call found (`begin_call`).
 pub type Begun {
   /// This copy began the call, and is to perform it.
@@ -352,7 +376,13 @@ pub type Installation {
 
 /// What one partition of a context holds outside its storage.
 pub type Contents {
-  Contents(partition: Partition, lines: List(Stored), timers: List(Timer))
+  Contents(
+    partition: Partition,
+    lines: List(Stored),
+    timers: List(Timer),
+    /// Its call rows, in the order of their lines.
+    calls: List(CallRow),
+  )
 }
 
 /// One open turn, under its partition's lock.
@@ -377,7 +407,8 @@ pub type Ending {
   /// Write the record, the lines in order and the timer changes in order,
   /// with what storage wrote, count the turn, and commit. Each line and each arming names
   /// the root of the record (`root_of`). The entry's place, if it
-  /// delivers a line, moves past it.
+  /// delivers a line, moves past it; the entry's call, if it stores one,
+  /// is done. Each line that is a call writes its call's row.
   Commit(record: Record, lines: List(Line), timers: List(TimerChange))
   /// The command was recorded before, and its outcome settles what the
   /// entry delivers: write nothing but the entry's place, which moves past
@@ -406,6 +437,9 @@ pub type Guard {
   Delivering(line: LineId, now: Timestamp, passes: Bool)
   /// The instance is its timer's armed one, due at `now`, and offered.
   Firing(timer: TimerId, now: Timestamp)
+  /// The call is not done: no result of it is stored, and no person passed
+  /// it over. The turn's commit stores its result and makes it done.
+  Storing(call: LineId)
 }
 
 /// How far a reader has walked the lines of one source, in the order they
@@ -442,6 +476,8 @@ pub type Survey {
     places: List(Candidate),
     /// The reader's own timers due and offered, the earliest due first.
     timers: List(Due),
+    /// The reader's own calls not done and offered, the earliest first.
+    calls: List(Waiting),
   )
 }
 
@@ -604,8 +640,9 @@ pub type Message {
 }
 
 /// Whether a reading reads a line of its source: a fact of a kind it
-/// hears, past where its edge starts, a line addressed to its reader (a tell, an ask, or the answer to
-/// one of its asks), or, from the reader's own partitions, a call it made.
+/// hears, past where its edge starts, or a line addressed to its reader (a
+/// tell, an ask, or the answer to one of its asks or calls). A call is not
+/// read: it is work of its own (`work.Call`).
 pub fn reads(reading: Reading, line: Stored) -> Bool {
   case addressee(line.message), line.message {
     Ok(to), _ -> to == reading.reader
@@ -613,7 +650,6 @@ pub fn reads(reading: Reading, line: Stored) -> Bool {
       list.any(reading.kinds, fn(one) {
         one.0 == kind && past(mark_of(line), one.1)
       })
-    Error(Nil), Call(..) -> reading.source == reading.reader
     Error(Nil), _ -> False
   }
 }

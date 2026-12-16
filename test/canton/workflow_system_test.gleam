@@ -219,6 +219,7 @@ fn is_fire(work: Work) -> Bool {
 /// A call, or its result: a line its own context reads.
 fn is_call(work: Work) -> Bool {
   case work {
+    work.Call(_) -> True
     Deliver(reader, line) -> reader == line.of
     _ -> False
   }

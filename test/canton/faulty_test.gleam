@@ -261,10 +261,7 @@ pub fn an_outside_unsure_and_slow_test() {
     )
     == Applied(Nil)
   let call =
-    Deliver(
-      contract.name("notices"),
-      LineId(contract.name("notices"), contract.partition("n1"), 1),
-    )
+    work.Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [AnswerUncertain])
   assert listing.perform(world.system, call) == Settled
   assert listing.settle(world.system) == 1
@@ -279,10 +276,7 @@ pub fn an_outside_unsure_and_slow_test() {
     )
     == Applied(Nil)
   let call =
-    Deliver(
-      contract.name("notices"),
-      LineId(contract.name("notices"), contract.partition("n2"), 1),
-    )
+    work.Call(LineId(contract.name("notices"), contract.partition("n2"), 1))
   // Taking long, with nothing done meanwhile, it answers as it would.
   simulation.inject(world.faulty, [TakeLong(duration.minutes(1))])
   assert listing.perform(world.system, call) == Settled
@@ -304,10 +298,7 @@ pub fn an_outside_that_crashes_after_performing_is_uncertain_test() {
     )
     == Applied(Nil)
   let call =
-    Deliver(
-      contract.name("notices"),
-      LineId(contract.name("notices"), contract.partition("n1"), 1),
-    )
+    work.Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
   simulation.inject(world.faulty, [CrashAfterPerforming])
   assert listing.perform(world.system, call) == Settled
   assert mailed(world) == 1

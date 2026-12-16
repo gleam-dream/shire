@@ -180,7 +180,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 6, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 7, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -195,13 +195,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 7",
+        <> "\".canton_version SET version = 8",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(7))])
+    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(8))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 7, known: 6))
+    == Error(postgres.NewerThanKnown(found: 8, known: 7))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -223,12 +223,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 7, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -251,7 +251,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(6, "canton tables")]
+    == [#(7, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -907,6 +907,7 @@ fn documented() -> List(Grant) {
         #("canton_outbox", written_once),
         #("canton_timers", all),
         #("canton_places", all),
+        #("canton_calls", all),
         #("canton_marks", all),
         #("canton_edges", written_once),
         #("canton_tracks", all),
@@ -1035,6 +1036,49 @@ fn through_roles(
     |> result.replace_error("reconcile"),
   )
   use <- check(report.violations == [], "reconcile clean")
+  // A call the tabs made, with its row, then passed over by a
+  // person, with no answer: after the reconciliation, which would find it
+  // unanswered.
+  let t9 = contract.partition("t9")
+  let made =
+    backend.turn(
+      contract.name("tabs"),
+      t9,
+      backend.Entry(contract.id("call-t9"), backend.Unguarded),
+      fn(_) {
+        #(
+          backend.Commit(
+            record: backend.Record(
+              contract.id("call-t9"),
+              "",
+              backend.WasApplied(""),
+              backend.Direct("a forger|it forges"),
+              t0(),
+            ),
+            lines: [
+              backend.Line(
+                contract.id("call-t9"),
+                backend.Call(outside: "mail", body: "hi"),
+                0,
+              ),
+            ],
+            timers: [],
+          ),
+          dynamic.nil(),
+        )
+      },
+    )
+  use <- check(result.is_ok(made), "call")
+  let call = work.Call(work.LineId(contract.name("tabs"), t9, 1))
+  use <- check(
+    backend.pass_over(
+      call,
+      work.Track(0, 0, None, None, work.Skipped("ana", "no mailer", t0())),
+      None,
+    )
+      == Ok(Nil),
+    "pass the call over",
+  )
   Ok(#(a, b))
 }
 

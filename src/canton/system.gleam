@@ -744,7 +744,7 @@ fn rescued(inner: Backend) -> Backend {
     starts: fn(a, b) { down(fn() { inner.starts(a, b) }) },
     note: fn(a, b, c) { down(fn() { inner.note(a, b, c) }) },
     heads: fn(a, b) { down(fn() { inner.heads(a, b) }) },
-    claim: fn(a, b, c, d) { down(fn() { inner.claim(a, b, c, d) }) },
+    claim: fn(a, b, c, d, e) { down(fn() { inner.claim(a, b, c, d, e) }) },
     advance: fn(a, b) { down(fn() { inner.advance(a, b) }) },
     offered: fn(a, b, c) { down(fn() { inner.offered(a, b, c) }) },
     begin_call: fn(a, b, c) { down(fn() { inner.begin_call(a, b, c) }) },
@@ -1350,6 +1350,13 @@ pub fn pending(
                 #(due.due, PickedTimer(due.timer))
               })
             }),
+          )
+          |> list.append(
+            list.map(surveys, fn(one) {
+              list.map({ one.1 }.calls, fn(waiting: backend.Waiting) {
+                #(waiting.since, PickedCall(waiting.call))
+              })
+            }),
           ),
         at_most,
       )
@@ -1358,7 +1365,7 @@ pub fn pending(
       list.filter_map(picked, fn(one) {
         case one {
           PickedPlace(reader, place) -> Ok(#(reader, place))
-          PickedTimer(_) -> Error(Nil)
+          PickedTimer(_) | PickedCall(_) -> Error(Nil)
         }
       })
     use heads <- result.try(
@@ -1401,16 +1408,23 @@ pub fn pending(
               _ -> Error(Nil)
             }
           })
-        case places, timers {
-          [], [] -> Ok([])
-          _, _ ->
-            system.backend.claim(reader.name, places, timers, claim)
+        let calls =
+          list.filter_map(picked, fn(one) {
+            case one {
+              PickedCall(call) if call.of == reader.name -> Ok(call)
+              _ -> Error(Nil)
+            }
+          })
+        case places, timers, calls {
+          [], [], [] -> Ok([])
+          _, _, _ ->
+            system.backend.claim(reader.name, places, timers, calls, claim)
             |> result.map(fn(claimed) {
-              list.append(
-                list.map(claimed.0, fn(line) { #(reader, line) })
-                  |> list.map(fn(one) { Deliver(one.0.name, one.1) }),
-                list.map(claimed.1, Fire),
-              )
+              list.flatten([
+                list.map(claimed.lines, Deliver(reader.name, _)),
+                list.map(claimed.timers, Fire),
+                list.map(claimed.calls, work.Call),
+              ])
             })
         }
       })
@@ -1431,6 +1445,7 @@ pub fn pending(
             )
           })
         PickedTimer(timer) -> Ok(Fire(timer))
+        PickedCall(call) -> Ok(work.Call(call))
       }
       case work {
         Ok(work) ->
@@ -1463,6 +1478,7 @@ fn order_key(work: Work) -> String {
   }
   case work {
     Deliver(reader, of) -> line("d", reader, of)
+    work.Call(call) -> line("c", call.of, call)
     Fire(timer) ->
       string.join(
         [
@@ -1602,6 +1618,7 @@ fn walk_all(
 type Picked {
   PickedPlace(reader: Member, place: backend.Candidate)
   PickedTimer(timer: TimerId)
+  PickedCall(call: LineId)
 }
 
 /// The places noted, and the ones surveyed that were not noted again.
@@ -1700,19 +1717,6 @@ fn performed(system: System(origin), work: Work) -> Done {
             ),
             AskedCommand,
           ))
-        // A call read by the context that made it: begun, performed
-        // outside any turn, then its result stored.
-        backend.Call(outside:, body:) if line.of == reader ->
-          call_outside(
-            system,
-            id(line.partition),
-            line,
-            outside,
-            body,
-            stored.root,
-            stored.depth,
-            now,
-          )
         // The answer to an ask, or the result of a call, written by
         // whoever the ask or the call addressed.
         backend.Answer(ask:, came:) if ask.of == reader -> {
@@ -1756,6 +1760,40 @@ fn performed(system: System(origin), work: Work) -> Done {
         // No turn read whether the line is still offered: read it now.
         Ok(#(turn.Unturned(answer), input)) ->
           case system.backend.offered(reader, line, now) {
+            Error(failure) -> store_failed(failure)
+            Ok(False) -> Stale
+            Ok(True) -> conclude(system, work, answer, input, False)
+          }
+      }
+    }
+    // A call, performed by the context that made it: begun, performed
+    // outside any turn, then its result stored.
+    work.Call(call) -> {
+      use _member <- found(member(system, call.of))
+      use stored <- read_line(system, call)
+      use <- too_deep(system, work, stored, now)
+      let ran = case stored.message {
+        backend.Call(outside:, body:) ->
+          call_outside(
+            system,
+            delivery_id(call.of, call, call.partition),
+            call,
+            outside,
+            body,
+            stored.root,
+            stored.depth,
+            now,
+          )
+        _ -> Error(Stale)
+      }
+      case ran {
+        Error(done) -> done
+        Ok(#(turn.Moot, _)) -> Stale
+        Ok(#(turn.TooDeep(depth), _)) -> park(system, work, work.TooDeep(depth))
+        Ok(#(turn.Ran(answer, passed), input)) ->
+          conclude(system, work, answer, input, passed)
+        Ok(#(turn.Unturned(answer), input)) ->
+          case system.backend.offered(call.of, call, now) {
             Error(failure) -> store_failed(failure)
             Ok(False) -> Stale
             Ok(True) -> conclude(system, work, answer, input, False)
@@ -1841,7 +1879,7 @@ fn too_deep(
 /// The line a piece of work delivers, if it delivers one.
 fn line_of(work: Work) -> LineId {
   case work {
-    Deliver(_, line) -> line
+    Deliver(_, line) | work.Call(line) -> line
     Fire(timer) -> work.LineId(of: timer.of, partition: timer.partition, seq: 0)
   }
 }
@@ -2138,6 +2176,7 @@ fn conclude(
 fn reader_of(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
+    work.Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -2303,6 +2342,7 @@ fn typed_why(
 fn runs_in(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
+    work.Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -2334,7 +2374,7 @@ pub fn skip(
   use track <- parked_track(system, work)
   let unrecorded = fn(failure) { Unrecorded(store_error(failure)) }
   use owed <- result.try(case work {
-    Deliver(_, line) ->
+    Deliver(_, line) | work.Call(line) ->
       case system.backend.line(line) {
         Error(failure) -> Error(unrecorded(failure))
         Ok(Some(stored)) ->
@@ -2702,6 +2742,11 @@ pub fn reconcile(
     })
     |> result.map(list.flatten),
   )
+  use calls <- result.try(
+    list.try_map(contents, fn(one) { call_checks(system, one.0, one.1) })
+    |> result.map(list.flatten),
+  )
+  let lines = list.append(lines, calls)
   let violations = list.flat_map(lines, fn(found) { found.0 })
   let trying = list.flat_map(lines, fn(found) { found.1 })
   use asks <- result.try(ask_checks(system, contents))
@@ -2782,6 +2827,58 @@ fn reader_checks(
   [#(list.filter_map(passed, option.to_result(_, Nil)), []), ..of_heads]
 }
 
+/// What each call a context made says: a call with no row, or done with
+/// neither its result stored nor a person's skip, is lost; a call a person
+/// skipped that is not done is a skip not passed; one being tried again is
+/// reported so.
+fn call_checks(
+  system: System(origin),
+  member: Member,
+  contents: List(backend.Contents),
+) -> Result(List(#(List(Violation), List(TryingWork))), StoreError) {
+  list.flat_map(contents, fn(one) {
+    list.filter_map(one.lines, fn(line) {
+      case line.message {
+        backend.Call(..) ->
+          Ok(#(line, list.find(one.calls, fn(row) { row.seq == line.id.seq })))
+        _ -> Error(Nil)
+      }
+    })
+  })
+  |> list.try_map(fn(found) {
+    let #(line, row) = found
+    let work = work.Call(line.id)
+    let lost = LineLost(member.name, line.id)
+    use track <- result.try(
+      system.backend.track(work) |> result.map_error(store_error),
+    )
+    case row, track {
+      Error(Nil), _ -> Ok(#([lost], []))
+      Ok(backend.CallRow(done: True, ..)),
+        Some(Track(status: work.Skipped(..), ..))
+      -> Ok(#([], []))
+      Ok(backend.CallRow(done: True, ..)), _ ->
+        case
+          system.backend.recorded(
+            member.name,
+            line.id.partition,
+            delivery_id(member.name, line.id, line.id.partition),
+          )
+        {
+          Error(failure) -> Error(store_error(failure))
+          Ok(Some(_)) -> Ok(#([], []))
+          Ok(None) -> Ok(#([lost], []))
+        }
+      Ok(_), Some(Track(status: work.Skipped(..), ..)) ->
+        Ok(#([SkipNotPassed(work)], []))
+      Ok(_), Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
+        if tries > 0
+      -> Ok(#([], [TryingWork(work, last, tries, retry_at)]))
+      Ok(_), _ -> Ok(#([], []))
+    }
+  })
+}
+
 /// The violation, if any, of a line `reader` passed: none when its
 /// delivery's turn is recorded, or a person skipped it.
 fn outcome(
@@ -2838,7 +2935,8 @@ fn targets(
     backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
       Ok([partition])
     backend.Answer(ask:, ..) -> Ok([ask.partition])
-    backend.Call(..) -> Ok([line.id.partition])
+    // Not read: a call is work of its own.
+    backend.Call(..) -> Error(Nil)
   }
 }
 
@@ -2881,7 +2979,12 @@ fn ask_checks(
     {
       Error(failure) -> Error(store_error(failure))
       Ok(Some(_)) -> Ok(True)
-      Ok(None) -> skipped(Deliver(to, ask))
+      Ok(None) ->
+        case dict.get(by_id, ask) {
+          Ok(backend.Stored(message: backend.Call(..), ..)) ->
+            skipped(work.Call(ask))
+          _ -> skipped(Deliver(to, ask))
+        }
     }
   }
   // An answer without its ask that a person skipped where it was parked

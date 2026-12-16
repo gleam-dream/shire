@@ -113,8 +113,8 @@ pub fn backend(clock: Clock) -> Backend {
       ask(keeper, Note(reader, walked, claim, _))
     },
     heads: fn(source, places) { ask(keeper, HeadsOf(source, places, _)) },
-    claim: fn(reader, places, timers, claim) {
-      ask(keeper, ClaimFor(reader, places, timers, claim, _))
+    claim: fn(reader, places, timers, calls, claim) {
+      ask(keeper, ClaimFor(reader, places, timers, calls, claim, _))
     },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
     offered: fn(reader, line, at) { ask(keeper, Offered(reader, line, at, _)) },
@@ -286,15 +286,11 @@ fn turn(
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
           armed: fn() { ask(keeper, ArmedRows(key, _)) },
         )
-      let passing = case entry.guard {
-        backend.Delivering(line:, passes: True, ..) -> Some(line)
-        _ -> None
-      }
       case rescue(fn() { work(session) }) {
         Ok(#(ending, carried)) ->
           case
             rescue(fn() {
-              process.call_forever(keeper, End(key, tx, ending, passing, _))
+              process.call_forever(keeper, End(key, tx, ending, entry.guard, _))
             })
           {
             Ok(Ok(Nil)) -> Ok(carried)
@@ -304,7 +300,13 @@ fn turn(
         Error(reason) -> {
           let _ =
             rescue(fn() {
-              process.call_forever(keeper, End(key, tx, Rollback, None, _))
+              process.call_forever(keeper, End(
+                key,
+                tx,
+                Rollback,
+                backend.Unguarded,
+                _,
+              ))
             })
           Error(TurnCrashed(reason))
         }
@@ -378,7 +380,8 @@ type Place {
 
 /// How a piece of work is offered: not before `wait`, not while parked,
 /// not to another copy than `holder` before `lease`, and, of an outside
-/// call begun, to no copy before `begun`, the end of its patience.
+/// call begun, to no copy before `begun`, the end of its patience (a
+/// place's or a timer's is never begun).
 type Schedule {
   Schedule(
     wait: Option(Timestamp),
@@ -391,6 +394,12 @@ type Schedule {
 
 fn free() -> Schedule {
   Schedule(wait: None, parked: False, holder: None, lease: None, begun: None)
+}
+
+/// An outside call's row: when its line was written, how it is scheduled,
+/// and whether it is done.
+type Calling {
+  Calling(at: Timestamp, schedule: Schedule, done: Bool)
 }
 
 /// Who holds a partition, its transaction's staged value, and who waits
@@ -421,6 +430,8 @@ type State {
     places: Dict(#(Name, Name, Partition), Place),
     /// How each timer is scheduled: by context, partition and signal.
     schedules: Dict(#(Name, Partition, String), Schedule),
+    /// Each outside call's row: by context, partition and the call's line.
+    calls: Dict(#(Name, Partition, Int), Calling),
     /// What is recorded of each piece of work, with when it was recorded.
     tracks: Dict(Work, #(Int, Track)),
     /// How many tracks were recorded: the order of `set_aside`.
@@ -437,7 +448,7 @@ type Message {
     key: Key,
     tx: Int,
     ending: Ending,
-    passing: Option(LineId),
+    guard: Guard,
     reply: Subject(Result(Nil, Nil)),
   )
   Get(key: Key, reply: Subject(Option(Kept)))
@@ -482,8 +493,9 @@ type Message {
     reader: Name,
     places: List(#(Candidate, Int)),
     timers: List(TimerId),
+    calls: List(LineId),
     claim: Claim,
-    reply: Subject(#(List(LineId), List(TimerId))),
+    reply: Subject(backend.Claimed),
   )
   Advance(reader: Name, line: LineId, reply: Subject(Bool))
   Offered(reader: Name, line: LineId, at: Timestamp, reply: Subject(Bool))
@@ -532,6 +544,7 @@ fn start_keeper() -> Subject(Message) {
         edges: dict.new(),
         places: dict.new(),
         schedules: dict.new(),
+        calls: dict.new(),
         tracks: dict.new(),
         recorded: 0,
       ))
@@ -589,13 +602,21 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           actor.continue(state)
         }
       }
-    End(key, tx, ending, passing, reply) ->
+    End(key, tx, ending, guard, reply) ->
       case dict.get(state.held, key) {
         Ok(held) if held.tx == tx -> {
           process.send(reply, Ok(Nil))
+          let passing = case guard {
+            backend.Delivering(line:, passes: True, ..) -> Some(line)
+            _ -> None
+          }
+          let storing = case guard {
+            backend.Storing(call) -> Some(call)
+            _ -> None
+          }
           let state = case ending {
             Rollback -> state
-            Seen -> pass(state, key.0, passing)
+            Seen -> pass(state, key.0, passing) |> done(storing)
             Commit(record, lines, timers) -> {
               let before = kept(state, key)
               let root = backend.root_of(key.0, key.1, record)
@@ -637,13 +658,27 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   timers: timers_after,
                   value: option.or(held.staged, before.value),
                 )
+              let calls =
+                list.fold(stored, state.calls, fn(calls, line) {
+                  case line.message, line.tx == stamp {
+                    backend.Call(..), True ->
+                      dict.insert(
+                        calls,
+                        #(key.0, key.1, line.id.seq),
+                        Calling(at: record.at, schedule: free(), done: False),
+                      )
+                    _, _ -> calls
+                  }
+                })
               State(
                 ..state,
                 kept: dict.insert(state.kept, key, after),
                 stamp:,
                 schedules:,
+                calls:,
               )
               |> pass(key.0, passing)
+              |> done(storing)
             }
           }
           actor.continue(release(state, key))
@@ -718,7 +753,20 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         })
         |> list.take(at_most)
         |> list.map(fn(one) { Due(one.0, { one.1 }.due) })
-      process.send(reply, backend.Survey(marks:, places:, timers:))
+      let calls =
+        calls_of(state, reader)
+        |> list.filter(fn(one) { offered_now({ one.1 }.schedule, claim) })
+        |> list.sort(fn(a, b) {
+          timestamp.compare({ a.1 }.at, { b.1 }.at)
+          |> order.break_tie(string.compare(
+            contract.partition_text({ a.0 }.partition),
+            contract.partition_text({ b.0 }.partition),
+          ))
+          |> order.break_tie(int.compare({ a.0 }.seq, { b.0 }.seq))
+        })
+        |> list.take(at_most)
+        |> list.map(fn(one) { backend.Waiting(one.0, { one.1 }.at) })
+      process.send(reply, backend.Survey(marks:, places:, timers:, calls:))
       actor.continue(state)
     }
     WatchedOf(reader, reply) -> {
@@ -745,10 +793,11 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           )
         })
       let schedules =
-        list.append(
+        list.flatten([
           list.map(places, fn(one) { { one.1 }.schedule }),
           armed_of(state, reader) |> list.map(fn(one) { one.2 }),
-        )
+          calls_of(state, reader) |> list.map(fn(one) { { one.1 }.schedule }),
+        ])
       backend.Watched(
         behind:,
         marks: dict.to_list(state.marks)
@@ -865,7 +914,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    ClaimFor(reader, places, timers, claim, reply) -> {
+    ClaimFor(reader, places, timers, calls, claim, reply) -> {
       let #(state, lines) =
         list.fold(places, #(state, []), fn(acc, one) {
           let #(state, lines) = acc
@@ -936,7 +985,39 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             _ -> acc
           }
         })
-      process.send(reply, #(list.reverse(lines), list.reverse(fired)))
+      let #(state, called) =
+        list.fold(calls, #(state, []), fn(acc, call) {
+          let #(state, called) = acc
+          let key = #(call.of, call.partition, call.seq)
+          case dict.get(state.calls, key) {
+            Ok(Calling(done: False, schedule:, ..) as row)
+              if call.of == reader
+            ->
+              case offered_now(schedule, claim) {
+                False -> acc
+                True -> #(
+                  State(
+                    ..state,
+                    calls: dict.insert(
+                      state.calls,
+                      key,
+                      Calling(..row, schedule: claimed(schedule, claim)),
+                    ),
+                  ),
+                  [call, ..called],
+                )
+              }
+            _ -> acc
+          }
+        })
+      process.send(
+        reply,
+        backend.Claimed(
+          lines: list.reverse(lines),
+          timers: list.reverse(fired),
+          calls: list.reverse(called),
+        ),
+      )
       actor.continue(state)
     }
     Advance(reader, line, reply) -> {
@@ -977,15 +1058,20 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             False -> schedule
           }
         })
+      let calls =
+        dict.map_values(state.calls, fn(key, row) {
+          case key.0 == reader {
+            True -> Calling(..row, schedule: let_go(row.schedule))
+            False -> row
+          }
+        })
       process.send(reply, Nil)
-      actor.continue(State(..state, places:, schedules:))
+      actor.continue(State(..state, places:, schedules:, calls:))
     }
     BeginCall(reader, line, claim, reply) -> {
-      let key = #(reader, line.of, line.partition)
-      case dict.get(state.places, key) {
-        Ok(Place(head: Some(head), schedule:, ..) as place)
-          if head == line.seq
-        ->
+      let key = #(line.of, line.partition, line.seq)
+      case dict.get(state.calls, key) {
+        Ok(Calling(done: False, schedule:, ..) as row) if line.of == reader ->
           case offered_now(schedule, claim), schedule.begun {
             True, None -> {
               process.send(reply, backend.Began)
@@ -999,10 +1085,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
               actor.continue(
                 State(
                   ..state,
-                  places: dict.insert(
-                    state.places,
+                  calls: dict.insert(
+                    state.calls,
                     key,
-                    Place(..place, schedule:),
+                    Calling(..row, schedule:),
                   ),
                 ),
               )
@@ -1103,7 +1189,24 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
               }
           }
         })
-      list.append(timers, places)
+      let calls =
+        list.flat_map(contexts, fn(context) {
+          calls_of(state, context)
+          |> list.flat_map(fn(one) {
+            let schedule = { one.1 }.schedule
+            case schedule.parked {
+              True -> []
+              False ->
+                list.append(
+                  option.to_result(schedule.wait, Nil)
+                    |> result.map(fn(wait) { [wait] })
+                    |> result.unwrap([]),
+                  others(schedule),
+                )
+            }
+          })
+        })
+      list.flatten([timers, places, calls])
       |> list.filter(later)
       |> list.sort(timestamp.compare)
       |> list.first
@@ -1141,9 +1244,15 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
         Fire(timer) -> spend_timer(state, timer)
+        work.Call(call) -> done(state, Some(call))
       }
-      let state = case work, owed {
-        Deliver(reader, _), Some(backend.Owed(partition:, line:, root:, at:)) -> {
+      let owing = case work {
+        Deliver(reader, _) -> Some(reader)
+        work.Call(call) -> Some(call.of)
+        Fire(_) -> None
+      }
+      let state = case owing, owed {
+        Some(reader), Some(backend.Owed(partition:, line:, root:, at:)) -> {
           let key = #(reader, partition)
           let before = kept(state, key)
           let seq = before.written + 1
@@ -1198,6 +1307,20 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           lines: lines_of(kept),
           timers: dict.values(kept.timers)
             |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
+          calls: dict.to_list(state.calls)
+            |> list.filter_map(fn(one) {
+              let #(#(of, p, seq), row) = one
+              case of == context && p == partition {
+                True ->
+                  Ok(backend.CallRow(
+                    seq:,
+                    begun: row.schedule.begun,
+                    done: row.done,
+                  ))
+                False -> Error(Nil)
+              }
+            })
+            |> list.sort(fn(a, b) { int.compare(a.seq, b.seq) }),
         )
       })
       |> process.send(reply, _)
@@ -1346,6 +1469,23 @@ fn candidates(
 }
 
 fn is_offered(state: State, reader: Name, line: LineId, at: Timestamp) -> Bool {
+  case dict.get(state.calls, #(line.of, line.partition, line.seq)) {
+    Ok(row) if line.of == reader ->
+      !row.done
+      && offered_now(
+        Schedule(..row.schedule, holder: None, lease: None, begun: None),
+        Claim(holder: "", now: at, until: at),
+      )
+    _ -> is_place_offered(state, reader, line, at)
+  }
+}
+
+fn is_place_offered(
+  state: State,
+  reader: Name,
+  line: LineId,
+  at: Timestamp,
+) -> Bool {
   case dict.get(state.places, #(reader, line.of, line.partition)) {
     Ok(Place(head: Some(head), schedule:, ..)) if head == line.seq ->
       offered_now(
@@ -1381,6 +1521,11 @@ fn guarded(state: State, key: Key, guard: Guard) -> Bool {
     backend.Unguarded -> True
     backend.Delivering(line:, now:, ..) -> is_offered(state, key.0, line, now)
     backend.Firing(timer:, now:) -> is_firing(state, timer, now)
+    backend.Storing(call) ->
+      case dict.get(state.calls, #(call.of, call.partition, call.seq)) {
+        Ok(row) -> call.of == key.0 && call.partition == key.1 && !row.done
+        Error(Nil) -> False
+      }
   }
 }
 
@@ -1467,6 +1612,28 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   }
   case work {
     Deliver(reader, line) -> on_place(reader, line)
+    work.Call(call) -> {
+      let key = #(call.of, call.partition, call.seq)
+      case dict.get(state.calls, key) {
+        // A call begun stays begun: what is recorded of its tries does not
+        // offer it to anyone before its patience lapses.
+        Ok(Calling(done: False, ..) as row) ->
+          Ok(
+            State(
+              ..state,
+              calls: dict.insert(
+                state.calls,
+                key,
+                Calling(
+                  ..row,
+                  schedule: Schedule(..schedule, begun: row.schedule.begun),
+                ),
+              ),
+            ),
+          )
+        _ -> Error(Nil)
+      }
+    }
     Fire(timer) ->
       case
         dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.signal)
@@ -1485,6 +1652,40 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
         _ -> Error(Nil)
       }
   }
+}
+
+/// The call stored, or passed over: done, so offered to no one again.
+fn done(state: State, call: Option(LineId)) -> State {
+  case call {
+    None -> state
+    Some(call) -> {
+      let key = #(call.of, call.partition, call.seq)
+      case dict.get(state.calls, key) {
+        Ok(row) ->
+          State(
+            ..state,
+            calls: dict.insert(
+              state.calls,
+              key,
+              Calling(..row, done: True, schedule: free()),
+            ),
+          )
+        Error(Nil) -> state
+      }
+    }
+  }
+}
+
+/// The calls of a context not done, with their rows.
+fn calls_of(state: State, context: Name) -> List(#(LineId, Calling)) {
+  dict.to_list(state.calls)
+  |> list.filter_map(fn(one) {
+    let #(#(of, partition, seq), row) = one
+    case of == context && !row.done {
+      True -> Ok(#(LineId(of:, partition:, seq:), row))
+      False -> Error(Nil)
+    }
+  })
 }
 
 fn spend_timer(state: State, timer: TimerId) -> State {

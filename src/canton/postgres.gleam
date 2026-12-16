@@ -14,7 +14,8 @@
 //// | `canton_records`     | each turn's id recorded: its command, outcome and time     |
 //// | `canton_outbox`      | each line a turn wrote, numbered per partition             |
 //// | `canton_timers`      | one row per (partition, signal), with its generation       |
-//// | `canton_places`      | its place in each partition it reads, and a call begun there |
+//// | `canton_places`      | its place in each partition it reads                       |
+//// | `canton_calls`       | each outside call it made: begun, claimed, done            |
 //// | `canton_marks`       | how far this context has walked each source's lines        |
 //// | `canton_edges`       | where each of its edges from now starts                    |
 //// | `canton_tracks`      | what is recorded of the tries of this context's work       |
@@ -35,7 +36,8 @@
 //// - `SELECT` and `INSERT` on `canton_records` and `canton_outbox`, which
 ////   are written once and never changed;
 //// - `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`,
-////   `canton_timers`, `canton_places`, `canton_marks` and `canton_tracks`,
+////   `canton_timers`, `canton_places`, `canton_calls`, `canton_marks` and
+////   `canton_tracks`,
 ////   and on `canton_documents` when the context keeps its states with
 ////   `document`;
 //// - `SELECT` and `INSERT` on `canton_edges`.
@@ -280,10 +282,10 @@ pub fn backend(
       use store <- result.try(running(stores, source))
       heads(store, places)
     },
-    claim: fn(reader, places, timers, claim) {
+    claim: fn(reader, places, timers, calls, claim) {
       use <- guarded
       use store <- result.try(running(stores, reader))
-      claim_work(store, places, timers, claim)
+      claim_work(store, places, timers, calls, claim)
     },
     advance: fn(reader, line) {
       use <- guarded
@@ -386,6 +388,7 @@ fn running(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
 fn owner(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
+    work.Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -427,7 +430,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 6
+const current_version = 7
 
 fn current() -> Int {
   current_version
@@ -439,14 +442,15 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
     // Version 1 kept no scan marks and no claims, version 2 kept a digest
     // of each command recorded, not the command, versions 3 and 4 kept no
     // time with a record and keyed timers by a command, and version 5
-    // counted no turns; there is no step from any of them: such a store
-    // is drained and installed afresh.
-    #(6, "canton tables", [
+    // counted no turns, and version 6 kept a call on its caller's place;
+    // there is no step from any of them: such a store is drained and
+    // installed afresh.
+    #(7, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (6)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (7)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL,
@@ -524,7 +528,6 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   parked boolean NOT NULL DEFAULT false,
   holder text,
   lease timestamptz,
-  begun timestamptz,
   PRIMARY KEY (source, partition)
 )",
       "CREATE INDEX canton_places_behind ON "
@@ -572,9 +575,33 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   partition text PRIMARY KEY,
   body text NOT NULL
 )",
-      "CREATE INDEX canton_places_begun ON "
-        <> t("canton_places")
-        <> " (begun) WHERE begun IS NOT NULL",
+      "CREATE TABLE " <> t("canton_calls") <> " (
+  partition text NOT NULL,
+  seq bigint NOT NULL,
+  at timestamptz NOT NULL,
+  wait timestamptz,
+  parked boolean NOT NULL DEFAULT false,
+  holder text,
+  lease timestamptz,
+  begun timestamptz,
+  done boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (partition, seq)
+)",
+      "CREATE INDEX canton_calls_pending ON "
+        <> t("canton_calls")
+        <> " (at, partition, seq) WHERE NOT done AND NOT parked",
+      "CREATE INDEX canton_calls_waiting ON "
+        <> t("canton_calls")
+        <> " (wait) WHERE wait IS NOT NULL AND NOT done",
+      "CREATE INDEX canton_calls_claimed ON "
+        <> t("canton_calls")
+        <> " (lease) WHERE holder IS NOT NULL AND NOT done",
+      "CREATE INDEX canton_calls_begun ON "
+        <> t("canton_calls")
+        <> " (begun) WHERE begun IS NOT NULL AND NOT done",
+      "CREATE INDEX canton_calls_parked ON "
+        <> t("canton_calls")
+        <> " (partition) WHERE parked AND NOT done",
     ]),
   ]
 }
@@ -1006,10 +1033,6 @@ fn in_transaction(
       // transaction is aborted and these fail too, so it is never
       // reported as committed.
       // The place moves in the statement that writes the record.
-      let passing = case entry.guard {
-        backend.Delivering(line:, passes: True, ..) -> Some(line)
-        _ -> None
-      }
       use _ <- result.try(write_record(
         conn,
         store.schema,
@@ -1018,7 +1041,7 @@ fn in_transaction(
         record,
         written,
         lines,
-        passing,
+        entry.guard,
       ))
       let root = root_key(backend.root_of(store.context, partition, record))
       use _ <- result.try(
@@ -1064,6 +1087,12 @@ fn lock(
   AND (wait IS NULL OR wait <= $5))",
       [pog.text(timer.signal), pog.int(timer.generation), pog.timestamp(now)],
     )
+    backend.Storing(call) -> #(
+      "WHERE EXISTS (SELECT 1 FROM "
+        <> table(store.schema, "canton_calls")
+        <> " WHERE partition = $1 AND seq = $3 AND NOT done)",
+      [pog.int(call.seq)],
+    )
   }
   let taken =
     list.fold(
@@ -1108,7 +1137,7 @@ fn write_record(
   record: Record,
   written: Int,
   lines: List(Line),
-  passing: Option(LineId),
+  guard: backend.Guard,
 ) -> Result(Nil, Stop) {
   let #(answer, refusal) = case record.outcome {
     backend.WasApplied(answer) -> #(Some(answer), None)
@@ -1169,8 +1198,58 @@ fn write_record(
       )
     }
   }
+  // Each call written gets its row: `WITH called AS (INSERT ...)`.
+  let calls =
+    list.index_map(lines, fn(line, index) {
+      case line.message {
+        backend.Call(..) -> Ok(written + index + 1)
+        _ -> Error(Nil)
+      }
+    })
+    |> result.values
+  let #(sql, values) = case calls {
+    [] -> #(sql, values)
+    _ -> {
+      let n = list.length(values)
+      #(
+        with(
+          "called",
+          "INSERT INTO "
+            <> table(schema, "canton_calls")
+            <> " (partition, seq, at) SELECT $1, s, $8 FROM unnest($"
+            <> int.to_string(n + 1)
+            <> "::bigint[]) AS s",
+          sql,
+        ),
+        list.append(values, [pog.array(pog.int, calls)]),
+      )
+    }
+  }
+  // The call whose result this turn stores is done.
+  let #(sql, values) = case guard {
+    backend.Storing(call) -> {
+      let n = list.length(values)
+      #(
+        with(
+          "stored",
+          "UPDATE "
+            <> table(schema, "canton_calls")
+            <> " SET done = true, holder = NULL, lease = NULL, wait = NULL,
+  parked = false WHERE partition = $1 AND seq = $"
+            <> int.to_string(n + 1),
+          sql,
+        ),
+        list.append(values, [pog.int(call.seq)]),
+      )
+    }
+    _ -> #(sql, values)
+  }
   // The reader's place passes the line delivered, as a statement of its
   // own put before the rest: `WITH passed AS (UPDATE ...)`.
+  let passing = case guard {
+    backend.Delivering(line:, passes: True, ..) -> Some(line)
+    _ -> None
+  }
   let #(sql, values) = case passing {
     None -> #(sql, values)
     Some(line) -> {
@@ -1580,15 +1659,15 @@ fn query_failed(error: pog.QueryError) -> Failure {
 /// `$holder` of the claim `claim`, as SQL over its columns prefixed by
 /// `p`. A claim is its holder's until its lease, which it never extends;
 /// once lapsed, the work is offered to every other copy at once, and to
-/// the holder that let it lapse only one lease later. A place whose call
-/// is begun is offered to no copy until its patience lapses, then to every
-/// copy at once, the one that began it included.
+/// the holder that let it lapse only one lease later. A call begun is
+/// offered to no copy until its patience lapses, then to every copy at
+/// once, the one that began it included.
 fn offered_sql(p: String, now: String, holder: String, claim: Claim) -> String {
   offered_sql_of(p, now, holder, claim, False)
 }
 
-/// `offered_sql` over a place's columns, which may hold a call begun.
-fn place_offered_sql(
+/// `offered_sql` over a call's columns, which may hold it begun.
+fn call_offered_sql(
   p: String,
   now: String,
   holder: String,
@@ -1602,10 +1681,10 @@ fn offered_sql_of(
   now: String,
   holder: String,
   claim: Claim,
-  place: Bool,
+  call: Bool,
 ) -> String {
   let span = lease_span(claim)
-  let #(begun, exempt) = case place {
+  let #(begun, exempt) = case call {
     False -> #("", "")
     True -> #(
       " AND (" <> p <> "begun IS NULL OR " <> p <> "begun <= " <> now <> ")",
@@ -1711,7 +1790,7 @@ CROSS JOIN LATERAL (
     <> t("canton_places")
     <> " p
   WHERE p.source = s.source AND p.next <= p.upto AND "
-    <> place_offered_sql("p.", "$2", "$3", claim)
+    <> offered_sql("p.", "$2", "$3", claim)
     <> "
   ORDER BY p.since, p.partition LIMIT $4) c
 UNION ALL
@@ -1723,7 +1802,17 @@ UNION ALL
   WHERE status = 'armed' AND due <= $2 AND "
     <> offered_sql("", "$2", "$3", claim)
     <> "
-  ORDER BY due, partition, signal LIMIT $4)",
+  ORDER BY due, partition, signal LIMIT $4)
+UNION ALL
+(SELECT 'c', partition, '', seq, NULL::bigint, "
+    <> micros("at")
+    <> " FROM "
+    <> t("canton_calls")
+    <> "
+  WHERE NOT done AND "
+    <> call_offered_sql("", "$2", "$3", claim)
+    <> "
+  ORDER BY at, partition, seq LIMIT $4)",
   )
   |> pog.parameter(pog.array(pog.text, list.map(sources, contract.name_text)))
   |> pog.parameter(pog.timestamp(claim.now))
@@ -1752,6 +1841,16 @@ UNION ALL
           "t" ->
             Ok(Due(
               TimerId(store.context, contract.partition(row.a), row.b, row.m),
+              option.unwrap(row.at, claim.now),
+            ))
+          _ -> Error(Nil)
+        }
+      }),
+      calls: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "c" ->
+            Ok(backend.Waiting(
+              LineId(store.context, contract.partition(row.a), row.m),
               option.unwrap(row.at, claim.now),
             ))
           _ -> Error(Nil)
@@ -1922,7 +2021,7 @@ noted AS (
     since = CASE WHEN p.next > p.upto THEN excluded.since ELSE p.since END
   RETURNING p.*)
 SELECT 'p', source, partition, next, upto, " <> micros("since") <> " FROM noted
-WHERE next <= upto AND " <> place_offered_sql("", "$9", "$10", claim) <> "
+WHERE next <= upto AND " <> offered_sql("", "$9", "$10", claim) <> "
 ORDER BY since, partition")
   |> pog.parameter(pog.array(
     pog.text,
@@ -1963,19 +2062,18 @@ fn heads(
     })
     |> list.flatten
   pog.query("SELECT r.i, h.seq
-FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[], $5::boolean[])
-  WITH ORDINALITY AS r(partition, next, upto, reader, calls, i)
+FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[])
+  WITH ORDINALITY AS r(partition, next, upto, reader, i)
 CROSS JOIN LATERAL (
   SELECT o.seq FROM " <> table(store.schema, "canton_outbox") <> " o
   WHERE o.partition = r.partition AND o.seq >= r.next AND o.seq <= r.upto
     AND ((o.kind = 'fact' AND EXISTS (
-          SELECT 1 FROM unnest($6::bigint[], $7::text[], $8::bigint[],
-              $9::text[], $10::bigint[])
+          SELECT 1 FROM unnest($5::bigint[], $6::text[], $7::bigint[],
+              $8::text[], $9::bigint[])
             AS k(i, topic, tx, partition, seq)
           WHERE k.i = r.i AND k.topic = o.topic
             AND (o.tx, o.partition, o.seq) > (k.tx, k.partition, k.seq)))
-      OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = r.reader)
-      OR (o.kind = 'call' AND r.calls))
+      OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = r.reader))
   ORDER BY o.seq LIMIT 1) h")
   |> pog.parameter(pog.array(
     pog.text,
@@ -1992,10 +2090,6 @@ CROSS JOIN LATERAL (
   |> pog.parameter(pog.array(
     pog.text,
     list.map(readings, fn(r) { contract.name_text(r.reader) }),
-  ))
-  |> pog.parameter(pog.array(
-    pog.bool,
-    list.map(readings, fn(r) { r.reader == r.source }),
   ))
   |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { k.0 })))
   |> pog.parameter(pog.array(pog.text, list.map(kinds, fn(k) { k.1 })))
@@ -2031,8 +2125,9 @@ fn claim_work(
   store: Store,
   places: List(#(Candidate, Int)),
   timers: List(TimerId),
+  calls: List(LineId),
   claim: Claim,
-) -> Result(#(List(LineId), List(TimerId)), Failure) {
+) -> Result(backend.Claimed, Failure) {
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
   UPDATE " <> t("canton_places") <> " p SET holder = $1,
@@ -2041,7 +2136,7 @@ fn claim_work(
   FROM unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[])
     AS v(source, partition, next, head)
   WHERE p.source = v.source AND p.partition = v.partition AND p.next = v.next
-    AND p.next <= p.upto AND " <> place_offered_sql("p.", "$3", "$1", claim) <> "
+    AND p.next <= p.upto AND " <> offered_sql("p.", "$3", "$1", claim) <> "
   RETURNING 'p'::text, p.source, p.partition, v.head, 0::bigint),
 tm AS (
   UPDATE " <> t("canton_timers") <> " t SET holder = $1,
@@ -2055,8 +2150,20 @@ tm AS (
     "$1",
     claim,
   ) <> "
-  RETURNING 't'::text, t.partition, t.signal, t.generation, 0::bigint)
-SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
+  RETURNING 't'::text, t.partition, t.signal, t.generation, 0::bigint),
+ca AS (
+  UPDATE " <> t("canton_calls") <> " c SET holder = $1,
+    lease = CASE WHEN c.holder = $1 AND c.lease > $3 THEN c.lease ELSE $2 END
+  FROM unnest($11::text[], $12::bigint[]) AS v(partition, seq)
+  WHERE c.partition = v.partition AND c.seq = v.seq AND NOT c.done AND " <> call_offered_sql(
+    "c.",
+    "$3",
+    "$1",
+    claim,
+  ) <> "
+  RETURNING 'c'::text, c.partition, ''::text, c.seq, 0::bigint)
+SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm
+UNION ALL SELECT *, NULL::bigint FROM ca")
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.timestamp(claim.until))
   |> pog.parameter(pog.timestamp(claim.now))
@@ -2085,12 +2192,17 @@ SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
     pog.int,
     list.map(timers, fn(timer) { timer.generation }),
   ))
+  |> pog.parameter(pog.array(
+    pog.text,
+    list.map(calls, fn(call) { contract.partition_text(call.partition) }),
+  ))
+  |> pog.parameter(pog.array(pog.int, list.map(calls, fn(call) { call.seq })))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
-    #(
-      list.filter_map(returned.rows, fn(row) {
+    backend.Claimed(
+      lines: list.filter_map(returned.rows, fn(row) {
         case row.tag {
           "p" ->
             Ok(LineId(
@@ -2101,10 +2213,16 @@ SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
           _ -> Error(Nil)
         }
       }),
-      list.filter_map(returned.rows, fn(row) {
+      timers: list.filter_map(returned.rows, fn(row) {
         case row.tag {
           "t" ->
             Ok(TimerId(store.context, contract.partition(row.a), row.b, row.m))
+          _ -> Error(Nil)
+        }
+      }),
+      calls: list.filter_map(returned.rows, fn(row) {
+        case row.tag {
+          "c" -> Ok(LineId(store.context, contract.partition(row.a), row.m))
           _ -> Error(Nil)
         }
       }),
@@ -2112,12 +2230,27 @@ SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
   })
 }
 
+/// The statement `sql` with `statement` run before it, as the common table
+/// expression `name`.
+fn with(name: String, statement: String, sql: String) -> String {
+  case string.starts_with(sql, "WITH ") {
+    True ->
+      "WITH "
+      <> name
+      <> " AS ("
+      <> statement
+      <> "), "
+      <> string.drop_start(sql, 5)
+    False -> "WITH " <> name <> " AS (" <> statement <> ") " <> sql
+  }
+}
+
 /// Move a reader's place past `line`, its head, as a delivery's commit
 /// does: never back. The table is named `{places}`.
 fn pass_place(line: LineId) -> #(String, List(pog.Value)) {
   #(
     "UPDATE {places} SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
-  holder = NULL, lease = NULL, begun = NULL
+  holder = NULL, lease = NULL
 WHERE source = $1 AND partition = $2 AND next <= $3",
     [
       pog.text(contract.name_text(line.of)),
@@ -2132,7 +2265,7 @@ fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
     "UPDATE "
     <> table(store.schema, "canton_places")
     <> " SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
-  holder = NULL, lease = NULL, begun = NULL
+  holder = NULL, lease = NULL
 WHERE source = $1 AND partition = $2 AND head = $3",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
@@ -2143,19 +2276,27 @@ WHERE source = $1 AND partition = $2 AND head = $3",
   |> result.map_error(query_failed)
 }
 
+/// Whether a line is offered at its reader's place, or, of a call of the
+/// store's own, at its row.
 fn offered(store: Store, line: LineId, at: Timestamp) -> Result(Bool, Failure) {
   pog.query(
     "SELECT 1 FROM "
     <> table(store.schema, "canton_places")
     <> " WHERE source = $1 AND partition = $2 AND head = $3 AND NOT parked
-  AND (wait IS NULL OR wait <= $4)",
+  AND (wait IS NULL OR wait <= $4)
+UNION ALL
+SELECT 1 FROM "
+    <> table(store.schema, "canton_calls")
+    <> " WHERE $1 = $5 AND partition = $2 AND seq = $3 AND NOT done
+  AND NOT parked AND (wait IS NULL OR wait <= $4)",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
   |> pog.parameter(pog.timestamp(at))
+  |> pog.parameter(pog.text(contract.name_text(store.context)))
   |> execute(store)
-  |> result.map(fn(returned) { returned.count == 1 })
+  |> result.map(fn(returned) { returned.count >= 1 })
   |> result.map_error(query_failed)
 }
 
@@ -2170,12 +2311,12 @@ fn begin_call(
 ) -> Result(backend.Begun, Failure) {
   pog.query(
     "UPDATE "
-    <> table(store.schema, "canton_places")
+    <> table(store.schema, "canton_calls")
     <> " p SET begun = COALESCE(p.begun, $5),
   holder = CASE WHEN p.begun IS NULL THEN $4 ELSE p.holder END,
   lease = CASE WHEN p.begun IS NULL THEN $5 ELSE p.lease END
-WHERE p.source = $1 AND p.partition = $2 AND p.head = $3 AND "
-    <> place_offered_sql("p.", "$6", "$4", claim)
+WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND NOT p.done AND "
+    <> call_offered_sql("p.", "$6", "$4", claim)
     <> " RETURNING p.begun = $5",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
@@ -2184,6 +2325,7 @@ WHERE p.source = $1 AND p.partition = $2 AND p.head = $3 AND "
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.timestamp(claim.until))
   |> pog.parameter(pog.timestamp(claim.now))
+  |> pog.parameter(pog.text(contract.name_text(store.context)))
   |> pog.returning(decode.field(0, decode.bool, decode.success))
   |> execute(store)
   |> result.map(fn(returned) {
@@ -2196,17 +2338,21 @@ WHERE p.source = $1 AND p.partition = $2 AND p.head = $3 AND "
   |> result.map_error(query_failed)
 }
 
-/// Let go of the holder's claims on its places, but a call begun, and on
-/// its timers, in one statement.
+/// Let go of the holder's claims on its places, its timers, and its calls
+/// but a call begun, in one statement.
 fn release(store: Store, holder: String) -> Result(Nil, Failure) {
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
   UPDATE " <> t("canton_places") <> " SET holder = NULL, lease = NULL
-  WHERE holder = $1 AND begun IS NULL RETURNING 1),
+  WHERE holder = $1 RETURNING 1),
 tm AS (
   UPDATE " <> t("canton_timers") <> " SET holder = NULL, lease = NULL
-  WHERE holder = $1 RETURNING 1)
-SELECT (SELECT count(*) FROM pl) + (SELECT count(*) FROM tm)")
+  WHERE holder = $1 RETURNING 1),
+ca AS (
+  UPDATE " <> t("canton_calls") <> " SET holder = NULL, lease = NULL
+  WHERE holder = $1 AND begun IS NULL AND NOT done RETURNING 1)
+SELECT (SELECT count(*) FROM pl) + (SELECT count(*) FROM tm)
+  + (SELECT count(*) FROM ca)")
   |> pog.parameter(pog.text(holder))
   |> execute(store)
   |> result.replace(Nil)
@@ -2258,13 +2404,18 @@ SELECT 'r', '', '', (SELECT count(*) FROM "
     <> t("canton_places")
     <> " WHERE wait IS NOT NULL AND NOT parked) + (SELECT count(*) FROM "
     <> t("canton_timers")
-    <> " WHERE wait IS NOT NULL AND NOT parked), NULL::bigint, NULL::bigint
+    <> " WHERE wait IS NOT NULL AND NOT parked) + (SELECT count(*) FROM "
+    <> t("canton_calls")
+    <> " WHERE wait IS NOT NULL AND NOT parked AND NOT done), NULL::bigint,
+  NULL::bigint
 UNION ALL
 SELECT 'k', '', '', (SELECT count(*) FROM "
     <> t("canton_places")
     <> " WHERE parked) + (SELECT count(*) FROM "
     <> t("canton_timers")
-    <> " WHERE parked), NULL::bigint, NULL::bigint
+    <> " WHERE parked) + (SELECT count(*) FROM "
+    <> t("canton_calls")
+    <> " WHERE parked AND NOT done), NULL::bigint, NULL::bigint
 ",
   )
   |> pog.returning(row_decoder())
@@ -2351,8 +2502,11 @@ fn next_wake(
   UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
   UNION ALL (SELECT wait FROM " <> t("canton_places") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
   UNION ALL (SELECT lease FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 AND lease IS DISTINCT FROM begun ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT begun FROM " <> t("canton_places") <> " WHERE begun > $1 ORDER BY begun LIMIT 1)
+  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT wait FROM " <> t("canton_calls") <> " WHERE wait > $1 AND NOT done ORDER BY wait LIMIT 1)
+  UNION ALL (SELECT lease FROM " <> t("canton_calls") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 AND NOT done ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_calls") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 AND lease IS DISTINCT FROM begun AND NOT done ORDER BY lease LIMIT 1)
+  UNION ALL (SELECT begun FROM " <> t("canton_calls") <> " WHERE begun > $1 AND NOT done ORDER BY begun LIMIT 1)
 ) AS w(w)")
     |> pog.parameter(pog.timestamp(claim.now))
     |> pog.parameter(pog.text(claim.holder))
@@ -2403,6 +2557,7 @@ fn query_in(
     statement.0
     |> string.replace("{places}", table(schema, "canton_places"))
     |> string.replace("{timers}", table(schema, "canton_timers"))
+    |> string.replace("{calls}", table(schema, "canton_calls"))
     |> string.replace("{tracks}", table(schema, "canton_tracks"))
   list.fold(statement.1, pog.query(sql), pog.parameter)
 }
@@ -2487,6 +2642,23 @@ fn contents(
         |> pog.parameter(only)
         |> pog.returning(line_decoder(store.context)),
       ))
+      use calls <- result.try(run(
+        pog.query(
+          "SELECT partition, seq, "
+          <> micros("begun")
+          <> ", done FROM "
+          <> table(store.schema, "canton_calls")
+          <> " WHERE $1::text IS NULL OR partition = $1",
+        )
+        |> pog.parameter(only)
+        |> pog.returning({
+          use partition <- decode.field(0, decode.string)
+          use seq <- decode.field(1, decode.int)
+          use begun <- decode.field(2, decode.optional(micros_decoder()))
+          use done <- decode.field(3, decode.bool)
+          decode.success(#(partition, backend.CallRow(seq:, begun:, done:)))
+        }),
+      ))
       use timers <- result.map(run(
         pog.query(
           "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth, partition FROM "
@@ -2500,7 +2672,7 @@ fn contents(
           decode.success(#(partition, timer))
         }),
       ))
-      #(partitions, lines, timers)
+      #(partitions, lines, timers, calls)
     })
   case read {
     Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
@@ -2509,7 +2681,7 @@ fn contents(
     Ok(Error(pog.TransactionQueryError(error))) ->
       Error(StoreDown(describe(error)))
     Error(reason) -> Error(StoreDown(reason))
-    Ok(Ok(#(partitions, lines, timers))) -> {
+    Ok(Ok(#(partitions, lines, timers, calls))) -> {
       // Grouped once, so the read grows with the lines and timers, not
       // with them times the partitions.
       let lines =
@@ -2517,6 +2689,7 @@ fn contents(
           contract.partition_text(line.id.partition)
         })
       let timers = list.group(timers, fn(one) { one.0 })
+      let calls = list.group(calls, fn(one) { one.0 })
       Ok(
         list.sort(partitions, string.compare)
         |> list.map(fn(partition) {
@@ -2529,6 +2702,10 @@ fn contents(
               |> result.unwrap([])
               |> list.map(fn(one) { one.1 })
               |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
+            calls: dict.get(calls, partition)
+              |> result.unwrap([])
+              |> list.map(fn(one) { one.1 })
+              |> list.sort(fn(a, b) { int.compare(a.seq, b.seq) }),
           )
         }),
       )
@@ -2651,6 +2828,20 @@ WHERE source = "
         pog.int(line.seq),
       ],
     )
+    work.Call(call) -> #(
+      "UPDATE {calls} SET wait = "
+        <> at(1)
+        <> ", parked = "
+        <> at(2)
+        <> ", holder = CASE WHEN begun IS NULL THEN NULL ELSE holder END,
+  lease = CASE WHEN begun IS NULL THEN NULL ELSE lease END
+WHERE partition = "
+        <> at(3)
+        <> " AND seq = "
+        <> at(4)
+        <> " AND NOT done RETURNING 1",
+      [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
+    )
     Fire(timer) -> #(
       "UPDATE {timers} SET wait = "
         <> at(1)
@@ -2710,6 +2901,11 @@ fn pass_over(
 ) -> Result(Nil, Failure) {
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
+    work.Call(call) -> #(
+      "UPDATE {calls} SET done = true, holder = NULL, lease = NULL,
+  wait = NULL, parked = false WHERE partition = $1 AND seq = $2",
+      [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
+    )
     Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
   }
   let done =
@@ -2760,8 +2956,7 @@ VALUES ($1, $2, $3 + 1, $3, now())
 ON CONFLICT (source, partition) DO UPDATE
 SET next = greatest(p.next, excluded.next),
   head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END,
-  wait = NULL, parked = false, holder = NULL, lease = NULL,
-  begun = CASE WHEN p.head <= $3 THEN NULL ELSE p.begun END",
+  wait = NULL, parked = false, holder = NULL, lease = NULL",
     [
       pog.text(contract.name_text(line.of)),
       pog.text(contract.partition_text(line.partition)),
@@ -2862,6 +3057,13 @@ fn work_key(work: Work) -> String {
         contract.partition_text(line.partition),
         int.to_string(line.seq),
       ])
+    work.Call(call) ->
+      fields([
+        "call",
+        contract.name_text(call.of),
+        contract.partition_text(call.partition),
+        int.to_string(call.seq),
+      ])
     Fire(timer) ->
       fields([
         "fire",
@@ -2882,6 +3084,10 @@ fn work_from_key(key: String) -> Result(Work, Nil) {
         contract.name(reader),
         LineId(contract.name(of), contract.partition(partition), seq),
       )
+    }
+    ["call", of, partition, seq] -> {
+      use seq <- result.map(int.parse(seq))
+      work.Call(LineId(contract.name(of), contract.partition(partition), seq))
     }
     ["fire", of, partition, signal, generation] -> {
       use generation <- result.map(int.parse(generation))

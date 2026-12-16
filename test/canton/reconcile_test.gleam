@@ -247,8 +247,29 @@ pub fn a_call_passed_without_its_result_stored_is_lost_test() {
   let world = world(rig)
   send(world.notices, "n1", notices.Send("n1", "hello"))
   let call = line("notices", "n1", 1)
-  let _ = listing.pending(world.system)
-  let assert Ok(True) = world.backend.advance(contract.name("notices"), call)
+  // A turn that makes the call done and stores no result, as a bug would.
+  let assert Ok(_) =
+    world.backend.turn(
+      contract.name("notices"),
+      contract.partition("n1"),
+      backend.Entry(contract.id("forged"), backend.Storing(call)),
+      fn(_) {
+        #(
+          Commit(
+            record: Record(
+              contract.id("forged"),
+              "",
+              WasApplied(""),
+              backend.Direct("a forger|it forges"),
+              timestamp.from_unix_seconds(0),
+            ),
+            lines: [],
+            timers: [],
+          ),
+          dynamic.nil(),
+        )
+      },
+    )
   assert violations(world) == [system.LineLost(contract.name("notices"), call)]
 }
 

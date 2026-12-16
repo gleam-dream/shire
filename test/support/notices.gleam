@@ -15,6 +15,7 @@ import canton/contract.{
   Codec, DecodeError, Failed, Refused, Uncertain,
 }
 import canton/storage.{type Storage}
+import gleam/int
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -37,9 +38,10 @@ pub type Command {
   Release(notice: String)
 }
 
-/// The mailer's result.
+/// The mailer's result for the text `text`: a notice sent again calls
+/// again, and the results of its calls come in the order they finish.
 pub type Signal {
-  Delivered(came: Reply(String, NotDone(String)))
+  Delivered(text: String, came: Reply(String, NotDone(String)))
 }
 
 pub type Change {
@@ -132,24 +134,44 @@ pub fn commands() -> Codec(Command) {
 pub fn signals() -> Codec(Signal) {
   Codec(
     encode: fn(signal) {
-      case signal {
-        Delivered(Answered(receipt)) -> "ok|" <> receipt
-        Delivered(Refused(Uncertain(reason))) -> "unsure|" <> reason
-        Delivered(Refused(Failed(reason))) -> "failed|" <> reason
-        Delivered(contract.PassedOver(by, because)) ->
-          "passed|" <> by <> "|" <> because
+      let Delivered(text, came) = signal
+      int.to_string(string.length(text))
+      <> ":"
+      <> text
+      <> case came {
+        Answered(receipt) -> "ok|" <> receipt
+        Refused(Uncertain(reason)) -> "unsure|" <> reason
+        Refused(Failed(reason)) -> "failed|" <> reason
+        contract.PassedOver(by, because) -> "passed|" <> by <> "|" <> because
       }
     },
-    decode: fn(text) {
-      case string.split(text, "|") {
-        ["ok", ..rest] -> Ok(Delivered(Answered(string.join(rest, "|"))))
-        ["unsure", ..rest] ->
-          Ok(Delivered(Refused(Uncertain(string.join(rest, "|")))))
-        ["failed", ..rest] ->
-          Ok(Delivered(Refused(Failed(string.join(rest, "|")))))
-        ["passed", by, ..rest] ->
-          Ok(Delivered(contract.PassedOver(by, string.join(rest, "|"))))
-        _ -> Error(DecodeError("not a signal: " <> text))
+    decode: fn(written) {
+      let not_one = Error(DecodeError("not a signal: " <> written))
+      case string.split_once(written, ":") {
+        Error(Nil) -> not_one
+        Ok(#(length, rest)) ->
+          case int.parse(length) {
+            Error(Nil) -> not_one
+            Ok(length) -> {
+              let text = string.slice(rest, 0, length)
+              let came = case
+                string.split(string.drop_start(rest, length), "|")
+              {
+                ["ok", ..rest] -> Ok(Answered(string.join(rest, "|")))
+                ["unsure", ..rest] ->
+                  Ok(Refused(Uncertain(string.join(rest, "|"))))
+                ["failed", ..rest] ->
+                  Ok(Refused(Failed(string.join(rest, "|"))))
+                ["passed", by, ..rest] ->
+                  Ok(contract.PassedOver(by, string.join(rest, "|")))
+                _ -> Error(Nil)
+              }
+              case came {
+                Ok(came) -> Ok(Delivered(text, came))
+                Error(Nil) -> not_one
+              }
+            }
+          }
       }
     },
   )
@@ -181,9 +203,13 @@ pub fn react(
   _at: Timestamp,
   signal: Signal,
 ) -> Reaction(Signal, Change) {
-  let Delivered(came) = signal
+  let Delivered(text, came) = signal
   case came, state {
     _, Sending("hold") -> canton.SetAside("a result came for a notice held")
+    // The result of a call made before the notice was sent again; a
+    // notice released takes the result it held.
+    _, Sending(current) if current != text && current != "released" ->
+      Reaction([], [])
     Answered(receipt), Sending(..) -> Reaction([Receipted(receipt)], [])
     contract.PassedOver(by, because), Sending(..) ->
       Reaction([PassedOver(by, because)], [])
@@ -236,7 +262,9 @@ fn hearing(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_result(mailer, fn(_partition, _text, came) { Delivered(came) }),
+      canton.on_result(mailer, fn(_partition, text, came) {
+        Delivered(text, came)
+      }),
     ],
   )
 }
