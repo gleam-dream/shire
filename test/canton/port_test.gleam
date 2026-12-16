@@ -445,6 +445,28 @@ pub fn a_walk_goes_in_commit_order_and_its_mark_moves_past_what_it_walked_test()
   assert walk(mark) == #([], mark)
 }
 
+/// A scan mark is a hint: copies that walked a source as far as each
+/// other at once may note out of order, and the mark stays at the
+/// furthest. A mark that stayed behind costs a walk again, never work.
+pub fn a_mark_only_moves_forward_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1")])
+  commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "2")])
+  let x = reading("x", [#("a", 1)])
+  let claim = claim_at("me", start())
+  let assert Ok([near]) = backend.walk(tabs(), [#(x, backend.start)], 1)
+  let assert Ok([far]) = backend.walk(tabs(), [#(x, near.mark)], 1)
+  assert far.mark != near.mark
+  // The copy that walked further notes first; the other, behind it, last.
+  let assert Ok(_) = backend.note(x.reader, [far], claim)
+  let assert Ok(_) = backend.note(x.reader, [near], claim)
+  let assert Ok(survey) = backend.survey(x.reader, [tabs()], 100, claim)
+  assert list.key_find(survey.marks, tabs()) == Ok(far.mark)
+  // Both lines were noted, whatever the order: each is offered.
+  assert offer_to(backend, x, claim) == [line_id("t1", 1), line_id("t2", 1)]
+}
+
 pub fn a_place_claimed_by_one_copy_is_not_offered_to_another_until_it_lapses_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))

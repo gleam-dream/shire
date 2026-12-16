@@ -284,6 +284,163 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
   assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 5))
 }
 
+// The scan mark.
+
+/// A reader's scan mark in a source, as its store holds it.
+fn mark_of(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+  source: String,
+) -> List(#(Int, String, Int)) {
+  let assert Ok(pog.Returned(rows:, ..)) =
+    pog.query(
+      "SELECT tx, partition, seq FROM \""
+      <> postgres.schema_name(schema)
+      <> "\".canton_marks WHERE source = $1",
+    )
+    |> pog.parameter(pog.text(source))
+    |> pog.returning({
+      use tx <- decode.field(0, decode.int)
+      use partition <- decode.field(1, decode.string)
+      use seq <- decode.field(2, decode.int)
+      decode.success(#(tx, partition, seq))
+    })
+    |> pog.execute(pool)
+  rows
+}
+
+/// The tabs and the ledger that reads them, on `pool`, with the ledger's
+/// schema: what a test of the ledger's mark in the tabs needs.
+fn tabs_and_ledger(
+  pool: pog.Connection,
+) -> #(
+  system.System(Origin),
+  Context(Tab, Command, Nil, Refusal, Origin),
+  postgres.Schema,
+) {
+  let ledger_schema = installed(pool, "ledger")
+  let assert Ok(backend) =
+    postgres.backend(
+      [
+        postgres.store(contract.name("ledger"), pool, ledger_schema),
+        store(pool, installed(pool, "tabs")),
+      ],
+      fn() { t0() },
+    )
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> with_ledger
+    |> system.add(tabs.definition("tabs", document()))
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  #(started, tabs, ledger_schema)
+}
+
+/// Run `statements` in a transaction of another session, and hold it open
+/// until the subject returned is sent `Nil` (or 4 seconds pass); `done`
+/// hears when it ended.
+fn holding(
+  pool: pog.Connection,
+  statements: List(String),
+  done: process.Subject(process.Subject(Nil)),
+) -> process.Subject(Nil) {
+  process.spawn(fn() {
+    let release = process.new_subject()
+    let _ =
+      pog.transaction(pool, fn(conn) {
+        list.each(statements, fn(statement) {
+          let assert Ok(_) = exec(conn, statement)
+        })
+        process.send(done, release)
+        let _ = process.receive(release, 4000)
+        Ok(Nil)
+      })
+    process.send(done, release)
+  })
+  let assert Ok(release) = process.receive(done, 2000)
+  release
+}
+
+/// A copy that finds a reader's mark held by another copy skips writing
+/// it and goes on: `pending` still offers the new work, its turn runs,
+/// and nothing waits on the mark. The next take writes it.
+pub fn a_mark_another_copy_holds_is_skipped_and_never_waited_for_test() {
+  use pool <- rig.on_postgres()
+  let #(started, tabs, ledger_schema) = tabs_and_ledger(pool)
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 1))
+    == Applied(Nil)
+  // A first take writes the ledger's mark in the tabs.
+  let assert Ok([first]) = system.pending(started, at_most: 100)
+  assert system.perform(started, first) == system.Settled
+  let assert [before] = mark_of(pool, ledger_schema, "tabs")
+  assert system.send(tabs, id("c3"), origin.a_test(), tabs.Add("t1", 2))
+    == Applied(Nil)
+  // Another copy holds the mark's row.
+  let done = process.new_subject()
+  let release =
+    holding(
+      pool,
+      [
+        "SELECT 1 FROM \""
+        <> postgres.schema_name(ledger_schema)
+        <> "\".canton_marks WHERE source = 'tabs' FOR UPDATE",
+      ],
+      done,
+    )
+  let began = monotonic_ms()
+  let assert Ok([second]) = system.pending(started, at_most: 100)
+  assert system.perform(started, second) == system.Settled
+  let waited = monotonic_ms() - began
+  assert waited < 500
+  // The mark was not written; the work was found all the same.
+  assert mark_of(pool, ledger_schema, "tabs") == [before]
+  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 3))
+  process.send(release, Nil)
+  let assert Ok(_) = process.receive(done, 2000)
+  // Free again: the next take walks from the mark it left and moves it.
+  assert system.pending(started, at_most: 100) == Ok([])
+  let assert [after] = mark_of(pool, ledger_schema, "tabs")
+  assert after.0 > before.0
+}
+
+/// The same while another copy is writing a reader's first mark in a
+/// source, as a copy does: under the mark's advisory lock, its row
+/// inserted and not yet committed.
+pub fn a_first_mark_another_copy_is_writing_is_never_waited_for_test() {
+  use pool <- rig.on_postgres()
+  let #(started, tabs, ledger_schema) = tabs_and_ledger(pool)
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 1))
+    == Applied(Nil)
+  let marks = "\"" <> postgres.schema_name(ledger_schema) <> "\".canton_marks"
+  let done = process.new_subject()
+  let release =
+    holding(
+      pool,
+      [
+        "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('"
+          <> marks
+          <> "'), hashtext('tabs'))) AS locked",
+        "INSERT INTO " <> marks <> " VALUES ('tabs', 0, '', 0)",
+      ],
+      done,
+    )
+  let began = monotonic_ms()
+  let assert Ok([work]) = system.pending(started, at_most: 100)
+  assert system.perform(started, work) == system.Settled
+  assert monotonic_ms() - began < 500
+  process.send(release, Nil)
+  let assert Ok(_) = process.receive(done, 2000)
+  // The other copy's mark stands; the next take moves it past the line.
+  assert mark_of(pool, ledger_schema, "tabs") == [#(0, "", 0)]
+  assert system.pending(started, at_most: 100) == Ok([])
+  let assert [#(tx, _, _)] = mark_of(pool, ledger_schema, "tabs")
+  assert tx > 0
+}
+
 // Errors and lost connections inside a turn.
 
 /// A document storage whose save, once an addition is among the changes,

@@ -58,6 +58,13 @@
 //// that is caught up costs one probe of each, whatever the store holds,
 //// and a reader far behind costs what it takes.
 ////
+//// The mark is a hint. What is done is decided by each line's place and
+//// by the id its delivery runs under, never by the mark: a mark behind
+//// where it could be only has lines walked and noted again, which changes
+//// nothing (`upto` only grows, and a line before `next` is never behind).
+//// So the mark moves only forward, and a copy that finds it held by
+//// another copy skips writing it rather than wait.
+////
 //// ## Copies
 ////
 //// Copies of a system on one backend divide the work by claims: `claim`
@@ -152,9 +159,10 @@ pub type Backend {
     /// LIMIT $n`, on the index `(tx, partition, seq)`.
     walk: fn(Name, List(#(Reading, Mark)), Int) -> Result(List(Walked), Failure),
     /// Note on the reader's places the lines walked of each source that it
-    /// reads, and move its mark in that source, in one transaction; then
-    /// give each place noted that is now behind and offered at the claim's
-    /// `now`, as `survey` does.
+    /// reads, and move its mark in that source forward to the walk's, in
+    /// one transaction; then give each place noted that is now behind and
+    /// offered at the claim's `now`, as `survey` does. A mark another copy
+    /// is writing is left as it is, never waited for: it is a hint.
     note: fn(Name, List(Walked), Claim) -> Result(List(Candidate), Failure),
     /// The head of each place given: the first line at or after its `next`
     /// that its reader reads. Reads only, in the source's store.

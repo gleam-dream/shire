@@ -1392,7 +1392,8 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
 /// Walk the lines of `source` past each reading's mark: again for a
 /// reading whose walk stopped at its limit having found nothing it reads,
 /// so that lines nobody here reads never hide work behind them. Each line
-/// is walked once per reader, ever.
+/// is walked once per reader, unless a copy finds the reader's mark held
+/// by another and leaves it behind: then it is walked again, at no harm.
 fn walk_all(
   system: System(origin),
   source: Name,

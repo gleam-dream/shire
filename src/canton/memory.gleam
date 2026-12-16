@@ -770,11 +770,17 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         list.fold(walked, #(state, []), fn(acc, one) {
           let #(state, noted) = acc
           let source = one.reading.source
-          let state =
-            State(
-              ..state,
-              marks: dict.insert(state.marks, #(reader, source), one.mark),
-            )
+          // A mark is a hint: it only moves forward.
+          let moved = dict.insert(state.marks, #(reader, source), one.mark)
+          let marks = case dict.get(state.marks, #(reader, source)) {
+            Ok(mark) ->
+              case compare_marks(one.mark, mark) {
+                order.Gt -> moved
+                _ -> state.marks
+              }
+            Error(Nil) -> moved
+          }
+          let state = State(..state, marks:)
           let state =
             list.fold(one.lines, state, fn(state, line) {
               note(state, reader, line.0, line.1)

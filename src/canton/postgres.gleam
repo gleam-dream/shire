@@ -1597,11 +1597,31 @@ fn note(
     list.flat_map(walked, fn(one) {
       list.map(one.lines, fn(line) { #(one.reading.source, line.0, line.1) })
     })
-  pog.query("WITH marked AS (
-  INSERT INTO " <> t("canton_marks") <> " AS m (source, tx, partition, seq)
+  // A mark is a hint, written only forward, and only by a copy that finds
+  // it free: a mark row another copy holds is skipped, and so is a mark
+  // another copy is inserting (the advisory lock), so no copy ever waits
+  // on a mark. A mark left behind costs a walk again.
+  pog.query("WITH walked AS (
   SELECT * FROM unnest($1::text[], $2::bigint[], $3::text[], $4::bigint[])
-  ON CONFLICT (source) DO UPDATE
-  SET tx = excluded.tx, partition = excluded.partition, seq = excluded.seq),
+    AS w(source, tx, partition, seq)),
+free AS MATERIALIZED (
+  SELECT m.source FROM " <> t("canton_marks") <> " m JOIN walked w USING (source)
+  WHERE (w.tx, w.partition, w.seq) > (m.tx, m.partition, m.seq)
+  FOR UPDATE OF m SKIP LOCKED),
+moved AS (
+  UPDATE " <> t("canton_marks") <> " m
+  SET tx = w.tx, partition = w.partition, seq = w.seq
+  FROM walked w JOIN free f USING (source)
+  WHERE m.source = w.source
+    AND (w.tx, w.partition, w.seq) > (m.tx, m.partition, m.seq)),
+added AS (
+  INSERT INTO " <> t("canton_marks") <> " (source, tx, partition, seq)
+  SELECT w.source, w.tx, w.partition, w.seq FROM walked w
+  WHERE NOT EXISTS (
+      SELECT 1 FROM " <> t("canton_marks") <> " m WHERE m.source = w.source)
+    AND pg_try_advisory_xact_lock(hashtext('" <> t("canton_marks") <> "'),
+      hashtext(w.source))
+  ON CONFLICT (source) DO NOTHING),
 lines AS (
   SELECT source, partition, max(seq) AS upto, min(at) AS since
   FROM unnest($5::text[], $6::text[], $7::bigint[], $8::timestamptz[])
