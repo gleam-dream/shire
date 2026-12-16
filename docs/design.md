@@ -66,9 +66,10 @@ pub fn disarm(command: command) -> Effect(command)
 
 - There is no `answer` effect. An answer is declared once per context
   (section 4), so a decider behaves the same however its command arrived.
-- A timer is identified by the command it fires. Arming the same command
-  again replaces its due time; `disarm` names the command. There are no
-  timer keys.
+- A timer is identified by the command it fires, as a value: two equal
+  commands are one timer, whatever text their codec writes. Arming the
+  same command again replaces its due time; `disarm` names the command.
+  There are no timer keys.
 - Two equal effects compare equal with `==`, so a decider is tested by
   comparing `Decision` values, with no backend.
 
@@ -131,10 +132,17 @@ every format its type was ever written in and writes the latest. Every
 copy that may read a text runs a codec that reads a new format before any
 copy writes it, so no copy meets a body it cannot read and nothing is
 drained. A copy that does meet one answers `NotWritten(Undecodable)` and
-writes nothing. An id's record and a timer are matched by their command
-as the latest format writes it: a format that writes an existing value
-anew makes a resend of an older id a `Conflict` and a timer armed before
-it another timer.
+writes nothing.
+
+**Identity is the value, not its text.** An id's record keeps its command
+as written, and a turn reads it back with the codec of the day and
+compares it with `==`: the same value is the same command, whatever
+format wrote it. A turn that arms or disarms reads its partition's armed
+timers back the same way, so a timer armed in an older format is the
+timer of an equal command now. A codec may therefore write an existing
+value anew. A recorded command or an armed timer that a turn needs and
+cannot read answers `NotWritten(Undecodable)` and writes nothing, as any
+body does.
 
 ## 3. Storage
 
@@ -355,11 +363,14 @@ known), never a crash of the caller or of its driver.
   was lost is `Unknown`, as any turn's: if it was written the call is no
   longer offered, and if not it is performed again.
 - A timer instance is its partition, its command and a generation that
-  rises on every arming. A firing runs only if its instance is still the
-  armed one, checked under the partition's lock. The firing's turn spends
-  its instance in its own commit, so `armed` lists exactly the timers that
-  will fire: a timer whose firing committed is not armed, whatever
-  bookkeeping is still to be written.
+  rises on every arming. Its row is kept under the command as written
+  when it was armed; arming or disarming a command reaches every armed
+  row of an equal command, and arms anew under today's text. A firing
+  runs only if its instance is still the armed one, checked under the
+  partition's lock. The firing's turn spends its instance in its own
+  commit, so `armed` lists exactly the timers that will fire: a timer
+  whose firing committed is not armed, whatever bookkeeping is still to
+  be written.
 - One rule decides what becomes of any delivery or timer:
 
   | Answer                                           | Owed an answer | Becomes                                    |

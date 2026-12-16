@@ -97,14 +97,18 @@ the same call.
   `max_attempts` it is parked for every copy. Readers first means no copy
   meets one. If one did, `system.retry` the parked work once every copy
   reads the format.
-- A command's record and a timer are matched by the command as its codec
-  writes it now. A format that writes an existing value anew makes a
-  command sent again under an older id a `Conflict`, and makes a timer
-  armed before it another timer than the one the same command names now:
-  let such timers fire or disarm them before the change.
+- A codec may write an existing value anew. A command's record and a
+  timer are matched by the command's value, read back with the codec: a
+  command sent again under an older id answers from its record, and the
+  same command disarms or replaces a timer armed in an older format. A
+  copy that cannot read a recorded command or an armed timer a turn
+  needs answers `NotWritten(Undecodable)` for that turn and writes
+  nothing, as for any body.
 - The library's tables carry a version. A start refuses tables at another
   version; apply the migrations of the new release (`postgres.migrations`)
-  with your migration tool before the new copies start.
+  with your migration tool before the new copies start. A version with no
+  step from the one installed (version 3, from 1 or 2) is installed in a
+  drained store.
 
 ## Retention
 

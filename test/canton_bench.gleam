@@ -1,8 +1,9 @@
-//// Rough numbers for the Postgres backend, on the test database: turns per
-//// second for a trivial turn (a counter's increment, kept as a document)
-//// on one partition and on 50, with a pool of 10, from 10 and 50
-//// processes. Not a test: run it with `gleam run -m canton_bench` while
-//// the test database runs.
+//// Rough numbers for the Postgres backend, on the test database: round
+//// trips per trivial turn, per repeated command and per turn that arms a
+//// timer; and turns per second for a trivial turn (a counter's increment,
+//// kept as a document) on one partition and on 50, with a pool of 10,
+//// from 10 and 50 processes. Not a test: run it with `gleam run -m
+//// canton_bench` while the test database runs.
 
 import canton.{Accept, Applied, Decider}
 import canton/contract.{Codec, DecodeError}

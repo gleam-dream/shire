@@ -651,6 +651,19 @@ applied by a system restarted with a codec that reads both, and a reader
 that cannot read a body answering `Undecodable` until one that can takes
 the same line.
 
+**And then:** identity is the value, not its text. A record keeps its
+command (no digest), and a resend under the same id is compared with it
+decoded; a turn that arms or disarms reads its partition's armed timers
+decoded, so the same command reaches a timer armed in an older format.
+A codec may write an existing value anew. `upgrade_test` shows a resend
+across formats answered from its record, another value under that id a
+`Conflict`, an old-format timer disarmed and replaced by the new
+format's command, a workflow's wait left with no stray deadline, and a
+record or a timer the codec cannot read answering `Undecodable` with
+nothing written. A turn that arms or disarms costs one round trip more
+(9.0, from 8.0); other turns are unchanged. The tables are at version 3,
+with no step from 2.
+
 ### 5. One fact to 1, 5 and 20 listeners
 
 200 facts, each heard by every listener, delivered by one driver:
