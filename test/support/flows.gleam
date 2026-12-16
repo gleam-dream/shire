@@ -6,6 +6,7 @@ import canton/workflow.{type Run, Resting}
 import gleam/list
 import gleam/result
 import gleam/string
+import support/reads
 
 /// Every run that rests has nothing armed: moving to rest disarms each
 /// deadline the run waited on. Holds of a workflow whose moves arm no
@@ -16,8 +17,8 @@ pub fn rests_unarmed(
   system.invariant(
     named: "a run that rests has nothing armed",
     over: system.view(of: ctx, by: fn(ctx, partition) {
-      use run <- result.try(system.read(ctx, partition))
-      use armed <- result.map(system.armed(ctx, partition))
+      use run <- result.try(reads.state(ctx, partition))
+      use armed <- result.map(reads.armed(ctx, partition))
       #(run, armed)
     }),
     check: fn(runs) {

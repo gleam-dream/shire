@@ -33,7 +33,7 @@ cell_get(Cell) -> atomics:get(Cell, 1).
 cell_set(Cell, Value) -> atomics:put(Cell, 1, Value), nil.
 
 %% A native handle, when it is the memory backend's.
-memory_turn({memory_turn, _, _, _, _} = Handle) -> {ok, Handle};
+memory_turn({memory_turn, _, _, _, _, _} = Handle) -> {ok, Handle};
 memory_turn(_) -> {error, nil}.
 
 memory_backend({memory_backend, _} = Handle) -> {ok, Handle};

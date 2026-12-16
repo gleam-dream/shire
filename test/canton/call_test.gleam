@@ -26,6 +26,7 @@ import gleam/time/timestamp
 import support/listing
 import support/notices
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 
 fn t0() {
@@ -199,7 +200,7 @@ fn line(notice: String, seq: Int) -> Work {
 }
 
 fn notice(world: World, notice: String) -> notices.State {
-  let assert Ok(state) = system.read(world.notices, contract.partition(notice))
+  let assert Ok(state) = reads.state(world.notices, contract.partition(notice))
   state
 }
 

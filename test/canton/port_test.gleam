@@ -260,7 +260,7 @@ fn querying(
     backend.query(tabs(), partition, fn(native) {
       dynamic_of(read(storage.open(tabs(), partition, native, False)))
     })
-  as_is(done)
+  as_is(done.0)
 }
 
 @external(erlang, "canton_test_ffi", "identity")

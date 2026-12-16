@@ -905,40 +905,49 @@ fn observed(observe: fn(Event) -> Nil, event: fn() -> Event) -> Nil {
   Nil
 }
 
-/// A query: the partition's state as committed, outside any turn.
+/// A partition as committed, read in one moment: its state, the timers
+/// that will fire in it, and how many turns committed in it, so that of
+/// two reads the one with more turns is the newer, and its state and its
+/// timers never disagree. A partition no turn wrote reads as its storage's
+/// initial state, with nothing armed and no turns.
 pub fn read(
   ctx: Context(state, command, signal, answer, refusal, origin),
   partition: Partition,
-) -> Result(state, LoadError) {
-  turn.read(ctx.backend, ctx.rules, partition)
+) -> Result(Snapshot(state, signal), LoadError) {
+  use #(state, standing) <- result.try(turn.read(
+    ctx.backend,
+    ctx.rules,
+    partition,
+  ))
+  use armed <- result.map(
+    list.try_map(standing.armed, fn(timer) {
+      case rescue(fn() { ctx.rules.signals.decode(timer.signal) }) {
+        Ok(Ok(signal)) -> Ok(Armed(signal:, due: timer.due))
+        Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
+        Error(reason) -> Error(storage.Unreadable(reason))
+      }
+    }),
+  )
+  Snapshot(state:, armed:, turns: standing.turns)
+}
+
+/// A partition as one read found it (`read`).
+pub type Snapshot(state, signal) {
+  Snapshot(
+    state: state,
+    /// The timers that will fire, in the order of their signals as written:
+    /// what a workflow run waits on, and until when. A timer disarmed,
+    /// fired or skipped is not armed.
+    armed: List(Armed(signal)),
+    /// How many turns committed in the partition.
+    turns: Int,
+  )
 }
 
 /// A timer a partition has armed: the signal it will fire, and when it is
 /// due by the backend's clock.
 pub type Armed(signal) {
   Armed(signal: signal, due: Timestamp)
-}
-
-/// The timers a partition has armed, as committed, in the order of their
-/// signals as written: what a workflow run waits on, and until when. A
-/// timer disarmed, fired or skipped is not armed.
-pub fn armed(
-  ctx: Context(state, command, signal, answer, refusal, origin),
-  partition: Partition,
-) -> Result(List(Armed(signal)), LoadError) {
-  case ctx.backend.contents(ctx.rules.name, Some(partition)) {
-    Error(failure) -> Error(storage.LoadFailed(describe(failure)))
-    Ok(contents) ->
-      list.flat_map(contents, fn(one) { one.timers })
-      |> list.filter(fn(timer) { timer.status == backend.Armed })
-      |> list.try_map(fn(timer) {
-        case rescue(fn() { ctx.rules.signals.decode(timer.signal) }) {
-          Ok(Ok(signal)) -> Ok(Armed(signal:, due: timer.due))
-          Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
-          Error(reason) -> Error(storage.Unreadable(reason))
-        }
-      })
-  }
 }
 
 // Roots.
@@ -2252,8 +2261,7 @@ pub type Unseen {
 
 /// What `read` gives for every partition of a context that a committed
 /// turn wrote, in the order of their keys, as they are when the view is
-/// looked at: `system.read` for their states, `system.armed` for their
-/// timers, or any read of the same shape.
+/// looked at: `read` for their snapshots, or any read of the same shape.
 pub fn view(
   of ctx: Context(state, command, signal, answer, refusal, origin),
   by read: fn(

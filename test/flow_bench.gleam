@@ -44,6 +44,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import support/origin.{type Origin}
+import support/reads
 import support/rig
 
 pub fn main() -> Nil {
@@ -300,7 +301,7 @@ fn watch(s: app.App, customers, orders: Int, seen) {
       let now = monotonic_us()
       let seen =
         list.fold(customers, seen, fn(seen, c) {
-          case system.read(s.ledger, contract.partition(c)) {
+          case reads.state(s.ledger, contract.partition(c)) {
             Ok(books) ->
               dict.fold(books.posted, seen, fn(seen, order, _) {
                 case dict.has_key(seen, order) {

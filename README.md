@@ -160,8 +160,8 @@ pub fn run() -> Int {
     system.send(orders, contract.id("o1"), ana, Place("o1", 30))
   // Deliver the fact: totals hears it in a turn of its own.
   let assert Ok(_) = system.settle(running)
-  let assert Ok(total) = system.read(totals, contract.partition("all"))
-  total
+  let assert Ok(read) = system.read(totals, contract.partition("all"))
+  read.state
 }
 ```
 

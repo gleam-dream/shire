@@ -27,6 +27,7 @@ import support/listing
 import support/notices
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig
 import support/tabs
 
@@ -98,12 +99,12 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   assert listing.parked(one) == []
   assert listing.pending(one) == []
   let assert Ok(counter) = system.get(two, counter_handle)
-  assert system.read(counter, contract.partition("t1"))
+  assert reads.state(counter, contract.partition("t1"))
     == Ok(counter.State(seen: [5, 7], summarized: 2))
-  assert system.read(counter, contract.partition("t2"))
+  assert reads.state(counter, contract.partition("t2"))
     == Ok(counter.State(seen: [6], summarized: 1))
   let assert Ok(ledger) = system.get(two, ledger_handle)
-  let assert Ok(entered) = system.read(ledger, contract.partition("book"))
+  let assert Ok(entered) = reads.state(ledger, contract.partition("book"))
   assert list.sort(entered, string.compare) == ["t1", "t1", "t2"]
 }
 
@@ -144,7 +145,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
     })
   assert list.flatten(answers)
     |> list.all(fn(answer) { answer == Applied(Nil) })
-  let assert Ok(entered) = system.read(ledger, contract.partition("book"))
+  let assert Ok(entered) = reads.state(ledger, contract.partition("book"))
   // Nothing lost, nothing twice.
   assert list.length(entered) == processes * each
   let all =
@@ -298,7 +299,7 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   // The counter saw 5 once.
   assert count_of(turns) == 2
   let assert Ok(counter) = system.get(two, counter_handle)
-  assert system.read(counter, contract.partition("t1"))
+  assert reads.state(counter, contract.partition("t1"))
     == Ok(counter.State(seen: [5], summarized: 0))
   assert !list.contains(listing.pending(one), work)
   assert backend.track(work) == Ok(None)
@@ -342,7 +343,7 @@ pub fn two_copies_performing_one_call_at_once_perform_it_once_test() {
   // The mailer was called once, and its result applies once.
   assert count_of(calls) == 1
   assert listing.settle(one) == 1
-  assert system.read(notices, contract.partition("n1"))
+  assert reads.state(notices, contract.partition("n1"))
     == Ok(notices.Sent("receipt-1:hi"))
   assert listing.pending(one) == []
 }

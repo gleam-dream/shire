@@ -39,6 +39,7 @@ import support/meter
 import support/origin.{type Origin}
 import support/picky
 import support/projection
+import support/reads
 import support/rig.{type Rig}
 
 /// Seeds per scenario: `CANTON_SEEDS`, or 150.
@@ -76,7 +77,7 @@ fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
 fn states(
   ctx: Context(state, command, signal, answer, refusal, origin),
 ) -> system.View(List(#(Partition, state))) {
-  system.view(of: ctx, by: system.read)
+  system.view(of: ctx, by: reads.state)
 }
 
 /// Run every seed; fail on the first failure, with how to run it again.
@@ -198,7 +199,7 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
     }
   }
   let sorted = fn(ctx, partition) {
-    system.read(ctx, partition) |> result.map(list.sort(_, string.compare))
+    reads.state(ctx, partition) |> result.map(list.sort(_, string.compare))
   }
   // The picky listener is not insensitive to order: a reading it sets
   // aside holds back the readings after it in its partition. What it took
@@ -206,7 +207,7 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   // to the first it set aside: all of them, at the end.
   let east = contract.name("east")
   let taken_and_written = fn(ctx, partition) {
-    use taken <- result.try(system.read(ctx, partition))
+    use taken <- result.try(reads.state(ctx, partition))
     use contents <- result.map(
       store.contents(east, Some(partition))
       |> result.map_error(fn(failure) {
@@ -710,7 +711,7 @@ pub fn hot_build(backend: Backend) -> Scenario(Origin) {
     system.both(
       system.both(states(north), states(south)),
       system.view(of: book, by: fn(ctx, p) {
-        system.read(ctx, p) |> result.map(list.sort(_, string.compare))
+        reads.state(ctx, p) |> result.map(list.sort(_, string.compare))
       }),
     )
   let entries = fn(exact: Bool) {

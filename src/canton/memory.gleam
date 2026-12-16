@@ -81,8 +81,22 @@ pub fn backend(clock: Clock) -> Backend {
     turn: fn(context, partition, entry, work) {
       turn(keeper, clock, context, partition, entry, work)
     },
+    // The partition as committed, all of one moment: its state, its
+    // count of turns and its armed timers, taken from the keeper at once.
     query: fn(context, partition, read) {
-      Ok(read(to_dynamic(MemoryTurn(keeper, context, partition, None))))
+      use kept <- result.map(ask(keeper, Get(#(context, partition), _)))
+      let kept = option.unwrap(kept, empty())
+      let frozen =
+        MemoryTurn(keeper, context, partition, None, Some(kept.value))
+      #(
+        read(to_dynamic(frozen)),
+        backend.Standing(
+          turns: kept.turns,
+          armed: dict.values(kept.timers)
+            |> list.filter(fn(timer) { timer.status == Armed })
+            |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
+        ),
+      )
     },
     recorded: fn(context, partition, id) {
       ask(keeper, Recorded(#(context, partition), id, _))
@@ -207,17 +221,22 @@ pub fn storage(initial: state) -> Storage(state, command, change) {
   Storage(
     runs_on: kind,
     load: fn(turn, _need) {
-      use MemoryTurn(keeper, context, partition, tx) <- result.try(
+      use MemoryTurn(keeper, context, partition, tx, frozen) <- result.try(
         memory_turn(storage.native(turn))
         |> result.replace_error(LoadFailed("not a memory backend's turn")),
       )
-      case process.call_forever(keeper, Value(#(context, partition), tx, _)) {
+      let value = case frozen {
+        Some(value) -> value
+        None ->
+          process.call_forever(keeper, Value(#(context, partition), tx, _))
+      }
+      case value {
         Some(value) -> Ok(from_dynamic(value))
         None -> Ok(initial)
       }
     },
     save: fn(turn, changed: storage.Changed(state, change)) {
-      use MemoryTurn(keeper, context, partition, tx) <- result.try(
+      use MemoryTurn(keeper, context, partition, tx, _) <- result.try(
         memory_turn(storage.native(turn))
         |> result.replace_error(SaveFailed("not a memory backend's turn")),
       )
@@ -258,7 +277,13 @@ fn turn(
     Ok(Ok(tx)) -> {
       let session =
         Session(
-          native: to_dynamic(MemoryTurn(keeper, context, partition, Some(tx))),
+          native: to_dynamic(MemoryTurn(
+            keeper,
+            context,
+            partition,
+            Some(tx),
+            None,
+          )),
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
           armed: fn() { ask(keeper, ArmedRows(key, _)) },
         )
@@ -313,13 +338,15 @@ type MemoryBackend {
   MemoryBackend(keeper: Subject(Message))
 }
 
-/// The handle a memory backend gives a turn (`tx` set) or a query.
+/// The handle a memory backend gives a turn (`tx` set) or a query, which
+/// reads the state it was given (`frozen`), of the moment of the query.
 type MemoryTurn {
   MemoryTurn(
     keeper: Subject(Message),
     context: Name,
     partition: Partition,
     tx: Option(Int),
+    frozen: Option(Option(Dynamic)),
   )
 }
 
@@ -337,6 +364,8 @@ type Kept {
     lines: List(KeptLine),
     /// How many lines were written.
     written: Int,
+    /// How many turns committed.
+    turns: Int,
     timers: Dict(String, Timer),
     /// The state its storage saved, if it saved one.
     value: Option(Dynamic),
@@ -348,6 +377,7 @@ fn empty() -> Kept {
     recorded: dict.new(),
     lines: [],
     written: 0,
+    turns: 0,
     timers: dict.new(),
     value: None,
   )
@@ -613,6 +643,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   recorded: dict.insert(before.recorded, record.id, record),
                   lines: stored,
                   written:,
+                  turns: before.turns + 1,
                   timers: timers_after,
                   value: option.or(held.staged, before.value),
                 )

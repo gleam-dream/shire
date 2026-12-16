@@ -15,6 +15,7 @@ import gleam/time/timestamp
 import support/holds
 import support/listing
 import support/origin.{type Origin}
+import support/reads
 import support/reservation.{AlreadyReserved, GaveUp, Kept, LetGo}
 import support/rig.{type Rig}
 
@@ -69,12 +70,12 @@ fn a_reservation(
   world: World,
   id: String,
 ) -> Run(reservation.State, reservation.Signal) {
-  let assert Ok(run) = system.read(world.reservation, contract.partition(id))
+  let assert Ok(run) = reads.state(world.reservation, contract.partition(id))
   run
 }
 
 fn an_account(world: World, account: String) -> holds.State {
-  let assert Ok(state) = system.read(world.holds, contract.partition(account))
+  let assert Ok(state) = reads.state(world.holds, contract.partition(account))
   state
 }
 

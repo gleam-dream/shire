@@ -32,6 +32,7 @@ import gleam/time/duration.{type Duration}
 import gleam/time/timestamp
 import pog
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 
 pub type Handles {
@@ -485,38 +486,38 @@ pub fn wait(app: App, by: Duration) -> Int {
 
 /// Where order `id` stands.
 pub fn order(app: App, id: String) -> order.State {
-  let assert Ok(run) = system.read(app.orders, contract.partition(id))
+  let assert Ok(run) = reads.state(app.orders, contract.partition(id))
   run.state
 }
 
 pub fn credit_of(app: App, customer: String) -> credit.State {
-  let assert Ok(line) = system.read(app.credit, contract.partition(customer))
+  let assert Ok(line) = reads.state(app.credit, contract.partition(customer))
   line
 }
 
 pub fn payment_of(app: App, customer: String) -> payment.State {
-  let assert Ok(method) = system.read(app.payment, contract.partition(customer))
+  let assert Ok(method) = reads.state(app.payment, contract.partition(customer))
   method
 }
 
 pub fn numbers_of(app: App, series: String) -> numbers.State {
-  let assert Ok(taken) = system.read(app.numbers, contract.partition(series))
+  let assert Ok(taken) = reads.state(app.numbers, contract.partition(series))
   taken
 }
 
 pub fn books_of(app: App, customer: String) -> ledger.State {
-  let assert Ok(books) = system.read(app.ledger, contract.partition(customer))
+  let assert Ok(books) = reads.state(app.ledger, contract.partition(customer))
   books
 }
 
 pub fn points_of(app: App, customer: String) -> Int {
   let assert Some(points_ctx) = app.points
-  let assert Ok(points) = system.read(points_ctx, contract.partition(customer))
+  let assert Ok(points) = reads.state(points_ctx, contract.partition(customer))
   points.total(points)
 }
 
 pub fn notice_of(app: App, id: String) -> notifier.State {
-  let assert Ok(run) = system.read(app.notifier, contract.partition(id))
+  let assert Ok(run) = reads.state(app.notifier, contract.partition(id))
   run.state
 }
 

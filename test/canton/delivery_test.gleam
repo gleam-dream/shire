@@ -14,6 +14,7 @@ import support/ledger
 import support/listing
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -92,12 +93,12 @@ fn send(world: World, id: String, command: tabs.Command) -> Nil {
 }
 
 fn counted(world: World, tab: String) -> List(Int) {
-  let assert Ok(state) = system.read(world.counter, contract.partition(tab))
+  let assert Ok(state) = reads.state(world.counter, contract.partition(tab))
   state.seen
 }
 
 fn taken(world: World, tab: String) -> List(Int) {
-  let assert Ok(taken) = system.read(world.picky, contract.partition(tab))
+  let assert Ok(taken) = reads.state(world.picky, contract.partition(tab))
   taken
 }
 
@@ -168,7 +169,7 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
   assert heard_by(listing.pending(second), "late")
     == [Deliver(contract.name("late"), line("t1", 2))]
   let _ = listing.settle(second)
-  assert system.read(late, contract.partition("t1")) == Ok([5, 6])
+  assert reads.state(late, contract.partition("t1")) == Ok([5, 6])
   // The first listeners heard each fact once.
   assert counted(first, "t1") == [5, 6]
 }
@@ -320,7 +321,7 @@ pub fn a_fact_a_listener_ignores_settles_with_no_turn_test() {
     )
   assert snapshot.recorded == []
   let _ = listing.settle(started)
-  assert system.read(big, contract.partition("t1")) == Ok([20])
+  assert reads.state(big, contract.partition("t1")) == Ok([20])
   let assert Ok(report) = system.reconcile(started, duration.minutes(1), [])
   assert report.violations == []
 }

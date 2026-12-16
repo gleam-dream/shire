@@ -19,6 +19,7 @@ import gleam/time/timestamp.{type Timestamp}
 import support/holds
 import support/ledger
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 import support/tabs.{
   type Change, type Command, type Refusal, type Tab, Add, AlreadyOpen, Boom,
@@ -89,7 +90,7 @@ fn outcomes(
 }
 
 fn read(started: Started, partition: String) -> Tab {
-  let assert Ok(tab) = system.read(started.tabs, contract.partition(partition))
+  let assert Ok(tab) = reads.state(started.tabs, contract.partition(partition))
   tab
 }
 
@@ -312,10 +313,10 @@ pub fn a_timer_command_that_comes_late_changes_nothing_test() {
       holds.SetLimit("a", 100),
     )
     == Applied(holds.Done)
-  let assert Ok(before) = system.read(limits, contract.partition("a"))
+  let assert Ok(before) = reads.state(limits, contract.partition("a"))
   assert system.send(limits, id("c2"), origin.a_test(), holds.Expire("a", "h1"))
     == Applied(holds.Done)
-  assert system.read(limits, contract.partition("a")) == Ok(before)
+  assert reads.state(limits, contract.partition("a")) == Ok(before)
   let assert Ok(snapshot) =
     rig.snapshot(
       rig,
@@ -359,7 +360,7 @@ pub fn a_command_sent_answers_what_an_asker_would_hear_test() {
       holds.Place("a", "h1", 10),
     )
     == Applied(holds.HoldPlaced("h1", 10))
-  assert system.read(limits, contract.partition("a"))
+  assert reads.state(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Held(10))])))
   let assert Ok(snapshot) =
     rig.snapshot(
@@ -413,8 +414,8 @@ pub fn two_contexts_on_one_backend_are_isolated_test() {
   // conflict, and the other context's state is its own.
   assert system.send(b, id("c1"), origin.a_test(), Add("t1", 5))
     == Refused(NotOpen)
-  assert system.read(b, t1()) == Ok(tabs.initial())
-  assert system.read(a, t1()) == Ok(Tab(open: True, total: 0))
+  assert reads.state(b, t1()) == Ok(tabs.initial())
+  assert reads.state(a, t1()) == Ok(Tab(open: True, total: 0))
 }
 
 pub fn a_turn_that_announces_a_topic_of_another_context_writes_nothing_test() {
@@ -463,7 +464,7 @@ pub fn the_answer_sees_the_state_the_changes_lead_to_test() {
   assert take("t2", "o2") == Applied(numbers.Number(2))
   // Taken again under a new id: nothing changes, and the answer says the
   // number the order holds, read from the state.
-  let assert Ok(before) = system.read(numbers, contract.partition("s"))
+  let assert Ok(before) = reads.state(numbers, contract.partition("s"))
   assert take("t3", "o1") == Applied(numbers.Number(1))
-  assert system.read(numbers, contract.partition("s")) == Ok(before)
+  assert reads.state(numbers, contract.partition("s")) == Ok(before)
 }

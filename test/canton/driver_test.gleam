@@ -15,6 +15,7 @@ import gleam/time/timestamp
 import support/counter
 import support/ledger
 import support/origin.{type Origin}
+import support/reads
 import support/rig
 import support/tabs
 
@@ -119,7 +120,7 @@ fn open(world: World) -> Nil {
 }
 
 fn seen(world: World) -> List(Int) {
-  case system.read(world.counter, contract.partition("t1")) {
+  case reads.state(world.counter, contract.partition("t1")) {
     Ok(state) -> state.seen
     Error(_) -> []
   }
@@ -144,7 +145,7 @@ pub fn a_driver_runs_the_work_to_rest_and_sleeps_until_the_next_timer_test() {
   sleep.wake()
   let sleep = next_sleep(asked)
   assert sleep.milliseconds == 7_200_000
-  let assert Ok(armed) = system.armed(world.counter, contract.partition("t1"))
+  let assert Ok(armed) = reads.armed(world.counter, contract.partition("t1"))
   assert armed == []
   driver.stop(started.data, 1000)
   assert !process.is_alive(started.pid)

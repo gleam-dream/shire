@@ -13,6 +13,7 @@ import gleam/time/timestamp
 import support/ledger
 import support/origin
 import support/picky
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -60,7 +61,7 @@ fn run(
     send("again", tabs.Open("t1")),
   ]
   let assert Ok(_) = system.settle(started)
-  let assert Ok(taken) = system.read(picky, contract.partition("t1"))
+  let assert Ok(taken) = reads.state(picky, contract.partition("t1"))
   #(answers, taken)
 }
 

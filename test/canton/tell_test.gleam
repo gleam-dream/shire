@@ -14,6 +14,7 @@ import gleam/time/timestamp
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -61,7 +62,7 @@ fn start_on(rig: Rig, backend: Backend, ledgers: List(String)) {
     case list.key_find(handles, name) {
       Ok(handle) -> {
         let assert Ok(ledger) = system.get(started, handle)
-        let assert Ok(entered) = system.read(ledger, contract.partition("book"))
+        let assert Ok(entered) = reads.state(ledger, contract.partition("book"))
         Some(entered)
       }
       Error(Nil) -> None
@@ -208,7 +209,7 @@ pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
     == Applied(Nil)
   let assert Ok(Nil) = system.retry(started, told)
   assert listing.perform(started, told) == Settled
-  assert system.read(x, book) == Ok(["welcome bad", "bad"])
+  assert reads.state(x, book) == Ok(["welcome bad", "bad"])
 }
 
 pub fn a_parked_refusal_reads_as_the_receivers_own_type_test() {

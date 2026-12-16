@@ -27,6 +27,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/listing
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 
 /// The formats a copy's codecs read and write.
@@ -269,7 +270,7 @@ pub fn lines_in_an_old_format_are_applied_by_a_codec_that_reads_it_test() {
   assert bodies(rig, backend)
     == ["add 1", "sent 1", "add 2", "sent 2", "add:3;2", "sent:3;2"]
   let _ = listing.settle(after)
-  assert system.read(receiver, contract.partition("r"))
+  assert reads.state(receiver, contract.partition("r"))
     == Ok(["add 1", "heard 1", "add 2", "heard 2", "add 3", "heard 3"])
   assert listing.parked(after) == []
 }
@@ -289,7 +290,7 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
   // A copy whose codec reads only the old format meets the new one.
   let assert Retrying(why, _) = listing.perform(old, tell)
   assert why == work.NotWritten(Undecodable("not in the old format: add:1;2"))
-  assert system.read(cannot_read, contract.partition("r")) == Ok([])
+  assert reads.state(cannot_read, contract.partition("r")) == Ok([])
   let assert Ok(written) =
     rig.snapshot(
       rig,
@@ -302,7 +303,7 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
   memory.advance(clock, by: duration.seconds(1))
   assert listing.perform(new, tell) == Settled
   let _ = listing.settle(new)
-  assert system.read(can_read, contract.partition("r"))
+  assert reads.state(can_read, contract.partition("r"))
     == Ok(["add 1", "heard 1"])
   assert listing.parked(new) == []
 }
@@ -341,10 +342,10 @@ pub fn a_command_sent_again_under_a_new_format_answers_from_its_record_test() {
   // The same value under the same id, written anew: the same answer, from
   // its record, and nothing run again.
   assert tell(after, "c1", Add(1)) == canton.Applied(Nil)
-  assert system.read(after, r()) == Ok(["add 1"])
+  assert reads.state(after, r()) == Ok(["add 1"])
   // Another value under that id is still a conflict.
   assert tell(after, "c1", Add(2)) == canton.Conflict
-  assert system.read(after, r()) == Ok(["add 1"])
+  assert reads.state(after, r()) == Ok(["add 1"])
 }
 
 pub fn a_record_the_codec_cannot_read_writes_nothing_test() {
@@ -360,7 +361,7 @@ pub fn a_record_the_codec_cannot_read_writes_nothing_test() {
   assert tell(old, "c1", Add(1))
     == canton.NotWritten(Undecodable("not in the old format: add:1;2"))
   assert receiver_written(rig, backend) == written
-  assert system.read(old, r()) == Ok(["add 1"])
+  assert reads.state(old, r()) == Ok(["add 1"])
 }
 
 pub fn a_timer_armed_in_an_old_format_is_disarmed_by_its_value_test() {
@@ -372,11 +373,11 @@ pub fn a_timer_armed_in_an_old_format_is_disarmed_by_its_value_test() {
   assert tell(before, "c1", Arm(1)) == canton.Applied(Nil)
   let #(after, _, receiver) = start(rig, backend, Both, kept)
   assert tell(receiver, "c2", Stop(1)) == canton.Applied(Nil)
-  assert system.armed(receiver, r()) == Ok([])
+  assert reads.armed(receiver, r()) == Ok([])
   memory.advance(clock, by: duration.minutes(2))
   assert listing.pending(after) == []
   let _ = listing.settle(after)
-  assert system.read(receiver, r()) == Ok(["arm 1", "stop 1"])
+  assert reads.state(receiver, r()) == Ok(["arm 1", "stop 1"])
 }
 
 pub fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer_test() {
@@ -390,13 +391,13 @@ pub fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer_test() {
   memory.advance(clock, by: duration.seconds(30))
   assert tell(receiver, "c2", Arm(1)) == canton.Applied(Nil)
   // One timer, due a minute after the second arming.
-  assert system.armed(receiver, r())
+  assert reads.armed(receiver, r())
     == Ok([
       system.Armed(Ring(1), timestamp.add(t0(), duration.seconds(90))),
     ])
   memory.advance(clock, by: duration.minutes(2))
   let _ = listing.settle(after)
-  assert system.read(receiver, r()) == Ok(["arm 1", "arm 1", "ring 1"])
+  assert reads.state(receiver, r()) == Ok(["arm 1", "arm 1", "ring 1"])
   assert listing.parked(after) == []
 }
 
@@ -477,7 +478,7 @@ pub fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline_
   let #(after, flow) = waiting(backend, Both, kept)
   assert system.send(flow, contract.id("c2"), origin.a_test(), Stop(1))
     == canton.Applied(Nil)
-  assert system.armed(flow, r()) == Ok([])
+  assert reads.armed(flow, r()) == Ok([])
   memory.advance(clock, by: duration.minutes(2))
   assert listing.pending(after) == []
   let _ = listing.settle(after)

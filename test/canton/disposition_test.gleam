@@ -26,6 +26,7 @@ import support/ledger
 import support/listing
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -229,7 +230,7 @@ fn heard_by(world: World, listener: String) -> List(Work) {
 }
 
 fn taken(world: World, tab: String) -> List(Int) {
-  let assert Ok(taken) = system.read(world.picky, contract.partition(tab))
+  let assert Ok(taken) = reads.state(world.picky, contract.partition(tab))
   taken
 }
 
@@ -264,7 +265,7 @@ pub fn a_signal_set_aside_parks_at_once_and_holds_only_its_partition_for_its_lis
         since: t0(),
       ),
     ]
-  let assert Ok(counted) = system.read(world.counter, contract.partition("t1"))
+  let assert Ok(counted) = reads.state(world.counter, contract.partition("t1"))
   assert counted.seen == [60, 7]
 }
 
@@ -350,11 +351,11 @@ pub fn what_waits_is_recorded_and_passes_once_what_it_waits_for_arrives_test() {
   let world = world(rig, 5, [#("t1", 5)])
   // Heard before the count: the gate records it as waiting.
   assert listing.perform(world.system, fact("gate", "t1", 1)) == Settled
-  assert system.read(world.gate, contract.partition("t1"))
+  assert reads.state(world.gate, contract.partition("t1"))
     == Ok(gate.State(counted: 0, passed: [], waiting: [5]))
   // The counter counts, its fact reaches the gate.
   let _ = listing.settle(world.system)
-  assert system.read(world.gate, contract.partition("t1"))
+  assert reads.state(world.gate, contract.partition("t1"))
     == Ok(gate.State(counted: 1, passed: [5], waiting: []))
   assert listing.parked(world.system) == []
 }

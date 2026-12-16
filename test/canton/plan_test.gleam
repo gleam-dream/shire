@@ -21,6 +21,7 @@ import support/notices
 import support/orders
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -375,6 +376,6 @@ pub fn a_plan_built_again_reads_what_its_context_left_on_the_backend_test() {
     )
     == canton.Applied(Nil)
   let again = build()
-  assert system.read(again, contract.partition("t1"))
+  assert reads.state(again, contract.partition("t1"))
     == Ok(tabs.Tab(open: True, total: 7))
 }

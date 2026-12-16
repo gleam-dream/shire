@@ -22,6 +22,7 @@ import support/holds
 import support/listing
 import support/origin.{type Origin}
 import support/random.{type Random, Random, next, pick}
+import support/reads
 import support/rig.{type Rig}
 
 type World {
@@ -113,7 +114,7 @@ fn an_approval(
   world: World,
   id: String,
 ) -> Run(approval.State, approval.Signal) {
-  let assert Ok(run) = system.read(world.approval, contract.partition(id))
+  let assert Ok(run) = reads.state(world.approval, contract.partition(id))
   run
 }
 
@@ -156,12 +157,12 @@ fn an_order(
   world: World,
   order: String,
 ) -> Run(checkout.State, checkout.Signal) {
-  let assert Ok(run) = system.read(world.checkout, contract.partition(order))
+  let assert Ok(run) = reads.state(world.checkout, contract.partition(order))
   run
 }
 
 fn an_account(world: World, account: String) -> holds.State {
-  let assert Ok(state) = system.read(world.holds, contract.partition(account))
+  let assert Ok(state) = reads.state(world.holds, contract.partition(account))
   state
 }
 
@@ -270,7 +271,7 @@ pub fn an_approval_the_model_approves_rests_with_nothing_armed_test() {
   assert timer(world, "approval", "a1", "model-late").status == Armed
   listing.settle(world.system)
   assert an_approval(world, "a1") == Run(approval.Approved("model"), Resting)
-  assert system.armed(world.approval, contract.partition("a1")) == Ok([])
+  assert reads.armed(world.approval, contract.partition("a1")) == Ok([])
   assert listing.parked(world.system) == []
 }
 
@@ -338,7 +339,7 @@ pub fn after_three_reminders_it_rests_with_the_person_test() {
   perform_only(world, is_fire)
   assert an_approval(world, "a4")
     == Run(approval.WithPerson("a4", "unsure", 3, due(hours(48 * 4))), Resting)
-  assert system.armed(world.approval, contract.partition("a4")) == Ok([])
+  assert reads.armed(world.approval, contract.partition("a4")) == Ok([])
   assert overdue(world, "a4") == 3
   // A person's verdict still settles it.
   verdict(world, "a4", "ana", False)
@@ -444,22 +445,22 @@ pub fn a_run_shows_until_when_it_waits_test() {
   // and its timers say.
   assert an_order(world, "o5").standing
     == Waiting(workflow.deadline(at: due(minutes(5)), fires: checkout.GiveUp))
-  assert system.armed(world.checkout, contract.partition("o5"))
+  assert reads.armed(world.checkout, contract.partition("o5"))
     == Ok([system.Armed(checkout.GiveUp, due(minutes(5)))])
   later(world, minutes(1))
   listing.settle(world.system)
   // Held: the same signal, due again for the payment.
-  assert system.armed(world.checkout, contract.partition("o5"))
+  assert reads.armed(world.checkout, contract.partition("o5"))
     == Ok([system.Armed(checkout.GiveUp, due(minutes(21)))])
   // The hold it took lapses on its own deadline, in the holds.
-  assert system.armed(world.holds, contract.partition("acc5"))
+  assert reads.armed(world.holds, contract.partition("acc5"))
     == Ok([system.Armed(holds.Lapse("o5"), due(minutes(31)))])
   pay(world, "o5")
   listing.settle(world.system)
   // Resting: nothing is armed, though the disarmed timer is still a row.
-  assert system.armed(world.checkout, contract.partition("o5")) == Ok([])
-  assert system.armed(world.holds, contract.partition("acc5")) == Ok([])
-  assert system.armed(world.checkout, contract.partition("none")) == Ok([])
+  assert reads.armed(world.checkout, contract.partition("o5")) == Ok([])
+  assert reads.armed(world.holds, contract.partition("acc5")) == Ok([])
+  assert reads.armed(world.checkout, contract.partition("none")) == Ok([])
 }
 
 pub fn a_refused_hold_rests_the_order_lost_test() {

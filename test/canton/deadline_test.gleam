@@ -23,6 +23,7 @@ import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import support/listing
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 
 pub type State {
@@ -175,12 +176,12 @@ fn send(world: World, id: String, command: Command) {
 }
 
 fn run(world: World) -> Run(State, Signal) {
-  let assert Ok(run) = system.read(world.shipments, contract.partition("s1"))
+  let assert Ok(run) = reads.state(world.shipments, contract.partition("s1"))
   run
 }
 
 fn armed(world: World) -> List(#(Signal, Timestamp)) {
-  let assert Ok(armed) = system.armed(world.shipments, contract.partition("s1"))
+  let assert Ok(armed) = reads.armed(world.shipments, contract.partition("s1"))
   list.map(armed, fn(one) { #(one.signal, one.due) })
   |> list.sort(fn(a, b) { timestamp.compare(a.1, b.1) })
 }

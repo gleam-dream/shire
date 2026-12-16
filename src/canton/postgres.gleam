@@ -10,7 +10,7 @@
 //// | Table                | Holds                                                      |
 //// | -------------------- | ---------------------------------------------------------- |
 //// | `canton_version`     | the version the tables are installed at                    |
-//// | `canton_partitions`  | one row per partition: its lock, and how many lines it wrote |
+//// | `canton_partitions`  | one row per partition: its lock, and how many lines and turns it wrote |
 //// | `canton_records`     | each turn's id recorded: its command, outcome and time     |
 //// | `canton_outbox`      | each line a turn wrote, numbered per partition             |
 //// | `canton_timers`      | one row per (partition, signal), with its generation       |
@@ -415,7 +415,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 5
+const current_version = 6
 
 fn current() -> Int {
   current_version
@@ -425,19 +425,20 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   let t = table(schema, _)
   [
     // Version 1 kept no scan marks and no claims, version 2 kept a digest
-    // of each command recorded, not the command, and versions 3 and 4
-    // kept no time with a record and keyed timers by a command; there is
-    // no step from any of them: such a store is drained and installed
-    // afresh.
-    #(5, "canton tables", [
+    // of each command recorded, not the command, versions 3 and 4 kept no
+    // time with a record and keyed timers by a command, and version 5
+    // counted no turns; there is no step from any of them: such a store
+    // is drained and installed afresh.
+    #(6, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (5)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (6)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
-  written bigint NOT NULL
+  written bigint NOT NULL,
+  turns bigint NOT NULL DEFAULT 0
 )",
       "CREATE TABLE " <> t("canton_records") <> " (
   partition text NOT NULL,
@@ -773,19 +774,80 @@ fn query(
   store: Store,
   partition: Partition,
   read: fn(Dynamic) -> Dynamic,
-) -> Result(Dynamic, Failure) {
+) -> Result(#(Dynamic, backend.Standing), Failure) {
   case
     transacted(store, fn(conn) {
-      Ok(read(to_dynamic(PostgresTurn(conn, store.schema, partition, False))))
+      // One moment for every statement after this one.
+      use _ <- result.try(
+        pog.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        |> pog.execute(conn)
+        |> result.map_error(fn(error) {
+          case error {
+            pog.QueryTimeout -> Closed
+            error -> Failed(StoreDown(describe(error)))
+          }
+        }),
+      )
+      use standing <- result.try(
+        standing(conn, store.schema, partition)
+        |> result.map_error(Failed),
+      )
+      Ok(#(
+        read(to_dynamic(PostgresTurn(conn, store.schema, partition, False))),
+        standing,
+      ))
     })
   {
     Ok(Ok(done)) -> Ok(done)
     Ok(Error(pog.TransactionQueryError(error))) ->
       Error(StoreDown(describe(error)))
+    Ok(Error(pog.TransactionRolledBack(Failed(failure)))) -> Error(failure)
     Ok(Error(pog.TransactionRolledBack(_))) ->
       Error(StoreDown("the query's transaction rolled back"))
     Error(reason) -> Error(StoreDown(reason))
   }
+}
+
+/// How a partition stands: its count of turns and its armed timer rows,
+/// in one statement.
+fn standing(
+  conn: pog.Connection,
+  schema: Schema,
+  partition: Partition,
+) -> Result(backend.Standing, Failure) {
+  pog.query(
+    "SELECT coalesce((SELECT turns FROM "
+    <> table(schema, "canton_partitions")
+    <> " WHERE partition = $1), 0), t.signal, "
+    <> micros("t.due")
+    <> ", t.generation, t.status, t.root
+FROM (SELECT 1) AS one LEFT JOIN "
+    <> table(schema, "canton_timers")
+    <> " t ON t.partition = $1 AND t.status = 'armed'
+ORDER BY t.signal",
+  )
+  |> pog.parameter(pog.text(contract.partition_text(partition)))
+  |> pog.returning({
+    use turns <- decode.field(0, decode.int)
+    use signal <- decode.field(1, decode.optional(decode.string))
+    case signal {
+      None -> decode.success(#(turns, None))
+      Some(_) ->
+        timer_decoder_from(1) |> decode.map(fn(timer) { #(turns, Some(timer)) })
+    }
+  })
+  |> pog.execute(conn)
+  |> result.map(fn(returned) {
+    backend.Standing(
+      turns: list.first(returned.rows)
+        |> result.map(fn(row) { row.0 })
+        |> result.unwrap(0),
+      armed: list.filter_map(returned.rows, fn(row) {
+        option.to_result(row.1, Nil)
+      }),
+    )
+  })
+  |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
 
 // A turn.
@@ -1049,8 +1111,15 @@ fn write_record(
     "INSERT INTO "
     <> table(schema, "canton_records")
     <> " (partition, id, command, answer, refusal, origin, root, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+  let count_turn =
+    "UPDATE "
+    <> table(schema, "canton_partitions")
+    <> " SET turns = turns + 1 WHERE partition = $1"
   let #(sql, values) = case lines {
-    [] -> #(insert_record, record_values)
+    [] -> #(
+      "WITH counted AS (" <> count_turn <> ") " <> insert_record,
+      record_values,
+    )
     _ -> {
       let count = list.length(lines)
       let rows =
@@ -1064,7 +1133,7 @@ fn write_record(
       #(
         "WITH counted AS (UPDATE "
           <> table(schema, "canton_partitions")
-          <> " SET written = $9 WHERE partition = $1), recorded AS ("
+          <> " SET written = $9, turns = turns + 1 WHERE partition = $1), recorded AS ("
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
@@ -1345,11 +1414,16 @@ fn armed_rows(
 
 /// A timer row from its columns: signal, due, generation, status, root.
 fn timer_decoder() -> Decoder(Timer) {
-  use signal <- decode.field(0, decode.string)
-  use due <- decode.field(1, micros_decoder())
-  use generation <- decode.field(2, decode.int)
-  use status <- decode.field(3, decode.string)
-  use root <- decode.field(4, decode.string)
+  timer_decoder_from(0)
+}
+
+/// A timer row from its columns, the first at `first`.
+fn timer_decoder_from(first: Int) -> Decoder(Timer) {
+  use signal <- decode.field(first, decode.string)
+  use due <- decode.field(first + 1, micros_decoder())
+  use generation <- decode.field(first + 2, decode.int)
+  use status <- decode.field(first + 3, decode.string)
+  use root <- decode.field(first + 4, decode.string)
   let status = case status {
     "armed" -> Ok(backend.Armed)
     "disarmed" -> Ok(backend.Disarmed)

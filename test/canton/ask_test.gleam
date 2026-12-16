@@ -22,6 +22,7 @@ import support/holds
 import support/listing
 import support/orders
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 
 fn t0() {
@@ -175,7 +176,7 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
   start(world, "o1", 30)
   assert list.contains(listing.pending(world.system), ask("o1"))
   assert listing.perform(world.system, ask("o1")) == Settled
-  assert system.read(world.holds, contract.partition("a"))
+  assert reads.state(world.holds, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
   // The answer is the context's own, written with the inbox's codec, in
   // the turn that placed the hold, addressed back to the ask.
@@ -232,7 +233,7 @@ pub fn an_ask_delivered_twice_writes_one_answer_test() {
   assert listing.perform(world.system, ask("o1")) == Stale
   assert listing.perform(world.system, ask("o2")) == Stale
   assert holds_lines(world) == before
-  assert system.read(world.holds, contract.partition("a"))
+  assert reads.state(world.holds, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
 }
 
@@ -305,7 +306,7 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
     listing.perform(crashing.system, ask("o1"))
   // Nothing was answered: the asker simply waits.
   assert holds_lines(world) == []
-  assert system.read(world.orders, contract.partition("o1"))
+  assert reads.state(world.orders, contract.partition("o1"))
     == Ok(orders.Waiting("a", 30))
   // A person retries it once the holds are well again.
   assert system.retry(world.system, ask("o1")) == Ok(Nil)
@@ -403,7 +404,7 @@ pub fn an_ask_whose_receiver_left_the_plan_is_unrouted_test() {
 // The answer reaches the asker.
 
 fn order(world: World, order: String) -> orders.State {
-  let assert Ok(state) = system.read(world.orders, contract.partition(order))
+  let assert Ok(state) = reads.state(world.orders, contract.partition(order))
   state
 }
 
@@ -552,6 +553,6 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
   assert listing.parked(world.system) == []
   // The hold it placed is the holds' to expire.
   let assert Ok(holds.State(holds: placed, ..)) =
-    system.read(world.holds, contract.partition("a"))
+    reads.state(world.holds, contract.partition("a"))
   assert dict.get(placed, "o3") == Ok(holds.Held(30))
 }

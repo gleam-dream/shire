@@ -61,7 +61,7 @@ pub fn storage_conforms(
         let turn = storage.open(context:, partition:, native:, writable: False)
         to_dynamic(storage.load(turn, storage.Whole))
       })
-      |> result.map(from_dynamic)
+      |> result.map(fn(read) { from_dynamic(read.0) })
       |> result.map_error(fn(failure) {
         storage.LoadFailed(string.inspect(failure))
       })

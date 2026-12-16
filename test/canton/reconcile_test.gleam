@@ -27,6 +27,7 @@ import support/notices
 import support/orders
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -478,12 +479,12 @@ pub fn a_broken_invariant_is_found_with_what_and_where_test() {
   use rig <- rig.each()
   let world = world(rig)
   busy(world)
-  let tabs_view = system.view(of: world.tabs, by: system.read)
+  let tabs_view = system.view(of: world.tabs, by: reads.state)
   // The counter's state of each tab, read beside the tab's.
   let counted_view =
     system.view(of: world.tabs, by: fn(tabs, partition) {
-      use tab <- result.try(system.read(tabs, partition))
-      use counted <- result.map(system.read(world.counter, partition))
+      use tab <- result.try(reads.state(tabs, partition))
+      use counted <- result.map(reads.state(world.counter, partition))
       #(tab, counted)
     })
   let counted_all =
@@ -539,7 +540,7 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
       timers: [],
     ),
   )
-  let view = system.view(of: world.counter, by: system.read)
+  let view = system.view(of: world.counter, by: reads.state)
   let anything = system.invariant(named: "any", over: view, check: fn(_) { [] })
   assert report(world, [anything]).violations
     == [
@@ -554,7 +555,7 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
 pub fn a_view_reads_every_partition_a_turn_wrote_test() {
   use rig <- rig.each()
   let world = world(rig)
-  let view = system.view(of: world.tabs, by: system.read)
+  let view = system.view(of: world.tabs, by: reads.state)
   assert system.look(view) == Ok([])
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "o9", tabs.Open("t9"))

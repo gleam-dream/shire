@@ -274,9 +274,8 @@ pub fn awake(
   system.invariant(
     named: "a run that waits has a deadline armed",
     over: system.view(of: ctx, by: fn(ctx, partition) {
-      use run <- result.try(system.read(ctx, partition))
-      use armed <- result.map(system.armed(ctx, partition))
-      #(run, armed)
+      use read <- result.map(system.read(ctx, partition))
+      #(read.state, read.armed)
     }),
     check: fn(runs) {
       list.filter_map(runs, fn(one) {

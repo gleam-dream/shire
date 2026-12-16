@@ -13,6 +13,7 @@ import gleam/time/timestamp
 import support/ledger
 import support/origin
 import support/random.{type Random, Random, next, pick}
+import support/reads
 import support/rig.{type Rig}
 import support/tabs.{type Command, type Refusal, type Tab, Add, Close, Open}
 
@@ -96,7 +97,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
             context: contract.name("tabs"),
             partition: contract.partition(tab),
           )
-        #(snapshot, system.read(ctx, contract.partition(tab)))
+        #(snapshot, reads.state(ctx, contract.partition(tab)))
       })
     }
     let sequence =
@@ -121,7 +122,7 @@ pub fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing_te
         #([#(id, command, answer), ..decided], states)
       })
     list.each(partitions, fn(tab) {
-      assert system.read(ctx, contract.partition(tab))
+      assert reads.state(ctx, contract.partition(tab))
         == Ok(dict.get(states, tab) |> unwrap(tabs.initial()))
     })
     // Every decided command again, later: the same answers, nothing new.

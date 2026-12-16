@@ -21,6 +21,7 @@ import gleam/result
 import gleam/string
 import support/flows
 import support/origin.{type Origin}
+import support/reads
 
 pub type Orders =
   Context(
@@ -90,7 +91,7 @@ fn by_key(read: List(#(Partition, a))) -> Dict(String, a) {
 }
 
 fn states(ctx) {
-  system.view(of: ctx, by: system.read)
+  system.view(of: ctx, by: reads.state)
 }
 
 /// Where each order stands, by its key.
@@ -321,7 +322,7 @@ pub fn orders_settled(scope: Scope) -> Invariant {
   let listeners = case scope.points {
     Some(points) ->
       system.view(of: points, by: fn(ctx, p) {
-        system.read(ctx, p) |> result.map(Some)
+        reads.state(ctx, p) |> result.map(Some)
       })
     None -> system.view(of: scope.orders, by: fn(_, _) { Ok(None) })
   }
@@ -542,7 +543,7 @@ pub fn listeners_apply_once(scope: Scope) -> Invariant {
     named: "each listener applies each issued order once",
     over: system.both(
       system.both(states(scope.ledger), points),
-      system.both(system.view(of: scope.notifier, by: system.read), runs(scope)),
+      system.both(system.view(of: scope.notifier, by: reads.state), runs(scope)),
     ),
     check: fn(read) {
       let #(#(books, points), #(notices, runs)) = read

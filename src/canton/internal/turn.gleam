@@ -650,12 +650,13 @@ fn armed_signals(
   }
 }
 
-/// A query: the partition's state as committed, outside any turn.
+/// A query: the partition's state as committed, outside any turn, and
+/// how the partition stands, of the same moment.
 pub fn read(
   backend: Backend,
   rules: Rules(state, command, signal, answer, refusal),
   partition: Partition,
-) -> Result(state, LoadError) {
+) -> Result(#(state, backend.Standing), LoadError) {
   let read =
     backend.query(rules.name, partition, fn(native) {
       let turn =
@@ -666,7 +667,8 @@ pub fn read(
       })
     })
   case read {
-    Ok(loaded) -> from_dynamic(loaded)
+    Ok(#(loaded, standing)) ->
+      from_dynamic(loaded) |> result.map(fn(state) { #(state, standing) })
     Error(failure) -> Error(LoadFailed(unread(failure)))
   }
 }

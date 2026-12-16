@@ -15,6 +15,7 @@ import support/holds
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -164,7 +165,7 @@ fn summary(generation: Int) -> Work {
 }
 
 fn summarized(world: World) -> counter.State {
-  let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
+  let assert Ok(state) = reads.state(world.counter, contract.partition("t1"))
   state
 }
 
@@ -295,7 +296,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
     == [expires("lapse|h2", 1)]
   assert listing.perform(started, expires("lapse|h1", 1)) == Stale
   assert listing.perform(started, expires("lapse|h2", 1)) == Settled
-  assert system.read(limits, contract.partition("a"))
+  assert reads.state(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Used(10))])))
 }
 
@@ -319,13 +320,13 @@ pub fn a_timer_whose_firing_committed_is_not_armed_test() {
   let world = world_on(rig, backend, clock)
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
-  let assert Ok([_]) = system.armed(world.tabs, contract.partition("t1"))
+  let assert Ok([_]) = reads.armed(world.tabs, contract.partition("t1"))
   memory.advance(world.clock, by: duration.hours(1))
   let _ = count_up(lose)
   let assert system.Retrying(_, _) = listing.perform(world.system, reminder(1))
   // The firing committed: whatever is still to be written, it will not
   // fire again.
-  assert system.armed(world.tabs, contract.partition("t1")) == Ok([])
+  assert reads.armed(world.tabs, contract.partition("t1")) == Ok([])
   assert fires(world) == []
 }
 

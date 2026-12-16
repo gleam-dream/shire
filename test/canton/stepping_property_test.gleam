@@ -26,6 +26,7 @@ import support/orders
 import support/origin.{type Origin}
 import support/picky
 import support/random.{type Random, Random, next, pick}
+import support/reads
 import support/rig.{type Rig}
 import support/tabs
 
@@ -328,24 +329,24 @@ fn states(world: World) {
     list.map(tabs_used, fn(tab) {
       let partition = contract.partition(tab)
       #(
-        system.read(world.tabs, partition),
-        system.read(world.counter, partition),
-        system.read(world.gate, partition),
-        system.read(world.picky, partition),
+        reads.state(world.tabs, partition),
+        reads.state(world.counter, partition),
+        reads.state(world.gate, partition),
+        reads.state(world.picky, partition),
       )
     })
-  let assert Ok(entered) = system.read(world.ledger, contract.partition("book"))
+  let assert Ok(entered) = reads.state(world.ledger, contract.partition("book"))
   let per_order =
     list.map(orders_used, fn(order) {
       let partition = contract.partition(order)
       #(
-        system.read(world.orders, partition),
-        system.read(world.holds, partition),
+        reads.state(world.orders, partition),
+        reads.state(world.holds, partition),
       )
     })
   let per_notice =
     list.map(notices_used, fn(notice) {
-      system.read(world.notices, contract.partition(notice))
+      reads.state(world.notices, contract.partition(notice))
     })
   let parked =
     list.map(listing.parked(world.system), fn(parked) {

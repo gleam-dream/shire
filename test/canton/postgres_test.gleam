@@ -26,6 +26,7 @@ import pog
 import support/ledger
 import support/origin.{type Origin}
 import support/picky
+import support/reads
 import support/rig
 import support/tabs.{
   type Change, type Command, type Refusal, type Signal, type Tab, Tab,
@@ -179,7 +180,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 5, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 6, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -187,20 +188,20 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
     == Applied(Nil)
   // Installing again changes nothing.
   let assert Ok(Nil) = postgres.install(pool, schema)
-  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+  assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 0))
   // Tables of another version: not installed, and not installed over.
   let assert Ok(1) =
     exec(
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 6",
+        <> "\".canton_version SET version = 7",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 5, Some(6))])
+    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(7))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 6, known: 5))
+    == Error(postgres.NewerThanKnown(found: 7, known: 6))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -218,16 +219,16 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 4",
+        <> "\".canton_version SET version = 5",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 5, Some(4))])
+    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 5, Some(4))])
+    == Error([system.NotInstalled(contract.name("tabs"), 6, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -250,7 +251,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(5, "canton tables")]
+    == [#(6, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -262,7 +263,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
     code: "42P07",
     ..,
   ))) = migrate(pool, schema)
-  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+  assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 0))
   assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 2))
     == Applied(Nil)
 }
@@ -310,7 +311,7 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
   // Once it is free, the same command applies.
   assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == Applied(Nil)
-  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 5))
+  assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 5))
 }
 
 // The scan mark.
@@ -425,7 +426,7 @@ pub fn a_mark_another_copy_holds_is_skipped_and_never_waited_for_test() {
   assert waited < 500
   // The mark was not written; the work was found all the same.
   assert mark_of(pool, ledger_schema, "tabs") == [before]
-  assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 3))
+  assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 3))
   process.send(release, Nil)
   let assert Ok(_) = process.receive(done, 2000)
   // Free again: the next take walks from the mark it left and moves it.
@@ -513,7 +514,7 @@ pub fn a_statement_error_in_the_storage_aborts_the_whole_turn_test() {
     assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
       == NotWritten(Unavailable)
     assert snapshot(backend, "t1") == before
-    assert system.read(tabs, t1()) == Ok(Tab(open: True, total: 0))
+    assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 0))
   })
 }
 
@@ -536,7 +537,7 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
     == NotWritten(Unavailable)
   assert snapshot(watch, "t1") == before
   let watched = tabs_on(watch, document())
-  assert system.read(watched, t1()) == Ok(Tab(open: True, total: 0))
+  assert reads.state(watched, t1()) == Ok(Tab(open: True, total: 0))
 }
 
 pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
@@ -692,8 +693,8 @@ pub fn reads_on_a_connection_the_server_closed_heal_test() {
     |> pog.execute(pool)
   process.sleep(300)
   let reads = [
-    #("read", fn() { system.read(tabs, t1()) |> result.replace(Nil) |> ok }),
-    #("armed", fn() { system.armed(tabs, t1()) |> result.replace(Nil) |> ok }),
+    #("read", fn() { reads.state(tabs, t1()) |> result.replace(Nil) |> ok }),
+    #("armed", fn() { reads.armed(tabs, t1()) |> result.replace(Nil) |> ok }),
     #("watch", fn() { system.watch(started) |> result.replace(Nil) |> ok }),
     #("parked", fn() { system.parked(started) |> result.replace(Nil) |> ok }),
     #("next_wake", fn() {
@@ -831,10 +832,10 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let assert Unknown(CommitUnanswered(_)) =
     system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
   // It was written: asking again answers so, and runs nothing.
-  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert reads.state(direct, t1()) == Ok(Tab(open: True, total: 5))
   assert system.send(direct, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == Applied(Nil)
-  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert reads.state(direct, t1()) == Ok(Tab(open: True, total: 5))
 
   // The commit itself never reaches the server: the same answer.
   let #(port, arm) = proxy_start(rig.port())
@@ -847,10 +848,10 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let assert Unknown(CommitUnanswered(_)) =
     system.send(proxied, id("c3"), origin.a_test(), tabs.Add("t1", 7))
   // It was not written: asking again runs it, once.
-  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert reads.state(direct, t1()) == Ok(Tab(open: True, total: 5))
   assert system.send(direct, id("c3"), origin.a_test(), tabs.Add("t1", 7))
     == Applied(Nil)
-  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 12))
+  assert reads.state(direct, t1()) == Ok(Tab(open: True, total: 12))
 }
 
 // A crash before the commit.
@@ -879,7 +880,7 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
     == Applied(Nil)
   assert system.send(proxied, id("c2"), origin.a_test(), tabs.Add("t1", 5))
     == Applied(Nil)
-  assert system.read(direct, t1()) == Ok(Tab(open: True, total: 5))
+  assert reads.state(direct, t1()) == Ok(Tab(open: True, total: 5))
 }
 
 // Isolation and grants.
@@ -994,12 +995,12 @@ fn through_roles(
   use <- check(sent("a1", tabs.Add("t1", 5)) == Applied(Nil), "add again")
   use <- check(sent("a2", tabs.Add("t1", 60)) == Applied(Nil), "add too much")
   use <- check(
-    system.read(tabs, t1()) == Ok(Tab(open: True, total: 65)),
+    reads.state(tabs, t1()) == Ok(Tab(open: True, total: 65)),
     "read",
   )
   // picky hears 5, and sets 60 aside: parked.
   use <- check(system.settle(started) |> result.is_ok, "settle")
-  use <- check(system.read(picky, t1()) == Ok([5]), "hear")
+  use <- check(reads.state(picky, t1()) == Ok([5]), "hear")
   let too_much =
     work.Deliver(
       contract.name("picky"),
@@ -1023,7 +1024,7 @@ fn through_roles(
   use <- check(sent("a3", tabs.Add("t2", 1)) == Applied(Nil), "add t2")
   memory.advance(clock, by: duration.hours(2))
   use <- check(system.settle(started) |> result.is_ok, "fire")
-  use <- check(system.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
+  use <- check(reads.armed(tabs, contract.partition("t2")) == Ok([]), "fired")
   use <- check(system.pending(started, at_most: 1000) == Ok([]), "at rest")
   use report <- result.try(
     system.reconcile(started, duration.minutes(1), [])

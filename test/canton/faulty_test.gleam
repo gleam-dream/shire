@@ -23,6 +23,7 @@ import support/ledger
 import support/listing
 import support/notices
 import support/origin.{type Origin}
+import support/reads
 import support/tabs
 
 type World {
@@ -149,7 +150,7 @@ pub fn a_lost_commit_writes_nothing_and_answers_unknown_test() {
       tabs.Open("t1"),
     )
     == Applied(Nil)
-  assert system.read(world.tabs, contract.partition("t1"))
+  assert reads.state(world.tabs, contract.partition("t1"))
     == Ok(tabs.Tab(open: True, total: 0))
 }
 
@@ -182,7 +183,7 @@ pub fn bookkeeping_whose_answer_is_lost_was_written_all_the_same_test() {
   assert list.contains(listing.pending(world.system), fact)
   assert system.perform(world.system, fact) == Settled
   assert listing.perform(world.system, fact) == system.Stale
-  let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
+  let assert Ok(state) = reads.state(world.counter, contract.partition("t1"))
   assert state.seen == [5]
 }
 
@@ -238,7 +239,7 @@ pub fn a_delivery_whose_commit_reply_is_lost_is_not_delivered_again_test() {
   // is not offered again, and performing it runs nothing.
   assert !list.contains(listing.pending(world.system), fact)
   assert listing.perform(world.system, fact) == system.Stale
-  let assert Ok(state) = system.read(world.counter, contract.partition("t1"))
+  let assert Ok(state) = reads.state(world.counter, contract.partition("t1"))
   assert state.seen == [5]
 }
 
@@ -269,7 +270,7 @@ pub fn an_outside_unsure_and_slow_test() {
   assert listing.settle(world.system) == 1
   assert mailed(world) == 1
   let assert Ok(notices.Unsure(_)) =
-    system.read(world.notices, contract.partition("n1"))
+    reads.state(world.notices, contract.partition("n1"))
   assert system.send(
       world.notices,
       contract.id("n2"),
@@ -287,7 +288,7 @@ pub fn an_outside_unsure_and_slow_test() {
   assert listing.perform(world.system, call) == Settled
   assert listing.settle(world.system) == 1
   assert mailed(world) == 1
-  assert system.read(world.notices, contract.partition("n2"))
+  assert reads.state(world.notices, contract.partition("n2"))
     == Ok(notices.Sent("receipt:hi"))
   assert simulation.injected(world.faulty)
     == [AnswerUncertain, TakeLong(duration.minutes(1))]
@@ -314,7 +315,7 @@ pub fn an_outside_that_crashes_after_performing_is_uncertain_test() {
   // The crash is the call's result: uncertain, and never performed again.
   assert listing.settle(world.system) == 1
   let assert Ok(notices.Unsure(reason)) =
-    system.read(world.notices, contract.partition("n1"))
+    reads.state(world.notices, contract.partition("n1"))
   assert string.contains(reason, "injected: crashed after performing")
   memory.advance(world.clock, by: duration.hours(1))
   assert listing.settle(world.system) == 0

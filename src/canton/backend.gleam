@@ -130,15 +130,19 @@ pub type Backend {
     /// partition's lock makes it safe.
     turn: fn(Name, Partition, Entry, fn(Session) -> #(Ending, Dynamic)) ->
       Result(Dynamic, Failure),
-    /// Run `read` with the native handle for a query of a partition: it
+    /// Run `read` with the native handle for a query of a partition, and
+    /// read beside it how the partition stands: its count of turns and its
+    /// armed timer rows, all of one moment with what `read` reads. It
     /// reads what is committed, takes no lock, and cannot write. What
     /// `read` returns passes through untouched. A failure is the store's:
     /// it gave no handle to read with.
     ///
-    /// Postgres: `read` runs in a transaction on a connection of the
-    /// context's pool, got the way a turn gets one.
+    /// Postgres: one `REPEATABLE READ, READ ONLY` transaction on a
+    /// connection of the context's pool, got the way a turn gets one:
+    /// `SELECT turns ... FROM partitions LEFT JOIN timers ...`, then
+    /// `read`.
     query: fn(Name, Partition, fn(Dynamic) -> Dynamic) ->
-      Result(Dynamic, Failure),
+      Result(#(Dynamic, Standing), Failure),
     /// What a partition of a context recorded under an id, as committed,
     /// outside any turn: for the reconciliation and for roots.
     ///
@@ -302,6 +306,12 @@ pub type Backend {
   )
 }
 
+/// How a partition stands beside its state (`query`): how many turns
+/// committed in it, and its armed timer rows in the order of their keys.
+pub type Standing {
+  Standing(turns: Int, armed: List(Timer))
+}
+
 /// What beginning an outside call found (`begin_call`).
 pub type Begun {
   /// This copy began the call, and is to perform it.
@@ -347,7 +357,7 @@ pub type Session {
 /// How a turn ends.
 pub type Ending {
   /// Write the record, the lines in order and the timer changes in order,
-  /// with what storage wrote, and commit. Each line and each arming names
+  /// with what storage wrote, count the turn, and commit. Each line and each arming names
   /// the root of the record (`root_of`). The entry's place, if it
   /// delivers a line, moves past it.
   Commit(record: Record, lines: List(Line), timers: List(TimerChange))

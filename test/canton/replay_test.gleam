@@ -11,6 +11,7 @@ import gleam/list
 import gleam/string
 import support/checkout
 import support/origin.{type Origin}
+import support/reads
 
 fn run(build: fn(Backend) -> Scenario(Origin), seed: Int) {
   simulation.run(build, seed:, faults: simulation.every_fault(), budget: 4000)
@@ -70,7 +71,7 @@ fn never_paid(backend: Backend) -> Scenario(Origin) {
     scenario,
     system.invariant(
       named: "no order is ever paid",
-      over: system.view(of: out, by: system.read),
+      over: system.view(of: out, by: reads.state),
       check: fn(runs) {
         list.filter_map(runs, fn(one) {
           case one.1 {
