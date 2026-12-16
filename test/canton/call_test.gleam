@@ -1,21 +1,26 @@
 //// Outside calls: an ask whose receiver is the world. Offered as work to
-//// the context that called, performed outside any turn with the call's own
-//// id, their result stored as the call's answer, and then delivered as an
-//// answer is, as a command of the partition that called.
+//// the context that called, begun (a durable mark under the call's id),
+//// performed at most once outside any turn with the call's own id, their
+//// result stored as the call's answer, and then delivered as an answer is,
+//// as a command of the partition that called. A call with no result when
+//// its patience lapses has an uncertain one; the library never performs a
+//// call twice.
 
-import canton.{Applied, Crashed, NotWritten}
+import canton.{Applied, Crashed, NotWritten, Undecodable}
 import canton/backend.{type Backend}
 import canton/contract.{type Id, Uncertain}
 import canton/memory
-import canton/simulation.{LoseCommit, LoseReply}
+import canton/simulation.{BeginCall, Fail, LoseAnswer, LoseCommit, LoseReply}
+import canton/storage.{type Storage}
 import canton/system.{
-  type Context, type System, NoPerformer, Parked, PerformedTwice, Retrying,
-  Settled, Stale,
+  type Context, type System, Dropped, NoPerformer, Parked, PerformedTwice,
+  Retrying, Settled, Stale, StoreFailed,
 }
 import canton/work.{type Work, Deliver, LineId}
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option
+import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import support/listing
@@ -27,16 +32,22 @@ fn t0() {
   timestamp.from_unix_seconds(1_000_000)
 }
 
-/// The mailer's performer: it tells `calls` every call it is given, then
-/// crashes on "crash", is unsure on "unsure", and otherwise answers a
-/// receipt.
+/// The mailer's performer: it tells `calls` every call it is given, runs
+/// what the test sent to `during` while it performs it, then crashes on
+/// "crash" and on any text that starts with "again:", is unsure on
+/// "unsure", and otherwise answers a receipt.
 fn mailer(
   calls: Subject(#(Id, String)),
+  during: Subject(fn() -> Nil),
 ) -> fn(Id, String) -> Result(String, contract.Uncertain) {
   fn(id, text) {
     process.send(calls, #(id, text))
+    case process.receive(during, 0) {
+      Ok(meanwhile) -> meanwhile()
+      Error(Nil) -> Nil
+    }
     case text {
-      "crash" -> panic as "the mailer crashed"
+      "crash" | "again:" <> _ -> panic as "the mailer crashed"
       "unsure" -> Error(Uncertain("no reply"))
       _ -> Ok("receipt:" <> text)
     }
@@ -67,6 +78,8 @@ type World {
       Origin,
     ),
     calls: Subject(#(Id, String)),
+    during: Subject(fn() -> Nil),
+    storage: Storage(notices.State, notices.Command, notices.Change),
   )
 }
 
@@ -77,6 +90,8 @@ fn on(
   backend: Backend,
   clock: memory.Clock,
   calls,
+  during,
+  storage,
 ) -> World {
   let options =
     system.Options(
@@ -88,17 +103,55 @@ fn on(
     )
   let assert Ok(started) = system.start_with(plan, on: backend, options:)
   let assert Ok(notices) = system.get(started, handle)
-  World(rig, plan, handle, started, backend, clock, notices, calls)
+  World(
+    rig,
+    plan,
+    handle,
+    started,
+    backend,
+    clock,
+    notices,
+    calls,
+    during,
+    storage,
+  )
 }
 
 fn world(rig: Rig) -> World {
   let calls = process.new_subject()
+  let during = process.new_subject()
+  let storage = rig.storage(rig, notices.initial())
   let #(plan, handle) =
     system.plan(origins: origin.codec())
-    |> system.add(notices.definition(rig.storage(rig, notices.initial())))
-  let plan = system.performs(plan, notices.mailer(), with: mailer(calls))
+    |> system.add(notices.definition(storage))
+  let plan =
+    system.performs(plan, notices.mailer(), with: mailer(calls, during))
   let clock = memory.clock(at: t0())
-  on(rig, plan, handle, rig.backend(rig, clock), clock, calls)
+  on(rig, plan, handle, rig.backend(rig, clock), clock, calls, during, storage)
+}
+
+/// The world's system, started again as a later release of the notices,
+/// on the same backend.
+fn later(world: World) -> World {
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> system.add(notices.later(world.storage))
+  let plan =
+    system.performs(
+      plan,
+      notices.later_mailer(),
+      with: mailer(world.calls, world.during),
+    )
+  on(
+    world.rig,
+    plan,
+    handle,
+    world.backend,
+    world.clock,
+    world.calls,
+    world.during,
+    world.storage,
+  )
 }
 
 fn with(world: World, change: fn(Backend) -> Backend) -> World {
@@ -109,6 +162,8 @@ fn with(world: World, change: fn(Backend) -> Backend) -> World {
     change(world.backend),
     world.clock,
     world.calls,
+    world.during,
+    world.storage,
   )
 }
 
@@ -183,19 +238,45 @@ pub fn an_uncertain_result_reaches_the_rules_test() {
   assert listing.pending(world.system) == []
 }
 
-pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
+/// When the mailer's patience lapses for a call begun at `at`.
+fn lapsed(at: timestamp.Timestamp) -> timestamp.Timestamp {
+  timestamp.add(at, notices.patience())
+}
+
+/// Another copy of the world's system, on the same backend.
+fn rival(world: World) -> System(Origin) {
+  system.copy_on(world.system, world.backend)
+}
+
+pub fn a_performer_that_crashes_leaves_its_call_uncertain_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world, "n3", "crash")
-  let assert Retrying(work.NotWritten(Crashed(_)), at:) =
+  // The crash is the call's result: uncertain, with the reason, stored at
+  // once. Nothing is tried again and nothing parks.
+  assert listing.perform(world.system, call("n3")) == Settled
+  assert called(world.calls) == [#(system.id_of(call("n3")), "crash")]
+  assert listing.pending(world.system) == [line("n3", 2)]
+  assert listing.perform(world.system, line("n3", 2)) == Settled
+  let assert notices.Unsure(reason) = notice(world, "n3")
+  assert string.contains(reason, "the mailer crashed")
+  assert listing.parked(world.system) == []
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == []
+}
+
+pub fn a_call_whose_input_cannot_be_read_parks_and_a_skip_passes_it_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n3", "unreadable")
+  // Its input is read before the call is begun: a copy that cannot read it
+  // begins nothing, and the call parks as any unreadable work does.
+  let assert Retrying(work.NotWritten(Undecodable(_)), at:) =
     listing.perform(world.system, call("n3"))
   memory.set(world.clock, to: at)
-  let assert Parked(work.NotWritten(Crashed(_))) =
+  let assert Parked(work.NotWritten(Undecodable(_))) =
     listing.perform(world.system, call("n3"))
-  // Each attempt gave the performer the same id: the call's own.
-  let id = system.id_of(call("n3"))
-  assert called(world.calls) == [#(id, "crash"), #(id, "crash")]
-  assert notice(world, "n3") == notices.Sending("crash")
+  assert called(world.calls) == []
   let assert [system.ParkedWork(work: parked, tries: 2, ..)] =
     listing.parked(world.system)
   assert parked == call("n3")
@@ -204,6 +285,8 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   // notice; the call is never performed.
   assert system.skip(world.system, call("n3"), by: "ana", because: "a test")
     == Ok(Nil)
+  // The result names the input, which a later release reads.
+  let world = later(world)
   assert listing.pending(world.system) == [line("n3", 2)]
   assert listing.perform(world.system, line("n3", 2)) == Settled
   assert notice(world, "n3") == notices.Dropped("ana", "a test")
@@ -227,35 +310,200 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   assert notice(world, "n3") == notices.Sent("receipt:hello")
 }
 
-pub fn a_crash_before_the_result_is_stored_calls_again_under_the_same_id_test() {
+pub fn a_copy_that_stops_after_performing_never_performs_again_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world, "n4", "hello")
   let #(backend, hand) = simulation.faulty(world.backend)
   let lossy = with(world, fn(_) { backend })
-  // Performed, and the commit that stores its result lost: nothing was
-  // stored, so the call is performed again, under the same id.
+  // Performed, and the commit that stores its result lost: the copy goes
+  // on as one that stopped right there would.
   simulation.inject(hand, [LoseCommit])
-  let assert Retrying(work.Unknown(_), at:) =
-    listing.perform(lossy.system, call("n4"))
-  memory.set(world.clock, to: at)
-  // Performed again, and the commit stored, its reply lost.
-  simulation.inject(hand, [LoseReply])
-  let assert Retrying(work.Unknown(_), _) =
-    listing.perform(lossy.system, call("n4"))
-  assert simulation.injected(hand) == [LoseCommit, LoseReply]
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n4"))
+  assert simulation.injected(hand) == [LoseCommit]
   simulation.close(hand)
-  let id = system.id_of(call("n4"))
-  assert called(world.calls) == [#(id, "hello"), #(id, "hello")]
-  // Its result is stored with its place moved: the call is not performed
-  // again, and its result is delivered once.
+  assert called(world.calls) == [#(system.id_of(call("n4")), "hello")]
+  // Begun, it is never performed again: no copy is offered it while its
+  // patience runs, and a performance of it from an older listing runs
+  // nothing.
+  assert listing.pending(world.system) == []
   assert listing.perform(world.system, call("n4")) == Stale
+  assert listing.perform(rival(world), call("n4")) == Stale
+  // Once its patience lapsed, its result is uncertain: stored without
+  // performing it, and heard once.
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.pending(world.system) == [call("n4")]
+  assert listing.perform(world.system, call("n4")) == Settled
   assert called(world.calls) == []
   assert listing.pending(world.system) == [line("n4", 2)]
   assert listing.perform(world.system, line("n4", 2)) == Settled
-  assert notice(world, "n4") == notices.Sent("receipt:hello")
+  let assert notices.Unsure(_) = notice(world, "n4")
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == []
   // The send, the result stored, the result delivered.
   assert recorded(world, "n4") == 3
+}
+
+pub fn a_result_stored_with_its_reply_lost_is_delivered_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n4", "hello")
+  let #(backend, hand) = simulation.faulty(world.backend)
+  let lossy = with(world, fn(_) { backend })
+  simulation.inject(hand, [LoseReply])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n4"))
+  simulation.close(hand)
+  // The result was stored: it is delivered, and the call is done.
+  assert listing.pending(world.system) == [line("n4", 2)]
+  assert listing.perform(world.system, line("n4", 2)) == Settled
+  assert notice(world, "n4") == notices.Sent("receipt:hello")
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == [#(system.id_of(call("n4")), "hello")]
+}
+
+pub fn a_call_slower_than_a_claim_is_performed_once_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n5", "hello")
+  let rival = rival(world)
+  let seen = process.new_subject()
+  // While the mailer performs it, the claim on it lapses, and another copy
+  // lists work and performs the call itself, as from an older listing.
+  process.send(world.during, fn() {
+    memory.advance(world.clock, by: duration.minutes(1))
+    process.send(seen, #(
+      listing.pending(rival),
+      system.perform(rival, call("n5")),
+    ))
+  })
+  assert listing.perform(world.system, call("n5")) == Settled
+  assert process.receive(seen, 0) == Ok(#([], Stale))
+  assert called(world.calls) == [#(system.id_of(call("n5")), "hello")]
+  assert listing.perform(world.system, line("n5", 2)) == Settled
+  assert notice(world, "n5") == notices.Sent("receipt:hello")
+  assert listing.pending(rival) == []
+}
+
+pub fn a_call_past_its_patience_is_uncertain_and_its_late_answer_dropped_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n7", "late")
+  let rival = rival(world)
+  let seen = process.new_subject()
+  // The mailer outlasts its patience: meanwhile another copy takes the call
+  // and stores its result as uncertain, without performing it.
+  process.send(world.during, fn() {
+    memory.set(world.clock, to: lapsed(t0()))
+    process.send(seen, #(
+      listing.pending(rival),
+      system.perform(rival, call("n7")),
+    ))
+  })
+  // The first result stored stands: the late answer is dropped, and says
+  // so.
+  assert listing.perform(world.system, call("n7"))
+    == Dropped(Ok("receipt:late"))
+  assert process.receive(seen, 0) == Ok(#([call("n7")], Settled))
+  assert called(world.calls) == [#(system.id_of(call("n7")), "late")]
+  assert listing.pending(world.system) == [line("n7", 2)]
+  assert listing.perform(world.system, line("n7", 2)) == Settled
+  let assert notices.Unsure(_) = notice(world, "n7")
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == []
+}
+
+pub fn a_call_whose_beginning_is_not_known_is_never_performed_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n8", "hello")
+  send(world, "n9", "hello")
+  let #(backend, hand) = simulation.faulty(world.backend)
+  let lossy = with(world, fn(_) { backend })
+  // The beginning written, and its answer lost: the copy does not know it
+  // began the call, so it does not perform it.
+  simulation.inject(hand, [LoseAnswer(BeginCall)])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n8"))
+  assert simulation.injected(hand) == [LoseAnswer(BeginCall)]
+  assert called(world.calls) == []
+  // Begun, the call is not performed by anyone, and is uncertain once its
+  // patience lapsed: lost to nobody.
+  assert listing.perform(lossy.system, call("n8")) == Stale
+  // A beginning that failed before it was written leaves the call as it
+  // was: performed on the next try.
+  simulation.inject(hand, [Fail(BeginCall)])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n9"))
+  assert called(world.calls) == []
+  assert listing.perform(lossy.system, call("n9")) == Settled
+  assert called(world.calls) == [#(system.id_of(call("n9")), "hello")]
+  simulation.close(hand)
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.perform(world.system, call("n8")) == Settled
+  assert listing.perform(world.system, line("n8", 2)) == Settled
+  let assert notices.Unsure(_) = notice(world, "n8")
+  assert called(world.calls) == []
+}
+
+pub fn a_begun_call_has_a_result_once_its_patience_lapses_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n10", "hello")
+  send(world, "n11", "hello")
+  let #(backend, hand) = simulation.faulty(world.backend)
+  let lossy = with(world, fn(_) { backend })
+  // A copy begins both calls and loses both results: as a copy that stops
+  // after beginning them would, it leaves them begun.
+  simulation.inject(hand, [LoseCommit])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n10"))
+  simulation.inject(hand, [LoseCommit])
+  let assert StoreFailed(_) = listing.perform(lossy.system, call("n11"))
+  let other = rival(world)
+  // Until the patience lapses nothing is offered, to any copy, and every
+  // copy wakes when it lapses.
+  memory.set(
+    world.clock,
+    to: timestamp.add(lapsed(t0()), duration.milliseconds(-1)),
+  )
+  assert listing.pending(other) == []
+  assert listing.pending(lossy.system) == []
+  assert system.next_wake(other) == Ok(option.Some(lapsed(t0())))
+  assert system.next_wake(lossy.system) == Ok(option.Some(lapsed(t0())))
+  // When it lapses, any copy takes each call at once, the copy that began
+  // it as well: so a result is stored within the patience and the time a
+  // copy takes to look.
+  memory.set(world.clock, to: lapsed(t0()))
+  let assert Ok([first]) = system.pending(other, at_most: 1)
+  let assert Ok([second]) = system.pending(lossy.system, at_most: 1)
+  assert list.sort([first, second], fn(a, b) {
+      string.compare(string.inspect(a), string.inspect(b))
+    })
+    == [call("n10"), call("n11")]
+  assert system.perform(other, first) == Settled
+  assert system.perform(lossy.system, second) == Settled
+  assert called(world.calls)
+    == [
+      #(system.id_of(call("n10")), "hello"),
+      #(system.id_of(call("n11")), "hello"),
+    ]
+  simulation.close(hand)
+}
+
+pub fn rules_that_call_again_on_an_uncertain_result_make_a_new_call_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n12", "again:hello")
+  // The first call crashes: its result is uncertain, and these rules call
+  // the mailer again, under a call of its own.
+  assert listing.perform(world.system, call("n12")) == Settled
+  assert listing.perform(world.system, line("n12", 2)) == Settled
+  assert listing.pending(world.system) == [line("n12", 3)]
+  assert listing.perform(world.system, line("n12", 3)) == Settled
+  assert listing.perform(world.system, line("n12", 4)) == Settled
+  assert notice(world, "n12") == notices.Sent("receipt:hello")
+  let first = system.id_of(call("n12"))
+  let second = system.id_of(line("n12", 3))
+  assert first != second
+  assert called(world.calls) == [#(first, "again:hello"), #(second, "hello")]
 }
 
 pub fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem_test() {
@@ -275,10 +523,11 @@ pub fn an_outside_performed_twice_is_a_start_problem_test() {
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(notices.definition(rig.storage(rig, notices.initial())))
+  let during = process.new_subject()
   let plan =
     plan
-    |> system.performs(notices.mailer(), with: mailer(calls))
-    |> system.performs(notices.mailer(), with: mailer(calls))
+    |> system.performs(notices.mailer(), with: mailer(calls, during))
+    |> system.performs(notices.mailer(), with: mailer(calls, during))
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let assert Error(problems) = system.start(plan, on: backend)
   assert problems == [PerformedTwice(outside: "mailer")]

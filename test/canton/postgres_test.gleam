@@ -177,7 +177,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 3, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 4, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -192,13 +192,43 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 4",
+        <> "\".canton_version SET version = 5",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 3, Some(4))])
+    == Error([system.NotInstalled(contract.name("tabs"), 4, Some(5))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 4, known: 3))
+    == Error(postgres.NewerThanKnown(found: 5, known: 4))
+}
+
+pub fn tables_at_version_three_take_the_step_to_four_test() {
+  use pool <- rig.on_postgres()
+  let schema = rig.fresh_schema("tabs")
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> with_ledger
+    |> system.add(tabs.definition("tabs", document()))
+  let backend = on(pool, [store(pool, schema)])
+  // Installed at version 3, as an earlier release left them.
+  let assert Ok(_) =
+    exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
+  let assert [three, ..] = postgres.migrations(schema)
+  assert three.version == 3
+  let assert Ok(Nil) =
+    string.split(three.sql, ";\n")
+    |> list.filter(fn(statement) { string.trim(statement) != "" })
+    |> list.try_each(fn(statement) {
+      exec(pool, statement) |> result.map(fn(_) { Nil })
+    })
+  assert system.start(plan, on: backend)
+    |> result.map(fn(_) { Nil })
+    == Error([system.NotInstalled(contract.name("tabs"), 4, Some(3))])
+  // Installing applies only the step after it.
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(started, handle)
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -221,7 +251,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(3, "canton tables")]
+    == [#(3, "canton tables"), #(4, "canton outside calls begun")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)

@@ -2,19 +2,20 @@
 //// the next operation it matches, and reported as injected; nothing else
 //// changes.
 
-import canton.{Applied, Busy, Crashed, NotWritten, Unavailable, Unknown}
+import canton.{Applied, Busy, NotWritten, Unavailable, Unknown}
 import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/simulation.{
   Advance, AnswerUncertain, CrashAfterPerforming, Fail, LoseAnswer, LoseCommit,
-  LoseReply, Note, PerformTwice, RefuseTurn, Survey,
+  LoseReply, Note, RefuseTurn, Survey, TakeLong,
 }
 import canton/system.{type Context, type System, Settled}
 import canton/work.{Deliver, LineId}
 import gleam/erlang/process
 import gleam/list
 import gleam/option
+import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
@@ -240,7 +241,7 @@ pub fn a_failed_read_is_a_store_failure_test() {
   let assert Ok(_) = system.pending(world.system, at_most: 1000)
 }
 
-pub fn an_outside_performed_twice_and_unsure_test() {
+pub fn an_outside_unsure_and_slow_test() {
   let world = world()
   assert system.send(
       world.notices,
@@ -272,16 +273,18 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       contract.name("notices"),
       LineId(contract.name("notices"), contract.partition("n2"), 1),
     )
-  simulation.inject(world.faulty, [PerformTwice])
+  // Taking long, with nothing done meanwhile, it answers as it would.
+  simulation.inject(world.faulty, [TakeLong(duration.minutes(1))])
   assert listing.perform(world.system, call) == Settled
   assert listing.settle(world.system) == 1
-  assert mailed(world) == 2
+  assert mailed(world) == 1
   assert system.read(world.notices, contract.partition("n2"))
     == Ok(notices.Sent("receipt:hi"))
-  assert simulation.injected(world.faulty) == [AnswerUncertain, PerformTwice]
+  assert simulation.injected(world.faulty)
+    == [AnswerUncertain, TakeLong(duration.minutes(1))]
 }
 
-pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
+pub fn an_outside_that_crashes_after_performing_is_uncertain_test() {
   let world = world()
   assert system.send(
       world.notices,
@@ -296,16 +299,17 @@ pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
       LineId(contract.name("notices"), contract.partition("n1"), 1),
     )
   simulation.inject(world.faulty, [CrashAfterPerforming])
-  let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
-    listing.perform(world.system, call)
+  assert listing.perform(world.system, call) == Settled
   assert mailed(world) == 1
   assert simulation.injected(world.faulty) == [CrashAfterPerforming]
-  // A second injected crash on the same call is not taken: injected
-  // crashes alone never park a call.
-  simulation.inject(world.faulty, [CrashAfterPerforming])
-  memory.advance(world.clock, by: duration.minutes(1))
-  assert listing.perform(world.system, call) == Settled
-  assert simulation.injected(world.faulty) == []
+  // The crash is the call's result: uncertain, and never performed again.
+  assert listing.settle(world.system) == 1
+  let assert Ok(notices.Unsure(reason)) =
+    system.read(world.notices, contract.partition("n1"))
+  assert string.contains(reason, "injected: crashed after performing")
+  memory.advance(world.clock, by: duration.hours(1))
+  assert listing.settle(world.system) == 0
+  assert mailed(world) == 0
 }
 
 pub fn a_fault_not_injected_is_dropped_test() {

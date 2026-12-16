@@ -288,6 +288,10 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(reader)
       now().offered(reader, line, at)
     },
+    begin_call: fn(reader, line, claim) {
+      ensure(reader)
+      now().begin_call(reader, line, claim)
+    },
     places: fn(reader, source) {
       ensure(reader)
       now().places(reader, source)

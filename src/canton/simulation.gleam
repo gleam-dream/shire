@@ -14,7 +14,9 @@
 //// turn (a place, a track, a skip) can fail before it
 //// is written or lose its answer after; every read can fail; and through
 //// `calls`, an outside call can be performed and its answer lost, crash
-//// after it was performed, or be performed twice.
+//// after it was performed, or take long, by the run's clock, while
+//// another copy takes work. A call performed twice under one id fails
+//// the run: the library never does it.
 ////
 //// ## A run
 ////
@@ -39,9 +41,7 @@
 //// of an unordered structure. The same seed gives the same trace, and
 //// `replay` reruns a failed run's trace exactly.
 
-import canton.{
-  type Answer, Applied, Conflict, Crashed, NotWritten, Refused, Unknown,
-}
+import canton.{type Answer, Applied, Conflict, NotWritten, Refused, Unknown}
 import canton/backend.{type Backend, Backend, LockNotTaken, StoreDown}
 import canton/contract.{type Id, type Name, type Partition, Uncertain}
 import canton/memory
@@ -73,6 +73,7 @@ pub type Operation {
   Claim
   Advance
   Offered
+  BeginCall
   Places
   Line
   NextWake
@@ -104,40 +105,51 @@ pub type Fault {
   /// The next `operation` is done, and its answer lost: it fails as a
   /// store that does not answer, though what it writes was written, as a
   /// single statement does whose reply never came. Of an operation that
-  /// writes (`Note`, `Claim`, `Advance`, `KeepTrack`, `PassOver`); of a
-  /// read, it
-  /// is `Fail`.
+  /// writes (`Note`, `Claim`, `Advance`, `BeginCall`, `KeepTrack`,
+  /// `PassOver`); of a read, it is `Fail`.
   LoseAnswer(operation: Operation)
   /// The next outside call is performed, and its answer lost: it answers
   /// uncertain.
   AnswerUncertain
   /// The next outside call is performed, and what performs it crashes
-  /// before it answers. Taken only on a call none of whose tries counted
-  /// yet, so injected crashes alone never park a call.
+  /// before it answers.
   CrashAfterPerforming
-  /// The next outside call is performed twice, and answers as the second
-  /// time.
-  PerformTwice
+  /// The next outside call takes `by` to perform: the run's clock moves on
+  /// by `by` while it runs, and meanwhile another copy lists work and
+  /// performs what it is offered. Within the outside's patience, that copy
+  /// must not be offered the call; past it, it stores the call's result
+  /// as uncertain, and the late answer is dropped.
+  TakeLong(by: Duration)
 }
 
 /// The hand that injects faults into a backend wrapped by `faulty`.
 pub opaque type Faulty {
-  Faulty(cell: Cell, inner: Backend)
+  Faulty(cell: Cell(Hand), inner: Backend, meanwhile: Cell(fn(Duration) -> Nil))
 }
 
-type Cell
+type Cell(a)
 
-/// What the hand holds: the faults armed, those injected, and each call
-/// performed after its result was stored.
+/// What the hand holds: the faults armed, those injected, every call
+/// performed, and each call performed more than once.
 type Hand {
-  Hand(armed: List(Fault), injected: List(Fault), again: List(LineId))
+  Hand(
+    armed: List(Fault),
+    injected: List(Fault),
+    called: Set(LineId),
+    twice: List(LineId),
+  )
 }
 
 /// A backend that behaves as `backend` except for the faults armed in it
 /// through the hand it comes with. Only the process that wraps it may use
 /// it; `close` lets the hand go.
 pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
-  let faulty = Faulty(new_cell(Hand([], [], [])), backend)
+  let faulty =
+    Faulty(
+      new_cell(Hand([], [], set.new(), [])),
+      backend,
+      new_cell(fn(_) { Nil }),
+    )
   let wrapped =
     Backend(
       native: backend.native,
@@ -202,6 +214,11 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       },
       offered: fn(reader, line, at) {
         fails(faulty, Offered, fn() { backend.offered(reader, line, at) })
+      },
+      begin_call: fn(reader, line, claim) {
+        fails(faulty, BeginCall, fn() {
+          backend.begin_call(reader, line, claim)
+        })
       },
       places: fn(reader, source) {
         fails(faulty, Places, fn() { backend.places(reader, source) })
@@ -282,17 +299,25 @@ pub fn injected(faulty: Faulty) -> List(Fault) {
   list.reverse(hand.injected)
 }
 
-/// The calls performed, since the last call, after their result was
-/// recorded.
-fn performed_again(faulty: Faulty) -> List(LineId) {
+/// The calls performed, since the last call, more than once.
+fn performed_twice(faulty: Faulty) -> List(LineId) {
   let hand = cell_get(faulty.cell)
-  cell_set(faulty.cell, Hand(..hand, again: []))
-  list.reverse(hand.again)
+  cell_set(faulty.cell, Hand(..hand, twice: []))
+  list.reverse(hand.twice)
+}
+
+/// What another copy does while a call takes long, given how long.
+fn while_calls_take_long(
+  faulty: Faulty,
+  meanwhile: fn(Duration) -> Nil,
+) -> Nil {
+  cell_set(faulty.meanwhile, meanwhile)
 }
 
 /// Let the hand go. The wrapped backend must not be used after.
 pub fn close(faulty: Faulty) -> Nil {
   cell_drop(faulty.cell)
+  cell_drop(faulty.meanwhile)
 }
 
 /// Take the first armed fault that `matches`, as injected.
@@ -314,47 +339,38 @@ fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
 }
 
 /// The system with its outside calls performed through the hand: an
-/// answer lost, a crash after performing, a call performed twice. A call
-/// performed after its result was stored, which the system never
-/// should do, is noted for the run that holds the hand.
+/// answer lost, a crash after performing, a call that takes long while
+/// another copy takes work. A call performed more than once, which the
+/// system never does, is noted for the run that holds the hand.
 pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
   system.around_calls(system, fn(_outside, call, perform) {
-    let inner = faulty.inner
-    let work = work.Deliver(call.of, call)
-    let id = system.id_of(work)
-    case inner.recorded(call.of, call.partition, id) {
-      Ok(Some(_)) -> {
-        let hand = cell_get(faulty.cell)
-        cell_set(faulty.cell, Hand(..hand, again: [call, ..hand.again]))
-      }
-      _ -> Nil
-    }
-    let uncounted = case inner.track(work) {
-      Ok(Some(track)) -> track.counted == 0
-      _ -> True
-    }
+    let hand = cell_get(faulty.cell)
+    cell_set(faulty.cell, case set.contains(hand.called, call) {
+      True -> Hand(..hand, twice: [call, ..hand.twice])
+      False -> Hand(..hand, called: set.insert(hand.called, call))
+    })
     let fault =
       take(faulty, fn(fault) {
         case fault {
-          AnswerUncertain | PerformTwice -> True
-          CrashAfterPerforming -> uncounted
+          AnswerUncertain | CrashAfterPerforming | TakeLong(..) -> True
           _ -> False
         }
       })
     case fault {
       Some(AnswerUncertain) -> {
         let _ = perform()
-        Ok(Error(Uncertain("injected: the answer was lost")))
+        Error(Uncertain("injected: the answer was lost"))
       }
       Some(CrashAfterPerforming) -> {
         let _ = perform()
-        Error(Crashed("injected: crashed after performing"))
+        panic as "injected: crashed after performing"
       }
-      Some(_) -> {
-        let _ = perform()
-        perform()
+      Some(TakeLong(by:)) -> {
+        let came = perform()
+        cell_get(faulty.meanwhile)(by)
+        came
       }
-      None -> perform()
+      _ -> perform()
     }
   })
 }
@@ -374,8 +390,8 @@ pub type Faults {
     bookkeeping: Int,
     /// A read fails.
     reads: Int,
-    /// An outside call answers uncertain, crashes after performing, or is
-    /// performed twice.
+    /// An outside call answers uncertain, crashes after performing, or
+    /// takes long while another copy takes work.
     outside: Int,
     /// Other copies take work, by weight among the steps: one that dies
     /// with what it took, and one whose every write fails, which keeps
@@ -685,8 +701,8 @@ pub type Problem {
   /// A command was answered as a conflict, though its id was only ever
   /// used for it.
   Conflicted(context: Name, id: String)
-  /// An outside call was performed after its result was stored.
-  PerformedAfterResult(call: LineId)
+  /// An outside call was performed more than once under its id.
+  CalledTwice(call: LineId)
   /// The end differs from that of the run of the same script in order.
   NotAsInOrder(in_order: String, simulated: String)
   /// The steps ran out before the run quiesced.
@@ -1000,6 +1016,20 @@ fn begin(
   let #(wrapped, faulty) = faulty(inner)
   let scenario = build(wrapped)
   let system = calls(scenario.system, faulty)
+  // While a call takes long, the clock moves on, and another copy lists
+  // work and performs what it is offered.
+  let other = system.copy_on(system, wrapped)
+  while_calls_take_long(faulty, fn(by) {
+    memory.advance(clock, by:)
+    case system.pending(other, at_most: 3) {
+      Ok(listed) ->
+        list.each(listed, fn(work) {
+          let _ = system.perform(other, work)
+          Nil
+        })
+      Error(_) -> Nil
+    }
+  })
   let rivals = case faults.copies > 0 {
     False -> None
     True ->
@@ -1209,6 +1239,8 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
       LoseAnswer(PassOver),
       LoseAnswer(Note),
       LoseAnswer(Claim),
+      Fail(BeginCall),
+      LoseAnswer(BeginCall),
     ]),
     #(faults.reads, [
       Fail(Survey),
@@ -1221,7 +1253,13 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
       Fail(SetAside),
       Fail(PassOver),
     ]),
-    #(faults.outside, [AnswerUncertain, CrashAfterPerforming, PerformTwice]),
+    #(faults.outside, [
+      AnswerUncertain,
+      CrashAfterPerforming,
+      TakeLong(duration.seconds(40)),
+      TakeLong(duration.minutes(10)),
+      TakeLong(duration.hours(3)),
+    ]),
   ]
   list.fold(kinds, #([], random), fn(acc, kind) {
     let #(armed, random) = acc
@@ -1254,7 +1292,7 @@ fn take_step(
       trace: [Step(action, armed, injected), ..state.trace],
       injected: state.injected + list.length(injected),
     )
-  let again = performed_again(sim.faulty) |> list.map(PerformedAfterResult)
+  let again = performed_twice(sim.faulty) |> list.map(CalledTwice)
   use #(state, held) <- result.try(holds(sim, state))
   case list.flatten([problems, again, held]) {
     [] -> Ok(state)
@@ -1393,6 +1431,7 @@ fn cannot_write(inner: Backend) -> Backend {
     turn: fn(_, _, _, _) { Error(down()) },
     keep_track: fn(_, _) { Error(down()) },
     advance: fn(_, _) { Error(down()) },
+    begin_call: fn(_, _, _) { Error(down()) },
     pass_over: fn(_, _, _) { Error(down()) },
   )
 }
@@ -1609,9 +1648,9 @@ fn drain_from(
     Ok(work) -> {
       let _ = system.perform(sim.system, work)
       let state = State(..state, steps: state.steps + 1)
-      case performed_again(sim.faulty) {
+      case performed_twice(sim.faulty) {
         [] -> drain_from(sim, state, set.insert(done, work))
-        again -> Error(#(state, list.map(again, PerformedAfterResult)))
+        again -> Error(#(state, list.map(again, CalledTwice)))
       }
     }
   }
@@ -1809,13 +1848,13 @@ fn weighted(random: Random, from: List(#(Int, a))) -> #(a, Random) {
 // Foreign functions.
 
 @external(erlang, "canton_ffi", "term_cell")
-fn new_cell(value: Hand) -> Cell
+fn new_cell(value: a) -> Cell(a)
 
 @external(erlang, "canton_ffi", "term_get")
-fn cell_get(cell: Cell) -> Hand
+fn cell_get(cell: Cell(a)) -> a
 
 @external(erlang, "canton_ffi", "term_set")
-fn cell_set(cell: Cell, value: Hand) -> Nil
+fn cell_set(cell: Cell(a), value: a) -> Nil
 
 @external(erlang, "canton_ffi", "term_drop")
-fn cell_drop(cell: Cell) -> Nil
+fn cell_drop(cell: Cell(a)) -> Nil

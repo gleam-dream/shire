@@ -102,6 +102,9 @@ pub fn backend(clock: Clock) -> Backend {
     },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
     offered: fn(reader, line, at) { ask(keeper, Offered(reader, line, at, _)) },
+    begin_call: fn(reader, line, claim) {
+      ask(keeper, BeginCall(reader, line, claim, _))
+    },
     places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
     next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
@@ -364,18 +367,20 @@ type Place {
 }
 
 /// How a piece of work is offered: not before `wait`, not while parked,
-/// and not to another copy than `holder` before `lease`.
+/// not to another copy than `holder` before `lease`, and, of an outside
+/// call begun, to no copy before `begun`, the end of its patience.
 type Schedule {
   Schedule(
     wait: Option(Timestamp),
     parked: Bool,
     holder: Option(String),
     lease: Option(Timestamp),
+    begun: Option(Timestamp),
   )
 }
 
 fn free() -> Schedule {
-  Schedule(wait: None, parked: False, holder: None, lease: None)
+  Schedule(wait: None, parked: False, holder: None, lease: None, begun: None)
 }
 
 /// Who holds a partition, its transaction's staged values, and who waits
@@ -471,6 +476,12 @@ type Message {
   )
   Advance(reader: Name, line: LineId, reply: Subject(Bool))
   Offered(reader: Name, line: LineId, at: Timestamp, reply: Subject(Bool))
+  BeginCall(
+    reader: Name,
+    line: LineId,
+    claim: Claim,
+    reply: Subject(backend.Begun),
+  )
   PlacesOf(reader: Name, source: Name, reply: Subject(List(#(Partition, Int))))
   LineOf(id: LineId, reply: Subject(Option(Stored)))
   NextWake(
@@ -908,6 +919,48 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, is_offered(state, reader, line, at))
       actor.continue(state)
     }
+    BeginCall(reader, line, claim, reply) -> {
+      let key = #(reader, line.of, line.partition)
+      case dict.get(state.places, key) {
+        Ok(Place(head: Some(head), schedule:, ..) as place)
+          if head == line.seq
+        ->
+          case offered_now(schedule, claim), schedule.begun {
+            True, None -> {
+              process.send(reply, backend.Began)
+              let schedule =
+                Schedule(
+                  ..schedule,
+                  holder: Some(claim.holder),
+                  lease: Some(claim.until),
+                  begun: Some(claim.until),
+                )
+              actor.continue(
+                State(
+                  ..state,
+                  places: dict.insert(
+                    state.places,
+                    key,
+                    Place(..place, schedule:),
+                  ),
+                ),
+              )
+            }
+            True, Some(_) -> {
+              process.send(reply, backend.Lapsed)
+              actor.continue(state)
+            }
+            False, _ -> {
+              process.send(reply, backend.NotBegun)
+              actor.continue(state)
+            }
+          }
+        _ -> {
+          process.send(reply, backend.NotBegun)
+          actor.continue(state)
+        }
+      }
+    }
     PlacesOf(reader, source, reply) -> {
       dict.to_list(state.places)
       |> list.filter_map(fn(one) {
@@ -938,17 +991,21 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let later = fn(at: Timestamp) {
         timestamp.compare(at, claim.now) == order.Gt
       }
-      // When claimed work not offered to this copy now will be.
+      // When claimed work not offered to this copy now will be, and a
+      // call begun, to any copy.
       let others = fn(schedule: Schedule) {
-        case schedule.holder, schedule.lease {
+        let claimed = case schedule.holder, schedule.lease {
           Some(holder), Some(lease) if holder != claim.holder -> [lease]
           Some(_), Some(lease) ->
-            case later(lease) {
+            case later(lease) || schedule.begun == Some(lease) {
               True -> []
               False -> [timestamp.add(lease, span(claim))]
             }
           _, _ -> []
         }
+        option.to_result(schedule.begun, Nil)
+        |> result.map(fn(until) { [until, ..claimed] })
+        |> result.unwrap(claimed)
       }
       let timers =
         list.flat_map(contexts, fn(context) {
@@ -1009,6 +1066,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           parked: track.status != Open,
           holder: None,
           lease: None,
+          begun: None,
         )
       // Work that no longer waits at its place (passed over, delivered,
       // fired) keeps the track it has.
@@ -1109,7 +1167,9 @@ fn behind(place: Place) -> Bool {
 /// Whether work so scheduled is offered to the claim's copy at its time.
 /// A claim is the holder's until its lease, which it never extends; once
 /// lapsed, the work is offered to every other copy at once, and to the
-/// holder that let it lapse only one lease later.
+/// holder that let it lapse only one lease later. A call begun is offered
+/// to no copy until its patience lapses, then to every copy at once, the
+/// one that began it included.
 fn offered_now(schedule: Schedule, claim: Claim) -> Bool {
   let reached = fn(at) { timestamp.compare(at, claim.now) != order.Gt }
   !schedule.parked
@@ -1117,9 +1177,15 @@ fn offered_now(schedule: Schedule, claim: Claim) -> Bool {
     Some(wait) -> reached(wait)
     None -> True
   }
+  && case schedule.begun {
+    Some(until) -> reached(until)
+    None -> True
+  }
   && case schedule.holder, schedule.lease {
     Some(holder), Some(lease) if holder == claim.holder ->
-      !reached(lease) || reached(timestamp.add(lease, span(claim)))
+      !reached(lease)
+      || reached(timestamp.add(lease, span(claim)))
+      || schedule.begun == Some(lease)
     _, Some(lease) -> reached(lease)
     _, None -> True
   }
@@ -1229,7 +1295,7 @@ fn is_offered(state: State, reader: Name, line: LineId, at: Timestamp) -> Bool {
   case dict.get(state.places, #(reader, line.of, line.partition)) {
     Ok(Place(head: Some(head), schedule:, ..)) if head == line.seq ->
       offered_now(
-        Schedule(..schedule, holder: None, lease: None),
+        Schedule(..schedule, holder: None, lease: None, begun: None),
         Claim(holder: "", now: at, until: at),
       )
     _ -> False
@@ -1248,7 +1314,7 @@ fn is_firing(state: State, timer: TimerId, at: Timestamp) -> Bool {
         |> result.unwrap(free())
       timestamp.compare(row.due, at) != order.Gt
       && offered_now(
-        Schedule(..schedule, holder: None, lease: None),
+        Schedule(..schedule, holder: None, lease: None, begun: None),
         Claim(holder: "", now: at, until: at),
       )
     }
@@ -1326,11 +1392,20 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   let on_place = fn(reader: Name, line: LineId) {
     let key = #(reader, line.of, line.partition)
     case dict.get(state.places, key) {
+      // A call begun stays begun: what is recorded of its tries does not
+      // offer it to anyone before its patience lapses.
       Ok(Place(head: Some(head), ..) as place) if head == line.seq ->
         Ok(
           State(
             ..state,
-            places: dict.insert(state.places, key, Place(..place, schedule:)),
+            places: dict.insert(
+              state.places,
+              key,
+              Place(
+                ..place,
+                schedule: Schedule(..schedule, begun: place.schedule.begun),
+              ),
+            ),
           ),
         )
       _ -> Error(Nil)

@@ -155,10 +155,10 @@ pub opaque type System(origin) {
   )
 }
 
-/// A performance of an outside call: the outside's answer as written, or
-/// why there is none.
+/// One performance of an outside call: the outside's output as written,
+/// or the call's uncertainty.
 type Performed =
-  Result(Result(String, Uncertain), NotWritten)
+  Result(String, Uncertain)
 
 /// What an outside call is performed through.
 type Around =
@@ -169,24 +169,30 @@ type Around =
 type Performer {
   Performer(
     outside: String,
-    /// Perform a call, of the input written as given, with the call's id:
-    /// its output as written, or the outside's uncertainty; or why there
-    /// is no result (the input did not decode, or the performer crashed).
-    perform: fn(Id, String) -> Performed,
+    /// How long one call may take.
+    patience: Duration,
+    /// Read a call's input as written: its performance with the call's id,
+    /// or why this copy cannot read it. A performance never crashes: a
+    /// crash of what performs it, or of the output's codec, is the call's
+    /// uncertainty.
+    read: fn(String) -> Result(fn(Id) -> Performed, NotWritten),
   )
 }
 
 /// Say who performs the calls of `outside`: `with` is given the call's own
-/// id, the same on every attempt, for the outside's idempotency, and the
-/// call's input. It runs outside any turn. Its result, certain or not, is
-/// stored in a commit of its own, as the call's answer, and then delivered
-/// to the partition that called, as the command its context's `on_result`
-/// makes of it, the way an ask's answer is: a refusal of it parks, and a
-/// retry delivers the stored result again. A call is performed at least
-/// once: if what performs it crashes, or its result is not stored, it is
-/// performed again under the same id; once its result is stored, never.
-/// Two copies of a system may perform one call at once: the result stored
-/// first stands, and the other is dropped.
+/// id, the same for every copy, and the call's input. It runs outside any
+/// turn, at most once per call: before it is given a call, the call is
+/// begun, a mark written in the store under the call's id, and a call
+/// begun is never given to it again. Its result is stored in a commit of
+/// its own, as the call's answer, and then delivered to the partition that
+/// called, as the command its context's `on_result` makes of it, the way
+/// an ask's answer is: a refusal of it parks, and a retry delivers the
+/// stored result again. A crash of `with` is the call's result, uncertain,
+/// with the reason. A call with no result stored when the outside's
+/// patience lapses has an uncertain result, stored by whichever copy takes
+/// it then; an answer `with` gives after that is dropped (`Dropped`): the
+/// first result stored stands. The library never performs a call again: a
+/// context whose call is safe to repeat makes a new call.
 pub fn performs(
   plan: Plan(origin),
   outside: Outside(input, output),
@@ -194,23 +200,32 @@ pub fn performs(
 ) -> Plan(origin) {
   let inputs = contract.outside_input(outside)
   let outputs = contract.outside_output(outside)
+  let crashed = fn(reason) {
+    Error(contract.Uncertain("what performs the call crashed: " <> reason))
+  }
   let performer =
-    Performer(outside: contract.outside_called(outside), perform: fn(id, body) {
-      case rescue(fn() { inputs.decode(body) }) {
-        Error(reason) -> Error(Crashed(reason))
-        Ok(Error(error)) -> Error(Undecodable(error.reason))
-        Ok(Ok(input)) ->
-          case rescue(fn() { perform(id, input) }) {
-            Error(reason) -> Error(Crashed(reason))
-            Ok(Error(uncertain)) -> Ok(Error(uncertain))
-            Ok(Ok(output)) ->
-              case rescue(fn() { outputs.encode(output) }) {
-                Error(reason) -> Error(Crashed(reason))
-                Ok(written) -> Ok(Ok(written))
+    Performer(
+      outside: contract.outside_called(outside),
+      patience: contract.outside_patience(outside),
+      read: fn(body) {
+        case rescue(fn() { inputs.decode(body) }) {
+          Error(reason) -> Error(Crashed(reason))
+          Ok(Error(error)) -> Error(Undecodable(error.reason))
+          Ok(Ok(input)) ->
+            Ok(fn(id) {
+              case rescue(fn() { perform(id, input) }) {
+                Error(reason) -> crashed(reason)
+                Ok(Error(uncertain)) -> Error(uncertain)
+                Ok(Ok(output)) ->
+                  case rescue(fn() { outputs.encode(output) }) {
+                    Error(reason) -> crashed(reason)
+                    Ok(written) -> Ok(written)
+                  }
               }
-          }
-      }
-    })
+            })
+        }
+      },
+    )
   Plan(..plan, performers: [performer, ..plan.performers])
 }
 
@@ -239,7 +254,9 @@ pub type Options {
     /// backend's clock: no other copy is given it until then. A copy that
     /// stops holds its work this long; one that is slower than this to
     /// perform what it took may see another copy perform it too, which
-    /// costs work done twice, never a wrong result. Longer than zero.
+    /// costs work done twice, never a wrong result. An outside call is
+    /// held for its outside's patience instead, once begun, and is never
+    /// performed twice. Longer than zero.
     claim: Duration,
     /// Called with the context and the partition after a turn of this
     /// copy commits, to say that something changed there: for example
@@ -290,6 +307,8 @@ pub type Problem {
   NoPerformer(context: Name, outside: String)
   /// More than one performer was given for the outside `outside`.
   PerformedTwice(outside: String)
+  /// The outside `outside` has a patience that is not longer than zero.
+  PatienceNotPositive(outside: String, given: Duration)
   /// The context's tables are not installed at the version the backend
   /// expects (`found` is `None`: not installed at all).
   NotInstalled(context: Name, expected: Int, found: Option(Int))
@@ -581,6 +600,7 @@ fn rescued(inner: Backend) -> Backend {
     claim: fn(a, b, c, d) { down(fn() { inner.claim(a, b, c, d) }) },
     advance: fn(a, b) { down(fn() { inner.advance(a, b) }) },
     offered: fn(a, b, c) { down(fn() { inner.offered(a, b, c) }) },
+    begin_call: fn(a, b, c) { down(fn() { inner.begin_call(a, b, c) }) },
     places: fn(a, b) { down(fn() { inner.places(a, b) }) },
     line: fn(a) { down(fn() { inner.line(a) }) },
     next_wake: fn(a, b) { down(fn() { inner.next_wake(a, b) }) },
@@ -645,8 +665,8 @@ fn backend_problems(backend: Backend, members: List(Member)) -> List(Problem) {
   })
 }
 
-/// Each outside a context hears results of and nobody performs, and each
-/// outside performed more than once.
+/// Each outside a context hears results of and nobody performs, each
+/// outside performed more than once, and each with no patience.
 fn performer_problems(
   members: List(Member),
   performers: List(Performer),
@@ -671,7 +691,14 @@ fn performer_problems(
     }).1
     |> list.reverse
     |> list.map(PerformedTwice)
-  list.append(unperformed, twice)
+  let impatient =
+    list.filter_map(performers, fn(performer) {
+      case nanoseconds(performer.patience) > 0 {
+        True -> Error(Nil)
+        False -> Ok(PatienceNotPositive(performer.outside, performer.patience))
+      }
+    })
+  list.flatten([unperformed, twice, impatient])
 }
 
 fn problems(members: List(Member)) -> List(Problem) {
@@ -997,8 +1024,14 @@ pub type Done {
   /// parked, or waits for the clock, or names what no longer exists.
   Stale
   /// The store did not answer while the work was read or recorded. The
-  /// work is as it was, and is offered again.
+  /// work is as it was, and is offered again; of an outside call begun,
+  /// once its patience lapsed, when its result is uncertain.
   StoreFailed(error: StoreError)
+  /// An outside call was performed, and its answer (`came`, as its codec
+  /// wrote it) was dropped: another result of the call was stored first,
+  /// as uncertain once its patience lapsed, or by a person's skip. The
+  /// context hears the result stored; what the outside did stands.
+  Dropped(came: Result(String, Uncertain))
 }
 
 /// The store did not answer a read or a write of the system's own
@@ -1447,18 +1480,10 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             member.take(on, id_of(work), body, turn.Asked(line, stored.root)),
             True,
           ))
-        // A call read by the context that made it: performed outside any
-        // turn, only while it is offered, then its result stored.
+        // A call read by the context that made it: begun, performed
+        // outside any turn, then its result stored.
         backend.Call(outside:, body:) if line.of == reader ->
-          case system.backend.offered(reader, line, now) {
-            Error(failure) -> Error(store_failed(failure))
-            Ok(False) -> Error(Stale)
-            Ok(True) ->
-              Ok(#(
-                call_outside(system, work, line, outside, body, stored.root),
-                False,
-              ))
-          }
+          call_outside(system, work, line, outside, body, stored.root, now)
         // The answer to an ask, or the result of a call, written by
         // whoever the ask or the call addressed.
         backend.Answer(ask:, came:) if ask.of == reader -> {
@@ -1541,12 +1566,21 @@ fn read_line(
   }
 }
 
-/// Perform a call under its own id, and store its result as the call's
-/// answer, in the partition that called, in a commit that moves the
-/// calling context's place past the call: a call whose result is stored
-/// is never offered, so never performed, again. If another performance's
-/// result was stored while this one was performed (two copies performed
-/// the call at once), this result is dropped: the call has one result.
+/// Perform a call at most once, under its own id, and store its result as
+/// the call's answer, in the partition that called, in a commit that moves
+/// the calling context's place past the call.
+///
+/// The input is read first: a copy that cannot read it begins nothing,
+/// and the work goes by the one rule as any unreadable work does. Then the
+/// call is begun, in a write of its own that must be known written before
+/// it is performed: a store that does not answer, or whose answer was
+/// lost, leaves it unperformed (`StoreFailed`), begun or not. A call begun
+/// is performed only by the performance that began it; one found begun
+/// with its patience lapsed has its result stored as uncertain, without
+/// performing it. The first result stored stands: a performance whose
+/// result finds another stored is `Dropped`. A result that could not be
+/// stored is lost (`StoreFailed`), and the call's result is uncertain once
+/// its patience lapses. Nothing here is tried again or parked.
 fn call_outside(
   system: System(origin),
   work: Work,
@@ -1554,21 +1588,77 @@ fn call_outside(
   outside: String,
   input: String,
   root: Root,
-) -> turn.Run(Nil, String) {
+  now: Timestamp,
+) -> Result(#(turn.Run(Nil, String), Bool), Done) {
   let id = id_of(work)
+  let store = fn(came) {
+    turn.store(system.backend, call, id, input, root, came)
+  }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
-    Error(Nil) -> unturned(NotWritten(Crashed(no_performer)))
+    Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), False))
     Ok(performer) ->
-      case system.around(outside, call, fn() { performer.perform(id, input) }) {
-        Error(why) -> unturned(NotWritten(why))
-        Ok(came) -> {
-          let came = case came {
-            Ok(output) -> contract.Answered(output)
-            Error(contract.Uncertain(reason)) -> contract.Refused(reason)
+      case performer.read(input) {
+        Error(why) -> Ok(#(unturned(NotWritten(why)), False))
+        Ok(performance) -> {
+          let claim =
+            backend.Claim(
+              holder: system.holder,
+              now:,
+              until: timestamp.add(now, performer.patience),
+            )
+          case system.backend.begin_call(call.of, call, claim) {
+            Error(failure) -> Error(store_failed(failure))
+            Ok(backend.NotBegun) -> Error(Stale)
+            Ok(backend.Lapsed) ->
+              Error(stored(store(contract.Refused(lapsed)), None))
+            Ok(backend.Began) -> {
+              let came =
+                rescue(fn() {
+                  system.around(outside, call, fn() { performance(id) })
+                })
+                |> result.map_error(fn(reason) {
+                  contract.Uncertain(
+                    "what performs the call crashed: " <> reason,
+                  )
+                })
+                |> result.flatten
+              let reply = case came {
+                Ok(output) -> contract.Answered(output)
+                Error(contract.Uncertain(reason)) -> contract.Refused(reason)
+              }
+              Error(stored(store(reply), Some(came)))
+            }
           }
-          turn.store(system.backend, call, id, input, root, came)
         }
       }
+  }
+}
+
+/// The uncertainty of a call whose patience lapsed with no result stored.
+const lapsed = "the call's patience lapsed with no result stored"
+
+/// What storing a call's result did: settled, or, when another result was
+/// stored first, the performance's own answer dropped (`came`, if this
+/// copy performed it), or the store failed and nothing was stored.
+fn stored(ran: turn.Run(Nil, String), came: Option(Performed)) -> Done {
+  case ran, came {
+    turn.Ran(Applied(_), _), _ -> Settled
+    turn.Moot, Some(came) -> Dropped(came)
+    turn.Moot, None -> Stale
+    turn.Ran(answer, _), _ | turn.Unturned(answer), _ ->
+      StoreFailed(StoreError(unstored(answer)))
+  }
+}
+
+/// Why a call's result was not stored.
+fn unstored(answer: Answer(Nil, String)) -> String {
+  case answer {
+    NotWritten(Busy) -> "the lock was not taken"
+    NotWritten(Unavailable) -> "the store did not answer"
+    NotWritten(Crashed(reason)) | NotWritten(Undecodable(reason)) -> reason
+    NotWritten(canton.Deferred(reason)) -> reason
+    Unknown(canton.CommitUnanswered(detail)) -> detail
+    Applied(_) | Refused(_) | Conflict -> "the result was not stored"
   }
 }
 
@@ -2058,11 +2148,8 @@ pub fn address(
 @internal
 pub fn around_calls(
   system: System(origin),
-  around: fn(
-    String,
-    LineId,
-    fn() -> Result(Result(String, Uncertain), NotWritten),
-  ) -> Result(Result(String, Uncertain), NotWritten),
+  around: fn(String, LineId, fn() -> Result(String, Uncertain)) ->
+    Result(String, Uncertain),
 ) -> System(origin) {
   let before = system.around
   System(..system, around: fn(outside, call, perform) {

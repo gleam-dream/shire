@@ -12,6 +12,7 @@ import gleam/bit_array
 import gleam/int
 import gleam/result
 import gleam/string
+import gleam/time/duration.{type Duration}
 
 /// A context's name. Two handles of one context carry the same name.
 pub opaque type Name {
@@ -320,25 +321,40 @@ pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
 }
 
 /// A system outside the library that a context calls with an `input` and
-/// that gives back an `output`.
+/// that gives back an `output`, and how long one call of it may take.
 pub opaque type Outside(input, output) {
-  Outside(called: String, input: Codec(input), output: Codec(output))
+  Outside(
+    called: String,
+    input: Codec(input),
+    output: Codec(output),
+    patience: Duration,
+  )
 }
 
 /// The outside system `called`, taking inputs written with `input` and
-/// giving outputs written with `output`.
+/// giving outputs written with `output`, one call of which may take as
+/// long as `patience`. A call is performed at most once: no other copy
+/// takes it while its patience runs, and a call that has no result when
+/// its patience lapses has an uncertain one (`Uncertain`).
 pub fn outside(
   called called: String,
   input input: Codec(input),
   output output: Codec(output),
+  patience patience: Duration,
 ) -> Outside(input, output) {
-  Outside(called:, input:, output:)
+  Outside(called:, input:, output:, patience:)
 }
 
 /// Internal: what an outside system is called.
 @internal
 pub fn outside_called(outside: Outside(input, output)) -> String {
   outside.called
+}
+
+/// Internal: how long one call of an outside system may take.
+@internal
+pub fn outside_patience(outside: Outside(input, output)) -> Duration {
+  outside.patience
 }
 
 /// The codec of an outside system's input: what a call's line is written
@@ -353,7 +369,8 @@ pub fn outside_output(outside: Outside(input, output)) -> Codec(output) {
 }
 
 /// An outside call whose result is not known: it may or may not have
-/// happened.
+/// happened. The outside said so, or what performed it crashed, or its
+/// patience lapsed with no result stored.
 pub type Uncertain {
   Uncertain(reason: String)
 }

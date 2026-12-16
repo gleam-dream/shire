@@ -76,6 +76,12 @@
 //// forward (a place never moves back, a timer's instance is spent once),
 //// so two copies that do the same piece (a claim lapsed under a slow
 //// copy) cost work done twice, never a wrong result.
+////
+//// An outside call is the one piece of work that is not done twice:
+//// `begin_call` claims it for the outside's patience, and marks it begun,
+//// in one statement, before it is performed. A call begun is offered to no
+//// copy until its patience lapses, and then only to have its result stored
+//// as uncertain. A place's mark goes when the place moves past the call.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
@@ -190,9 +196,25 @@ pub type Backend {
     /// WHERE (source, partition) = ($1, $2) AND head = $seq`.
     advance: fn(Name, LineId) -> Result(Bool, Failure),
     /// Whether the line is the head recorded at its reader's place, and
-    /// offered at `now`: what a call is checked against before it is
-    /// performed, outside any turn.
+    /// offered at `now`: not parked, not waiting to be tried again.
     offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
+    /// Begin the outside call written as the line, at the claim's `now`, for
+    /// its holder: the durable mark, written before the call is performed,
+    /// that makes a call performed at most once. Only while the line is the
+    /// head recorded at its reader's place and offered to the holder (as
+    /// `claim` offers it). A call not begun is begun: it is claimed for the
+    /// holder until `claim.until`, the end of the outside's patience, and
+    /// no copy is offered it before then, its holder included (`Began`).
+    /// A call begun whose patience lapsed is not begun again: it is
+    /// `Lapsed`, and its result is uncertain. Otherwise `NotBegun`. One
+    /// statement in the reader's store, which waits on no lock but its
+    /// row's: two copies never both begin one call. A write whose answer
+    /// was lost may have begun the call (`StoreDown`).
+    ///
+    /// Postgres: `UPDATE places SET begun = COALESCE(begun, $until), holder
+    /// = ..., lease = ... WHERE (source, partition, head) = ($1, $2, $3)
+    /// AND (begun IS NULL OR begun <= $now) AND <offered> RETURNING begun`.
+    begin_call: fn(Name, LineId, Claim) -> Result(Begun, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
     places: fn(Name, Name) -> Result(List(#(Partition, Int)), Failure),
@@ -268,6 +290,18 @@ pub type Backend {
     /// partitions' lines from `outbox` and their rows from `timers`.
     contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
   )
+}
+
+/// What beginning an outside call found (`begin_call`).
+pub type Begun {
+  /// This copy began the call, and is to perform it.
+  Began
+  /// The call was begun before and its patience lapsed: it is not
+  /// performed, and its result is uncertain.
+  Lapsed
+  /// The call is not offered to this copy: done, parked, waiting, claimed
+  /// by another copy, or begun and its patience still running.
+  NotBegun
 }
 
 /// Whether a context's tables are in place.

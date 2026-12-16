@@ -98,6 +98,8 @@ pub opaque type Topic(fact)
 pub fn topic(of: Name, kind: String, codec: Codec(fact)) -> Topic(fact)
 
 pub opaque type Outside(input, output)
+pub fn outside(called: String, input: Codec(input), output: Codec(output),
+  patience: Duration) -> Outside(input, output)
 pub type Uncertain { Uncertain(reason: String) }
 
 // The codecs a contract holds are public reads.
@@ -125,7 +127,12 @@ pub fn outside_output(outside) -> Codec(output)
   timer are different constructors of `Id`: they cannot collide.
 - A call's result is heard as a `Reply(output, Uncertain)`: the outside's
   output `Answered`, its uncertainty `Refused`, and a person's skip of the
-  call `PassedOver`, as for an ask.
+  call `PassedOver`, as for an ask. A call is uncertain when the outside
+  says so, when what performs it crashes, or when its patience lapses with
+  no result stored.
+- An outside declares its patience: how long one call of it may take. It
+  has no default. It is the lease of a call (section 5): no copy takes a
+  call another began until its patience lapsed.
 
 **Formats change readers first.** A codec owns compatibility: it reads
 every format its type was ever written in and writes the latest. Every
@@ -249,8 +256,8 @@ call again.
 /// A plan whose direct commands are sent with an origin written with `origins`.
 pub fn plan(origins: Codec(origin)) -> Plan(origin)
 pub fn add(plan: Plan(o), definition: Definition(s, c, a, r)) -> #(Plan(o), Handle(s, c, a, r))
-/// Who performs an outside call. The id is the call's own, the same on
-/// every performance, for the outside's idempotency.
+/// Who performs an outside call, at most once per call, with the call's
+/// own id.
 pub fn performs(plan: Plan(o), outside: Outside(input, output),
   with: fn(Id, input) -> Result(output, Uncertain)) -> Plan(o)
 pub fn edges(plan: Plan(o)) -> List(Edge)
@@ -299,7 +306,8 @@ driver's `nudge` does). There is no publish and subscribe of the
 library's own. A start reports
 every `Problem` at once: a fact cycle, two contexts with one name, a
 hearing for a context that is not there, one thing heard twice, an outside
-nobody performs or performed twice, a storage built for another kind of
+nobody performs or performed twice, an outside whose patience is not
+longer than zero, a storage built for another kind of
 backend, tables not installed, a store that does not answer (also while
 the database drops connections: a start returns its problems, it never
 crashes), options that make no sense. Every call a started system makes on
@@ -347,21 +355,54 @@ known), never a crash of the caller or of its driver.
   reader never made is parked at once. A person's skip of a parked ask
   answers its asker that it was passed over (by whom, why), in the same
   transaction as the skip; the asker hears `PassedOver`.
-- An outside call is an ask whose receiver is the world. The calling
-  context reads its own call as a receiver reads an ask: it performs the
-  call outside any transaction, then stores the result as the call's
-  answer, a line of the partition that called, in a commit of its own
-  under the call's id, which moves its place past the call. The result
-  then reaches that partition by the path an answer takes, and parks, is
-  retried and is skipped as an answer is. A call whose result is stored
-  is never performed again: a retry delivers the stored result. A
-  person's skip of a parked call writes its result as `PassedOver`, in
-  one transaction, as for an ask.
-- What remains: a crash after the outside performed a call and before its
-  result was stored performs it again, under the same id, so an outside
-  must take a repeated id as the same call. A store commit whose answer
-  was lost is `Unknown`, as any turn's: if it was written the call is no
-  longer offered, and if not it is performed again.
+- An outside call is an ask whose receiver is the world, performed at
+  most once per call id. The calling context reads its own call as a
+  receiver reads an ask. It reads the call's input first: a copy that
+  cannot read it begins nothing, and the call goes by the rule below as
+  any unreadable work does. Then it **begins** the call: one write, its
+  own transaction, on the reading context's place, that claims the call
+  for this copy until the outside's patience lapses and marks it begun.
+  Only once that write is known committed is the performer invoked,
+  outside any transaction; a write that failed, or whose answer was lost,
+  invokes nothing, and the call is left as the store has it. The result
+  is stored as the call's answer, a line of the partition that called, in
+  a commit of its own under the call's id, which moves the place past the
+  call (and so drops the mark). It then reaches that partition by the
+  path an answer takes, and parks, is retried and is skipped as an answer
+  is: a retry delivers the stored result, never the call again.
+- The mark and the claim are one thing: the claim on a begun call is the
+  outside's patience, not `Options.claim`, and nothing lets it go early. A
+  begun call is offered to no copy, the one that began it included, until
+  its patience lapses; then to every copy at once. A copy that finds a
+  call begun never invokes the performer: if its patience lapsed, it
+  stores the result as uncertain; otherwise it does nothing.
+- **Uncertainty is the outcome, never a repeat.** A crash of the performer
+  (or of the output's codec) stores the result as uncertain at once, with
+  the reason; nothing is tried again or parked for it. A call whose
+  patience lapses with no result stored is stored as uncertain by the
+  copy that takes it then. A crash after the call was begun and before
+  the performer was invoked reports uncertain though nothing was sent;
+  that is the price of never sending twice. The context's rules decide
+  what uncertain means; rules whose call is safe to repeat issue a new
+  `call`, a new call with its own id. The library never repeats a call.
+- **The first result stored stands.** A performer that answers after
+  another result was stored (its patience lapsed and the call was stored
+  uncertain, or a person passed it over) has its answer dropped: its
+  perform is `Dropped(came)`, which a driver counts. What the outside did
+  stands; rules that called again on the uncertain result have two
+  calls' worth of effects, by their own choice. A result that could not
+  be stored (the store failed, its commit lost) is lost: the call is
+  uncertain once its patience lapses, unless the commit did write it.
+- **A result always arrives.** Once a call's effect committed, the
+  calling context hears the call's result, its answer or uncertain,
+  within the outside's patience after the call was begun, plus the time
+  a copy takes to look for work (a driver's `longest_sleep`, or less:
+  `next_wake` names the lapse), as long as any copy runs. A copy that dies
+  holding a call it has not begun holds it for at most one claim first,
+  as for any work.
+- A person's skip of a parked call writes its result as `PassedOver`, in
+  one transaction, as for an ask. A call parks only before it is begun
+  (its input unreadable); a begun call never parks.
 - A timer instance is its partition, its command and a generation that
   rises on every arming. Its row is kept under the command as written
   when it was armed; arming or disarming a command reaches every armed
@@ -394,7 +435,10 @@ known), never a crash of the caller or of its driver.
   is taking: a process that only watches reads `watch`, not `pending`. Claims
   divide the work and never decide an outcome: two copies that perform
   one piece at once still apply it once, through the derived ids and the
-  place moved in the commit. A copy that dies holds its work back for at
+  place moved in the commit. An outside call is the exception, because
+  the world is not a turn: beginning it is the one write two copies
+  cannot both make, so a call is performed at most once, whatever the
+  claims. A copy that dies holds its work back for at
   most one lease. A claim is never extended, by listing again or
   otherwise; a lease that lapsed in a copy's hands is offered to the other
   copies at once and back to that copy only a lease later. So work
@@ -508,8 +552,8 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   `next_wake` and at most a longest sleep (other copies' work wakes
   nobody), wakes early on `nudge`, and stops after its round. Its time is
   injected (`Time(now, after)`); its `Status` is data: rounds, work done,
-  settled and stale, failures, the last error, the backoff, when it
-  wakes.
+  settled, stale and dropped, failures, the last error, the backoff, when
+  it wakes.
 
   ```gleam
   pub fn start(system: System(o), options: Options, time: Time)
@@ -526,8 +570,10 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   another backend). It chooses the order, repeats work, performs stale
   work, resends commands, advances the clock, and injects the failures a
   real backend produces: a lost commit, a lost commit reply, a refused
-  turn, failed reads, bookkeeping lost or done with its answer lost, and
-  outside calls that answer uncertain, crash, or are performed twice. A
+  turn, failed reads, bookkeeping (a call's beginning included) lost or
+  done with its answer lost, and outside calls that answer uncertain,
+  crash, or take long by the run's clock while another copy takes work. A
+  call performed twice under one id fails the run. A
   script is the outside world as data: commands, clock advances, a
   person's retries and skips. Other copies take work beside it: one that
   dies with what it took, and one whose every write fails and which keeps

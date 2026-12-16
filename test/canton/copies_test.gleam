@@ -304,7 +304,7 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
   assert backend.track(work) == Ok(None)
 }
 
-pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
+pub fn two_copies_performing_one_call_at_once_perform_it_once_test() {
   use rig <- rig.each()
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let backend = rig.backend(rig, clock)
@@ -336,16 +336,14 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
       LineId(contract.name("notices"), contract.partition("n1"), 1),
     )
   assert listing.pending(one) == [work]
-  // Copy one is held inside the mailer; copy two, finding no result
-  // stored, calls the mailer too, and its result is stored; copy one's
-  // result finds the call passed, and is dropped.
-  assert race(one, two, work, performing) == #(Stale, Settled)
-  // The mailer was called twice; one result was stored, the second's, and
-  // it applies once.
-  assert count_of(calls) == 2
+  // Copy one is held inside the mailer, the call begun; copy two finds it
+  // begun and performs nothing; copy one's result is stored.
+  assert race(one, two, work, performing) == #(Settled, Stale)
+  // The mailer was called once, and its result applies once.
+  assert count_of(calls) == 1
   assert listing.settle(one) == 1
   assert system.read(notices, contract.partition("n1"))
-    == Ok(notices.Sent("receipt-2:hi"))
+    == Ok(notices.Sent("receipt-1:hi"))
   assert listing.pending(one) == []
 }
 

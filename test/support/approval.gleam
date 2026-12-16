@@ -63,7 +63,12 @@ pub fn person_time() -> Duration {
 // The contract.
 
 pub fn model() -> Outside(String, String) {
-  contract.outside(called: "model", input: codecs.text(), output: codecs.text())
+  contract.outside(
+    called: "model",
+    input: codecs.text(),
+    output: codecs.text(),
+    patience: model_time(),
+  )
 }
 
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {

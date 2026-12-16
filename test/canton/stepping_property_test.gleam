@@ -341,7 +341,8 @@ pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
       states(ordered)
     })
   // The runs went through every kind of work: answered and refused asks,
-  // certain and uncertain results, and calls whose performer crashed.
+  // certain and uncertain results, and calls whose performer crashed,
+  // which are uncertain too and park nothing.
   let orders = list.flat_map(ends, fn(end) { end.2 })
   let notices = list.flat_map(ends, fn(end) { end.3 })
   let parked = list.flat_map(ends, fn(end) { end.4 })
@@ -359,8 +360,14 @@ pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
   })
   assert list.contains(notices, Ok(notices.Sent("receipt:hello")))
   assert list.contains(notices, Ok(notices.Unsure("no reply")))
-  // A call, or its result: a line its own context reads.
-  assert list.any(parked, string.starts_with(
+  assert list.any(notices, fn(one) {
+    case one {
+      Ok(notices.Unsure(reason)) ->
+        string.contains(reason, "the mailer crashed")
+      _ -> False
+    }
+  })
+  assert !list.any(parked, string.starts_with(
     _,
     "Deliver(Name(\"notices\"), LineId(Name(\"notices\")",
   ))

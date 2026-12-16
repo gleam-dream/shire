@@ -3,8 +3,11 @@
 //// before a result came; its result says the notice
 //// was sent, with the mailer's receipt, or that nobody knows whether it
 //// was: what an uncertain result means is the rules' to decide, and these
-//// rules record it as unsure. A notice sent as "hold" refuses its result
-//// until it is released.
+//// rules record it as unsure, except for a notice whose text starts with
+//// "again:", whose rules call the mailer once more, with the rest of the
+//// text, under a new call. A notice sent as "hold" refuses its result
+//// until it is released. The mailer cannot read the input "unreadable"
+//// until a later release.
 
 import canton.{type Decision, Accept, Decider, Refuse}
 import canton/contract.{
@@ -13,6 +16,7 @@ import canton/contract.{
 }
 import canton/storage.{type Storage}
 import gleam/string
+import gleam/time/duration
 import support/codecs
 
 pub type State {
@@ -44,13 +48,34 @@ pub type Refusal {
   Held
 }
 
-/// The mailer: it takes a text and gives back a receipt.
+/// The mailer: it takes a text and gives back a receipt. This release
+/// cannot read the input "unreadable".
 pub fn mailer() -> Outside(String, String) {
+  mailer_reading(fn(text) { text != "unreadable" })
+}
+
+/// The mailer as a later release reads it: every input.
+pub fn later_mailer() -> Outside(String, String) {
+  mailer_reading(fn(_) { True })
+}
+
+fn mailer_reading(reads: fn(String) -> Bool) -> Outside(String, String) {
   contract.outside(
     called: "mailer",
-    input: codecs.text(),
+    input: Codec(encode: fn(text) { text }, decode: fn(text) {
+      case reads(text) {
+        True -> Ok(text)
+        False -> Error(DecodeError("an unreadable input"))
+      }
+    }),
     output: codecs.text(),
+    patience: patience(),
   )
+}
+
+/// How long one call of the mailer may take.
+pub fn patience() -> duration.Duration {
+  duration.minutes(5)
 }
 
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
@@ -130,6 +155,10 @@ pub fn decide(
       Accept([Receipted(receipt)], [])
     Delivered(_, contract.PassedOver(by, because)), Sending(..) ->
       Accept([PassedOver(by, because)], [])
+    // An uncertain result is the rules' to decide: these call again, under
+    // a new call, when the notice asked for it.
+    Delivered(_, Refused(Uncertain(_))), Sending("again:" <> text) ->
+      Accept([Requested(text)], [canton.call(mailer(), text)])
     Delivered(_, Refused(Uncertain(reason))), Sending(..) ->
       Accept([NotKnown(reason)], [])
     Delivered(..), _ -> Accept([], [])
@@ -153,13 +182,27 @@ pub fn initial() -> State {
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> canton.Definition(State, Command, Nil, Refusal) {
+  hearing(storage, mailer())
+}
+
+/// The notices of a later release, which reads every input of the mailer.
+pub fn later(
+  storage: Storage(State, Command, Change),
+) -> canton.Definition(State, Command, Nil, Refusal) {
+  hearing(storage, later_mailer())
+}
+
+fn hearing(
+  storage: Storage(State, Command, Change),
+  mailer: Outside(String, String),
+) -> canton.Definition(State, Command, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
     answer: canton.no_answer,
     hears: [
-      canton.on_result(mailer(), fn(partition, _text, came) {
+      canton.on_result(mailer, fn(partition, _text, came) {
         Delivered(contract.partition_text(partition), came)
       }),
     ],

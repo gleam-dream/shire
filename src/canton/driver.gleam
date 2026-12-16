@@ -91,6 +91,9 @@ pub type Status {
     settled: Int,
     /// Of those, the ones that were stale: done already, by another copy.
     stale: Int,
+    /// Of those, outside calls whose answer came after another result was
+    /// stored, and was dropped.
+    dropped: Int,
     /// Rounds the store failed in, all told.
     failures: Int,
     /// The last store failure, until a round does not fail.
@@ -140,6 +143,7 @@ pub fn start(
         done: 0,
         settled: 0,
         stale: 0,
+        dropped: 0,
         failures: 0,
         last_error: None,
         backoff: None,
@@ -223,6 +227,13 @@ fn round(state: State(origin)) -> State(origin) {
           done: status.done + list.length(done),
           settled: status.settled + count(system.Settled),
           stale: status.stale + count(system.Stale),
+          dropped: status.dropped
+            + list.count(done, fn(one) {
+              case one {
+                system.Dropped(_) -> True
+                _ -> False
+              }
+            }),
         )
       let state = State(..state, status:)
       case first_failure(done) {

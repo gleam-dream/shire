@@ -7,6 +7,7 @@ import canton/contract.{type Id, type Outside, type Uncertain, Uncertain}
 import flow/state
 import gleam/dict.{type Dict}
 import gleam/list
+import gleam/time/duration
 import support/rig
 
 // The model.
@@ -20,7 +21,12 @@ pub type Recommendation {
 }
 
 pub fn model() -> Outside(Asked, Recommendation) {
-  contract.outside(called: "model", input: rig.term(), output: rig.term())
+  contract.outside(
+    called: "model",
+    input: rig.term(),
+    output: rig.term(),
+    patience: duration.minutes(2),
+  )
 }
 
 pub fn model_up(tag: String, up: Bool) -> Nil {
@@ -61,7 +67,12 @@ pub type Issued {
 }
 
 pub fn issuer() -> Outside(Issue, Issued) {
-  contract.outside(called: "issuer", input: rig.term(), output: rig.term())
+  contract.outside(
+    called: "issuer",
+    input: rig.term(),
+    output: rig.term(),
+    patience: duration.minutes(5),
+  )
 }
 
 pub type Mode {
@@ -135,7 +146,12 @@ pub type Delivered {
 }
 
 pub fn provider() -> Outside(Notice, Delivered) {
-  contract.outside(called: "provider", input: rig.term(), output: rig.term())
+  contract.outside(
+    called: "provider",
+    input: rig.term(),
+    output: rig.term(),
+    patience: duration.minutes(2),
+  )
 }
 
 pub fn provider_up(tag: String, up: Bool) -> Nil {

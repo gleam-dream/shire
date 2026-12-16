@@ -22,9 +22,10 @@ are in [design.md](design.md).
   next copy to look takes it over.
 - Calling `pending` takes work. A health check, a status page or an audit
   that wants to know whether work is waiting reads `system.watch`. A
-  shorter claim hands work over sooner, and must stay longer than the
-  slowest piece of work, an outside call included, or two copies perform
-  it at once. That is safe (it applies once) but wasted.
+  shorter claim hands work over sooner, and should stay longer than the
+  slowest turn, or two copies run it at once. That is safe (it applies
+  once) but wasted. An outside call is not bound by the claim: it is held
+  for its own patience (below).
 - A copy should list no more work (`pending(at_most:)`) than it can
   perform within one claim: work it lists and has not performed when the
   claim lapses goes to the other copies, and comes back to it only a claim
@@ -54,8 +55,45 @@ are in [design.md](design.md).
 | `parked`   | work parked for a person                                            | anything above zero                             |
 
 `driver.status` says, per copy, how many rounds it took, what it performed
-and settled, how many rounds failed, the last error and the backoff: watch
-for a last error that does not clear.
+and settled, how many outside answers it dropped, how many rounds failed,
+the last error and the backoff: watch for a last error that does not
+clear, and for dropped answers (below).
+
+## Outside calls
+
+An outside call is performed at most once: the library never calls an
+outside twice under one call id, and never calls again by itself. A copy
+marks the call begun, in the store, before it calls; a copy that finds
+it begun does not call.
+
+- **Uncertain results.** A call's result is uncertain (`Refused(Uncertain
+(reason))`) when the outside said so, when what performs it crashed
+  (the reason says `what performs the call crashed: …`), or when its
+  patience lapsed with no result stored (`the call's patience lapsed with
+no result stored`). The last one also follows a copy that died, or lost
+  its store, while it called, and a copy that died between marking a call
+  and calling it: then nothing was sent though the result is uncertain.
+  What uncertain means is the context's rules': they may tell a person,
+  check with the outside, or make a new call, which has its own id.
+- **Late answers.** An answer that comes after the call's result was
+  stored, as uncertain or passed over, is dropped: `perform` says
+  `Dropped(came)` with what came, and the driver counts it as `dropped`.
+  What the outside did stands. Dropped answers mean a patience too short
+  for the outside, or copies that stall; each one is an effect the
+  context's rules never heard of, which a person may have to reconcile.
+- **Choosing a patience.** An outside's patience (the `patience:` of
+  `contract.outside`) is how long one call may take before it counts as
+  lost: take the outside's own timeout, or its slowest normal call, with
+  room to spare. The calling context hears every call's result within its
+  patience after the call began, plus the time a copy takes to look for
+  work (`longest_sleep` for a driver), as long as any copy runs. A longer
+  patience waits longer after a copy dies mid-call; a shorter one drops
+  more late answers. A call's partition waits while its call is out, as
+  it waits for an ask.
+- **Unreadable inputs.** A copy that cannot read a call's input does not
+  begin it: the call is tried again after a pause and parks at
+  `max_attempts`, like any work. Skipping it writes its result as passed
+  over.
 
 ## Parked work
 
@@ -72,10 +110,9 @@ own partition, for its own reader.
    skipped call its caller, that it was passed over.
 
 A call's result is stored before the calling context hears it, so
-retrying a refused result never calls the outside again. A call is
-performed again only when what performs it crashes or its result could
-not be stored: always under the same id, which the outside must take as
-the same call.
+retrying a refused result never calls the outside again. Neither does
+anything else: a begun call is never performed again (see Outside
+calls).
 
 ## Upgrading
 
