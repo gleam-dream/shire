@@ -304,7 +304,11 @@ known), never a crash of the caller or of its driver.
   notes on the reader's places which partitions are behind, and offers
   places behind, timers due, and nothing else. A caught-up reader costs
   one indexed read per store. A walk never passes a line whose
-  transaction may still commit before it.
+  transaction may still commit before it. The mark is a hint: what is
+  done is decided by each line's place and the id its delivery runs
+  under, so a mark left behind costs only a walk again. It moves only
+  forward, and a copy that finds it held by another copy skips writing it:
+  no copy waits on a mark.
 - `pending` takes at most what it is asked for, fairly: every reader's
   and source's first place before any one's second, then the longest
   waiting first. Its list comes in one order whatever the backend.
@@ -499,9 +503,10 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
 3. A system reads every member's store itself: contexts split across
    services are not supported.
 4. The pool library (pgo 0.20, the latest) keeps a dead connection after
-   the server closes one. A turn whose connection turns out closed at
-   BEGIN or at its lock, before anything of it reached the database, is
-   tried once more; a read outside a turn is not, and a driver backs off
-   and reads again.
+   the server closes one, for good. Every operation, a turn or a read,
+   gets its connection one way: one whose connection turns out closed
+   before anything of it reached the database is tried again on another
+   checkout, a millisecond later, at most three times in all. Each time
+   the server closes a connection, the pool keeps one more dead one.
 5. A refused result of an outside call, parked and retried, performs the
    call again under the same call id: its refusal wrote no record.
