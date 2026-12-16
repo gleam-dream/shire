@@ -9,7 +9,7 @@
 import canton
 import canton/contract.{type Inbox, type Name}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
 import conformance/flow/order
 import conformance/flow/outside.{type Delivered, Notice}
 import conformance/support/codecs
@@ -32,10 +32,15 @@ pub type Command {
   Resend(order: String, wait: Int, by: String)
 }
 
-pub type Signal {
+/// What a notifier hears.
+pub type Heard {
   /// The order was issued.
   Tell(order: String, customer: String)
   Came(notice: outside.Notice, came: Result(Delivered, String))
+}
+
+/// What a notifier arms: its deadlines.
+pub type Timer {
   Late
   Again
 }
@@ -58,11 +63,7 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   |> contract.refusing(with: codecs.term())
 }
 
-pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
-  Workflow(initial: New, decide:, react:)
-}
-
-fn telling(order, customer, try, at) -> Next(State, Signal) {
+fn telling(order, customer, try, at) -> Next(State, Timer) {
   Wait(
     Telling(order, customer, try),
     until: after(at, duration.minutes(1), Late),
@@ -73,12 +74,12 @@ fn telling(order, customer, try, at) -> Next(State, Signal) {
 fn after(
   at: Timestamp,
   wait: duration.Duration,
-  fires: Signal,
-) -> workflow.Deadlines(Signal) {
+  fires: Timer,
+) -> workflow.Deadlines(Timer) {
   workflow.deadline(at: timestamp.add(at, wait), fires:)
 }
 
-fn failed(order, customer, try, at) -> Next(State, Signal) {
+fn failed(order, customer, try, at) -> Next(State, Timer) {
   case try < tries {
     True ->
       Wait(
@@ -90,7 +91,7 @@ fn failed(order, customer, try, at) -> Next(State, Signal) {
   }
 }
 
-fn with_person(order, customer, try, wait, at) -> Next(State, Signal) {
+fn with_person(order, customer, try, wait, at) -> Next(State, Timer) {
   Wait(
     WithPerson(
       order,
@@ -110,7 +111,7 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Signal), Refusal) {
+) -> Result(Next(State, Timer), Refusal) {
   let Resend(wait: seen, ..) = command
   case state {
     WithPerson(order, customer, try, wait, _) if seen == wait ->
@@ -123,41 +124,50 @@ pub fn decide(
 pub fn react(
   state: State,
   at: Timestamp,
-  signal: Signal,
-) -> Result(Next(State, Signal), String) {
-  Ok(case state, signal {
+  heard: Heard,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, heard {
     New, Tell(order, customer) -> telling(order, customer, 1, at)
     Telling(order, customer, try), Came(notice:, came:) if notice.try == try ->
       case came {
         Ok(_) -> Rest(Told(try), [])
         Error(_) -> failed(order, customer, try, at)
       }
-    Telling(order, customer, try), Late -> failed(order, customer, try, at)
-    Pausing(order, customer, try), Again ->
-      telling(order, customer, try + 1, at)
-    // A person who did not answer in time: they are waited for anew.
-    WithPerson(order, customer, try, wait, _), Late ->
-      with_person(order, customer, try, wait, at)
     // The same order heard again, a late answer, or anything once told:
     // nothing to do.
     _, _ -> Stay([])
   })
 }
 
-pub fn initial() -> Run(State, Signal) {
-  workflow.initial_run(flow())
+/// A deadline come due.
+pub fn fire(
+  state: State,
+  at: Timestamp,
+  timer: Timer,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, timer {
+    Telling(order, customer, try), Late -> failed(order, customer, try, at)
+    Pausing(order, customer, try), Again ->
+      telling(order, customer, try + 1, at)
+    // A person who did not answer in time: they are waited for anew.
+    WithPerson(order, customer, try, wait, _), Late ->
+      with_person(order, customer, try, wait, at)
+    // A deadline of a move since dropped: nothing to do.
+    _, _ -> Stay([])
+  })
+}
+
+pub fn initial() -> Run(State, Timer) {
+  workflow.resting(New)
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
-) -> canton.Defined(Run(State, Signal), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: workflow.decider(flow()),
-    storage:,
-    accepts: inbox(),
-    signals: codecs.term(),
-    answer: canton.no_answer,
-    hears: [
+  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
+  canton.context(named: name(), storage:, evolve: workflow.evolve)
+  |> canton.accepts(inbox(), decide: workflow.deciding(decide))
+  |> canton.hears(
+    [
       canton.on_fact(
         order.issued(),
         from: canton.FromBeginning,
@@ -170,7 +180,9 @@ pub fn definition(
         Came(notice, result_of(came))
       }),
     ],
+    react: workflow.reacting(react),
   )
+  |> canton.timers(codec: codecs.term(), fire: workflow.reacting(fire))
 }
 
 /// A call's result as these rules read it: a person's skip of the call

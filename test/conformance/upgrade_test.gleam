@@ -437,10 +437,20 @@ fn waiting(
   format: Format,
   kept: Storage(workflow.Run(Nil, Signal), Command, workflow.Moved(Nil, Signal)),
 ) {
-  let flow =
-    workflow.Workflow(
-      initial: Nil,
-      decide: fn(_, at, command) {
+  let definition =
+    canton.context(
+      named: contract.name("flow"),
+      storage: kept,
+      evolve: workflow.evolve,
+    )
+    |> canton.accepts(
+      contract.inbox(
+        of: contract.name("flow"),
+        commands: commands(format),
+        key: fn(_) { r() },
+      )
+        |> contract.refusing(codecs.term()),
+      decide: workflow.deciding(fn(_, at, command) {
         case command {
           Arm(_) ->
             Ok(
@@ -455,22 +465,11 @@ fn waiting(
             )
           _ -> Ok(workflow.Rest(state: Nil, effects: []))
         }
-      },
-      react: fn(_, _, _) { Ok(workflow.Stay([])) },
+      }),
     )
-  let definition =
-    canton.from_decider(
-      decider: workflow.decider(flow),
-      storage: kept,
-      accepts: contract.inbox(
-        of: contract.name("flow"),
-        commands: commands(format),
-        key: fn(_) { r() },
-      )
-        |> contract.refusing(codecs.term()),
-      signals: signals(format),
-      answer: canton.no_answer,
-      hears: [],
+    |> canton.timers(
+      codec: signals(format),
+      fire: workflow.reacting(fn(_, _, _) { Ok(workflow.Stay([])) }),
     )
   let #(plan, handle) =
     system.plan(origins: origin.codec()) |> system.add(definition)

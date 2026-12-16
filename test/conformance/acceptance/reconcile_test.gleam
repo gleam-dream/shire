@@ -123,7 +123,7 @@ pub fn an_order_waiting_with_no_deadline_is_caught_test() {
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
   assert app.open(s, "i1", "cu", 150) == canton.Owed
   app.settle(s)
-  let late = order.signals().encode(order.Late("person"))
+  let late = order.timers().encode(order.Late("person"))
   app.inject(s, order.name(), "i1", "lost", [], [backend.Disarm(late)])
   assert list.any(broken(s, duration.minutes(1)), fn(violation) {
     case violation {

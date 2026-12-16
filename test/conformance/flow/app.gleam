@@ -36,9 +36,9 @@ import rig.{type Rig}
 pub type Handles {
   Handles(
     orders: Handle(
-      Run(order.State, order.Signal),
+      Run(order.State, order.Timer),
       order.Command,
-      order.Signal,
+      order.Timer,
       Nil,
       order.Refusal,
     ),
@@ -65,9 +65,9 @@ pub type Handles {
     ),
     ledger: Handle(ledger.State, ledger.Command, ledger.Signal, Nil, Nil),
     notifier: Handle(
-      Run(notifier.State, notifier.Signal),
+      Run(notifier.State, notifier.Timer),
       notifier.Command,
-      notifier.Signal,
+      notifier.Timer,
       Nil,
       notifier.Refusal,
     ),
@@ -121,9 +121,9 @@ pub type App {
       Origin,
     ),
     notifier: Context(
-      Run(notifier.State, notifier.Signal),
+      Run(notifier.State, notifier.Timer),
       notifier.Command,
-      notifier.Signal,
+      notifier.Timer,
       Nil,
       notifier.Refusal,
       Origin,

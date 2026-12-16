@@ -24,9 +24,9 @@ type World {
     system: System(Origin),
     clock: memory.Clock,
     reservation: Context(
-      Run(reservation.State, reservation.Signal),
+      Run(reservation.State, reservation.Timer),
       reservation.Command,
-      reservation.Signal,
+      reservation.Timer,
       Nil,
       reservation.Refusal,
       Origin,
@@ -69,7 +69,7 @@ fn send(
 fn a_reservation(
   world: World,
   id: String,
-) -> Run(reservation.State, reservation.Signal) {
+) -> Run(reservation.State, reservation.Timer) {
   let assert Ok(run) = reads.state(world.reservation, contract.partition(id))
   run
 }

@@ -11,11 +11,11 @@
 import canton
 import canton/contract.{
   type Codec, type Inbox, type NotDone, type Outside, type Topic, Codec,
-  DecodeError, Failed, Uncertain,
+  DecodeError, Uncertain,
 }
 import canton/storage.{type Storage}
 import canton/system
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
 import conformance/support/codecs
 import gleam/int
 import gleam/string
@@ -39,9 +39,14 @@ pub type Command {
   Verdict(approval: String, by: String, approve: Bool)
 }
 
-pub type Signal {
-  /// What the model said: "approve", or anything else.
+/// What an approval hears: what the model said, "approve" or anything
+/// else.
+pub type Heard {
   Modelled(came: Result(String, NotDone(Nil)))
+}
+
+/// What an approval arms: its deadlines.
+pub type Timer {
   /// The model's deadline.
   ModelLate
   /// The person's deadline.
@@ -112,26 +117,19 @@ pub fn commands() -> Codec(Command) {
   )
 }
 
-pub fn signals() -> Codec(Signal) {
+pub fn timers() -> Codec(Timer) {
   Codec(
-    encode: fn(signal) {
-      case signal {
-        Modelled(Ok(said)) -> join(["modelled", "ok", said])
-        Modelled(Error(Uncertain(reason))) ->
-          join(["modelled", "unsure", reason])
-        Modelled(Error(Failed(Nil))) -> join(["modelled", "failed"])
+    encode: fn(timer) {
+      case timer {
         ModelLate -> "model-late"
         Overdue -> "overdue"
       }
     },
     decode: fn(text) {
-      case string.split(text, "|") {
-        ["modelled", "ok", said] -> Ok(Modelled(Ok(said)))
-        ["modelled", "unsure", reason] -> Ok(Modelled(Error(Uncertain(reason))))
-        ["modelled", "failed"] -> Ok(Modelled(Error(Failed(Nil))))
-        ["model-late"] -> Ok(ModelLate)
-        ["overdue"] -> Ok(Overdue)
-        _ -> Error(DecodeError("not a signal: " <> text))
+      case text {
+        "model-late" -> Ok(ModelLate)
+        "overdue" -> Ok(Overdue)
+        _ -> Error(DecodeError("not a timer: " <> text))
       }
     },
   )
@@ -168,18 +166,14 @@ fn bool(yes: Bool) -> String {
 
 // The rules.
 
-pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
-  Workflow(initial: New, decide:, react:)
-}
-
 /// A person has it, reminded `reminders` times, for two days from `at`.
 fn with_person(
   approval: String,
   subject: String,
   reminders: Int,
   at: Timestamp,
-  effects: List(canton.Effect(Signal)),
-) -> Next(State, Signal) {
+  effects: List(canton.Effect(Timer)),
+) -> Next(State, Timer) {
   let due = timestamp.add(at, person_time())
   Wait(
     WithPerson(approval, subject, reminders, due),
@@ -192,7 +186,7 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Signal), Refusal) {
+) -> Result(Next(State, Timer), Refusal) {
   case state, command {
     New, Open(approval, subject) ->
       Ok(
@@ -215,13 +209,26 @@ pub fn decide(
 pub fn react(
   state: State,
   at: Timestamp,
-  signal: Signal,
-) -> Result(Next(State, Signal), String) {
-  Ok(case state, signal {
+  heard: Heard,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, heard {
     Modelling(..), Modelled(Ok("approve")) -> Rest(Approved("model"), [])
-    Modelling(approval, subject), Modelled(_)
-    | Modelling(approval, subject), ModelLate
-    -> with_person(approval, subject, 0, at, [])
+    Modelling(approval, subject), Modelled(_) ->
+      with_person(approval, subject, 0, at, [])
+    // Too late, or nothing to do: nothing moves.
+    _, _ -> Stay([])
+  })
+}
+
+/// A deadline come due.
+pub fn fire(
+  state: State,
+  at: Timestamp,
+  timer: Timer,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, timer {
+    Modelling(approval, subject), ModelLate ->
+      with_person(approval, subject, 0, at, [])
     // Three reminders: it rests with the person, reminded no more.
     WithPerson(approval:, subject:, reminders:, ..), Overdue if reminders >= 3 ->
       Rest(WithPerson(approval, subject, reminders, at), [])
@@ -234,23 +241,26 @@ pub fn react(
   })
 }
 
-pub fn initial() -> Run(State, Signal) {
-  workflow.initial_run(flow())
+pub fn initial() -> Run(State, Timer) {
+  workflow.resting(New)
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
-) -> canton.Defined(Run(State, Signal), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: workflow.decider(flow()),
+  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
+  canton.context(
+    named: contract.name("approval"),
     storage:,
-    accepts: inbox(),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [
+    evolve: workflow.evolve,
+  )
+  |> canton.accepts(inbox(), decide: workflow.deciding(decide))
+  |> canton.hears(
+    [
       canton.on_result(model(), fn(_subject, came) { Modelled(result_of(came)) }),
     ],
+    react: workflow.reacting(react),
   )
+  |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
 }
 
 /// What the model says of a subject: "approve" approves it, "unsure" is an

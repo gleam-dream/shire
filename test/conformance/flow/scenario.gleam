@@ -181,7 +181,7 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
 }
 
 /// Whether a run waits on a person's word.
-fn with_a_person(run: workflow.Run(order.State, order.Signal)) -> Bool {
+fn with_a_person(run: workflow.Run(order.State, order.Timer)) -> Bool {
   case run.standing, run.state {
     workflow.Waiting(_), order.Approving(..)
     | workflow.Waiting(_), order.Resolving(..)
@@ -198,7 +198,7 @@ fn tally(runs) {
   system.invariant(named: "tally", over: runs, check: fn(runs) {
     list.each(
       runs,
-      fn(one: #(contract.Partition, workflow.Run(order.State, order.Signal))) {
+      fn(one: #(contract.Partition, workflow.Run(order.State, order.Timer))) {
         let outcome = case { one.1 }.state {
           order.Done(order.Issued(_)) -> "issued"
           order.Done(order.RefusedBy(part, _)) -> "refused by " <> part

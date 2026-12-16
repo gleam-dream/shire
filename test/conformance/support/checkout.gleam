@@ -1,7 +1,7 @@
 //// Test support: a checkout as a workflow, one partition per order. It
 //// asks the holds (`support/holds`) for a hold on an account, named after
 //// the order, and waits five minutes for the answer. Held, it waits the
-//// minutes its start gave for the payment, on the same signal: paid, it
+//// minutes its start gave for the payment, on the same timer: paid, it
 //// confirms the hold and rests; past its deadline it gives up; and if the
 //// hold expires first, the order rests expired. Once it rests, a late
 //// answer of the holds or a hold's end changes nothing (a hold granted
@@ -10,7 +10,7 @@
 import canton
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
 import conformance/support/holds
 import gleam/int
 import gleam/string
@@ -33,13 +33,17 @@ pub type Command {
   Pay(order: String)
 }
 
-pub type Signal {
+/// What a checkout hears.
+pub type Heard {
   /// What the holds answered.
   Answered(came: contract.Reply(holds.Answer, holds.Refusal))
-  /// The deadline.
-  GiveUp
   /// The hold named after the order ended before it was confirmed.
   HoldEnded
+}
+
+/// What a checkout arms: its deadline.
+pub type Timer {
+  GiveUp
 }
 
 pub type Refusal {
@@ -105,55 +109,24 @@ pub fn commands() -> Codec(Command) {
   )
 }
 
-pub fn signals() -> Codec(Signal) {
-  Codec(
-    encode: fn(signal) {
-      case signal {
-        Answered(contract.Answered(answer)) ->
-          "answered|ok|" <> holds.answers().encode(answer)
-        Answered(contract.Refused(refusal)) ->
-          "answered|error|" <> holds.refusals().encode(refusal)
-        Answered(contract.PassedOver(by, because)) ->
-          string.join(["answered", "passed", by, because], "|")
-        GiveUp -> "give-up"
-        HoldEnded -> "hold-ended"
-      }
-    },
-    decode: fn(text) {
-      case string.split(text, "|") {
-        ["answered", "ok", ..rest] ->
-          case holds.answers().decode(string.join(rest, "|")) {
-            Ok(answer) -> Ok(Answered(contract.Answered(answer)))
-            Error(error) -> Error(error)
-          }
-        ["answered", "error", ..rest] ->
-          case holds.refusals().decode(string.join(rest, "|")) {
-            Ok(refusal) -> Ok(Answered(contract.Refused(refusal)))
-            Error(error) -> Error(error)
-          }
-        ["answered", "passed", by, because] ->
-          Ok(Answered(contract.PassedOver(by, because)))
-        ["give-up"] -> Ok(GiveUp)
-        ["hold-ended"] -> Ok(HoldEnded)
-        _ -> Error(DecodeError("not a signal: " <> text))
-      }
-    },
-  )
+pub fn timers() -> Codec(Timer) {
+  Codec(encode: fn(_) { "give-up" }, decode: fn(text) {
+    case text {
+      "give-up" -> Ok(GiveUp)
+      _ -> Error(DecodeError("not a timer: " <> text))
+    }
+  })
 }
 
 // The rules.
-
-pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
-  Workflow(initial: New, decide:, react:)
-}
 
 /// Wait in `state` until `minutes` after `at`, when it gives up.
 fn wait(
   state: State,
   at: Timestamp,
   minutes: Int,
-  effects: List(canton.Effect(Signal)),
-) -> Next(State, Signal) {
+  effects: List(canton.Effect(Timer)),
+) -> Next(State, Timer) {
   Wait(
     state,
     until: workflow.deadline(
@@ -168,7 +141,7 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Signal), Refusal) {
+) -> Result(Next(State, Timer), Refusal) {
   case state, command {
     New, Start(order, account, amount, minutes) ->
       Ok(
@@ -190,14 +163,13 @@ pub fn decide(
 pub fn react(
   state: State,
   at: Timestamp,
-  signal: Signal,
-) -> Result(Next(State, Signal), String) {
-  Ok(case state, signal {
+  heard: Heard,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, heard {
     Holding(order, account, amount, minutes), Answered(contract.Answered(_)) ->
       wait(Held(order, account, amount), at, minutes, [])
     Holding(..), Answered(contract.Refused(refusal)) -> Rest(Lost(refusal), [])
     Holding(..), Answered(contract.PassedOver(..)) -> Rest(GaveUp, [])
-    Holding(..), GiveUp | Held(..), GiveUp -> Rest(GaveUp, [])
     Held(..), HoldEnded -> Rest(Expired, [])
     // A late answer or a hold's end: nothing to do (a hold granted late
     // expires on its own).
@@ -205,20 +177,33 @@ pub fn react(
   })
 }
 
-pub fn initial() -> Run(State, Signal) {
-  workflow.initial_run(flow())
+/// The deadline come due.
+pub fn fire(
+  state: State,
+  _at: Timestamp,
+  timer: Timer,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, timer {
+    Holding(..), GiveUp | Held(..), GiveUp -> Rest(GaveUp, [])
+    _, _ -> Stay([])
+  })
+}
+
+pub fn initial() -> Run(State, Timer) {
+  workflow.resting(New)
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
-) -> canton.Defined(Run(State, Signal), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: workflow.decider(flow()),
+  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
+  canton.context(
+    named: contract.name("checkout"),
     storage:,
-    accepts: inbox(),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [
+    evolve: workflow.evolve,
+  )
+  |> canton.accepts(inbox(), decide: workflow.deciding(decide))
+  |> canton.hears(
+    [
       canton.on_answer(holds.inbox(), fn(_asked, came) { Answered(came) }),
       canton.on_fact(
         holds.hold_ended(),
@@ -229,5 +214,7 @@ pub fn definition(
         },
       ),
     ],
+    react: workflow.reacting(react),
   )
+  |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
 }

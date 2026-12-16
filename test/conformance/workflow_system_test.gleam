@@ -32,17 +32,17 @@ type World {
     backend: backend.Backend,
     clock: memory.Clock,
     approval: Context(
-      Run(approval.State, approval.Signal),
+      Run(approval.State, approval.Timer),
       approval.Command,
-      approval.Signal,
+      approval.Timer,
       Nil,
       approval.Refusal,
       Origin,
     ),
     checkout: Context(
-      Run(checkout.State, checkout.Signal),
+      Run(checkout.State, checkout.Timer),
       checkout.Command,
-      checkout.Signal,
+      checkout.Timer,
       Nil,
       checkout.Refusal,
       Origin,
@@ -113,7 +113,7 @@ fn verdict(world: World, id: String, by: String, approve: Bool) -> Nil {
 fn an_approval(
   world: World,
   id: String,
-) -> Run(approval.State, approval.Signal) {
+) -> Run(approval.State, approval.Timer) {
   let assert Ok(run) = reads.state(world.approval, contract.partition(id))
   run
 }
@@ -156,7 +156,7 @@ fn pay(world: World, order: String) -> Nil {
 fn an_order(
   world: World,
   order: String,
-) -> Run(checkout.State, checkout.Signal) {
+) -> Run(checkout.State, checkout.Timer) {
   let assert Ok(run) = reads.state(world.checkout, contract.partition(order))
   run
 }
@@ -251,7 +251,7 @@ fn with_person(
   subject: String,
   reminders: Int,
   until: Duration,
-) -> Run(approval.State, approval.Signal) {
+) -> Run(approval.State, approval.Timer) {
   Run(
     approval.WithPerson(id, subject, reminders, due(until)),
     Waiting(workflow.deadline(at: due(until), fires: approval.Overdue)),

@@ -25,9 +25,9 @@ import gleam/string
 
 pub type Orders =
   Context(
-    Run(order.State, order.Signal),
+    Run(order.State, order.Timer),
     order.Command,
-    order.Signal,
+    order.Timer,
     Nil,
     order.Refusal,
     Origin,
@@ -72,9 +72,9 @@ pub type Scope {
       Origin,
     ),
     notifier: Context(
-      Run(notifier.State, notifier.Signal),
+      Run(notifier.State, notifier.Timer),
       notifier.Command,
-      notifier.Signal,
+      notifier.Timer,
       Nil,
       notifier.Refusal,
       Origin,
@@ -97,12 +97,12 @@ fn states(ctx) {
 /// Where each order stands, by its key.
 pub fn runs(
   scope: Scope,
-) -> system.View(List(#(Partition, Run(order.State, order.Signal)))) {
+) -> system.View(List(#(Partition, Run(order.State, order.Timer)))) {
   states(scope.orders)
 }
 
 /// The order an order key ended as, if it ended.
-fn ended(runs: Dict(String, Run(order.State, order.Signal)), key: String) {
+fn ended(runs: Dict(String, Run(order.State, order.Timer)), key: String) {
   case dict.get(runs, key) {
     Ok(workflow.Run(state: order.Done(outcome), ..)) -> Some(outcome)
     _ -> None

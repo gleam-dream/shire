@@ -28,7 +28,7 @@ fn timers(s: App, of: contract.Name, partition: String) -> List(Timer) {
 
 /// The generation of the order's own deadline.
 fn deadline(s: App, id: String) -> Int {
-  let late = order.signals().encode(order.Late("person"))
+  let late = order.timers().encode(order.Late("person"))
   let assert Ok(timer) =
     list.find(timers(s, order.name(), id), fn(t) { t.signal == late })
   timer.generation

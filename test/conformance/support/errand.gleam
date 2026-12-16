@@ -11,7 +11,7 @@
 import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
 import conformance/support/codecs
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -32,7 +32,8 @@ pub type ErrandCommand {
   Finish(errand: String)
 }
 
-pub type ErrandSignal {
+/// What an errand arms: its deadline.
+pub type ErrandTimer {
   Due
 }
 
@@ -51,70 +52,65 @@ pub fn errands() -> Inbox(ErrandCommand, Errand, ErrandRefusal) {
   |> contract.refusing(codecs.term())
 }
 
-pub fn errand_flow() -> workflow.Workflow(
-  Errand,
-  ErrandCommand,
-  ErrandSignal,
-  ErrandRefusal,
-) {
-  Workflow(
-    initial: Idle,
-    decide: fn(state, at, command) {
-      case state, command {
-        Idle, Begin(minutes:, ..) ->
-          Ok(
-            Wait(
-              Working,
-              until: workflow.deadline(
-                at: timestamp.add(at, duration.minutes(minutes)),
-                fires: Due,
-              ),
-              effects: [],
-            ),
-          )
-        _, Begin(..) -> Error(AlreadyBegun)
-        Working, Finish(_) -> Ok(Rest(Done, []))
-        Lapsed, Finish(_) -> Ok(Rest(DoneLate, []))
-        Done, Finish(_) | DoneLate, Finish(_) -> Ok(Stay([]))
-        Idle, Finish(_) -> Error(NotBegun)
-      }
-    },
-    react: fn(state, _at, signal) {
-      case state, signal {
-        Working, Due -> Ok(Rest(Lapsed, []))
-        _, Due -> Ok(Stay([]))
-      }
-    },
-  )
+fn errand_decide(
+  state: Errand,
+  at: Timestamp,
+  command: ErrandCommand,
+) -> Result(Next(Errand, ErrandTimer), ErrandRefusal) {
+  case state, command {
+    Idle, Begin(minutes:, ..) ->
+      Ok(
+        Wait(
+          Working,
+          until: workflow.deadline(
+            at: timestamp.add(at, duration.minutes(minutes)),
+            fires: Due,
+          ),
+          effects: [],
+        ),
+      )
+    _, Begin(..) -> Error(AlreadyBegun)
+    Working, Finish(_) -> Ok(Rest(Done, []))
+    Lapsed, Finish(_) -> Ok(Rest(DoneLate, []))
+    Done, Finish(_) | DoneLate, Finish(_) -> Ok(Stay([]))
+    Idle, Finish(_) -> Error(NotBegun)
+  }
 }
 
-pub fn errand_initial() -> Run(Errand, ErrandSignal) {
-  workflow.initial_run(errand_flow())
+fn errand_fire(
+  state: Errand,
+  _at: Timestamp,
+  timer: ErrandTimer,
+) -> Result(Next(Errand, ErrandTimer), String) {
+  case state, timer {
+    Working, Due -> Ok(Rest(Lapsed, []))
+    _, Due -> Ok(Stay([]))
+  }
+}
+
+pub fn errand_initial() -> Run(Errand, ErrandTimer) {
+  workflow.resting(Idle)
 }
 
 /// An errand's answer: where it stands.
 pub fn errand(
   storage: Storage(
-    Run(Errand, ErrandSignal),
+    Run(Errand, ErrandTimer),
     ErrandCommand,
-    workflow.Moved(Errand, ErrandSignal),
+    workflow.Moved(Errand, ErrandTimer),
   ),
-) -> canton.Defined(
-  Run(Errand, ErrandSignal),
-  _,
-  ErrandCommand,
-  ErrandSignal,
-  Errand,
-  ErrandRefusal,
-) {
-  canton.from_decider(
-    decider: workflow.decider(errand_flow()),
+) -> workflow.Defined(Errand, ErrandCommand, ErrandTimer, Errand, ErrandRefusal) {
+  canton.context(
+    named: contract.name("errand"),
     storage:,
-    accepts: errands(),
-    signals: codecs.term(),
-    answer: fn(_command, run: Run(Errand, ErrandSignal), _changes) { run.state },
-    hears: [],
+    evolve: workflow.evolve,
   )
+  |> canton.accepts_answering(
+    errands(),
+    decide: workflow.deciding(errand_decide),
+    answer: fn(_command, run: Run(Errand, ErrandTimer), _changes) { run.state },
+  )
+  |> canton.timers(codec: codecs.term(), fire: workflow.reacting(errand_fire))
 }
 
 // The trip.
@@ -130,8 +126,13 @@ pub type TripCommand {
   Go(trip: String, errand: String, minutes: Int)
 }
 
-pub type TripSignal {
+/// What a trip hears: the errand's answer.
+pub type TripHeard {
   Heard(came: contract.Reply(Errand, ErrandRefusal))
+}
+
+/// What a trip arms: its deadline.
+pub type TripTimer {
   GiveUp
 }
 
@@ -149,20 +150,11 @@ pub fn trips() -> Inbox(TripCommand, Trip, TripRefusal) {
   |> contract.refusing(codecs.term())
 }
 
-pub fn trip_flow() -> workflow.Workflow(
-  Trip,
-  TripCommand,
-  TripSignal,
-  TripRefusal,
-) {
-  Workflow(initial: Home, decide: trip_decide, react: trip_react)
-}
-
 fn trip_decide(
   state: Trip,
   at: Timestamp,
   command: TripCommand,
-) -> Result(Next(Trip, TripSignal), TripRefusal) {
+) -> Result(Next(Trip, TripTimer), TripRefusal) {
   case state, command {
     Home, Go(errand:, minutes:, ..) ->
       Ok(
@@ -182,42 +174,51 @@ fn trip_decide(
 fn trip_react(
   state: Trip,
   _at: Timestamp,
-  signal: TripSignal,
-) -> Result(Next(Trip, TripSignal), String) {
-  case state, signal {
+  heard: TripHeard,
+) -> Result(Next(Trip, TripTimer), String) {
+  case state, heard {
     Away, Heard(contract.Answered(errand)) -> Ok(Rest(Back(errand), []))
-    Away, Heard(_) | Away, GiveUp -> Ok(Rest(GaveUp, []))
+    Away, Heard(_) -> Ok(Rest(GaveUp, []))
     _, _ -> Ok(Stay([]))
   }
 }
 
-pub fn trip_initial() -> Run(Trip, TripSignal) {
-  workflow.initial_run(trip_flow())
+fn trip_fire(
+  state: Trip,
+  _at: Timestamp,
+  timer: TripTimer,
+) -> Result(Next(Trip, TripTimer), String) {
+  case state, timer {
+    Away, GiveUp -> Ok(Rest(GaveUp, []))
+    _, _ -> Ok(Stay([]))
+  }
+}
+
+pub fn trip_initial() -> Run(Trip, TripTimer) {
+  workflow.resting(Home)
 }
 
 /// A trip's answer: where it stands.
 pub fn trip(
   storage: Storage(
-    Run(Trip, TripSignal),
+    Run(Trip, TripTimer),
     TripCommand,
-    workflow.Moved(Trip, TripSignal),
+    workflow.Moved(Trip, TripTimer),
   ),
-) -> canton.Defined(
-  Run(Trip, TripSignal),
-  _,
-  TripCommand,
-  TripSignal,
-  Trip,
-  TripRefusal,
-) {
-  canton.from_decider(
-    decider: workflow.decider(trip_flow()),
+) -> workflow.Defined(Trip, TripCommand, TripTimer, Trip, TripRefusal) {
+  canton.context(
+    named: contract.name("trip"),
     storage:,
-    accepts: trips(),
-    signals: codecs.term(),
-    answer: fn(_command, run: Run(Trip, TripSignal), _changes) { run.state },
-    hears: [
-      canton.on_answer(errands(), fn(_asked, came) { Heard(came) }),
-    ],
+    evolve: workflow.evolve,
   )
+  |> canton.accepts_answering(
+    trips(),
+    decide: workflow.deciding(trip_decide),
+    answer: fn(_command, run: Run(Trip, TripTimer), _changes) { run.state },
+  )
+  |> canton.hears(
+    [canton.on_answer(errands(), fn(_asked, came) { Heard(came) })],
+    react: workflow.reacting(trip_react),
+  )
+  |> canton.timers(codec: codecs.term(), fire: workflow.reacting(trip_fire))
 }

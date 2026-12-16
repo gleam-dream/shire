@@ -1,4 +1,4 @@
-//// A workflow's decider, compared as `Decision` and `Reaction` values with
+//// A workflow's lifted functions, compared as `Decision` and `Reaction` values with
 //// no backend: the timers follow the run's deadlines by difference. A
 //// deadline new or moved is armed, one dropped is disarmed, one declared
 //// again unchanged moves nothing (so a change of state never moves a
@@ -12,7 +12,7 @@ import canton.{type Decision, type Reaction, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/workflow.{
   type Moved, type Run, MovedToRest, MovedToWait, Rest, Resting, Run, Stay, Wait,
-  Waiting, Workflow,
+  Waiting,
 }
 import gleam/list
 import gleam/order
@@ -44,7 +44,7 @@ type Command {
   Nudge
 }
 
-type Signal {
+type Timer {
   /// The deadline of the wait "open".
   Late
   /// The deadline of the wait "answered".
@@ -67,15 +67,15 @@ fn due() -> Timestamp {
   at(60)
 }
 
-fn own(text: String) -> canton.Effect(Signal) {
+fn own(text: String) -> canton.Effect(Timer) {
   canton.arm(at: at(5), signal: Remind(text))
 }
 
-fn late() -> workflow.Deadlines(Signal) {
+fn late() -> workflow.Deadlines(Timer) {
   workflow.deadline(at: due(), fires: Late)
 }
 
-fn late_answer() -> workflow.Deadlines(Signal) {
+fn late_answer() -> workflow.Deadlines(Timer) {
   workflow.deadline(at: at(120), fires: LateAnswer)
 }
 
@@ -83,7 +83,7 @@ fn decide_open(
   state: String,
   now: Timestamp,
   command: Command,
-) -> Result(workflow.Next(String, Signal), String) {
+) -> Result(workflow.Next(String, Timer), String) {
   case state, command {
     "new", Open -> Ok(Wait("open", until: late(), effects: [own("opened")]))
     "new", Nudge -> Ok(Stay([]))
@@ -125,12 +125,12 @@ fn decide_open(
   }
 }
 
-fn react_to(
+fn fire(
   state: String,
   now: Timestamp,
-  signal: Signal,
-) -> Result(workflow.Next(String, Signal), String) {
-  case state, signal {
+  timer: Timer,
+) -> Result(workflow.Next(String, Timer), String) {
+  case state, timer {
     // The deadline fired, and the run declares it again unchanged.
     "open", Late -> Ok(Wait("open", until: late(), effects: [own("late")]))
     // Waits again, from now.
@@ -157,37 +157,33 @@ fn react_to(
   }
 }
 
-fn flow() -> workflow.Workflow(String, Command, Signal, String) {
-  Workflow(initial: "new", decide: decide_open, react: react_to)
-}
-
 fn decide(
-  run: Run(String, Signal),
+  run: Run(String, Timer),
   command: Command,
-) -> Decision(Signal, Moved(String, Signal), String) {
-  workflow.decider(flow()).decide(run, now(), command)
+) -> Decision(Timer, Moved(String, Timer), String) {
+  workflow.deciding(decide_open)(run, now(), command)
 }
 
 fn decide_at(
-  run: Run(String, Signal),
+  run: Run(String, Timer),
   now: Timestamp,
   command: Command,
-) -> Decision(Signal, Moved(String, Signal), String) {
-  workflow.decider(flow()).decide(run, now, command)
+) -> Decision(Timer, Moved(String, Timer), String) {
+  workflow.deciding(decide_open)(run, now, command)
 }
 
 fn react(
-  run: Run(String, Signal),
-  signal: Signal,
-) -> Reaction(Signal, Moved(String, Signal)) {
-  workflow.decider(flow()).react(run, at(70), signal)
+  run: Run(String, Timer),
+  timer: Timer,
+) -> Reaction(Timer, Moved(String, Timer)) {
+  workflow.reacting(fire)(run, at(70), timer)
 }
 
-fn open() -> Run(String, Signal) {
+fn open() -> Run(String, Timer) {
   Run("open", Waiting(late()))
 }
 
-fn answered() -> Run(String, Signal) {
+fn answered() -> Run(String, Timer) {
   Run("answered", Waiting(late_answer()))
 }
 
@@ -197,11 +193,11 @@ pub fn a_signal_the_run_cannot_take_is_set_aside_and_moves_nothing_test() {
 }
 
 pub fn a_run_starts_with_the_initial_state_resting_test() {
-  assert workflow.initial_run(flow()) == Run("new", Resting)
+  assert workflow.resting("new") == Run("new", Resting)
 }
 
 pub fn entering_a_wait_arms_its_deadline_after_the_own_effects_test() {
-  assert decide(workflow.initial_run(flow()), Open)
+  assert decide(workflow.resting("new"), Open)
     == Owe([MovedToWait("open", late())], [
       own("opened"),
       canton.arm(at: due(), signal: Late),
@@ -335,10 +331,10 @@ pub fn the_deadline_wins_over_own_effects_on_the_wait_it_leaves_test() {
 }
 
 pub fn evolve_gives_the_run_the_move_test() {
-  let decider = workflow.decider(flow())
-  assert decider.evolve(open(), MovedToRest("closed")) == Run("closed", Resting)
-  assert decider.evolve(
-      workflow.initial_run(flow()),
+  assert workflow.evolve(open(), MovedToRest("closed"))
+    == Run("closed", Resting)
+  assert workflow.evolve(
+      workflow.resting("new"),
       MovedToWait("answered", late_answer()),
     )
     == answered()
@@ -351,7 +347,7 @@ pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
 }
 
 pub fn a_stay_before_the_first_move_stays_resting_test() {
-  assert decide(workflow.initial_run(flow()), Nudge) == Accept([], [])
+  assert decide(workflow.resting("new"), Nudge) == Accept([], [])
 }
 
 // The codec of a run.
@@ -360,10 +356,10 @@ fn texts() -> contract.Codec(String) {
   contract.Codec(encode: fn(text) { text }, decode: Ok)
 }
 
-fn signals() -> contract.Codec(Signal) {
+fn timers() -> contract.Codec(Timer) {
   contract.Codec(
-    encode: fn(signal) {
-      case signal {
+    encode: fn(timer) {
+      case timer {
         Late -> "late"
         LateAnswer -> "late-answer"
         Remind(text) -> "remind:" <> text
@@ -374,14 +370,14 @@ fn signals() -> contract.Codec(Signal) {
         "late" -> Ok(Late)
         "late-answer" -> Ok(LateAnswer)
         "remind:" <> text -> Ok(Remind(text))
-        _ -> Error(contract.DecodeError("not a signal: " <> text))
+        _ -> Error(contract.DecodeError("not a timer: " <> text))
       }
     },
   )
 }
 
 pub fn a_run_codec_reads_back_every_run_it_writes_test() {
-  let codec = workflow.run_codec(state: texts(), signal: signals())
+  let codec = workflow.run_codec(state: texts(), timer: timers())
   let fraction =
     timestamp.add(timestamp.from_unix_seconds(7), duration.milliseconds(1500))
   list.each(
@@ -407,10 +403,10 @@ pub fn a_run_codec_reads_back_every_run_it_writes_test() {
 }
 
 pub fn a_run_codec_refuses_what_it_did_not_write_test() {
-  let codec = workflow.run_codec(state: texts(), signal: signals())
+  let codec = workflow.run_codec(state: texts(), timer: timers())
   let assert Error(_) = codec.decode("")
   let assert Error(_) = codec.decode("waiting|nonsense")
-  // A run whose deadline the signal codec does not read.
+  // A run whose deadline the timer codec does not read.
   let written = codec.encode(open()) |> string.replace("late", "lame")
   let assert Error(_) = codec.decode(written)
   // A wait without a deadline.

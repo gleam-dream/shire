@@ -1,42 +1,54 @@
-//// A workflow: a decider whose runs wait on deadlines or rest. An author
-//// writes `decide`, from a state, the time and a command to what comes
-//// `Next`, or a refusal; and `react`, from a state, the time and a signal
-//// to what comes next, or the reason the run cannot take it, which sets
-//// the signal aside for a person (`canton.SetAside`). Both see every input in every
-//// state: a run that rests still hears a late answer, and may correct its
-//// record or wait again. `decider` compiles the workflow into an ordinary
-//// `Decider` over a `Run`, run as any context's: there is no second
-//// runtime.
+//// A workflow: a context whose runs wait on deadlines or rest, defined on
+//// the same builder as any context (`canton.context`), through the
+//// functions here. An author writes `decide`, from a state, the time and
+//// a command to what comes `Next`, or a refusal; and a reaction, from a
+//// state, the time and what was heard, or the timer of a deadline that
+//// fired, to what comes next, or the reason the run cannot take it, which
+//// sets it aside for a person (`canton.SetAside`). `deciding` lifts the
+//// first for `canton.accepts`, `reacting` the second for `canton.hears`
+//// and `canton.timers`; `evolve` is the context's `evolve`, and its
+//// storage starts each partition `resting`:
+////
+//// ```gleam
+//// canton.context(named:, storage: memory.storage(workflow.resting(New)),
+////   evolve: workflow.evolve)
+//// |> canton.accepts(inbox(), decide: workflow.deciding(decide))
+//// |> canton.hears([...], react: workflow.reacting(react))
+//// |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
+//// ```
+////
+//// Each sees every input in every state: a run that rests still hears a
+//// late answer, and may correct its record or wait again. There is no
+//// second runtime. A workflow that never waits declares no timers.
 ////
 //// ## Waiting and resting
 ////
 //// A run **waits** on a non-empty set of deadlines (`Wait`), each an
-//// instant and the signal it fires, or **rests** (`Rest`): it wants
+//// instant and the timer it fires, or **rests** (`Rest`): it wants
 //// nothing, and nothing of it is armed. A wait cannot be built without a
-//// deadline. One signal is one deadline: naming a signal again in a set
+//// deadline. One timer is one deadline: naming a timer again in a set
 //// replaces its instant. A `Stay` leaves the run as it stands, its
 //// deadlines with it.
 ////
 //// ## The deadlines
 ////
-//// Each deadline is a timer of the library's (`canton.arm`), identified by
-//// its signal. The compiled decider keeps the timers as the run says by
-//// difference:
+//// Each deadline is a timer of the library's (`canton.arm`). The lifted
+//// functions keep the timers as the run says by difference:
 ////
-//// - After a move's own effects, in their order, it disarms each signal
-////   the run no longer waits on, then arms each deadline that is new or
+//// - After a move's own effects, in their order, they disarm each timer
+////   the run no longer waits on, then arm each deadline that is new or
 ////   whose instant changed. A deadline declared again unchanged moves
 ////   nothing, so a change of state never moves a deadline.
-//// - A deadline whose signal the move's own effects arm or disarm is
+//// - A deadline whose timer the move's own effects arm or disarm is
 ////   armed again after them, at its instant: the run's timers end as the
 ////   run says.
 //// - A deadline that fired is spent. Declared again unchanged it is not
 ////   armed again, so it never fires in a loop; a run that waits with every
 ////   deadline spent has nothing armed, which `awake` reports to the
-////   reconciliation. To wait again on the same signal, name a new instant.
-//// - An earlier instance of a deadline never reaches `react`: a deadline
-////   moved or dropped is armed anew or disarmed in the move's own commit,
-////   and a timer fires only if its instance is still the armed one.
+////   reconciliation. To wait again on the same timer, name a new instant.
+//// - An earlier instance of a deadline never fires: a deadline moved or
+////   dropped is armed anew or disarmed in the move's own commit, and a
+////   timer fires only if its instance is still the armed one.
 ////
 //// A late command is refused by its time, not by a timer: `decide` is
 //// given the turn's instant, and compares it with the run's deadlines.
@@ -46,19 +58,14 @@
 //// A workflow answers when its run rests. A command after which the run
 //// rests is answered in its turn; one after which it waits is owed
 //// (`canton.Owe`) until the run next rests. Every move that takes a
-//// waiting run to a rest, by `decide` or by `react`, settles every answer
-//// the partition owes (`canton.settle_all`), after the move's own effects
-//// and the deadlines'. A refused command is answered in its turn; a tell
-//// owes nobody.
-////
-//// ## The initial run
-////
-//// The storage owns the run of a partition that holds nothing, and is
-//// given `initial_run(workflow)` for it, the workflow's initial state,
-//// resting, as in `memory.storage(workflow.initial_run(flow))`.
+//// waiting run to a rest, by `decide` or by a reaction, settles every
+//// answer the partition owes (`canton.settle_all`), after the move's own
+//// effects and the deadlines'. A refused command is answered in its turn;
+//// a tell owes nobody.
 
 import canton.{
-  type Decider, type Effect, Accept, Decider, Owe, Reaction, Refuse, SetAside,
+  type Decision, type Effect, type Reaction, Accept, Owe, Reaction, Refuse,
+  SetAside,
 }
 import canton/contract.{type Codec, type DecodeError, Codec, DecodeError}
 import canton/internal/effect
@@ -73,132 +80,141 @@ import gleam/result
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 
-/// A workflow's rules: its `initial` state; what a command does to a run's
-/// state at the time of its turn (`decide`), which may refuse it; and what
-/// a signal does to it (`react`), which may set it aside for a person,
-/// with the reason, when the run cannot take it.
-pub type Workflow(state, command, signal, refusal) {
-  Workflow(
-    initial: state,
-    decide: fn(state, Timestamp, command) ->
-      Result(Next(state, signal), refusal),
-    react: fn(state, Timestamp, signal) -> Result(Next(state, signal), String),
-  )
-}
-
 /// What a decision moves a run to, with its own effects.
-pub type Next(state, signal) {
-  /// Wait in `state` for the deadlines `until`: each fires its signal at
+pub type Next(state, timer) {
+  /// Wait in `state` for the deadlines `until`: each fires its timer at
   /// its instant, unless a later move drops it or names another instant.
-  Wait(state: state, until: Deadlines(signal), effects: List(Effect(signal)))
+  Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
   /// Rest in `state`: want nothing, with nothing armed.
-  Rest(state: state, effects: List(Effect(signal)))
+  Rest(state: state, effects: List(Effect(timer)))
   /// Nothing changes: the run stands as it is, its deadlines with it.
-  Stay(effects: List(Effect(signal)))
+  Stay(effects: List(Effect(timer)))
 }
 
-/// One deadline: the instant `at`, by the backend's clock, and the signal
-/// it fires then.
-pub type Deadline(signal) {
-  Deadline(at: Timestamp, fires: signal)
+/// One deadline: the instant `at`, by the backend's clock, and the timer
+/// that fires then.
+pub type Deadline(timer) {
+  Deadline(at: Timestamp, fires: timer)
 }
 
-/// A set of deadlines that is never empty, one per signal: what a wait
+/// A set of deadlines that is never empty, one per timer: what a wait
 /// waits on. Two sets with the same deadlines are equal, whatever order
 /// they were named in.
-pub opaque type Deadlines(signal) {
-  Deadlines(by_signal: Dict(signal, Timestamp))
+pub opaque type Deadlines(timer) {
+  Deadlines(by_timer: Dict(timer, Timestamp))
 }
 
 /// The set of one deadline: `fires` at `at`.
-pub fn deadline(at at: Timestamp, fires fires: signal) -> Deadlines(signal) {
+pub fn deadline(at at: Timestamp, fires fires: timer) -> Deadlines(timer) {
   Deadlines(dict.from_list([#(fires, at)]))
 }
 
-/// The set with one deadline more: `fires` at `at`. A signal the set names
+/// The set with one deadline more: `fires` at `at`. A timer the set names
 /// already is now due at `at`.
 pub fn also(
-  deadlines: Deadlines(signal),
+  deadlines: Deadlines(timer),
   at at: Timestamp,
-  fires fires: signal,
-) -> Deadlines(signal) {
-  Deadlines(dict.insert(deadlines.by_signal, fires, at))
+  fires fires: timer,
+) -> Deadlines(timer) {
+  Deadlines(dict.insert(deadlines.by_timer, fires, at))
 }
 
 /// The deadlines of a set, the earliest first.
-pub fn deadlines(of deadlines: Deadlines(signal)) -> List(Deadline(signal)) {
-  dict.to_list(deadlines.by_signal)
+pub fn deadlines(of deadlines: Deadlines(timer)) -> List(Deadline(timer)) {
+  dict.to_list(deadlines.by_timer)
   |> list.map(fn(one) { Deadline(at: one.1, fires: one.0) })
   |> list.sort(fn(a, b) { timestamp.compare(a.at, b.at) })
 }
 
 /// A run of a workflow, as its storage keeps it: its state, and where it
 /// stands. Plain data: a screen shows it, a migration changes it.
-pub type Run(state, signal) {
-  Run(state: state, standing: Standing(signal))
+pub type Run(state, timer) {
+  Run(state: state, standing: Standing(timer))
 }
 
 /// Where a run stands.
-pub type Standing(signal) {
+pub type Standing(timer) {
   /// It waits on these deadlines.
-  Waiting(until: Deadlines(signal))
+  Waiting(until: Deadlines(timer))
   /// It wants nothing, and nothing of it is armed.
   Resting
 }
 
-/// The one change of a workflow's decider: the run moved, to a wait or to
-/// a rest.
-pub type Moved(state, signal) {
+/// The one change of a workflow: the run moved, to a wait or to a rest.
+pub type Moved(state, timer) {
   /// It moved to wait in `state` on the deadlines `until`.
-  MovedToWait(state: state, until: Deadlines(signal))
+  MovedToWait(state: state, until: Deadlines(timer))
   /// It moved to rest in `state`.
   MovedToRest(state: state)
 }
 
-/// The run of a partition that holds nothing: the workflow's initial
-/// state, resting. What its storage loads for such a partition.
-pub fn initial_run(
-  workflow: Workflow(state, command, signal, refusal),
-) -> Run(state, signal) {
-  Run(workflow.initial, Resting)
-}
-
-/// The workflow as a decider over its runs. See the module's documentation
-/// for how it keeps the deadlines.
-pub fn decider(
-  workflow: Workflow(state, command, signal, refusal),
-) -> Decider(Run(state, signal), command, signal, Moved(state, signal), refusal) {
-  Decider(
-    decide: fn(run: Run(state, signal), at, command) {
-      case workflow.decide(run.state, at, command) {
-        Error(refusal) -> Refuse(refusal)
-        Ok(next) -> {
-          let #(changes, effects, to) = moved(run, next)
-          case to {
-            Waiting(_) -> Owe(changes, effects)
-            Resting -> Accept(changes, effects)
-          }
-        }
-      }
-    },
-    react: fn(run: Run(state, signal), at, signal) {
-      case workflow.react(run.state, at, signal) {
-        Error(because) -> SetAside(because)
-        Ok(next) -> {
-          let #(changes, effects, _) = moved(run, next)
-          Reaction(changes, effects)
-        }
-      }
-    },
-    evolve:,
+/// A workflow as a complete definition: its runs, its moves, the command
+/// it accepts (`canton.NoCommand` for one that only listens), the timers
+/// its deadlines fire (`canton.NoTimer` for one that never waits), what
+/// it answers and what it refuses.
+pub type Defined(state, command, timer, answer, refusal) =
+  canton.Defined(
+    Run(state, timer),
+    Moved(state, timer),
+    command,
+    timer,
+    answer,
+    refusal,
   )
+
+/// The run of a partition that holds nothing: `initial`, resting. What a
+/// workflow's storage is given.
+pub fn resting(initial: state) -> Run(state, timer) {
+  Run(initial, Resting)
 }
 
-/// A run after one change: where the change says it moved.
+/// A workflow's `decide`, for `canton.accepts`: from a state, the time and
+/// a command to what comes `Next`, or a refusal. A command after which the
+/// run rests is answered in its turn; one after which it waits is owed
+/// until the run next rests.
+pub fn deciding(
+  decide: fn(state, Timestamp, command) -> Result(Next(state, timer), refusal),
+) -> fn(Run(state, timer), Timestamp, command) ->
+  Decision(timer, Moved(state, timer), refusal) {
+  fn(run: Run(state, timer), at, command) {
+    case decide(run.state, at, command) {
+      Error(refusal) -> Refuse(refusal)
+      Ok(next) -> {
+        let #(changes, effects, to) = moved(run, next)
+        case to {
+          Waiting(_) -> Owe(changes, effects)
+          Resting -> Accept(changes, effects)
+        }
+      }
+    }
+  }
+}
+
+/// A workflow's reaction, for `canton.hears` and `canton.timers` alike:
+/// from a state, the time and what was heard, or the timer of a deadline
+/// that fired, to what comes `Next`, or the reason the run cannot take it,
+/// which sets it aside for a person (`canton.SetAside`).
+pub fn reacting(
+  react: fn(state, Timestamp, input) -> Result(Next(state, timer), String),
+) -> fn(Run(state, timer), Timestamp, input) ->
+  Reaction(timer, Moved(state, timer)) {
+  fn(run: Run(state, timer), at, input) {
+    case react(run.state, at, input) {
+      Error(because) -> SetAside(because)
+      Ok(next) -> {
+        let #(changes, effects, _) = moved(run, next)
+        Reaction(changes, effects)
+      }
+    }
+  }
+}
+
+/// A run after one change: where the change says it moved. A workflow's
+/// `evolve`.
 pub fn evolve(
-  _run: Run(state, signal),
-  moved: Moved(state, signal),
-) -> Run(state, signal) {
+  _run: Run(state, timer),
+  moved: Moved(state, timer),
+) -> Run(state, timer) {
   case moved {
     MovedToWait(state:, until:) -> Run(state, Waiting(until))
     MovedToRest(state:) -> Run(state, Resting)
@@ -210,9 +226,9 @@ pub fn evolve(
 /// effects and, after them, the deadlines' and, if the move took a waiting
 /// run to a rest, the settling of every answer the partition owes.
 fn moved(
-  run: Run(state, signal),
-  next: Next(state, signal),
-) -> #(List(Moved(state, signal)), List(Effect(signal)), Standing(signal)) {
+  run: Run(state, timer),
+  next: Next(state, timer),
+) -> #(List(Moved(state, timer)), List(Effect(timer)), Standing(timer)) {
   let #(change, effects) = case next {
     Wait(state:, until:, effects:) -> #(
       Some(MovedToWait(state:, until:)),
@@ -241,18 +257,18 @@ fn moved(
 }
 
 /// The timers' effects of a move from one standing to another, after the
-/// move's own `effects`: the disarm of each signal left, then the arming of
+/// move's own `effects`: the disarm of each timer left, then the arming of
 /// each deadline new, moved, or touched by the move's own effects.
 fn kept(
-  from: Standing(signal),
-  to: Standing(signal),
-  effects: List(Effect(signal)),
-) -> List(Effect(signal)) {
-  let before = by_signal(from)
-  let after = by_signal(to)
+  from: Standing(timer),
+  to: Standing(timer),
+  effects: List(Effect(timer)),
+) -> List(Effect(timer)) {
+  let before = by_timer(from)
+  let after = by_timer(to)
   let left =
     dict.keys(before)
-    |> list.filter(fn(signal) { !dict.has_key(after, signal) })
+    |> list.filter(fn(timer) { !dict.has_key(after, timer) })
     |> list.map(canton.disarm)
   let entered =
     deadlines_of(to)
@@ -264,25 +280,25 @@ fn kept(
   list.append(left, entered)
 }
 
-fn by_signal(standing: Standing(signal)) -> Dict(signal, Timestamp) {
+fn by_timer(standing: Standing(timer)) -> Dict(timer, Timestamp) {
   case standing {
-    Waiting(until:) -> until.by_signal
+    Waiting(until:) -> until.by_timer
     Resting -> dict.new()
   }
 }
 
-fn deadlines_of(standing: Standing(signal)) -> List(Deadline(signal)) {
+fn deadlines_of(standing: Standing(timer)) -> List(Deadline(timer)) {
   case standing {
     Waiting(until:) -> deadlines(until)
     Resting -> []
   }
 }
 
-/// Whether an effect arms or disarms the timer of `signal`.
-fn touches(one: Effect(signal), signal: signal) -> Bool {
+/// Whether an effect arms or disarms the timer of `timer`.
+fn touches(one: Effect(timer), timer: timer) -> Bool {
   case canton.effect_data(one) {
-    effect.Arm(timer: armed, ..) -> armed == signal
-    effect.Disarm(timer: disarmed) -> disarmed == signal
+    effect.Arm(timer: armed, ..) -> armed == timer
+    effect.Disarm(timer: disarmed) -> disarmed == timer
     _ -> False
   }
 }
@@ -291,7 +307,7 @@ fn touches(one: Effect(signal), signal: signal) -> Bool {
 /// armed: a run whose every deadline fired and that waits on them still
 /// has nothing to wake it, and is named, with its deadlines.
 pub fn awake(
-  of ctx: Context(Run(state, signal), command, signal, answer, refusal, origin),
+  of ctx: Context(Run(state, timer), command, timer, answer, refusal, origin),
 ) -> Invariant {
   system.invariant(
     named: "a run that waits has a deadline armed",
@@ -325,16 +341,16 @@ pub fn awake(
   )
 }
 
-/// The codec of a run, given the codecs of its state and of its signals:
+/// The codec of a run, given the codecs of its state and of its timers:
 /// what a storage that writes text keeps a workflow's runs with. Each
 /// field is written with its length, so any text the two codecs write is
 /// read back as it was.
 pub fn run_codec(
   state state: Codec(state),
-  signal signal: Codec(signal),
-) -> Codec(Run(state, signal)) {
+  timer timer: Codec(timer),
+) -> Codec(Run(state, timer)) {
   Codec(
-    encode: fn(run: Run(state, signal)) {
+    encode: fn(run: Run(state, timer)) {
       let state = field(state.encode(run.state))
       case run.standing {
         Resting -> "resting|" <> state
@@ -352,7 +368,7 @@ pub fn run_codec(
               <> "|"
               <> int.to_string(nanoseconds)
               <> "|"
-              <> field(signal.encode(one.fires))
+              <> field(timer.encode(one.fires))
             }),
           )
         }
@@ -376,7 +392,7 @@ pub fn run_codec(
               use #(nanoseconds, rest) <- result.try(read_int(rest, unreadable))
               use #(fires, rest) <- result.try(read_field(
                 rest,
-                signal,
+                timer,
                 unreadable,
               ))
               let at =

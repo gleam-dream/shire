@@ -30,7 +30,7 @@ import canton/contract.{
   type Inbox, type Name, type Reply, type Topic, Answered, PassedOver, Refused,
 }
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
 import conformance/flow/credit
 import conformance/flow/numbers
 import conformance/flow/outside.{
@@ -136,9 +136,8 @@ pub type Command {
   AnswerIssue(order: String, wait: Int, word: IssueWord)
 }
 
-/// What only the order itself takes: its answers, results, the holds' ends
-/// it hears, and its deadlines.
-pub type Signal {
+/// What the order hears: its answers, results, and the holds' ends.
+pub type Heard {
   NumberCame(
     asked: numbers.Command,
     came: Reply(numbers.Answer, numbers.Refusal),
@@ -148,6 +147,10 @@ pub type Signal {
   HoldEnded(part: Part, why: String)
   Recommended(came: Result(Recommendation, String))
   IssueCame(issue: Issue, came: Result(outside.Issued, String))
+}
+
+/// What the order arms.
+pub type Timer {
   /// A wait's deadline, named after its stage.
   Late(stage: String)
   /// The pause before the next try of an uncertain issue is over.
@@ -187,7 +190,7 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 }
 
 /// The codec the order's armed deadlines are written with.
-pub fn signals() -> contract.Codec(Signal) {
+pub fn timers() -> contract.Codec(Timer) {
   codecs.term()
 }
 
@@ -215,17 +218,13 @@ pub fn backoff(try: Int) -> Duration {
 
 // The rules.
 
-pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
-  Workflow(initial: New, decide:, react:)
-}
-
 /// Wait in `state` on its stage's deadline from `at`, with `effects`; the
 /// holds' wait on the instant it keeps.
 fn wait(
   state: State,
   at: Timestamp,
-  effects: List(Effect(Signal)),
-) -> Next(State, Signal) {
+  effects: List(Effect(Timer)),
+) -> Next(State, Timer) {
   let until = case state {
     Holding(due:, ..) -> workflow.deadline(at: due, fires: Late("answers"))
     Sleeping(try:, ..) ->
@@ -250,10 +249,7 @@ fn wait(
   Wait(state, until:, effects:)
 }
 
-fn done(
-  outcome: Outcome,
-  effects: List(Effect(Signal)),
-) -> Next(State, Signal) {
+fn done(outcome: Outcome, effects: List(Effect(Timer))) -> Next(State, Timer) {
   Rest(Done(outcome), effects)
 }
 
@@ -261,7 +257,7 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Signal), Refusal) {
+) -> Result(Next(State, Timer), Refusal) {
   case state, command {
     New, Open(id, series, customer, amount, minutes) ->
       case amount > 0, minutes > 0 {
@@ -341,9 +337,9 @@ pub fn decide(
 pub fn react(
   state: State,
   at: Timestamp,
-  signal: Signal,
-) -> Result(Next(State, Signal), String) {
-  Ok(case state, signal {
+  heard: Heard,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, heard {
     // Before the verdict: the holds. The first refusal or lapse ends it.
     Holding(order:, ..) as holding, NumberCame(asked: numbers.Take(..), came:)
     ->
@@ -375,13 +371,6 @@ pub fn react(
       }
     Holding(order:, ..), HoldEnded(why:, ..) ->
       done(Lapsed(why, opened: False), release(order))
-    // The answers are late: they are waited for anew.
-    Holding(order:, ..) as holding, Late(..) ->
-      wait(
-        Holding(..holding, due: timestamp.add(at, within("answers", order))),
-        at,
-        [],
-      )
 
     // The decision point.
     Deciding(order, number), Recommended(came:) ->
@@ -407,14 +396,6 @@ pub fn react(
         Error(reason) ->
           approving(order, number, None, "no recommendation: " <> reason, at)
       }
-    Deciding(order, number), Late(stage: "model") ->
-      approving(
-        order,
-        number,
-        None,
-        "no recommendation: the model was late",
-        at,
-      )
     Deciding(order:, ..), HoldEnded(why:, ..)
     | Approving(order:, ..), HoldEnded(why:, ..)
     -> done(Lapsed(why, opened: True), release(order))
@@ -513,10 +494,6 @@ pub fn react(
         // An uncertain answer of an earlier try: the current one answers.
         True, Error(_), False -> Stay([])
       }
-    Issuing(order, number, attempt, try, waits), Late(stage: "issue") ->
-      uncertain(order, number, attempt, try, waits, "no answer in time", at)
-    Sleeping(order, number, attempt, try, waits), Wake ->
-      issue(order, number, attempt, try + 1, waits, at)
     Sleeping(order:, number:, attempt:, ..),
       IssueCame(issue:, came: Ok(outside.Authorized))
     | Unsure(order:, number:, attempt:, ..),
@@ -537,6 +514,39 @@ pub fn react(
       PaymentCame(asked: payment.Place(customer, order, _), came: Answered(_))
     -> Stay([canton.tell(payment.inbox(), payment.Release(customer, order))])
 
+    // Anything else that arrives (a late answer, a hold ending after the
+    // verdict) changes nothing.
+    _, _ -> Stay([])
+  })
+}
+
+/// A deadline come due, or the pause before the next try of an uncertain
+/// issue over.
+pub fn fire(
+  state: State,
+  at: Timestamp,
+  timer: Timer,
+) -> Result(Next(State, Timer), String) {
+  Ok(case state, timer {
+    // The answers are late: they are waited for anew.
+    Holding(order:, ..) as holding, Late(..) ->
+      wait(
+        Holding(..holding, due: timestamp.add(at, within("answers", order))),
+        at,
+        [],
+      )
+    Deciding(order, number), Late(stage: "model") ->
+      approving(
+        order,
+        number,
+        None,
+        "no recommendation: the model was late",
+        at,
+      )
+    Issuing(order, number, attempt, try, waits), Late(stage: "issue") ->
+      uncertain(order, number, attempt, try, waits, "no answer in time", at)
+    Sleeping(order, number, attempt, try, waits), Wake ->
+      issue(order, number, attempt, try + 1, waits, at)
     // A deadline with nothing to do: the wait starts anew from now.
     Deciding(..), Late(..)
     | Approving(..), Late(..)
@@ -546,8 +556,7 @@ pub fn react(
     | Unsure(..), Late(..)
     | IssueRefusedWait(..), Late(..)
     -> wait(state, at, [])
-    // Anything else that arrives (a late answer, a hold ending after the
-    // verdict) changes nothing.
+    // A timer of a stage left behind: nothing to do.
     _, _ -> Stay([])
   })
 }
@@ -564,12 +573,12 @@ fn passed_over(by: String, because: String) -> String {
 
 /// A part refused: the order ends refused, naming it, and every part is
 /// let go.
-fn refused(order: Order, part: String, reason: String) -> Next(State, Signal) {
+fn refused(order: Order, part: String, reason: String) -> Next(State, Timer) {
   done(RefusedBy(part, reason), release(order))
 }
 
 /// All three granted: on to the decision; until then, it waits on.
-fn gathered(holding: State, at: Timestamp) -> Next(State, Signal) {
+fn gathered(holding: State, at: Timestamp) -> Next(State, Timer) {
   case holding {
     Holding(order, Some(n), True, True, _) ->
       wait(Deciding(order, n), at, [
@@ -579,12 +588,12 @@ fn gathered(holding: State, at: Timestamp) -> Next(State, Signal) {
   }
 }
 
-fn approving(order, number, recommended, why, at) -> Next(State, Signal) {
+fn approving(order, number, recommended, why, at) -> Next(State, Timer) {
   wait(Approving(order, number, recommended, why), at, [])
 }
 
 /// The verdict is to proceed: confirm the number first.
-fn proceed(order: Order, number: Int, at: Timestamp) -> Next(State, Signal) {
+fn proceed(order: Order, number: Int, at: Timestamp) -> Next(State, Timer) {
   confirm(order, number, NumberPart, False, 0, at)
 }
 
@@ -595,7 +604,7 @@ fn confirm(
   again: Bool,
   waits: Int,
   at: Timestamp,
-) -> Next(State, Signal) {
+) -> Next(State, Timer) {
   let ask = case part, again {
     NumberPart, _ ->
       canton.ask(numbers.inbox(), numbers.Use(order.series, order.id))
@@ -623,7 +632,7 @@ fn retake(
   part: Part,
   wait: Int,
   at: Timestamp,
-) -> Next(State, Signal) {
+) -> Next(State, Timer) {
   confirm(order, number, part, True, wait, at)
 }
 
@@ -635,7 +644,7 @@ fn refused_confirm(
   waits,
   reason,
   at,
-) -> Next(State, Signal) {
+) -> Next(State, Timer) {
   let why = case again {
     False -> "the " <> part_name(part) <> " confirm refused: " <> reason
     True -> part_name(part) <> "'s hold, again refused: " <> reason
@@ -658,7 +667,7 @@ fn issue(
   try: Int,
   waits: Int,
   at: Timestamp,
-) -> Next(State, Signal) {
+) -> Next(State, Timer) {
   let request =
     Issue(
       key: key(order, attempt),
@@ -682,7 +691,7 @@ fn uncertain(
   waits,
   reason,
   at,
-) -> Next(State, Signal) {
+) -> Next(State, Timer) {
   case try < issue_tries {
     True -> wait(Sleeping(order, number, attempt, try, waits), at, [])
     False ->
@@ -700,7 +709,7 @@ fn uncertain(
   }
 }
 
-fn issued_now(order: Order, number: Int) -> Next(State, Signal) {
+fn issued_now(order: Order, number: Int) -> Next(State, Timer) {
   done(Issued(number), [
     canton.announce(
       issued(),
@@ -710,7 +719,7 @@ fn issued_now(order: Order, number: Int) -> Next(State, Signal) {
 }
 
 /// Before the verdict: let every hold go.
-fn release(order: Order) -> List(Effect(Signal)) {
+fn release(order: Order) -> List(Effect(Timer)) {
   [
     canton.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Release(order.customer, order.id)),
@@ -720,7 +729,7 @@ fn release(order: Order) -> List(Effect(Signal)) {
 
 /// After the verdict, by a person's word, before anything was shown
 /// outside: what was confirmed is given back, what was held let go.
-fn give_back(order: Order) -> List(Effect(Signal)) {
+fn give_back(order: Order) -> List(Effect(Timer)) {
   [
     canton.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Restore(order.customer, order.id)),
@@ -730,7 +739,7 @@ fn give_back(order: Order) -> List(Effect(Signal)) {
 
 /// The same once the issuer was asked: the number is voided, never given
 /// to another order.
-fn give_back_voided(order: Order) -> List(Effect(Signal)) {
+fn give_back_voided(order: Order) -> List(Effect(Timer)) {
   [
     canton.tell(numbers.inbox(), numbers.Void(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Restore(order.customer, order.id)),
@@ -738,20 +747,17 @@ fn give_back_voided(order: Order) -> List(Effect(Signal)) {
   ]
 }
 
-pub fn initial() -> Run(State, Signal) {
-  workflow.initial_run(flow())
+pub fn initial() -> Run(State, Timer) {
+  workflow.resting(New)
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
-) -> canton.Defined(Run(State, Signal), _, Command, Signal, Nil, Refusal) {
-  canton.from_decider(
-    decider: workflow.decider(flow()),
-    storage:,
-    accepts: inbox(),
-    signals: signals(),
-    answer: canton.no_answer,
-    hears: [
+  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
+  canton.context(named: name(), storage:, evolve: workflow.evolve)
+  |> canton.accepts(inbox(), decide: workflow.deciding(decide))
+  |> canton.hears(
+    [
       canton.on_answer(numbers.inbox(), fn(asked, came) {
         NumberCame(asked, came)
       }),
@@ -789,7 +795,9 @@ pub fn definition(
         IssueCame(issue, result_of(came))
       }),
     ],
+    react: workflow.reacting(react),
   )
+  |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
 }
 
 /// A call's result as these rules read it: a person's skip of the call

@@ -490,10 +490,8 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   |> simulation.finally(
     system.invariant(named: "every approval ends", over: runs, check: fn(runs) {
       list.filter_map(runs, fn(one) {
-        let #(partition, run): #(
-          Partition,
-          Run(approval.State, approval.Signal),
-        ) = one
+        let #(partition, run): #(Partition, Run(approval.State, approval.Timer)) =
+          one
         case run.standing, run.state {
           Resting, approval.Approved(_) | Resting, approval.Rejected(_) ->
             Error(Nil)
@@ -773,7 +771,7 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
       check: fn(read) {
         list.filter_map(read, fn(one) {
           let #(partition, run) = one
-          let run: Run(errand.Trip, errand.TripSignal) = run
+          let run: Run(errand.Trip, errand.TripTimer) = run
           case run.standing, run.state {
             // The clock may pass the trip's day before its errand answers.
             Resting, errand.Back(_) | Resting, errand.GaveUp -> Error(Nil)
@@ -795,7 +793,7 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
       check: fn(read) {
         list.filter_map(read, fn(one) {
           let #(partition, run) = one
-          let run: Run(errand.Trip, errand.TripSignal) = run
+          let run: Run(errand.Trip, errand.TripTimer) = run
           case run.state {
             errand.Back(errand.Working) | errand.Back(errand.Idle) ->
               Ok(

@@ -13,7 +13,6 @@ import canton/system.{type Context, type System, Parked, Settled}
 import canton/work.{Fire, TimerId}
 import canton/workflow.{
   type Next, type Run, Deadline, Rest, Resting, Run, Stay, Wait, Waiting,
-  Workflow,
 }
 import conformance/support/codecs
 import conformance/support/listing
@@ -42,7 +41,7 @@ pub type Command {
   Ship(shipment: String)
 }
 
-pub type Signal {
+pub type Timer {
   Remind
   Expire
 }
@@ -60,10 +59,10 @@ fn hours(n: Int) -> Timestamp {
   timestamp.add(t0(), duration.hours(n))
 }
 
-fn signals() -> Codec(Signal) {
+fn timers() -> Codec(Timer) {
   Codec(
-    encode: fn(signal) {
-      case signal {
+    encode: fn(timer) {
+      case timer {
         Remind -> "remind"
         Expire -> "expire"
       }
@@ -72,13 +71,13 @@ fn signals() -> Codec(Signal) {
       case text {
         "remind" -> Ok(Remind)
         "expire" -> Ok(Expire)
-        _ -> Error(DecodeError("not a signal: " <> text))
+        _ -> Error(DecodeError("not a timer: " <> text))
       }
     },
   )
 }
 
-fn waiting(state: State) -> Next(State, Signal) {
+fn waiting(state: State) -> Next(State, Timer) {
   let assert Ordered(due:, ..) = state
   Wait(
     state,
@@ -91,42 +90,46 @@ fn waiting(state: State) -> Next(State, Signal) {
   )
 }
 
-pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
-  Workflow(
-    initial: New,
-    decide: fn(state, at, command) {
-      case state, command {
-        New, Order(_, stubborn) | Expired, Order(_, stubborn) ->
-          Ok(
-            waiting(Ordered(
-              due: timestamp.add(at, duration.hours(8)),
-              notes: 0,
-              stubborn:,
-            )),
-          )
-        Ordered(due:, notes:, stubborn:), Note(_) ->
-          Ok(waiting(Ordered(due:, notes: notes + 1, stubborn:)))
-        Ordered(due:, ..), Ship(_) ->
-          case timestamp.compare(at, due) {
-            order.Gt -> Error(TooLate(due))
-            _ -> Ok(Rest(Shipped(at), []))
-          }
-        _, _ -> Error(NotOrdered)
+pub fn decide(
+  state: State,
+  at: Timestamp,
+  command: Command,
+) -> Result(Next(State, Timer), Refusal) {
+  case state, command {
+    New, Order(_, stubborn) | Expired, Order(_, stubborn) ->
+      Ok(
+        waiting(Ordered(
+          due: timestamp.add(at, duration.hours(8)),
+          notes: 0,
+          stubborn:,
+        )),
+      )
+    Ordered(due:, notes:, stubborn:), Note(_) ->
+      Ok(waiting(Ordered(due:, notes: notes + 1, stubborn:)))
+    Ordered(due:, ..), Ship(_) ->
+      case timestamp.compare(at, due) {
+        order.Gt -> Error(TooLate(due))
+        _ -> Ok(Rest(Shipped(at), []))
       }
-    },
-    react: fn(state, _at, signal) {
-      case state, signal {
-        // The reminder is spent: declaring the same deadlines again arms
-        // nothing.
-        Ordered(..), Remind -> Ok(waiting(state))
-        Ordered(stubborn: True, ..), Expire -> Ok(Stay([]))
-        Ordered(..), Expire -> Ok(Rest(Expired, []))
-        // A deadline of a shipment never ordered: a person must look.
-        New, _ -> Error("a deadline of a shipment never ordered")
-        _, _ -> Ok(Stay([]))
-      }
-    },
-  )
+    _, _ -> Error(NotOrdered)
+  }
+}
+
+pub fn fire(
+  state: State,
+  _at: Timestamp,
+  timer: Timer,
+) -> Result(Next(State, Timer), String) {
+  case state, timer {
+    // The reminder is spent: declaring the same deadlines again arms
+    // nothing.
+    Ordered(..), Remind -> Ok(waiting(state))
+    Ordered(stubborn: True, ..), Expire -> Ok(Stay([]))
+    Ordered(..), Expire -> Ok(Rest(Expired, []))
+    // A deadline of a shipment never ordered: a person must look.
+    New, _ -> Error("a deadline of a shipment never ordered")
+    _, _ -> Ok(Stay([]))
+  }
 }
 
 type World {
@@ -135,14 +138,7 @@ type World {
     backend: Backend,
     system: System(Origin),
     clock: memory.Clock,
-    shipments: Context(
-      Run(State, Signal),
-      Command,
-      Signal,
-      Nil,
-      Refusal,
-      Origin,
-    ),
+    shipments: Context(Run(State, Timer), Command, Timer, Nil, Refusal, Origin),
   )
 }
 
@@ -158,14 +154,13 @@ fn world(rig: Rig) -> World {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      canton.from_decider(
-        decider: workflow.decider(flow()),
-        storage: rig.storage(rig, workflow.initial_run(flow())),
-        accepts: inbox,
-        signals: signals(),
-        answer: canton.no_answer,
-        hears: [],
-      ),
+      canton.context(
+        named: contract.name("shipments"),
+        storage: rig.storage(rig, workflow.resting(New)),
+        evolve: workflow.evolve,
+      )
+      |> canton.accepts(inbox, decide: workflow.deciding(decide))
+      |> canton.timers(codec: timers(), fire: workflow.reacting(fire)),
     )
   let backend = rig.backend(rig, clock)
   let assert Ok(started) = system.start(plan, on: backend)
@@ -177,12 +172,12 @@ fn send(world: World, id: String, command: Command) {
   system.send(world.shipments, contract.id(id), origin.a_test(), command)
 }
 
-fn run(world: World) -> Run(State, Signal) {
+fn run(world: World) -> Run(State, Timer) {
   let assert Ok(run) = reads.state(world.shipments, contract.partition("s1"))
   run
 }
 
-fn armed(world: World) -> List(#(Signal, Timestamp)) {
+fn armed(world: World) -> List(#(Timer, Timestamp)) {
   let assert Ok(armed) = reads.armed(world.shipments, contract.partition("s1"))
   list.map(armed, fn(one) { #(one.signal, one.due) })
   |> list.sort(fn(a, b) { timestamp.compare(a.1, b.1) })

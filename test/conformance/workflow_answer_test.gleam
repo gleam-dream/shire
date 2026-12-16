@@ -10,8 +10,8 @@ import canton/memory
 import canton/system.{type Context, type System}
 import canton/workflow.{type Run}
 import conformance/support/errand.{
-  type Errand, type ErrandCommand, type ErrandRefusal, type ErrandSignal,
-  type Trip, type TripCommand, type TripRefusal, type TripSignal, Away, Back,
+  type Errand, type ErrandCommand, type ErrandRefusal, type ErrandTimer,
+  type Trip, type TripCommand, type TripRefusal, type TripTimer, Away, Back,
   Begin, Done, DoneLate, Finish, Go, Lapsed, Working,
 }
 import conformance/support/listing
@@ -28,17 +28,17 @@ type World {
     system: System(Origin),
     clock: memory.Clock,
     errand: Context(
-      Run(Errand, ErrandSignal),
+      Run(Errand, ErrandTimer),
       ErrandCommand,
-      ErrandSignal,
+      ErrandTimer,
       Errand,
       ErrandRefusal,
       Origin,
     ),
     trip: Context(
-      Run(Trip, TripSignal),
+      Run(Trip, TripTimer),
       TripCommand,
-      TripSignal,
+      TripTimer,
       Trip,
       TripRefusal,
       Origin,
