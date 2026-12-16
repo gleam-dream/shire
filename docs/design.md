@@ -331,16 +331,16 @@ pub type Start { FromBeginning  FromNow }
 /// most one per partition.
 pub fn on_fact(topic: Topic(fact), from: Start,
   as_signals: fn(Envelope(fact)) -> List(#(Partition, signal))) -> Hearing(signal)
-/// The answer to something this context asked: the partition that asked,
-/// what it asked, and what came back. The signal runs in that partition.
+/// The answer to something this context asked: what it asked, and what
+/// came back. The signal runs in the partition that asked.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_signal: fn(Partition, other, Reply(answer, refusal)) -> signal,
+  as_signal: fn(other, Reply(answer, refusal)) -> signal,
 ) -> Hearing(signal)
 /// The result of a call of `outside`, heard as an answer is.
 pub fn on_result(
   outside: Outside(input, output, failure),
-  as_signal: fn(Partition, input, Reply(output, NotDone(failure))) -> signal,
+  as_signal: fn(input, Reply(output, NotDone(failure))) -> signal,
 ) -> Hearing(signal)
 ```
 

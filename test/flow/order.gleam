@@ -750,13 +750,13 @@ pub fn definition(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(numbers.inbox(), fn(_partition, asked, came) {
+      canton.on_answer(numbers.inbox(), fn(asked, came) {
         NumberCame(asked, came)
       }),
-      canton.on_answer(credit.inbox(), fn(_partition, asked, came) {
+      canton.on_answer(credit.inbox(), fn(asked, came) {
         CreditCame(asked, came)
       }),
-      canton.on_answer(payment.inbox(), fn(_partition, asked, came) {
+      canton.on_answer(payment.inbox(), fn(asked, came) {
         PaymentCame(asked, came)
       }),
       canton.on_fact(
@@ -780,10 +780,10 @@ pub fn definition(
           ]
         },
       ),
-      canton.on_result(outside.model(), fn(_partition, _asked, came) {
+      canton.on_result(outside.model(), fn(_asked, came) {
         Recommended(result_of(came))
       }),
-      canton.on_result(outside.issuer(), fn(_partition, issue, came) {
+      canton.on_result(outside.issuer(), fn(issue, came) {
         IssueCame(issue, result_of(came))
       }),
     ],

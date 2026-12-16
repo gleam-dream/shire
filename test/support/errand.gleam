@@ -215,7 +215,7 @@ pub fn trip(
     signals: rig.term(),
     answer: fn(_command, run: Run(Trip, TripSignal), _changes) { run.state },
     hears: [
-      canton.on_answer(errands(), fn(_partition, _asked, came) { Heard(came) }),
+      canton.on_answer(errands(), fn(_asked, came) { Heard(came) }),
     ],
   )
 }

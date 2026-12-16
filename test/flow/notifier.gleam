@@ -166,7 +166,7 @@ pub fn definition(
           [#(contract.partition(fact.order), Tell(fact.order, fact.customer))]
         },
       ),
-      canton.on_result(outside.provider(), fn(_partition, notice, came) {
+      canton.on_result(outside.provider(), fn(notice, came) {
         Came(notice, result_of(came))
       }),
     ],

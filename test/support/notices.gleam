@@ -262,9 +262,7 @@ fn hearing(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_result(mailer, fn(_partition, text, came) {
-        Delivered(text, came)
-      }),
+      canton.on_result(mailer, fn(text, came) { Delivered(text, came) }),
     ],
   )
 }

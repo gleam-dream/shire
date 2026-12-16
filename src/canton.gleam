@@ -22,8 +22,8 @@
 //// timers.
 
 import canton/contract.{
-  type Codec, type Envelope, type Inbox, type Name, type NotDone, type Outside,
-  type Partition, type Reply, type Topic, Envelope,
+  type Codec, type DecodeError, type Envelope, type Inbox, type Name,
+  type NotDone, type Outside, type Partition, type Reply, type Topic, Envelope,
 }
 import canton/internal/effect
 import canton/internal/rules
@@ -400,13 +400,13 @@ fn defined(
       react:,
       asks: list.filter_map(hears, fn(hearing) {
         case hearing.data {
-          rules.OnAnswer(to:, ..) -> Ok(to)
+          rules.OnReply(from: rules.Asked(inbox), ..) -> Ok(inbox)
           _ -> Error(Nil)
         }
       }),
       calls: list.filter_map(hears, fn(hearing) {
         case hearing.data {
-          rules.OnResult(outside:, ..) -> Ok(outside)
+          rules.OnReply(from: rules.Called(outside), ..) -> Ok(outside)
           _ -> Error(Nil)
         }
       }),
@@ -497,76 +497,76 @@ pub fn on_fact(
 }
 
 /// The answer to something this context asked of the inbox `to`, as its
-/// own signal: the partition that asked, what it asked, and what came
-/// back: the answer, the asked context's own typed refusal, or that a
-/// person passed the ask over where it was parked, who and why. The signal
-/// runs in the partition that asked, under an id derived from the answer's
-/// line. Declaring it is what lets this context ask `to`.
+/// own signal: what it asked, and what came back: the answer, the asked
+/// context's own typed refusal, or that a person passed the ask over where
+/// it was parked, who and why. The signal runs in the partition that
+/// asked, under an id derived from the answer's line. Declaring it is what
+/// lets this context ask `to`.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
-  as_signal: fn(Partition, other, Reply(answer, refusal)) -> signal,
+  as_signal: fn(other, Reply(answer, refusal)) -> signal,
 ) -> Hearing(signal) {
-  Hearing(
-    rules.OnAnswer(
-      to: contract.inbox_name(to),
-      as_signal: fn(partition, asked, came) {
-        use asked <- result.try(contract.inbox_commands(to).decode(asked))
-        use came <- result.map(case came {
-          contract.Answered(answer) ->
-            contract.inbox_answers(to).decode(answer)
-            |> result.map(contract.Answered)
-          contract.Refused(refusal) ->
-            contract.inbox_refusals(to).decode(refusal)
-            |> result.map(contract.Refused)
-          contract.PassedOver(by:, because:) ->
-            Ok(contract.PassedOver(by:, because:))
-        })
-        as_signal(partition, asked, came)
-      },
-    ),
+  on_reply(
+    rules.Asked(contract.inbox_name(to)),
+    contract.inbox_commands(to),
+    contract.inbox_answers(to).decode,
+    contract.inbox_refusals(to).decode,
+    as_signal,
   )
 }
 
 /// The result of a call of `outside`, as this context's own signal, heard
-/// as the answer to an ask is: the partition that called, what it called
-/// with, and what came back: the output (`Answered`); or that it did not
-/// come to its output (`Refused`): the outside's own typed failure, when
-/// it certainly did not perform the call, or its uncertainty, which the
-/// rules decide the meaning of; or that a person passed the call over
-/// (`PassedOver`). The result is stored before it is delivered, so a retry
-/// delivers the same result without calling again. The signal runs in the
-/// partition that called. Declaring it is what lets this context call
-/// `outside`, and a system starts only if someone performs it
-/// (`system.performs`).
+/// as the answer to an ask is: what it called with, and what came back:
+/// the output (`Answered`); or that it did not come to its output
+/// (`Refused`): the outside's own typed failure, when it certainly did not
+/// perform the call, or its uncertainty, which the rules decide the
+/// meaning of; or that a person passed the call over (`PassedOver`). The
+/// result is stored before it is delivered, so a retry delivers the same
+/// result without calling again. The signal runs in the partition that
+/// called. Declaring it is what lets this context call `outside`, and a
+/// system starts only if someone performs it (`system.performs`).
 pub fn on_result(
   outside: Outside(input, output, failure),
-  as_signal: fn(Partition, input, Reply(output, NotDone(failure))) -> signal,
+  as_signal: fn(input, Reply(output, NotDone(failure))) -> signal,
+) -> Hearing(signal) {
+  on_reply(
+    rules.Called(contract.outside_called(outside)),
+    contract.outside_input(outside),
+    contract.outside_output(outside).decode,
+    fn(text) {
+      case contract.not_done_from_text(text) {
+        Ok(contract.Uncertain(reason)) -> Ok(contract.Uncertain(reason))
+        Ok(contract.Failed(failure)) ->
+          contract.outside_failures(outside).decode(failure)
+          |> result.map(contract.Failed)
+        Error(error) -> Error(error)
+      }
+    },
+    as_signal,
+  )
+}
+
+/// The reply of `from` to a line this context wrote with `carried`, read
+/// with the codecs of what may come back.
+fn on_reply(
+  from: rules.Replier,
+  carried: Codec(carried),
+  answered: fn(String) -> Result(answer, DecodeError),
+  refused: fn(String) -> Result(refusal, DecodeError),
+  as_signal: fn(carried, Reply(answer, refusal)) -> signal,
 ) -> Hearing(signal) {
   Hearing(
-    rules.OnResult(
-      outside: contract.outside_called(outside),
-      as_signal: fn(partition, input, came) {
-        use input <- result.try(contract.outside_input(outside).decode(input))
-        use came <- result.map(case came {
-          contract.Answered(output) ->
-            contract.outside_output(outside).decode(output)
-            |> result.map(contract.Answered)
-          contract.Refused(text) ->
-            case contract.not_done_from_text(text) {
-              Ok(contract.Uncertain(reason)) ->
-                Ok(contract.Refused(contract.Uncertain(reason)))
-              Ok(contract.Failed(failure)) ->
-                contract.outside_failures(outside).decode(failure)
-                |> result.map(fn(failure) {
-                  contract.Refused(contract.Failed(failure))
-                })
-              Error(error) -> Error(error)
-            }
-          contract.PassedOver(by:, because:) ->
-            Ok(contract.PassedOver(by:, because:))
-        })
-        as_signal(partition, input, came)
-      },
-    ),
+    rules.OnReply(from:, as_signal: fn(body, came) {
+      use carried <- result.try(carried.decode(body))
+      use came <- result.map(case came {
+        contract.Answered(answer) ->
+          answered(answer) |> result.map(contract.Answered)
+        contract.Refused(refusal) ->
+          refused(refusal) |> result.map(contract.Refused)
+        contract.PassedOver(by:, because:) ->
+          Ok(contract.PassedOver(by:, because:))
+      })
+      as_signal(carried, came)
+    }),
   )
 }

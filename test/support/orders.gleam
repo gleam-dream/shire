@@ -184,9 +184,7 @@ pub fn definition(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
-        Answered(came)
-      }),
+      canton.on_answer(holds.inbox(), fn(_asked, came) { Answered(came) }),
     ],
   )
 }

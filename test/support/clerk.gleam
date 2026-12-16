@@ -67,7 +67,7 @@ pub fn definition(
     signals: rig.term(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(desk.inbox(), fn(_partition, asked, came) {
+      canton.on_answer(desk.inbox(), fn(asked, came) {
         case asked {
           desk.Request(ticket:, ..) -> Heard(ticket, came)
           _ -> Heard("", came)

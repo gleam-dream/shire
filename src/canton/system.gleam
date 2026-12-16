@@ -33,7 +33,7 @@ import canton/contract.{
   type Codec, type Envelope, type Id, type Name, type NotDone, type Outside,
   type Partition, type Position, type Reply, type Topic, Envelope,
 }
-import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
+import canton/internal/rules.{type Rules, OnFact, OnReply}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
@@ -524,19 +524,20 @@ pub fn add(
         }
       },
       answered: fn(on: On, id, asked, partition, came, root) {
-        let found =
+        let found = {
+          use #(from, body) <- result.try(case asked {
+            backend.Ask(to:, body:, ..) -> Ok(#(rules.Asked(to), body))
+            backend.Call(outside:, body:) -> Ok(#(rules.Called(outside), body))
+            _ -> Error(Nil)
+          })
           list.find_map(hearings, fn(hearing) {
-            case hearing, asked {
-              OnAnswer(to:, as_signal:), backend.Ask(to: inbox, body:, ..)
-                if to == inbox
-              -> Ok(fn() { as_signal(partition, body, came) })
-              OnResult(outside:, as_signal:),
-                backend.Call(outside: called, body:)
-                if outside == called
-              -> Ok(fn() { as_signal(partition, body, came) })
-              _, _ -> Error(Nil)
+            case hearing {
+              OnReply(from: heard, as_signal:) if heard == from ->
+                Ok(fn() { as_signal(body, came) })
+              _ -> Error(Nil)
             }
           })
+        }
         case found {
           Error(Nil) -> unturned(NotWritten(Crashed(no_answer_hearing)))
           Ok(read) ->

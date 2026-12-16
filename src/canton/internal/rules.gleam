@@ -93,17 +93,20 @@ pub type Hearing(signal) {
     as_signals: fn(Envelope(String)) ->
       Result(List(#(Partition, signal)), DecodeError),
   )
-  /// The answer to an ask of `to`'s inbox.
-  OnAnswer(
-    to: Name,
-    as_signal: fn(Partition, String, Reply(String, String)) ->
-      Result(signal, DecodeError),
+  /// The reply to a line this context wrote that is owed one, from
+  /// `from`: the signal of what the line carried and what came back.
+  OnReply(
+    from: Replier,
+    as_signal: fn(String, Reply(String, String)) -> Result(signal, DecodeError),
   )
-  /// The result of a call of the outside system `outside`: its output
-  /// answered, its uncertainty refused, as written.
-  OnResult(
-    outside: String,
-    as_signal: fn(Partition, String, Reply(String, String)) ->
-      Result(signal, DecodeError),
-  )
+}
+
+/// Who replies to a line owed a reply.
+pub type Replier {
+  /// The inbox an ask was written to, answering it.
+  Asked(inbox: Name)
+  /// The outside system a call was written to, its result stored as the
+  /// call's reply: its output answered, its uncertainty refused, as
+  /// written.
+  Called(outside: String)
 }

@@ -248,9 +248,7 @@ pub fn definition(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_result(model(), fn(_partition, _subject, came) {
-        Modelled(result_of(came))
-      }),
+      canton.on_result(model(), fn(_subject, came) { Modelled(result_of(came)) }),
     ],
   )
 }
