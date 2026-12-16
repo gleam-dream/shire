@@ -7,7 +7,7 @@
 //// and a person's word is refused.
 
 import canton
-import canton/contract.{type Inbox, type Name, type Uncertain}
+import canton/contract.{type Inbox, type Name}
 import canton/storage.{type Storage}
 import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import flow/order
@@ -35,7 +35,7 @@ pub type Command {
 pub type Signal {
   /// The order was issued.
   Tell(order: String, customer: String)
-  Came(notice: outside.Notice, came: Result(Delivered, Uncertain))
+  Came(notice: outside.Notice, came: Result(Delivered, String))
   Late
   Again
 }
@@ -176,12 +176,13 @@ pub fn definition(
 /// A call's result as these rules read it: a person's skip of the call
 /// leaves its outcome unknown.
 fn result_of(
-  came: contract.Reply(output, contract.Uncertain),
-) -> Result(output, contract.Uncertain) {
+  came: contract.Reply(output, contract.NotDone(Nil)),
+) -> Result(output, String) {
   case came {
     contract.Answered(output) -> Ok(output)
-    contract.Refused(uncertain) -> Error(uncertain)
+    contract.Refused(contract.Uncertain(reason)) -> Error(reason)
+    contract.Refused(contract.Failed(Nil)) -> Error("failed")
     contract.PassedOver(by:, because:) ->
-      Error(contract.Uncertain("passed over by " <> by <> ": " <> because))
+      Error("passed over by " <> by <> ": " <> because)
   }
 }

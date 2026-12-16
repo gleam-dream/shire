@@ -363,7 +363,7 @@ pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
     case fault {
       Some(AnswerUncertain) -> {
         let _ = perform()
-        Error(Uncertain("injected: the answer was lost"))
+        system.Finished(Error(Uncertain("injected: the answer was lost")))
       }
       Some(CrashAfterPerforming) -> {
         let _ = perform()

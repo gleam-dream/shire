@@ -3,7 +3,8 @@
 //// an order for good (and whose answer may be lost), and the provider that
 //// tells a customer. Each fake keeps what it did under its app's tag.
 
-import canton/contract.{type Id, type Outside, type Uncertain, Uncertain}
+import canton/contract.{type Id, type Outside, Uncertain}
+import canton/system.{type Performed, Finished}
 import flow/state
 import gleam/dict.{type Dict}
 import gleam/list
@@ -20,7 +21,7 @@ pub type Recommendation {
   Recommend(approve: Bool)
 }
 
-pub fn model() -> Outside(Asked, Recommendation) {
+pub fn model() -> Outside(Asked, Recommendation, Nil) {
   contract.outside(
     called: "model",
     input: rig.term(),
@@ -35,11 +36,11 @@ pub fn model_up(tag: String, up: Bool) -> Nil {
 
 pub fn model_says(
   tag: String,
-) -> fn(Id, Asked) -> Result(Recommendation, Uncertain) {
+) -> fn(Id, Asked) -> Performed(Recommendation, Nil) {
   fn(_id, _asked) {
     case state.get(#(tag, "model-down"), False) {
-      True -> Error(Uncertain("the model does not answer"))
-      False -> Ok(Recommend(approve: True))
+      True -> Finished(Error(Uncertain("the model does not answer")))
+      False -> Finished(Ok(Recommend(approve: True)))
     }
   }
 }
@@ -66,7 +67,7 @@ pub type Issued {
   IssueRefused(reason: String)
 }
 
-pub fn issuer() -> Outside(Issue, Issued) {
+pub fn issuer() -> Outside(Issue, Issued, Nil) {
   contract.outside(
     called: "issuer",
     input: rig.term(),
@@ -119,19 +120,19 @@ fn authorize(tag: String, issue: Issue) -> Nil {
 /// The issuer, as its mode says. Its idempotency key is the request's
 /// own key, carried in the input: the call's id differs on every try (see
 /// the findings).
-pub fn issuer_does(tag: String) -> fn(Id, Issue) -> Result(Issued, Uncertain) {
+pub fn issuer_does(tag: String) -> fn(Id, Issue) -> Performed(Issued, Nil) {
   fn(_id, issue: Issue) {
     case state.get(#(tag, "issuer-mode"), Authorizes) {
       Authorizes -> {
         authorize(tag, issue)
-        Ok(Authorized)
+        Finished(Ok(Authorized))
       }
-      Refuses -> Ok(IssueRefused("not issuable"))
+      Refuses -> Finished(Ok(IssueRefused("not issuable")))
       AnswerLost -> {
         authorize(tag, issue)
-        Error(Uncertain("the issuer's answer was lost"))
+        Finished(Error(Uncertain("the issuer's answer was lost")))
       }
-      Silent -> Error(Uncertain("the issuer does not answer"))
+      Silent -> Finished(Error(Uncertain("the issuer does not answer")))
     }
   }
 }
@@ -152,7 +153,7 @@ pub type Delivered {
   Delivered
 }
 
-pub fn provider() -> Outside(Notice, Delivered) {
+pub fn provider() -> Outside(Notice, Delivered, Nil) {
   contract.outside(
     called: "provider",
     input: rig.term(),
@@ -167,11 +168,11 @@ pub fn provider_up(tag: String, up: Bool) -> Nil {
 
 pub fn provider_does(
   tag: String,
-) -> fn(Id, Notice) -> Result(Delivered, Uncertain) {
+) -> fn(Id, Notice) -> Performed(Delivered, Nil) {
   fn(_id, _notice) {
     case state.get(#(tag, "provider-down"), False) {
-      True -> Error(Uncertain("the provider does not answer"))
-      False -> Ok(Delivered)
+      True -> Finished(Error(Uncertain("the provider does not answer")))
+      False -> Finished(Ok(Delivered))
     }
   }
 }

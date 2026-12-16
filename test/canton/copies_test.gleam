@@ -318,7 +318,7 @@ pub fn two_copies_performing_one_call_at_once_perform_it_once_test() {
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       let call = count_up(calls)
       held(performing, fn() {
-        Ok("receipt-" <> int.to_string(call) <> ":" <> text)
+        system.Finished(Ok("receipt-" <> int.to_string(call) <> ":" <> text))
       })
     })
   let assert Ok(one) = system.start(plan, on: backend)

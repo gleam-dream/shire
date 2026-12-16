@@ -114,8 +114,9 @@ fn issuer(pool: pog.Connection) {
       |> pog.parameter(pog.text(issue.order))
       |> pog.execute(pool)
     {
-      Ok(_) -> Ok(outside.Authorized)
-      Error(error) -> Error(contract.Uncertain(string.inspect(error)))
+      Ok(_) -> system.Finished(Ok(outside.Authorized))
+      Error(error) ->
+        system.Finished(Error(contract.Uncertain(string.inspect(error))))
     }
   }
 }

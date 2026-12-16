@@ -8,7 +8,7 @@
 
 import canton.{Applied, Crashed, NotWritten, Undecodable}
 import canton/backend.{type Backend}
-import canton/contract.{type Id, Uncertain}
+import canton/contract.{type Id, Failed, Uncertain}
 import canton/memory
 import canton/simulation.{BeginCall, Fail, LoseAnswer, LoseCommit, LoseReply}
 import canton/storage.{type Storage}
@@ -37,11 +37,11 @@ fn t0() {
 /// The mailer's performer: it tells `calls` every call it is given, runs
 /// what the test sent to `during` while it performs it, then crashes on
 /// "crash" and on any text that starts with "again:", is unsure on
-/// "unsure", and otherwise answers a receipt.
+/// "unsure", fails on "bounce", and otherwise answers a receipt.
 fn mailer(
   calls: Subject(#(Id, String)),
   during: Subject(fn() -> Nil),
-) -> fn(Id, String) -> Result(String, contract.Uncertain) {
+) -> fn(Id, String) -> system.Performed(String, String) {
   fn(id, text) {
     process.send(calls, #(id, text))
     case process.receive(during, 0) {
@@ -50,8 +50,9 @@ fn mailer(
     }
     case text {
       "crash" | "again:" <> _ -> panic as "the mailer crashed"
-      "unsure" -> Error(Uncertain("no reply"))
-      _ -> Ok("receipt:" <> text)
+      "unsure" -> system.Finished(Error(Uncertain("no reply")))
+      "bounce" -> system.Finished(Error(Failed("no such address")))
+      _ -> system.Finished(Ok("receipt:" <> text))
     }
   }
 }
@@ -243,6 +244,19 @@ pub fn an_uncertain_result_reaches_the_rules_test() {
   assert listing.perform(world.system, line("n2", 2)) == Settled
   assert notice(world, "n2") == notices.Unsure("no reply")
   // An uncertain result is a result: the library does not call again.
+  assert list.length(called(world.calls)) == 1
+  assert listing.pending(world.system) == []
+}
+
+pub fn a_failed_call_reaches_the_rules_as_the_outside_s_own_failure_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n2", "bounce")
+  assert listing.perform(world.system, call("n2")) == Settled
+  assert listing.perform(world.system, line("n2", 2)) == Settled
+  // Certainly not performed, for the reason the outside declares, in its
+  // own type: the rules tell it from an uncertain result.
+  assert notice(world, "n2") == notices.Bounced("no such address")
   assert list.length(called(world.calls)) == 1
   assert listing.pending(world.system) == []
 }

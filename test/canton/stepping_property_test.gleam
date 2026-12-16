@@ -114,14 +114,11 @@ const orders_used = ["o1", "o2", "o3"]
 const notices_used = ["n1", "n2", "n3"]
 
 /// A mailer whose result depends on its input alone.
-fn mailer(
-  _id: contract.Id,
-  text: String,
-) -> Result(String, contract.Uncertain) {
+fn mailer(_id: contract.Id, text: String) -> system.Performed(String, String) {
   case text {
     "crash" -> panic as "the mailer crashed"
-    "unsure" -> Error(contract.Uncertain("no reply"))
-    _ -> Ok("receipt:" <> text)
+    "unsure" -> system.Finished(Error(contract.Uncertain("no reply")))
+    _ -> system.Finished(Ok("receipt:" <> text))
   }
 }
 

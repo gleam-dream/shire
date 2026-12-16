@@ -27,8 +27,7 @@
 
 import canton.{type Effect}
 import canton/contract.{
-  type Inbox, type Name, type Reply, type Topic, type Uncertain, Answered,
-  PassedOver, Refused,
+  type Inbox, type Name, type Reply, type Topic, Answered, PassedOver, Refused,
 }
 import canton/storage.{type Storage}
 import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
@@ -145,8 +144,8 @@ pub type Signal {
   CreditCame(asked: credit.Command, came: Reply(Nil, credit.Refusal))
   PaymentCame(asked: payment.Command, came: Reply(Nil, payment.Refusal))
   HoldEnded(part: Part, why: String)
-  Recommended(came: Result(Recommendation, Uncertain))
-  IssueCame(issue: Issue, came: Result(outside.Issued, Uncertain))
+  Recommended(came: Result(Recommendation, String))
+  IssueCame(issue: Issue, came: Result(outside.Issued, String))
   /// A wait's deadline, named after its stage.
   Late(stage: String)
   /// The pause before the next try of an uncertain issue is over.
@@ -403,7 +402,7 @@ pub fn react(
             "the model advises against",
             at,
           )
-        Error(contract.Uncertain(reason)) ->
+        Error(reason) ->
           approving(order, number, None, "no recommendation: " <> reason, at)
       }
     Deciding(order, number), Late(stage: "model") ->
@@ -507,7 +506,7 @@ pub fn react(
             at,
             [],
           )
-        True, Error(contract.Uncertain(reason)), True ->
+        True, Error(reason), True ->
           uncertain(order, number, attempt, try, waits, reason, at)
         // An uncertain answer of an earlier try: the current one answers.
         True, Error(_), False -> Stay([])
@@ -794,12 +793,13 @@ pub fn definition(
 /// A call's result as these rules read it: a person's skip of the call
 /// leaves its outcome unknown.
 fn result_of(
-  came: contract.Reply(output, contract.Uncertain),
-) -> Result(output, contract.Uncertain) {
+  came: contract.Reply(output, contract.NotDone(Nil)),
+) -> Result(output, String) {
   case came {
     contract.Answered(output) -> Ok(output)
-    contract.Refused(uncertain) -> Error(uncertain)
+    contract.Refused(contract.Uncertain(reason)) -> Error(reason)
+    contract.Refused(contract.Failed(Nil)) -> Error("failed")
     contract.PassedOver(by:, because:) ->
-      Error(contract.Uncertain("passed over by " <> by <> ": " <> because))
+      Error("passed over by " <> by <> ": " <> because)
   }
 }

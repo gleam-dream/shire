@@ -79,7 +79,7 @@ fn world() -> World {
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       process.send(mailed, text)
-      Ok("receipt:" <> text)
+      system.Finished(Ok("receipt:" <> text))
     })
   let assert Ok(started) = system.start(plan, on: wrapped)
   let started = simulation.calls(started, faulty)

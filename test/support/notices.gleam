@@ -11,8 +11,8 @@
 
 import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{
-  type Codec, type Inbox, type Outside, type Reply, Answered, Codec, DecodeError,
-  Refused, Uncertain,
+  type Codec, type Inbox, type NotDone, type Outside, type Reply, Answered,
+  Codec, DecodeError, Failed, Refused, Uncertain,
 }
 import canton/storage.{type Storage}
 import gleam/string
@@ -25,6 +25,8 @@ pub type State {
   Sending(text: String)
   Sent(receipt: String)
   Unsure(reason: String)
+  /// The mailer certainly did not send it, for this reason.
+  Bounced(reason: String)
   /// A person passed the call over: nobody will send it.
   Dropped(by: String, because: String)
 }
@@ -37,13 +39,14 @@ pub type Command {
 
 /// The mailer's result.
 pub type Signal {
-  Delivered(came: Reply(String, contract.Uncertain))
+  Delivered(came: Reply(String, NotDone(String)))
 }
 
 pub type Change {
   Requested(text: String)
   Receipted(receipt: String)
   NotKnown(reason: String)
+  Failing(reason: String)
   PassedOver(by: String, because: String)
 }
 
@@ -53,16 +56,18 @@ pub type Refusal {
 
 /// The mailer: it takes a text and gives back a receipt. This release
 /// cannot read the input "unreadable".
-pub fn mailer() -> Outside(String, String) {
+pub fn mailer() -> Outside(String, String, String) {
   mailer_reading(fn(text) { text != "unreadable" })
 }
 
 /// The mailer as a later release reads it: every input.
-pub fn later_mailer() -> Outside(String, String) {
+pub fn later_mailer() -> Outside(String, String, String) {
   mailer_reading(fn(_) { True })
 }
 
-fn mailer_reading(reads: fn(String) -> Bool) -> Outside(String, String) {
+fn mailer_reading(
+  reads: fn(String) -> Bool,
+) -> Outside(String, String, String) {
   contract.outside(
     called: "mailer",
     input: Codec(encode: fn(text) { text }, decode: fn(text) {
@@ -74,6 +79,7 @@ fn mailer_reading(reads: fn(String) -> Bool) -> Outside(String, String) {
     output: codecs.text(),
     patience: patience(),
   )
+  |> contract.failing(with: codecs.text())
 }
 
 /// How long one call of the mailer may take.
@@ -129,6 +135,7 @@ pub fn signals() -> Codec(Signal) {
       case signal {
         Delivered(Answered(receipt)) -> "ok|" <> receipt
         Delivered(Refused(Uncertain(reason))) -> "unsure|" <> reason
+        Delivered(Refused(Failed(reason))) -> "failed|" <> reason
         Delivered(contract.PassedOver(by, because)) ->
           "passed|" <> by <> "|" <> because
       }
@@ -138,6 +145,8 @@ pub fn signals() -> Codec(Signal) {
         ["ok", ..rest] -> Ok(Delivered(Answered(string.join(rest, "|"))))
         ["unsure", ..rest] ->
           Ok(Delivered(Refused(Uncertain(string.join(rest, "|")))))
+        ["failed", ..rest] ->
+          Ok(Delivered(Refused(Failed(string.join(rest, "|")))))
         ["passed", by, ..rest] ->
           Ok(Delivered(contract.PassedOver(by, string.join(rest, "|"))))
         _ -> Error(DecodeError("not a signal: " <> text))
@@ -183,6 +192,7 @@ pub fn react(
     Refused(Uncertain(_)), Sending("again:" <> text) ->
       Reaction([Requested(text)], [canton.call(mailer(), text)])
     Refused(Uncertain(reason)), Sending(..) -> Reaction([NotKnown(reason)], [])
+    Refused(Failed(reason)), Sending(..) -> Reaction([Failing(reason)], [])
     _, _ -> Reaction([], [])
   }
 }
@@ -192,6 +202,7 @@ pub fn evolve(_state: State, change: Change) -> State {
     Requested(text) -> Sending(text)
     Receipted(receipt) -> Sent(receipt)
     NotKnown(reason) -> Unsure(reason)
+    Failing(reason) -> Bounced(reason)
     PassedOver(by, because) -> Dropped(by, because)
   }
 }
@@ -216,7 +227,7 @@ pub fn later(
 
 fn hearing(
   storage: Storage(State, Command, Change),
-  mailer: Outside(String, String),
+  mailer: Outside(String, String, String),
 ) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),

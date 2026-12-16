@@ -121,7 +121,7 @@ fn world(rig: Rig) -> World {
     system.add(plan, notices.definition(rig.storage(rig, notices.initial())))
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
-      Ok("receipt:" <> text)
+      system.Finished(Ok("receipt:" <> text))
     })
   let options =
     system.Options(

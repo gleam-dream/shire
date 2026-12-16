@@ -30,8 +30,8 @@ import canton/backend.{
   type Backend, type Due, type Failure, type Reading, Reading,
 }
 import canton/contract.{
-  type Codec, type Envelope, type Id, type Name, type Outside, type Partition,
-  type Position, type Reply, type Topic, type Uncertain, Envelope,
+  type Codec, type Envelope, type Id, type Name, type NotDone, type Outside,
+  type Partition, type Position, type Reply, type Topic, Envelope,
 }
 import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
@@ -180,14 +180,20 @@ pub opaque type System(origin) {
   )
 }
 
-/// One performance of an outside call: the outside's output as written,
-/// or the call's uncertainty.
-type Performed =
-  Result(String, Uncertain)
+/// What a performer did with a call it was given.
+pub type Performed(output, failure) {
+  /// Finished it now: its output, or why it did not come to one.
+  Finished(Result(output, NotDone(failure)))
+}
+
+/// One performance of an outside call, with the outside's types erased to
+/// the text its codecs write.
+type Performance =
+  Performed(String, String)
 
 /// What an outside call is performed through.
 type Around =
-  fn(String, LineId, fn() -> Performed) -> Performed
+  fn(String, LineId, fn() -> Performance) -> Performance
 
 /// Who performs the calls of one outside system, with the outside's types
 /// erased to the text its codecs write.
@@ -200,7 +206,7 @@ type Performer {
     /// or why this copy cannot read it. A performance never crashes: a
     /// crash of what performs it, or of the output's codec, is the call's
     /// uncertainty.
-    read: fn(String) -> Result(fn(Id) -> Performed, NotWritten),
+    read: fn(String) -> Result(fn(Id) -> Performance, NotWritten),
   )
 }
 
@@ -220,13 +226,16 @@ type Performer {
 /// context whose call is safe to repeat makes a new call.
 pub fn performs(
   plan: Plan(origin),
-  outside: Outside(input, output),
-  with perform: fn(Id, input) -> Result(output, Uncertain),
+  outside: Outside(input, output, failure),
+  with perform: fn(Id, input) -> Performed(output, failure),
 ) -> Plan(origin) {
   let inputs = contract.outside_input(outside)
   let outputs = contract.outside_output(outside)
+  let failures = contract.outside_failures(outside)
   let crashed = fn(reason) {
-    Error(contract.Uncertain("what performs the call crashed: " <> reason))
+    Finished(
+      Error(contract.Uncertain("what performs the call crashed: " <> reason)),
+    )
   }
   let performer =
     Performer(
@@ -240,11 +249,17 @@ pub fn performs(
             Ok(fn(id) {
               case rescue(fn() { perform(id, input) }) {
                 Error(reason) -> crashed(reason)
-                Ok(Error(uncertain)) -> Error(uncertain)
-                Ok(Ok(output)) ->
+                Ok(Finished(Error(contract.Uncertain(reason)))) ->
+                  Finished(Error(contract.Uncertain(reason)))
+                Ok(Finished(Error(contract.Failed(failure)))) ->
+                  case rescue(fn() { failures.encode(failure) }) {
+                    Error(reason) -> crashed(reason)
+                    Ok(written) -> Finished(Error(contract.Failed(written)))
+                  }
+                Ok(Finished(Ok(output))) ->
                   case rescue(fn() { outputs.encode(output) }) {
                     Error(reason) -> crashed(reason)
-                    Ok(written) -> Ok(written)
+                    Ok(written) -> Finished(Ok(written))
                   }
               }
             })
@@ -1214,7 +1229,7 @@ pub type Done {
   /// wrote it) was dropped: another result of the call was stored first,
   /// as uncertain once its patience lapsed, or by a person's skip. The
   /// context hears the result stored; what the outside did stands.
-  Dropped(came: Result(String, Uncertain))
+  Dropped(came: Result(String, NotDone(String)))
 }
 
 /// The store did not answer a read or a write of the system's own
@@ -1889,27 +1904,36 @@ fn call_outside(
             Error(failure) -> Error(store_failed(failure))
             Ok(backend.NotBegun) -> Error(Stale)
             Ok(backend.Lapsed) ->
-              Error(stored(store(contract.Refused(lapsed)), None))
+              Error(stored(
+                store(reply_of(Error(contract.Uncertain(lapsed)))),
+                None,
+              ))
             Ok(backend.Began) -> {
-              let came =
+              let came = case
                 rescue(fn() {
                   system.around(outside, call, fn() { performance(id) })
                 })
-                |> result.map_error(fn(reason) {
-                  contract.Uncertain(
+              {
+                Ok(Finished(came)) -> came
+                Error(reason) ->
+                  Error(contract.Uncertain(
                     "what performs the call crashed: " <> reason,
-                  )
-                })
-                |> result.flatten
-              let reply = case came {
-                Ok(output) -> contract.Answered(output)
-                Error(contract.Uncertain(reason)) -> contract.Refused(reason)
+                  ))
               }
-              Error(stored(store(reply), Some(came)))
+              Error(stored(store(reply_of(came)), Some(came)))
             }
           }
         }
       }
+  }
+}
+
+/// A call's result as its answer line keeps it: the output answered, or
+/// why it did not come to one refused.
+fn reply_of(came: Result(String, NotDone(String))) -> Reply(String, String) {
+  case came {
+    Ok(output) -> contract.Answered(output)
+    Error(not_done) -> contract.Refused(contract.not_done_text(not_done))
   }
 }
 
@@ -1919,7 +1943,10 @@ const lapsed = "the call's patience lapsed with no result stored"
 /// What storing a call's result did: settled, or, when another result was
 /// stored first, the performance's own answer dropped (`came`, if this
 /// copy performed it), or the store failed and nothing was stored.
-fn stored(ran: turn.Run(Nil, String), came: Option(Performed)) -> Done {
+fn stored(
+  ran: turn.Run(Nil, String),
+  came: Option(Result(String, NotDone(String))),
+) -> Done {
   case ran, came {
     turn.Ran(Applied(_), _), _ -> Settled
     turn.Moot, Some(came) -> Dropped(came)
@@ -2449,8 +2476,8 @@ pub fn address(
 @internal
 pub fn around_calls(
   system: System(origin),
-  around: fn(String, LineId, fn() -> Result(String, Uncertain)) ->
-    Result(String, Uncertain),
+  around: fn(String, LineId, fn() -> Performed(String, String)) ->
+    Performed(String, String),
 ) -> System(origin) {
   let before = system.around
   System(..system, around: fn(outside, call, perform) {

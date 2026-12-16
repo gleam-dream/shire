@@ -22,8 +22,8 @@
 //// timers.
 
 import canton/contract.{
-  type Codec, type Envelope, type Inbox, type Name, type Outside, type Partition,
-  type Reply, type Topic, type Uncertain, Envelope, Uncertain,
+  type Codec, type Envelope, type Inbox, type Name, type NotDone, type Outside,
+  type Partition, type Reply, type Topic, Envelope,
 }
 import canton/internal/effect
 import canton/internal/rules
@@ -144,7 +144,10 @@ pub fn disarm(signal: signal) -> Effect(signal) {
 /// Call the outside. Its result comes back as the signal this context
 /// declared for that outside (`on_result`): a turn that calls an outside it
 /// declared no hearing for is a defect of the rules, and writes nothing.
-pub fn call(outside: Outside(input, output), input: input) -> Effect(signal) {
+pub fn call(
+  outside: Outside(input, output, failure),
+  input: input,
+) -> Effect(signal) {
   Effect(effect.Call(
     outside: contract.outside_called(outside),
     body: contract.outside_input(outside).encode(input),
@@ -475,16 +478,18 @@ pub fn on_answer(
 
 /// The result of a call of `outside`, as this context's own signal, heard
 /// as the answer to an ask is: the partition that called, what it called
-/// with, and what came back: the output (`Answered`), the outside's
-/// uncertainty (`Refused`), which the rules decide the meaning of, or that
-/// a person passed the call over (`PassedOver`). The result is stored
-/// before it is delivered, so a retry delivers the same result without
-/// calling again. The signal runs in the partition that called. Declaring
-/// it is what lets this context call `outside`, and a system starts only if
-/// someone performs it (`system.performs`).
+/// with, and what came back: the output (`Answered`); or that it did not
+/// come to its output (`Refused`): the outside's own typed failure, when
+/// it certainly did not perform the call, or its uncertainty, which the
+/// rules decide the meaning of; or that a person passed the call over
+/// (`PassedOver`). The result is stored before it is delivered, so a retry
+/// delivers the same result without calling again. The signal runs in the
+/// partition that called. Declaring it is what lets this context call
+/// `outside`, and a system starts only if someone performs it
+/// (`system.performs`).
 pub fn on_result(
-  outside: Outside(input, output),
-  as_signal: fn(Partition, input, Reply(output, Uncertain)) -> signal,
+  outside: Outside(input, output, failure),
+  as_signal: fn(Partition, input, Reply(output, NotDone(failure))) -> signal,
 ) -> Hearing(signal) {
   Hearing(
     rules.OnResult(
@@ -495,7 +500,17 @@ pub fn on_result(
           contract.Answered(output) ->
             contract.outside_output(outside).decode(output)
             |> result.map(contract.Answered)
-          contract.Refused(reason) -> Ok(contract.Refused(Uncertain(reason)))
+          contract.Refused(text) ->
+            case contract.not_done_from_text(text) {
+              Ok(contract.Uncertain(reason)) ->
+                Ok(contract.Refused(contract.Uncertain(reason)))
+              Ok(contract.Failed(failure)) ->
+                contract.outside_failures(outside).decode(failure)
+                |> result.map(fn(failure) {
+                  contract.Refused(contract.Failed(failure))
+                })
+              Error(error) -> Error(error)
+            }
           contract.PassedOver(by:, because:) ->
             Ok(contract.PassedOver(by:, because:))
         })

@@ -398,56 +398,107 @@ pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
 }
 
 /// A system outside the library that a context calls with an `input` and
-/// that gives back an `output`, and how long one call of it may take.
-pub opaque type Outside(input, output) {
+/// that gives back an `output`, or fails, certainly not having performed
+/// the call, for a reason of type `failure`; and how long one call of it
+/// may take.
+pub opaque type Outside(input, output, failure) {
   Outside(
     called: String,
     input: Codec(input),
     output: Codec(output),
+    failures: Codec(failure),
     patience: Duration,
   )
 }
 
 /// The outside system `called`, taking inputs written with `input` and
 /// giving outputs written with `output`, one call of which may take as
-/// long as `patience`. A call is performed at most once: no other copy
-/// takes it while its patience runs, and a call that has no result when
-/// its patience lapses has an uncertain one (`Uncertain`).
+/// long as `patience`, from the moment it is begun until its result is
+/// stored. A call is performed at most once: no other copy takes it while
+/// its patience runs, and a call that has no result when its patience
+/// lapses has an uncertain one (`Uncertain`). It fails with `Nil` until
+/// `failing` gives it a type of failures.
 pub fn outside(
   called called: String,
   input input: Codec(input),
   output output: Codec(output),
   patience patience: Duration,
-) -> Outside(input, output) {
-  Outside(called:, input:, output:, patience:)
+) -> Outside(input, output, Nil) {
+  Outside(called:, input:, output:, failures: nothing(), patience:)
+}
+
+/// The same outside, failing with reasons written with `with`: what it
+/// says when it certainly did not perform a call.
+pub fn failing(
+  outside: Outside(input, output, Nil),
+  with failures: Codec(failure),
+) -> Outside(input, output, failure) {
+  let Outside(called:, input:, output:, patience:, ..) = outside
+  Outside(called:, input:, output:, failures:, patience:)
 }
 
 /// Internal: what an outside system is called.
 @internal
-pub fn outside_called(outside: Outside(input, output)) -> String {
+pub fn outside_called(outside: Outside(input, output, failure)) -> String {
   outside.called
 }
 
 /// Internal: how long one call of an outside system may take.
 @internal
-pub fn outside_patience(outside: Outside(input, output)) -> Duration {
+pub fn outside_patience(outside: Outside(input, output, failure)) -> Duration {
   outside.patience
 }
 
 /// The codec of an outside system's input: what a call's line is written
 /// with.
-pub fn outside_input(outside: Outside(input, output)) -> Codec(input) {
+pub fn outside_input(outside: Outside(input, output, failure)) -> Codec(input) {
   outside.input
 }
 
 /// The codec of an outside system's output: what its result is read with.
-pub fn outside_output(outside: Outside(input, output)) -> Codec(output) {
+pub fn outside_output(
+  outside: Outside(input, output, failure),
+) -> Codec(output) {
   outside.output
 }
 
-/// An outside call whose result is not known: it may or may not have
-/// happened. The outside said so, or what performed it crashed, or its
-/// patience lapsed with no result stored.
-pub type Uncertain {
+/// The codec of an outside system's failures.
+pub fn outside_failures(
+  outside: Outside(input, output, failure),
+) -> Codec(failure) {
+  outside.failures
+}
+
+/// Why a call did not come to its output.
+pub type NotDone(failure) {
+  /// The outside certainly did not perform it, for this reason. Only the
+  /// outside can say so: the library never knows that a call was not
+  /// performed.
+  Failed(failure)
+  /// Not known whether it was performed: the outside said so, or what
+  /// performed it crashed, or its patience lapsed with no result stored.
   Uncertain(reason: String)
+}
+
+/// Internal: a call's result that did not come to its output, as one text
+/// kept with the call's answer: a failure as its codec wrote it, or an
+/// uncertainty with its reason.
+@internal
+pub fn not_done_text(not_done: NotDone(String)) -> String {
+  case not_done {
+    Failed(failure) -> "failed:" <> failure
+    Uncertain(reason) -> "uncertain:" <> reason
+  }
+}
+
+/// Internal: the text `not_done_text` wrote, read back.
+@internal
+pub fn not_done_from_text(
+  text: String,
+) -> Result(NotDone(String), DecodeError) {
+  case text {
+    "failed:" <> failure -> Ok(Failed(failure))
+    "uncertain:" <> reason -> Ok(Uncertain(reason))
+    _ -> Error(DecodeError("not a call that did not come to its output"))
+  }
 }

@@ -237,7 +237,9 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
     )
   let #(plan, _) = system.plan(origins: origin.codec()) |> system.add(twice)
   let plan =
-    system.performs(plan, notices.mailer(), with: fn(_id, text) { Ok(text) })
+    system.performs(plan, notices.mailer(), with: fn(_id, text) {
+      system.Finished(Ok(text))
+    })
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
       HeardTwice(listener: name("notices"), heard: Results(outside: "mailer")),

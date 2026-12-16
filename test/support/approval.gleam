@@ -10,10 +10,11 @@
 
 import canton
 import canton/contract.{
-  type Codec, type Inbox, type Outside, type Topic, type Uncertain, Codec,
-  DecodeError, Uncertain,
+  type Codec, type Inbox, type NotDone, type Outside, type Topic, Codec,
+  DecodeError, Failed, Uncertain,
 }
 import canton/storage.{type Storage}
+import canton/system
 import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import gleam/int
 import gleam/string
@@ -40,7 +41,7 @@ pub type Command {
 
 pub type Signal {
   /// What the model said: "approve", or anything else.
-  Modelled(came: Result(String, Uncertain))
+  Modelled(came: Result(String, NotDone(Nil)))
   /// The model's deadline.
   ModelLate
   /// The person's deadline.
@@ -64,7 +65,7 @@ pub fn person_time() -> Duration {
 
 // The contract.
 
-pub fn model() -> Outside(String, String) {
+pub fn model() -> Outside(String, String, Nil) {
   contract.outside(
     called: "model",
     input: codecs.text(),
@@ -118,6 +119,7 @@ pub fn signals() -> Codec(Signal) {
         Modelled(Ok(said)) -> join(["modelled", "ok", said])
         Modelled(Error(Uncertain(reason))) ->
           join(["modelled", "unsure", reason])
+        Modelled(Error(Failed(Nil))) -> join(["modelled", "failed"])
         ModelLate -> "model-late"
         Overdue -> "overdue"
       }
@@ -126,6 +128,7 @@ pub fn signals() -> Codec(Signal) {
       case string.split(text, "|") {
         ["modelled", "ok", said] -> Ok(Modelled(Ok(said)))
         ["modelled", "unsure", reason] -> Ok(Modelled(Error(Uncertain(reason))))
+        ["modelled", "failed"] -> Ok(Modelled(Error(Failed(Nil))))
         ["model-late"] -> Ok(ModelLate)
         ["overdue"] -> Ok(Overdue)
         _ -> Error(DecodeError("not a signal: " <> text))
@@ -257,19 +260,20 @@ pub fn definition(
 pub fn model_says(
   _id: contract.Id,
   subject: String,
-) -> Result(String, Uncertain) {
+) -> system.Performed(String, Nil) {
   case subject {
-    "unsure" -> Error(Uncertain("no reply"))
-    "fine" -> Ok("approve")
-    other -> Ok("doubt:" <> int.to_string(string.length(other)))
+    "unsure" -> system.Finished(Error(Uncertain("no reply")))
+    "fine" -> system.Finished(Ok("approve"))
+    other ->
+      system.Finished(Ok("doubt:" <> int.to_string(string.length(other))))
   }
 }
 
 /// A call's result as these rules read it: a person's skip of the call
 /// leaves its outcome unknown.
 fn result_of(
-  came: contract.Reply(output, contract.Uncertain),
-) -> Result(output, contract.Uncertain) {
+  came: contract.Reply(output, NotDone(Nil)),
+) -> Result(output, NotDone(Nil)) {
   case came {
     contract.Answered(output) -> Ok(output)
     contract.Refused(uncertain) -> Error(uncertain)

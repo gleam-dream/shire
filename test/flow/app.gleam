@@ -179,7 +179,7 @@ pub fn plan_issuing(
   with_points: Bool,
   hold_for: Duration,
   issuer: fn(contract.Id, outside.Issue) ->
-    Result(outside.Issued, contract.Uncertain),
+    system.Performed(outside.Issued, Nil),
 ) -> #(Plan(Origin), Handles) {
   let #(plan, orders) =
     system.plan(origins: origin.codec())

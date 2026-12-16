@@ -102,7 +102,9 @@ fn call_trips(pool) -> Nil {
       )),
     )
   let plan =
-    system.performs(plan, notices.mailer(), with: fn(_id, text) { Ok(text) })
+    system.performs(plan, notices.mailer(), with: fn(_id, text) {
+      system.Finished(Ok(text))
+    })
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(sending) = system.get(started, handle)
   numbers(100)
