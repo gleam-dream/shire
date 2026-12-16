@@ -1,6 +1,6 @@
 //// Rough numbers for the Postgres backend, on the test database: round
-//// trips per trivial turn, per repeated command and per turn that arms a
-//// timer; and turns per second for a trivial turn (a counter's increment,
+//// trips per trivial turn, per repeated command, per turn that arms a
+//// timer and per outside call performed; and turns per second for a trivial turn (a counter's increment,
 //// kept as a document) on one partition and on 50, with a pool of 10,
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
 //// canton_bench` while the test database runs.
@@ -17,6 +17,7 @@ import gleam/list
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
+import support/notices
 import support/origin
 import support/rig
 
@@ -26,6 +27,7 @@ pub fn main() -> Nil {
   let assert Ok(_) = rig.database()
   let pool = rig.pool(user: "canton", size: 10)
   round_trips(pool)
+  call_trips(pool)
   list.each([#(1, 10), #(50, 10), #(50, 50)], fn(shape) {
     let #(partitions, processes) = shape
     let per_second = run(pool, partitions, processes)
@@ -75,6 +77,56 @@ fn round_trips(pool) -> Nil {
   io.println(
     "round trips per turn that arms a timer: "
     <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
+  )
+}
+
+/// Round trips per outside call performed, counted by a proxy in front of
+/// a pool of one: from the call offered (`pending` already took it) to its
+/// result stored, the outside answering at once.
+fn call_trips(pool) -> Nil {
+  let schema = rig.fresh_schema("bench")
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let #(port, proxy) = proxy_start(rig.port())
+  let through = rig.pool_on(port, user: "canton", size: 1)
+  let assert Ok(backend) =
+    postgres.backend(
+      [postgres.store(contract.name("notices"), through, schema)],
+      fn() { timestamp.from_unix_seconds(0) },
+    )
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> system.add(
+      notices.definition(postgres.document(
+        codec: rig.term(),
+        initial: notices.initial(),
+      )),
+    )
+  let plan =
+    system.performs(plan, notices.mailer(), with: fn(_id, text) { Ok(text) })
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(sending) = system.get(started, handle)
+  numbers(100)
+  |> list.each(fn(i) {
+    let notice = "n" <> int.to_string(i)
+    let assert Applied(Nil) =
+      system.send(
+        sending,
+        contract.id(notice),
+        origin.a_test(),
+        notices.Send(notice, "hello"),
+      )
+  })
+  let assert Ok(calls) = system.pending(started, at_most: 1000)
+  let before = proxy_sent(proxy)
+  list.each(calls, fn(call) {
+    let assert system.Settled = system.perform(started, call)
+  })
+  io.println(
+    "round trips per outside call performed and its result stored: "
+    <> float.to_string(
+      int.to_float(proxy_sent(proxy) - before)
+      /. int.to_float(list.length(calls)),
+    ),
   )
 }
 
