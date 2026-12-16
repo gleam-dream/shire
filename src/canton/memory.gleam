@@ -1469,14 +1469,25 @@ fn calls_of(state: State, context: Name) -> List(#(LineId, Calling)) {
 
 fn spend_timer(state: State, timer: TimerId) -> State {
   let key = #(timer.of, timer.partition)
-  let before = kept(state, key)
-  let #(timers, schedules) =
-    spend(before.timers, state.schedules, key, timer.signal, timer.generation)
-  State(
-    ..state,
-    kept: dict.insert(state.kept, key, Kept(..before, timers:)),
-    schedules:,
-  )
+  case dict.get(state.kept, key) {
+    // A partition that holds nothing has no timer to spend.
+    Error(Nil) -> state
+    Ok(before) -> {
+      let #(timers, schedules) =
+        spend(
+          before.timers,
+          state.schedules,
+          key,
+          timer.signal,
+          timer.generation,
+        )
+      State(
+        ..state,
+        kept: dict.insert(state.kept, key, Kept(..before, timers:)),
+        schedules:,
+      )
+    }
+  }
 }
 
 /// The lines given, each in its chain, written after the partition's

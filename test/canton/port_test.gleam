@@ -879,6 +879,16 @@ pub fn a_begun_call_is_tried_again_only_once_its_patience_lapses_test() {
   assert calls_offered(backend, claim_at("one", lapsed)) == []
 }
 
+pub fn passing_over_a_timer_never_armed_writes_no_partition_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let k = Fire(TimerId(tabs(), contract.partition("t9"), "k", 1))
+  let skipped = Track(1, 1, None, None, work.Skipped("ana", "why", start()))
+  let assert Ok(Nil) = backend.pass_over(k, skipped, None)
+  assert backend.track(k) == Ok(Some(skipped))
+  assert backend.contents(tabs(), None) == Ok([])
+}
+
 pub fn contents_are_every_partitions_lines_and_timers_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
