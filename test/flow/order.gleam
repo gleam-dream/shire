@@ -1,9 +1,10 @@
 //// The reference flow's order, a workflow (one partition per order).
 ////
 //// Before the commitment, orchestrated: it asks for a number, a credit
-//// hold and a payment hold at once, and waits for all three answers. A
-//// part refused releases the rest and ends the order refused, naming the
-//// part; a hold that ended meanwhile lapses it once the answers are in.
+//// hold and a payment hold at once, and waits for all three answers. The
+//// first part refused ends the order refused, naming the part, and a hold
+//// that ends meanwhile lapses it; either way every part is let go, and a
+//// number or hold granted after the end is let go when its answer comes.
 //// Then a decision point: the model recommends; the policy proceeds at or
 //// below 100 when the model approves, or asks a person (who approves what
 //// was recommended, approves anyway, or declines). A hold that ends before
@@ -54,13 +55,6 @@ pub type Part {
   PaymentPart
 }
 
-/// What came back from one part asked for a hold.
-pub type Got(a) {
-  Asked
-  Got(value: a)
-  Denied(reason: String)
-}
-
 pub type Outcome {
   Issued(number: Int)
   RefusedBy(part: String, reason: String)
@@ -72,13 +66,8 @@ pub type Outcome {
 
 pub type State {
   New
-  Holding(
-    order: Order,
-    number: Got(Int),
-    credit: Got(Nil),
-    payment: Got(Nil),
-    lapse: Option(String),
-  )
+  /// Asked for the three parts; what each granted so far.
+  Holding(order: Order, number: Option(Int), credit: Bool, payment: Bool)
   /// The model was asked.
   Deciding(order: Order, number: Int)
   /// A person decides.
@@ -272,7 +261,7 @@ pub fn step(
           let order =
             Order(id, series, customer, amount, duration.minutes(minutes))
           Ok(
-            wait(Holding(order, Asked, Asked, Asked, None), [
+            wait(Holding(order, None, False, False), [
               canton.ask(numbers.inbox(), numbers.Take(series, id)),
               canton.ask(credit.inbox(), credit.Place(customer, id, amount)),
               canton.ask(payment.inbox(), payment.Place(customer, id, amount)),
@@ -283,34 +272,40 @@ pub fn step(
     New, _ -> Error(NotNow)
     _, Open(..) -> Error(AlreadyOpen)
 
-    // Before the verdict: the holds.
-    Holding(..) as holding, NumberCame(asked: numbers.Take(..), came:, ..) ->
-      gathered(
-        Holding(..holding, number: case came {
-          Answered(numbers.Number(n)) -> Got(n)
-          Answered(numbers.Done) -> Denied("no number answered")
-          Refused(numbers.NoNumberHeld) -> Denied("no number held")
-          PassedOver(by:, because:) -> Denied(passed_over(by, because))
-        }),
-      )
-    Holding(..) as holding, CreditCame(asked: credit.Place(..), came:, ..) ->
-      gathered(
-        Holding(..holding, credit: case came {
-          Answered(Nil) -> Got(Nil)
-          Refused(refusal) -> Denied(credit.describe(refusal))
-          PassedOver(by:, because:) -> Denied(passed_over(by, because))
-        }),
-      )
-    Holding(..) as holding, PaymentCame(asked: payment.Place(..), came:, ..) ->
-      gathered(
-        Holding(..holding, payment: case came {
-          Answered(Nil) -> Got(Nil)
-          Refused(refusal) -> Denied(payment.describe(refusal))
-          PassedOver(by:, because:) -> Denied(passed_over(by, because))
-        }),
-      )
-    Holding(lapse: None, ..) as holding, HoldEnded(why:, ..) ->
-      Ok(wait(Holding(..holding, lapse: Some(why)), []))
+    // Before the verdict: the holds. The first refusal or lapse ends it.
+    Holding(order:, ..) as holding,
+      NumberCame(asked: numbers.Take(..), came:, ..)
+    ->
+      case came {
+        Answered(numbers.Number(n)) ->
+          gathered(Holding(..holding, number: Some(n)))
+        Answered(numbers.Done) ->
+          refused(order, "numbers", "no number answered")
+        Refused(numbers.NoNumberHeld) ->
+          refused(order, "numbers", "no number held")
+        PassedOver(by:, because:) ->
+          refused(order, "numbers", passed_over(by, because))
+      }
+    Holding(order:, ..) as holding,
+      CreditCame(asked: credit.Place(..), came:, ..)
+    ->
+      case came {
+        Answered(Nil) -> gathered(Holding(..holding, credit: True))
+        Refused(refusal) -> refused(order, "credit", credit.describe(refusal))
+        PassedOver(by:, because:) ->
+          refused(order, "credit", passed_over(by, because))
+      }
+    Holding(order:, ..) as holding,
+      PaymentCame(asked: payment.Place(..), came:, ..)
+    ->
+      case came {
+        Answered(Nil) -> gathered(Holding(..holding, payment: True))
+        Refused(refusal) -> refused(order, "payment", payment.describe(refusal))
+        PassedOver(by:, because:) ->
+          refused(order, "payment", passed_over(by, because))
+      }
+    Holding(order:, ..), HoldEnded(why:, ..) ->
+      done(Lapsed(why, opened: False), release(order))
 
     // The decision point.
     Deciding(order, number), Recommended(came:, ..) ->
@@ -488,14 +483,20 @@ pub fn step(
 }
 
 /// Once the order is done: what arrives late (an answer, a result, a hold
-/// ending, a deadline) is taken with nothing to do; an open or a person's
-/// word is refused.
+/// ending, a deadline) is taken with nothing to do, but a number or a hold
+/// granted after the end is let go; an open or a person's word is refused.
 pub fn after(
   _state: State,
   command: Command,
 ) -> Result(List(Effect(Command)), Refusal) {
   case command {
     Open(..) -> Error(AlreadyOpen)
+    NumberCame(asked: numbers.Take(series, order), came: Answered(_), ..) ->
+      Ok([canton.tell(numbers.inbox(), numbers.Free(series, order))])
+    CreditCame(asked: credit.Place(customer, order, _), came: Answered(_), ..) ->
+      Ok([canton.tell(credit.inbox(), credit.Release(customer, order))])
+    PaymentCame(asked: payment.Place(customer, order, _), came: Answered(_), ..) ->
+      Ok([canton.tell(payment.inbox(), payment.Release(customer, order))])
     Approve(..)
     | ApproveAnyway(..)
     | Decline(..)
@@ -522,31 +523,22 @@ fn passed_over(by: String, because: String) -> String {
   "passed over by " <> by <> ": " <> because
 }
 
-/// All three answers in: refused, lapsed, or on to the decision.
+/// A part refused: the order ends refused, naming it, and every part is
+/// let go.
+fn refused(order: Order, part: String, reason: String) {
+  done(RefusedBy(part, reason), release(order))
+}
+
+/// All three granted: on to the decision; until then, it waits on.
 fn gathered(holding: State) -> Result(Next(State, Command), Refusal) {
   case holding {
-    Holding(order, number, credit, payment, lapse) ->
-      case number, credit, payment, lapse {
-        Asked, _, _, _ | _, Asked, _, _ | _, _, Asked, _ ->
-          Ok(wait(holding, []))
-        Denied(reason), _, _, _ ->
-          done(RefusedBy("numbers", reason), release(order))
-        _, Denied(reason), _, _ ->
-          done(RefusedBy("credit", reason), release(order))
-        _, _, Denied(reason), _ ->
-          done(RefusedBy("payment", reason), release(order))
-        _, _, _, Some(why) -> done(Lapsed(why, opened: False), release(order))
-        Got(n), Got(_), Got(_), None ->
-          Ok(
-            wait(Deciding(order, n), [
-              canton.call(
-                outside.model(),
-                outside.Asked(order.id, order.amount),
-              ),
-            ]),
-          )
-      }
-    _ -> stay()
+    Holding(order, Some(n), True, True) ->
+      Ok(
+        wait(Deciding(order, n), [
+          canton.call(outside.model(), outside.Asked(order.id, order.amount)),
+        ]),
+      )
+    _ -> Ok(wait(holding, []))
   }
 }
 

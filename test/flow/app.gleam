@@ -552,11 +552,11 @@ pub fn act(app: App, id: String) -> Act {
     order.Resolving(why:, ..) -> WithAPerson(OnRefusedConfirm, why)
     order.Unsure(why:, ..) -> WithAPerson(OnUncertainIssue, why)
     order.IssueRefusedWait(why:, ..) -> WithAPerson(OnRefusedIssue, why)
-    order.Holding(number:, credit:, payment:, ..) ->
-      InFlight(case number, credit, payment {
-        order.Asked, _, _ -> "numbers"
-        _, order.Asked, _ -> "credit"
-        _, _, _ -> "payment"
+    order.Holding(number:, credit:, ..) ->
+      InFlight(case number, credit {
+        None, _ -> "numbers"
+        _, False -> "credit"
+        _, _ -> "payment"
       })
     order.Deciding(..) -> InFlight("deciding")
     order.Confirming(part:, ..) ->

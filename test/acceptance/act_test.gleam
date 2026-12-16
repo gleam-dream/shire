@@ -238,8 +238,8 @@ pub fn a_hold_expiring_during_the_persons_wait_lapses_the_verdict_test() {
 }
 
 /// Credit does not answer while the other holds run out, and a person was
-/// to decide: when credit is back, the decision lapses before anyone is
-/// asked.
+/// to decide: the decision lapses before anyone is asked, without waiting
+/// for credit, and the hold credit places once it is back is let go.
 pub fn a_receiver_down_past_a_deadline_lapses_the_decision_test() {
   use rig <- rig.each
   let s = app.new(rig)
@@ -248,7 +248,7 @@ pub fn a_receiver_down_past_a_deadline_lapses_the_decision_test() {
   assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
   app.wait(s, hold_runs_out())
-  assert app.act(s, "i1") == InFlight("credit")
+  assert app.act(s, "i1") == Lapsed("a hold expired")
   switch.set(s.tag, "credit", "cu", switch.Up)
   app.wait(s, duration.minutes(1))
   app.wait(s, duration.minutes(1))
