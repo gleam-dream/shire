@@ -11,7 +11,7 @@
 //// run. It works in schemas of its own and drops them at the end; it
 //// stops every copy and proxy it started.
 
-import canton.{Applied, NotWritten, Unknown}
+import canton.{Applied, NotWritten, Owed, Unknown}
 import canton/contract
 import canton/driver
 import canton/memory
@@ -414,6 +414,8 @@ fn insist_limit(s: app.App, customer: String, tries: Int) {
 fn describe(answer) -> String {
   case answer {
     Applied(Nil) -> "applied"
+    // Applied, its answer owed until the order rests.
+    Owed -> "owed"
     Unknown(_) -> "unknown"
     NotWritten(why) -> "not written: " <> string.inspect(why)
     other -> string.inspect(other)
@@ -652,7 +654,9 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
     <> int.to_string(list.length(report.parked))
     <> " parked, "
     <> int.to_string(list.length(report.trying))
-    <> " trying",
+    <> " trying, "
+    <> int.to_string(list.length(report.owed))
+    <> " answers owed",
   )
   list.each(list.take(report.violations, 20), fn(v) {
     say("  violation: " <> string.inspect(v))
@@ -672,7 +676,7 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
       <> ": "
       <> int.to_string(list.length(ones))
       <> case answer {
-        "applied" -> ""
+        "applied" | "owed" -> ""
         _ ->
           " ("
           <> string.join(list.map(list.take(ones, 60), fn(o) { o.id }), " ")
@@ -682,7 +686,9 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
   })
   let visible = fn(id: String) { app.order(s, id) != order.New }
   let applied_lost =
-    list.filter(sent, fn(one) { one.answer == "applied" && !visible(one.id) })
+    list.filter(sent, fn(one) {
+      { one.answer == "applied" || one.answer == "owed" } && !visible(one.id)
+    })
   let not_written_seen =
     list.filter(sent, fn(one) {
       string.starts_with(one.answer, "not written") && visible(one.id)
