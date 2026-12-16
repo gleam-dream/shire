@@ -73,8 +73,6 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
-    /// The version of its inbox.
-    version: Int,
     /// The kind of backend its storage runs on.
     runs_on: String,
     /// The facts it hears, in the order its definition lists them.
@@ -87,9 +85,9 @@ type Member {
     /// of, or `None` if it ignores the fact; `Error` if the fact cannot be
     /// read.
     heard_in: fn(Fact, String) -> Result(Option(Partition), Nil),
-    /// Run a command told or asked of it, of the body given at the inbox
-    /// version given, under the id given, as it arrived.
-    take: fn(On, Id, Int, String, turn.Arrival) -> turn.Run(Nil, String),
+    /// Run a command told or asked of it, of the body given, under the id
+    /// given, as it arrived.
+    take: fn(On, Id, String, turn.Arrival) -> turn.Run(Nil, String),
     /// Run the answer to an ask, or the result of a call, as the command
     /// its hearing makes of it, under the id given: of the message asked
     /// (the ask or the call), the partition that asked, and what came
@@ -102,9 +100,9 @@ type Member {
       Reply(String, String),
       Root,
     ) -> turn.Run(Nil, String),
-    /// The inboxes, each at its version, whose answers it hears, in the
-    /// order its definition lists them.
-    answers: List(#(Name, Int)),
+    /// The inboxes whose answers it hears, in the order its definition
+    /// lists them.
+    answers: List(Name),
     /// The outside systems whose results it hears, in the order its
     /// definition lists them.
     results: List(String),
@@ -125,14 +123,14 @@ fn on(system: System(origin), guard: backend.Guard) -> On {
   On(backend: system.backend, directory: directory(system.members), guard:)
 }
 
-/// The inbox of each member, at its version.
+/// The inbox of each member.
 fn directory(members: List(Member)) -> turn.Directory {
-  list.map(members, fn(member) { #(member.name, member.version) })
+  list.map(members, fn(member) { member.name })
 }
 
-/// A topic a member hears: `owner`'s facts of `kind` at `version`.
+/// A topic a member hears: `owner`'s facts of `kind`.
 type Fact {
-  Fact(owner: Name, kind: String, version: Int)
+  Fact(owner: Name, kind: String)
 }
 
 /// A handle on a context added to a plan, to get it once the system starts.
@@ -305,20 +303,19 @@ pub type Problem {
 
 /// What a context hears from others, as a start-time check names it.
 pub type Heard {
-  /// The facts of `owner`'s topic `kind` at `version` (`canton.on_fact`).
-  Facts(owner: Name, kind: String, version: Int)
-  /// The answers to its asks of `to`'s inbox at `version`
-  /// (`canton.on_answer`).
-  Answers(to: Name, version: Int)
+  /// The facts of `owner`'s topic `kind` (`canton.on_fact`).
+  Facts(owner: Name, kind: String)
+  /// The answers to its asks of `to`'s inbox (`canton.on_answer`).
+  Answers(to: Name)
   /// The results of its calls of the outside `outside`
   /// (`canton.on_result`).
   Results(outside: String)
 }
 
 /// An edge of a plan's graph: `listener` hears `owner`'s facts of the topic
-/// `kind` at `version`.
+/// `kind`.
 pub type Edge {
-  Edge(owner: Name, kind: String, version: Int, listener: Name)
+  Edge(owner: Name, kind: String, listener: Name)
 }
 
 /// Why `get` gave no context.
@@ -345,12 +342,11 @@ pub fn add(
   let heard =
     list.filter_map(canton.definition_hears(definition), fn(hearing) {
       case hearing {
-        OnFact(of:, kind:, version:, ..) -> Ok(Fact(of, kind, version))
+        OnFact(of:, kind:, ..) -> Ok(Fact(of, kind))
         _ -> Error(Nil)
       }
     })
   let rules = canton.definition_rules(definition)
-  let inbox_version = canton.definition_version(definition)
   let hearings = canton.definition_hears(definition)
   // Run a command as decoded from a line, under `id`, as it arrived.
   let run = fn(
@@ -386,16 +382,14 @@ pub fn add(
     Member(
       slot:,
       name:,
-      version: inbox_version,
       runs_on: rules.runs_on,
       heard:,
       hear: fn(on, id, heard, body, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing {
-              OnFact(of:, kind:, version:, as_command:)
-                if Fact(of, kind, version) == heard
-              -> Ok(as_command)
+              OnFact(of:, kind:, as_command:) if Fact(of, kind) == heard ->
+                Ok(as_command)
               _ -> Error(Nil)
             }
           })
@@ -416,9 +410,8 @@ pub fn add(
       heard_in: fn(heard, body) {
         list.find_map(hearings, fn(hearing) {
           case hearing {
-            OnFact(of:, kind:, version:, as_command:)
-              if Fact(of, kind, version) == heard
-            -> Ok(as_command)
+            OnFact(of:, kind:, as_command:) if Fact(of, kind) == heard ->
+              Ok(as_command)
             _ -> Error(Nil)
           }
         })
@@ -433,27 +426,15 @@ pub fn add(
           }
         })
       },
-      take: fn(on, id, version, body, arrival) {
-        case version == inbox_version {
-          False ->
-            unturned(
-              NotWritten(Undecodable(
-                "a line at version "
-                <> int.to_string(version)
-                <> " for an inbox at version "
-                <> int.to_string(inbox_version),
-              )),
-            )
-          True -> run(on, id, fn() { rules.commands.decode(body) }, arrival)
-        }
+      take: fn(on, id, body, arrival) {
+        run(on, id, fn() { rules.commands.decode(body) }, arrival)
       },
       answered: fn(on, id, asked, partition, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing, asked {
-              OnAnswer(to:, version:, as_command:),
-                backend.Ask(to: inbox, version: at, body:, ..)
-                if to == inbox && version == at
+              OnAnswer(to:, as_command:), backend.Ask(to: inbox, body:, ..)
+                if to == inbox
               -> Ok(fn() { as_command(partition, body, came) })
               OnResult(outside:, as_command:),
                 backend.Call(outside: called, body:)
@@ -521,7 +502,7 @@ pub fn edges(plan: Plan(origin)) -> List(Edge) {
   list.reverse(plan.members)
   |> list.flat_map(fn(member) {
     list.map(member.heard, fn(heard) {
-      Edge(heard.owner, heard.kind, heard.version, member.name)
+      Edge(heard.owner, heard.kind, member.name)
     })
   })
 }
@@ -710,9 +691,8 @@ fn problems(members: List(Member)) -> List(Problem) {
     list.flat_map(members, fn(member) {
       list.flatten([
         repeated(member.heard)
-          |> list.map(fn(fact) { Facts(fact.owner, fact.kind, fact.version) }),
-        repeated(member.answers)
-          |> list.map(fn(inbox) { Answers(inbox.0, inbox.1) }),
+          |> list.map(fn(fact) { Facts(fact.owner, fact.kind) }),
+        repeated(member.answers) |> list.map(Answers),
         repeated(member.results) |> list.map(Results),
       ])
       |> list.map(HeardTwice(member.name, _))
@@ -1428,11 +1408,11 @@ fn every(
   list.try_map(items, each) |> result.map(list.flatten)
 }
 
-/// The kinds and versions of `owner`'s facts a member hears.
-fn kinds(member: Member, owner: Name) -> List(#(String, Int)) {
+/// The kinds of `owner`'s facts a member hears.
+fn kinds(member: Member, owner: Name) -> List(String) {
   list.filter_map(member.heard, fn(heard) {
     case heard.owner == owner {
-      True -> Ok(#(heard.kind, heard.version))
+      True -> Ok(heard.kind)
       False -> Error(Nil)
     }
   })
@@ -1452,37 +1432,19 @@ pub fn perform(system: System(origin), work: Work) -> Done {
       use stored <- read_line(system, line)
       let on = on(system, guard)
       let ran = case stored.message {
-        backend.Fact(of:, kind:, version:, body:) ->
+        backend.Fact(of:, kind:, body:) ->
           Ok(#(
-            member.hear(
-              on,
-              id_of(work),
-              Fact(of, kind, version),
-              body,
-              stored.root,
-            ),
+            member.hear(on, id_of(work), Fact(of, kind), body, stored.root),
             False,
           ))
-        backend.Tell(to:, version:, body:, ..) if to == reader ->
+        backend.Tell(to:, body:, ..) if to == reader ->
           Ok(#(
-            member.take(
-              on,
-              id_of(work),
-              version,
-              body,
-              turn.Delivered(stored.root),
-            ),
+            member.take(on, id_of(work), body, turn.Delivered(stored.root)),
             False,
           ))
-        backend.Ask(to:, version:, body:, ..) if to == reader ->
+        backend.Ask(to:, body:, ..) if to == reader ->
           Ok(#(
-            member.take(
-              on,
-              id_of(work),
-              version,
-              body,
-              turn.Asked(line, stored.root),
-            ),
+            member.take(on, id_of(work), body, turn.Asked(line, stored.root)),
             True,
           ))
         // A call read by the context that made it: performed outside any
@@ -2005,10 +1967,9 @@ fn parked_track(
 }
 
 /// An outbox line of this system's contexts that nobody reads. A turn
-/// never writes one: a tell or an ask of an inbox the system does not have,
-/// at its version, is the sender's `Crashed` in its own turn. A line is
-/// unrouted only when the system started again without its reader, or with
-/// the reader's inbox at another version.
+/// never writes one: a tell or an ask of an inbox the system does not have
+/// is the sender's `Crashed` in its own turn. A line is unrouted only when
+/// the system started again without its reader.
 pub type Unrouted {
   /// A tell addressed to `to`, which is not in the system: no context
   /// reads it, so it holds nothing back.
@@ -2403,8 +2364,7 @@ fn outcome(
     Some(Track(status: work.Skipped(..), ..)) -> Ok(None)
     _ -> {
       let partition = case line.message {
-        backend.Fact(of:, kind:, version:, body:) ->
-          reader.heard_in(Fact(of, kind, version), body)
+        backend.Fact(of:, kind:, body:) -> reader.heard_in(Fact(of, kind), body)
         backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
           Ok(Some(partition))
         backend.Answer(ask:, ..) -> Ok(Some(ask.partition))

@@ -23,7 +23,6 @@ import canton/storage.{
 }
 import canton/work.{type LineId, type Root, type TimerId}
 import gleam/dynamic.{type Dynamic}
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -46,18 +45,16 @@ const call_without_hearing =
 const back_to_another_partition =
   "an answer or a result became a command of another partition than the one that asked or called"
 
-/// The inboxes of a system's contexts, each at its version: the only ones
-/// a turn may tell or ask.
+/// The inboxes of a system's contexts: the only ones a turn may tell or
+/// ask.
 pub type Directory =
-  List(#(Name, Int))
+  List(Name)
 
 /// Why a tell or an ask addressed to an inbox the system does not have is a
 /// defect of the sender's rules.
-fn not_in_the_system(to: Name, version: Int) -> String {
+fn not_in_the_system(to: Name) -> String {
   "a tell or an ask addressed the inbox of "
   <> contract.name_text(to)
-  <> " at version "
-  <> int.to_string(version)
   <> ", which the system does not have"
 }
 
@@ -468,23 +465,19 @@ fn effects_written(
       Ok(#([Line(cause: id, message:), ..lines], timers))
     }
     case effect {
-      effect.Announce(of, _, _, _) if of != rules.name ->
+      effect.Announce(of, _, _) if of != rules.name ->
         Error(Crashed(topic_of_another_context))
-      effect.Announce(of, kind, version, body) ->
-        line(backend.Fact(of:, kind:, version:, body:))
-      effect.Tell(to, version, partition, body) ->
-        case list.contains(directory, #(to, version)) {
-          False -> Error(Crashed(not_in_the_system(to, version)))
-          True -> line(backend.Tell(to:, version:, partition:, body:))
+      effect.Announce(of, kind, body) -> line(backend.Fact(of:, kind:, body:))
+      effect.Tell(to, partition, body) ->
+        case list.contains(directory, to) {
+          False -> Error(Crashed(not_in_the_system(to)))
+          True -> line(backend.Tell(to:, partition:, body:))
         }
-      effect.Ask(to, version, partition, body) ->
-        case
-          list.contains(rules.asks, #(to, version)),
-          list.contains(directory, #(to, version))
-        {
+      effect.Ask(to, partition, body) ->
+        case list.contains(rules.asks, to), list.contains(directory, to) {
           False, _ -> Error(Crashed(ask_without_hearing))
-          True, False -> Error(Crashed(not_in_the_system(to, version)))
-          True, True -> line(backend.Ask(to:, version:, partition:, body:))
+          True, False -> Error(Crashed(not_in_the_system(to)))
+          True, True -> line(backend.Ask(to:, partition:, body:))
         }
       effect.Call(outside, body) ->
         case list.contains(rules.calls, outside) {

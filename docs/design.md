@@ -83,8 +83,8 @@ pub type Codec(a) { Codec(encode: fn(a) -> String, decode: fn(String) -> Result(
 /// What a context accepts, what it answers an accepted command with, and
 /// what it refuses with.
 pub opaque type Inbox(command, answer, refusal)
-pub fn inbox(of: Name, version: Int, commands: Codec(command),
-  key: fn(command) -> Partition) -> Inbox(command, Nil, Nil)
+pub fn inbox(of: Name, commands: Codec(command), key: fn(command) -> Partition)
+  -> Inbox(command, Nil, Nil)
 pub fn answering(inbox: Inbox(command, Nil, refusal), with: Codec(answer)) -> Inbox(command, answer, refusal)
 pub fn refusing(inbox: Inbox(command, answer, Nil), with: Codec(refusal)) -> Inbox(command, answer, refusal)
 
@@ -94,7 +94,7 @@ pub type Reply(answer, refusal) {
 }
 
 pub opaque type Topic(fact)
-pub fn topic(of: Name, kind: String, version: Int, codec: Codec(fact)) -> Topic(fact)
+pub fn topic(of: Name, kind: String, codec: Codec(fact)) -> Topic(fact)
 
 pub opaque type Outside(input, output)
 pub type Uncertain { Uncertain(reason: String) }
@@ -110,6 +110,10 @@ pub fn outside_output(outside) -> Codec(output)
 
 - A command names its own partition through its inbox: it cannot be sent
   to the wrong one.
+- A contract has no version. An inbox has one command type and a topic
+  one fact type; an inbox is addressed by its context's name, a topic by
+  its owner and kind, and that is all a line, an edge or a hearing names
+  of them.
 - The inbox carries the answer and refusal codecs, so an asker cannot pair
   an inbox with the wrong answer type. An inbox answers and refuses with
   `Nil` until `answering` and `refusing` give it codecs: a context nobody
@@ -123,6 +127,16 @@ pub fn outside_output(outside) -> Codec(output)
 - A call's result is heard as a `Reply(output, Uncertain)`: the outside's
   output `Answered`, its uncertainty `Refused`, and a person's skip of the
   call `PassedOver`, as for an ask.
+
+**Formats change readers first.** A codec owns compatibility: it reads
+every format its type was ever written in and writes the latest. Every
+copy that may read a text runs a codec that reads a new format before any
+copy writes it, so no copy meets a body it cannot read and nothing is
+drained. A copy that does meet one answers `NotWritten(Undecodable)` and
+writes nothing. An id's record and a timer are matched by their command
+as the latest format writes it: a format that writes an existing value
+anew makes a resend of an older id a `Conflict` and a timer armed before
+it another timer.
 
 ## 3. Storage
 
@@ -295,10 +309,10 @@ known), never a crash of the caller or of its driver.
   direct command, by whom and why, is at the root. Deliveries and firings
   carry no origin of their own. Sending an id again
   answers from its record, whatever origin the repeat carries.
-- **Addressing.** A turn tells or asks only an inbox the system has, at its
-  version: otherwise the sender's turn is `Crashed`, naming the target,
-  and writes nothing. A line is unrouted only when the system starts
-  again without its reader.
+- **Addressing.** A turn tells or asks only an inbox the system has:
+  otherwise the sender's turn is `Crashed`, naming the target, and writes
+  nothing. A line is unrouted only when the system starts again without
+  its reader.
 
 - A context reads each source partition's lines in order: the facts it
   hears and the lines addressed to it (tells, asks, answers), and its own

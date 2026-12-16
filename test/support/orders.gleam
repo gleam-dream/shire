@@ -51,7 +51,6 @@ pub fn deadline() -> Duration {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("orders"),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.order) },
   )

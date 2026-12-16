@@ -35,7 +35,6 @@ pub type Refusal {
 pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
   )
@@ -44,12 +43,7 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
 
 /// How many amounts the counter named `name` has counted for a tab.
 pub fn counted(name: String) -> Topic(#(String, Int)) {
-  contract.topic(
-    of: contract.name(name),
-    kind: "counted",
-    version: 1,
-    codec: pair(),
-  )
+  contract.topic(of: contract.name(name), kind: "counted", codec: pair())
 }
 
 fn pair() -> Codec(#(String, Int)) {

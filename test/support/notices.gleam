@@ -56,7 +56,6 @@ pub fn mailer() -> Outside(String, String) {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("notices"),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.notice) },
   )

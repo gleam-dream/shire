@@ -152,7 +152,6 @@ pub fn a_line_to_a_context_nobody_runs_is_caught_test() {
   let tell =
     backend.Tell(
       to: contract.name("nobody"),
-      version: 1,
       partition: contract.partition("x"),
       body: "anything",
     )
@@ -168,13 +167,7 @@ pub fn a_line_to_a_context_nobody_runs_is_caught_test() {
 pub fn a_fact_of_an_undeclared_kind_is_caught_test() {
   use rig <- rig.each
   let s = app.new(rig)
-  let fact =
-    backend.Fact(
-      of: ledger.name(),
-      kind: "refunded",
-      version: 1,
-      body: "anything",
-    )
+  let fact = backend.Fact(of: ledger.name(), kind: "refunded", body: "anything")
   app.inject(s, ledger.name(), "cu", "undeclared", [fact], [])
   app.settle(s)
   assert broken(s, duration.seconds(0)) == []

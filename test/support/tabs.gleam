@@ -51,7 +51,6 @@ pub type Refusal {
 pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
   )
@@ -62,7 +61,6 @@ pub fn added(name: String) -> Topic(#(String, Int)) {
   contract.topic(
     of: contract.name(name),
     kind: "added",
-    version: 1,
     codec: Codec(
       encode: fn(fact: #(String, Int)) {
         fact.0 <> "|" <> int.to_string(fact.1)

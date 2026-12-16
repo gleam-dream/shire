@@ -141,7 +141,7 @@ pub fn a_tell_to_a_context_not_in_the_system_is_refused_in_the_senders_turn_test
   // defect of the sender, said in its own turn, which writes nothing.
   assert copy("c1", "nowhere", "a")
     == NotWritten(Crashed(
-      "a tell or an ask addressed the inbox of nowhere at version 3, which the system does not have",
+      "a tell or an ask addressed the inbox of nowhere, which the system does not have",
     ))
   assert copy("c2", "y", "b") == Applied(Nil)
   // The refused tell took no place in the line: y reads the first.

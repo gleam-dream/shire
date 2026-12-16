@@ -36,12 +36,9 @@ pub fn name() -> Name {
 }
 
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
-  contract.inbox(
-    of: name(),
-    version: 1,
-    commands: rig.term(),
-    key: fn(command: Command) { contract.partition(command.customer) },
-  )
+  contract.inbox(of: name(), commands: rig.term(), key: fn(command: Command) {
+    contract.partition(command.customer)
+  })
   |> contract.refusing(with: rig.term())
 }
 

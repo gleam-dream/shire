@@ -181,7 +181,6 @@ pub type DecodeError {
 pub opaque type Inbox(command, answer, refusal) {
   Inbox(
     of: Name,
-    version: Int,
     commands: Codec(command),
     key: fn(command) -> Partition,
     answers: Codec(answer),
@@ -189,18 +188,19 @@ pub opaque type Inbox(command, answer, refusal) {
   )
 }
 
-/// The inbox of the context `of`, at `version`: its commands are written
-/// with `commands` and belong to the partition `key` names. It answers and
-/// refuses with nothing (`Nil`) until `answering` and `refusing` say how
-/// its answers and refusals are written: a context that only takes what it
-/// is told writes no codec it never uses.
+/// The inbox of the context `of`: its commands are written with
+/// `commands` and belong to the partition `key` names. An inbox has one
+/// command type; its codec owns every format a command was ever written
+/// in, reading them all and writing the latest. It answers and refuses
+/// with nothing (`Nil`) until `answering` and `refusing` say how its
+/// answers and refusals are written: a context that only takes what it is
+/// told writes no codec it never uses.
 pub fn inbox(
   of of: Name,
-  version version: Int,
   commands commands: Codec(command),
   key key: fn(command) -> Partition,
 ) -> Inbox(command, Nil, Nil) {
-  Inbox(of:, version:, commands:, key:, answers: nothing(), refusals: nothing())
+  Inbox(of:, commands:, key:, answers: nothing(), refusals: nothing())
 }
 
 /// The inbox, answering an accepted command with an answer written with
@@ -209,8 +209,8 @@ pub fn answering(
   inbox: Inbox(command, Nil, refusal),
   with answers: Codec(answer),
 ) -> Inbox(command, answer, refusal) {
-  let Inbox(of:, version:, commands:, key:, refusals:, ..) = inbox
-  Inbox(of:, version:, commands:, key:, answers:, refusals:)
+  let Inbox(of:, commands:, key:, refusals:, ..) = inbox
+  Inbox(of:, commands:, key:, answers:, refusals:)
 }
 
 /// The inbox, refusing a command with a refusal written with `refusals`.
@@ -218,8 +218,8 @@ pub fn refusing(
   inbox: Inbox(command, answer, Nil),
   with refusals: Codec(refusal),
 ) -> Inbox(command, answer, refusal) {
-  let Inbox(of:, version:, commands:, key:, answers:, ..) = inbox
-  Inbox(of:, version:, commands:, key:, answers:, refusals:)
+  let Inbox(of:, commands:, key:, answers:, ..) = inbox
+  Inbox(of:, commands:, key:, answers:, refusals:)
 }
 
 /// Nothing, written as nothing.
@@ -236,12 +236,6 @@ fn nothing() -> Codec(Nil) {
 @internal
 pub fn inbox_name(inbox: Inbox(command, answer, refusal)) -> Name {
   inbox.of
-}
-
-/// Internal: an inbox's version.
-@internal
-pub fn inbox_version(inbox: Inbox(command, answer, refusal)) -> Int {
-  inbox.version
 }
 
 /// The codec of an inbox's commands: what a sender's tells and asks are
@@ -290,19 +284,20 @@ pub type Reply(answer, refusal) {
 
 /// A kind of fact a context announces.
 pub opaque type Topic(fact) {
-  Topic(of: Name, kind: String, version: Int, codec: Codec(fact))
+  Topic(of: Name, kind: String, codec: Codec(fact))
 }
 
-/// The facts of `kind` the context `of` announces, at `version`, written
-/// with `codec`. A fact's line is in the outbox of the partition whose turn
-/// announced it: that is the partition it comes from.
+/// The facts of `kind` the context `of` announces, written with `codec`. A
+/// topic has one fact type; its codec owns every format a fact was ever
+/// written in, reading them all and writing the latest. A fact's line is
+/// in the outbox of the partition whose turn announced it: that is the
+/// partition it comes from.
 pub fn topic(
   of of: Name,
   kind kind: String,
-  version version: Int,
   codec codec: Codec(fact),
 ) -> Topic(fact) {
-  Topic(of:, kind:, version:, codec:)
+  Topic(of:, kind:, codec:)
 }
 
 /// Internal: the context that announces a topic.
@@ -315,12 +310,6 @@ pub fn topic_name(topic: Topic(fact)) -> Name {
 @internal
 pub fn topic_kind(topic: Topic(fact)) -> String {
   topic.kind
-}
-
-/// Internal: a topic's version.
-@internal
-pub fn topic_version(topic: Topic(fact)) -> Int {
-  topic.version
 }
 
 /// The codec of a topic's facts: what its lines are written with.

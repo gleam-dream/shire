@@ -56,12 +56,9 @@ fn link() -> Codec(Link) {
 }
 
 pub fn inbox(name: String) -> Inbox(Link, Nil, Refusal) {
-  contract.inbox(
-    of: contract.name(name),
-    version: 1,
-    commands: link(),
-    key: fn(link: Link) { contract.partition(link.chain) },
-  )
+  contract.inbox(of: contract.name(name), commands: link(), key: fn(link: Link) {
+    contract.partition(link.chain)
+  })
   |> contract.refusing(
     with: Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) }),
   )
@@ -69,12 +66,7 @@ pub fn inbox(name: String) -> Inbox(Link, Nil, Refusal) {
 
 /// What "b" announces of each hop.
 pub fn hopped() -> Topic(Link) {
-  contract.topic(
-    of: contract.name("b"),
-    kind: "hopped",
-    version: 1,
-    codec: link(),
-  )
+  contract.topic(of: contract.name("b"), kind: "hopped", codec: link())
 }
 
 fn took(state: State, change: Change) -> State {

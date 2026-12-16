@@ -25,7 +25,6 @@ pub type Refusal {
 pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
   )
@@ -138,7 +137,6 @@ pub fn unreadable(source: String) -> Topic(#(String, Int)) {
   contract.topic(
     of: contract.name(source),
     kind: contract.topic_kind(readable),
-    version: contract.topic_version(readable),
     codec: Codec(..contract.topic_codec(readable), decode: fn(text) {
       Error(DecodeError("cannot read: " <> text))
     }),

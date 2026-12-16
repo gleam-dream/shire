@@ -446,7 +446,6 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   addressee text,
   name text,
   topic text,
-  version integer,
   to_partition text,
   ask_seq bigint,
   outside text,
@@ -1037,7 +1036,7 @@ fn write_record(
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 9 + index * 13
+          let base = 9 + index * 12
           let values = line_values(written + index + 1, line, root)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
@@ -1050,7 +1049,7 @@ fn write_record(
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
-          <> " (partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root) VALUES "
+          <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root) VALUES "
           <> string.join(list.map(rows, fn(row) { row.0 }), ", "),
         list.flatten([
           record_values,
@@ -1091,7 +1090,7 @@ fn write_record(
 }
 
 /// The values of a line's row after its partition: seq, cause, kind,
-/// addressee, name, topic, version, to_partition, ask_seq, outside, reply, body,
+/// addressee, name, topic, to_partition, ask_seq, outside, reply, body,
 /// root.
 fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
   let text = fn(value) { pog.nullable(pog.text, value) }
@@ -1101,43 +1100,39 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     addressee,
     name,
     topic,
-    version,
     to_partition,
     ask_seq,
     reply,
     outside,
     body,
   ) = case line.message {
-    backend.Fact(of:, kind:, version:, body:) -> #(
+    backend.Fact(of:, kind:, body:) -> #(
       "fact",
       None,
       Some(contract.name_text(of)),
       Some(kind),
-      Some(version),
       None,
       None,
       None,
       None,
       body,
     )
-    backend.Tell(to:, version:, partition:, body:) -> #(
+    backend.Tell(to:, partition:, body:) -> #(
       "tell",
       Some(contract.name_text(to)),
       None,
       None,
-      Some(version),
       Some(contract.partition_text(partition)),
       None,
       None,
       None,
       body,
     )
-    backend.Ask(to:, version:, partition:, body:) -> #(
+    backend.Ask(to:, partition:, body:) -> #(
       "ask",
       Some(contract.name_text(to)),
       None,
       None,
-      Some(version),
       Some(contract.partition_text(partition)),
       None,
       None,
@@ -1158,7 +1153,6 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
         Some(contract.name_text(ask.of)),
         None,
         None,
-        None,
         Some(contract.partition_text(ask.partition)),
         Some(ask.seq),
         Some(reply),
@@ -1168,7 +1162,6 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     }
     backend.Call(outside:, body:) -> #(
       "call",
-      None,
       None,
       None,
       None,
@@ -1186,7 +1179,6 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     text(addressee),
     text(name),
     text(topic),
-    int(version),
     text(to_partition),
     int(ask_seq),
     text(outside),
@@ -1364,7 +1356,7 @@ fn timer_decoder() -> Decoder(Timer) {
 // Lines.
 
 const line_columns =
-  "partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root"
+  "partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root"
 
 /// A line of `source`'s outbox, from its columns (`line_columns`).
 fn line_decoder(source: Name) -> Decoder(Stored) {
@@ -1375,40 +1367,29 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   use addressee <- decode.field(4, decode.optional(decode.string))
   use name <- decode.field(5, decode.optional(decode.string))
   use topic <- decode.field(6, decode.optional(decode.string))
-  use version <- decode.field(7, decode.optional(decode.int))
-  use to_partition <- decode.field(8, decode.optional(decode.string))
-  use ask_seq <- decode.field(9, decode.optional(decode.int))
-  use outside <- decode.field(10, decode.optional(decode.string))
-  use reply <- decode.field(11, decode.optional(decode.string))
-  use body <- decode.field(12, decode.string)
-  use root <- decode.field(13, decode.string)
+  use to_partition <- decode.field(7, decode.optional(decode.string))
+  use ask_seq <- decode.field(8, decode.optional(decode.int))
+  use outside <- decode.field(9, decode.optional(decode.string))
+  use reply <- decode.field(10, decode.optional(decode.string))
+  use body <- decode.field(11, decode.string)
+  use root <- decode.field(12, decode.string)
   let id = LineId(of: source, partition: contract.partition(partition), seq:)
-  let message = case
-    kind,
-    addressee,
-    name,
-    topic,
-    version,
-    to_partition,
-    ask_seq
-  {
-    "fact", _, Some(of), Some(topic), Some(version), None, _ ->
-      Ok(backend.Fact(of: contract.name(of), kind: topic, version:, body:))
-    "tell", Some(to), _, _, Some(version), Some(partition), _ ->
+  let message = case kind, addressee, name, topic, to_partition, ask_seq {
+    "fact", _, Some(of), Some(topic), None, _ ->
+      Ok(backend.Fact(of: contract.name(of), kind: topic, body:))
+    "tell", Some(to), _, _, Some(partition), _ ->
       Ok(backend.Tell(
         to: contract.name(to),
-        version:,
         partition: contract.partition(partition),
         body:,
       ))
-    "ask", Some(to), _, _, Some(version), Some(partition), _ ->
+    "ask", Some(to), _, _, Some(partition), _ ->
       Ok(backend.Ask(
         to: contract.name(to),
-        version:,
         partition: contract.partition(partition),
         body:,
       ))
-    "answer", Some(asker), _, _, _, Some(partition), Some(seq) -> {
+    "answer", Some(asker), _, _, Some(partition), Some(seq) -> {
       let ask =
         LineId(
           of: contract.name(asker),
@@ -1425,12 +1406,12 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
         _, _ -> Error(Nil)
       }
     }
-    "call", _, _, _, _, _, _ ->
+    "call", _, _, _, _, _ ->
       case outside {
         Some(outside) -> Ok(backend.Call(outside:, body:))
         None -> Error(Nil)
       }
-    _, _, _, _, _, _, _ -> Error(Nil)
+    _, _, _, _, _, _ -> Error(Nil)
   }
   case message, contract.id_from_key(cause), root_from_key(root) {
     Ok(message), Ok(cause), Ok(root) ->
@@ -1628,15 +1609,13 @@ fn reads_columns(
   kind: String,
   addressee: Option(String),
   topic: Option(String),
-  version: Option(Int),
 ) -> Bool {
-  case kind, addressee, topic, version {
-    "fact", _, Some(topic), Some(version) ->
-      list.contains(reading.kinds, #(topic, version))
-    "tell", Some(to), _, _ | "ask", Some(to), _, _ | "answer", Some(to), _, _ ->
+  case kind, addressee, topic {
+    "fact", _, Some(topic) -> list.contains(reading.kinds, topic)
+    "tell", Some(to), _ | "ask", Some(to), _ | "answer", Some(to), _ ->
       to == contract.name_text(reading.reader)
-    "call", _, _, _ -> reading.source == reading.reader
-    _, _, _, _ -> False
+    "call", _, _ -> reading.source == reading.reader
+    _, _, _ -> False
   }
 }
 
@@ -1649,11 +1628,11 @@ fn walk(
   use rows <- result.map(
     pog.query("WITH x AS MATERIALIZED (
   SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin)
-SELECT r.i, o.partition, o.seq, o.tx, " <> micros("o.at") <> ", o.kind, o.addressee, o.topic, o.version
+SELECT r.i, o.partition, o.seq, o.tx, " <> micros("o.at") <> ", o.kind, o.addressee, o.topic
 FROM x, unnest($1::bigint[], $2::text[], $3::bigint[]) WITH ORDINALITY
   AS r(tx, partition, seq, i)
 CROSS JOIN LATERAL (
-  SELECT o.partition, o.seq, o.tx, o.at, o.kind, o.addressee, o.topic, o.version
+  SELECT o.partition, o.seq, o.tx, o.at, o.kind, o.addressee, o.topic
   FROM " <> table(store.schema, "canton_outbox") <> " o
   WHERE (o.tx, o.partition, o.seq) > (r.tx, r.partition, r.seq)
     AND o.tx < x.xmin
@@ -1672,15 +1651,7 @@ ORDER BY r.i, o.tx, o.partition, o.seq")
       use kind <- decode.field(5, decode.string)
       use addressee <- decode.field(6, decode.optional(decode.string))
       use topic <- decode.field(7, decode.optional(decode.string))
-      use version <- decode.field(8, decode.optional(decode.int))
-      decode.success(#(
-        i,
-        partition,
-        seq,
-        tx,
-        at,
-        #(kind, addressee, topic, version),
-      ))
+      decode.success(#(i, partition, seq, tx, at, #(kind, addressee, topic)))
     })
     |> execute(store)
     |> result.map_error(query_failed),
@@ -1697,9 +1668,8 @@ ORDER BY r.i, o.tx, o.partition, o.seq")
     Walked(
       reading:,
       lines: list.filter_map(walked, fn(row) {
-        let #(_, partition, seq, _, at, #(kind, addressee, topic, version)) =
-          row
-        case reads_columns(reading, kind, addressee, topic, version) {
+        let #(_, partition, seq, _, at, #(kind, addressee, topic)) = row
+        case reads_columns(reading, kind, addressee, topic) {
           True ->
             Ok(#(
               LineId(
@@ -1803,7 +1773,7 @@ fn heads(
   let readings = list.map(places, fn(one) { one.0 })
   let kinds =
     list.index_map(readings, fn(reading, index) {
-      list.map(reading.kinds, fn(kind) { #(index + 1, kind.0, kind.1) })
+      list.map(reading.kinds, fn(kind) { #(index + 1, kind) })
     })
     |> list.flatten
   pog.query("SELECT r.i, h.seq
@@ -1813,9 +1783,8 @@ CROSS JOIN LATERAL (
   SELECT o.seq FROM " <> table(store.schema, "canton_outbox") <> " o
   WHERE o.partition = r.partition AND o.seq >= r.next AND o.seq <= r.upto
     AND ((o.kind = 'fact' AND EXISTS (
-          SELECT 1 FROM unnest($6::bigint[], $7::text[], $8::integer[])
-            AS k(i, topic, version)
-          WHERE k.i = r.i AND k.topic = o.topic AND k.version = o.version))
+          SELECT 1 FROM unnest($6::bigint[], $7::text[]) AS k(i, topic)
+          WHERE k.i = r.i AND k.topic = o.topic))
       OR (o.kind IN ('tell', 'ask', 'answer') AND o.addressee = r.reader)
       OR (o.kind = 'call' AND r.calls))
   ORDER BY o.seq LIMIT 1) h")
@@ -1841,7 +1810,6 @@ CROSS JOIN LATERAL (
   ))
   |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { k.0 })))
   |> pog.parameter(pog.array(pog.text, list.map(kinds, fn(k) { k.1 })))
-  |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { k.2 })))
   |> pog.returning({
     use i <- decode.field(0, decode.int)
     use seq <- decode.field(1, decode.int)
@@ -2591,7 +2559,7 @@ fn write_owed(
     <> table(store.schema, "canton_partitions")
     <> " SET written = $2 WHERE partition = $1) INSERT INTO "
     <> table(store.schema, "canton_outbox")
-    <> " (partition, seq, cause, kind, addressee, name, topic, version, to_partition, ask_seq, outside, reply, body, root) VALUES ($1, "
+    <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root) VALUES ($1, "
     <> string.join(placeholders, ", ")
     <> ")"
   list.fold([pog.text(partition), ..values], pog.query(sql), pog.parameter)

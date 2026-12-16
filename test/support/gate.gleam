@@ -33,7 +33,6 @@ pub type Refusal {
 pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
   )

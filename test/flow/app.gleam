@@ -681,7 +681,6 @@ pub fn issued_line(fact: order.IssuedFact) -> backend.Message {
   backend.Fact(
     of: order.name(),
     kind: contract.topic_kind(topic),
-    version: contract.topic_version(topic),
     body: contract.topic_codec(topic).encode(fact),
   )
 }

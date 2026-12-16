@@ -56,7 +56,6 @@ pub fn commands() -> Codec(Command) {
 pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name(name),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.meter) },
   )
@@ -75,7 +74,6 @@ pub fn moved(name: String) -> Topic(#(String, Int)) {
   contract.topic(
     of: contract.name(name),
     kind: "moved",
-    version: 1,
     codec: Codec(
       encode: fn(fact: #(String, Int)) {
         fact.0 <> "|" <> int.to_string(fact.1)

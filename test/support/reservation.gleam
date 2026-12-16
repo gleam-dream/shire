@@ -40,7 +40,6 @@ pub type Refusal {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("reservation"),
-    version: 1,
     commands: rig.term(),
     key: fn(command: Command) { contract.partition(command.reservation) },
   )

@@ -88,7 +88,6 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
       cause: contract.id("c1"),
       message: Tell(
         to: contract.name("other"),
-        version: 1,
         partition: contract.partition("p"),
         body: "hello",
       ),
@@ -272,7 +271,7 @@ fn as_is(value: dynamic.Dynamic) -> a
 // The port's reading side: line numbers, places, due timers and tracks.
 
 fn fact(kind: String, body: String) -> backend.Message {
-  backend.Fact(of: tabs(), kind:, version: 1, body:)
+  backend.Fact(of: tabs(), kind:, body:)
 }
 
 fn commit_lines(
@@ -358,12 +357,12 @@ fn heads(backend: backend.Backend, reading: Reading) -> List(LineId) {
   offer_to(backend, reading, claim_at("me", start()))
 }
 
-fn reading(reader: String, kinds: List(#(String, Int))) -> Reading {
+fn reading(reader: String, kinds: List(String)) -> Reading {
   Reading(reader: contract.name(reader), source: tabs(), kinds:)
 }
 
 fn tell(to: String, body: String) -> backend.Message {
-  Tell(to: contract.name(to), version: 1, partition: t1(), body:)
+  Tell(to: contract.name(to), partition: t1(), body:)
 }
 
 pub fn lines_are_numbered_in_their_partition_in_commit_order_test() {
@@ -372,7 +371,7 @@ pub fn lines_are_numbered_in_their_partition_in_commit_order_test() {
   commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
   commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
   commit_lines(backend, t1(), "c3", [fact("a", "4")])
-  let x = reading("x", [#("a", 1), #("b", 1)])
+  let x = reading("x", ["a", "b"])
   let read = fn() {
     heads(backend, x)
     |> list.map(fn(id) {
@@ -394,8 +393,8 @@ pub fn a_reader_reads_from_its_own_place_and_never_moves_back_test() {
   commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("b", "2")])
   commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "3")])
   commit_lines(backend, t1(), "c3", [fact("a", "4")])
-  let x = reading("x", [#("a", 1)])
-  let y = reading("y", [#("a", 1)])
+  let x = reading("x", ["a"])
+  let y = reading("y", ["a"])
   assert heads(backend, x) == [line_id("t1", 1), line_id("t2", 1)]
   let assert Ok(True) = backend.advance(contract.name("x"), line_id("t1", 1))
   // Line 2 is of a kind `x` does not read: its next is line 3.
@@ -425,7 +424,7 @@ pub fn a_reader_reads_the_lines_addressed_to_it_and_no_others_test() {
   ])
   assert heads(backend, reading("x", [])) == [line_id("t1", 1)]
   assert heads(backend, reading("y", [])) == [line_id("t1", 3)]
-  assert heads(backend, reading("w", [#("a", 1)])) == [line_id("t1", 2)]
+  assert heads(backend, reading("w", ["a"])) == [line_id("t1", 2)]
   let assert Ok(True) = backend.advance(contract.name("x"), line_id("t1", 1))
   assert heads(backend, reading("x", [])) == [line_id("t1", 4)]
   // Lines addressed to a context none of those given: nobody of them
@@ -441,7 +440,7 @@ pub fn a_walk_goes_in_commit_order_and_its_mark_moves_past_what_it_walked_test()
   commit_lines(backend, contract.partition("t2"), "c1", [fact("a", "1")])
   commit_lines(backend, t1(), "c2", [fact("b", "2"), fact("a", "3")])
   commit_lines(backend, contract.partition("t2"), "c3", [fact("a", "4")])
-  let x = reading("x", [#("a", 1)])
+  let x = reading("x", ["a"])
   let walk = fn(mark) {
     let assert Ok([walked]) = backend.walk(tabs(), [#(x, mark)], 2)
     #(list.map(walked.lines, fn(line) { line.0 }), walked.mark)
@@ -463,7 +462,7 @@ pub fn a_mark_only_moves_forward_test() {
   let backend = rig.backend(rig, memory.clock(at: start()))
   commit_lines(backend, t1(), "c1", [fact("a", "1")])
   commit_lines(backend, contract.partition("t2"), "c2", [fact("a", "2")])
-  let x = reading("x", [#("a", 1)])
+  let x = reading("x", ["a"])
   let claim = claim_at("me", start())
   let assert Ok([near]) = backend.walk(tabs(), [#(x, backend.start)], 1)
   let assert Ok([far]) = backend.walk(tabs(), [#(x, near.mark)], 1)
@@ -481,7 +480,7 @@ pub fn a_place_claimed_by_one_copy_is_not_offered_to_another_until_it_lapses_tes
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
   commit_lines(backend, t1(), "c1", [fact("a", "1")])
-  let x = reading("x", [#("a", 1)])
+  let x = reading("x", ["a"])
   assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 1)]
   assert offer_to(backend, x, claim_at("two", start())) == []
   // Its holder is offered it again.
@@ -577,7 +576,7 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   // A line x reads, and a timer, both waiting at their places.
   commit_lines(backend, t1(), "c1", [fact("a", "1")])
   let assert [_] =
-    offer_to(backend, reading("x", [#("a", 1)]), claim_at("one", start()))
+    offer_to(backend, reading("x", ["a"]), claim_at("one", start()))
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c2", WasApplied("")), lines: [], timers: [
@@ -602,7 +601,7 @@ pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
   commit_lines(backend, t1(), "c1", [fact("a", "1")])
-  let x = reading("x", [#("a", 1)])
+  let x = reading("x", ["a"])
   assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 1)]
   let work = Deliver(contract.name("x"), line_id("t1", 1))
   // A person passes it over while a copy's turn on it fails: the copy's

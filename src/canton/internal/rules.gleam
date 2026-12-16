@@ -37,9 +37,9 @@ pub type Rules(state, command, answer, refusal) {
     runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
     decide: fn(state, command) -> Decided(command, answer, refusal),
-    /// The inboxes, each at its version, whose answers the context hears:
-    /// the only ones it may ask.
-    asks: List(#(Name, Int)),
+    /// The inboxes whose answers the context hears: the only ones it may
+    /// ask.
+    asks: List(Name),
     /// The outside systems whose results the context hears: the only ones
     /// it may call.
     calls: List(String),
@@ -49,18 +49,16 @@ pub type Rules(state, command, answer, refusal) {
 /// Something a context hears from others, with every message still in the
 /// text its codec wrote.
 pub type Hearing(command) {
-  /// A fact of `of`'s topic `kind` at `version`.
+  /// A fact of `of`'s topic `kind`.
   OnFact(
     of: Name,
     kind: String,
-    version: Int,
     /// The command a fact's body makes, or `None` if it is ignored.
     as_command: fn(String) -> Result(Option(command), DecodeError),
   )
-  /// The answer to an ask of `to`'s inbox at `version`.
+  /// The answer to an ask of `to`'s inbox.
   OnAnswer(
     to: Name,
-    version: Int,
     as_command: fn(Partition, String, Reply(String, String)) ->
       Result(command, DecodeError),
   )

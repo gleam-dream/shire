@@ -48,7 +48,6 @@ pub type Refusal {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("checkout"),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.order) },
   )

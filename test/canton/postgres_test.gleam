@@ -732,7 +732,6 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                         backend.Fact(
                           of: contract.name("tabs"),
                           kind: "filled",
-                          version: 1,
                           body: "",
                         ),
                       ),

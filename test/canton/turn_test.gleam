@@ -257,19 +257,13 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
         cause: id("c2"),
         message: Tell(
           to: contract.name("ledger"),
-          version: 3,
           partition: contract.partition("book"),
           body: "t1",
         ),
       ),
       Line(
         cause: id("c2"),
-        message: Fact(
-          of: contract.name("tabs"),
-          kind: "added",
-          version: 1,
-          body: "t1|5",
-        ),
+        message: Fact(of: contract.name("tabs"), kind: "added", body: "t1|5"),
       ),
     ]
   assert snapshot.timers

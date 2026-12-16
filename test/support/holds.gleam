@@ -57,7 +57,7 @@ pub fn name() -> Name {
 }
 
 pub fn inbox() -> Inbox(Command, Answer, Refusal) {
-  contract.inbox(of: name(), version: 1, commands: commands(), key: fn(command) {
+  contract.inbox(of: name(), commands: commands(), key: fn(command) {
     contract.partition(command.account)
   })
   |> contract.answering(with: answers())
@@ -85,7 +85,7 @@ pub fn answers() -> Codec(Answer) {
 }
 
 pub fn hold_ended() -> Topic(String) {
-  contract.topic(of: name(), kind: "hold-ended", version: 1, codec: text())
+  contract.topic(of: name(), kind: "hold-ended", codec: text())
 }
 
 pub fn commands() -> Codec(Command) {

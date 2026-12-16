@@ -56,7 +56,6 @@ pub fn commands() -> Codec(Command) {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("projection"),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.tab) },
   )

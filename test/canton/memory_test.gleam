@@ -43,7 +43,7 @@ pub fn a_snapshot_is_only_of_a_memory_backend_test() {
 
 pub fn a_stopped_backend_is_a_store_that_is_down_test() {
   let backend = memory.backend(memory.clock(at: start()))
-  let fact = backend.Fact(of: tabs(), kind: "a", version: 1, body: "1")
+  let fact = backend.Fact(of: tabs(), kind: "a", body: "1")
   let run = fn(ending) {
     backend.turn(
       tabs(),

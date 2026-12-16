@@ -34,12 +34,9 @@ pub fn inbox() -> Inbox(String, Nil, Refusal) {
 /// The inbox of the ledger named `name`: every entry goes to one
 /// partition.
 pub fn inbox_named(name: String) -> Inbox(String, Nil, Refusal) {
-  contract.inbox(
-    of: contract.name(name),
-    version: 3,
-    commands: codecs.text(),
-    key: fn(_) { contract.partition("book") },
-  )
+  contract.inbox(of: contract.name(name), commands: codecs.text(), key: fn(_) {
+    contract.partition("book")
+  })
   |> contract.refusing(with: refusals())
 }
 

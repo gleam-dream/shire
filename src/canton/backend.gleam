@@ -462,20 +462,20 @@ pub type Stored {
 }
 
 /// What one context reads of one source context: the facts of the kinds
-/// it hears, each at its version, and the lines addressed to it.
+/// it hears, and the lines addressed to it.
 pub type Reading {
-  Reading(reader: Name, source: Name, kinds: List(#(String, Int)))
+  Reading(reader: Name, source: Name, kinds: List(String))
 }
 
 /// What a line carries and where it goes. Bodies are written with their
 /// handle's codec.
 pub type Message {
-  /// A fact of `of`'s topic `kind`, at `version`, about `about`.
-  Fact(of: Name, kind: String, version: Int, body: String)
-  /// A command for `partition` of the context `to`, at inbox `version`.
-  Tell(to: Name, version: Int, partition: Partition, body: String)
+  /// A fact of `of`'s topic `kind`.
+  Fact(of: Name, kind: String, body: String)
+  /// A command for `partition` of the context `to`.
+  Tell(to: Name, partition: Partition, body: String)
   /// The same, with an answer owed back to the line's partition.
-  Ask(to: Name, version: Int, partition: Partition, body: String)
+  Ask(to: Name, partition: Partition, body: String)
   /// The answer to the ask written as the line `ask`, for the partition
   /// that asked, as the asked inbox's codecs wrote it; or the result of
   /// the call written as the line `ask`, stored in the partition that
@@ -492,8 +492,7 @@ pub type Message {
 pub fn reads(reading: Reading, message: Message) -> Bool {
   case addressee(message), message {
     Ok(to), _ -> to == reading.reader
-    Error(Nil), Fact(kind:, version:, ..) ->
-      kinds_contain(reading.kinds, kind, version)
+    Error(Nil), Fact(kind:, ..) -> list.contains(reading.kinds, kind)
     Error(Nil), Call(..) -> reading.source == reading.reader
     Error(Nil), _ -> False
   }
@@ -515,18 +514,6 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
   case addressee(message) {
     Ok(to) -> !list.contains(readers, to)
     Error(Nil) -> False
-  }
-}
-
-fn kinds_contain(
-  kinds: List(#(String, Int)),
-  kind: String,
-  version: Int,
-) -> Bool {
-  case kinds {
-    [] -> False
-    [#(k, v), ..] if k == kind && v == version -> True
-    [_, ..rest] -> kinds_contain(rest, kind, version)
   }
 }
 

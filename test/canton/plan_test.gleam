@@ -75,30 +75,10 @@ pub fn the_edges_are_the_union_of_the_hearings_test() {
   use rig <- rig.each()
   assert system.edges(wired(rig))
     == [
-      Edge(
-        owner: name("tabs"),
-        kind: "added",
-        version: 1,
-        listener: name("counter"),
-      ),
-      Edge(
-        owner: name("tabs"),
-        kind: "added",
-        version: 1,
-        listener: name("gate"),
-      ),
-      Edge(
-        owner: name("counter"),
-        kind: "counted",
-        version: 1,
-        listener: name("gate"),
-      ),
-      Edge(
-        owner: name("tabs"),
-        kind: "added",
-        version: 1,
-        listener: name("picky"),
-      ),
+      Edge(owner: name("tabs"), kind: "added", listener: name("counter")),
+      Edge(owner: name("tabs"), kind: "added", listener: name("gate")),
+      Edge(owner: name("counter"), kind: "counted", listener: name("gate")),
+      Edge(owner: name("tabs"), kind: "added", listener: name("picky")),
     ]
   let assert Ok(_) = system.start(wired(rig), on: backend(rig))
 }
@@ -195,7 +175,7 @@ pub fn a_topic_heard_twice_is_refused_test() {
     == Ok([
       HeardTwice(
         listener: name("again"),
-        heard: Facts(owner: name("tabs"), kind: "added", version: 1),
+        heard: Facts(owner: name("tabs"), kind: "added"),
       ),
     ])
 }
@@ -222,10 +202,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   let #(plan, _) = system.add(plan, twice)
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
-      HeardTwice(
-        listener: name("orders"),
-        heard: Answers(to: name("holds"), version: 1),
-      ),
+      HeardTwice(listener: name("orders"), heard: Answers(to: name("holds"))),
     ])
 }
 
@@ -306,7 +283,7 @@ pub fn every_problem_is_reported_together_test() {
       DuplicateName(name("a")),
       HeardTwice(
         listener: name("a"),
-        heard: Facts(owner: name("a"), kind: "added", version: 1),
+        heard: Facts(owner: name("a"), kind: "added"),
       ),
       UnknownContext(
         owner: name("tabs"),

@@ -27,12 +27,7 @@ pub type TooSmall {
 }
 
 pub fn placed() {
-  contract.topic(
-    of: contract.name("orders"),
-    kind: "placed",
-    version: 1,
-    codec: amounts(),
-  )
+  contract.topic(of: contract.name("orders"), kind: "placed", codec: amounts())
 }
 
 pub fn orders() {
@@ -51,7 +46,6 @@ pub fn orders() {
   let inbox =
     contract.inbox(
       of: contract.name("orders"),
-      version: 1,
       commands: Codec(
         encode: fn(command: Place) {
           command.order <> ":" <> int.to_string(command.amount)
@@ -86,7 +80,6 @@ pub fn totals() {
   let inbox =
     contract.inbox(
       of: contract.name("totals"),
-      version: 1,
       commands: amounts(),
       key: fn(_amount) { contract.partition("all") },
     )

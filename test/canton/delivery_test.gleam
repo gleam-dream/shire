@@ -161,11 +161,10 @@ pub fn a_listener_added_later_catches_up_from_the_beginning_test() {
 pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let other_version =
+  let other_kind =
     contract.topic(
       of: contract.name("tabs"),
-      kind: "added",
-      version: 2,
+      kind: "removed",
       codec: contract.topic_codec(tabs.added("tabs")),
     )
   let #(plan, tabs_handle) =
@@ -175,7 +174,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
   let #(plan, _) =
     system.add(
       plan,
-      picky.definition("v2", other_version, rig.storage(rig, picky.initial())),
+      picky.definition("other", other_kind, rig.storage(rig, picky.initial())),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
@@ -188,7 +187,7 @@ pub fn a_fact_kind_a_listener_does_not_hear_is_not_offered_test() {
       tabs.Add("t1", 5),
     )
     == Applied(Nil)
-  assert heard_by(listing.pending(started), "v2") == []
+  assert heard_by(listing.pending(started), "other") == []
 }
 
 pub fn a_fact_body_that_does_not_decode_is_tried_and_then_parked_test() {

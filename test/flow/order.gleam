@@ -176,17 +176,14 @@ pub fn name() -> Name {
 }
 
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
-  contract.inbox(
-    of: name(),
-    version: 1,
-    commands: rig.term(),
-    key: fn(command: Command) { contract.partition(command.order) },
-  )
+  contract.inbox(of: name(), commands: rig.term(), key: fn(command: Command) {
+    contract.partition(command.order)
+  })
   |> contract.refusing(with: rig.term())
 }
 
 pub fn issued() -> Topic(IssuedFact) {
-  contract.topic(of: name(), kind: "issued", version: 1, codec: rig.term())
+  contract.topic(of: name(), kind: "issued", codec: rig.term())
 }
 
 /// Above this, a person decides.

@@ -7,12 +7,12 @@ import gleam/time/duration.{type Duration}
 
 /// One effect a decision asks for.
 pub type Effect(command) {
-  /// A fact of the topic `kind` (at `version`) of `of`, about `about`.
-  Announce(of: Name, kind: String, version: Int, body: String)
-  /// A command for `partition` of the context `to`, at inbox `version`.
-  Tell(to: Name, version: Int, partition: Partition, body: String)
+  /// A fact of the topic `kind` of `of`.
+  Announce(of: Name, kind: String, body: String)
+  /// A command for `partition` of the context `to`.
+  Tell(to: Name, partition: Partition, body: String)
   /// The same, with an answer owed back.
-  Ask(to: Name, version: Int, partition: Partition, body: String)
+  Ask(to: Name, partition: Partition, body: String)
   /// Fire `command` in this partition after `after`.
   Arm(after: Duration, command: command)
   /// Stop the timer that fires `command`.

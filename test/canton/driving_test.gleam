@@ -239,8 +239,8 @@ fn bulk(admin, schema: String, lines: Int) -> Nil {
     pog.query(
       "INSERT INTO "
       <> schema
-      <> ".canton_outbox (partition, seq, cause, kind, name, topic, version, body, root)
-       SELECT 'b' || (g % 1000), g / 1000 + 1, 'bulk', 'fact', 'tabs', 'unheard', 1, 'x',
+      <> ".canton_outbox (partition, seq, cause, kind, name, topic, body, root)
+       SELECT 'b' || (g % 1000), g / 1000 + 1, 'bulk', 'fact', 'tabs', 'unheard', 'x',
               (SELECT root FROM "
       <> schema
       <> ".canton_outbox LIMIT 1)

@@ -356,7 +356,7 @@ pub fn an_ask_of_a_context_not_in_the_system_is_refused_in_the_askers_turn_test(
       orders.Start("o1", "a", 30),
     )
     == NotWritten(Crashed(
-      "a tell or an ask addressed the inbox of holds at version 1, which the system does not have",
+      "a tell or an ask addressed the inbox of holds, which the system does not have",
     ))
   assert listing.pending(started) == []
   assert listing.unrouted(started) == []

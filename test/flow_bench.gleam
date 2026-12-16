@@ -428,21 +428,13 @@ fn decode_int() {
 // Shared: a counter context and a listener of its facts.
 
 fn counter_inbox(name: Name) {
-  contract.inbox(
-    of: name,
-    version: 1,
-    commands: rig.term(),
-    key: fn(c: #(String, Int)) { contract.partition(c.0) },
-  )
+  contract.inbox(of: name, commands: rig.term(), key: fn(c: #(String, Int)) {
+    contract.partition(c.0)
+  })
 }
 
 fn counted() {
-  contract.topic(
-    of: contract.name("src"),
-    kind: "counted",
-    version: 1,
-    codec: rig.term(),
-  )
+  contract.topic(of: contract.name("src"), kind: "counted", codec: rig.term())
 }
 
 /// A counter on `name` that, when `announces`, announces each count, and
@@ -534,7 +526,6 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
               True -> "counted"
               False -> "other"
             },
-            version: 1,
             body: rig.term().encode(#(key, n)),
           )
         let id = contract.id("fill-" <> int.to_string(n))
@@ -947,9 +938,9 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
     |> pog.execute(pool)
   let assert Ok(_) =
     pog.query("INSERT INTO " <> src <> ".canton_outbox
-         (partition, seq, cause, kind, name, topic, version, body, root)
+         (partition, seq, cause, kind, name, topic, body, root)
        SELECT p.partition, p.written + g / 1000 + 1,
-              'bulk', 'fact', 'src', 'other', 1, $1,
+              'bulk', 'fact', 'src', 'other', $1,
               (SELECT root FROM " <> src <> ".canton_outbox LIMIT 1)
        FROM generate_series(0, $2 - 1) g
        JOIN " <> src <> ".canton_partitions p ON p.partition = 'b' || (g % 1000)")

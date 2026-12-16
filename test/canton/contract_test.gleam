@@ -41,7 +41,6 @@ pub fn an_inbox_names_the_partition_of_each_command_test() {
   let inbox =
     contract.inbox(
       of: contract.name("tabs"),
-      version: 2,
       commands: command_codec(),
       key: key,
     )
@@ -53,7 +52,6 @@ pub fn an_inbox_names_the_partition_of_each_command_test() {
     )
   assert contract.inbox_key(inbox)(Add("t7", 1)) == contract.partition("t7")
   assert contract.inbox_name(inbox) == contract.name("tabs")
-  assert contract.inbox_version(inbox) == 2
   assert { contract.inbox_commands(inbox).encode }(Add("t7", 3)) == "t7/3"
   // The inbox carries what it answers and refuses with.
   assert { contract.inbox_answers(inbox).encode }(42) == "42"
@@ -66,16 +64,14 @@ pub fn a_codec_decodes_with_a_typed_error_test() {
   assert codec.decode("x") |> result.is_ok
 }
 
-pub fn a_topic_names_its_owner_kind_and_version_test() {
+pub fn a_topic_names_its_owner_and_kind_test() {
   let topic =
     contract.topic(
       of: contract.name("tabs"),
       kind: "added",
-      version: 1,
       codec: command_codec(),
     )
   assert contract.topic_kind(topic) == "added"
-  assert contract.topic_version(topic) == 1
   assert contract.topic_name(topic) == contract.name("tabs")
 }
 

@@ -74,7 +74,6 @@ fn counter(pool, schema) {
   let inbox =
     contract.inbox(
       of: contract.name("count"),
-      version: 1,
       commands: Codec(encode: fn(p) { p }, decode: fn(text) {
         case text {
           "" -> Error(DecodeError("empty"))

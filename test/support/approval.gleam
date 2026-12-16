@@ -69,7 +69,6 @@ pub fn model() -> Outside(String, String) {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("approval"),
-    version: 1,
     commands: commands(),
     key: fn(command: Command) { contract.partition(command.approval) },
   )
@@ -81,7 +80,6 @@ pub fn overdue() -> Topic(String) {
   contract.topic(
     of: contract.name("approval"),
     kind: "overdue",
-    version: 1,
     codec: codecs.text(),
   )
 }

@@ -61,7 +61,6 @@ pub fn announce(topic: Topic(fact), fact: fact) -> Effect(command) {
   Effect(effect.Announce(
     of: contract.topic_name(topic),
     kind: contract.topic_kind(topic),
-    version: contract.topic_version(topic),
     body: contract.topic_codec(topic).encode(fact),
   ))
 }
@@ -71,8 +70,8 @@ pub fn tell(
   to: Inbox(other, answer, refusal),
   command: other,
 ) -> Effect(command) {
-  let #(name, version, partition, body) = addressed(to, command)
-  Effect(effect.Tell(to: name, version:, partition:, body:))
+  let #(name, partition, body) = addressed(to, command)
+  Effect(effect.Tell(to: name, partition:, body:))
 }
 
 /// Ask another context. Its answer, or its refusal, comes back as the
@@ -83,17 +82,16 @@ pub fn ask(
   to: Inbox(other, answer, refusal),
   command: other,
 ) -> Effect(command) {
-  let #(name, version, partition, body) = addressed(to, command)
-  Effect(effect.Ask(to: name, version:, partition:, body:))
+  let #(name, partition, body) = addressed(to, command)
+  Effect(effect.Ask(to: name, partition:, body:))
 }
 
 fn addressed(
   inbox: Inbox(other, answer, refusal),
   command: other,
-) -> #(contract.Name, Int, contract.Partition, String) {
+) -> #(contract.Name, contract.Partition, String) {
   #(
     contract.inbox_name(inbox),
-    contract.inbox_version(inbox),
     contract.inbox_key(inbox)(command),
     contract.inbox_commands(inbox).encode(command),
   )
@@ -174,7 +172,6 @@ pub type NotWritten {
 pub opaque type Definition(state, command, answer, refusal) {
   Definition(
     name: Name,
-    version: Int,
     hears: List(Hearing(command)),
     rules: rules.Rules(state, command, answer, refusal),
   )
@@ -224,7 +221,7 @@ pub fn context(
       decide:,
       asks: list.filter_map(hears, fn(hearing) {
         case hearing.data {
-          rules.OnAnswer(to:, version:, ..) -> Ok(#(to, version))
+          rules.OnAnswer(to:, ..) -> Ok(to)
           _ -> Error(Nil)
         }
       }),
@@ -235,7 +232,7 @@ pub fn context(
         }
       }),
     )
-  Definition(name:, version: contract.inbox_version(accepts), hears:, rules:)
+  Definition(name:, hears:, rules:)
 }
 
 /// The answer of a context whose inbox answers nothing.
@@ -253,15 +250,6 @@ pub fn definition_name(
   definition: Definition(state, command, answer, refusal),
 ) -> Name {
   definition.name
-}
-
-/// Internal: the version of the inbox a definition accepts commands
-/// through.
-@internal
-pub fn definition_version(
-  definition: Definition(state, command, answer, refusal),
-) -> Int {
-  definition.version
 }
 
 /// Internal: what a definition hears, as the library reads it.
@@ -298,7 +286,6 @@ pub fn on_fact(
     rules.OnFact(
       of: contract.topic_name(topic),
       kind: contract.topic_kind(topic),
-      version: contract.topic_version(topic),
       as_command: fn(body) {
         contract.topic_codec(topic).decode(body) |> result.map(as_command)
       },
@@ -320,7 +307,6 @@ pub fn on_answer(
   Hearing(
     rules.OnAnswer(
       to: contract.inbox_name(to),
-      version: contract.inbox_version(to),
       as_command: fn(partition, asked, came) {
         use asked <- result.try(contract.inbox_commands(to).decode(asked))
         use came <- result.map(case came {
