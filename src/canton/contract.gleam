@@ -162,9 +162,10 @@ pub fn firing_id(
 }
 
 /// How a value is written as text and read back. `decode(encode(a))` must
-/// give `a` back, and `encode` must say all of `a`: equal values encode
-/// equally. A command sent again under its id is compared with the one
-/// recorded as a value, read back with the codec.
+/// give `a` back. A codec reads every format its type was ever written in
+/// and writes the latest, which may write an existing value anew: the
+/// library matches a command sent again, and a timer, by the value it
+/// reads back, never by its text.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, DecodeError))
 }

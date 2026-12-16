@@ -291,8 +291,12 @@ pub type Session {
     native: Dynamic,
     /// What this partition recorded before under this id.
     recorded: fn(Id) -> Result(Option(Record), Failure),
-    /// This partition's timer row of a written command, read in the turn.
-    timer: fn(String) -> Result(Option(Timer), Failure),
+    /// This partition's armed timer rows, in the order of their keys, read
+    /// in the turn.
+    ///
+    /// Postgres: `SELECT ... FROM timers WHERE partition = $1 AND status =
+    /// 'armed' ORDER BY command`.
+    armed: fn() -> Result(List(Timer), Failure),
   )
 }
 
@@ -519,11 +523,13 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
   }
 }
 
-/// A change a turn makes to its partition's timers. A timer is named by
-/// the command it fires, as written by its inbox's codec.
+/// A change a turn makes to its partition's timers. A timer row is keyed
+/// by the command it fires, as its inbox's codec wrote it when the row was
+/// first armed. A turn finds the rows of a command by its value, among the
+/// armed rows (`Session.armed`), and names them here by their keys.
 pub type TimerChange {
-  /// Arm the timer of `command` to fire at `due`: its next instance, whether
-  /// or not it was armed, fired or disarmed before.
+  /// Arm the timer of the key `command` to fire at `due`: its next
+  /// instance, whether or not it was armed, fired or disarmed before.
   Arm(command: String, due: Timestamp)
   /// Disarm the timer of `command`. Disarming a command that has no timer
   /// does nothing.
@@ -535,9 +541,10 @@ pub type TimerChange {
   Spend(command: String, generation: Int)
 }
 
-/// A timer row of a partition: the command it fires, when, its last
-/// instance (the number of times it was armed), whether it will fire, and
-/// the direct command at the root of the turn that armed that instance.
+/// A timer row of a partition: the command it fires, as written when the
+/// row was first armed, which is the row's key; when; its last instance
+/// (the number of times it was armed); whether it will fire; and the
+/// direct command at the root of the turn that armed that instance.
 pub type Timer {
   Timer(
     command: String,

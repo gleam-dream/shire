@@ -890,7 +890,7 @@ fn in_transaction(
         |> pog.execute(conn)
         |> recorded
       },
-      timer: fn(command) { timer_row(conn, store.schema, partition, command) },
+      armed: fn() { armed_rows(conn, store.schema, partition) },
     )
   case rescue(fn() { work(session) }) {
     Error(reason) -> Error(Failed(TurnCrashed(reason)))
@@ -1305,22 +1305,21 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   }
 }
 
-fn timer_row(
+/// A partition's armed timer rows, in the order of their keys.
+fn armed_rows(
   conn: pog.Connection,
   schema: Schema,
   partition: Partition,
-  command: String,
-) -> Result(Option(Timer), Failure) {
+) -> Result(List(Timer), Failure) {
   pog.query(
     "SELECT command, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
     <> table(schema, "canton_timers")
-    <> " WHERE partition = $1 AND command = $2",
+    <> " WHERE partition = $1 AND status = 'armed' ORDER BY command",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
-  |> pog.parameter(pog.text(command))
   |> pog.returning(timer_decoder())
   |> pog.execute(conn)
-  |> result.map(fn(returned) { list.first(returned.rows) |> option.from_result })
+  |> result.map(fn(returned) { returned.rows })
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
 

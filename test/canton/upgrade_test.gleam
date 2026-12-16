@@ -17,6 +17,7 @@ import canton/memory
 import canton/storage.{type Storage}
 import canton/system.{type Context, type System, Retrying, Settled}
 import canton/work.{Deliver, LineId}
+import canton/workflow
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -331,4 +332,127 @@ pub fn a_record_the_codec_cannot_read_writes_nothing_test() {
     == canton.NotWritten(Undecodable("not in the old format: add:1;2"))
   assert receiver_written(rig, backend) == written
   assert system.read(old, r()) == Ok(["add 1"])
+}
+
+pub fn a_timer_armed_in_an_old_format_is_disarmed_by_its_value_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let kept = rig.storage(rig, [])
+  let #(_, _, before) = start(rig, backend, Old, kept)
+  assert tell(before, "c1", Arm(1)) == canton.Applied(Nil)
+  let #(after, _, receiver) = start(rig, backend, Both, kept)
+  assert tell(receiver, "c2", Stop(1)) == canton.Applied(Nil)
+  assert system.armed(receiver, r()) == Ok([])
+  memory.advance(clock, by: duration.minutes(2))
+  assert listing.pending(after) == []
+  let _ = listing.settle(after)
+  assert system.read(receiver, r()) == Ok(["arm 1", "stop 1"])
+}
+
+pub fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let kept = rig.storage(rig, [])
+  let #(_, _, before) = start(rig, backend, Old, kept)
+  assert tell(before, "c1", Arm(1)) == canton.Applied(Nil)
+  let #(after, _, receiver) = start(rig, backend, Both, kept)
+  memory.advance(clock, by: duration.seconds(30))
+  assert tell(receiver, "c2", Arm(1)) == canton.Applied(Nil)
+  // One timer, due a minute after the second arming.
+  assert system.armed(receiver, r())
+    == Ok([
+      system.Armed(Ring(1), timestamp.add(t0(), duration.seconds(90))),
+    ])
+  memory.advance(clock, by: duration.minutes(2))
+  let _ = listing.settle(after)
+  assert system.read(receiver, r()) == Ok(["arm 1", "arm 1", "ring 1"])
+  assert listing.parked(after) == []
+}
+
+pub fn a_timer_the_codec_cannot_read_writes_nothing_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let kept = rig.storage(rig, [])
+  let #(_, _, new) = start(rig, backend, Both, kept)
+  assert tell(new, "c1", Arm(1)) == canton.Applied(Nil)
+  let written = receiver_written(rig, backend)
+  // A copy whose codec reads only the old format cannot tell whether the
+  // timer armed is the one it disarms.
+  let #(_, _, old) = start(rig, backend, Old, kept)
+  assert tell(old, "c2", Stop(1))
+    == canton.NotWritten(Undecodable("not in the old format: ring:1;2"))
+  assert receiver_written(rig, backend) == written
+  // A turn that arms and disarms nothing is not held back by it.
+  assert tell(old, "c3", Add(3)) == canton.Applied(Nil)
+}
+
+/// A workflow that waits on `Ring(n)` once told `Arm(n)`, and ends when
+/// told `Stop(n)`. After its end every command is refused, so a deadline
+/// that fired after it would park.
+fn waiting(
+  backend: Backend,
+  format: Format,
+  kept: Storage(
+    workflow.Run(Nil, Command),
+    Command,
+    workflow.Moved(Nil, Command),
+  ),
+) {
+  let flow =
+    workflow.Workflow(
+      initial: Nil,
+      step: fn(_, command) {
+        case command {
+          Arm(_) ->
+            Ok(
+              workflow.Wait(
+                state: Nil,
+                within: duration.minutes(1),
+                timeout: Ring(1),
+                effects: [],
+              ),
+            )
+          _ -> Ok(workflow.End(state: Nil, effects: []))
+        }
+      },
+      after: fn(_, _) { Error(Nil) },
+    )
+  let definition =
+    canton.context(
+      decider: workflow.decider(flow),
+      storage: kept,
+      accepts: contract.inbox(
+        of: contract.name("flow"),
+        commands: commands(format),
+        key: fn(_) { r() },
+      )
+        |> contract.refusing(rig.term()),
+      answer: canton.no_answer,
+      hears: [],
+    )
+  let #(plan, handle) =
+    system.plan(origins: origin.codec()) |> system.add(definition)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(flow) = system.get(started, handle)
+  #(started, flow)
+}
+
+pub fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let kept = rig.storage(rig, workflow.Run(Nil, workflow.NotStarted))
+  let #(_, before) = waiting(backend, Old, kept)
+  assert system.send(before, contract.id("c1"), origin.a_test(), Arm(1))
+    == canton.Applied(Nil)
+  let #(after, flow) = waiting(backend, Both, kept)
+  assert system.send(flow, contract.id("c2"), origin.a_test(), Stop(1))
+    == canton.Applied(Nil)
+  assert system.armed(flow, r()) == Ok([])
+  memory.advance(clock, by: duration.minutes(2))
+  assert listing.pending(after) == []
+  let _ = listing.settle(after)
+  assert listing.parked(after) == []
 }

@@ -520,7 +520,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   let later = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(session) {
-      assert session.timer("k") == Ok(None)
+      assert session.armed() == Ok([])
       Commit(record: record("c1", WasApplied("")), lines: [], timers: [
         Arm(command: "k", due: soon),
         Arm(command: "j", due: later),
@@ -545,8 +545,11 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     == Ok(Some(timestamp.add(soon, duration.minutes(1))))
   let assert Ok(_) =
     run(backend, fn(session) {
-      let assert Ok(Some(Timer(command: "k", status: Armed, ..))) =
-        session.timer("k")
+      // Only the armed rows, in the order of their keys.
+      let assert Ok([
+        Timer(command: "j", status: Armed, ..),
+        Timer(command: "k", status: Armed, ..),
+      ]) = session.armed()
       Rollback
     })
   // Spent as another instance: nothing. As its own: it no longer fires.

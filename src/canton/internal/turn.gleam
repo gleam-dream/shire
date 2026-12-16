@@ -9,9 +9,8 @@ import canton.{
   Refused, Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{
-  type Backend, type Ending, type Failure, type Line, type Session,
-  type TimerChange, Armed, Commit, Line, Record, Rollback, WasApplied,
-  WasRefused,
+  type Backend, type Ending, type Failure, type Line, type Session, type Timer,
+  type TimerChange, Commit, Line, Record, Rollback, WasApplied, WasRefused,
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
@@ -22,6 +21,7 @@ import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
 import canton/work.{type LineId, type Root, type TimerId}
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -102,7 +102,7 @@ pub type Run(answer, refusal) {
 
 /// Fire `timer`, under `id`, in a turn of its partition: only if, read
 /// under the partition's lock, this instance is still the armed one, due by
-/// the backend's clock and offered. Its command is the one it is named by.
+/// the backend's clock and offered. Its command is the one its row keeps.
 pub fn fire(
   backend: Backend,
   rules: Rules(state, command, answer, refusal),
@@ -114,23 +114,26 @@ pub fn fire(
     backend.Entry(id:, guard: backend.Firing(timer:, now: backend.now()))
   let ran =
     backend.turn(rules.name, timer.partition, entry, fn(session) {
-      let #(ending, answer) = case session.timer(timer.command) {
+      let #(ending, answer) = case session.armed() {
         Error(failure) -> #(Rollback, failed(failure))
-        Ok(Some(row))
-          if row.status == Armed && row.generation == timer.generation
-        ->
-          fire_armed(
-            backend,
-            rules,
-            directory,
-            session,
-            timer,
-            id,
-            row.command,
-            row.root,
-          )
-        // The guard read it armed under the lock: not reached.
-        Ok(_) -> #(Rollback, NotWritten(Crashed("the timer moved in its turn")))
+        Ok(rows) ->
+          case list.partition(rows, fn(row) { row.command == timer.command }) {
+            #([row], others) if row.generation == timer.generation ->
+              // The instance is spent first: the others are what stays
+              // armed for the command's own turn.
+              fire_armed(
+                backend,
+                rules,
+                directory,
+                session,
+                timer,
+                id,
+                row,
+                others,
+              )
+            // The guard read it armed under the lock: not reached.
+            _ -> #(Rollback, NotWritten(Crashed("the timer moved in its turn")))
+          }
       }
       #(ending, to_dynamic(answer))
     })
@@ -148,10 +151,10 @@ fn fire_armed(
   session: Session,
   timer: TimerId,
   id: Id,
-  body: String,
-  root: Root,
+  row: Timer,
+  others: List(Timer),
 ) -> #(Ending, Answer(answer, refusal)) {
-  case rescue(fn() { rules.commands.decode(body) }) {
+  case rescue(fn() { rules.commands.decode(row.command) }) {
     Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
     Ok(Error(error)) -> #(Rollback, undecodable(error))
     Ok(Ok(command)) -> {
@@ -163,10 +166,11 @@ fn fire_armed(
           session,
           timer.partition,
           id,
-          body,
+          row.command,
           command,
           None,
-          backend.Derived(root),
+          backend.Derived(row.root),
+          fn() { Ok(others) },
         )
       // A firing that commits spends its instance in the same commit,
       // first, so that the command it arms again is a new instance.
@@ -269,6 +273,7 @@ pub fn run(
                 command,
                 owed,
                 source(arrival),
+                session.armed,
               )
             let passed = case ending {
               Commit(..) | backend.Seen -> delivering
@@ -297,6 +302,7 @@ fn in_turn(
   command: command,
   owed: Option(LineId),
   source: backend.Source,
+  armed: fn() -> Result(List(Timer), Failure),
 ) -> #(Ending, Answer(answer, refusal)) {
   // The answer owed to an ask, if any, as a line of this turn.
   let answering = fn(came) {
@@ -349,13 +355,15 @@ fn in_turn(
           }
         Ok(Accepted(apply:, effects:, answer:)) ->
           case
+            armed_commands(rules, effects, armed),
             rescue(fn() {
               let answer = answer()
               #(answer, rules.answers.encode(answer))
             })
           {
-            Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-            Ok(#(answer, text)) ->
+            Error(answer), _ -> #(Rollback, answer)
+            _, Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+            Ok(armed), Ok(#(answer, text)) ->
               case
                 written(
                   backend,
@@ -364,6 +372,7 @@ fn in_turn(
                   partition,
                   id,
                   effects,
+                  armed,
                   owed,
                   text,
                 )
@@ -441,6 +450,7 @@ fn written(
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
+  armed: List(#(String, command)),
   owed: Option(LineId),
   answer: String,
 ) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
@@ -451,6 +461,7 @@ fn written(
     partition,
     id,
     effects,
+    armed,
   ))
   case owed {
     None -> Ok(#(lines, timers))
@@ -472,6 +483,7 @@ fn effects_written(
   partition: Partition,
   id: Id,
   effects: List(Effect(command)),
+  armed: List(#(String, command)),
 ) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
   let now = backend.now()
   list.try_fold(effects, #([], []), fn(written, effect) {
@@ -499,14 +511,27 @@ fn effects_written(
           False -> Error(Crashed(call_without_hearing))
           True -> line(backend.Call(outside:, body:))
         }
+      // The timer of a command is every armed row whose command reads as
+      // an equal value: the rows an earlier format wrote are disarmed, and
+      // the command is armed or disarmed as written today.
       effect.Disarm(command) -> {
-        use command <- result.map(timer_command(rules, partition, command))
-        #(lines, [backend.Disarm(command:), ..timers])
+        use #(key, others) <- result.map(timer_keys(
+          rules,
+          partition,
+          armed,
+          command,
+        ))
+        #(lines, [backend.Disarm(key), ..disarmed(others, timers)])
       }
       effect.Arm(after, command) -> {
-        use command <- result.map(timer_command(rules, partition, command))
-        let arm = backend.Arm(command:, due: timestamp.add(now, after))
-        #(lines, [arm, ..timers])
+        use #(key, others) <- result.map(timer_keys(
+          rules,
+          partition,
+          armed,
+          command,
+        ))
+        let arm = backend.Arm(command: key, due: timestamp.add(now, after))
+        #(lines, [arm, ..disarmed(others, timers)])
       }
     }
   })
@@ -515,18 +540,69 @@ fn effects_written(
   })
 }
 
-/// A timer's command, as its inbox's codec writes it: the timer's name. It
-/// must belong to the turn's partition.
-fn timer_command(
+/// The disarming of each of `keys`, put before `timers`, which are in
+/// reverse order.
+fn disarmed(
+  keys: List(String),
+  timers: List(TimerChange),
+) -> List(TimerChange) {
+  list.fold(keys, timers, fn(timers, key) { [backend.Disarm(key), ..timers] })
+}
+
+/// A timer's command as its inbox's codec writes it today, the key of its
+/// row; and the keys of the other armed rows whose command is an equal
+/// value, written in an earlier format. It must belong to the turn's
+/// partition.
+fn timer_keys(
   rules: Rules(state, command, answer, refusal),
   partition: Partition,
+  armed: List(#(String, command)),
   command: command,
-) -> Result(String, NotWritten) {
+) -> Result(#(String, List(String)), NotWritten) {
   case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
     Error(reason) -> Error(Crashed(reason))
     Ok(#(its, _)) if its != partition ->
       Error(Crashed(timer_of_another_partition))
-    Ok(#(_, written)) -> Ok(written)
+    Ok(#(_, key)) ->
+      Ok(#(
+        key,
+        list.filter_map(armed, fn(row) {
+          case row.1 == command && row.0 != key {
+            True -> Ok(row.0)
+            False -> Error(Nil)
+          }
+        }),
+      ))
+  }
+}
+
+/// The partition's armed timers, by key, each with its command read with
+/// today's codec: read only when the effects arm or disarm a timer. A row
+/// the codec cannot read may be the timer of a command the effects name,
+/// so the turn writes nothing.
+fn armed_commands(
+  rules: Rules(state, command, answer, refusal),
+  effects: List(Effect(command)),
+  armed: fn() -> Result(List(Timer), Failure),
+) -> Result(List(#(String, command)), Answer(answer, refusal)) {
+  let timed =
+    list.any(effects, fn(effect) {
+      case effect {
+        effect.Arm(..) | effect.Disarm(..) -> True
+        _ -> False
+      }
+    })
+  use <- bool.guard(!timed, Ok([]))
+  case armed() {
+    Error(failure) -> Error(failed(failure))
+    Ok(rows) ->
+      list.try_map(rows, fn(row) {
+        case rescue(fn() { rules.commands.decode(row.command) }) {
+          Ok(Ok(command)) -> Ok(#(row.command, command))
+          Ok(Error(error)) -> Error(undecodable(error))
+          Error(reason) -> Error(NotWritten(Crashed(reason)))
+        }
+      })
   }
 }
 

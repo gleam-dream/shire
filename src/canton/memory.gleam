@@ -257,7 +257,7 @@ fn turn(
         Session(
           native: to_dynamic(MemoryTurn(keeper, context, partition, Some(tx))),
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
-          timer: fn(timer) { ask(keeper, TimerRow(key, timer, _)) },
+          armed: fn() { ask(keeper, ArmedRows(key, _)) },
         )
       let passing = case entry.guard {
         backend.Delivering(line:, ..) -> Some(line)
@@ -430,7 +430,7 @@ type Message {
     reply: Subject(Result(Nil, Nil)),
   )
   Get(key: Key, reply: Subject(Option(Kept)))
-  TimerRow(key: Key, timer: String, reply: Subject(Option(Timer)))
+  ArmedRows(key: Key, reply: Subject(List(Timer)))
   SurveyOf(
     reader: Name,
     sources: List(Name),
@@ -633,10 +633,12 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, dict.get(state.kept, key) |> option.from_result)
       actor.continue(state)
     }
-    TimerRow(key, timer, reply) -> {
+    ArmedRows(key, reply) -> {
       process.send(
         reply,
-        kept(state, key).timers |> dict.get(timer) |> option.from_result,
+        dict.values(kept(state, key).timers)
+          |> list.filter(fn(timer) { timer.status == Armed })
+          |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
       )
       actor.continue(state)
     }
