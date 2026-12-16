@@ -496,8 +496,10 @@ known), never a crash of the caller or of its driver.
   this read, kept at its own position.
 - **Depth.** Every message carries a depth: a line made in a turn carries
   the depth of the input that turn handled, plus one; a direct command is
-  depth zero. A line past the system's `deepest` is not delivered: it
-  parks at once for a person, its reason `TooDeep` with its depth. A
+  depth zero, and so is the answer a person's skip writes. A call's result
+  is one deeper than the call. A line past the system's `deepest` is not
+  delivered, and a timer past it does not fire: it parks at once for a
+  person, its reason `TooDeep` with its depth. A
   person skips it, which ends the chain; a retry checks it again against
   the `deepest` of the system that retries it, so a chain that is long by
   design is let through by declaring a greater depth. Conversation

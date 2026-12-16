@@ -6,9 +6,10 @@ import canton/contract
 import canton/memory
 import canton/postgres
 import canton/system.{
-  Answers, ClaimNotPositive, Cycle, DuplicateName, Edge, Facts, HeardTwice,
-  LongestPauseBelowPause, MaxAttemptsBelowOne, NotInstalled, NotOfThisSystem,
-  Options, PauseNotPositive, Results, StoreUnavailable, UnknownContext,
+  Answers, ClaimNotPositive, DeepestBelowOne, DuplicateName, Edge, Facts,
+  HeardTwice, LongestPauseBelowPause, MaxAttemptsBelowOne, NotInstalled,
+  NotOfThisSystem, Options, PauseNotPositive, Results, StoreUnavailable,
+  UnknownContext,
 }
 import gleam/option.{None, Some}
 import gleam/time/duration
@@ -136,25 +137,17 @@ fn result_error(result: Result(a, e)) -> Result(e, Nil) {
   }
 }
 
-pub fn a_cycle_of_fact_edges_is_refused_test() {
+pub fn contexts_whose_fact_edges_run_in_a_circle_start_test() {
   use rig <- rig.each()
+  // What bounds a chain is its depth, carried by each message, not the
+  // shape of the edges: a circle, and a context that hears itself, start.
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.hearing("a", tab_store(rig), ["b"]))
+    |> system.add(tabs.hearing("a", tab_store(rig), ["b", "a"]))
   let #(plan, _) = system.add(plan, tabs.hearing("b", tab_store(rig), ["c"]))
   let #(plan, _) = system.add(plan, tabs.hearing("c", tab_store(rig), ["a"]))
-  let #(plan, _) = system.add(plan, tabs.hearing("d", tab_store(rig), ["a"]))
-  assert system.start(plan, on: backend(rig)) |> result_error
-    == Ok([Cycle(through: [name("a"), name("b"), name("c")])])
-}
-
-pub fn a_context_that_hears_itself_is_a_cycle_test() {
-  use rig <- rig.each()
-  let #(plan, _) =
-    system.plan(origins: origin.codec())
-    |> system.add(tabs.hearing("a", tab_store(rig), ["a"]))
-  assert system.start(plan, on: backend(rig)) |> result_error
-    == Ok([Cycle(through: [name("a")])])
+  let assert Ok(_) = system.start(plan, on: backend(rig))
+  Nil
 }
 
 pub fn a_topic_whose_owner_is_not_in_the_plan_is_refused_test() {
@@ -295,7 +288,7 @@ pub fn every_problem_is_reported_together_test() {
       plan,
       counter.definition("lost", "nowhere", counter_store(rig, "lost")),
     )
-  let options = Options(..system.defaults(), max_attempts: 0)
+  let options = Options(..system.defaults(), max_attempts: 0, deepest: 0)
   let assert Error(problems) =
     system.start_with(plan, on: backend(rig), options:)
   assert problems
@@ -315,8 +308,8 @@ pub fn every_problem_is_reported_together_test() {
         listener: name("lost"),
         kind: "added",
       ),
-      Cycle(through: [name("a")]),
       MaxAttemptsBelowOne(0),
+      DeepestBelowOne(0),
     ]
 }
 

@@ -110,7 +110,7 @@ type Member {
     /// definition lists them.
     results: List(String),
     /// Fire one of its timers under the id given.
-    fire: fn(On, TimerId, Id) -> turn.Run(Nil, String),
+    fire: fn(On, TimerId, Id, Int) -> turn.Run(Nil, String),
   )
 }
 
@@ -118,12 +118,22 @@ type Member {
 /// contexts, which a turn may tell or ask, and what must hold for the turn
 /// to run.
 type On {
-  On(backend: Backend, directory: turn.Directory, guard: backend.Guard)
+  On(
+    backend: Backend,
+    directory: turn.Directory,
+    guard: backend.Guard,
+    depth: Int,
+  )
 }
 
-/// Where the system's turns run, under `guard`.
-fn on(system: System(origin), guard: backend.Guard) -> On {
-  On(backend: system.backend, directory: directory(system.members), guard:)
+/// Where the system's turns run, under `guard`, for an input at `depth`.
+fn on(system: System(origin), guard: backend.Guard, depth: Int) -> On {
+  On(
+    backend: system.backend,
+    directory: directory(system.members),
+    guard:,
+    depth:,
+  )
 }
 
 /// The inbox of each member that has one: a listener has none.
@@ -274,6 +284,11 @@ pub type Options {
     /// held for its outside's patience instead, once begun, and is never
     /// performed twice. Longer than zero.
     claim: Duration,
+    /// The greatest depth of a message: how many turns down from what began
+    /// its chain (a direct command, a person's action, or a timer that
+    /// waited for the clock) it may be made and still run. A message past
+    /// it parks for a person at once, its reason `TooDeep`. At least 1.
+    deepest: Int,
     /// Given each `Event` as it happens: for telemetry only. It is given
     /// values, never a handle on the store, after what it reports is over;
     /// a crash in it is dropped, so it cannot change a turn. It runs in the
@@ -307,16 +322,13 @@ pub fn defaults() -> Options {
     pause: duration.seconds(1),
     longest_pause: duration.minutes(5),
     claim: duration.seconds(30),
+    deepest: 32,
     observe: fn(_) { Nil },
   )
 }
 
 /// Why a system did not start. A start reports every problem it finds.
 pub type Problem {
-  /// The fact edges run in a circle through these contexts, listed in the
-  /// order they were added. A context that hears itself is a circle of
-  /// one.
-  Cycle(through: List(Name))
   /// `listener` hears the topic `kind` of `owner`, which is not in the plan.
   UnknownContext(owner: Name, listener: Name, kind: String)
   /// More than one context of the plan has this name.
@@ -332,6 +344,8 @@ pub type Problem {
   LongestPauseBelowPause(pause: Duration, longest: Duration)
   /// The option `claim` is not longer than zero.
   ClaimNotPositive(given: Duration)
+  /// The option `deepest` is below 1.
+  DeepestBelowOne(given: Int)
   /// `context` hears the results of the outside `outside`, which nobody
   /// performs (`performs`).
   NoPerformer(context: Name, outside: String)
@@ -454,6 +468,7 @@ pub fn add(
                         signal,
                         partition,
                         root,
+                        on.depth,
                         on.guard,
                       )
                     })
@@ -480,6 +495,7 @@ pub fn add(
               )
             {
               turn.Moot -> turn.Moot
+              turn.TooDeep(depth) -> turn.TooDeep(depth)
               turn.Ran(answer, passed) ->
                 turn.Ran(written_with(answer, rules.refusals), passed:)
               turn.Unturned(answer) ->
@@ -517,6 +533,7 @@ pub fn add(
                   signal,
                   partition,
                   root,
+                  on.depth,
                   on.guard,
                 )
             }
@@ -524,8 +541,8 @@ pub fn add(
       },
       answers: rules.asks,
       results: rules.calls,
-      fire: fn(on, timer, id) {
-        turn.fire(on.backend, rules, on.directory, timer, id)
+      fire: fn(on, timer, id, deepest) {
+        turn.fire(on.backend, rules, on.directory, timer, id, deepest)
       },
     )
   #(
@@ -827,7 +844,7 @@ fn problems(members: List(Member)) -> List(Problem) {
         }
       })
     })
-  list.flatten([duplicates, twice, unknown, cycles(members)])
+  list.flatten([duplicates, twice, unknown])
 }
 
 /// Each item that appears more than once, once, in the order of its
@@ -841,73 +858,6 @@ fn repeated(items: List(a)) -> List(a) {
     }
   }).1
   |> list.reverse
-}
-
-/// The circles of the fact graph: each strongly connected set of contexts
-/// with more than one member, or one that hears itself, once.
-fn cycles(members: List(Member)) -> List(Problem) {
-  let names = list.unique(list.map(members, fn(member) { member.name }))
-  // Who hears each owner.
-  let listeners =
-    list.fold(members, dict.new(), fn(graph, member) {
-      list.fold(member.heard, graph, fn(graph, heard) {
-        dict.upsert(graph, { heard.0 }.owner, fn(listeners) {
-          [member.name, ..option.unwrap(listeners, [])]
-        })
-      })
-    })
-  let reach =
-    list.map(names, fn(name) {
-      #(name, reachable(listeners, [name], set.new()))
-    })
-    |> dict.from_list
-  let reaches = fn(from, to) {
-    case dict.get(reach, from) {
-      Ok(reached) -> set.contains(reached, to)
-      Error(Nil) -> False
-    }
-  }
-  list.fold(names, #(set.new(), []), fn(acc, name) {
-    let #(placed, cycles) = acc
-    use <- bool.guard(set.contains(placed, name), acc)
-    let circle =
-      list.filter(names, fn(other) {
-        other == name || { reaches(name, other) && reaches(other, name) }
-      })
-    let placed = set.union(placed, set.from_list(circle))
-    case circle {
-      [_] ->
-        case reaches(name, name) {
-          True -> #(placed, [Cycle(circle), ..cycles])
-          False -> #(placed, cycles)
-        }
-      _ -> #(placed, [Cycle(circle), ..cycles])
-    }
-  }).1
-  |> list.reverse
-}
-
-/// The contexts reachable in one or more steps from `from`.
-fn reachable(
-  listeners: Dict(Name, List(Name)),
-  from: List(Name),
-  reached: Set(Name),
-) -> Set(Name) {
-  case from {
-    [] -> reached
-    [name, ..rest] -> {
-      let next =
-        dict.get(listeners, name)
-        |> option.from_result
-        |> option.unwrap([])
-        |> list.filter(fn(listener) { !set.contains(reached, listener) })
-      reachable(
-        listeners,
-        list.append(rest, next),
-        set.union(reached, set.from_list(next)),
-      )
-    }
-  }
 }
 
 fn option_problems(options: Options) -> List(Problem) {
@@ -927,6 +877,10 @@ fn option_problems(options: Options) -> List(Problem) {
     case nanoseconds(options.claim) > 0 {
       True -> Error(Nil)
       False -> Ok(ClaimNotPositive(options.claim))
+    },
+    case options.deepest < 1 {
+      True -> Ok(DeepestBelowOne(options.deepest))
+      False -> Error(Nil)
     },
   ]
   |> list.filter_map(fn(problem) { problem })
@@ -986,8 +940,9 @@ pub fn send(
         )
       {
         turn.Ran(answer, ..) | turn.Unturned(answer) -> answer
-        // An unguarded turn is always offered.
-        turn.Moot -> NotWritten(Busy)
+        // An unguarded turn is always offered, and a direct command is at
+        // depth zero.
+        turn.Moot | turn.TooDeep(_) -> NotWritten(Busy)
       }
   }
   observed(ctx.observe, fn() {
@@ -1703,19 +1658,31 @@ fn performed(system: System(origin), work: Work) -> Done {
     Deliver(reader, line) -> {
       use member <- found(member(system, reader))
       use stored <- read_line(system, line)
-      let on = on(system, backend.Delivering(line:, now:, passes: True))
+      use <- too_deep(system, work, stored, now)
+      let on =
+        on(system, backend.Delivering(line:, now:, passes: True), stored.depth)
       let id = delivery_id(reader, line, _)
       let ran = case stored.message {
         backend.Fact(of:, kind:, ..) ->
           Ok(#(hear(system, member, stored, Fact(of, kind), now), OwnSignal))
         backend.Tell(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.take(on, id(partition), body, turn.Delivered(stored.root)),
+            member.take(
+              on,
+              id(partition),
+              body,
+              turn.Delivered(stored.root, stored.depth),
+            ),
             ToldCommand,
           ))
         backend.Ask(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.take(on, id(partition), body, turn.Asked(line, stored.root)),
+            member.take(
+              on,
+              id(partition),
+              body,
+              turn.Asked(line, stored.root, stored.depth),
+            ),
             AskedCommand,
           ))
         // A call read by the context that made it: begun, performed
@@ -1728,6 +1695,7 @@ fn performed(system: System(origin), work: Work) -> Done {
             outside,
             body,
             stored.root,
+            stored.depth,
             now,
           )
         // The answer to an ask, or the result of a call, written by
@@ -1766,6 +1734,8 @@ fn performed(system: System(origin), work: Work) -> Done {
       case ran {
         Error(done) -> done
         Ok(#(turn.Moot, _)) -> Stale
+        // Checked before any turn: not reached.
+        Ok(#(turn.TooDeep(depth), _)) -> park(system, work, work.TooDeep(depth))
         Ok(#(turn.Ran(answer, passed), input)) ->
           conclude(system, work, answer, input, passed)
         // No turn read whether the line is still offered: read it now.
@@ -1779,8 +1749,16 @@ fn performed(system: System(origin), work: Work) -> Done {
     }
     Fire(timer) -> {
       use member <- found(member(system, timer.of))
-      case member.fire(on(system, backend.Unguarded), timer, firing_id(timer)) {
+      case
+        member.fire(
+          on(system, backend.Unguarded, 0),
+          timer,
+          firing_id(timer),
+          system.options.deepest,
+        )
+      {
         turn.Moot -> Stale
+        turn.TooDeep(depth) -> park(system, work, work.TooDeep(depth))
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
         turn.Ran(answer, _) | turn.Unturned(answer) ->
@@ -1814,7 +1792,7 @@ fn hear(
             let guard =
               backend.Delivering(line: line.id, now:, passes: index == last)
             run(
-              on(system, guard),
+              on(system, guard, line.depth),
               delivery_id(member.name, line.id, partition),
               line.root,
             )
@@ -1825,6 +1803,23 @@ fn hear(
         }
       })
     }
+  }
+}
+
+/// Park at once, its reason its depth, a line past the system's deepest
+/// that is still its reader's next: nothing runs for it.
+fn too_deep(
+  system: System(origin),
+  work: Work,
+  stored: backend.Stored,
+  now: Timestamp,
+  otherwise: fn() -> Done,
+) -> Done {
+  use <- bool.lazy_guard(stored.depth <= system.options.deepest, otherwise)
+  case system.backend.offered(reader_of(work), stored.id, now) {
+    Error(failure) -> store_failed(failure)
+    Ok(False) -> Stale
+    Ok(True) -> park(system, work, work.TooDeep(stored.depth))
   }
 }
 
@@ -1872,10 +1867,11 @@ fn call_outside(
   outside: String,
   input: String,
   root: Root,
+  depth: Int,
   now: Timestamp,
 ) -> Result(#(turn.Run(Nil, String), Input), Done) {
   let store = fn(came) {
-    turn.store(system.backend, call, id, input, root, came)
+    turn.store(system.backend, call, id, input, root, depth, came)
   }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
     Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), OwnSignal))
@@ -1928,6 +1924,8 @@ fn stored(ran: turn.Run(Nil, String), came: Option(Performed)) -> Done {
     turn.Ran(Applied(_), _), _ -> Settled
     turn.Moot, Some(came) -> Dropped(came)
     turn.Moot, None -> Stale
+    // Storing a result checks no depth: not reached.
+    turn.TooDeep(_), _ -> Stale
     turn.Ran(answer, _), _ | turn.Unturned(answer), _ ->
       StoreFailed(StoreError(unstored(answer)))
   }
@@ -2270,6 +2268,7 @@ fn typed_why(
     work.NotWritten(why) -> Ok(work.NotWritten(why))
     work.Unknown(why) -> Ok(work.Unknown(why))
     work.NoSuchAsk(ask) -> Ok(work.NoSuchAsk(ask))
+    work.TooDeep(depth) -> Ok(work.TooDeep(depth))
   }
 }
 
@@ -2323,6 +2322,8 @@ pub fn skip(
                       ask: line,
                       came: contract.PassedOver(by:, because:),
                     ),
+                    // A person's skip begins a new chain.
+                    depth: 0,
                   ),
                   root: stored.root,
                   at: system.backend.now(),

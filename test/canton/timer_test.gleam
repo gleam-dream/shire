@@ -271,6 +271,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
           contract.partition("a"),
           contract.id("c2"),
         ),
+        depth: 0,
       ),
       backend.Timer(
         signal: "lapse|h2",
@@ -282,6 +283,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
           contract.partition("a"),
           contract.id("c3"),
         ),
+        depth: 0,
       ),
     ]
   // Confirming h1 disarms its lapse by the signal it fires.

@@ -457,7 +457,7 @@ fn arm(world: World, signal: String) -> Work {
             ),
             lines: [],
             timers: [
-              Arm(signal:, due: memory.now(world.clock)),
+              Arm(signal:, due: memory.now(world.clock), depth: 0),
             ],
           ),
           dynamic.nil(),

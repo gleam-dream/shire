@@ -25,6 +25,7 @@ import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/time/timestamp.{type Timestamp}
 
@@ -58,19 +59,28 @@ pub type Arrival {
   /// From a caller, sent with `origin` as the plan's codec wrote it: the
   /// command is its own root.
   Direct(origin: String)
-  /// From a tell that came of the direct command at `root`: no answer is
-  /// owed.
-  Delivered(root: Root)
-  /// From the ask written as the line `ask`, which came of `root`: an
-  /// answer is owed to it.
-  Asked(ask: LineId, root: Root)
+  /// From a tell at `depth` that came of the direct command at `root`: no
+  /// answer is owed.
+  Delivered(root: Root, depth: Int)
+  /// From the ask written as the line `ask`, at `depth`, which came of
+  /// `root`: an answer is owed to it.
+  Asked(ask: LineId, root: Root, depth: Int)
+}
+
+/// The depth of a command that arrived so: a direct command begins its
+/// chain.
+fn depth_of(arrival: Arrival) -> Int {
+  case arrival {
+    Direct(..) -> 0
+    Delivered(depth:, ..) | Asked(depth:, ..) -> depth
+  }
 }
 
 /// Where a command that arrived so came from, as its record says.
 fn source(arrival: Arrival) -> backend.Source {
   case arrival {
     Direct(origin) -> backend.Direct(origin)
-    Delivered(root) | Asked(root:, ..) -> backend.Derived(root)
+    Delivered(root:, ..) | Asked(root:, ..) -> backend.Derived(root)
   }
 }
 
@@ -83,6 +93,9 @@ pub type Run(answer, refusal) {
   /// Its input ran, with this answer. `passed`: its commit moved the
   /// delivering reader's place past the line.
   Ran(answer: Answer(answer, refusal), passed: Bool)
+  /// Its input is `depth` turns down its chain, past the system's
+  /// deepest: nothing ran.
+  TooDeep(depth: Int)
   /// No turn ran, and the answer came without one (a fact its listener
   /// ignores, a line that cannot become an input): whether what it was
   /// for is still offered was not read.
@@ -107,29 +120,78 @@ pub fn fire(
   directory: Directory,
   timer: TimerId,
   id: Id,
+  deepest: Int,
 ) -> Run(Nil, String) {
   let now = backend.now()
   let entry = backend.Entry(id:, guard: backend.Firing(timer:, now:))
   let ran =
     backend.turn(rules.name, timer.partition, entry, fn(session) {
-      let #(ending, answer) = case session.armed() {
-        Error(failure) -> #(Rollback, failed(failure))
+      let #(ending, run) = case session.armed() {
+        Error(failure) -> #(Rollback, Ran(failed(failure), passed: False))
         Ok(rows) ->
           case list.partition(rows, fn(row) { row.signal == timer.signal }) {
-            #([row], others) if row.generation == timer.generation ->
+            #([row], _) if row.depth > deepest -> #(Rollback, TooDeep(row.depth))
+            #([row], others) if row.generation == timer.generation -> {
               // The instance is spent first: the others are what stays
               // armed for the signal's own turn.
-              fire_armed(rules, directory, session, timer, id, row, others, now)
+              let #(ending, answer) =
+                fire_armed(
+                  rules,
+                  directory,
+                  session,
+                  timer,
+                  id,
+                  row,
+                  others,
+                  now,
+                )
+              #(deepened(ending, row.depth, now), Ran(answer, passed: False))
+            }
             // The guard read it armed under the lock: not reached.
-            _ -> #(Rollback, NotWritten(Crashed("the timer moved in its turn")))
+            _ -> #(
+              Rollback,
+              Ran(
+                NotWritten(Crashed("the timer moved in its turn")),
+                passed: False,
+              ),
+            )
           }
       }
-      #(ending, to_dynamic(answer))
+      #(ending, to_dynamic(run))
     })
   case ran {
-    Ok(answer) -> Ran(from_dynamic(answer), passed: False)
+    Ok(run) -> from_dynamic(run)
     Error(backend.NotOffered) -> Moot
     Error(failure) -> Ran(failed(failure), passed: False)
+  }
+}
+
+/// A commit's lines and armings at their depths: a line one turn down from
+/// the turn's input at `depth`; a timer as well when it is due at or before
+/// the turn's time `now`, and at depth zero when it waits for the clock,
+/// which begins a new chain.
+fn deepened(ending: Ending, depth: Int, now: Timestamp) -> Ending {
+  case ending {
+    Commit(record:, lines:, timers:) ->
+      Commit(
+        record:,
+        lines: list.map(lines, fn(line) { Line(..line, depth: depth + 1) }),
+        timers: list.map(timers, fn(change) {
+          case change {
+            backend.Arm(signal:, due:, ..) ->
+              backend.Arm(
+                signal:,
+                due:,
+                depth: case timestamp.compare(due, now) {
+                  order.Gt -> 0
+                  _ -> depth + 1
+                },
+              )
+            other -> other
+          }
+        }),
+      )
+    other -> other
   }
 }
 
@@ -186,6 +248,7 @@ pub fn store(
   id: Id,
   input: String,
   root: Root,
+  depth: Int,
   came: contract.Reply(String, String),
 ) -> Run(Nil, refusal) {
   let now = backend.now()
@@ -205,7 +268,13 @@ pub fn store(
             source: backend.Derived(root),
             at: now,
           ),
-          lines: [Line(cause: id, message: backend.Answer(ask: call, came:))],
+          lines: [
+            Line(
+              cause: id,
+              message: backend.Answer(ask: call, came:),
+              depth: depth + 1,
+            ),
+          ],
           timers: [],
         ),
         to_dynamic(Nil),
@@ -236,20 +305,29 @@ pub fn run(
         Asked(ask:, ..) -> Some(ask)
         Direct(..) | Delivered(..) -> None
       }
-      guarded(backend, rules.name, partition, id, guard, fn(session, now) {
-        decided(
-          rules,
-          directory,
-          session,
-          partition,
-          id,
-          body,
-          command,
-          owed,
-          source(arrival),
-          now,
-        )
-      })
+      let depth = depth_of(arrival)
+      guarded(
+        backend,
+        rules.name,
+        partition,
+        id,
+        depth,
+        guard,
+        fn(session, now) {
+          decided(
+            rules,
+            directory,
+            session,
+            partition,
+            id,
+            body,
+            command,
+            owed,
+            source(arrival),
+            now,
+          )
+        },
+      )
     }
   }
 }
@@ -265,9 +343,10 @@ pub fn react(
   signal: signal,
   partition: Partition,
   root: Root,
+  depth: Int,
   guard: backend.Guard,
 ) -> Run(Nil, String) {
-  guarded(backend, rules.name, partition, id, guard, fn(session, now) {
+  guarded(backend, rules.name, partition, id, depth, guard, fn(session, now) {
     reacted(
       rules,
       directory,
@@ -282,12 +361,14 @@ pub fn react(
   })
 }
 
-/// A turn of `partition`, entered with `guard`, at the time of the guard.
+/// A turn of `partition`, entered with `guard`, at the time of the guard,
+/// for an input at `depth`.
 fn guarded(
   backend: Backend,
   context: Name,
   partition: Partition,
   id: Id,
+  depth: Int,
   guard: backend.Guard,
   work: fn(Session, Timestamp) -> #(Ending, Answer(answer, refusal)),
 ) -> Run(answer, refusal) {
@@ -299,6 +380,7 @@ fn guarded(
   let ran =
     backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {
       let #(ending, answer) = work(session, now)
+      let ending = deepened(ending, depth, now)
       let passed = case ending {
         Commit(..) | backend.Seen -> delivering
         Rollback -> False
@@ -330,7 +412,9 @@ fn decided(
   let answering = fn(came) {
     case owed {
       None -> []
-      Some(ask) -> [Line(cause: id, message: backend.Answer(ask:, came:))]
+      Some(ask) -> [
+        Line(cause: id, message: backend.Answer(ask:, came:), depth: 0),
+      ]
     }
   }
   case session.recorded(id) {
@@ -551,7 +635,7 @@ fn effects_written(
   list.try_fold(effects, #([], []), fn(written, effect) {
     let #(lines, timers) = written
     let line = fn(message) {
-      Ok(#([Line(cause: id, message:), ..lines], timers))
+      Ok(#([Line(cause: id, message:, depth: 0), ..lines], timers))
     }
     case effect {
       effect.Announce(of, _, _) if of != rules.name ->
@@ -582,7 +666,7 @@ fn effects_written(
       }
       effect.Arm(at, signal) -> {
         use #(key, others) <- result.map(signal_keys(rules, armed, signal))
-        let arm = backend.Arm(signal: key, due: at)
+        let arm = backend.Arm(signal: key, due: at, depth: 0)
         #(lines, [arm, ..disarmed(others, timers)])
       }
     }

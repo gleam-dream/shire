@@ -532,10 +532,12 @@ pub type Outcome {
   WasRefused(refusal: String)
 }
 
-/// One line of a partition's outbox: a message a committed turn owes, and
-/// the id of the command whose turn wrote it.
+/// One line of a partition's outbox: a message a committed turn owes, the
+/// id of the command whose turn wrote it, and its depth: how many turns
+/// back its chain began, at a direct command, a person's action, or a
+/// timer that waited for the clock.
 pub type Line {
-  Line(cause: Id, message: Message)
+  Line(cause: Id, message: Message, depth: Int)
 }
 
 /// A line as committed, with its identity, the direct command at its
@@ -550,6 +552,7 @@ pub type Stored {
     message: Message,
     tx: Int,
     at: Timestamp,
+    depth: Int,
   )
 }
 
@@ -641,8 +644,9 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 /// keys.
 pub type TimerChange {
   /// Arm the timer of the key `signal` to fire at `due`: its next
-  /// instance, whether or not it was armed, fired or disarmed before.
-  Arm(signal: String, due: Timestamp)
+  /// instance, whether or not it was armed, fired or disarmed before. Its
+  /// firing's turn runs at `depth`.
+  Arm(signal: String, due: Timestamp, depth: Int)
   /// Disarm the timer of `signal`. Disarming a signal that has no timer
   /// does nothing.
   Disarm(signal: String)
@@ -656,7 +660,8 @@ pub type TimerChange {
 /// A timer row of a partition: the signal it fires, as written when the
 /// row was first armed, which is the row's key; when; its last instance
 /// (the number of times it was armed); whether it will fire; and the
-/// direct command at the root of the turn that armed that instance.
+/// direct command at the root of the turn that armed that instance, and
+/// the depth its firing runs at.
 pub type Timer {
   Timer(
     signal: String,
@@ -664,6 +669,8 @@ pub type Timer {
     generation: Int,
     status: TimerStatus,
     root: Root,
+    /// The depth its firing's turn runs at.
+    depth: Int,
   )
 }
 

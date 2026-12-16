@@ -61,7 +61,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
       at: start(),
     )
   let assert Ok(_) =
-    run(Commit(record:, lines: [Line(contract.id("c1"), fact)], timers: []))
+    run(Commit(record:, lines: [Line(contract.id("c1"), fact, 0)], timers: []))
   assert memory.stop(backend) == Ok(Nil)
   let assert Error(backend.StoreDown(_)) = backend.contents(tabs(), None)
   let assert Error(backend.StoreDown(_)) = run(Rollback)

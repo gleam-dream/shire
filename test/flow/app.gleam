@@ -696,7 +696,7 @@ pub fn inject(
               source: backend.Direct("a forger|it injects"),
               at: app.backend.now(),
             ),
-            lines: list.map(lines, backend.Line(id, _)),
+            lines: list.map(lines, backend.Line(id, _, 0)),
             timers:,
           ),
           dynamic.nil(),

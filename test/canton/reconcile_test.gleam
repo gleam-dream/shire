@@ -300,7 +300,7 @@ pub fn an_ask_answered_twice_is_found_test() {
         backend.Direct("a forger|it forges"),
         timestamp.from_unix_seconds(0),
       ),
-      lines: [Line(delivery, Answer(ask:, came: contract.Answered("done")))],
+      lines: [Line(delivery, Answer(ask:, came: contract.Answered("done")), 0)],
       timers: [],
     ),
   )
@@ -333,6 +333,7 @@ pub fn an_answer_with_no_ask_is_found_test() {
         Line(
           contract.id("stray"),
           Answer(ask: nothing, came: contract.Answered("x")),
+          0,
         ),
       ],
       timers: [],
@@ -364,6 +365,7 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
         Line(
           contract.id("other"),
           Answer(ask:, came: contract.Answered("done")),
+          depth: 0,
         ),
       ],
       timers: [],
@@ -411,7 +413,7 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
         timestamp.from_unix_seconds(0),
       ),
       lines: [],
-      timers: [Arm("lapse|h1", t0())],
+      timers: [Arm("lapse|h1", t0(), 0)],
     ),
   )
   let timer =

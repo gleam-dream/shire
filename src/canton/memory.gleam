@@ -197,7 +197,7 @@ pub fn snapshot(
         string.compare(contract.id_key(a.id), contract.id_key(b.id))
       }),
     lines: list.reverse(kept.lines)
-      |> list.map(fn(one) { backend.Line(one.cause, one.message) }),
+      |> list.map(fn(one) { backend.Line(one.cause, one.message, one.depth) }),
     timers: dict.values(kept.timers)
       |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
   )
@@ -613,6 +613,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                         message: line.message,
                         tx: stamp,
                         at: record.at,
+                        depth: line.depth,
                       ),
                       ..acc.0
                     ],
@@ -1159,6 +1160,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   message: line.message,
                   tx: stamp,
                   at:,
+                  depth: line.depth,
                 ),
                 ..before.lines
               ],
@@ -1551,7 +1553,7 @@ fn change_timer(
   root: work.Root,
 ) -> #(Dict(String, Timer), Dict(#(Name, Partition, String), Schedule)) {
   case change {
-    backend.Arm(signal, due) -> {
+    backend.Arm(signal:, due:, depth:) -> {
       let generation = case dict.get(timers, signal) {
         Ok(timer) -> timer.generation + 1
         Error(Nil) -> 1
@@ -1560,7 +1562,7 @@ fn change_timer(
         dict.insert(
           timers,
           signal,
-          Timer(signal:, due:, generation:, status: Armed, root:),
+          Timer(signal:, due:, generation:, status: Armed, root:, depth:),
         ),
         // A new instance is scheduled afresh.
         dict.delete(schedules, #(key.0, key.1, signal)),

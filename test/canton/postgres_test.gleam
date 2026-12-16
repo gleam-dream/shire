@@ -765,6 +765,7 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                           kind: "filled",
                           body: "",
                         ),
+                        depth: 0,
                       ),
                     ],
                     timers: [],

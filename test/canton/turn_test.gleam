@@ -247,10 +247,12 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
           partition: contract.partition("book"),
           body: "t1",
         ),
+        depth: 1,
       ),
       Line(
         cause: id("c2"),
         message: Fact(of: contract.name("tabs"), kind: "added", body: "t1|5"),
+        depth: 1,
       ),
     ]
   assert snapshot.timers
@@ -261,6 +263,7 @@ pub fn effects_are_written_with_the_id_that_caused_them_test() {
         generation: 1,
         status: Armed,
         root: root("c2"),
+        depth: 0,
       ),
     ]
 }
@@ -286,14 +289,14 @@ pub fn a_timer_is_armed_replaced_and_disarmed_test() {
   // instance.
   assert snapshot(started, "t1").timers
     == [
-      Timer("remind|t1", later, 2, Armed, root("c5")),
+      Timer("remind|t1", later, 2, Armed, root("c5"), 0),
     ]
   assert system.send(started.tabs, id("c6"), origin.a_test(), Close("t1"))
     == Applied(Nil)
   let snapshot = snapshot(started, "t1")
   assert snapshot.timers
     == [
-      Timer("remind|t1", later, 2, Disarmed, root("c5")),
+      Timer("remind|t1", later, 2, Disarmed, root("c5"), 0),
     ]
 }
 

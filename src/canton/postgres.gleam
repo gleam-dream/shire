@@ -479,6 +479,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   reply text CHECK (reply IN ('answered', 'refused', 'passed-over')),
   body text NOT NULL,
   root text NOT NULL,
+  depth integer NOT NULL,
   tx bigint NOT NULL DEFAULT (pg_current_xact_id()::text::bigint),
   at timestamptz NOT NULL,
   PRIMARY KEY (partition, seq)
@@ -493,6 +494,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   generation bigint NOT NULL,
   status text NOT NULL CHECK (status IN ('armed', 'disarmed', 'fired')),
   root text NOT NULL,
+  depth integer NOT NULL,
   wait timestamptz,
   parked boolean NOT NULL DEFAULT false,
   holder text,
@@ -840,7 +842,7 @@ fn standing(
     <> table(schema, "canton_partitions")
     <> " WHERE partition = $1), 0), t.signal, "
     <> micros("t.due")
-    <> ", t.generation, t.status, t.root
+    <> ", t.generation, t.status, t.root, t.depth
 FROM (SELECT 1) AS one LEFT JOIN "
     <> table(schema, "canton_timers")
     <> " t ON t.partition = $1 AND t.status = 'armed'
@@ -1144,7 +1146,7 @@ fn write_record(
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 10 + index * 12
+          let base = 10 + index * 13
           let values = line_values(written + index + 1, line, root)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
@@ -1157,7 +1159,7 @@ fn write_record(
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
-          <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, at) VALUES "
+          <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES "
           <> string.join(list.map(rows, fn(row) { row.0 }), ", "),
         list.flatten([
           record_values,
@@ -1199,7 +1201,7 @@ fn write_record(
 
 /// The values of a line's row after its partition: seq, cause, kind,
 /// addressee, name, topic, to_partition, ask_seq, outside, reply, body,
-/// root.
+/// root, depth.
 fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
   let text = fn(value) { pog.nullable(pog.text, value) }
   let int = fn(value) { pog.nullable(pog.int, value) }
@@ -1293,6 +1295,7 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     pog.nullable(pog.text, reply),
     pog.text(body),
     pog.text(root),
+    pog.int(line.depth),
   ]
 }
 
@@ -1304,21 +1307,22 @@ fn change_timer(
   root: String,
 ) -> Result(Nil, Stop) {
   let query = case change {
-    backend.Arm(signal:, due:) ->
+    backend.Arm(signal:, due:, depth:) ->
       pog.query(
         "INSERT INTO "
         <> table(schema, "canton_timers")
-        <> " AS t (partition, signal, due, generation, status, root)
-VALUES ($1, $2, $3, 1, 'armed', $4)
+        <> " AS t (partition, signal, due, generation, status, root, depth)
+VALUES ($1, $2, $3, 1, 'armed', $4, $5)
 ON CONFLICT (partition, signal) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
-  root = excluded.root, wait = NULL, parked = false, holder = NULL,
-  lease = NULL",
+  root = excluded.root, depth = excluded.depth, wait = NULL, parked = false,
+  holder = NULL, lease = NULL",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
       |> pog.parameter(pog.timestamp(due))
       |> pog.parameter(pog.text(root))
+      |> pog.parameter(pog.int(depth))
     backend.Disarm(signal:) ->
       pog.query(
         "UPDATE "
@@ -1421,7 +1425,7 @@ fn armed_rows(
   partition: Partition,
 ) -> Result(List(Timer), Failure) {
   pog.query(
-    "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
+    "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth FROM "
     <> table(schema, "canton_timers")
     <> " WHERE partition = $1 AND status = 'armed' ORDER BY signal",
   )
@@ -1432,7 +1436,8 @@ fn armed_rows(
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
 
-/// A timer row from its columns: signal, due, generation, status, root.
+/// A timer row from its columns: signal, due, generation, status, root,
+/// depth.
 fn timer_decoder() -> Decoder(Timer) {
   timer_decoder_from(0)
 }
@@ -1444,6 +1449,7 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
   use generation <- decode.field(first + 2, decode.int)
   use status <- decode.field(first + 3, decode.string)
   use root <- decode.field(first + 4, decode.string)
+  use depth <- decode.field(first + 5, decode.int)
   let status = case status {
     "armed" -> Ok(backend.Armed)
     "disarmed" -> Ok(backend.Disarmed)
@@ -1452,7 +1458,7 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
   }
   case status, root_from_key(root) {
     Ok(status), Ok(root) ->
-      decode.success(Timer(signal, due, generation, status, root))
+      decode.success(Timer(signal, due, generation, status, root, depth))
     _, _ ->
       decode.failure(
         Timer(
@@ -1461,6 +1467,7 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
           generation,
           backend.Armed,
           Root(contract.name(""), contract.partition(""), contract.id("")),
+          depth,
         ),
         "a timer row",
       )
@@ -1470,7 +1477,7 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
 // Lines.
 
 const line_columns =
-  "partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, tx, (extract(epoch FROM at) * 1000000)::bigint"
+  "partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, tx, (extract(epoch FROM at) * 1000000)::bigint, depth"
 
 /// A line of `source`'s outbox, from its columns (`line_columns`).
 fn line_decoder(source: Name) -> Decoder(Stored) {
@@ -1489,6 +1496,7 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   use root <- decode.field(12, decode.string)
   use tx <- decode.field(13, decode.int)
   use at <- decode.field(14, micros_decoder())
+  use depth <- decode.field(15, decode.int)
   let id = LineId(of: source, partition: contract.partition(partition), seq:)
   let message = case kind, addressee, name, topic, to_partition, ask_seq {
     "fact", _, Some(of), Some(topic), None, _ ->
@@ -1531,7 +1539,7 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   }
   case message, contract.id_from_key(cause), root_from_key(root) {
     Ok(message), Ok(cause), Ok(root) ->
-      decode.success(Stored(id:, cause:, root:, message:, tx:, at:))
+      decode.success(Stored(id:, cause:, root:, message:, tx:, at:, depth:))
     _, _, _ ->
       decode.failure(
         Stored(
@@ -1541,6 +1549,7 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
           message: backend.Call("", ""),
           tx:,
           at:,
+          depth:,
         ),
         "an outbox line",
       )
@@ -1776,7 +1785,7 @@ ORDER BY r.i, tx, partition, seq")
     |> pog.parameter(pog.int(limit))
     |> pog.returning({
       use line <- decode.then(line_decoder(store.context))
-      use i <- decode.field(15, decode.int)
+      use i <- decode.field(16, decode.int)
       decode.success(#(i, line))
     })
     |> execute(store)
@@ -2480,14 +2489,14 @@ fn contents(
       ))
       use timers <- result.map(run(
         pog.query(
-          "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, partition FROM "
+          "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth, partition FROM "
           <> table(store.schema, "canton_timers")
           <> " WHERE $1::text IS NULL OR partition = $1",
         )
         |> pog.parameter(only)
         |> pog.returning({
           use timer <- decode.then(timer_decoder())
-          use partition <- decode.field(5, decode.string)
+          use partition <- decode.field(6, decode.string)
           decode.success(#(partition, timer))
         }),
       ))
@@ -2787,7 +2796,7 @@ fn write_owed(
     <> table(store.schema, "canton_partitions")
     <> " SET written = $2 WHERE partition = $1) INSERT INTO "
     <> table(store.schema, "canton_outbox")
-    <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, at) VALUES ($1, "
+    <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES ($1, "
     <> string.join(placeholders, ", ")
     <> ", $"
     <> int.to_string(list.length(values) + 2)
@@ -2920,6 +2929,7 @@ fn why_text(why: Why(String)) -> String {
       "commit_unanswered",
       detail,
     ]
+    work.TooDeep(depth) -> ["too_deep", int.to_string(depth)]
     work.NoSuchAsk(ask) -> [
       "no_such_ask",
       contract.name_text(ask.of),
@@ -2941,6 +2951,7 @@ fn why_from_text(text: String) -> Result(Why(String), Nil) {
     ["undecodable", reason] -> Ok(work.NotWritten(canton.Undecodable(reason)))
     ["commit_unanswered", detail] ->
       Ok(work.Unknown(canton.CommitUnanswered(detail)))
+    ["too_deep", depth] -> int.parse(depth) |> result.map(work.TooDeep)
     ["no_such_ask", of, partition, seq] -> {
       use seq <- result.map(int.parse(seq))
       work.NoSuchAsk(LineId(
@@ -3190,14 +3201,14 @@ pub fn snapshot(
     |> execute(store)
     |> result.map(fn(returned) {
       list.map(returned.rows, fn(stored) {
-        backend.Line(stored.cause, stored.message)
+        backend.Line(stored.cause, stored.message, stored.depth)
       })
     })
     |> result.map_error(fail),
   )
   use timers <- result.map(
     pog.query(
-      "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
+      "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth FROM "
       <> table(store.schema, "canton_timers")
       <> " WHERE partition = $1",
     )

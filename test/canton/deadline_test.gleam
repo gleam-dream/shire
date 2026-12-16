@@ -352,7 +352,7 @@ pub fn a_signal_the_run_cannot_take_is_set_aside_at_once_test() {
               t0(),
             ),
             lines: [],
-            timers: [backend.Arm(signal: "expire", due: t0())],
+            timers: [backend.Arm(signal: "expire", due: t0(), depth: 0)],
           ),
           dynamic.nil(),
         )

@@ -66,6 +66,10 @@ pub type Why(refusal) {
   /// of the reader is that ask, or it asked another context or another
   /// partition than the one that answered.
   NoSuchAsk(ask: LineId)
+  /// The message is `depth` turns down its chain, past the system's
+  /// `deepest`: nothing ran. A person skips it, which ends the chain, or
+  /// retries it under a system that declares a greater depth.
+  TooDeep(depth: Int)
 }
 
 /// What is recorded of the tries of one piece of work.
