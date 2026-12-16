@@ -1002,8 +1002,8 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
   taking work to the end; the run must still come to rest, with nothing
   held back by that copy. After the script the run must come to rest;
   then the reconciliation and the scenario's invariants are checked. A
-  failure carries its seed and its trace, replays exactly, and can be
-  shrunk.
+  failure carries its seed, its trace and the backend it ran on, replays
+  exactly on that backend, and can be shrunk.
 
   Outside calls may also be taken: by the seed, a performance takes its
   call and the scheduler completes it later as a step of its own, before

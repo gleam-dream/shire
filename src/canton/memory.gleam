@@ -673,7 +673,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   dict.insert(before.recorded, record.id, record),
                   fn(recorded, one) {
                     case dict.get(recorded, one.owing.id) {
-                      Ok(found) ->
+                      Ok(backend.Record(outcome: backend.WasOwed, ..) as found) ->
                         dict.insert(
                           recorded,
                           one.owing.id,
@@ -682,7 +682,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                             outcome: backend.WasApplied(one.answer),
                           ),
                         )
-                      Error(Nil) -> recorded
+                      _ -> recorded
                     }
                   },
                 )
@@ -903,7 +903,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           list.filter(lines, fn(line) {
             backend.past(backend.mark_of(line), mark)
           })
-        let more = list.length(walked) > limit
+        let more = list.length(walked) >= limit
         let walked = list.take(walked, limit)
         let mark = case list.last(walked) {
           Ok(line) -> backend.mark_of(line)

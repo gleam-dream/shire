@@ -208,8 +208,8 @@ pub type Backend {
     heads: fn(Name, List(#(Reading, Candidate))) ->
       Result(List(#(Name, LineId)), Failure),
     /// Claim, for the claim's holder until `claim.until`, each place given
-    /// with its head, if it is still at the `next` given and is offered,
-    /// and record the head on it; and each timer instance given, if it is
+    /// with its head, if it is still at the `next` given, its head is at or
+    /// after that `next`, and it is offered, and record the head on it; and each timer instance given, if it is
     /// still armed and offered; and each call given, if it is still not
     /// done and offered. What was claimed. One statement in the reader's
     /// store. A live claim of the holder's own keeps its lease: a claim is
@@ -458,7 +458,8 @@ pub type Ending {
   /// is done. Each line that is a call writes its call's row. `owes`: the
   /// answer the record's command is owed, kept until settled. `settled`:
   /// answers owed before, each its record's answer now and owed no more,
-  /// with its answer line (`settled_line`) written after `lines`.
+  /// with its answer line (`settled_line`) written after `lines`; a record
+  /// no longer owed is left as it is.
   Commit(
     record: Record,
     lines: List(Line),

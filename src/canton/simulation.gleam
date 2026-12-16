@@ -808,6 +808,9 @@ pub type Failed {
     seed: Int,
     faults: Faults,
     budget: Int,
+    /// The backend it ran on, made on the run's manual clock: what a
+    /// replay runs on.
+    on: fn(memory.Clock) -> Backend,
     /// The steps taken when it failed, the quiescence's included.
     step: Int,
     problems: List(Problem),
@@ -867,15 +870,16 @@ pub fn run_on(
   execute(build, make, seed, faults, budget, Seeded(random(seed)))
 }
 
-/// Run a failed run again, making exactly the choices and injecting
-/// exactly the faults its trace holds, then quiescing as any run does.
+/// Run a failed run again, on the backend it ran on, making exactly the
+/// choices and injecting exactly the faults its trace holds, then
+/// quiescing as any run does.
 pub fn replay(
   build: fn(Backend) -> Scenario(origin),
   failed: Failed,
 ) -> Result(Passed, Failed) {
   execute(
     build,
-    memory.backend,
+    failed.on,
     failed.seed,
     failed.faults,
     failed.budget,
@@ -1071,6 +1075,7 @@ fn execute(
         seed:,
         faults:,
         budget:,
+        on: make,
         step: state.steps,
         problems:,
         trace: list.reverse(state.trace),

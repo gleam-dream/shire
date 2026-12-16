@@ -522,6 +522,79 @@ pub fn a_walk_goes_in_commit_order_and_its_mark_moves_past_what_it_walked_test()
   assert walk(mark) == #([], mark)
 }
 
+/// A walk that stops at its limit says more lines may be past its mark,
+/// whether or not there are; one that stops short of it says there are
+/// none.
+pub fn a_walk_that_stops_at_its_limit_says_more_may_follow_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("a", "2")])
+  let x = reading("x", ["a"])
+  let assert Ok([at_limit]) = backend.walk(tabs(), [#(x, backend.start)], 2)
+  assert at_limit.more
+  let assert Ok([short]) = backend.walk(tabs(), [#(x, backend.start)], 3)
+  assert !short.more
+}
+
+/// A place is claimed with its head, a line at or after its next: a head
+/// behind the place claims nothing, so a place never moves back.
+pub fn a_place_is_never_claimed_with_a_head_behind_it_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("a", "2")])
+  let x = reading("x", ["a"])
+  let claim = claim_at("me", start())
+  assert offer_to(backend, x, claim) == [line_id("t1", 1)]
+  let assert Ok(True) = backend.advance(x.reader, line_id("t1", 1))
+  let assert Ok(survey) = backend.survey(x.reader, [tabs()], 100, claim)
+  let assert [place] = survey.places
+  assert place.next == 2
+  assert backend.claim(x.reader, [#(place, 1)], [], [], claim)
+    == Ok(backend.Claimed([], [], []))
+  assert backend.claim(x.reader, [#(place, 2)], [], [], claim)
+    == Ok(backend.Claimed([line_id("t1", 2)], [], []))
+}
+
+/// A settled answer is written once: settling an id whose record is no
+/// longer owed leaves the record as it is.
+pub fn settling_changes_only_a_record_still_owed_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let commit = fn(id, outcome, settled) {
+    let assert Ok(_) =
+      backend.turn(tabs(), t1(), unguarded(id), fn(_) {
+        #(
+          Commit(
+            record: record(id, outcome),
+            lines: [],
+            timers: [],
+            owes: option.None,
+            settled:,
+          ),
+          dynamic.nil(),
+        )
+      })
+    Nil
+  }
+  let settled = fn(id) {
+    backend.Settled(
+      owing: backend.Owing(
+        id: contract.id(id),
+        command: "d-" <> id,
+        asked: None,
+        since: start(),
+      ),
+      answer: "late",
+    )
+  }
+  commit("c1", WasRefused("no"), [])
+  commit("c2", WasApplied("yes"), [])
+  commit("c3", WasApplied(""), [settled("c1"), settled("c2")])
+  assert snapshot(rig, backend).recorded
+    |> list.filter(fn(one) { one.id != contract.id("c3") })
+    == [record("c1", WasRefused("no")), record("c2", WasApplied("yes"))]
+}
+
 /// A scan mark is a hint: copies that walked a source as far as each
 /// other at once may note out of order, and the mark stays at the
 /// furthest. A mark that stayed behind costs a walk again, never work.

@@ -3,10 +3,12 @@
 //// exactly, from its trace alone.
 
 import canton/backend.{type Backend}
+import canton/memory
 import canton/simulation.{type Scenario}
 import canton/simulation_test
 import canton/system
 import canton/workflow.{Resting}
+import gleam/erlang/process
 import gleam/list
 import gleam/string
 import support/checkout
@@ -101,6 +103,45 @@ pub fn a_failed_run_replays_exactly_test() {
   let smaller = simulation.shrink(never_paid, failed)
   assert list.length(smaller.trace) <= list.length(failed.trace)
   assert simulation.replay(never_paid, smaller) == Error(smaller)
+}
+
+/// A run on another backend than memory fails, replays and shrinks on the
+/// backend it ran on: the failure carries it.
+pub fn a_failed_run_replays_on_the_backend_it_ran_on_test() {
+  let made = process.new_subject()
+  let make = fn(clock) {
+    process.send(made, Nil)
+    memory.backend(clock)
+  }
+  let assert Ok(failed) =
+    list.find_map(seeds(1, 50), fn(seed) {
+      case
+        simulation.run_on(
+          never_paid,
+          on: make,
+          seed:,
+          faults: simulation.every_fault(),
+          budget: 4000,
+        )
+      {
+        Error(failed) -> Ok(failed)
+        Ok(_) -> Error(Nil)
+      }
+    })
+  let made_since = fn() { drained(made, 0) }
+  let _ = made_since()
+  assert simulation.replay(never_paid, failed) == Error(failed)
+  assert made_since() == 1
+  let _ = simulation.shrink(never_paid, failed)
+  assert made_since() > 0
+}
+
+/// How many messages `subject` holds, taken.
+fn drained(subject: process.Subject(Nil), count: Int) -> Int {
+  case process.receive(subject, 0) {
+    Ok(Nil) -> drained(subject, count + 1)
+    Error(Nil) -> count
+  }
 }
 
 /// The seeds from `from` to `to`, both included.

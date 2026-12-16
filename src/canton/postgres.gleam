@@ -2354,7 +2354,12 @@ fn claim_work(
   FROM unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[])
     AS v(source, partition, next, head)
   WHERE p.source = v.source AND p.partition = v.partition AND p.next = v.next
-    AND p.next <= p.upto AND " <> offered_sql("p.", "$3", "$1", claim) <> "
+    AND v.head >= p.next AND p.next <= p.upto AND " <> offered_sql(
+    "p.",
+    "$3",
+    "$1",
+    claim,
+  ) <> "
   RETURNING 'p'::text, p.source, p.partition, v.head, 0::bigint),
 tm AS (
   UPDATE " <> t("canton_timers") <> " t SET holder = $1,
