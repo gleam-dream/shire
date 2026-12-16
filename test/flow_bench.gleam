@@ -243,7 +243,8 @@ fn flow_run(orders: Int, copies: Int) {
         timed(fn() {
           app.open_with(first, id, customer, customer, 10 + i % 90, 60)
         })
-      let assert Applied(Nil) = answer
+      // An order opens owing its answer until its approval settles it.
+      let assert True = answer == Applied(Nil) || answer == canton.Owed
       #(id, customer, monotonic_us(), took)
     })
   let open_stats = stats(list.map(opened, fn(o) { o.3 }))
