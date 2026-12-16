@@ -184,6 +184,10 @@ pub opaque type System(origin) {
 pub type Performed(output, failure) {
   /// Finished it now: its output, or why it did not come to one.
   Finished(Result(output, NotDone(failure)))
+  /// Taken, not finished: the outside has it and gives its result later,
+  /// through `complete`, within the outside's patience; past it, the
+  /// call's result is uncertain.
+  Taken
 }
 
 /// One performance of an outside call, with the outside's types erased to
@@ -261,6 +265,7 @@ pub fn performs(
                     Error(reason) -> crashed(reason)
                     Ok(written) -> Finished(Ok(written))
                   }
+                Ok(Taken) -> Taken
               }
             })
         }
@@ -1230,6 +1235,135 @@ pub type Done {
   /// as uncertain once its patience lapsed, or by a person's skip. The
   /// context hears the result stored; what the outside did stands.
   Dropped(came: Result(String, NotDone(String)))
+  /// An outside call was begun and its performer took it: its result comes
+  /// later, through `complete`, or is uncertain once its patience lapses.
+  CallTaken
+}
+
+/// What completing a taken call did (`complete`).
+pub type Completion {
+  /// This result is the call's: stored now, or before by the same.
+  Completed
+  /// Another result was stored first: this one is dropped.
+  Superseded
+  /// No call of the outside under this id was begun.
+  NoSuchCall
+  /// Certain: nothing was stored. Complete again later.
+  NotStored(why: NotWritten)
+  /// Not known whether it was stored. Complete again with the same.
+  Unsure(why: canton.Unknown)
+}
+
+/// Complete, from outside any turn, a call its performer took: its result
+/// stored as the call's answer, in a turn of the partition that called
+/// guarded by the call's row, unless another result was stored first.
+/// Safe to repeat: completing again with an equal result is `Completed`
+/// again; with another, or after another was stored, `Superseded`. It never
+/// invokes the performer.
+pub fn complete(
+  system: System(origin),
+  outside: Outside(input, output, failure),
+  call id: Id,
+  came came: Result(output, NotDone(failure)),
+) -> Completion {
+  let written = case came {
+    Ok(output) -> Ok(contract.outside_output(outside).encode(output))
+    Error(contract.Failed(failure)) ->
+      Error(contract.Failed(contract.outside_failures(outside).encode(failure)))
+    Error(contract.Uncertain(reason)) -> Error(contract.Uncertain(reason))
+  }
+  complete_written(system, contract.outside_called(outside), id, written)
+}
+
+/// Internal: the names of a system's contexts, in the order added.
+@internal
+pub fn names(system: System(origin)) -> List(Name) {
+  list.map(system.members, fn(member) { member.name })
+}
+
+/// Internal: `complete`, with the result as the outside's codecs wrote it.
+@internal
+pub fn complete_written(
+  system: System(origin),
+  outside: String,
+  id: Id,
+  written: Result(String, NotDone(String)),
+) -> Completion {
+  let unavailable = fn(_) { NotStored(Unavailable) }
+  case contract.call_of(id) {
+    Error(Nil) -> NoSuchCall
+    Ok(#(of, partition, seq)) -> {
+      let call = work.LineId(of:, partition:, seq:)
+      let reply = reply_of(written)
+      case
+        system.backend.line(call),
+        system.backend.contents(of, Some(partition))
+      {
+        Error(failure), _ | _, Error(failure) -> unavailable(failure)
+        Ok(Some(stored)), Ok(contents) ->
+          case stored.message {
+            backend.Call(outside: called, body:) if called == outside -> {
+              let row =
+                list.flat_map(contents, fn(one) { one.calls })
+                |> list.find(fn(row) { row.seq == seq })
+              case row {
+                Ok(backend.CallRow(begun: Some(_), done: False, ..)) ->
+                  case
+                    turn.store(
+                      system.backend,
+                      call,
+                      id,
+                      body,
+                      stored.root,
+                      stored.depth,
+                      reply,
+                    )
+                  {
+                    turn.Ran(Applied(_), _) -> Completed
+                    turn.Moot -> stored_as(system, call, reply)
+                    turn.Ran(NotWritten(why), _)
+                    | turn.Unturned(NotWritten(why)) -> NotStored(why)
+                    turn.Ran(Unknown(why), _) | turn.Unturned(Unknown(why)) ->
+                      Unsure(why)
+                    _ -> NotStored(Unavailable)
+                  }
+                Ok(backend.CallRow(done: True, ..)) ->
+                  stored_as(system, call, reply)
+                _ -> NoSuchCall
+              }
+            }
+            _ -> NoSuchCall
+          }
+        Ok(None), _ -> NoSuchCall
+      }
+    }
+  }
+}
+
+/// Whether the result stored for a call is `reply`: `Completed` if so,
+/// `Dropped` if another was stored.
+fn stored_as(
+  system: System(origin),
+  call: LineId,
+  reply: Reply(String, String),
+) -> Completion {
+  case system.backend.contents(call.of, Some(call.partition)) {
+    Error(_) -> NotStored(Unavailable)
+    Ok(contents) -> {
+      let answers =
+        list.flat_map(contents, fn(one) { one.lines })
+        |> list.filter_map(fn(line) {
+          case line.message {
+            backend.Answer(ask:, came:) if ask == call -> Ok(came)
+            _ -> Error(Nil)
+          }
+        })
+      case answers {
+        [came, ..] if came == reply -> Completed
+        _ -> Superseded
+      }
+    }
+  }
 }
 
 /// The store did not answer a read or a write of the system's own
@@ -1953,13 +2087,19 @@ fn call_outside(
                   system.around(outside, call, fn() { performance(id) })
                 })
               {
-                Ok(Finished(came)) -> came
+                Ok(Finished(came)) -> Ok(came)
+                Ok(Taken) -> Error(Nil)
                 Error(reason) ->
-                  Error(contract.Uncertain(
-                    "what performs the call crashed: " <> reason,
-                  ))
+                  Ok(
+                    Error(contract.Uncertain(
+                      "what performs the call crashed: " <> reason,
+                    )),
+                  )
               }
-              Error(stored(store(reply_of(came)), Some(came)))
+              case came {
+                Ok(came) -> Error(stored(store(reply_of(came)), Some(came)))
+                Error(Nil) -> Error(CallTaken)
+              }
             }
           }
         }

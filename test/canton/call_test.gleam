@@ -52,6 +52,7 @@ fn mailer(
       "crash" | "again:" <> _ -> panic as "the mailer crashed"
       "unsure" -> system.Finished(Error(Uncertain("no reply")))
       "bounce" -> system.Finished(Error(Failed("no such address")))
+      "take:" <> _ -> system.Taken
       _ -> system.Finished(Ok("receipt:" <> text))
     }
   }
@@ -514,6 +515,89 @@ pub fn a_begun_call_has_a_result_once_its_patience_lapses_test() {
       #(ids.of(call("n11"), into: "n11"), "hello"),
     ]
   simulation.close(hand)
+}
+
+pub fn a_taken_call_is_completed_later_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n40", "take:it")
+  let id = ids.of(call("n40"), into: "n40")
+  // The performer takes it: nothing is stored, and nothing is offered.
+  assert listing.perform(world.system, call("n40")) == system.CallTaken
+  assert called(world.calls) == [#(id, "take:it")]
+  assert listing.pending(world.system) == []
+  // The outside completes it: its result is the call's answer.
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: id,
+      came: Ok("receipt:later"),
+    )
+    == system.Completed
+  assert listing.pending(world.system) == [line("n40", 2)]
+  assert listing.perform(world.system, line("n40", 2)) == Settled
+  assert notice(world, "n40") == notices.Sent("receipt:later")
+  // Again with the same: completed; with another: dropped.
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: id,
+      came: Ok("receipt:later"),
+    )
+    == system.Completed
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: id,
+      came: Error(Failed("bounced")),
+    )
+    == system.Superseded
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == []
+}
+
+pub fn a_completion_names_a_call_begun_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n41", "hello")
+  let id = ids.of(call("n41"), into: "n41")
+  // Not begun yet; not a call's id; another outside.
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: id,
+      came: Ok("x"),
+    )
+    == system.NoSuchCall
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: contract.id("n41"),
+      came: Ok("x"),
+    )
+    == system.NoSuchCall
+  assert called(world.calls) == []
+}
+
+pub fn a_taken_call_past_its_patience_is_uncertain_and_a_late_completion_dropped_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n42", "take:slow")
+  let id = ids.of(call("n42"), into: "n42")
+  assert listing.perform(world.system, call("n42")) == system.CallTaken
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.pending(world.system) == [call("n42")]
+  assert listing.perform(world.system, call("n42")) == Settled
+  assert system.complete(
+      world.system,
+      notices.mailer(),
+      call: id,
+      came: Ok("late"),
+    )
+    == system.Superseded
+  assert listing.perform(world.system, line("n42", 2)) == Settled
+  let assert notices.Unsure(_) = notice(world, "n42")
+  assert called(world.calls) == [#(id, "take:slow")]
 }
 
 pub fn a_call_not_done_is_watched_as_behind_test() {

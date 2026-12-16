@@ -43,7 +43,9 @@
 
 import canton.{type Answer, Applied, Conflict, NotWritten, Refused, Unknown}
 import canton/backend.{type Backend, Backend, LockNotTaken, StoreDown}
-import canton/contract.{type Id, type Name, type Partition, Uncertain}
+import canton/contract.{
+  type Id, type Name, type NotDone, type Partition, type Reply, Uncertain,
+}
 import canton/memory
 import canton/system.{
   type Context, type Invariant, type ParkedWork, type StoreError, type System,
@@ -120,6 +122,11 @@ pub type Fault {
   /// must not be offered the call; past it, it stores the call's result
   /// as uncertain, and the late answer is dropped.
   TakeLong(by: Duration)
+  /// The next outside call is performed and taken: what it gave is kept
+  /// by the hand, and the scheduler completes it later as a step of its
+  /// own (`Complete`), before its patience lapses or after, once or again,
+  /// with the same result or another, or never.
+  TakeCall
 }
 
 /// The hand that injects faults into a backend wrapped by `faulty`.
@@ -137,6 +144,9 @@ type Hand {
     injected: List(Fault),
     called: Set(LineId),
     twice: List(LineId),
+    /// The calls taken, the last first: the outside's name, the call, and
+    /// what the performer gave.
+    taken: List(#(String, LineId, Result(String, NotDone(String)))),
   )
 }
 
@@ -146,7 +156,7 @@ type Hand {
 pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
   let faulty =
     Faulty(
-      new_cell(Hand([], [], set.new(), [])),
+      new_cell(Hand([], [], set.new(), [], [])),
       backend,
       new_cell(fn(_) { Nil }),
     )
@@ -310,6 +320,13 @@ fn performed_twice(faulty: Faulty) -> List(LineId) {
   list.reverse(hand.twice)
 }
 
+/// The calls taken so far, the first first.
+fn taken(
+  faulty: Faulty,
+) -> List(#(String, LineId, Result(String, NotDone(String)))) {
+  list.reverse(cell_get(faulty.cell).taken)
+}
+
 /// What another copy does while a call takes long, given how long.
 fn while_calls_take_long(
   faulty: Faulty,
@@ -347,7 +364,7 @@ fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
 /// another copy takes work. A call performed more than once, which the
 /// system never does, is noted for the run that holds the hand.
 pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
-  system.around_calls(system, fn(_outside, call, perform) {
+  system.around_calls(system, fn(outside, call, perform) {
     let hand = cell_get(faulty.cell)
     cell_set(faulty.cell, case set.contains(hand.called, call) {
       True -> Hand(..hand, twice: [call, ..hand.twice])
@@ -356,7 +373,8 @@ pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
     let fault =
       take(faulty, fn(fault) {
         case fault {
-          AnswerUncertain | CrashAfterPerforming | TakeLong(..) -> True
+          AnswerUncertain | CrashAfterPerforming | TakeLong(..) | TakeCall ->
+            True
           _ -> False
         }
       })
@@ -374,6 +392,18 @@ pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
         cell_get(faulty.meanwhile)(by)
         came
       }
+      Some(TakeCall) ->
+        case perform() {
+          system.Finished(came) -> {
+            let hand = cell_get(faulty.cell)
+            cell_set(
+              faulty.cell,
+              Hand(..hand, taken: [#(outside, call, came), ..hand.taken]),
+            )
+            system.Taken
+          }
+          system.Taken -> system.Taken
+        }
       _ -> perform()
     }
   })
@@ -676,6 +706,18 @@ pub type Action {
   /// (`failing` false), or the one whose every write fails, which also
   /// tries it.
   Rival(failing: Bool)
+  /// The outside completes a call its performer took (`TakeCall`).
+  Complete(call: LineId, how: Completing)
+}
+
+/// How the outside completes a call it took.
+pub type Completing {
+  /// With what it gave when it took the call.
+  AsGiven
+  /// With another result.
+  Otherwise
+  /// With what it gave, twice over.
+  Twice
 }
 
 /// Why a run failed.
@@ -707,6 +749,11 @@ pub type Problem {
   Conflicted(context: Name, id: String)
   /// An outside call was performed more than once under its id.
   CalledTwice(call: LineId)
+  /// A completion answered `Completed`, and the result stored for the
+  /// call is another.
+  CompletedOtherwise(call: LineId, given: Reply(String, String))
+  /// A call has other than exactly one result stored at rest.
+  ResultsOfCall(call: LineId, stored: Int)
   /// The end differs from that of the run of the same script in order.
   NotAsInOrder(in_order: String, simulated: String)
   /// The steps ran out before the run quiesced.
@@ -939,6 +986,8 @@ type State {
     /// of its own between that missed it, or a listing of another copy
     /// that included it.
     held: List(#(Work, Timestamp)),
+    /// What each completion answered `Completed` gave, the last first.
+    completed: List(#(LineId, Reply(String, String))),
   )
 }
 
@@ -1059,7 +1108,7 @@ fn begin(
       faults:,
       budget:,
     )
-  #(sim, State(0, 0, [], [], [], [], scenario.watches, 0, []))
+  #(sim, State(0, 0, [], [], [], [], scenario.watches, 0, [], []))
 }
 
 fn finish(sim: Sim(origin)) -> Nil {
@@ -1155,6 +1204,7 @@ fn choose(
       #(1, told != [], "repeat"),
       #(1, scripted, "tick"),
       #(sim.faults.copies, option.is_some(sim.rivals), "rival"),
+      #(2, taken(sim.faulty) != [], "complete"),
     ]
     |> list.filter_map(fn(kind) {
       case kind.1 {
@@ -1200,6 +1250,11 @@ fn choose(
     "rival" -> {
       let #(failing, random) = below(random, 2)
       Ok(#(Rival(failing == 1), random))
+    }
+    "complete" -> {
+      let #(one, random) = pick(random, taken(sim.faulty))
+      let #(how, random) = pick(random, [AsGiven, AsGiven, Otherwise, Twice])
+      Ok(#(Complete(one.1, how), random))
     }
     _ -> {
       let #(by, random) = pick(random, ticks())
@@ -1263,6 +1318,8 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
       TakeLong(duration.seconds(40)),
       TakeLong(duration.minutes(10)),
       TakeLong(duration.hours(3)),
+      TakeCall,
+      TakeCall,
     ]),
   ]
   list.fold(kinds, #([], random), fn(acc, kind) {
@@ -1385,7 +1442,93 @@ fn act(
       #(state, [])
     }
     Rival(failing:) -> #(rival(sim, state, failing, 3), [])
+    Complete(call:, how:) ->
+      case list.find(taken(sim.faulty), fn(one) { one.1 == call }) {
+        Error(Nil) -> #(state, [])
+        Ok(#(outside, _, given)) -> {
+          let id =
+            contract.delivery_id(
+              reader: call.of,
+              of: call.of,
+              partition: call.partition,
+              seq: call.seq,
+              into: call.partition,
+            )
+          let came = case how {
+            Otherwise -> Error(Uncertain("completed otherwise"))
+            AsGiven | Twice -> given
+          }
+          let times = case how {
+            Twice -> 2
+            _ -> 1
+          }
+          let completed =
+            list.repeat(Nil, times)
+            |> list.filter_map(fn(_) {
+              case system.complete_written(sim.system, outside, id, came) {
+                system.Completed -> Ok(#(call, written_reply(came)))
+                _ -> Error(Nil)
+              }
+            })
+          #(
+            State(..state, completed: list.append(completed, state.completed)),
+            [],
+          )
+        }
+      }
   }
+}
+
+/// A call's result as its answer line keeps it.
+fn written_reply(
+  came: Result(String, NotDone(String)),
+) -> Reply(String, String) {
+  case came {
+    Ok(output) -> contract.Answered(output)
+    Error(not_done) -> contract.Refused(contract.not_done_text(not_done))
+  }
+}
+
+/// Each completion answered `Completed` whose call's stored result is
+/// another, and each call with other than exactly one result stored.
+fn call_results(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
+  use contents <- result.map(
+    list.try_map(system.names(sim.system), fn(name) {
+      sim.inner.contents(name, None)
+    })
+    |> result.map(list.flatten)
+    |> result.map_error(fn(failure) {
+      #(state, [StoreFailed(system.StoreError(string.inspect(failure)))])
+    }),
+  )
+  let lines = list.flat_map(contents, fn(one) { one.lines })
+  let stored = fn(call: LineId) {
+    list.filter_map(lines, fn(line) {
+      case line.message {
+        backend.Answer(ask:, came:) if ask == call -> Ok(came)
+        _ -> Error(Nil)
+      }
+    })
+  }
+  let counts =
+    list.filter_map(lines, fn(line) {
+      case line.message {
+        backend.Call(..) ->
+          case list.length(stored(line.id)) {
+            1 -> Error(Nil)
+            n -> Ok(ResultsOfCall(line.id, n))
+          }
+        _ -> Error(Nil)
+      }
+    })
+  let otherwise =
+    list.filter_map(state.completed, fn(one) {
+      case stored(one.0) {
+        [came] if came == one.1 -> Error(Nil)
+        _ -> Ok(CompletedOtherwise(one.0, one.1))
+      }
+    })
+  list.append(counts, list.unique(otherwise))
 }
 
 /// Another copy lists at most `at_most` pieces of work: the one that dies
@@ -1688,6 +1831,7 @@ fn end(
       }
     })
   use told <- result.try(told_checks(sim, state))
+  use calls <- result.try(call_results(sim, state))
   use same <- result.try(same_as_in_order(sim, state, build))
   case
     list.flatten([
@@ -1696,6 +1840,7 @@ fn end(
       list.map(report.trying, TryingAtEnd),
       unanswered,
       told,
+      calls,
       same,
     ])
   {

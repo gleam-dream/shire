@@ -168,6 +168,18 @@ pub fn delivery_id(
   Delivery(reader:, of:, partition:, seq:, into:)
 }
 
+/// Internal: the call an id names, if it is the id of one: the line of
+/// the context that made it, `#(of, partition, seq)`.
+@internal
+pub fn call_of(id: Id) -> Result(#(Name, Partition, Int), Nil) {
+  case id {
+    Delivery(reader:, of:, partition:, seq:, into:)
+      if reader == of && partition == into
+    -> Ok(#(of, partition, seq))
+    _ -> Error(Nil)
+  }
+}
+
 /// Internal: the id of the firing of an instance of a timer.
 @internal
 pub fn firing_id(
