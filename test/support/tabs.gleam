@@ -2,7 +2,7 @@
 //// per tab. Its rules announce, tell and arm a reminder an hour after each
 //// addition, and a few commands misuse the library on purpose. A tab
 //// context may hear what other tab contexts added, as its own additions:
-//// its rules crash on one heard for a tab it never opened.
+//// one heard for a tab not open is set aside for a person.
 
 import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
@@ -212,7 +212,8 @@ pub fn react(
 ) -> Reaction(Signal, Change) {
   case signal {
     Remind(_) -> Reaction([], [])
-    Heard(_, _) if !tab.open -> panic as "an addition heard for a tab not open"
+    Heard(_, _) if !tab.open ->
+      canton.SetAside("an addition heard for a tab not open")
     Heard(_, amount) if amount <= 0 -> Reaction([], [])
     Heard(name, amount) ->
       Reaction([Added(amount)], added_effects(at, name, amount))

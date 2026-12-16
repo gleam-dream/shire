@@ -102,15 +102,19 @@ fn decide(
 /// A deadline that fires is declared again unchanged after an odd number
 /// of moves, and stays after an even one; what is heard declares again the
 /// deadlines the state names, in any standing.
-fn react(state: State, _at: Timestamp, signal: Signal) -> Next(State, Signal) {
-  case signal {
+fn react(
+  state: State,
+  _at: Timestamp,
+  signal: Signal,
+) -> Result(Next(State, Signal), String) {
+  Ok(case signal {
     Timeout(_) ->
       case int.is_odd(state.moves) {
         True -> restated(State(..state, moves: state.moves + 1))
         False -> workflow.Stay([])
       }
     Heard -> restated(State(..state, moves: state.moves + 1))
-  }
+  })
 }
 
 fn flow() -> workflow.Workflow(State, Command, Signal, String) {
@@ -235,9 +239,10 @@ fn reacted(
   timers: #(Dict(Signal, Timestamp), Set(#(Signal, Timestamp))),
 ) {
   let decider = workflow.decider(flow())
-  let Reaction(changes, effects) = decider.react(run, now, signal)
+  let assert Reaction(changes, effects) = decider.react(run, now, signal)
   let moved = list.fold(changes, run, decider.evolve)
-  assert moved == after(run, react(run.state, now, signal))
+  let assert Ok(next) = react(run.state, now, signal)
+  assert moved == after(run, next)
   #(moved, armed(timers, effects))
 }
 

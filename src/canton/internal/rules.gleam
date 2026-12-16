@@ -31,6 +31,8 @@ pub type Reacted(signal) {
     apply: fn(Turn) -> Result(Nil, SaveError),
     effects: List(Effect(signal)),
   )
+  /// Set aside for a person, `because`: nothing is written.
+  SetAside(because: String)
 }
 
 /// A context's turn, as the turn reads it.

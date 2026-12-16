@@ -200,10 +200,10 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let sorted = fn(ctx, partition) {
     system.read(ctx, partition) |> result.map(list.sort(_, string.compare))
   }
-  // The picky listener is not insensitive to order: a reading its rules
-  // crash on holds back the readings after it in its partition. What it
-  // took is the east readings of each meter, in the order east wrote them,
-  // up to the first it crashed on: all of them, at the end.
+  // The picky listener is not insensitive to order: a reading it sets
+  // aside holds back the readings after it in its partition. What it took
+  // is the east readings of each meter, in the order east wrote them, up
+  // to the first it set aside: all of them, at the end.
   let east = contract.name("east")
   let taken_and_written = fn(ctx, partition) {
     use taken <- result.try(system.read(ctx, partition))
@@ -264,18 +264,18 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   ))
   |> simulation.expect_parked(fn(parked) {
     case parked.work, parked.why {
-      work.Deliver(reader, _), work.NotWritten(canton.Crashed(_)) ->
+      work.Deliver(reader, _), work.SetAside(_) ->
         reader == contract.name("picky")
       _, _ -> False
     }
   })
   |> simulation.always(system.invariant(
-    named: "the picky listener took east's readings in order, none past a crash",
+    named: "the picky listener took east's readings in order, none past one set aside",
     over: taken,
     check: in_order(False),
   ))
   |> simulation.finally(system.invariant(
-    named: "the picky listener took every reading before its first crash",
+    named: "the picky listener took every reading before the first it set aside",
     over: taken,
     check: in_order(True),
   ))

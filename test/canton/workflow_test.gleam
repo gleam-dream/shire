@@ -127,27 +127,31 @@ fn react_to(
   state: String,
   now: Timestamp,
   signal: Signal,
-) -> workflow.Next(String, Signal) {
+) -> Result(workflow.Next(String, Signal), String) {
   case state, signal {
     // The deadline fired, and the run declares it again unchanged.
-    "open", Late -> Wait("open", until: late(), effects: [own("late")])
+    "open", Late -> Ok(Wait("open", until: late(), effects: [own("late")]))
     // Waits again, from now.
     "touched", Late ->
-      Wait(
-        "touched",
-        until: workflow.deadline(
-          at: timestamp.add(now, duration.hours(1)),
-          fires: Late,
+      Ok(
+        Wait(
+          "touched",
+          until: workflow.deadline(
+            at: timestamp.add(now, duration.hours(1)),
+            fires: Late,
+          ),
+          effects: [],
         ),
-        effects: [],
       )
-    "answered", LateAnswer -> Rest("gave up", [])
+    "answered", LateAnswer -> Ok(Rest("gave up", []))
     // A resting run corrected by what came late.
-    "gave up", Remind("answer") -> Rest("answered late", [])
+    "gave up", Remind("answer") -> Ok(Rest("answered late", []))
     // A resting run that waits again.
     "gave up", Remind("again") ->
-      Wait("open", until: late(), effects: [own("again")])
-    _, _ -> Stay([])
+      Ok(Wait("open", until: late(), effects: [own("again")]))
+    // What the run cannot take: set aside for a person.
+    "closed", Remind(text) -> Error("a reminder once closed: " <> text)
+    _, _ -> Ok(Stay([]))
   }
 }
 
@@ -183,6 +187,11 @@ fn open() -> Run(String, Signal) {
 
 fn answered() -> Run(String, Signal) {
   Run("answered", Waiting(late_answer()))
+}
+
+pub fn a_signal_the_run_cannot_take_is_set_aside_and_moves_nothing_test() {
+  assert react(Run("closed", Resting), Remind("late"))
+    == canton.SetAside("a reminder once closed: late")
 }
 
 pub fn a_run_starts_with_the_initial_state_resting_test() {

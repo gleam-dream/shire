@@ -2783,6 +2783,7 @@ fn root_from_key(key: String) -> Result(Root, Nil) {
 fn why_text(why: Why(String)) -> String {
   fields(case why {
     work.Refused(refusal) -> ["refused", refusal]
+    work.SetAside(because) -> ["set_aside", because]
     work.Conflict -> ["conflict"]
     work.NotWritten(canton.Busy) -> ["busy"]
     work.NotWritten(canton.Unavailable) -> ["unavailable"]
@@ -2805,6 +2806,7 @@ fn why_from_text(text: String) -> Result(Why(String), Nil) {
   use parts <- result.try(from_fields(text))
   case parts {
     ["refused", refusal] -> Ok(work.Refused(refusal))
+    ["set_aside", because] -> Ok(work.SetAside(because))
     ["conflict"] -> Ok(work.Conflict)
     ["busy"] -> Ok(work.NotWritten(canton.Busy))
     ["unavailable"] -> Ok(work.NotWritten(canton.Unavailable))

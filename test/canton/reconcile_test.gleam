@@ -182,13 +182,13 @@ fn commit(
   Nil
 }
 
-/// Everything the world does, run to rest: facts heard, one refused and
+/// Everything the world does, run to rest: facts heard, one set aside and
 /// parked, one crashing on every try; an ask answered; a call performed;
 /// timers armed for later.
 fn busy(world: World) -> Nil {
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
-  // The picky listener crashes on 60: tried again after a pause.
+  // The picky listener sets 60 aside: parked at once.
   send(world.tabs, "a2", tabs.Add("t1", 60))
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
@@ -201,16 +201,13 @@ pub fn a_system_at_rest_reconciles_clean_and_lists_what_is_aside_test() {
   use rig <- rig.each()
   let world = world(rig)
   busy(world)
-  // The picky listener crashed on 60 at its last try: parked.
-  memory.advance(world.clock, by: duration.minutes(1))
-  listing.settle(world.system)
   // The counter crashes on 13 on every try, until it is parked.
   send(world.tabs, "o2", tabs.Open("t2"))
   send(world.tabs, "a3", tabs.Add("t2", 13))
   listing.settle(world.system)
   let found = report(world, [])
   assert found.violations == []
-  // The picky listener's crash is with a person, not a violation.
+  // What the picky listener set aside is with a person, not a violation.
   assert list.map(found.parked, fn(parked) { parked.work })
     == [Deliver(contract.name("picky"), line("tabs", "t1", 4))]
   assert found.skipped == []

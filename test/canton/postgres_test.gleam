@@ -934,19 +934,6 @@ fn grant_all(
   })
 }
 
-/// Settle, then `times` more times a minute apart: what crashes has had
-/// its every try.
-fn tried_out(started, clock: memory.Clock, times: Int) -> Bool {
-  case system.settle(started), times {
-    Error(_), _ -> False
-    Ok(_), 0 -> True
-    Ok(_), _ -> {
-      memory.advance(clock, by: duration.minutes(1))
-      tried_out(started, clock, times - 1)
-    }
-  }
-}
-
 /// Tabs, announcing, and picky, reading what tabs announced, each through
 /// its own role, which holds `grants` on its own schema and nothing on the
 /// other's. Everything a context does with its tables is done once: start,
@@ -1010,8 +997,8 @@ fn through_roles(
     system.read(tabs, t1()) == Ok(Tab(open: True, total: 65)),
     "read",
   )
-  // picky hears 5, and crashes on 60 at every try: parked.
-  use <- check(tried_out(started, clock, 8), "settle")
+  // picky hears 5, and sets 60 aside: parked.
+  use <- check(system.settle(started) |> result.is_ok, "settle")
   use <- check(system.read(picky, t1()) == Ok([5]), "hear")
   let too_much =
     work.Deliver(
@@ -1024,7 +1011,7 @@ fn through_roles(
   }
   use <- check(parked() == Ok([too_much]), "park")
   use <- check(system.retry(started, too_much) == Ok(Nil), "retry")
-  use <- check(tried_out(started, clock, 8), "settle again")
+  use <- check(system.settle(started) |> result.is_ok, "settle again")
   use <- check(parked() == Ok([too_much]), "park again")
   use <- check(
     system.skip(started, too_much, by: "ana", because: "too much") == Ok(Nil),

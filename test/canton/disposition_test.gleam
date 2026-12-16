@@ -245,22 +245,26 @@ pub fn applied_settles_test() {
   assert taken(world, "t1") == [5]
 }
 
-pub fn a_heard_fact_that_crashes_parks_and_holds_only_its_partition_for_its_listener_test() {
+pub fn a_signal_set_aside_parks_at_once_and_holds_only_its_partition_for_its_listener_test() {
   use rig <- rig.each()
-  let world = world(rig, 1, [#("t1", 60), #("t1", 7), #("t2", 8)])
-  let assert Parked(work.NotWritten(Crashed(_))) =
-    listing.perform(world.system, fact("picky", "t1", 1))
+  let world = world(rig, 5, [#("t1", 60), #("t1", 7), #("t2", 8)])
+  assert listing.perform(world.system, fact("picky", "t1", 1))
+    == Parked(work.SetAside("too much: 60"))
   let _ = listing.settle(world.system)
   // The picky listener's t1 waits behind its parked line; its t2 and the
   // other listeners' t1 went on.
   assert taken(world, "t1") == []
   assert taken(world, "t2") == [8]
   assert heard_by(world, "picky") == []
-  let assert [
-    ParkedWork(work: parked, why: work.NotWritten(Crashed(_)), tries: 1, since:),
-  ] = listing.parked(world.system)
-  assert parked == fact("picky", "t1", 1)
-  assert since == t0()
+  assert listing.parked(world.system)
+    == [
+      ParkedWork(
+        work: fact("picky", "t1", 1),
+        why: work.SetAside("too much: 60"),
+        tries: 1,
+        since: t0(),
+      ),
+    ]
   let assert Ok(counted) = system.read(world.counter, contract.partition("t1"))
   assert counted.seen == [60, 7]
 }
@@ -472,17 +476,17 @@ pub fn timers_follow_the_same_rule_test() {
       tabs.Close("t1"),
     )
     == Applied(Nil)
-  // A timer whose signal crashes the rules parks once its tries reach
-  // max_attempts: an addition heard for a tab not open.
-  let crashing = arm(world, "heard|t1|5")
-  let assert Parked(work.NotWritten(Crashed(_))) =
-    listing.perform(world.system, crashing)
-  // So does one that does not decode.
+  // A timer whose signal the rules set aside parks at once: an addition
+  // heard for a tab not open.
+  let aside = arm(world, "heard|t1|5")
+  assert listing.perform(world.system, aside)
+    == Parked(work.SetAside("an addition heard for a tab not open"))
+  // One that does not decode parks once its tries reach max_attempts.
   let unreadable = arm(world, "garbage")
   let assert Parked(work.NotWritten(Undecodable(_))) =
     listing.perform(world.system, unreadable)
   assert list.map(listing.parked(world.system), fn(parked) { parked.work })
-    == [crashing, unreadable]
+    == [aside, unreadable]
   assert listing.pending(world.system) == []
   // Retried, it is offered again; skipped, it is spent and never fires.
   assert system.retry(world.system, unreadable) == Ok(Nil)

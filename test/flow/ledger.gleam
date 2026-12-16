@@ -2,8 +2,8 @@
 //// customer's books (one partition per customer). The library delivers
 //// each line once, not each fact: the same fact said again on another
 //// line is a second delivery, so the rules hear it once by the order it
-//// is about, and crash on the same order with another amount, which parks
-//// it for a person (see the findings).
+//// is about, and set the same order with another amount aside, which
+//// parks it for a person (see the findings).
 
 import canton.{type Reaction, Accept, Decider, Reaction}
 import canton/contract.{type Inbox, type Name}
@@ -64,7 +64,7 @@ fn react(
     Error(Nil) -> Reaction([Posted(order, amount)], [])
     Ok(was) if was == amount -> Reaction([], [])
     // The same order said again with another amount.
-    Ok(was) -> panic as changed(order, was, amount)
+    Ok(was) -> canton.SetAside(changed(order, was, amount))
   }
 }
 
@@ -93,7 +93,7 @@ pub fn definition(
   )
 }
 
-/// What the ledger's rules crash with on an order said again with another
+/// Why the ledger's rules set aside an order said again with another
 /// amount.
 pub fn changed(order: String, was: Int, now: Int) -> String {
   "order "

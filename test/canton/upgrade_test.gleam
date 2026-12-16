@@ -443,7 +443,7 @@ fn waiting(
           _ -> Ok(workflow.Rest(state: Nil, effects: []))
         }
       },
-      react: fn(_, _, _) { workflow.Stay([]) },
+      react: fn(_, _, _) { Ok(workflow.Stay([])) },
     )
   let definition =
     canton.context(

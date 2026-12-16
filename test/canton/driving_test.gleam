@@ -17,6 +17,7 @@ import gleam/set
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import support/counter
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
@@ -56,12 +57,16 @@ fn started(rig: rig.Rig, backend: Backend) {
 }
 
 fn add(ctx, tab: String) -> Nil {
+  add_amount(ctx, tab, 1)
+}
+
+fn add_amount(ctx, tab: String, amount: Int) -> Nil {
   let send = fn(id, command) {
     assert system.send(ctx, contract.id(id), origin.a_test(), command)
       == Applied(Nil)
   }
   send("open " <> tab, tabs.Open(tab))
-  send("add " <> tab, tabs.Add(tab, 1))
+  send("add " <> tab, tabs.Add(tab, amount))
 }
 
 fn pending(system: System(Origin), at_most: Int) -> List(Work) {
@@ -283,11 +288,11 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
     system.plan(origins: origin.codec())
     |> ledger.joins(rig.storage(rig, []))
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  // The mirror crashes on every line of tabs it hears: no tab is open.
+  // The counter crashes on 13, on every try.
   let #(plan, _) =
     system.add(
       plan,
-      tabs.hearing("mirror", rig.storage(rig, tabs.initial()), ["tabs"]),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let assert Ok(one) = system.start(plan, on: rig.backend(rig, clock))
   let assert Ok(tabs) = system.get(one, tabs)
@@ -298,23 +303,23 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
   }
   let assert Ok(quiet) = system.watch(one)
   assert quiet == system.Watch(lag: [], retrying: 0, parked: 0)
-  add(tabs, "t1")
-  add(tabs, "t2")
-  // Before any take: nothing noted, but lines past the mirror's mark.
+  add_amount(tabs, "t1", 13)
+  add_amount(tabs, "t2", 13)
+  // Before any take: nothing noted, but lines past the counter's mark.
   let assert Ok(watch) = system.watch(one)
   let assert [system.Lag(lines: 0, oldest: Some(_), ..)] =
-    lag_of(watch, "mirror")
-  // Noted: each tab's two lines, of which the mirror reads the second.
+    lag_of(watch, "counter")
+  // Noted: each tab's two lines, of which the counter reads the second.
   let _ = pending(one, 100)
   let assert Ok(watch) = system.watch(one)
   let assert [system.Lag(lines: 4, oldest: Some(_), ..)] =
-    lag_of(watch, "mirror")
-  // Performed: the mirror tries both again later.
+    lag_of(watch, "counter")
+  // Performed: the counter tries both again later.
   let _ = listing.settle(one)
   let assert Ok(watch) = system.watch(one)
   assert watch.retrying == 2
   assert watch.parked == 0
-  let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "mirror")
+  let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "counter")
 }
 
 // Work a copy cannot finish.

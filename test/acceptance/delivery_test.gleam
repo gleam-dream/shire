@@ -99,21 +99,18 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   assert app.posted(s, "cu") == 35
   clean(s)
   app.say_issued(s, "changed", order_fact("i1", 95))
-  // A crash is tried again after a pause, and parks at the last try.
-  settle_for(s, 4)
+  app.settle(s)
   assert app.points_of(s, "cu") == 3
   assert app.posted(s, "cu") == 35
-  // A person's screen reads why each was parked.
+  // Set aside at once: a person's screen reads why each was parked.
   let assert option.Some(in_points) = s.points
   let assert Ok([held]) = system.parked_in(in_points)
   let changed = ledger.changed("i1", 35, 95)
-  let assert work.NotWritten(canton.Crashed(reason)) = held.why
-  assert string.contains(reason, changed)
+  assert held.why == work.SetAside(changed)
   let assert Ok([ledger_held]) = system.parked_in(s.ledger)
-  let assert work.NotWritten(canton.Crashed(reason)) = ledger_held.why
-  assert string.contains(reason, changed)
+  assert ledger_held.why == work.SetAside(changed)
   assert system.retry(s.system, held.work) == Ok(Nil)
-  settle_for(s, 4)
+  app.settle(s)
   assert app.points_of(s, "cu") == 3
   let assert [_] = app.parked(s, "points")
 }

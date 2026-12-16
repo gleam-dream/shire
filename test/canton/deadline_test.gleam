@@ -9,12 +9,13 @@ import canton.{Applied, Refused}
 import canton/backend.{type Backend}
 import canton/contract.{type Codec, Codec, DecodeError}
 import canton/memory
-import canton/system.{type Context, type System, Settled}
-import canton/work.{Fire}
+import canton/system.{type Context, type System, Parked, Settled}
+import canton/work.{Fire, TimerId}
 import canton/workflow.{
   type Next, type Run, Deadline, Rest, Resting, Run, Stay, Wait, Waiting,
   Workflow,
 }
+import gleam/dynamic
 import gleam/list
 import gleam/order
 import gleam/string
@@ -114,10 +115,12 @@ pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
       case state, signal {
         // The reminder is spent: declaring the same deadlines again arms
         // nothing.
-        Ordered(..), Remind -> waiting(state)
-        Ordered(stubborn: True, ..), Expire -> Stay([])
-        Ordered(..), Expire -> Rest(Expired, [])
-        _, _ -> Stay([])
+        Ordered(..), Remind -> Ok(waiting(state))
+        Ordered(stubborn: True, ..), Expire -> Ok(Stay([]))
+        Ordered(..), Expire -> Ok(Rest(Expired, []))
+        // A deadline of a shipment never ordered: a person must look.
+        New, _ -> Error("a deadline of a shipment never ordered")
+        _, _ -> Ok(Stay([]))
       }
     },
   )
@@ -325,4 +328,44 @@ pub fn a_signal_cannot_be_sent_test() {
   let _ask: fn(contract.Inbox(command, answer, refusal), command) ->
     canton.Effect(signal) = canton.ask
   Nil
+}
+
+pub fn a_signal_the_run_cannot_take_is_set_aside_at_once_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  // A deadline armed for a shipment never ordered, as only a test can.
+  let cause = contract.id("forged")
+  let assert Ok(_) =
+    world.backend.turn(
+      contract.name("shipments"),
+      contract.partition("s1"),
+      backend.Entry(cause, backend.Unguarded),
+      fn(_) {
+        #(
+          backend.Commit(
+            record: backend.Record(
+              cause,
+              "",
+              backend.WasApplied(""),
+              backend.Direct("a test|it arms"),
+              t0(),
+            ),
+            lines: [],
+            timers: [backend.Arm(signal: "expire", due: t0())],
+          ),
+          dynamic.nil(),
+        )
+      },
+    )
+  let fire =
+    Fire(TimerId(
+      contract.name("shipments"),
+      contract.partition("s1"),
+      "expire",
+      1,
+    ))
+  // Parked at its first try, with the run's reason, and the run unchanged.
+  assert listing.perform(world.system, fire)
+    == Parked(work.SetAside("a deadline of a shipment never ordered"))
+  assert run(world) == Run(New, Resting)
 }

@@ -1,6 +1,6 @@
 //// Test support: a picky listener. It takes a tab's amounts up to 50, and
-//// its rules crash on a larger one heard; sent one directly, it refuses
-//// it.
+//// sets a larger one heard aside for a person; sent one directly, it
+//// refuses it.
 
 import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
@@ -117,7 +117,7 @@ pub fn react(
   signal: Signal,
 ) -> Reaction(Signal, Change) {
   case signal.amount > 50 {
-    True -> panic as "too much"
+    True -> canton.SetAside("too much: " <> int.to_string(signal.amount))
     False -> Reaction([Took(signal.amount)], [])
   }
 }

@@ -85,8 +85,8 @@ pub fn react(
   state: State,
   _at: Timestamp,
   signal: Signal,
-) -> Next(State, Signal) {
-  case state, signal {
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
     Asking(account), Answered(contract.Answered(_)) -> Rest(Kept(account), [])
     Asking(account), Answered(_) -> Rest(Refused(account), [])
     Asking(account), TooLate -> Rest(GaveUp(account), [])
@@ -96,7 +96,7 @@ pub fn react(
         canton.tell(holds.inbox(), holds.Expire(account, hold)),
       ])
     _, _ -> Stay([])
-  }
+  })
 }
 
 pub fn initial() -> Run(State, Signal) {

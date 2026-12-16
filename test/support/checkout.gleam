@@ -192,8 +192,8 @@ pub fn react(
   state: State,
   at: Timestamp,
   signal: Signal,
-) -> Next(State, Signal) {
-  case state, signal {
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
     Holding(order, account, amount, minutes), Answered(contract.Answered(_)) ->
       wait(Held(order, account, amount), at, minutes, [])
     Holding(..), Answered(contract.Refused(refusal)) -> Rest(Lost(refusal), [])
@@ -203,7 +203,7 @@ pub fn react(
     // A late answer or a hold's end: nothing to do (a hold granted late
     // expires on its own).
     _, _ -> Stay([])
-  }
+  })
 }
 
 pub fn initial() -> Run(State, Signal) {

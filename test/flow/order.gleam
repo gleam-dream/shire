@@ -341,8 +341,8 @@ pub fn react(
   state: State,
   at: Timestamp,
   signal: Signal,
-) -> Next(State, Signal) {
-  case state, signal {
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
     // Before the verdict: the holds. The first refusal or lapse ends it.
     Holding(order:, ..) as holding, NumberCame(asked: numbers.Take(..), came:)
     ->
@@ -548,7 +548,7 @@ pub fn react(
     // Anything else that arrives (a late answer, a hold ending after the
     // verdict) changes nothing.
     _, _ -> Stay([])
-  }
+  })
 }
 
 /// The issuer's idempotency key of one request: the same on every try.

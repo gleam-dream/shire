@@ -1,7 +1,8 @@
 //// A workflow: a decider whose runs wait on deadlines or rest. An author
 //// writes `decide`, from a state, the time and a command to what comes
 //// `Next`, or a refusal; and `react`, from a state, the time and a signal
-//// to what comes next, never a refusal. Both see every input in every
+//// to what comes next, or the reason the run cannot take it, which sets
+//// the signal aside for a person (`canton.SetAside`). Both see every input in every
 //// state: a run that rests still hears a late answer, and may correct its
 //// record or wait again. `decider` compiles the workflow into an ordinary
 //// `Decider` over a `Run`, run as any context's: there is no second
@@ -46,7 +47,9 @@
 //// given `initial_run(workflow)` for it, the workflow's initial state,
 //// resting, as in `memory.storage(workflow.initial_run(flow))`.
 
-import canton.{type Decider, type Effect, Accept, Decider, Reaction, Refuse}
+import canton.{
+  type Decider, type Effect, Accept, Decider, Reaction, Refuse, SetAside,
+}
 import canton/contract.{type Codec, type DecodeError, Codec, DecodeError}
 import canton/internal/effect
 import canton/system.{type Context, type Invariant}
@@ -62,13 +65,14 @@ import gleam/time/timestamp.{type Timestamp}
 
 /// A workflow's rules: its `initial` state; what a command does to a run's
 /// state at the time of its turn (`decide`), which may refuse it; and what
-/// a signal does to it (`react`), which may not.
+/// a signal does to it (`react`), which may set it aside for a person,
+/// with the reason, when the run cannot take it.
 pub type Workflow(state, command, signal, refusal) {
   Workflow(
     initial: state,
     decide: fn(state, Timestamp, command) ->
       Result(Next(state, signal), refusal),
-    react: fn(state, Timestamp, signal) -> Next(state, signal),
+    react: fn(state, Timestamp, signal) -> Result(Next(state, signal), String),
   )
 }
 
@@ -165,9 +169,13 @@ pub fn decider(
       }
     },
     react: fn(run: Run(state, signal), at, signal) {
-      let #(changes, effects) =
-        moved(run, workflow.react(run.state, at, signal))
-      Reaction(changes, effects)
+      case workflow.react(run.state, at, signal) {
+        Error(because) -> SetAside(because)
+        Ok(next) -> {
+          let #(changes, effects) = moved(run, next)
+          Reaction(changes, effects)
+        }
+      }
     },
     evolve:,
   )

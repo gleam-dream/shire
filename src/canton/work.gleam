@@ -53,6 +53,9 @@ pub type Why(refusal) {
   /// refusal: as the receiver's codec wrote it (`Why(String)`, as kept), or
   /// as the receiver's own type (`system.parked_in`).
   Refused(refusal: refusal)
+  /// The receiver set a signal aside for a person, `because`: it cannot
+  /// take it.
+  SetAside(because: String)
   /// The receiver recorded other content under the id this work runs as.
   Conflict
   /// The receiver wrote nothing.

@@ -125,8 +125,8 @@ pub fn react(
   state: State,
   at: Timestamp,
   signal: Signal,
-) -> Next(State, Signal) {
-  case state, signal {
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
     New, Tell(order, customer) -> telling(order, customer, 1, at)
     Telling(order, customer, try), Came(notice:, came:) if notice.try == try ->
       case came {
@@ -142,7 +142,7 @@ pub fn react(
     // The same order heard again, a late answer, or anything once told:
     // nothing to do.
     _, _ -> Stay([])
-  }
+  })
 }
 
 pub fn initial() -> Run(State, Signal) {

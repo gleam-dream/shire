@@ -11,7 +11,9 @@
 //// `decide` may refuse it. A **signal** is the context's own: a timer
 //// coming due, the answer to an ask it made, the result of a call it made,
 //// a fact it heard. No inbox carries a signal, so nothing can send one;
-//// and `react` cannot refuse one, since nobody is there to hear a refusal.
+//// and nobody is owed a refusal of one: `react` takes it, or sets it aside
+//// for a person when the context cannot take it (a fact that contradicts
+//// its state), which parks it at once.
 //// Both are given the time of their turn, read once from the backend's
 //// clock.
 ////
@@ -32,8 +34,8 @@ import gleam/result
 import gleam/time/timestamp.{type Timestamp}
 
 /// A context's pure rules: `decide` says what a command does to a state,
-/// and may refuse it; `react` says what a signal does to it, and cannot
-/// refuse it; `evolve` applies one change. Each decision is given the time
+/// and may refuse it; `react` says what a signal does to it, or sets it
+/// aside for a person; `evolve` applies one change. Each decision is given the time
 /// of its turn. None of them performs anything.
 pub type Decider(state, command, signal, change, refusal) {
   Decider(
@@ -53,10 +55,14 @@ pub type Decision(signal, change, refusal) {
   Refuse(refusal)
 }
 
-/// What `react` answers for one signal: the changes to apply and the
-/// effects to perform, in one commit. A signal is never refused.
+/// What `react` answers for one signal.
 pub type Reaction(signal, change) {
+  /// Taken: the changes to apply and the effects to perform, in one commit.
   Reaction(changes: List(change), effects: List(Effect(signal)))
+  /// Not taken: the context cannot take it, `because`. Nothing is written,
+  /// and it is parked at once for a person, with no tries and no pauses;
+  /// the later lines of its partition wait behind it, for this context.
+  SetAside(because: String)
 }
 
 /// The reaction of a context that has no signals: nothing.
@@ -240,9 +246,13 @@ pub fn context(
     }
   }
   let react = fn(state, at, signal) {
-    let Reaction(changes, effects) = decider.react(state, at, signal)
-    let #(_, apply) = saved(state, changes)
-    rules.Reacted(apply:, effects: list.map(effects, effect_data))
+    case decider.react(state, at, signal) {
+      Reaction(changes, effects) -> {
+        let #(_, apply) = saved(state, changes)
+        rules.Reacted(apply:, effects: list.map(effects, effect_data))
+      }
+      SetAside(because) -> rules.SetAside(because)
+    }
   }
   let name = contract.inbox_name(accepts)
   let rules =

@@ -213,8 +213,8 @@ pub fn react(
   state: State,
   at: Timestamp,
   signal: Signal,
-) -> Next(State, Signal) {
-  case state, signal {
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
     Modelling(..), Modelled(Ok("approve")) -> Rest(Approved("model"), [])
     Modelling(approval, subject), Modelled(_)
     | Modelling(approval, subject), ModelLate
@@ -228,7 +228,7 @@ pub fn react(
       ])
     // Too late, or nothing to do: nothing moves.
     _, _ -> Stay([])
-  }
+  })
 }
 
 pub fn initial() -> Run(State, Signal) {

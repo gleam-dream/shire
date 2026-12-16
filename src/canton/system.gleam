@@ -1473,17 +1473,17 @@ pub fn perform(system: System(origin), work: Work) -> Done {
         backend.Fact(of:, kind:, body:) ->
           Ok(#(
             member.hear(on, id_of(work), Fact(of, kind), body, stored.root),
-            False,
+            OwnSignal,
           ))
         backend.Tell(to:, body:, ..) if to == reader ->
           Ok(#(
             member.take(on, id_of(work), body, turn.Delivered(stored.root)),
-            False,
+            ToldCommand,
           ))
         backend.Ask(to:, body:, ..) if to == reader ->
           Ok(#(
             member.take(on, id_of(work), body, turn.Asked(line, stored.root)),
-            True,
+            AskedCommand,
           ))
         // A call read by the context that made it: begun, performed
         // outside any turn, then its result stored.
@@ -1510,7 +1510,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
                   came,
                   stored.root,
                 ),
-                False,
+                OwnSignal,
               ))
             Ok(_) ->
               case system.backend.offered(reader, line, now) {
@@ -1525,14 +1525,14 @@ pub fn perform(system: System(origin), work: Work) -> Done {
       case ran {
         Error(done) -> done
         Ok(#(turn.Moot, _)) -> Stale
-        Ok(#(turn.Ran(answer, passed), owed)) ->
-          conclude(system, work, answer, owed, passed)
+        Ok(#(turn.Ran(answer, passed), input)) ->
+          conclude(system, work, answer, input, passed)
         // No turn read whether the line is still offered: read it now.
-        Ok(#(turn.Unturned(answer), owed)) ->
+        Ok(#(turn.Unturned(answer), input)) ->
           case system.backend.offered(reader, line, now) {
             Error(failure) -> store_failed(failure)
             Ok(False) -> Stale
-            Ok(True) -> conclude(system, work, answer, owed, False)
+            Ok(True) -> conclude(system, work, answer, input, False)
           }
       }
     }
@@ -1543,7 +1543,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
         turn.Ran(answer, _) | turn.Unturned(answer) ->
-          conclude(system, work, answer, False, True)
+          conclude(system, work, answer, OwnSignal, True)
       }
     }
   }
@@ -1594,16 +1594,16 @@ fn call_outside(
   input: String,
   root: Root,
   now: Timestamp,
-) -> Result(#(turn.Run(Nil, String), Bool), Done) {
+) -> Result(#(turn.Run(Nil, String), Input), Done) {
   let id = id_of(work)
   let store = fn(came) {
     turn.store(system.backend, call, id, input, root, came)
   }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
-    Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), False))
+    Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), OwnSignal))
     Ok(performer) ->
       case performer.read(input) {
-        Error(why) -> Ok(#(unturned(NotWritten(why)), False))
+        Error(why) -> Ok(#(unturned(NotWritten(why)), OwnSignal))
         Ok(performance) -> {
           let claim =
             backend.Claim(
@@ -1716,38 +1716,54 @@ type Disposition {
   Park(why: Why(String))
 }
 
+/// What a piece of work brings its receiver.
+type Input {
+  /// An asked command: its asker is owed the answer.
+  AskedCommand
+  /// A told command: nobody is owed a refusal of it.
+  ToldCommand
+  /// A signal of the receiver's own: a fact heard, an answer, a call's
+  /// result, a timer. Nobody is owed a refusal of it: not taken, it was
+  /// set aside.
+  OwnSignal
+}
+
 /// The one rule, for deliveries and timers alike, from the receiver's
-/// answer, whether an answer is owed to whoever sent the work, and the
-/// counted tries before this one:
+/// answer, what the work brought it, and the counted tries before this
+/// one:
 ///
-/// | answer                                      | owed  | then                          |
-/// | ------------------------------------------- | ----- | ----------------------------- |
-/// | `Applied`                                   | any   | settled                       |
-/// | `Refused`, `Conflict`                       | yes   | settled: the answer carries it |
-/// | `Refused`, `Conflict`                       | no    | parked at once                |
+/// | answer                                      | input         | then                          |
+/// | ------------------------------------------- | ------------- | ----------------------------- |
+/// | `Applied`                                   | any           | settled                       |
+/// | `Refused`, `Conflict`                       | asked command | settled: the answer carries it |
+/// | `Refused`                                   | told command  | parked at once, as refused    |
+/// | `Refused`                                   | signal        | parked at once, as set aside  |
+/// | `Conflict`                                  | told, signal  | parked at once                |
 /// | `NotWritten(Busy)`, `NotWritten(Unavailable)`, `Unknown` | any | tried again later, never parked |
 /// | `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
 ///
 /// An answer is owed exactly when the work delivers an ask: its receiver's
 /// turn recorded the refusal and wrote it as the answer, so the refusal is
 /// an outcome. A Conflict on an ask's delivery means its id was recorded
-/// before, by the turn that first answered it. A refusal nobody is owed
-/// wrote nothing: parked, it is decided again when a person retries it.
+/// before, by the turn that first answered it. A refusal nobody is owed,
+/// or a signal set aside, wrote nothing: parked, it is decided again when
+/// a person retries it.
 fn disposition(
   answer: Answer(Nil, String),
-  owed owed: Bool,
+  input input: Input,
   counted counted: Int,
   max_attempts max_attempts: Int,
 ) -> Disposition {
-  case answer {
-    Applied(_) -> Settle
-    Refused(_) | Conflict if owed -> Settle
-    Refused(refusal) -> Park(work.Refused(refusal))
-    Conflict -> Park(work.Conflict)
-    NotWritten(Busy as why) | NotWritten(Unavailable as why) ->
+  case answer, input {
+    Applied(_), _ -> Settle
+    Refused(_), AskedCommand | Conflict, AskedCommand -> Settle
+    Refused(refusal), ToldCommand -> Park(work.Refused(refusal))
+    Refused(because), OwnSignal -> Park(work.SetAside(because))
+    Conflict, _ -> Park(work.Conflict)
+    NotWritten(Busy as why), _ | NotWritten(Unavailable as why), _ ->
       Again(work.NotWritten(why), counted: False)
-    Unknown(reason) -> Again(work.Unknown(reason), counted: False)
-    NotWritten(why) ->
+    Unknown(reason), _ -> Again(work.Unknown(reason), counted: False)
+    NotWritten(why), _ ->
       case counted + 1 >= max_attempts {
         True -> Park(work.NotWritten(why))
         False -> Again(work.NotWritten(why), counted: True)
@@ -1764,7 +1780,7 @@ fn conclude(
   system: System(origin),
   work: Work,
   answer: Answer(Nil, String),
-  owed: Bool,
+  input: Input,
   passed: Bool,
 ) -> Done {
   // Only work that does not settle reads what was recorded of its tries.
@@ -1778,7 +1794,7 @@ fn conclude(
   let disposition = fn(counted) {
     disposition(
       answer,
-      owed:,
+      input:,
       counted:,
       max_attempts: system.options.max_attempts,
     )
@@ -1971,6 +1987,7 @@ fn typed_why(
         Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
         Error(reason) -> Error(storage.Unreadable(reason))
       }
+    work.SetAside(because) -> Ok(work.SetAside(because))
     work.Conflict -> Ok(work.Conflict)
     work.NotWritten(why) -> Ok(work.NotWritten(why))
     work.Unknown(why) -> Ok(work.Unknown(why))

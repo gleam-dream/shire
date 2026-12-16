@@ -60,7 +60,7 @@ fn react(
   case dict.get(state.by_order, order) {
     Error(Nil) -> Reaction([Awarded(order, amount)], [])
     Ok(was) if was == amount -> Reaction([], [])
-    Ok(was) -> panic as ledger.changed(order, was, amount)
+    Ok(was) -> canton.SetAside(ledger.changed(order, was, amount))
   }
 }
 

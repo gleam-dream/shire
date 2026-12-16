@@ -5,8 +5,8 @@
 //// was: what an uncertain result means is the rules' to decide, and these
 //// rules record it as unsure, except for a notice whose text starts with
 //// "again:", whose rules call the mailer once more, with the rest of the
-//// text, under a new call. The rules of a notice sent as "hold" crash on
-//// its result until it is released. The mailer cannot read the input
+//// text, under a new call. The rules of a notice sent as "hold" set its
+//// result aside for a person until it is released. The mailer cannot read the input
 //// "unreadable" until a later release.
 
 import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
@@ -174,7 +174,7 @@ pub fn react(
 ) -> Reaction(Signal, Change) {
   let Delivered(came) = signal
   case came, state {
-    _, Sending("hold") -> panic as "a result came for a notice held"
+    _, Sending("hold") -> canton.SetAside("a result came for a notice held")
     Answered(receipt), Sending(..) -> Reaction([Receipted(receipt)], [])
     contract.PassedOver(by, because), Sending(..) ->
       Reaction([PassedOver(by, because)], [])

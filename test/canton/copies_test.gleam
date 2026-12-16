@@ -354,7 +354,7 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
   let backend =
     racing(
       rig.backend(rig, clock),
-      "mirror",
+      "counter",
       count_new(),
       None,
       Some(keep_track),
@@ -363,14 +363,11 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
-  // The mirror hears what tabs added, as its own additions to a tab it
-  // never opened: its rules crash on every try.
+  // The counter's rules crash on 13, on every try.
   let #(plan, _) =
     system.add(
       plan,
-      tabs.hearing("mirror", rig.storage(rig, tabs.initial()), [
-        "tabs",
-      ]),
+      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
@@ -381,12 +378,12 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
       tabs,
       contract.id("c2"),
       origin.a_test(),
-      tabs.Add("t1", 5),
+      tabs.Add("t1", 13),
     )
     == Applied(Nil)
   let work =
     Deliver(
-      contract.name("mirror"),
+      contract.name("counter"),
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
   assert list.contains(listing.pending(one), work)

@@ -14,7 +14,9 @@ import canton/backend.{
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
-import canton/internal/rules.{type Rules, Accepted, Reacted, Refused as Declined}
+import canton/internal/rules.{
+  type Rules, Accepted, Reacted, Refused as Declined, SetAside,
+}
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
@@ -105,7 +107,7 @@ pub fn fire(
   directory: Directory,
   timer: TimerId,
   id: Id,
-) -> Run(Nil, r) {
+) -> Run(Nil, String) {
   let now = backend.now()
   let entry = backend.Entry(id:, guard: backend.Firing(timer:, now:))
   let ran =
@@ -140,7 +142,7 @@ fn fire_armed(
   row: Timer,
   others: List(Timer),
   now: Timestamp,
-) -> #(Ending, Answer(Nil, r)) {
+) -> #(Ending, Answer(Nil, String)) {
   case rescue(fn() { rules.signals.decode(row.signal) }) {
     Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
     Ok(Error(error)) -> #(Rollback, undecodable(error))
@@ -249,7 +251,8 @@ pub fn run(
 }
 
 /// Run `signal`, under `id`, in a turn of `partition`, as having come of
-/// `root`, if `guard` holds under the partition's lock.
+/// `root`, if `guard` holds under the partition's lock. Its answer's
+/// refusal is the reason it was set aside, if it was.
 pub fn react(
   backend: Backend,
   rules: Rules(state, command, signal, answer, refusal),
@@ -259,7 +262,7 @@ pub fn react(
   partition: Partition,
   root: Root,
   guard: backend.Guard,
-) -> Run(Nil, r) {
+) -> Run(Nil, String) {
   guarded(backend, rules.name, partition, id, guard, fn(session, now) {
     reacted(
       rules,
@@ -407,7 +410,8 @@ fn decided(
 }
 
 /// A signal's turn: nothing more if its id was recorded before, otherwise
-/// what `react` says at `now`, which is never a refusal.
+/// what `react` says at `now`. A signal set aside answers `Refused` with
+/// the reason: an input not taken, which the system parks as set aside.
 fn reacted(
   rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
@@ -418,7 +422,7 @@ fn reacted(
   root: Root,
   now: Timestamp,
   armed: fn() -> Result(List(Timer), Failure),
-) -> #(Ending, Answer(Nil, r)) {
+) -> #(Ending, Answer(Nil, String)) {
   case session.recorded(id) {
     Error(failure) -> #(Rollback, failed(failure))
     // An id derived from the work it runs for, taken by a direct command:
@@ -435,6 +439,9 @@ fn reacted(
       }
       case reaction {
         Error(unwritten) -> #(Rollback, NotWritten(unwritten))
+        // Set aside: nothing is written, and the answer is the one an
+        // input not taken gives, which nobody is owed.
+        Ok(SetAside(because)) -> #(Rollback, Refused(because))
         Ok(Reacted(apply:, effects:)) ->
           case applied(rules, directory, turn, id, apply, effects, armed) {
             Error(answer) -> #(Rollback, answer)
