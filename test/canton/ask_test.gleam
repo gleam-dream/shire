@@ -155,7 +155,13 @@ fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
       context: holds.name(),
       partition: contract.partition("a"),
     )
-  list.map(snapshot.recorded, fn(record) { #(record.id, record.outcome) })
+  // The commands' records: a signal's records no outcome.
+  list.filter_map(snapshot.recorded, fn(record) {
+    case record {
+      backend.Decided(id:, outcome:, ..) -> Ok(#(id, outcome))
+      backend.Noted(..) -> Error(Nil)
+    }
+  })
 }
 
 /// The same world's contexts, on a backend that changes as `change` says.
@@ -494,7 +500,7 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
       fn(_) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               cause,
               "d",
               WasApplied(""),

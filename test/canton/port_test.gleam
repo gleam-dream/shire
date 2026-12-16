@@ -2,8 +2,8 @@
 //// backend.
 
 import canton/backend.{
-  type Ending, type Reading, type Session, Arm, Armed, Commit, Disarm, Disarmed,
-  Fired, Line, Reading, Record, Rollback, Spend, Tell, Timer, TurnCrashed,
+  type Ending, type Reading, type Session, Arm, Armed, Commit, Decided, Disarm,
+  Disarmed, Fired, Line, Reading, Rollback, Spend, Tell, Timer, TurnCrashed,
   WasApplied, WasRefused,
 }
 import canton/contract
@@ -36,7 +36,7 @@ fn t1() {
 }
 
 fn record(id: String, outcome) {
-  Record(
+  Decided(
     id: contract.id(id),
     command: "d-" <> id,
     outcome:,
@@ -180,7 +180,7 @@ pub fn a_derived_turn_writes_one_turn_down_its_chain_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(
-        record: backend.Record(
+        record: backend.Decided(
           id: contract.id("d1"),
           command: "",
           outcome: WasApplied(""),
@@ -611,10 +611,9 @@ pub fn settling_changes_only_a_record_still_owed_test() {
   }
   let settled = fn(id) {
     backend.Settled(
-      owing: backend.Owing(
+      owing: backend.OwedToCaller(
         id: contract.id(id),
         command: "d-" <> id,
-        asked: None,
         since: start(),
       ),
       answer: "late",

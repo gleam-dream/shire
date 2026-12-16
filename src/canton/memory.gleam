@@ -643,18 +643,18 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   }),
                 )
               let Kept(lines: stored, written:, ..) =
-                append(before, key, chained, stamp, record.at)
+                append(before, key, chained, stamp, backend.recorded_at(record))
               let recorded =
                 list.fold(
                   settled,
                   dict.insert(before.recorded, record.id, record),
                   fn(recorded, one) {
                     case dict.get(recorded, one.owing.id) {
-                      Ok(backend.Record(outcome: backend.WasOwed, ..) as found) ->
+                      Ok(backend.Decided(outcome: backend.WasOwed, ..) as found) ->
                         dict.insert(
                           recorded,
                           one.owing.id,
-                          backend.Record(
+                          backend.Decided(
                             ..found,
                             outcome: backend.WasApplied(one.answer),
                           ),
@@ -695,7 +695,11 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                       dict.insert(
                         calls,
                         #(key.0, key.1, line.id.seq),
-                        Calling(at: record.at, schedule: free(), done: False),
+                        Calling(
+                          at: backend.recorded_at(record),
+                          schedule: free(),
+                          done: False,
+                        ),
                       )
                     _, _ -> calls
                   }

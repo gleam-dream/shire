@@ -181,7 +181,7 @@ pub fn an_answer_to_an_ask_still_owed_is_a_violation_test() {
       fn(_) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               contract.id("forged"),
               "",
               backend.WasApplied(""),

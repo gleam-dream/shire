@@ -1,7 +1,7 @@
 //// The memory backend's own parts: its clock, its snapshot and its stop.
 //// What every backend promises is tested in `port_test`.
 
-import canton/backend.{Commit, Line, Record, Rollback, WasApplied}
+import canton/backend.{Commit, Decided, Line, Rollback, WasApplied}
 import canton/contract
 import canton/memory
 import gleam/dynamic
@@ -53,7 +53,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
     )
   }
   let record =
-    Record(
+    Decided(
       id: contract.id("c1"),
       command: "d-c1",
       outcome: WasApplied(""),

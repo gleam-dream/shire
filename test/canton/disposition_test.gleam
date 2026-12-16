@@ -5,7 +5,7 @@ import canton.{
   Applied, Busy, CommitUnanswered, Crashed, Unavailable, Undecodable,
 }
 import canton/backend.{
-  type Backend, Arm, Backend, Commit, LockNotTaken, OutcomeUnknown, Record,
+  type Backend, Arm, Backend, Commit, Decided, LockNotTaken, OutcomeUnknown,
   StoreDown, WasApplied,
 }
 import canton/contract
@@ -449,7 +449,7 @@ fn arm(world: World, signal: String) -> Work {
       fn(_) {
         #(
           Commit(
-            record: Record(
+            record: Decided(
               cause,
               "d",
               WasApplied(""),

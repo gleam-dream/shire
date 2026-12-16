@@ -313,7 +313,7 @@ pub fn a_resend_answers_from_the_record_at_the_recorded_time_test() {
     )
   let assert Ok(record) =
     list.find(snapshot.recorded, fn(record) { record.id == contract.id("ship") })
-  assert record.at == hours(7)
+  assert backend.recorded_at(record) == hours(7)
 }
 
 pub fn a_signal_cannot_be_sent_test() {
@@ -345,7 +345,7 @@ pub fn a_signal_the_run_cannot_take_is_set_aside_at_once_test() {
       fn(_) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               cause,
               "",
               backend.WasApplied(""),

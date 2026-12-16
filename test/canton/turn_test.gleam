@@ -86,7 +86,13 @@ fn snapshot(started: Started, partition: String) -> memory.Snapshot {
 fn outcomes(
   snapshot: memory.Snapshot,
 ) -> List(#(contract.Id, backend.Outcome)) {
-  list.map(snapshot.recorded, fn(record) { #(record.id, record.outcome) })
+  // The commands' records: a signal's records no outcome.
+  list.filter_map(snapshot.recorded, fn(record) {
+    case record {
+      backend.Decided(id:, outcome:, ..) -> Ok(#(id, outcome))
+      backend.Noted(..) -> Error(Nil)
+    }
+  })
 }
 
 fn read(started: Started, partition: String) -> Tab {

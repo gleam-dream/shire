@@ -6,7 +6,7 @@
 
 import canton.{Applied}
 import canton/backend.{
-  type Backend, Answer, Arm, Commit, Line, Record, WasApplied,
+  type Backend, Answer, Arm, Commit, Decided, Line, WasApplied,
 }
 import canton/contract
 import canton/memory
@@ -256,7 +256,7 @@ pub fn a_call_passed_without_its_result_stored_is_lost_test() {
       fn(_) {
         #(
           Commit(
-            record: Record(
+            record: Decided(
               contract.id("forged"),
               "",
               WasApplied(""),
@@ -288,7 +288,7 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         delivery,
         "d",
         WasApplied(""),
@@ -318,7 +318,7 @@ pub fn an_ask_answered_twice_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("again"),
         "d",
         WasApplied(""),
@@ -349,7 +349,7 @@ pub fn an_answer_with_no_ask_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("stray"),
         "d",
         WasApplied(""),
@@ -382,7 +382,7 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("other"),
         "d",
         WasApplied(""),
@@ -434,7 +434,7 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("arm"),
         "d",
         WasApplied(""),
@@ -455,7 +455,7 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
     "holds",
     "acc",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("not-the-firing"),
         "d",
         WasApplied(""),
@@ -565,7 +565,7 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
     "counter",
     "bad",
     Commit(
-      record: Record(
+      record: Decided(
         contract.id("bad"),
         "d",
         WasApplied(""),

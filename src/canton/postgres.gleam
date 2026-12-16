@@ -79,8 +79,8 @@ import canton/backend.{
   type Failure, type Line, type Mark, type Reading, type Record, type Session,
   type Stored, type Timer, type TimerChange, type TurnFailure, type Walked,
   Backend, Candidate, Commit, Installed, LockNotTaken, Mark, NotInstalled,
-  OutcomeUnknown, Record, Rollback, Seen, Session, StoreDown, Stored, Timer,
-  TurnCrashed, Unanswered, Walked,
+  OutcomeUnknown, Rollback, Seen, Session, StoreDown, Stored, Timer, TurnCrashed,
+  Unanswered, Walked,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
@@ -447,7 +447,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 9
+const current_version = 10
 
 fn current() -> Int {
   current_version
@@ -458,12 +458,12 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   [
     // There is no step from an earlier version: such a store is drained
     // and installed afresh.
-    #(9, "canton tables", [
+    #(10, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (9)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (10)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL,
@@ -472,7 +472,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
       "CREATE TABLE " <> t("canton_records") <> " (
   partition text NOT NULL,
   id text NOT NULL,
-  command text NOT NULL,
+  command text,
   answer text,
   refusal text,
   origin text,
@@ -480,6 +480,8 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   depth integer,
   at timestamptz NOT NULL,
   CHECK (answer IS NULL OR refusal IS NULL),
+  CHECK (command IS NOT NULL OR (answer IS NULL AND refusal IS NULL
+    AND origin IS NULL)),
   CHECK ((origin IS NULL) <> (root IS NULL)),
   CHECK ((root IS NULL) = (depth IS NULL)),
   PRIMARY KEY (partition, id)
@@ -618,25 +620,17 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
         <> t("canton_calls")
         <> " (partition) WHERE parked AND NOT done",
       // An answer owed, until the turn that settles it: to the direct caller
-      // of the record `id`, or to the ask (`ask_of`, `ask_partition`,
-      // `ask_seq`) at `root` and `depth`; `n` orders them as owed.
+      // of the record `id`, or to the ask `asked` (its line and chain, as
+      // one text); `n` orders them as owed.
       "CREATE SEQUENCE " <> t("canton_owed_order"),
       "CREATE TABLE " <> t("canton_owed") <> " (
   partition text NOT NULL,
   id text NOT NULL,
   n bigint NOT NULL,
   command text NOT NULL,
-  ask_of text,
-  ask_partition text,
-  ask_seq bigint,
-  root text,
-  depth integer,
+  asked text,
   since timestamptz NOT NULL,
   settled boolean NOT NULL DEFAULT false,
-  CHECK ((ask_of IS NULL) = (ask_partition IS NULL)
-    AND (ask_of IS NULL) = (ask_seq IS NULL)
-    AND (ask_of IS NULL) = (root IS NULL)
-    AND (ask_of IS NULL) = (depth IS NULL)),
   PRIMARY KEY (partition, id)
 )",
       "CREATE INDEX canton_owed_open ON "
@@ -1203,19 +1197,25 @@ fn write_record(
   settled: List(backend.Settled),
   guard: backend.Guard,
 ) -> Result(Nil, Stop) {
-  let #(answer, refusal) = case record.outcome {
-    backend.WasApplied(answer) -> #(Some(answer), None)
-    backend.WasRefused(refusal) -> #(None, Some(refusal))
-    backend.WasOwed -> #(None, None)
-  }
-  let #(origin, chain) = case record.source {
-    backend.Direct(origin) -> #(Some(origin), None)
-    backend.Derived(chain) -> #(None, Some(chain))
+  let #(command, answer, refusal, origin, chain) = case record {
+    backend.Decided(command:, outcome:, source:, ..) -> {
+      let #(answer, refusal) = case outcome {
+        backend.WasApplied(answer) -> #(Some(answer), None)
+        backend.WasRefused(refusal) -> #(None, Some(refusal))
+        backend.WasOwed -> #(None, None)
+      }
+      let #(origin, chain) = case source {
+        backend.Direct(origin) -> #(Some(origin), None)
+        backend.Derived(chain) -> #(None, Some(chain))
+      }
+      #(Some(command), answer, refusal, origin, chain)
+    }
+    backend.Noted(chain:, ..) -> #(None, None, None, None, Some(chain))
   }
   let record_values = [
     pog.text(contract.partition_text(partition)),
     pog.text(contract.id_key(record.id)),
-    pog.text(record.command),
+    pog.nullable(pog.text, command),
     pog.nullable(pog.text, answer),
     pog.nullable(pog.text, refusal),
     pog.nullable(pog.text, origin),
@@ -1223,7 +1223,7 @@ fn write_record(
       pog.text,
       option.map(chain, fn(chain) { root_key(chain.root) }),
     ),
-    pog.timestamp(record.at),
+    pog.timestamp(backend.recorded_at(record)),
     pog.nullable(pog.int, option.map(chain, fn(chain) { chain.depth })),
   ]
   let chain = backend.lines_chain(context, partition, record)
@@ -1309,37 +1309,19 @@ fn write_record(
     Some(owing) -> {
       let n = list.length(values)
       let at = fn(i) { "$" <> int.to_string(n + i) }
-      let asked = owing.asked
       #(
         with(
           "owing",
           "INSERT INTO "
             <> table(schema, "canton_owed")
-            <> " (partition, id, n, command, ask_of, ask_partition, ask_seq, root, depth, since) VALUES ($1, $2, nextval('"
+            <> " (partition, id, n, command, asked, since) VALUES ($1, $2, nextval('"
             <> table(schema, "canton_owed_order")
             <> "'), $3, "
-            <> string.join(list.map([1, 2, 3, 4, 5], at), ", ")
+            <> at(1)
             <> ", $8)",
           sql,
         ),
-        list.append(values, [
-          pog.nullable(
-            pog.text,
-            option.map(asked, fn(one) { contract.name_text(one.ask.of) }),
-          ),
-          pog.nullable(
-            pog.text,
-            option.map(asked, fn(one) {
-              contract.partition_text(one.ask.partition)
-            }),
-          ),
-          pog.nullable(pog.int, option.map(asked, fn(one) { one.ask.seq })),
-          pog.nullable(
-            pog.text,
-            option.map(asked, fn(one) { root_key(one.chain.root) }),
-          ),
-          pog.nullable(pog.int, option.map(asked, fn(one) { one.chain.depth })),
-        ]),
+        list.append(values, [pog.nullable(pog.text, asked_key(owing))]),
       )
     }
   }
@@ -1632,7 +1614,7 @@ const record_columns =
 
 /// A record of `id` from its columns: the id, then `record_columns`.
 fn record_decoder(id: Id) -> Decoder(Record) {
-  use command <- decode.field(1, decode.string)
+  use command <- decode.field(1, decode.optional(decode.string))
   use answer <- decode.field(2, decode.optional(decode.string))
   use refusal <- decode.field(3, decode.optional(decode.string))
   use origin <- decode.field(4, decode.optional(decode.string))
@@ -1645,17 +1627,29 @@ fn record_decoder(id: Id) -> Decoder(Record) {
     None, None -> Ok(backend.WasOwed)
     _, _ -> Error(Nil)
   }
-  case outcome {
-    Ok(outcome) ->
+  case command, outcome {
+    Some(command), Ok(outcome) ->
       source_decoded(origin, root, depth, fn(source) {
-        Record(id:, command:, outcome:, source:, at:)
+        backend.Decided(id:, command:, outcome:, source:, at:)
       })
-    Error(Nil) ->
-      decode.failure(
-        Record(id, command, backend.WasRefused(""), backend.Direct(""), at),
-        "a record's outcome",
-      )
+    // A turn that decided no command: it stands in a chain.
+    None, Ok(backend.WasOwed) ->
+      case origin, option.map(root, root_from_key), depth {
+        None, Some(Ok(root)), Some(depth) ->
+          decode.success(backend.Noted(id:, at:, chain: Chain(root, depth)))
+        _, _, _ -> decode.failure(unread_record(id, at), "a record noted")
+      }
+    _, _ -> decode.failure(unread_record(id, at), "a record's outcome")
   }
+}
+
+/// The record that stands for one that did not decode.
+fn unread_record(id: Id, at: Timestamp) -> Record {
+  backend.Noted(
+    id:,
+    at:,
+    chain: Chain(Root(contract.name(""), contract.partition(""), id), 0),
+  )
 }
 
 /// The answers owed of one partition, or of every partition, each with
@@ -1674,7 +1668,7 @@ fn owed_query(
   list.fold(
     values,
     pog.query(
-      "SELECT partition, id, command, ask_of, ask_partition, ask_seq, root, depth, "
+      "SELECT partition, id, command, asked, "
       <> micros("since")
       <> " FROM "
       <> table(schema, "canton_owed")
@@ -1690,38 +1684,59 @@ fn owing_decoder() -> Decoder(#(Partition, backend.Owing)) {
   use partition <- decode.field(0, decode.string)
   use id <- decode.field(1, decode.string)
   use command <- decode.field(2, decode.string)
-  use ask_of <- decode.field(3, decode.optional(decode.string))
-  use ask_partition <- decode.field(4, decode.optional(decode.string))
-  use ask_seq <- decode.field(5, decode.optional(decode.int))
-  use root <- decode.field(6, decode.optional(decode.string))
-  use depth <- decode.field(7, decode.optional(decode.int))
-  use since <- decode.field(8, micros_decoder())
-  let asked = case ask_of, ask_partition, ask_seq, root, depth {
-    None, None, None, None, None -> Ok(None)
-    Some(of), Some(at), Some(seq), Some(root), Some(depth) ->
-      root_from_key(root)
-      |> result.map(fn(root) {
-        Some(backend.Asked(
-          ask: LineId(contract.name(of), contract.partition(at), seq),
-          chain: Chain(root:, depth:),
-        ))
-      })
-    _, _, _, _, _ -> Error(Nil)
+  use asked <- decode.field(3, decode.optional(decode.string))
+  use since <- decode.field(4, micros_decoder())
+  let owing = {
+    use id <- result.try(contract.id_from_key(id))
+    case asked {
+      None -> Ok(backend.OwedToCaller(id:, command:, since:))
+      Some(asked) -> {
+        use parts <- result.try(from_fields(asked))
+        case parts {
+          [of, at, seq, root, depth] -> {
+            use seq <- result.try(int.parse(seq))
+            use depth <- result.try(int.parse(depth))
+            use root <- result.map(root_from_key(root))
+            backend.OwedToAsk(
+              id:,
+              command:,
+              since:,
+              ask: LineId(contract.name(of), contract.partition(at), seq),
+              chain: Chain(root:, depth:),
+            )
+          }
+          _ -> Error(Nil)
+        }
+      }
+    }
   }
-  case contract.id_from_key(id), asked {
-    Ok(id), Ok(asked) ->
-      decode.success(#(
-        contract.partition(partition),
-        backend.Owing(id:, command:, asked:, since:),
-      ))
-    _, _ ->
+  case owing {
+    Ok(owing) -> decode.success(#(contract.partition(partition), owing))
+    Error(Nil) ->
       decode.failure(
         #(
           contract.partition(partition),
-          backend.Owing(contract.id(id), command, None, since),
+          backend.OwedToCaller(contract.id(id), command, since),
         ),
         "an answer owed",
       )
+  }
+}
+
+/// The ask an answer is owed to, as one text, if it is owed to an ask.
+fn asked_key(owing: backend.Owing) -> Option(String) {
+  case owing {
+    backend.OwedToAsk(ask:, chain:, ..) ->
+      Some(
+        fields([
+          contract.name_text(ask.of),
+          contract.partition_text(ask.partition),
+          int.to_string(ask.seq),
+          root_key(chain.root),
+          int.to_string(chain.depth),
+        ]),
+      )
+    backend.OwedToCaller(..) -> None
   }
 }
 
@@ -3658,13 +3673,7 @@ pub fn snapshot(
           decode.failure(
             #(
               contract.id(id),
-              Record(
-                contract.id(id),
-                "",
-                backend.WasRefused(""),
-                backend.Direct(""),
-                timestamp.from_unix_seconds(0),
-              ),
+              unread_record(contract.id(id), timestamp.from_unix_seconds(0)),
             ),
             "a record's id",
           )

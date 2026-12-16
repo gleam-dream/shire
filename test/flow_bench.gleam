@@ -558,7 +558,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
             fn(_) {
               #(
                 backend.Commit(
-                  record: backend.Record(
+                  record: backend.Decided(
                     id:,
                     command: "",
                     outcome: backend.WasApplied(""),

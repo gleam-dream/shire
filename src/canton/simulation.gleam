@@ -1867,9 +1867,9 @@ fn told_checks(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
             Error(
               #(state, [StoreFailed(system.StoreError(string.inspect(failure)))]),
             )
-          Ok(Some(backend.Record(outcome: backend.WasApplied(_), ..))),
+          Ok(Some(backend.Decided(outcome: backend.WasApplied(_), ..))),
             Applied(_)
-          | Ok(Some(backend.Record(outcome: backend.WasRefused(_), ..))),
+          | Ok(Some(backend.Decided(outcome: backend.WasRefused(_), ..))),
             Refused(_)
           | Ok(None), NotWritten(_)
           -> Ok([])

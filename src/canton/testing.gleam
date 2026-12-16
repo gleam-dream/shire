@@ -2,9 +2,10 @@
 //// storage against its decider.
 
 import canton.{type Decider, type Decision, Accept, Owe, Refuse}
-import canton/backend.{type Backend, type TurnFailure, Commit, Record, Rollback}
+import canton/backend.{type Backend, type TurnFailure, Commit, Noted, Rollback}
 import canton/contract.{type Name, type Partition}
 import canton/storage.{type LoadError, type SaveError, type Storage}
+import canton/work
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
@@ -105,11 +106,8 @@ fn one(
   expected: state,
 ) -> Result(state, Mismatch(state, command, signal, change, refusal)) {
   let now = backend.now()
-  let entry =
-    backend.Entry(
-      id: contract.id("canton/testing " <> int.to_string(at)),
-      guard: backend.Unguarded,
-    )
+  let id = contract.id("canton/testing " <> int.to_string(at))
+  let entry = backend.Entry(id:, guard: backend.Unguarded)
   let ran =
     backend.turn(context, partition, entry, fn(session) {
       let turn = storage.open(partition:, native: session.native)
@@ -142,11 +140,10 @@ fn one(
                 Error(error) -> #(Rollback, Error(SaveBroke(at:, error:)))
                 Ok(Nil) -> #(
                   Commit(
-                    record: Record(
-                      id: contract.id("canton/testing " <> int.to_string(at)),
-                      command: "",
-                      outcome: backend.WasApplied(""),
-                      source: backend.Direct(""),
+                    // A turn of its own: its chain begins at itself.
+                    record: Noted(
+                      id:,
+                      chain: work.Chain(work.Root(context, partition, id), 0),
                       at: now,
                     ),
                     lines: [],

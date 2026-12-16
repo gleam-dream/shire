@@ -174,7 +174,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 9, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 10, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -189,13 +189,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 10",
+        <> "\".canton_version SET version = 99",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(10))])
+    == Error([system.NotInstalled(contract.name("tabs"), 10, Some(99))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 10, known: 9))
+    == Error(postgres.NewerThanKnown(found: 99, known: 10))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -217,12 +217,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 10, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 10, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -245,7 +245,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(9, "canton tables")]
+    == [#(10, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -744,7 +744,7 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
               fn(_) {
                 #(
                   backend.Commit(
-                    record: backend.Record(
+                    record: backend.Decided(
                       id:,
                       command: "",
                       outcome: backend.WasApplied(""),
@@ -1035,12 +1035,7 @@ fn through_roles(
   // An answer owed by one turn of the tabs and settled by a later one.
   let t8 = contract.partition("t8")
   let owing =
-    backend.Owing(
-      id: contract.id("owe-t8"),
-      command: "",
-      asked: option.None,
-      since: t0(),
-    )
+    backend.OwedToCaller(id: contract.id("owe-t8"), command: "", since: t0())
   let forged = fn(id, outcome, owes, settled) {
     backend.turn(
       contract.name("tabs"),
@@ -1049,7 +1044,7 @@ fn through_roles(
       fn(_) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               contract.id(id),
               "",
               outcome,
@@ -1099,7 +1094,7 @@ fn through_roles(
       fn(_) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               contract.id("call-t9"),
               "",
               backend.WasApplied(""),

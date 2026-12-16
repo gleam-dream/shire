@@ -95,7 +95,7 @@ import canton/work.{
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
@@ -338,17 +338,21 @@ pub type Backend {
   )
 }
 
-/// An answer a partition owes: to the direct caller of the command recorded
-/// under `id`, or to the ask `asked`, whose delivery `id` is. `command` is
-/// the command as its codec wrote it, and `since` the time of the turn that
-/// owed it. Kept until a turn of the partition settles it.
+/// An answer a partition owes for the command recorded under `id`, as its
+/// codec wrote it (`command`), since the time of the turn that owed it.
+/// Kept until a turn of the partition settles it.
 pub type Owing {
-  Owing(id: Id, command: String, asked: Option(Asked), since: Timestamp)
-}
-
-/// The ask an answer is owed to: its line, and the chain it stands in.
-pub type Asked {
-  Asked(ask: LineId, chain: Chain)
+  /// Owed to the command's direct caller, who reads it from its record.
+  OwedToCaller(id: Id, command: String, since: Timestamp)
+  /// Owed to the ask written as the line `ask`, which stands in `chain`:
+  /// `id` is the ask's delivery.
+  OwedToAsk(
+    id: Id,
+    command: String,
+    since: Timestamp,
+    ask: LineId,
+    chain: Chain,
+  )
 }
 
 /// An answer owed before, settled in a turn: `answer`, as the inbox's codec
@@ -361,16 +365,14 @@ pub type Settled {
 /// line the ask's own turn would have written, one deeper than the ask. A
 /// direct caller's answer is its record, and writes no line.
 pub fn settled_line(settled: Settled) -> Option(#(Line, Chain)) {
-  option.map(settled.owing.asked, fn(asked) {
-    #(
-      answer_line(
-        settled.owing.id,
-        asked.ask,
-        contract.Answered(settled.answer),
-      ),
-      work.next(asked.chain),
-    )
-  })
+  case settled.owing {
+    OwedToAsk(id:, ask:, chain:, ..) ->
+      Some(#(
+        answer_line(id, ask, contract.Answered(settled.answer)),
+        work.next(chain),
+      ))
+    OwedToCaller(..) -> None
+  }
 }
 
 /// The line that answers the ask or the call written as `ask` with what
@@ -602,21 +604,30 @@ pub type Owed {
   Owed(partition: Partition, line: Line, chain: Chain, at: Timestamp)
 }
 
-/// What a partition recorded for one id: the command as its codec wrote
-/// it (of a call's stored result, the call's input; of a signal's turn,
-/// nothing, since a signal is never written as text but armed), its
-/// outcome, where it came from, and the time of its turn, by the backend's
-/// clock, the instant its rules were given. The same id sent again is the
-/// same command when the one recorded reads, with the codec of the day, as
-/// an equal value.
+/// What a partition recorded for one id, and the time of its turn, by the
+/// backend's clock, the instant its rules were given.
 pub type Record {
-  Record(
+  /// A command decided: the command as its codec wrote it, and its
+  /// outcome, and where it came from. The same id sent again is the same
+  /// command when the one recorded reads, with the codec of the day, as an
+  /// equal value.
+  Decided(
     id: Id,
     command: String,
     outcome: Outcome,
     source: Source,
     at: Timestamp,
   )
+  /// A turn that decided no command, and so answers nothing: a signal's,
+  /// or a call's result stored, which stands in `chain`.
+  Noted(id: Id, chain: Chain, at: Timestamp)
+}
+
+/// The time of a record's turn.
+pub fn recorded_at(record: Record) -> Timestamp {
+  case record {
+    Decided(at:, ..) | Noted(at:, ..) -> at
+  }
 }
 
 /// Where a recorded command came from.
@@ -632,10 +643,10 @@ pub type Source {
 /// The chain of `record` in `partition` of `context`: a direct command
 /// begins its own; any other stands in the chain it came of.
 pub fn chain_of(context: Name, partition: Partition, record: Record) -> Chain {
-  case record.source {
-    Direct(_) ->
+  case record {
+    Decided(source: Direct(_), ..) ->
       Chain(root: Root(of: context, partition:, id: record.id), depth: 0)
-    Derived(chain) -> chain
+    Decided(source: Derived(chain), ..) | Noted(chain:, ..) -> chain
   }
 }
 
@@ -660,7 +671,7 @@ pub fn arming_chain(
   due: Timestamp,
 ) -> Chain {
   let chain = chain_of(context, partition, record)
-  case timestamp.compare(due, record.at) {
+  case timestamp.compare(due, recorded_at(record)) {
     order.Gt -> Chain(..chain, depth: 0)
     _ -> work.next(chain)
   }

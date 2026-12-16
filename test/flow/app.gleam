@@ -690,7 +690,7 @@ pub fn inject(
       fn(_session) {
         #(
           backend.Commit(
-            record: backend.Record(
+            record: backend.Decided(
               id:,
               command: cause,
               outcome: backend.WasApplied(""),

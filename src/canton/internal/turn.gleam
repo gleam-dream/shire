@@ -10,8 +10,8 @@ import canton.{
 }
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Owing, type Session,
-  type Settled, type Timer, type TimerChange, type TurnFailure, Commit, Line,
-  Record, Rollback, WasApplied, WasOwed, WasRefused,
+  type Settled, type Timer, type TimerChange, type TurnFailure, Commit, Decided,
+  Line, Noted, Rollback, WasApplied, WasOwed, WasRefused,
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
@@ -268,7 +268,6 @@ pub fn store(
   backend: Backend,
   call: LineId,
   id: Id,
-  input: String,
   chain: Chain,
   came: contract.Reply(String, String),
 ) -> Storing {
@@ -282,13 +281,7 @@ pub fn store(
       fn(_session, now) {
         #(
           Commit(
-            record: Record(
-              id:,
-              command: input,
-              outcome: WasApplied(""),
-              source: backend.Derived(chain),
-              at: now,
-            ),
+            record: Noted(id:, chain:, at: now),
             lines: [backend.answer_line(id, call, came)],
             timers: [],
             owes: None,
@@ -472,17 +465,19 @@ fn decided(
     Error(failure) -> #(Rollback, unavailable(failure))
     // The id was used before: for the same command if the one recorded,
     // read with today's codec, is equal to it, whatever text wrote it.
-    Ok(Some(record)) ->
-      case rescue(fn() { rules.commands.decode(record.command) }) {
+    Ok(Some(Decided(command: recorded, outcome:, ..))) ->
+      case rescue(fn() { rules.commands.decode(recorded) }) {
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Ok(Ok(recorded)) if recorded != command -> #(Rollback, Conflict)
-        Ok(Ok(_)) -> answered_before(rules, record.outcome)
+        Ok(Ok(_)) -> answered_before(rules, outcome)
       }
+    // Recorded by a turn that decided no command: another's.
+    Ok(Some(Noted(..))) -> #(Rollback, Conflict)
     Ok(None) -> {
       let turn = storage.open(partition:, native: session.native)
       let record = fn(outcome) {
-        Record(id:, command: body, outcome:, source:, at: now)
+        Decided(id:, command: body, outcome:, source:, at: now)
       }
       let decision = {
         use state <- result.try(load(rules, turn, For(command)))
@@ -556,13 +551,14 @@ fn decided(
           // its asker; a told command owes nobody.
           let owing = case arrival {
             Direct(..) ->
-              Some(backend.Owing(id:, command: body, asked: None, since: now))
+              Some(backend.OwedToCaller(id:, command: body, since: now))
             Asked(ask:, chain:) ->
-              Some(backend.Owing(
+              Some(backend.OwedToAsk(
                 id:,
                 command: body,
-                asked: Some(backend.Asked(ask:, chain:)),
                 since: now,
+                ask:,
+                chain:,
               ))
             Delivered(..) -> None
           }
@@ -627,7 +623,7 @@ fn reacted(
     Error(_) -> #(Rollback, unwritten(Unavailable))
     // An id derived from the work it runs for, taken by a direct command:
     // another's.
-    Ok(Some(Record(source: backend.Direct(_), ..))) -> #(
+    Ok(Some(Decided(source: backend.Direct(_), ..))) -> #(
       Rollback,
       NotTaken(work.Conflict),
     )
@@ -662,13 +658,7 @@ fn reacted(
             Error(why) -> #(Rollback, unwritten(why))
             Ok(Written(lines:, timers:, settled:, ..)) -> #(
               Commit(
-                record: Record(
-                  id:,
-                  command: "",
-                  outcome: WasApplied(""),
-                  source: backend.Derived(chain),
-                  at: now,
-                ),
+                record: Noted(id:, chain:, at: now),
                 lines:,
                 timers:,
                 owes: None,

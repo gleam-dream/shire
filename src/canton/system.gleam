@@ -1015,7 +1015,10 @@ fn owed_answer(
     context:,
     partition:,
     id: owing.id,
-    asked: option.map(owing.asked, fn(asked) { asked.ask }),
+    asked: case owing {
+      backend.OwedToAsk(ask:, ..) -> Some(ask)
+      backend.OwedToCaller(..) -> None
+    },
     since: owing.since,
     age: timestamp.difference(owing.since, now),
   )
@@ -1219,7 +1222,7 @@ pub fn root(
   })
   case system.backend.recorded(root.of, root.partition, root.id) {
     Error(failure) -> Error(unread(failure))
-    Ok(Some(backend.Record(source: backend.Direct(origin), ..))) ->
+    Ok(Some(backend.Decided(source: backend.Direct(origin), ..))) ->
       case rescue(fn() { system.origins.decode(origin) }) {
         Ok(Ok(origin)) -> Ok(Rooted(root:, origin:))
         Ok(Error(error)) -> Error(OriginUnreadable(error.reason))
@@ -1320,21 +1323,14 @@ pub fn complete_written(
         Error(failure), _ | _, Error(failure) -> unavailable(failure)
         Ok(Some(stored)), Ok(contents) ->
           case stored.message {
-            backend.Call(outside: called, body:) if called == outside -> {
+            backend.Call(outside: called, ..) if called == outside -> {
               let row =
                 list.flat_map(contents, fn(one) { one.calls })
                 |> list.find(fn(row) { row.seq == seq })
               case row {
                 Ok(backend.CallRow(begun: Some(_), done: False, ..)) ->
                   case
-                    turn.store(
-                      system.backend,
-                      call,
-                      id,
-                      body,
-                      stored.chain,
-                      reply,
-                    )
+                    turn.store(system.backend, call, id, stored.chain, reply)
                   {
                     turn.Stored -> Completed
                     turn.AlreadyDone -> stored_as(system, call, reply)
@@ -2015,9 +2011,7 @@ fn call_outside(
   chain: Chain,
   now: Timestamp,
 ) -> Result(turn.Run, Done) {
-  let store = fn(came) {
-    turn.store(system.backend, call, id, input, chain, came)
-  }
+  let store = fn(came) { turn.store(system.backend, call, id, chain, came) }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
     Error(Nil) -> Ok(unturned(Crashed(no_performer)))
     Ok(performer) ->
@@ -3055,7 +3049,7 @@ fn ask_checks(
   let delivered = fn(by: Answerer, ask: LineId) {
     case system.backend.recorded(by.context, by.partition, by.id) {
       Error(failure) -> Error(store_error(failure))
-      Ok(Some(backend.Record(outcome: backend.WasOwed, ..))) -> Ok(Owing)
+      Ok(Some(backend.Decided(outcome: backend.WasOwed, ..))) -> Ok(Owing)
       Ok(Some(_)) -> Ok(Delivered)
       Ok(None) ->
         case dict.get(by_id, ask) {
