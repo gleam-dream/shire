@@ -169,8 +169,9 @@ pub type Snapshot {
   Snapshot(
     /// Each turn's id recorded, in the order of their ids' keys.
     recorded: List(Record),
-    /// The outbox lines, in the order they were written.
-    lines: List(Line),
+    /// The outbox lines, in the order they were written, each in its
+    /// chain.
+    lines: List(#(Line, work.Chain)),
     /// The timer rows, in the order of their signals.
     timers: List(Timer),
   )
@@ -199,7 +200,7 @@ pub fn snapshot(
         string.compare(contract.id_key(a.id), contract.id_key(b.id))
       }),
     lines: list.reverse(kept.lines)
-      |> list.map(fn(one) { backend.Line(one.cause, one.message, one.depth) }),
+      |> list.map(fn(one) { #(backend.Line(one.cause, one.message), one.chain) }),
     timers: dict.values(kept.timers)
       |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
   )
@@ -632,19 +633,19 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             Seen -> pass(state, key.0, passing) |> done(storing)
             Commit(record, lines, timers, owes, settled) -> {
               let before = kept(state, key)
-              let root = backend.root_of(key.0, key.1, record)
+              let chain = backend.lines_chain(key.0, key.1, record)
               let stamp = state.stamp + 1
               // The answer lines of what it settles come after its own, each
-              // at its ask's root.
-              let rooted =
+              // in its ask's chain.
+              let chained =
                 list.append(
-                  list.map(lines, fn(line) { #(line, root) }),
+                  list.map(lines, fn(line) { #(line, chain) }),
                   list.filter_map(settled, fn(one) {
                     backend.settled_line(one) |> option.to_result(Nil)
                   }),
                 )
               let Kept(lines: stored, written:, ..) =
-                append(before, key, rooted, stamp, record.at)
+                append(before, key, chained, stamp, record.at)
               let recorded =
                 list.fold(
                   settled,
@@ -674,7 +675,9 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   timers,
                   #(before.timers, state.schedules),
                   fn(acc, change) {
-                    change_timer(acc.0, acc.1, key, change, root)
+                    change_timer(acc.0, acc.1, key, change, fn(due) {
+                      backend.arming_chain(key.0, key.1, record, due)
+                    })
                   },
                 )
               let after =
@@ -1289,10 +1292,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         Fire(_) -> None
       }
       let state = case owing, owed {
-        Some(reader), Some(backend.Owed(partition:, line:, root:, at:)) -> {
+        Some(reader), Some(backend.Owed(partition:, line:, chain:, at:)) -> {
           let key = #(reader, partition)
           let stamp = state.stamp + 1
-          let after = append(kept(state, key), key, [#(line, root)], stamp, at)
+          let after = append(kept(state, key), key, [#(line, chain)], stamp, at)
           State(..state, kept: dict.insert(state.kept, key, after), stamp:)
         }
         _, _ -> state
@@ -1722,17 +1725,17 @@ fn spend_timer(state: State, timer: TimerId) -> State {
   )
 }
 
-/// The lines given, each with its root, written after the partition's
+/// The lines given, each in its chain, written after the partition's
 /// last, in one commit `tx` at `at`.
 fn append(
   before: Kept,
   key: Key,
-  rooted: List(#(Line, work.Root)),
+  chained: List(#(Line, work.Chain)),
   tx: Int,
   at: Timestamp,
 ) -> Kept {
-  list.fold(rooted, before, fn(kept, rooted) {
-    let #(line, root) = rooted
+  list.fold(chained, before, fn(kept, chained) {
+    let #(line, chain) = chained
     let seq = kept.written + 1
     Kept(
       ..kept,
@@ -1740,11 +1743,10 @@ fn append(
         Stored(
           id: LineId(of: key.0, partition: key.1, seq:),
           cause: line.cause,
-          root:,
+          chain:,
           message: line.message,
           tx:,
           at:,
-          depth: line.depth,
         ),
         ..kept.lines
       ],
@@ -1795,10 +1797,10 @@ fn change_timer(
   schedules: Dict(#(Name, Partition, String), Schedule),
   key: Key,
   change: TimerChange,
-  root: work.Root,
+  chain: fn(Timestamp) -> work.Chain,
 ) -> #(Dict(String, Timer), Dict(#(Name, Partition, String), Schedule)) {
   case change {
-    backend.Arm(signal:, due:, depth:) -> {
+    backend.Arm(signal:, due:) -> {
       let generation = case dict.get(timers, signal) {
         Ok(timer) -> timer.generation + 1
         Error(Nil) -> 1
@@ -1807,7 +1809,7 @@ fn change_timer(
         dict.insert(
           timers,
           signal,
-          Timer(signal:, due:, generation:, status: Armed, root:, depth:),
+          Timer(signal:, due:, generation:, status: Armed, chain: chain(due)),
         ),
         // A new instance is scheduled afresh.
         dict.delete(schedules, #(key.0, key.1, signal)),

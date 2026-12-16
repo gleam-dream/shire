@@ -458,7 +458,7 @@ fn arm(world: World, signal: String) -> Work {
             ),
             lines: [],
             timers: [
-              Arm(signal:, due: memory.now(world.clock), depth: 0),
+              Arm(signal:, due: memory.now(world.clock)),
             ],
             owes: option.None,
             settled: [],

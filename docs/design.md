@@ -626,9 +626,14 @@ known), never a crash of the caller or of its driver.
   decode is an error naming its position. A partner's feed, a screen
   that follows a partition, a projection outside the system: each is
   this read, kept at its own position.
-- **Depth.** Every message carries a depth: a line made in a turn carries
-  the depth of the input that turn handled, plus one; a direct command is
-  depth zero, and so is the answer a person's skip writes. A call's result
+- **Depth.** Every record, line and timer stands in a chain
+  (`work.Chain`): the direct command at its root, and its depth. A direct
+  command begins its own chain at depth zero; any other turn's record
+  stands in the chain of the input it handled, and the turn's lines are
+  one turn down from it (`work.next`). The backend derives each line's
+  and each arming's chain from the record it commits under, so a turn
+  never names a depth. The answer a person's skip writes is at depth
+  zero. A call's result
   is one deeper than the call. A line past the system's `deepest` is not
   delivered, and a timer past it does not fire: it parks at once for a
   person, its reason `TooDeep` with its depth. A

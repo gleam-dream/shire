@@ -37,8 +37,8 @@ import canton/internal/rules.{type Rules, OnFact, OnReply}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
-  Fire, TimerId, Track,
+  type Chain, type LineId, type Root, type TimerId, type Track, type Why,
+  type Work, Deliver, Fire, TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -81,11 +81,11 @@ type Member {
     heard: List(#(Fact, canton.Start)),
     /// The signals a fact it hears makes, of the line given: each with the
     /// partition it runs in and its turn there, under the id given, as
-    /// having come of the root given. `Error`: the fact makes none it can
+    /// standing in the chain given. `Error`: the fact makes none it can
     /// run, and this is why.
     hear: fn(Fact, backend.Stored) ->
       Result(
-        List(#(Partition, fn(On, Id, Root) -> turn.Run(Nil, String))),
+        List(#(Partition, fn(On, Id, Chain) -> turn.Run(Nil, String))),
         Answer(Nil, String),
       ),
     /// Run a command told or asked of it, of the body given, under the id
@@ -94,14 +94,14 @@ type Member {
     /// Run the answer to an ask, or the result of a call, as the signal
     /// its hearing makes of it, under the id given, in the partition that
     /// asked: of the message asked (the ask or the call), that partition,
-    /// and what came back, as written; as having come of the root given.
+    /// and what came back, as written; as standing in the chain given.
     answered: fn(
       On,
       Id,
       backend.Message,
       Partition,
       Reply(String, String),
-      Root,
+      Chain,
     ) -> turn.Run(Nil, String),
     /// The inboxes whose answers it hears, in the order its definition
     /// lists them.
@@ -119,22 +119,12 @@ type Member {
 /// contexts, which a turn may tell or ask, and what must hold for the turn
 /// to run.
 type On {
-  On(
-    backend: Backend,
-    directory: turn.Directory,
-    guard: backend.Guard,
-    depth: Int,
-  )
+  On(backend: Backend, directory: turn.Directory, guard: backend.Guard)
 }
 
-/// Where the system's turns run, under `guard`, for an input at `depth`.
-fn on(system: System(origin), guard: backend.Guard, depth: Int) -> On {
-  On(
-    backend: system.backend,
-    directory: directory(system.members),
-    guard:,
-    depth:,
-  )
+/// Where the system's turns run, under `guard`.
+fn on(system: System(origin), guard: backend.Guard) -> On {
+  On(backend: system.backend, directory: directory(system.members), guard:)
 }
 
 /// The inbox of each member that has one: a listener has none.
@@ -480,7 +470,7 @@ pub fn add(
                 Ok(
                   list.map(signals, fn(one) {
                     let #(partition, signal) = one
-                    #(partition, fn(on: On, id, root) {
+                    #(partition, fn(on: On, id, chain) {
                       turn.react(
                         on.backend,
                         rules,
@@ -488,8 +478,7 @@ pub fn add(
                         id,
                         signal,
                         partition,
-                        root,
-                        on.depth,
+                        chain,
                         on.guard,
                       )
                     })
@@ -523,7 +512,7 @@ pub fn add(
             }
         }
       },
-      answered: fn(on: On, id, asked, partition, came, root) {
+      answered: fn(on: On, id, asked, partition, came, chain) {
         let found = {
           use #(from, body) <- result.try(case asked {
             backend.Ask(to:, body:, ..) -> Ok(#(rules.Asked(to), body))
@@ -553,8 +542,7 @@ pub fn add(
                   id,
                   signal,
                   partition,
-                  root,
-                  on.depth,
+                  chain,
                   on.guard,
                 )
             }
@@ -1225,13 +1213,13 @@ pub fn root(
       case system.backend.recorded(of, partition, id) {
         Error(failure) -> Error(unread(failure))
         Ok(None) -> Error(NothingThere)
-        Ok(Some(record)) -> Ok(backend.root_of(of, partition, record))
+        Ok(Some(record)) -> Ok(backend.chain_of(of, partition, record).root)
       }
     OfLine(line) ->
       case system.backend.line(line) {
         Error(failure) -> Error(unread(failure))
         Ok(None) -> Error(NothingThere)
-        Ok(Some(stored)) -> Ok(stored.root)
+        Ok(Some(stored)) -> Ok(stored.chain.root)
       }
     OfTimer(timer) ->
       case system.backend.contents(timer.of, Some(timer.partition)) {
@@ -1241,7 +1229,7 @@ pub fn root(
           |> list.find(fn(row) {
             row.signal == timer.signal && row.generation == timer.generation
           })
-          |> result.map(fn(row) { row.root })
+          |> result.map(fn(row) { row.chain.root })
           |> result.replace_error(NothingThere)
       }
   })
@@ -1360,8 +1348,7 @@ pub fn complete_written(
                       call,
                       id,
                       body,
-                      stored.root,
-                      stored.depth,
+                      stored.chain,
                       reply,
                     )
                   {
@@ -1869,30 +1856,19 @@ fn performed(system: System(origin), work: Work) -> Done {
       use member <- found(member(system, reader))
       use stored <- read_line(system, line)
       use <- too_deep(system, work, stored, now)
-      let on =
-        on(system, backend.Delivering(line:, now:, passes: True), stored.depth)
+      let on = on(system, backend.Delivering(line:, now:, passes: True))
       let id = delivery_id(reader, line, _)
       let ran = case stored.message {
         backend.Fact(of:, kind:, ..) ->
           Ok(#(hear(system, member, stored, Fact(of, kind), now), OwnSignal))
         backend.Tell(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.take(
-              on,
-              id(partition),
-              body,
-              turn.Delivered(stored.root, stored.depth),
-            ),
+            member.take(on, id(partition), body, turn.Delivered(stored.chain)),
             ToldCommand,
           ))
         backend.Ask(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.take(
-              on,
-              id(partition),
-              body,
-              turn.Asked(line, stored.root, stored.depth),
-            ),
+            member.take(on, id(partition), body, turn.Asked(line, stored.chain)),
             AskedCommand,
           ))
         // The answer to an ask, or the result of a call, written by
@@ -1915,7 +1891,7 @@ fn performed(system: System(origin), work: Work) -> Done {
                   asked.message,
                   ask.partition,
                   came,
-                  stored.root,
+                  stored.chain,
                 ),
                 OwnSignal,
               ))
@@ -1945,8 +1921,7 @@ fn performed(system: System(origin), work: Work) -> Done {
             call,
             outside,
             body,
-            stored.root,
-            stored.depth,
+            stored.chain,
             now,
           )
         _ -> Error(Stale)
@@ -1957,7 +1932,7 @@ fn performed(system: System(origin), work: Work) -> Done {
       use member <- found(member(system, timer.of))
       case
         member.fire(
-          on(system, backend.Unguarded, 0),
+          on(system, backend.Unguarded),
           timer,
           firing_id(timer),
           system.options.deepest,
@@ -2024,9 +1999,9 @@ fn hear(
             let guard =
               backend.Delivering(line: line.id, now:, passes: index == last)
             run(
-              on(system, guard, line.depth),
+              on(system, guard),
               delivery_id(member.name, line.id, partition),
-              line.root,
+              line.chain,
             )
           }
           // A turn that did not apply ends the delivery: it is tried
@@ -2047,11 +2022,14 @@ fn too_deep(
   now: Timestamp,
   otherwise: fn() -> Done,
 ) -> Done {
-  use <- bool.lazy_guard(stored.depth <= system.options.deepest, otherwise)
+  use <- bool.lazy_guard(
+    stored.chain.depth <= system.options.deepest,
+    otherwise,
+  )
   case system.backend.offered(runs_in(work), stored.id, now) {
     Error(failure) -> store_failed(failure)
     Ok(False) -> Stale
-    Ok(True) -> park(system, work, work.TooDeep(stored.depth))
+    Ok(True) -> park(system, work, work.TooDeep(stored.chain.depth))
   }
 }
 
@@ -2090,12 +2068,11 @@ fn call_outside(
   call: LineId,
   outside: String,
   input: String,
-  root: Root,
-  depth: Int,
+  chain: Chain,
   now: Timestamp,
 ) -> Result(#(turn.Run(Nil, String), Input), Done) {
   let store = fn(came) {
-    turn.store(system.backend, call, id, input, root, depth, came)
+    turn.store(system.backend, call, id, input, chain, came)
   }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
     Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), OwnSignal))
@@ -2551,16 +2528,13 @@ pub fn skip(
               Ok(
                 Some(backend.Owed(
                   partition: answering.partition,
-                  line: backend.Line(
-                    cause: answering.id,
-                    message: backend.Answer(
-                      ask: line,
-                      came: contract.PassedOver(by:, because:),
-                    ),
-                    // A person's skip begins a new chain.
-                    depth: 0,
+                  line: backend.answer_line(
+                    answering.id,
+                    line,
+                    contract.PassedOver(by:, because:),
                   ),
-                  root: stored.root,
+                  // A person's skip begins a new chain.
+                  chain: work.Chain(..stored.chain, depth: 0),
                   at: system.backend.now(),
                 )),
               )

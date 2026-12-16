@@ -759,7 +759,6 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                           kind: "filled",
                           body: "",
                         ),
-                        depth: 0,
                       ),
                     ],
                     timers: [],
@@ -1111,7 +1110,6 @@ fn through_roles(
               backend.Line(
                 contract.id("call-t9"),
                 backend.Call(outside: "mail", body: "hi"),
-                0,
               ),
             ],
             timers: [],

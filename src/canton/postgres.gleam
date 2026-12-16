@@ -85,8 +85,8 @@ import canton/backend.{
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
-  Fire, LineId, Root, TimerId, Track,
+  type Chain, type LineId, type Root, type TimerId, type Track, type Why,
+  type Work, Chain, Deliver, Fire, LineId, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -476,9 +476,11 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   refusal text,
   origin text,
   root text,
+  depth integer,
   at timestamptz NOT NULL,
   CHECK (answer IS NULL OR refusal IS NULL),
   CHECK ((origin IS NULL) <> (root IS NULL)),
+  CHECK ((root IS NULL) = (depth IS NULL)),
   PRIMARY KEY (partition, id)
 )",
       "CREATE TABLE " <> t("canton_outbox") <> " (
@@ -1101,10 +1103,11 @@ fn in_transaction(
         settled,
         entry.guard,
       ))
-      let root = root_key(backend.root_of(store.context, partition, record))
       use _ <- result.try(
         list.try_each(timers, fn(change) {
-          change_timer(conn, store.schema, partition, change, root)
+          change_timer(conn, store.schema, partition, change, fn(due) {
+            backend.arming_chain(store.context, partition, record, due)
+          })
         }),
       )
       Ok(carried)
@@ -1204,9 +1207,9 @@ fn write_record(
     backend.WasRefused(refusal) -> #(None, Some(refusal))
     backend.WasOwed -> #(None, None)
   }
-  let #(origin, root) = case record.source {
+  let #(origin, chain) = case record.source {
     backend.Direct(origin) -> #(Some(origin), None)
-    backend.Derived(root) -> #(None, Some(root_key(root)))
+    backend.Derived(chain) -> #(None, Some(chain))
   }
   let record_values = [
     pog.text(contract.partition_text(partition)),
@@ -1215,25 +1218,27 @@ fn write_record(
     pog.nullable(pog.text, answer),
     pog.nullable(pog.text, refusal),
     pog.nullable(pog.text, origin),
-    pog.nullable(pog.text, root),
+    pog.nullable(
+      pog.text,
+      option.map(chain, fn(chain) { root_key(chain.root) }),
+    ),
     pog.timestamp(record.at),
+    pog.nullable(pog.int, option.map(chain, fn(chain) { chain.depth })),
   ]
-  let root = root_key(backend.root_of(context, partition, record))
-  // The answer lines of what the turn settles come after its own, each at
-  // its ask's root.
+  let chain = backend.lines_chain(context, partition, record)
+  // The answer lines of what the turn settles come after its own, each in
+  // its ask's chain.
   let lines =
     list.append(
-      list.map(lines, fn(line) { #(line, root) }),
+      list.map(lines, fn(line) { #(line, chain) }),
       list.filter_map(settled, fn(one) {
-        backend.settled_line(one)
-        |> option.map(fn(line) { #(line.0, root_key(line.1)) })
-        |> option.to_result(Nil)
+        backend.settled_line(one) |> option.to_result(Nil)
       }),
     )
   let insert_record =
     "INSERT INTO "
     <> table(schema, "canton_records")
-    <> " (partition, id, command, answer, refusal, origin, root, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+    <> " (partition, id, command, answer, refusal, origin, root, at, depth) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
   let count_turn =
     "UPDATE "
     <> table(schema, "canton_partitions")
@@ -1247,7 +1252,7 @@ fn write_record(
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 10 + index * 13
+          let base = 11 + index * 13
           let values = line_values(written + index + 1, line.0, line.1)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
@@ -1256,7 +1261,7 @@ fn write_record(
       #(
         "WITH counted AS (UPDATE "
           <> table(schema, "canton_partitions")
-          <> " SET written = $9, turns = turns + 1 WHERE partition = $1), recorded AS ("
+          <> " SET written = $10, turns = turns + 1 WHERE partition = $1), recorded AS ("
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
@@ -1330,9 +1335,9 @@ fn write_record(
           pog.nullable(pog.int, option.map(asked, fn(one) { one.ask.seq })),
           pog.nullable(
             pog.text,
-            option.map(asked, fn(one) { root_key(one.root) }),
+            option.map(asked, fn(one) { root_key(one.chain.root) }),
           ),
-          pog.nullable(pog.int, option.map(asked, fn(one) { one.depth })),
+          pog.nullable(pog.int, option.map(asked, fn(one) { one.chain.depth })),
         ]),
       )
     }
@@ -1431,7 +1436,7 @@ fn write_record(
 /// The values of a line's row after its partition: seq, cause, kind,
 /// addressee, name, topic, to_partition, ask_seq, outside, reply, body,
 /// root, depth.
-fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
+fn line_values(seq: Int, line: Line, chain: Chain) -> List(pog.Value) {
   let text = fn(value) { pog.nullable(pog.text, value) }
   let int = fn(value) { pog.nullable(pog.int, value) }
   let #(
@@ -1523,8 +1528,8 @@ fn line_values(seq: Int, line: Line, root: String) -> List(pog.Value) {
     text(outside),
     pog.nullable(pog.text, reply),
     pog.text(body),
-    pog.text(root),
-    pog.int(line.depth),
+    pog.text(root_key(chain.root)),
+    pog.int(chain.depth),
   ]
 }
 
@@ -1533,10 +1538,11 @@ fn change_timer(
   schema: Schema,
   partition: Partition,
   change: TimerChange,
-  root: String,
+  chain: fn(Timestamp) -> Chain,
 ) -> Result(Nil, Stop) {
   let query = case change {
-    backend.Arm(signal:, due:, depth:) ->
+    backend.Arm(signal:, due:) -> {
+      let chain = chain(due)
       pog.query(
         "INSERT INTO "
         <> table(schema, "canton_timers")
@@ -1550,8 +1556,9 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
       |> pog.parameter(pog.timestamp(due))
-      |> pog.parameter(pog.text(root))
-      |> pog.parameter(pog.int(depth))
+      |> pog.parameter(pog.text(root_key(chain.root)))
+      |> pog.parameter(pog.int(chain.depth))
+    }
     backend.Disarm(signal:) ->
       pog.query(
         "UPDATE "
@@ -1599,27 +1606,28 @@ fn recorded(
   }
 }
 
-/// A record's source from its columns: an origin, or a root.
+/// A record's source from its columns: an origin, or a chain.
 fn source_decoded(
   origin: Option(String),
   root: Option(String),
+  depth: Option(Int),
   then: fn(backend.Source) -> a,
 ) -> Decoder(a) {
-  case origin, root {
-    Some(origin), None -> decode.success(then(backend.Direct(origin)))
-    None, Some(root) ->
+  case origin, root, depth {
+    Some(origin), None, None -> decode.success(then(backend.Direct(origin)))
+    None, Some(root), Some(depth) ->
       case root_from_key(root) {
-        Ok(root) -> decode.success(then(backend.Derived(root)))
+        Ok(root) -> decode.success(then(backend.Derived(Chain(root, depth))))
         Error(Nil) ->
           decode.failure(then(backend.Direct("")), "a record's root")
       }
-    _, _ -> decode.failure(then(backend.Direct("")), "a record's source")
+    _, _, _ -> decode.failure(then(backend.Direct("")), "a record's source")
   }
 }
 
 /// The columns of a record after its id.
 const record_columns =
-  "command, answer, refusal, origin, root, (extract(epoch FROM at) * 1000000)::bigint"
+  "command, answer, refusal, origin, root, (extract(epoch FROM at) * 1000000)::bigint, depth"
 
 /// A record of `id` from its columns: the id, then `record_columns`.
 fn record_decoder(id: Id) -> Decoder(Record) {
@@ -1629,6 +1637,7 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   use origin <- decode.field(4, decode.optional(decode.string))
   use root <- decode.field(5, decode.optional(decode.string))
   use at <- decode.field(6, micros_decoder())
+  use depth <- decode.field(7, decode.optional(decode.int))
   let outcome = case answer, refusal {
     Some(answer), None -> Ok(backend.WasApplied(answer))
     None, Some(refusal) -> Ok(backend.WasRefused(refusal))
@@ -1637,7 +1646,7 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   }
   case outcome {
     Ok(outcome) ->
-      source_decoded(origin, root, fn(source) {
+      source_decoded(origin, root, depth, fn(source) {
         Record(id:, command:, outcome:, source:, at:)
       })
     Error(Nil) ->
@@ -1693,8 +1702,7 @@ fn owing_decoder() -> Decoder(#(Partition, backend.Owing)) {
       |> result.map(fn(root) {
         Some(backend.Asked(
           ask: LineId(contract.name(of), contract.partition(at), seq),
-          root:,
-          depth:,
+          chain: Chain(root:, depth:),
         ))
       })
     _, _, _, _, _ -> Error(Nil)
@@ -1758,7 +1766,7 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
   }
   case status, root_from_key(root) {
     Ok(status), Ok(root) ->
-      decode.success(Timer(signal, due, generation, status, root, depth))
+      decode.success(Timer(signal, due, generation, status, Chain(root, depth)))
     _, _ ->
       decode.failure(
         Timer(
@@ -1766,8 +1774,10 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
           due,
           generation,
           backend.Armed,
-          Root(contract.name(""), contract.partition(""), contract.id("")),
-          depth,
+          Chain(
+            Root(contract.name(""), contract.partition(""), contract.id("")),
+            depth,
+          ),
         ),
         "a timer row",
       )
@@ -1843,17 +1853,23 @@ fn line_decoder(source: Name) -> Decoder(Stored) {
   }
   case message, contract.id_from_key(cause), root_from_key(root) {
     Ok(message), Ok(cause), Ok(root) ->
-      decode.success(Stored(id:, cause:, root:, message:, tx:, at:, depth:))
+      decode.success(Stored(
+        id:,
+        cause:,
+        chain: Chain(root:, depth:),
+        message:,
+        tx:,
+        at:,
+      ))
     _, _, _ ->
       decode.failure(
         Stored(
           id:,
           cause: contract.id(cause),
-          root: Root(source, id.partition, contract.id(cause)),
+          chain: Chain(Root(source, id.partition, contract.id(cause)), depth),
           message: backend.Call("", ""),
           tx:,
           at:,
-          depth:,
         ),
         "an outbox line",
       )
@@ -3234,7 +3250,7 @@ fn write_owed(
     }),
   )
   let seq = written + 1
-  let values = line_values(seq, owed.line, root_key(owed.root))
+  let values = line_values(seq, owed.line, owed.chain)
   let placeholders =
     list.index_map(values, fn(_, i) { "$" <> int.to_string(i + 2) })
   let sql =
@@ -3601,7 +3617,7 @@ pub fn snapshot(
   of backend: Backend,
   context context: Name,
   partition partition: Partition,
-) -> Result(#(List(Record), List(Line), List(Timer)), Failure) {
+) -> Result(#(List(Record), List(#(Line, Chain)), List(Timer)), Failure) {
   use PostgresBackend(stores) <- result.try(
     postgres_backend(backend.native)
     |> result.replace_error(StoreDown("not a Postgres backend")),
@@ -3660,7 +3676,7 @@ pub fn snapshot(
     |> execute(store)
     |> result.map(fn(returned) {
       list.map(returned.rows, fn(stored) {
-        backend.Line(stored.cause, stored.message, stored.depth)
+        #(backend.Line(stored.cause, stored.message), stored.chain)
       })
     })
     |> result.map_error(fail),

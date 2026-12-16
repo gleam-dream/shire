@@ -266,24 +266,20 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
         due: timestamp.add(t0(), duration.minutes(30)),
         generation: 1,
         status: Armed,
-        root: work.Root(
-          holds.name(),
-          contract.partition("a"),
-          contract.id("c2"),
+        chain: work.Chain(
+          work.Root(holds.name(), contract.partition("a"), contract.id("c2")),
+          0,
         ),
-        depth: 0,
       ),
       backend.Timer(
         signal: "lapse|h2",
         due: timestamp.add(t0(), duration.minutes(31)),
         generation: 1,
         status: Armed,
-        root: work.Root(
-          holds.name(),
-          contract.partition("a"),
-          contract.id("c3"),
+        chain: work.Chain(
+          work.Root(holds.name(), contract.partition("a"), contract.id("c3")),
+          0,
         ),
-        depth: 0,
       ),
     ]
   // Confirming h1 disarms its lapse by the signal it fires.

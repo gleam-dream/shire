@@ -64,7 +64,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
     run(
       Commit(
         record:,
-        lines: [Line(contract.id("c1"), fact, 0)],
+        lines: [Line(contract.id("c1"), fact)],
         timers: [],
         owes: None,
         settled: [],

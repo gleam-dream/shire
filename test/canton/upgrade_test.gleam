@@ -251,8 +251,8 @@ fn bodies(rig: Rig, backend: Backend) -> List(String) {
       context: contract.name("sender"),
       partition: contract.partition("s"),
     )
-  list.map(snapshot.lines, fn(line) {
-    case line.message {
+  list.map(snapshot.lines, fn(one) {
+    case { one.0 }.message {
       backend.Tell(body:, ..) | backend.Fact(body:, ..) -> body
       _ -> panic as "the sender writes only tells and facts"
     }

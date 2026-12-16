@@ -92,7 +92,6 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
         partition: contract.partition("p"),
         body: "hello",
       ),
-      depth: 3,
     )
   let assert Ok(_) =
     run(backend, fn(session) {
@@ -101,7 +100,7 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
         record: record("c1", WasApplied("")),
         lines: [line],
         timers: [
-          Arm(signal: "remind|t1", due:, depth: 2),
+          Arm(signal: "remind|t1", due:),
         ],
         owes: option.None,
         settled: [],
@@ -110,15 +109,16 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
   assert snapshot(rig, backend)
     == memory.Snapshot(
       recorded: [record("c1", WasApplied(""))],
-      lines: [line],
+      // A direct command begins its chain: its lines are one turn down,
+      // and a timer that waits for the clock begins a new chain.
+      lines: [#(line, work.Chain(root("t1", "c1"), 1))],
       timers: [
         Timer(
           signal: "remind|t1",
           due:,
           generation: 1,
           status: Armed,
-          root: root("t1", "c1"),
-          depth: 2,
+          chain: work.Chain(root("t1", "c1"), 0),
         ),
       ],
     )
@@ -171,6 +171,42 @@ pub fn an_id_is_recorded_per_partition_test() {
     == Ok(Some(record("c1", WasRefused("no"))))
 }
 
+pub fn a_derived_turn_writes_one_turn_down_its_chain_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let chain = work.Chain(root("t9", "c0"), 4)
+  let later = timestamp.add(start(), duration.minutes(5))
+  let line = Line(cause: contract.id("d1"), message: fact("a", "1"))
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(
+        record: backend.Record(
+          id: contract.id("d1"),
+          command: "",
+          outcome: WasApplied(""),
+          source: backend.Derived(chain),
+          at: start(),
+        ),
+        lines: [line],
+        timers: [
+          Arm(signal: "now", due: start()),
+          Arm(signal: "later", due: later),
+        ],
+        owes: option.None,
+        settled: [],
+      )
+    })
+  let snapshot = snapshot(rig, backend)
+  assert snapshot.lines == [#(line, work.Chain(root("t9", "c0"), 5))]
+  // Due by the turn's time, a timer is one turn down; one that waits for
+  // the clock begins a new chain at the same root.
+  assert snapshot.timers
+    == [
+      Timer("later", later, 1, Armed, work.Chain(root("t9", "c0"), 0)),
+      Timer("now", start(), 1, Armed, work.Chain(root("t9", "c0"), 5)),
+    ]
+}
+
 pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
@@ -182,8 +218,8 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
         record: record("c1", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "a", due: early, depth: 0),
-          Arm(signal: "b", due: early, depth: 0),
+          Arm(signal: "a", due: early),
+          Arm(signal: "b", due: early),
           Disarm(signal: "unknown"),
         ],
         owes: option.None,
@@ -196,7 +232,7 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
         record: record("c2", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "a", due: late, depth: 0),
+          Arm(signal: "a", due: late),
         ],
         owes: option.None,
         settled: [],
@@ -206,8 +242,8 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
   // timer, armed a second time.
   assert snapshot(rig, backend).timers
     == [
-      Timer("a", late, 2, Armed, root("t1", "c2"), 0),
-      Timer("b", early, 1, Armed, root("t1", "c1"), 0),
+      Timer("a", late, 2, Armed, work.Chain(root("t1", "c2"), 0)),
+      Timer("b", early, 1, Armed, work.Chain(root("t1", "c1"), 0)),
     ]
   let assert Ok(_) =
     run(backend, fn(_) {
@@ -223,8 +259,8 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
     })
   assert snapshot(rig, backend).timers
     == [
-      Timer("a", late, 2, Disarmed, root("t1", "c2"), 0),
-      Timer("b", early, 1, Armed, root("t1", "c1"), 0),
+      Timer("a", late, 2, Disarmed, work.Chain(root("t1", "c2"), 0)),
+      Timer("b", early, 1, Armed, work.Chain(root("t1", "c1"), 0)),
     ]
 }
 
@@ -342,11 +378,7 @@ fn commit_lines(
       #(
         Commit(
           record: record(id, WasApplied("")),
-          lines: list.map(messages, Line(
-            cause: contract.id(id),
-            message: _,
-            depth: 0,
-          )),
+          lines: list.map(messages, Line(cause: contract.id(id), message: _)),
           timers: [],
           owes: option.None,
           settled: [],
@@ -666,9 +698,9 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
         record: record("c1", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "k", due: soon, depth: 0),
-          Arm(signal: "j", due: later, depth: 0),
-          Arm(signal: "off", due: soon, depth: 0),
+          Arm(signal: "k", due: soon),
+          Arm(signal: "j", due: later),
+          Arm(signal: "off", due: soon),
           Disarm(signal: "off"),
         ],
         owes: option.None,
@@ -741,7 +773,7 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
         record: record("c2", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "k", due: start(), depth: 0),
+          Arm(signal: "k", due: start()),
         ],
         owes: option.None,
         settled: [],
@@ -782,7 +814,7 @@ pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
         record: record("c2", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "k", due: start(), depth: 0),
+          Arm(signal: "k", due: start()),
         ],
         owes: option.None,
         settled: [],
@@ -815,10 +847,10 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
     run(backend, fn(_) {
       Commit(
         record: record("c2", WasApplied("")),
-        lines: [Line(contract.id("c2"), tell("x", "2"), 0)],
+        lines: [Line(contract.id("c2"), tell("x", "2"))],
         timers: [
-          Arm(signal: "k", due:, depth: 0),
-          Arm(signal: "b", due:, depth: 0),
+          Arm(signal: "k", due:),
+          Arm(signal: "b", due:),
         ],
         owes: option.None,
         settled: [],
@@ -828,26 +860,24 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
     backend.Stored(
       line_id("t1", 1),
       contract.id("c2"),
-      root("t1", "c2"),
+      work.Chain(root("t1", "c2"), 1),
       tell("x", "2"),
       tx: 0,
       at: start(),
-      depth: 0,
     ),
   ]
   let t1_timers = [
-    Timer("b", due, 1, Armed, root("t1", "c2"), 0),
-    Timer("k", due, 1, Armed, root("t1", "c2"), 0),
+    Timer("b", due, 1, Armed, work.Chain(root("t1", "c2"), 0)),
+    Timer("k", due, 1, Armed, work.Chain(root("t1", "c2"), 0)),
   ]
   let t2_lines = [
     backend.Stored(
       line_id("t2", 1),
       contract.id("c1"),
-      root("t2", "c1"),
+      work.Chain(root("t2", "c1"), 1),
       fact("a", "1"),
       tx: 0,
       at: start(),
-      depth: 0,
     ),
   ]
   // A partition whose turns wrote only their records holds nothing here,
@@ -908,7 +938,7 @@ pub fn a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once_t
         record: record("c3", WasApplied("")),
         lines: [],
         timers: [
-          Arm(signal: "k", due: start(), depth: 0),
+          Arm(signal: "k", due: start()),
         ],
         owes: option.None,
         settled: [],

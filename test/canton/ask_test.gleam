@@ -135,7 +135,8 @@ fn ask_line(order: String) -> work.LineId {
   LineId(contract.name("orders"), contract.partition(order), 1)
 }
 
-fn holds_lines(world: World) -> List(backend.Line) {
+/// Its lines, each with its depth.
+fn holds_lines(world: World) -> List(#(backend.Line, Int)) {
   let assert Ok(snapshot) =
     rig.snapshot(
       world.rig,
@@ -143,7 +144,7 @@ fn holds_lines(world: World) -> List(backend.Line) {
       context: holds.name(),
       partition: contract.partition("a"),
     )
-  snapshot.lines
+  list.map(snapshot.lines, fn(one) { #(one.0, { one.1 }.depth) })
 }
 
 fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
@@ -184,13 +185,15 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
   // the turn that placed the hold, addressed back to the ask.
   assert holds_lines(world)
     == [
-      Line(
-        cause: ids.of(ask("o1"), into: "a"),
-        message: Answer(
-          ask: ask_line("o1"),
-          came: contract.Answered("hold-placed|o1|30"),
+      #(
+        Line(
+          cause: ids.of(ask("o1"), into: "a"),
+          message: Answer(
+            ask: ask_line("o1"),
+            came: contract.Answered("hold-placed|o1|30"),
+          ),
         ),
-        depth: 2,
+        2,
       ),
     ]
 }
@@ -208,13 +211,15 @@ pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
   ))
   assert holds_lines(world)
     == [
-      Line(
-        cause: ids.of(ask("o2"), into: "a"),
-        message: Answer(
-          ask: ask_line("o2"),
-          came: contract.Refused("over-limit|100"),
+      #(
+        Line(
+          cause: ids.of(ask("o2"), into: "a"),
+          message: Answer(
+            ask: ask_line("o2"),
+            came: contract.Refused("over-limit|100"),
+          ),
         ),
-        depth: 2,
+        2,
       ),
     ]
 }
@@ -315,7 +320,7 @@ pub fn an_ask_whose_receiver_crashes_parks_and_is_answered_once_retried_test() {
   // A person retries it once the holds are well again.
   assert system.retry(world.system, ask("o1")) == Ok(Nil)
   assert listing.perform(world.system, ask("o1")) == Settled
-  let assert [Line(message: Answer(came: contract.Answered(_), ..), ..)] =
+  let assert [#(Line(message: Answer(came: contract.Answered(_), ..), ..), _)] =
     holds_lines(world)
   // And the answer flows to the asker.
   let _ = listing.settle(world.system)
@@ -343,13 +348,15 @@ pub fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over_test() {
   let assert Ok(Nil) =
     system.skip(world.system, ask("o1"), by: "ana", because: "holds moved")
   let assert [
-    Line(
-      cause:,
-      message: Answer(
-        ask: asked,
-        came: contract.PassedOver("ana", "holds moved"),
+    #(
+      Line(
+        cause:,
+        message: Answer(
+          ask: asked,
+          came: contract.PassedOver("ana", "holds moved"),
+        ),
       ),
-      depth: 0,
+      0,
     ),
   ] = holds_lines(world)
   assert asked == ask_line("o1")
@@ -494,7 +501,7 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
               backend.Direct("a forger|it forges"),
               world.backend.now(),
             ),
-            lines: [Line(cause:, message:, depth: 0)],
+            lines: [Line(cause:, message:)],
             timers: [],
             owes: option.None,
             settled: [],

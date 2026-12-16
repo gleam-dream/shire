@@ -90,7 +90,7 @@
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Work, Root,
+  type Chain, type LineId, type TimerId, type Track, type Work, Chain, Root,
 }
 import gleam/dynamic.{type Dynamic}
 import gleam/int
@@ -345,9 +345,9 @@ pub type Owing {
   Owing(id: Id, command: String, asked: Option(Asked), since: Timestamp)
 }
 
-/// The ask an answer is owed to: its line, its root, and its depth.
+/// The ask an answer is owed to: its line, and the chain it stands in.
 pub type Asked {
-  Asked(ask: LineId, root: Root, depth: Int)
+  Asked(ask: LineId, chain: Chain)
 }
 
 /// An answer owed before, settled in a turn: `answer`, as the inbox's codec
@@ -356,20 +356,30 @@ pub type Settled {
   Settled(owing: Owing, answer: String)
 }
 
-/// The answer line a settled answer writes, to an ask, with the ask's root:
-/// the line the ask's own turn would have written, one deeper than the ask.
-/// A direct caller's answer is its record, and writes no line.
-pub fn settled_line(settled: Settled) -> Option(#(Line, Root)) {
+/// The answer line a settled answer writes, to an ask, and its chain: the
+/// line the ask's own turn would have written, one deeper than the ask. A
+/// direct caller's answer is its record, and writes no line.
+pub fn settled_line(settled: Settled) -> Option(#(Line, Chain)) {
   option.map(settled.owing.asked, fn(asked) {
     #(
-      Line(
-        cause: settled.owing.id,
-        message: Answer(ask: asked.ask, came: contract.Answered(settled.answer)),
-        depth: asked.depth + 1,
+      answer_line(
+        settled.owing.id,
+        asked.ask,
+        contract.Answered(settled.answer),
       ),
-      asked.root,
+      work.next(asked.chain),
     )
   })
+}
+
+/// The line that answers the ask or the call written as `ask` with what
+/// `came`, written by the turn of `cause`.
+pub fn answer_line(
+  cause: Id,
+  ask: LineId,
+  came: Reply(String, String),
+) -> Line {
+  Line(cause:, message: Answer(ask:, came:))
 }
 
 /// How a partition stands beside its state (`query`): how many turns
@@ -452,8 +462,8 @@ pub type Session {
 /// How a turn ends.
 pub type Ending {
   /// Write the record, the lines in order and the timer changes in order,
-  /// with what storage wrote, count the turn, and commit. Each line and each arming names
-  /// the root of the record (`root_of`). The entry's place, if it
+  /// with what storage wrote, count the turn, and commit. Each line stands
+  /// in `lines_chain` of the record, each arming in its `arming_chain`. The entry's place, if it
   /// delivers a line, moves past it; the entry's call, if it stores one,
   /// is done. Each line that is a call writes its call's row. `owes`: the
   /// answer the record's command is owed, kept until settled. `settled`:
@@ -575,10 +585,10 @@ pub type Claim {
 
 /// The answer a reader owes an ask or a call it passes over: `line`,
 /// written in the outbox of the reader's `partition` the ask addressed (of
-/// a call, the partition that called), under that partition's lock,
-/// naming the `root` of what it answers, at the time of the skip.
+/// a call, the partition that called), under that partition's lock, in
+/// `chain`, at the time of the skip.
 pub type Owed {
-  Owed(partition: Partition, line: Line, root: Root, at: Timestamp)
+  Owed(partition: Partition, line: Line, chain: Chain, at: Timestamp)
 }
 
 /// What a partition recorded for one id: the command as its codec wrote
@@ -603,18 +613,45 @@ pub type Source {
   /// Sent directly, with its origin as the plan's codec wrote it: it is
   /// its own root.
   Direct(origin: String)
-  /// Came of the direct command at `root`: a delivery, a firing or a
-  /// call's result.
-  Derived(root: Root)
+  /// Came of what stands in `chain`: a delivery, a firing or a call's
+  /// result.
+  Derived(chain: Chain)
 }
 
-/// The root of what a turn of `partition` of `context` commits under
-/// `record`: the record itself, when it is of a direct command, or the
-/// root it names. Every line and every arming the turn writes names it.
-pub fn root_of(context: Name, partition: Partition, record: Record) -> Root {
+/// The chain of `record` in `partition` of `context`: a direct command
+/// begins its own; any other stands in the chain it came of.
+pub fn chain_of(context: Name, partition: Partition, record: Record) -> Chain {
   case record.source {
-    Direct(_) -> Root(of: context, partition:, id: record.id)
-    Derived(root) -> root
+    Direct(_) ->
+      Chain(root: Root(of: context, partition:, id: record.id), depth: 0)
+    Derived(chain) -> chain
+  }
+}
+
+/// The chain of what a turn commits under `record`: each line one turn
+/// down from the record's chain.
+pub fn lines_chain(
+  context: Name,
+  partition: Partition,
+  record: Record,
+) -> Chain {
+  work.next(chain_of(context, partition, record))
+}
+
+/// The chain of an instance armed to fire at `due` by a turn that commits
+/// under `record`: one turn down from the record's chain when it is due by
+/// the turn's time; one that waits for the clock begins a new chain at
+/// the same root.
+pub fn arming_chain(
+  context: Name,
+  partition: Partition,
+  record: Record,
+  due: Timestamp,
+) -> Chain {
+  let chain = chain_of(context, partition, record)
+  case timestamp.compare(due, record.at) {
+    order.Gt -> Chain(..chain, depth: 0)
+    _ -> work.next(chain)
   }
 }
 
@@ -630,27 +667,24 @@ pub type Outcome {
   WasRefused(refusal: String)
 }
 
-/// One line of a partition's outbox: a message a committed turn owes, the
-/// id of the command whose turn wrote it, and its depth: how many turns
-/// back its chain began, at a direct command, a person's action, or a
-/// timer that waited for the clock.
+/// One line of a partition's outbox: a message a committed turn owes, and
+/// the id of the command whose turn wrote it.
 pub type Line {
-  Line(cause: Id, message: Message, depth: Int)
+  Line(cause: Id, message: Message)
 }
 
-/// A line as committed, with its identity, the direct command at its
-/// root, `tx`, which orders the commits of its context (on Postgres the
-/// writing transaction's id; in memory a count of commits), and `at`, the
-/// time of the turn that wrote it, by the backend's clock.
+/// A line as committed, with its identity, its chain, `tx`, which orders
+/// the commits of its context (on Postgres the writing transaction's id; in
+/// memory a count of commits), and `at`, the time of the turn that wrote
+/// it, by the backend's clock.
 pub type Stored {
   Stored(
     id: LineId,
     cause: Id,
-    root: Root,
+    chain: Chain,
     message: Message,
     tx: Int,
     at: Timestamp,
-    depth: Int,
   )
 }
 
@@ -742,9 +776,9 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 /// keys.
 pub type TimerChange {
   /// Arm the timer of the key `signal` to fire at `due`: its next
-  /// instance, whether or not it was armed, fired or disarmed before. Its
-  /// firing's turn runs at `depth`.
-  Arm(signal: String, due: Timestamp, depth: Int)
+  /// instance, whether or not it was armed, fired or disarmed before, in
+  /// the chain `arming_chain` gives it.
+  Arm(signal: String, due: Timestamp)
   /// Disarm the timer of `signal`. Disarming a signal that has no timer
   /// does nothing.
   Disarm(signal: String)
@@ -758,17 +792,14 @@ pub type TimerChange {
 /// A timer row of a partition: the signal it fires, as written when the
 /// row was first armed, which is the row's key; when; its last instance
 /// (the number of times it was armed); whether it will fire; and the
-/// direct command at the root of the turn that armed that instance, and
-/// the depth its firing runs at.
+/// chain its firing's turn runs in.
 pub type Timer {
   Timer(
     signal: String,
     due: Timestamp,
     generation: Int,
     status: TimerStatus,
-    root: Root,
-    /// The depth its firing's turn runs at.
-    depth: Int,
+    chain: Chain,
   )
 }
 

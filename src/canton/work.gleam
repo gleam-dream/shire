@@ -16,6 +16,19 @@ pub type Root {
   Root(of: Name, partition: Partition, id: Id)
 }
 
+/// Where a record, a line or a timer stands in what came of a direct
+/// command: the command at its `root`, and its `depth`, how many turns
+/// down from where its chain began, at the direct command, a person's
+/// action, or a timer that waited for the clock.
+pub type Chain {
+  Chain(root: Root, depth: Int)
+}
+
+/// The chain one turn further down.
+pub fn next(chain: Chain) -> Chain {
+  Chain(..chain, depth: chain.depth + 1)
+}
+
 /// One piece of work.
 pub type Work {
   /// Deliver the outbox line `line` to the context `reader`, which reads

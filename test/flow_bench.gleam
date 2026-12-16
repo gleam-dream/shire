@@ -563,7 +563,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                     source: backend.Direct("a bench|it fills"),
                     at: backend.now(),
                   ),
-                  lines: [backend.Line(id, line, 0)],
+                  lines: [backend.Line(id, line)],
                   timers: [],
                   owes: option.None,
                   settled: [],

@@ -201,8 +201,8 @@ fn overdue(world: World, id: String) -> Int {
       context: contract.name("approval"),
       partition: contract.partition(id),
     )
-  list.count(snapshot.lines, fn(line) {
-    case line.message {
+  list.count(snapshot.lines, fn(one) {
+    case { one.0 }.message {
       backend.Fact(kind: "overdue", ..) -> True
       _ -> False
     }

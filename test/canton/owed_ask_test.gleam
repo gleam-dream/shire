@@ -10,6 +10,7 @@ import canton/memory
 import canton/system.{type Context, type System}
 import canton/work.{Deliver, LineId}
 import gleam/dynamic
+import gleam/list
 import gleam/option.{Some}
 import gleam/time/duration
 import gleam/time/timestamp
@@ -59,7 +60,8 @@ fn ask_line() -> work.LineId {
   LineId(clerk.name(), contract.partition("c"), 1)
 }
 
-fn desk_lines(world: World) -> List(backend.Line) {
+/// Its lines, each with its depth.
+fn desk_lines(world: World) -> List(#(backend.Line, Int)) {
   let assert Ok(snapshot) =
     rig.snapshot(
       world.rig,
@@ -67,7 +69,7 @@ fn desk_lines(world: World) -> List(backend.Line) {
       context: desk.name(),
       partition: contract.partition("d"),
     )
-  snapshot.lines
+  list.map(snapshot.lines, fn(one) { #(one.0, { one.1 }.depth) })
 }
 
 fn heard(world: World) -> List(#(String, contract.Reply(desk.Verdict, Nil))) {
@@ -112,13 +114,15 @@ pub fn an_ask_owed_is_answered_by_the_turn_that_settles_it_test() {
     == Applied(Yes)
   assert desk_lines(world)
     == [
-      Line(
-        cause: ids.of(ask, into: "d"),
-        message: Answer(
-          ask: ask_line(),
-          came: contract.Answered(rig.term().encode(Yes)),
+      #(
+        Line(
+          cause: ids.of(ask, into: "d"),
+          message: Answer(
+            ask: ask_line(),
+            came: contract.Answered(rig.term().encode(Yes)),
+          ),
         ),
-        depth: 2,
+        2,
       ),
     ]
   assert listing.settle(world.system) == 1
@@ -191,7 +195,6 @@ pub fn an_answer_to_an_ask_still_owed_is_a_violation_test() {
                   ask: ask_line(),
                   came: contract.Answered(rig.term().encode(Yes)),
                 ),
-                depth: 2,
               ),
             ],
             timers: [],
