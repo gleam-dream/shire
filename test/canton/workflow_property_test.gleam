@@ -11,13 +11,13 @@ import canton/internal/effect
 import canton/workflow.{
   type Next, type Run, Rest, Resting, Wait, Waiting, Workflow,
 }
+import conformance/support/random.{type Random, Random, next}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/set.{type Set}
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
-import support/random.{type Random, Random, next}
 
 const seeds = 100
 

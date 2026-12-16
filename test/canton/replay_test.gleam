@@ -8,12 +8,12 @@ import canton/simulation.{type Scenario}
 import canton/simulation_test
 import canton/system
 import canton/workflow.{Resting}
+import conformance/support/checkout
+import conformance/support/origin.{type Origin}
+import conformance/support/reads
 import gleam/erlang/process
 import gleam/list
 import gleam/string
-import support/checkout
-import support/origin.{type Origin}
-import support/reads
 
 fn run(build: fn(Backend) -> Scenario(Origin), seed: Int) {
   simulation.run(build, seed:, faults: simulation.every_fault(), budget: 4000)

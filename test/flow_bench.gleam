@@ -28,8 +28,11 @@ import canton/memory
 import canton/postgres
 import canton/system.{type System}
 import canton/work
-import flow/app
-import flow/state
+import conformance/flow/app
+import conformance/flow/state
+import conformance/support/codecs
+import conformance/support/origin.{type Origin}
+import conformance/support/reads
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -44,9 +47,7 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
-import support/origin.{type Origin}
-import support/reads
-import support/rig
+import rig
 
 pub fn main() -> Nil {
   let assert Ok(_) = rig.database()
@@ -189,7 +190,7 @@ fn flow_run(orders: Int, copies: Int) {
   let #(port, proxy) = proxy_start(rig.port())
   let clock = memory.clock(at: app.t0())
   let tag = "bench" <> int.to_string(state.unique())
-  let #(plan, handles) = app.plan(rig.Postgres, tag, True)
+  let #(plan, handles) = app.plan(rig.postgres(), tag, True)
   let pools =
     list.map(list.repeat(Nil, copies), fn(_) {
       rig.closable_pool_on(port, user: "canton", size: 5)
@@ -201,7 +202,7 @@ fn flow_run(orders: Int, copies: Int) {
         list.map(schemas, fn(one) { postgres.store(one.0, pool, one.1) })
       let assert Ok(backend) =
         postgres.backend(stores, fn() { memory.now(clock) })
-      app.start(tag, rig.Postgres, clock, backend, plan, handles)
+      app.start(tag, rig.postgres(), clock, backend, plan, handles)
     })
   let assert [first, ..] = apps
   let customers =
@@ -421,7 +422,7 @@ fn say_samples(
   )
 }
 
-@external(erlang, "canton_test_ffi", "load")
+@external(erlang, "postgres_test_ffi", "load")
 fn load() -> String
 
 fn decode_int() {
@@ -432,13 +433,17 @@ fn decode_int() {
 // Shared: a counter context and a listener of its facts.
 
 fn counter_inbox(name: Name) {
-  contract.inbox(of: name, commands: rig.term(), key: fn(c: #(String, Int)) {
+  contract.inbox(of: name, commands: codecs.term(), key: fn(c: #(String, Int)) {
     contract.partition(c.0)
   })
 }
 
 fn counted() {
-  contract.topic(of: contract.name("src"), kind: "counted", codec: rig.term())
+  contract.topic(
+    of: contract.name("src"),
+    kind: "counted",
+    codec: codecs.term(),
+  )
 }
 
 /// A counter on `name` that, when `announces`, announces each count, and
@@ -465,7 +470,7 @@ fn source(store, announces: Bool) {
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name("src")),
-    signals: rig.term(),
+    signals: codecs.term(),
     answer: canton.no_answer,
     hears: [],
   )
@@ -482,7 +487,7 @@ fn listener(name: String, store) {
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name(name)),
-    signals: rig.term(),
+    signals: codecs.term(),
     answer: canton.no_answer,
     hears: [
       canton.on_fact(
@@ -498,7 +503,7 @@ fn listener(name: String, store) {
 }
 
 fn document() {
-  postgres.document(codec: rig.term(), initial: 0)
+  postgres.document(codec: codecs.term(), initial: 0)
 }
 
 /// A system of the source and `listeners` listeners, each context in a
@@ -547,7 +552,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
               True -> "counted"
               False -> "other"
             },
-            body: rig.term().encode(#(key, n)),
+            body: codecs.term().encode(#(key, n)),
           )
         let id = contract.id("fill-" <> int.to_string(n))
         let assert Ok(_) =
@@ -955,7 +960,7 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
     })
     |> pog.execute(pool)
   let assert [src] = rows.rows
-  let body = rig.term().encode(#("x", 0))
+  let body = codecs.term().encode(#("x", 0))
   let assert Ok(_) =
     pog.query("INSERT INTO " <> src <> ".canton_partitions (partition, written)
        SELECT 'b' || g, 0 FROM generate_series(0, 999) g ON CONFLICT DO NOTHING")
@@ -1038,22 +1043,22 @@ WHERE (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
 ORDER BY o.tx, o.partition, o.seq LIMIT 512"
 }
 
-@external(erlang, "canton_test_ffi", "getenv")
+@external(erlang, "postgres_test_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
 
-@external(erlang, "flow_ffi", "monotonic_us")
+@external(erlang, "postgres_test_ffi", "monotonic_us")
 fn monotonic_us() -> Int
 
-@external(erlang, "canton_test_ffi", "identity")
+@external(erlang, "postgres_test_ffi", "identity")
 fn to_dynamic(a: a) -> dynamic.Dynamic
 
 type Proxy
 
-@external(erlang, "canton_test_ffi", "proxy_start")
+@external(erlang, "postgres_test_ffi", "proxy_start")
 fn proxy_start(target: Int) -> #(Int, Proxy)
 
-@external(erlang, "canton_test_ffi", "proxy_stop")
+@external(erlang, "postgres_test_ffi", "proxy_stop")
 fn proxy_stop(proxy: Proxy) -> Nil
 
-@external(erlang, "canton_test_ffi", "proxy_sent")
+@external(erlang, "postgres_test_ffi", "proxy_sent")
 fn proxy_sent(proxy: Proxy) -> Int

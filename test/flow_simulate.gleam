@@ -7,7 +7,7 @@
 //// Batches with different FIRST run side by side in separate shells.
 
 import canton/simulation
-import flow/scenario
+import conformance/flow/scenario
 import gleam/int
 import gleam/io
 import gleam/list
@@ -36,5 +36,5 @@ pub fn main() {
   })
 }
 
-@external(erlang, "canton_test_ffi", "getenv")
+@external(erlang, "support_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)

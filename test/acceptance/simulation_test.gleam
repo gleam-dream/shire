@@ -3,7 +3,7 @@
 //// runs more, and says how fast.
 
 import canton/simulation
-import flow/scenario
+import conformance/flow/scenario
 import gleam/int
 import gleam/io
 import gleam/list
@@ -49,8 +49,8 @@ pub fn work_offered_to_another_copy_is_not_held_back_test() {
   }
 }
 
-@external(erlang, "canton_test_ffi", "getenv")
+@external(erlang, "support_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
 
-@external(erlang, "flow_ffi", "monotonic_us")
+@external(erlang, "support_ffi", "monotonic_microseconds")
 fn monotonic_us() -> Int

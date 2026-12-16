@@ -10,6 +10,11 @@ import canton.{Accept, Applied, Decider, Reaction}
 import canton/contract.{Codec, DecodeError}
 import canton/postgres
 import canton/system
+import conformance/support/clerk
+import conformance/support/codecs
+import conformance/support/desk
+import conformance/support/notices
+import conformance/support/origin
 import gleam/erlang/process
 import gleam/float
 import gleam/int
@@ -18,11 +23,7 @@ import gleam/list
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
-import support/clerk
-import support/desk
-import support/notices
-import support/origin
-import support/rig
+import rig
 
 const turns = 4000
 
@@ -101,7 +102,7 @@ fn call_trips(pool) -> Nil {
     system.plan(origins: origin.codec())
     |> system.add(
       notices.definition(postgres.document(
-        codec: rig.term(),
+        codec: codecs.term(),
         initial: notices.initial(),
       )),
     )
@@ -159,7 +160,7 @@ fn owed_trips(pool) -> Nil {
     system.plan(origins: origin.codec())
     |> system.add(
       desk.definition(postgres.document(
-        codec: rig.term(),
+        codec: codecs.term(),
         initial: desk.initial(),
       )),
     )
@@ -167,7 +168,7 @@ fn owed_trips(pool) -> Nil {
     system.add(
       plan,
       clerk.definition(postgres.document(
-        codec: rig.term(),
+        codec: codecs.term(),
         initial: clerk.initial(),
       )),
     )
@@ -264,7 +265,7 @@ fn counter(pool, schema, arms: Bool) {
     |> system.add(
       canton.context(
         decider:,
-        storage: postgres.document(codec: rig.term(), initial: 0),
+        storage: postgres.document(codec: codecs.term(), initial: 0),
         accepts: inbox,
         signals: contract.inbox_commands(inbox),
         answer: canton.no_answer,
@@ -317,11 +318,11 @@ fn send(count, id, partition) -> Nil {
 
 type Proxy
 
-@external(erlang, "canton_test_ffi", "proxy_start")
+@external(erlang, "postgres_test_ffi", "proxy_start")
 fn proxy_start(target: Int) -> #(Int, Proxy)
 
-@external(erlang, "canton_test_ffi", "proxy_sent")
+@external(erlang, "postgres_test_ffi", "proxy_sent")
 fn proxy_sent(proxy: Proxy) -> Int
 
-@external(erlang, "canton_test_ffi", "monotonic_ms")
+@external(erlang, "postgres_test_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int

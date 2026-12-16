@@ -7,8 +7,9 @@
 //// owes its answers to direct callers and to a clerk who asks it; and
 //// trips asking errands, workflows answered when their runs rest.
 ////
-//// The chain also runs once on Postgres, to show the scenarios do not
-//// depend on the memory backend.
+//// The chain also runs on every backend, as a conformance scenario
+//// (`conformance/simulated_test`), to show the scenarios do not depend
+//// on the memory backend.
 ////
 //// The default run takes `seeds()` seeds per scenario. Set the variable
 //// `CANTON_SEEDS` to run more: `CANTON_SEEDS=5000 gleam test`.
@@ -19,9 +20,24 @@ import canton/contract.{type Partition}
 import canton/memory
 import canton/simulation.{type Scenario}
 import canton/storage
-import canton/system.{type Context}
+import canton/system
 import canton/work
 import canton/workflow.{type Run, Resting}
+import conformance/simulated_test.{budget, chain_on, get, start, states}
+import conformance/support/approval
+import conformance/support/checkout
+import conformance/support/clerk
+import conformance/support/desk
+import conformance/support/errand
+import conformance/support/flows
+import conformance/support/holds
+import conformance/support/joined
+import conformance/support/ledger
+import conformance/support/meter
+import conformance/support/origin.{type Origin}
+import conformance/support/picky
+import conformance/support/projection
+import conformance/support/reads
 import gleam/dict
 import gleam/int
 import gleam/io
@@ -30,22 +46,7 @@ import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
-import support/approval
-import support/chain
-import support/checkout
-import support/clerk
-import support/desk
-import support/errand
-import support/flows
-import support/holds
-import support/joined
-import support/ledger
-import support/meter
-import support/origin.{type Origin}
-import support/picky
-import support/projection
-import support/reads
-import support/rig.{type Rig}
+import rig
 
 /// Seeds per scenario: `CANTON_SEEDS`, or 150.
 pub fn seeds() -> Int {
@@ -53,36 +54,6 @@ pub fn seeds() -> Int {
     Ok(n) -> n
     Error(Nil) -> 150
   }
-}
-
-const budget = 4000
-
-fn options() -> system.Options {
-  system.Options(
-    ..system.defaults(),
-    max_attempts: 3,
-    pause: duration.seconds(1),
-    longest_pause: duration.seconds(30),
-    claim: duration.seconds(30),
-  )
-}
-
-fn get(started: system.System(Origin), handle) {
-  let assert Ok(ctx) = system.get(started, handle)
-  ctx
-}
-
-fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
-  let assert Ok(started) =
-    system.start_with(plan, on: backend, options: options())
-  started
-}
-
-/// The states of every partition of a context.
-fn states(
-  ctx: Context(state, command, signal, answer, refusal, origin),
-) -> system.View(List(#(Partition, state))) {
-  system.view(of: ctx, by: reads.state)
 }
 
 /// Run every seed; fail on the first failure, with how to run it again.
@@ -549,113 +520,12 @@ pub fn an_approval_with_an_outside_model_and_a_person_test() {
 
 // (d) A chain: a tells b, b announces, c hears and tells a back.
 
-const chains = [#("x", 4), #("y", 3), #("z", 5)]
-
 pub fn chain_build(backend: Backend) -> Scenario(Origin) {
-  chain_on(rig.Memory)(backend)
-}
-
-/// The chain, its states kept by the rig's storage.
-pub fn chain_on(rig: Rig) -> fn(Backend) -> Scenario(Origin) {
-  fn(backend) { chain_scenario(rig, backend) }
-}
-
-fn chain_scenario(rig: Rig, backend: Backend) -> Scenario(Origin) {
-  let #(plan, a) =
-    system.plan(origins: origin.codec())
-    |> system.add(chain.a(chain.storage(rig)))
-  let #(plan, b) = system.add(plan, chain.b(chain.storage(rig)))
-  let #(plan, c) = system.add(plan, chain.c(chain.storage(rig)))
-  let started = start(plan, backend)
-  let a = get(started, a)
-  let b = get(started, b)
-  let c = get(started, c)
-  let script =
-    list.map(chains, fn(one) {
-      simulation.send(
-        a,
-        "begin-" <> one.0,
-        origin.a_test(),
-        chain.Link(one.0, 1, one.1),
-      )
-    })
-  let all = system.both(states(a), system.both(states(b), states(c)))
-  let shape = fn(at_end: Bool) {
-    fn(all) {
-      let #(a, #(b, c)) = all
-      chains
-      |> list.filter_map(fn(one) {
-        let #(key, bound) = one
-        let a = joined.at(a, key, chain.initial())
-        let b = joined.at(b, key, chain.initial())
-        let c = joined.at(c, key, chain.initial())
-        let counting = fn(taken: List(Int)) {
-          taken == list.index_map(taken, fn(_, index) { index + 1 })
-        }
-        let la = list.length(a)
-        let lb = list.length(b)
-        let lc = list.length(c)
-        let ok =
-          counting(a)
-          && counting(b)
-          && counting(c)
-          && lb <= la
-          && lc <= lb
-          && la <= lc + 1
-          && la <= bound
-          && case at_end {
-            True -> la == bound && lc == bound
-            False -> True
-          }
-        case ok {
-          True -> Error(Nil)
-          False -> Ok(key <> ": " <> string.inspect(#(a, b, c)))
-        }
-      })
-    }
-  }
-  simulation.scenario(started, script)
-  |> simulation.always(system.invariant(
-    named: "each link is taken once, in order, after the one before",
-    over: all,
-    check: shape(False),
-  ))
-  |> simulation.finally(system.invariant(
-    named: "every chain reaches its bound",
-    over: all,
-    check: shape(True),
-  ))
-  |> simulation.order_insensitive(all)
+  chain_on(rig.memory())(backend)
 }
 
 pub fn a_chain_telling_back_a_bounded_number_of_times_test() {
   check("chain", chain_build)
-}
-
-/// The scenarios are the backend's to keep: the chain, run on Postgres on
-/// the run's manual clock, makes the very choices it makes on the memory
-/// backend and ends as it does, in order and out of it.
-pub fn a_scenario_runs_the_same_on_postgres_test() {
-  use _ <- rig.on_postgres()
-  let on_memory =
-    simulation.run(
-      chain_build,
-      seed: 7,
-      faults: simulation.no_faults(),
-      budget:,
-    )
-  let on_postgres =
-    simulation.run_on(
-      chain_on(rig.Postgres),
-      on: fn(clock) { rig.postgres_backend(fn() { memory.now(clock) }) },
-      seed: 7,
-      faults: simulation.no_faults(),
-      budget:,
-    )
-  let assert Ok(on_memory) = on_memory
-  let assert Ok(on_postgres) = on_postgres
-  assert on_postgres.trace == on_memory.trace
-  assert on_postgres.steps == on_memory.steps
 }
 
 // (e) A hot partition: one ledger partition many sources tell.

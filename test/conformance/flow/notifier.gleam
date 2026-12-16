@@ -1,0 +1,188 @@
+//// The reference flow's notifier, a workflow (one partition per order):
+//// once an order is issued it tells the customer through the provider,
+//// tries three times with a pause between, then waits on a person, whose
+//// word tries again; a person who does not answer within the hour is
+//// waited for anew. It never undoes the order. Once the customer is told,
+//// the order heard again or the provider's late answer changes nothing,
+//// and a person's word is refused.
+
+import canton
+import canton/contract.{type Inbox, type Name}
+import canton/storage.{type Storage}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
+import conformance/flow/order
+import conformance/flow/outside.{type Delivered, Notice}
+import conformance/support/codecs
+import gleam/int
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
+
+pub type State {
+  New
+  /// Asked the provider, try `try`.
+  Telling(order: String, customer: String, try: Int)
+  Pausing(order: String, customer: String, try: Int)
+  /// A person's word at wait `wait`.
+  WithPerson(order: String, customer: String, try: Int, wait: Int, why: String)
+  Told(tries: Int)
+}
+
+pub type Command {
+  /// A person says to tell the customer again, at the wait they saw.
+  Resend(order: String, wait: Int, by: String)
+}
+
+pub type Signal {
+  /// The order was issued.
+  Tell(order: String, customer: String)
+  Came(notice: outside.Notice, came: Result(Delivered, String))
+  Late
+  Again
+}
+
+pub type Refusal {
+  NotNow
+  StaleWait(now: Int)
+}
+
+pub const tries = 3
+
+pub fn name() -> Name {
+  contract.name("notifier")
+}
+
+pub fn inbox() -> Inbox(Command, Nil, Refusal) {
+  contract.inbox(of: name(), commands: codecs.term(), key: fn(command: Command) {
+    contract.partition(command.order)
+  })
+  |> contract.refusing(with: codecs.term())
+}
+
+pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
+  Workflow(initial: New, decide:, react:)
+}
+
+fn telling(order, customer, try, at) -> Next(State, Signal) {
+  Wait(
+    Telling(order, customer, try),
+    until: after(at, duration.minutes(1), Late),
+    effects: [canton.call(outside.provider(), Notice(order, customer, try))],
+  )
+}
+
+fn after(
+  at: Timestamp,
+  wait: duration.Duration,
+  fires: Signal,
+) -> workflow.Deadlines(Signal) {
+  workflow.deadline(at: timestamp.add(at, wait), fires:)
+}
+
+fn failed(order, customer, try, at) -> Next(State, Signal) {
+  case try < tries {
+    True ->
+      Wait(
+        Pausing(order, customer, try),
+        until: after(at, duration.seconds(try), Again),
+        effects: [],
+      )
+    False -> with_person(order, customer, try, 1, at)
+  }
+}
+
+fn with_person(order, customer, try, wait, at) -> Next(State, Signal) {
+  Wait(
+    WithPerson(
+      order,
+      customer,
+      try,
+      wait,
+      "the customer not told after "
+        <> int.to_string(try)
+        <> " tries: the provider does not answer",
+    ),
+    until: after(at, duration.hours(1), Late),
+    effects: [],
+  )
+}
+
+pub fn decide(
+  state: State,
+  at: Timestamp,
+  command: Command,
+) -> Result(Next(State, Signal), Refusal) {
+  let Resend(wait: seen, ..) = command
+  case state {
+    WithPerson(order, customer, try, wait, _) if seen == wait ->
+      Ok(telling(order, customer, try + 1, at))
+    WithPerson(wait:, ..) -> Error(StaleWait(wait))
+    _ -> Error(NotNow)
+  }
+}
+
+pub fn react(
+  state: State,
+  at: Timestamp,
+  signal: Signal,
+) -> Result(Next(State, Signal), String) {
+  Ok(case state, signal {
+    New, Tell(order, customer) -> telling(order, customer, 1, at)
+    Telling(order, customer, try), Came(notice:, came:) if notice.try == try ->
+      case came {
+        Ok(_) -> Rest(Told(try), [])
+        Error(_) -> failed(order, customer, try, at)
+      }
+    Telling(order, customer, try), Late -> failed(order, customer, try, at)
+    Pausing(order, customer, try), Again ->
+      telling(order, customer, try + 1, at)
+    // A person who did not answer in time: they are waited for anew.
+    WithPerson(order, customer, try, wait, _), Late ->
+      with_person(order, customer, try, wait, at)
+    // The same order heard again, a late answer, or anything once told:
+    // nothing to do.
+    _, _ -> Stay([])
+  })
+}
+
+pub fn initial() -> Run(State, Signal) {
+  workflow.initial_run(flow())
+}
+
+pub fn definition(
+  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
+) -> canton.Definition(Run(State, Signal), Command, Signal, Nil, Refusal) {
+  canton.context(
+    decider: workflow.decider(flow()),
+    storage:,
+    accepts: inbox(),
+    signals: codecs.term(),
+    answer: canton.no_answer,
+    hears: [
+      canton.on_fact(
+        order.issued(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.order), Tell(fact.order, fact.customer))]
+        },
+      ),
+      canton.on_result(outside.provider(), fn(notice, came) {
+        Came(notice, result_of(came))
+      }),
+    ],
+  )
+}
+
+/// A call's result as these rules read it: a person's skip of the call
+/// leaves its outcome unknown.
+fn result_of(
+  came: contract.Reply(output, contract.NotDone(Nil)),
+) -> Result(output, String) {
+  case came {
+    contract.Answered(output) -> Ok(output)
+    contract.Refused(contract.Uncertain(reason)) -> Error(reason)
+    contract.Refused(contract.Failed(Nil)) -> Error("failed")
+    contract.PassedOver(by:, because:) ->
+      Error("passed over by " <> by <> ": " <> because)
+  }
+}

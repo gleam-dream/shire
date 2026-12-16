@@ -1,13 +1,13 @@
 //// The rules alone, with no backend: decisions compare with `==`.
 
 import canton.{Accept, Reaction, Refuse}
-import gleam/dict
-import gleam/time/duration
-import gleam/time/timestamp
-import support/holds.{
+import conformance/support/holds.{
   Confirm, Confirmed, Ended, Expire, Held, Lapse, LimitSet, NoSuchHold,
   OverLimit, Place, Placed, SetLimit, State, Used,
 }
+import gleam/dict
+import gleam/time/duration
+import gleam/time/timestamp
 
 fn t0() {
   timestamp.from_unix_seconds(1_000_000)

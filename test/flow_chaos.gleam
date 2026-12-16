@@ -17,10 +17,11 @@ import canton/driver
 import canton/memory
 import canton/postgres
 import canton/system
-import flow/app
-import flow/invariants
-import flow/order
-import flow/outside
+import conformance/flow/app
+import conformance/flow/invariants
+import conformance/flow/order
+import conformance/flow/outside
+import conformance/support/random
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -33,8 +34,7 @@ import gleam/result
 import gleam/string
 import gleam/time/duration
 import pog
-import support/random
-import support/rig
+import rig
 
 pub fn main() -> Nil {
   quiet_logger()
@@ -83,7 +83,7 @@ fn try_flow_on(
   let assert Ok(backend) = postgres.backend(stores, postgres.wall_clock)
   let #(plan, handles) =
     app.plan_issuing(
-      rig.Postgres,
+      rig.postgres(),
       tag,
       True,
       duration.minutes(30),
@@ -91,7 +91,7 @@ fn try_flow_on(
     )
   app.try_start(
     tag,
-    rig.Postgres,
+    rig.postgres(),
     memory.clock(at: app.t0()),
     backend,
     plan,
@@ -182,7 +182,7 @@ fn boot_pool(port: Int, name: String, tries: Int) -> pog.Connection {
   }
 }
 
-@external(erlang, "canton_ffi", "rescue")
+@external(erlang, "postgres_test_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
 
 /// Starting checks every context's tables through the pool; with the
@@ -730,13 +730,13 @@ fn upto(n: Int) -> List(Int) {
 
 // The copies as OS processes.
 
-@external(erlang, "flow_ffi", "spawn_copy")
+@external(erlang, "postgres_test_ffi", "spawn_copy")
 fn spawn_copy(name: String, port: Int, schemas: String, db_port: Int) -> Port
 
-@external(erlang, "flow_ffi", "kill_copy")
+@external(erlang, "postgres_test_ffi", "kill_copy")
 fn kill_os(port: Port) -> Nil
 
-@external(erlang, "flow_ffi", "stop_copy")
+@external(erlang, "postgres_test_ffi", "stop_copy")
 fn stop_os(port: Port) -> Nil
 
 fn kill_copy(copy: Copy) -> Nil {
@@ -755,10 +755,10 @@ type Arming {
   CommitLost
 }
 
-@external(erlang, "canton_test_ffi", "proxy_start")
+@external(erlang, "postgres_test_ffi", "proxy_start")
 fn proxy_start(target: Int) -> #(Int, Proxy)
 
-@external(erlang, "canton_test_ffi", "proxy_arm")
+@external(erlang, "postgres_test_ffi", "proxy_arm")
 fn proxy_arm(proxy: Proxy, how: Arming) -> Nil
 
 @external(erlang, "os", "system_time")
@@ -773,11 +773,11 @@ fn system_ms() -> Int {
   os_time(atom("millisecond"))
 }
 
-@external(erlang, "flow_ffi", "quiet_logger")
+@external(erlang, "postgres_test_ffi", "quiet_logger")
 fn quiet_logger() -> Nil
 
-@external(erlang, "canton_test_ffi", "getenv")
+@external(erlang, "postgres_test_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
 
-@external(erlang, "canton_test_ffi", "monotonic_ms")
+@external(erlang, "postgres_test_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
