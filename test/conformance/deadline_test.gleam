@@ -158,7 +158,7 @@ fn world(rig: Rig) -> World {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      canton.context(
+      canton.from_decider(
         decider: workflow.decider(flow()),
         storage: rig.storage(rig, workflow.initial_run(flow())),
         accepts: inbox,

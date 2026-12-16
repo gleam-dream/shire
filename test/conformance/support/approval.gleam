@@ -240,8 +240,8 @@ pub fn initial() -> Run(State, Signal) {
 
 pub fn definition(
   storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
-) -> canton.Definition(Run(State, Signal), Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(Run(State, Signal), _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),

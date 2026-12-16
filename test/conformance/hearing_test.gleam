@@ -50,8 +50,9 @@ fn split(
   storage: Storage(Heard, canton.NoCommand, #(String, Int, Timestamp)),
   from: canton.Start,
   crashing: fn() -> Bool,
-) -> canton.Definition(
+) -> canton.Defined(
   Heard,
+  _,
   canton.NoCommand,
   #(Bool, String, Int, Timestamp),
   Nil,

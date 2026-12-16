@@ -20,7 +20,7 @@ import rig
 /// A listener that sums what the tabs added, per tab.
 fn summing(
   storage: Storage(Int, canton.NoCommand, Int),
-) -> canton.Definition(Int, canton.NoCommand, #(String, Int), Nil, Nil) {
+) -> canton.Defined(Int, _, canton.NoCommand, #(String, Int), Nil, Nil) {
   canton.listener(
     named: contract.name("sums"),
     react: fn(_sum, _at, heard: #(String, Int)) { Reaction([heard.1], []) },

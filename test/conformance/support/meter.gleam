@@ -119,8 +119,8 @@ pub fn decider(
 pub fn definition(
   name: String,
   storage: Storage(Meter, Command, Change),
-) -> canton.Definition(Meter, Command, Nil, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(Meter, _, Command, Nil, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(name),
     storage:,
     accepts: inbox(name),

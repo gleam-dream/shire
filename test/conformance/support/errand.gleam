@@ -99,14 +99,15 @@ pub fn errand(
     ErrandCommand,
     workflow.Moved(Errand, ErrandSignal),
   ),
-) -> canton.Definition(
+) -> canton.Defined(
   Run(Errand, ErrandSignal),
+  _,
   ErrandCommand,
   ErrandSignal,
   Errand,
   ErrandRefusal,
 ) {
-  canton.context(
+  canton.from_decider(
     decider: workflow.decider(errand_flow()),
     storage:,
     accepts: errands(),
@@ -201,14 +202,15 @@ pub fn trip(
     TripCommand,
     workflow.Moved(Trip, TripSignal),
   ),
-) -> canton.Definition(
+) -> canton.Defined(
   Run(Trip, TripSignal),
+  _,
   TripCommand,
   TripSignal,
   Trip,
   TripRefusal,
 ) {
-  canton.context(
+  canton.from_decider(
     decider: workflow.decider(trip_flow()),
     storage:,
     accepts: trips(),

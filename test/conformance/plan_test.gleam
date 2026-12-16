@@ -7,9 +7,9 @@ import canton/memory
 import canton/storage
 import canton/system.{
   Answers, ClaimNotPositive, DeepestBelowOne, DuplicateName, Edge, Facts,
-  HeardTwice, LongestPauseBelowPause, MaxAttemptsBelowOne, NotInstalled,
-  NotOfThisSystem, Options, PauseNotPositive, Results, StoreUnavailable,
-  UnknownContext,
+  HeardTwice, InboxOfAnotherName, LongestPauseBelowPause, MaxAttemptsBelowOne,
+  NotInstalled, NotOfThisSystem, Options, PauseNotPositive, Results,
+  StoreUnavailable, UnknownContext,
 }
 import conformance/support/counter
 import conformance/support/gate
@@ -179,6 +179,25 @@ pub fn two_contexts_with_one_name_are_refused_test() {
     == Ok([DuplicateName(name("tabs"))])
 }
 
+pub fn a_context_named_otherwise_than_its_inbox_is_refused_test() {
+  use rig <- rig.each()
+  let #(plan, _) =
+    system.plan(origins: origin.codec())
+    |> system.add(
+      canton.context(
+        named: name("till"),
+        storage: tab_store(rig),
+        evolve: tabs.evolve,
+      )
+      |> canton.accepts(tabs.inbox("tabs"), decide: tabs.decide)
+      |> canton.timers(codec: tabs.signals(), fire: fn(_, _, _) {
+        canton.Reaction([], [])
+      }),
+    )
+  assert system.start(plan, on: backend(rig)) |> result_error
+    == Ok([InboxOfAnotherName(context: name("till"), inbox: name("tabs"))])
+}
+
 pub fn a_topic_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let #(plan, _) =
@@ -199,7 +218,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let answered = fn(_asked, came) { orders.Answered(came) }
   let twice =
-    canton.context(
+    canton.from_decider(
       decider: orders.decider(),
       storage: rig.storage(rig, orders.initial()),
       accepts: orders.inbox(),
@@ -224,7 +243,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
   let resulted = fn(input, came) { notices.Delivered(input, came) }
   let twice =
-    canton.context(
+    canton.from_decider(
       decider: notices.decider(),
       storage: rig.storage(rig, notices.initial()),
       accepts: notices.inbox(),

@@ -105,7 +105,7 @@ pub fn definition(
   source: String,
   counter_name: String,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
   canton.listener(
     named: contract.name(name),
     react:,

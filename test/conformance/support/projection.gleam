@@ -76,7 +76,7 @@ fn react(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
   canton.listener(
     named: contract.name("projection"),
     react:,

@@ -98,7 +98,7 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  canton.context(
+  canton.from_decider(
     decider:,
     storage: memory.storage(False),
     accepts: inbox,

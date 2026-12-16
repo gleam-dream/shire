@@ -240,22 +240,22 @@ pub fn initial() -> State {
 /// The notices, hearing the mailer's results.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
   hearing(storage, mailer())
 }
 
 /// The notices of a later release, which reads every input of the mailer.
 pub fn later(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
   hearing(storage, later_mailer())
 }
 
 fn hearing(
   storage: Storage(State, Command, Change),
   mailer: Outside(String, String, String),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(),
@@ -271,8 +271,8 @@ fn hearing(
 /// it is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(),

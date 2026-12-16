@@ -46,8 +46,8 @@ fn player(
   rig: Rig,
   name: String,
   other: String,
-) -> canton.Definition(List(Int), Stroke, Int, Nil, Nil) {
-  canton.context(
+) -> canton.Defined(List(Int), _, Stroke, Int, Nil, Nil) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(_, at, stroke) {
         case stroke {
@@ -240,8 +240,8 @@ fn oracle_inbox() -> Inbox(Int, Int, Nil) {
   |> contract.answering(codecs.term())
 }
 
-fn oracle(rig: Rig) -> canton.Definition(List(Int), Int, Nil, Int, Nil) {
-  canton.context(
+fn oracle(rig: Rig) -> canton.Defined(List(Int), _, Int, Nil, Int, Nil) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(_, _, n) { Accept([n], []) },
       react: canton.no_reaction,
@@ -274,8 +274,8 @@ fn courier_inbox() -> Inbox(Errand, Nil, Nil) {
 
 /// A courier keeps the rounds stamped, and the negative numbers the oracle
 /// told it while it asks for ever.
-fn courier(rig: Rig) -> canton.Definition(List(Int), Errand, Heard, Nil, Nil) {
-  canton.context(
+fn courier(rig: Rig) -> canton.Defined(List(Int), _, Errand, Heard, Nil, Nil) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(_, _, errand) {
         case errand {

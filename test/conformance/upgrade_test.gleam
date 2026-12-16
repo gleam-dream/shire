@@ -174,7 +174,7 @@ fn start(
   Context(List(String), Command, Signal, Nil, Nil, Origin),
 ) {
   let sender =
-    canton.context(
+    canton.from_decider(
       decider: Decider(
         decide: fn(_, _, n) {
           Accept([n], [
@@ -193,7 +193,7 @@ fn start(
     )
   let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
   let receiver =
-    canton.context(
+    canton.from_decider(
       decider: Decider(
         decide: fn(_, at, command) {
           case command {
@@ -459,7 +459,7 @@ fn waiting(
       react: fn(_, _, _) { Ok(workflow.Stay([])) },
     )
   let definition =
-    canton.context(
+    canton.from_decider(
       decider: workflow.decider(flow),
       storage: kept,
       accepts: contract.inbox(

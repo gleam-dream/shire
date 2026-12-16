@@ -29,6 +29,7 @@ import canton/internal/effect
 import canton/internal/rules
 import canton/storage.{type Storage}
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/time/timestamp.{type Timestamp}
 
@@ -231,194 +232,248 @@ pub type NotWritten {
 
 // A context.
 
-/// A context as defined, before it is started: its rules, its storage, the
-/// inbox it accepts commands through (which names it), the codec of its
-/// signals, what it answers an accepted command with, and what it hears
-/// from others.
-pub opaque type Definition(state, command, signal, answer, refusal) {
-  Definition(
-    name: Name,
-    hears: List(rules.Hearing(rules.Taking(state, command, signal, answer))),
-    rules: rules.Rules(state, command, signal, answer, refusal),
-  )
-}
-
-/// Define a context. Its name is its inbox's. `signals` is the codec of its
-/// signals: the library writes a signal as text only when it is armed, as
-/// the timer's row. A context with no signals has `Nil` for them,
-/// `contract.nothing()` for their codec, and `no_reaction` for `react`.
-/// `answer` is what an accepted command answers: a pure function of the
-/// command, the state its changes lead to, and the changes, recorded with
-/// the command and heard alike by whoever sent it and whoever asked it. A
-/// refusal reaches an asker as the same typed refusal a direct caller
-/// gets. A context whose inbox answers nothing (`Nil`) answers with
-/// `no_answer`. A signal answers nothing.
-pub fn context(
-  decider decider: Decider(state, command, signal, change, refusal),
-  storage storage: Storage(state, command, change),
-  accepts accepts: Inbox(command, answer, refusal),
-  signals signals: Codec(signal),
-  answer answer: fn(command, state, List(change)) -> answer,
-  hears hears: List(Hearing(signal)),
-) -> Definition(state, command, signal, answer, refusal) {
-  defined(
-    decider:,
-    storage:,
-    name: contract.inbox_name(accepts),
-    addressable: True,
-    commands: contract.inbox_commands(accepts),
-    key: contract.inbox_key(accepts),
-    answers: contract.inbox_answers(accepts),
-    refusals: contract.inbox_refusals(accepts),
-    signals:,
-    answer:,
-    hears:,
-  )
-}
-
-/// The command type of a listener: a type with no value, so no command
-/// can be written for a listener, nor sent to it.
+/// The command type of a context that accepts nothing: it has no value,
+/// so no command can be written for it, nor sent to it.
 pub type NoCommand
 
-/// Define a context that only listens: it has no inbox, no `decide` and no
-/// answer, so nothing can be sent, told or asked of it. It hears what
-/// `hears` declares, and takes each signal with `react`, as any context
-/// does; its name is `named`. A storage generic in its command type, as
-/// `canton/memory.storage` is, keeps its state.
+/// The timer type of a context that declared no timers: it has no value,
+/// so nothing can arm one.
+pub type NoTimer
+
+/// What a definition declared: the command type it accepts (`NoCommand`
+/// until it accepts an inbox's) and the timer type it arms (`NoTimer`
+/// until it declares timers). It has no value.
+pub type Declared(command, timer)
+
+/// A context as it is being defined: where its states are kept, how a
+/// change moves one, and the capabilities it declared, each with the
+/// function it needs. `command` and `timer` are the types its storage and
+/// its rules use; `declared` is what it declared (`Declared`).
+pub opaque type Definition(
+  state,
+  change,
+  command,
+  timer,
+  answer,
+  refusal,
+  declared,
+) {
+  Definition(
+    name: Name,
+    storage: Storage(state, command, change),
+    evolve: fn(state, change) -> state,
+    accepts: Option(Accepting(state, change, command, timer, answer, refusal)),
+    hears: List(rules.Hearing(fn(state, Timestamp) -> Reaction(timer, change))),
+    timers: Option(Timing(state, change, timer)),
+  )
+}
+
+/// A complete definition: it declared the command type it accepts and the
+/// timer type it arms, so what its rules use is what it declared. What
+/// `system.add` takes.
+pub type Defined(state, change, command, timer, answer, refusal) =
+  Definition(
+    state,
+    change,
+    command,
+    timer,
+    answer,
+    refusal,
+    Declared(command, timer),
+  )
+
+type Accepting(state, change, command, timer, answer, refusal) {
+  Accepting(
+    inbox: Inbox(command, answer, refusal),
+    decide: fn(state, Timestamp, command) -> Decision(timer, change, refusal),
+    answer: fn(command, state, List(change)) -> answer,
+  )
+}
+
+type Timing(state, change, timer) {
+  Timing(
+    codec: Codec(timer),
+    fire: fn(state, Timestamp, timer) -> Reaction(timer, change),
+  )
+}
+
+/// Start defining a context: its name, where its states are kept, and how
+/// a change moves a state. It accepts nothing, hears nothing and arms
+/// nothing until a capability says so: `accepts` (or `accepts_answering`),
+/// `hears` and `timers`, in any order.
+pub fn context(
+  named name: Name,
+  storage storage: Storage(state, command, change),
+  evolve evolve: fn(state, change) -> state,
+) -> Definition(
+  state,
+  change,
+  command,
+  timer,
+  Nil,
+  Nil,
+  Declared(NoCommand, NoTimer),
+) {
+  Definition(name:, storage:, evolve:, accepts: None, hears: [], timers: None)
+}
+
+/// It accepts the commands of `inbox`, which answers nothing, and decides
+/// each with `decide`. At most once: a context accepts one inbox, which
+/// must carry its name.
+pub fn accepts(
+  definition: Definition(
+    state,
+    change,
+    command,
+    timer,
+    Nil,
+    Nil,
+    Declared(NoCommand, timing),
+  ),
+  inbox: Inbox(command, Nil, refusal),
+  decide decide: fn(state, Timestamp, command) ->
+    Decision(timer, change, refusal),
+) -> Definition(
+  state,
+  change,
+  command,
+  timer,
+  Nil,
+  refusal,
+  Declared(command, timing),
+) {
+  accepts_answering(definition, inbox, decide:, answer: fn(_, _, _) { Nil })
+}
+
+/// It accepts the commands of `inbox`, decides each with `decide`, and
+/// answers an accepted one with `answer`: a pure function of the command,
+/// the state its changes lead to, and the changes, recorded with the
+/// command and heard alike by whoever sent it and whoever asked it. A
+/// refusal reaches an asker as the same typed refusal a direct caller
+/// gets. At most once.
+pub fn accepts_answering(
+  definition: Definition(
+    state,
+    change,
+    command,
+    timer,
+    Nil,
+    Nil,
+    Declared(NoCommand, timing),
+  ),
+  inbox: Inbox(command, answer, refusal),
+  decide decide: fn(state, Timestamp, command) ->
+    Decision(timer, change, refusal),
+  answer answer: fn(command, state, List(change)) -> answer,
+) -> Definition(
+  state,
+  change,
+  command,
+  timer,
+  answer,
+  refusal,
+  Declared(command, timing),
+) {
+  let Definition(name:, storage:, evolve:, hears:, timers:, ..) = definition
+  Definition(
+    name:,
+    storage:,
+    evolve:,
+    accepts: Some(Accepting(inbox:, decide:, answer:)),
+    hears:,
+    timers:,
+  )
+}
+
+/// It hears `hearings`, each making a value of `heard`'s type, and takes
+/// each with `react`, which may set it aside for a person when the context
+/// cannot take it. Any number of times, each with its own type of what is
+/// heard; one topic, inbox or outside heard twice does not start
+/// (`system.HeardTwice`).
+pub fn hears(
+  definition: Definition(
+    state,
+    change,
+    command,
+    timer,
+    answer,
+    refusal,
+    declared,
+  ),
+  hearings: List(Hearing(heard)),
+  react react: fn(state, Timestamp, heard) -> Reaction(timer, change),
+) -> Definition(state, change, command, timer, answer, refusal, declared) {
+  let heard =
+    list.map(hearings, fn(hearing) {
+      rules.map_hearing(hearing.data, fn(heard) {
+        fn(state, at) { react(state, at, heard) }
+      })
+    })
+  Definition(..definition, hears: list.append(definition.hears, heard))
+}
+
+/// It arms timers of the type `codec` writes, each in its own partition,
+/// and takes each that fires with `fire`. At most once. `codec` writes a
+/// timer as the key of its row: it is the only codec of a timer.
+pub fn timers(
+  definition: Definition(
+    state,
+    change,
+    command,
+    timer,
+    answer,
+    refusal,
+    Declared(accepting, NoTimer),
+  ),
+  codec codec: Codec(timer),
+  fire fire: fn(state, Timestamp, timer) -> Reaction(timer, change),
+) -> Definition(
+  state,
+  change,
+  command,
+  timer,
+  answer,
+  refusal,
+  Declared(accepting, timer),
+) {
+  let Definition(name:, storage:, evolve:, accepts:, hears:, ..) = definition
+  Definition(
+    name:,
+    storage:,
+    evolve:,
+    accepts:,
+    hears:,
+    timers: Some(Timing(codec:, fire:)),
+  )
+}
+
+/// Define a context from a decider. Its name is its inbox's.
+pub fn from_decider(
+  decider decider: Decider(state, command, signal, change, refusal),
+  storage storage: Storage(state, command, change),
+  accepts inbox: Inbox(command, answer, refusal),
+  signals signals: Codec(signal),
+  answer answer: fn(command, state, List(change)) -> answer,
+  hears hearings: List(Hearing(signal)),
+) -> Defined(state, change, command, signal, answer, refusal) {
+  context(named: contract.inbox_name(inbox), storage:, evolve: decider.evolve)
+  |> accepts_answering(inbox, decide: decider.decide, answer:)
+  |> hears(hearings, react: decider.react)
+  |> timers(codec: signals, fire: decider.react)
+}
+
+/// Define a context that only listens.
 pub fn listener(
   named name: Name,
   react react: fn(state, Timestamp, signal) -> Reaction(signal, change),
   evolve evolve: fn(state, change) -> state,
   storage storage: Storage(state, NoCommand, change),
   signals signals: Codec(signal),
-  hears hears: List(Hearing(signal)),
-) -> Definition(state, NoCommand, signal, Nil, Nil) {
-  defined(
-    decider: Decider(decide: no_decision, react:, evolve:),
-    storage:,
-    name:,
-    addressable: False,
-    commands: no_commands(),
-    key: fn(_) { panic as "a listener has no command" },
-    answers: contract.nothing(),
-    refusals: contract.nothing(),
-    signals:,
-    answer: fn(_, _, _) { Nil },
-    hears:,
-  )
-}
-
-/// A listener's codec of commands: it has none to write, and reads none.
-fn no_commands() -> Codec(NoCommand) {
-  contract.Codec(
-    encode: fn(_) { panic as "a listener has no command" },
-    decode: fn(_) { Error(contract.DecodeError("a listener has no command")) },
-  )
-}
-
-/// A listener's `decide`: it has no command to decide.
-fn no_decision(
-  _state: state,
-  _at: Timestamp,
-  _command: NoCommand,
-) -> Decision(signal, change, Nil) {
-  panic as "a listener has no command"
-}
-
-fn defined(
-  decider decider: Decider(state, command, signal, change, refusal),
-  storage storage: Storage(state, command, change),
-  name name: Name,
-  addressable addressable: Bool,
-  commands commands: Codec(command),
-  key key: fn(command) -> Partition,
-  answers answers: Codec(answer),
-  refusals refusals: Codec(refusal),
-  signals signals: Codec(signal),
-  answer answer: fn(command, state, List(change)) -> answer,
-  hears hears: List(Hearing(signal)),
-) -> Definition(state, command, signal, answer, refusal) {
-  // Evolved in the turn's decision: a crash in `evolve` writes nothing.
-  let saved = fn(state, changes) {
-    let after = list.fold(changes, state, decider.evolve)
-    #(after, fn(turn) {
-      storage.save(turn, storage.Changed(before: state, changes:, after:))
-    })
-  }
-  // What a turn answers a command owed before and settled in it.
-  let settling = fn(changes) {
-    fn(owed, loaded) { answer(owed, loaded, changes) }
-  }
-  let decide = fn(state, at, command) {
-    case decider.decide(state, at, command) {
-      Refuse(refusal) -> rules.Refused(refusal)
-      Accept(changes, effects) -> {
-        let #(after, apply) = saved(state, changes)
-        rules.Accepted(
-          apply:,
-          effects: list.map(effects, effect_data),
-          answer: fn() { answer(command, after, changes) },
-          settling: settling(changes),
-        )
-      }
-      Owe(changes, effects) -> {
-        let #(_, apply) = saved(state, changes)
-        rules.Owing(
-          apply:,
-          effects: list.map(effects, effect_data),
-          settling: settling(changes),
-        )
-      }
-    }
-  }
-  let react = fn(state, at, signal) {
-    case decider.react(state, at, signal) {
-      Reaction(changes, effects) -> {
-        let #(_, apply) = saved(state, changes)
-        rules.Reacted(
-          apply:,
-          effects: list.map(effects, effect_data),
-          settling: settling(changes),
-        )
-      }
-      SetAside(because) -> rules.SetAside(because)
-    }
-  }
-  let rules =
-    rules.Rules(
-      name:,
-      addressable:,
-      commands:,
-      key:,
-      timers: signals,
-      answers:,
-      refusals:,
-      runs_on: storage.runs_on,
-      load: storage.load,
-      decide:,
-      fire: react,
-      asks: list.filter_map(hears, fn(hearing) {
-        case hearing.data {
-          rules.OnReply(from: rules.Asked(inbox), ..) -> Ok(inbox)
-          _ -> Error(Nil)
-        }
-      }),
-      calls: list.filter_map(hears, fn(hearing) {
-        case hearing.data {
-          rules.OnReply(from: rules.Called(outside), ..) -> Ok(outside)
-          _ -> Error(Nil)
-        }
-      }),
-    )
-  Definition(
-    name:,
-    hears: list.map(hears, fn(hearing) {
-      rules.map_hearing(hearing.data, fn(signal) {
-        fn(state, at) { react(state, at, signal) }
-      })
-    }),
-    rules:,
-  )
+  hears hearings: List(Hearing(signal)),
+) -> Defined(state, change, NoCommand, signal, Nil, Nil) {
+  context(named: name, storage:, evolve:)
+  |> hears(hearings, react:)
+  |> timers(codec: signals, fire: react)
 }
 
 /// The answer of a context whose inbox answers nothing.
@@ -433,26 +488,180 @@ pub fn no_answer(
 /// Internal: a definition's name.
 @internal
 pub fn definition_name(
-  definition: Definition(state, command, signal, answer, refusal),
+  definition: Definition(state, change, command, timer, answer, refusal, d),
 ) -> Name {
   definition.name
+}
+
+/// Internal: the name of the inbox a definition accepts, if it accepts
+/// one.
+@internal
+pub fn definition_inbox(
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> Option(Name) {
+  option.map(definition.accepts, fn(accepting) {
+    contract.inbox_name(accepting.inbox)
+  })
 }
 
 /// Internal: what a definition hears, as the library reads it: each
 /// message heard makes the reaction it is taken with.
 @internal
 pub fn definition_hears(
-  definition: Definition(state, command, signal, answer, refusal),
-) -> List(rules.Hearing(rules.Taking(state, command, signal, answer))) {
-  definition.hears
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> List(rules.Hearing(rules.Taking(state, command, timer, answer))) {
+  let reacted = reacted(definition)
+  list.map(definition.hears, fn(hearing) {
+    rules.map_hearing(hearing, fn(reaction) {
+      fn(state, at) { reacted(state, reaction(state, at)) }
+    })
+  })
 }
 
 /// Internal: a definition's rules, as the turn runs them.
 @internal
 pub fn definition_rules(
-  definition: Definition(state, command, signal, answer, refusal),
-) -> rules.Rules(state, command, signal, answer, refusal) {
-  definition.rules
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> rules.Rules(state, command, timer, answer, refusal) {
+  let saved = saved(definition)
+  let settling = settling(definition)
+  let reacted = reacted(definition)
+  let hearings = definition.hears
+  let decide = case definition.accepts {
+    None -> fn(_state, _at, _command) { panic as accepts_nothing }
+    Some(Accepting(decide:, answer:, ..)) -> fn(state, at, command) {
+      case decide(state, at, command) {
+        Refuse(refusal) -> rules.Refused(refusal)
+        Accept(changes, effects) -> {
+          let #(after, apply) = saved(state, changes)
+          rules.Accepted(
+            apply:,
+            effects: list.map(effects, effect_data),
+            answer: fn() { answer(command, after, changes) },
+            settling: settling(changes),
+          )
+        }
+        Owe(changes, effects) -> {
+          let #(_, apply) = saved(state, changes)
+          rules.Owing(
+            apply:,
+            effects: list.map(effects, effect_data),
+            settling: settling(changes),
+          )
+        }
+      }
+    }
+  }
+  let #(timer_codec, fire) = case definition.timers {
+    None -> #(
+      contract.Codec(encode: fn(_) { panic as arms_nothing }, decode: fn(_) {
+        Error(contract.DecodeError(arms_nothing))
+      }),
+      fn(_state, _at, _timer) { panic as arms_nothing },
+    )
+    Some(Timing(codec:, fire:)) -> #(codec, fn(state, at, timer) {
+      reacted(state, fire(state, at, timer))
+    })
+  }
+  let #(commands, key, answers, refusals) = case definition.accepts {
+    None -> #(never(), fn(_) { panic as accepts_nothing }, never(), never())
+    Some(Accepting(inbox:, ..)) -> #(
+      contract.inbox_commands(inbox),
+      contract.inbox_key(inbox),
+      contract.inbox_answers(inbox),
+      contract.inbox_refusals(inbox),
+    )
+  }
+  rules.Rules(
+    name: definition.name,
+    addressable: option.is_some(definition.accepts),
+    commands:,
+    key:,
+    timers: timer_codec,
+    answers:,
+    refusals:,
+    runs_on: definition.storage.runs_on,
+    load: definition.storage.load,
+    decide:,
+    fire:,
+    asks: list.filter_map(hearings, fn(hearing) {
+      case hearing {
+        rules.OnReply(from: rules.Asked(inbox), ..) -> Ok(inbox)
+        _ -> Error(Nil)
+      }
+    }),
+    calls: list.filter_map(hearings, fn(hearing) {
+      case hearing {
+        rules.OnReply(from: rules.Called(outside), ..) -> Ok(outside)
+        _ -> Error(Nil)
+      }
+    }),
+  )
+}
+
+const accepts_nothing = "the context accepts no command"
+
+/// The codec of what a context that accepts nothing never writes nor
+/// reads.
+fn never() -> Codec(a) {
+  contract.Codec(encode: fn(_) { panic as accepts_nothing }, decode: fn(_) {
+    Error(contract.DecodeError(accepts_nothing))
+  })
+}
+
+const arms_nothing = "the context declared no timers"
+
+/// The state `changes` lead to, evolved in the turn's decision so that a
+/// crash in `evolve` writes nothing, and its save.
+fn saved(
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> fn(state, List(change)) ->
+  #(state, fn(storage.Turn) -> Result(Nil, storage.SaveError)) {
+  fn(state, changes) {
+    let after = list.fold(changes, state, definition.evolve)
+    #(after, fn(turn) {
+      definition.storage.save(
+        turn,
+        storage.Changed(before: state, changes:, after:),
+      )
+    })
+  }
+}
+
+/// What a turn answers a command owed before and settled in it.
+fn settling(
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> fn(List(change)) -> rules.Settling(state, command, answer) {
+  fn(changes) {
+    fn(owed, loaded) {
+      case definition.accepts {
+        Some(Accepting(answer:, ..)) -> answer(owed, loaded, changes)
+        None -> panic as accepts_nothing
+      }
+    }
+  }
+}
+
+/// A reaction as the turn writes it.
+fn reacted(
+  definition: Definition(state, change, command, timer, answer, refusal, d),
+) -> fn(state, Reaction(timer, change)) ->
+  rules.Reacted(state, command, timer, answer) {
+  let saved = saved(definition)
+  let settling = settling(definition)
+  fn(state, reaction) {
+    case reaction {
+      Reaction(changes, effects) -> {
+        let #(_, apply) = saved(state, changes)
+        rules.Reacted(
+          apply:,
+          effects: list.map(effects, effect_data),
+          settling: settling(changes),
+        )
+      }
+      SetAside(because) -> rules.SetAside(because)
+    }
+  }
 }
 
 /// Something a context hears from others, as its own signal.

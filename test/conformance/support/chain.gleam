@@ -79,8 +79,8 @@ fn context(
   storage: Storage(State, Link, Change),
   then: fn(Link) -> List(canton.Effect(Link)),
   hears: List(canton.Hearing(Link)),
-) -> canton.Definition(State, Link, Link, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Link, Link, Nil, Refusal) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(_, _at, link: Link) { Accept([Took(link.n)], then(link)) },
       react: fn(_, _at, link: Link) { Reaction([Took(link.n)], then(link)) },

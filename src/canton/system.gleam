@@ -23,8 +23,8 @@
 //// so a line delivered twice applies once.
 
 import canton.{
-  type Answer, type Definition, type NotWritten, Applied, Busy, Conflict,
-  Crashed, NotWritten, Refused, Unavailable, Undecodable, Unknown,
+  type Answer, type Defined, type NotWritten, Applied, Busy, Conflict, Crashed,
+  NotWritten, Refused, Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{type Backend, type Failure, type Reading, Reading}
 import canton/contract.{
@@ -70,6 +70,8 @@ type Member {
     /// Unique to the `add` that made this member: what a handle names.
     slot: Int,
     name: Name,
+    /// The name of the inbox it accepts, if it accepts one.
+    inbox: Option(Name),
     /// Whether it has an inbox: a listener has none.
     addressable: Bool,
     /// The kind of backend its storage runs on.
@@ -340,6 +342,9 @@ pub type Problem {
   UnknownContext(owner: Name, listener: Name, kind: String)
   /// More than one context of the plan has this name.
   DuplicateName(Name)
+  /// `context` accepts the inbox of another name, `inbox`: what is told or
+  /// asked of that inbox would never reach it.
+  InboxOfAnotherName(context: Name, inbox: Name)
   /// `listener` declares more than one hearing of `heard`, so which of
   /// them a fact, an answer or a result becomes is ambiguous.
   HeardTwice(listener: Name, heard: Heard)
@@ -405,10 +410,11 @@ pub fn plan(origins origins: Codec(origin)) -> Plan(origin) {
 /// started from this plan or from a plan grown from it.
 pub fn add(
   plan: Plan(origin),
-  definition: Definition(state, command, signal, answer, refusal),
-) -> #(Plan(origin), Handle(state, command, signal, answer, refusal)) {
+  definition: Defined(state, change, command, timer, answer, refusal),
+) -> #(Plan(origin), Handle(state, command, timer, answer, refusal)) {
   let slot = unique()
   let name = canton.definition_name(definition)
+  let inbox = canton.definition_inbox(definition)
   let heard =
     list.filter_map(canton.definition_hears(definition), fn(hearing) {
       case hearing {
@@ -434,6 +440,7 @@ pub fn add(
     Member(
       slot:,
       name:,
+      inbox:,
       addressable: rules.addressable,
       runs_on: rules.runs_on,
       heard:,
@@ -820,6 +827,14 @@ fn problems(members: List(Member)) -> List(Problem) {
     }).1
     |> list.reverse
     |> list.map(DuplicateName)
+  let misnamed =
+    list.filter_map(members, fn(member) {
+      case member.inbox {
+        Some(inbox) if inbox != member.name ->
+          Ok(InboxOfAnotherName(context: member.name, inbox:))
+        _ -> Error(Nil)
+      }
+    })
   let twice =
     list.flat_map(members, fn(member) {
       list.flatten([
@@ -840,7 +855,7 @@ fn problems(members: List(Member)) -> List(Problem) {
         }
       })
     })
-  list.flatten([duplicates, twice, unknown])
+  list.flatten([duplicates, misnamed, twice, unknown])
 }
 
 /// Each item that appears more than once, once, in the order of its

@@ -63,7 +63,7 @@ fn evolve(state: State, change: Change) -> State {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Nil) {
+) -> canton.Defined(State, _, Command, Signal, Nil, Nil) {
   canton.listener(
     named: name(),
     react:,

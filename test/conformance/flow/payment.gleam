@@ -223,8 +223,8 @@ pub fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   hold_for: Duration,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(hold_for),
     storage:,
     accepts: inbox(),

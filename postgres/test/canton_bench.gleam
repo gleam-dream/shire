@@ -263,7 +263,7 @@ fn counter(pool, schema, arms: Bool) {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      canton.context(
+      canton.from_decider(
         decider:,
         storage: postgres.document(codec: codecs.term(), initial: 0),
         accepts: inbox,

@@ -156,8 +156,8 @@ pub fn answer(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Answer, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Nil, Answer, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(),

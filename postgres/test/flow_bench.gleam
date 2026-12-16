@@ -466,7 +466,7 @@ fn source(store, announces: Bool) {
       react: fn(_, _, _) { Reaction([1], []) },
       evolve: fn(n, by) { n + by },
     )
-  canton.context(
+  canton.from_decider(
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name("src")),
@@ -483,7 +483,7 @@ fn listener(name: String, store) {
       react: fn(_, _, _) { Reaction([1], []) },
       evolve: fn(n, by) { n + by },
     )
-  canton.context(
+  canton.from_decider(
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name(name)),

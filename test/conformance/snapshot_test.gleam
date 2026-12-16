@@ -37,8 +37,8 @@ fn signals() -> Codec(Signal) {
   })
 }
 
-fn definition(storage) -> canton.Definition(Int, Nil, Signal, Nil, Nil) {
-  canton.context(
+fn definition(storage) -> canton.Defined(Int, _, Nil, Signal, Nil, Nil) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(pushed, _at, _) {
         Accept([Nil], [canton.arm(at: hours(pushed + 1), signal: Due)])

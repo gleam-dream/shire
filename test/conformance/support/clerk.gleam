@@ -42,8 +42,8 @@ pub fn initial() -> State {
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Nil) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Nil) {
+  canton.from_decider(
     decider: Decider(
       decide: fn(_state, _at, command) {
         case command {

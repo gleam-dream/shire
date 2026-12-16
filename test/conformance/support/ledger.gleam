@@ -59,7 +59,7 @@ pub fn decider() -> canton.Decider(List(String), String, Nil, Change, Refusal) {
 /// The ledger the tabs tell by default.
 pub fn definition(
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Nil, Nil, Refusal) {
+) -> canton.Defined(List(String), _, String, Nil, Nil, Refusal) {
   named("ledger", storage)
 }
 
@@ -67,8 +67,8 @@ pub fn definition(
 pub fn named(
   name: String,
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Nil, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(List(String), _, String, Nil, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox_named(name),

@@ -231,7 +231,7 @@ pub fn evolve(tab: Tab, change: Change) -> Tab {
 pub fn definition(
   name: String,
   storage: Storage(Tab, Command, Change),
-) -> canton.Definition(Tab, Command, Signal, Nil, Refusal) {
+) -> canton.Defined(Tab, _, Command, Signal, Nil, Refusal) {
   hearing(name, storage, [])
 }
 
@@ -241,8 +241,8 @@ pub fn hearing(
   name: String,
   storage: Storage(Tab, Command, Change),
   sources: List(String),
-) -> canton.Definition(Tab, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(Tab, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(name),

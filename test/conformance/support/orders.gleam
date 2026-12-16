@@ -176,8 +176,8 @@ pub fn initial() -> State {
 /// The orders, hearing what the holds answer.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(),
@@ -193,8 +193,8 @@ pub fn definition(
 /// them is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(State, _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(),

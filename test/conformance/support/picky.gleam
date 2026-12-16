@@ -132,7 +132,7 @@ pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
   storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
+) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
   listening(name, topic, canton.FromBeginning, storage)
 }
 
@@ -142,8 +142,8 @@ pub fn listening(
   topic: Topic(#(String, Int)),
   from: canton.Start,
   storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(name),
@@ -164,8 +164,8 @@ pub fn ignoring(
   topic: Topic(#(String, Int)),
   below below: Int,
   storage storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
-  canton.context(
+) -> canton.Defined(List(Int), _, Command, Signal, Nil, Refusal) {
+  canton.from_decider(
     decider: decider(),
     storage:,
     accepts: inbox(name),
