@@ -37,8 +37,8 @@ import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
 import canton/storage.{type LoadError}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Call,
-  Deliver, Fire, TimerId, Track,
+  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
+  Fire, TimerId, Track,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -90,16 +90,15 @@ type Member {
     /// Run a command told or asked of it, of the body given at the inbox
     /// version given, under the id given, as it arrived.
     take: fn(On, Id, Int, String, turn.Arrival) -> turn.Run(Nil, String),
-    /// Run the answer to an ask of the inbox given (its context and
-    /// version) as the command its hearing makes of it, under the id
-    /// given: of the partition that asked, what it asked, and what came
+    /// Run the answer to an ask, or the result of a call, as the command
+    /// its hearing makes of it, under the id given: of the message asked
+    /// (the ask or the call), the partition that asked, and what came
     /// back, as written; as having come of the root given.
     answered: fn(
       On,
       Id,
-      #(Name, Int),
+      backend.Message,
       Partition,
-      String,
       Reply(String, String),
       Root,
     ) -> turn.Run(Nil, String),
@@ -109,19 +108,6 @@ type Member {
     /// The outside systems whose results it hears, in the order its
     /// definition lists them.
     results: List(String),
-    /// Run the result of a call of the outside given as the command its
-    /// hearing makes of it, under the id given: of the partition that
-    /// called, its input, and what came back, as written; as having come
-    /// of the root given.
-    resulted: fn(
-      On,
-      Id,
-      String,
-      Partition,
-      String,
-      Result(String, Uncertain),
-      Root,
-    ) -> turn.Run(Nil, String),
     /// Fire one of its timers under the id given.
     fire: fn(On, TimerId, Id) -> turn.Run(Nil, String),
   )
@@ -194,13 +180,15 @@ type Performer {
 
 /// Say who performs the calls of `outside`: `with` is given the call's own
 /// id, the same on every attempt, for the outside's idempotency, and the
-/// call's input. It runs outside any turn, and its result, certain or not,
-/// is delivered to the partition that called as the command its context's
-/// `on_result` makes of it. A call is performed at least once: if what
-/// performs it crashes, or its result's turn does not commit, it is
-/// performed again; once its result's turn committed, it is not. Two
-/// copies of a system may perform one call at once: the result whose turn
-/// commits first applies, and the other is dropped.
+/// call's input. It runs outside any turn. Its result, certain or not, is
+/// stored in a commit of its own, as the call's answer, and then delivered
+/// to the partition that called, as the command its context's `on_result`
+/// makes of it, the way an ask's answer is: a refusal of it parks, and a
+/// retry delivers the stored result again. A call is performed at least
+/// once: if what performs it crashes, or its result is not stored, it is
+/// performed again under the same id; once its result is stored, never.
+/// Two copies of a system may perform one call at once: the result stored
+/// first stands, and the other is dropped.
 pub fn performs(
   plan: Plan(origin),
   outside: Outside(input, output),
@@ -459,48 +447,28 @@ pub fn add(
           True -> run(on, id, fn() { rules.commands.decode(body) }, arrival)
         }
       },
-      answered: fn(on, id, inbox, partition, asked, came, root) {
+      answered: fn(on, id, asked, partition, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
-            case hearing {
-              OnAnswer(to:, version:, as_command:) if #(to, version) == inbox ->
-                Ok(as_command)
-              _ -> Error(Nil)
+            case hearing, asked {
+              OnAnswer(to:, version:, as_command:),
+                backend.Ask(to: inbox, version: at, body:, ..)
+                if to == inbox && version == at
+              -> Ok(fn() { as_command(partition, body, came) })
+              OnResult(outside:, as_command:),
+                backend.Call(outside: called, body:)
+                if outside == called
+              -> Ok(fn() { as_command(partition, body, came) })
+              _, _ -> Error(Nil)
             }
           })
         case found {
           Error(Nil) -> unturned(NotWritten(Crashed(no_answer_hearing)))
-          Ok(as_command) ->
-            run(
-              on,
-              id,
-              fn() { as_command(partition, asked, came) },
-              turn.Back(partition, root),
-            )
+          Ok(decoded) -> run(on, id, decoded, turn.Back(partition, root))
         }
       },
       answers: rules.asks,
       results: rules.calls,
-      resulted: fn(on, id, outside, partition, input, came, root) {
-        let found =
-          list.find_map(hearings, fn(hearing) {
-            case hearing {
-              OnResult(outside: heard, as_command:) if heard == outside ->
-                Ok(as_command)
-              _ -> Error(Nil)
-            }
-          })
-        case found {
-          Error(Nil) -> unturned(NotWritten(Crashed(no_result_hearing)))
-          Ok(as_command) ->
-            run(
-              on,
-              id,
-              fn() { as_command(partition, input, came) },
-              turn.Back(partition, root),
-            )
-        }
-      },
       fire: fn(on, timer, id) {
         case turn.fire(on.backend, rules, on.directory, timer, id) {
           turn.Moot -> turn.Moot
@@ -523,8 +491,6 @@ fn unturned(answer: Answer(Nil, String)) -> turn.Run(Nil, String) {
 }
 
 const no_answer_hearing = "the context has no hearing for this answer"
-
-const no_result_hearing = "the context has no hearing for this result"
 
 const no_performer = "nobody performs this outside"
 
@@ -990,9 +956,9 @@ pub type RootError {
 }
 
 /// The direct command at the root of a record, a line or a timer: every
-/// record of a delivery, a firing or a result, every line and every arming
-/// names the direct command it came of, whose record holds the origin it
-/// was sent with. A direct command is its own root.
+/// record of a delivery or a firing, every line and every arming names the
+/// direct command it came of, whose record holds the origin it was sent
+/// with. A direct command is its own root.
 pub fn root(
   system: System(origin),
   of traced: Traced,
@@ -1074,8 +1040,6 @@ pub fn id_of(work: Work) -> Id {
         partition: line.partition,
         seq: line.seq,
       )
-    Call(call) ->
-      contract.call_id(of: call.of, partition: call.partition, seq: call.seq)
     Fire(TimerId(of:, partition:, command:, generation:)) ->
       contract.firing_id(of:, partition:, command:, generation:)
   }
@@ -1236,17 +1200,16 @@ pub fn pending(
       })
       |> result.map(list.flatten),
     )
-    // A call is the work of its own context. In one order whatever the
-    // backend, so that a run reads the same on each: the order the picks
-    // were made in depends on when lines were committed, by the backend's
-    // clock.
+    // In one order whatever the backend, so that a run reads the same on
+    // each: the order the picks were made in depends on when lines were
+    // committed, by the backend's clock.
     let claimed = set.from_list(claimed)
     list.filter_map(picked, fn(one) {
       let work = case one {
         PickedPlace(reader, place) ->
           head_of(reader, place)
           |> result.map(fn(seq) {
-            work_of(
+            Deliver(
               reader.name,
               work.LineId(of: place.source, partition: place.partition, seq:),
             )
@@ -1255,7 +1218,7 @@ pub fn pending(
       }
       case work {
         Ok(work) ->
-          case set.contains(claimed, as_claimed(work)) {
+          case set.contains(claimed, work) {
             True -> Ok(work)
             False -> Error(Nil)
           }
@@ -1284,7 +1247,6 @@ fn order_key(work: Work) -> String {
   }
   case work {
     Deliver(reader, of) -> line("d", reader, of)
-    Call(of) -> line("d", of.of, of)
     Fire(timer) ->
       string.join(
         [
@@ -1425,23 +1387,6 @@ type Picked {
   PickedTimer(timer: TimerId)
 }
 
-/// The work of `reader` delivering `line`: a call when the reader reads
-/// its own line, which only a call is.
-fn work_of(reader: Name, line: LineId) -> Work {
-  case reader == line.of {
-    True -> Call(line)
-    False -> Deliver(reader, line)
-  }
-}
-
-/// A piece of work as `claim` names it: a call as the delivery of its line.
-fn as_claimed(work: Work) -> Work {
-  case work {
-    Call(call) -> Deliver(call.of, call)
-    other -> other
-  }
-}
-
 /// The places noted, and the ones surveyed that were not noted again.
 fn merge_candidates(
   surveyed: List(backend.Candidate),
@@ -1540,22 +1485,36 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             ),
             True,
           ))
-        backend.Answer(ask:, came:) if ask.of == reader ->
-          case system.backend.line(ask) {
+        // A call read by the context that made it: performed outside any
+        // turn, only while it is offered, then its result stored.
+        backend.Call(outside:, body:) if line.of == reader ->
+          case system.backend.offered(reader, line, now) {
             Error(failure) -> Error(store_failed(failure))
-            Ok(Some(backend.Stored(
-              message: backend.Ask(to:, version:, partition:, body:),
-              ..,
-            )))
-              if to == line.of && partition == line.partition
-            ->
+            Ok(False) -> Error(Stale)
+            Ok(True) ->
+              Ok(#(
+                call_outside(system, work, line, outside, body, stored.root),
+                False,
+              ))
+          }
+        // The answer to an ask, or the result of a call, written by
+        // whoever the ask or the call addressed.
+        backend.Answer(ask:, came:) if ask.of == reader -> {
+          let writer = #(line.of, line.partition)
+          case
+            system.backend.line(ask)
+            |> result.map(
+              option.map(_, fn(asked) { #(asked, receiver(asked)) }),
+            )
+          {
+            Error(failure) -> Error(store_failed(failure))
+            Ok(Some(#(asked, Ok(by)))) if by == writer ->
               Ok(#(
                 member.answered(
                   on,
                   id_of(work),
-                  #(to, version),
+                  asked.message,
                   ask.partition,
-                  body,
                   came,
                   stored.root,
                 ),
@@ -1568,6 +1527,7 @@ pub fn perform(system: System(origin), work: Work) -> Done {
                 Ok(True) -> Error(park(system, work, work.NoSuchAsk(ask)))
               }
           }
+        }
         _ -> Error(Stale)
       }
       case ran {
@@ -1582,38 +1542,6 @@ pub fn perform(system: System(origin), work: Work) -> Done {
             Ok(False) -> Stale
             Ok(True) -> conclude(system, work, answer, owed, False)
           }
-      }
-    }
-    Call(call) -> {
-      use member <- found(member(system, call.of))
-      use stored <- read_line(system, call)
-      case stored.message {
-        backend.Call(outside:, body:) ->
-          // An outside call is performed only while it is offered: read
-          // before, as it is performed outside any turn.
-          case system.backend.offered(call.of, call, now) {
-            Error(failure) -> store_failed(failure)
-            Ok(False) -> Stale
-            Ok(True) ->
-              case
-                call_outside(
-                  system,
-                  member,
-                  work,
-                  call,
-                  outside,
-                  body,
-                  stored.root,
-                )
-              {
-                turn.Moot -> Stale
-                turn.Ran(answer, passed) ->
-                  conclude(system, work, answer, False, passed)
-                turn.Unturned(answer) ->
-                  conclude(system, work, answer, False, False)
-              }
-          }
-        _ -> Stale
       }
     }
     Fire(timer) -> {
@@ -1633,7 +1561,6 @@ pub fn perform(system: System(origin), work: Work) -> Done {
 fn line_of(work: Work) -> LineId {
   case work {
     Deliver(_, line) -> line
-    Call(call) -> call
     Fire(timer) -> work.LineId(of: timer.of, partition: timer.partition, seq: 0)
   }
 }
@@ -1652,15 +1579,14 @@ fn read_line(
   }
 }
 
-/// Perform a call and run its result's turn, under the call's id: unless
-/// that turn already committed, as when its bookkeeping was lost, in which
-/// case the call is not performed again and the turn's recorded answer
-/// stands. If another performance's result committed while this one was
-/// performed (two copies performed the call at once), this result is
-/// dropped and that one's answer stands: the call has one result.
+/// Perform a call under its own id, and store its result as the call's
+/// answer, in the partition that called, in a commit that moves the
+/// calling context's place past the call: a call whose result is stored
+/// is never offered, so never performed, again. If another performance's
+/// result was stored while this one was performed (two copies performed
+/// the call at once), this result is dropped: the call has one result.
 fn call_outside(
   system: System(origin),
-  member: Member,
   work: Work,
   call: LineId,
   outside: String,
@@ -1668,52 +1594,30 @@ fn call_outside(
   root: Root,
 ) -> turn.Run(Nil, String) {
   let id = id_of(work)
-  let recorded = fn(otherwise) {
-    case system.backend.recorded(call.of, call.partition, id) {
-      Error(failure) -> unturned(answer_of_failure(failure))
-      Ok(Some(backend.Record(outcome: backend.WasApplied(_), ..))) ->
-        unturned(Applied(Nil))
-      Ok(Some(backend.Record(outcome: backend.WasRefused(refusal), ..))) ->
-        unturned(Refused(refusal))
-      Ok(None) -> otherwise()
-    }
-  }
-  use <- recorded
   case list.find(system.performers, fn(one) { one.outside == outside }) {
     Error(Nil) -> unturned(NotWritten(Crashed(no_performer)))
     Ok(performer) ->
       case system.around(outside, call, fn() { performer.perform(id, input) }) {
         Error(why) -> unturned(NotWritten(why))
-        Ok(came) ->
-          case
-            member.resulted(
-              on(system, backend.Delivering(call, system.backend.now())),
-              id,
-              outside,
-              call.partition,
-              input,
-              came,
-              root,
-            )
-          {
-            // Only a result of this call runs under its id: another
-            // result was recorded first.
-            turn.Ran(Conflict, passed: False) ->
-              recorded(fn() { turn.Ran(Conflict, passed: False) })
-            ran -> ran
+        Ok(came) -> {
+          let came = case came {
+            Ok(output) -> contract.Answered(output)
+            Error(contract.Uncertain(reason)) -> contract.Refused(reason)
           }
+          turn.store(system.backend, call, id, input, root, came)
+        }
       }
   }
 }
 
-/// The answer a turn gives when the store fails it.
-fn answer_of_failure(failure: Failure) -> Answer(Nil, String) {
-  case failure {
-    backend.LockNotTaken -> NotWritten(Busy)
-    backend.StoreDown(_) -> NotWritten(Unavailable)
-    backend.OutcomeUnknown(reason) -> Unknown(reason)
-    backend.TurnCrashed(reason) -> NotWritten(Crashed(reason))
-    backend.NotOffered -> NotWritten(Busy)
+/// Where a line owed an answer is answered: an ask's receiver and the
+/// partition it addressed; a call's, the partition that called, which
+/// stores the world's result.
+fn receiver(line: backend.Stored) -> Result(#(Name, Partition), Nil) {
+  case line.message {
+    backend.Ask(to:, partition:, ..) -> Ok(#(to, partition))
+    backend.Call(..) -> Ok(#(line.id.of, line.id.partition))
+    _ -> Error(Nil)
   }
 }
 
@@ -1859,7 +1763,6 @@ fn conclude(
 fn reader_of(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -2023,7 +1926,6 @@ fn typed_why(
 fn runs_in(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -2042,10 +1944,10 @@ pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
 
 /// A person's skip of parked work, with who skipped it and why: a line is
 /// passed over by its reader, whose place moves past it; a timer is spent
-/// and never fires. An ask passed over is answered, so its asker does not
-/// wait for ever: its asker hears `PassedOver(by, because)`. The skip, the
-/// answer and the record of the skip (`skipped`) are written in one
-/// operation: all happen or none.
+/// and never fires. An ask or a call passed over is answered, so whoever
+/// asked or called does not wait for ever: it hears `PassedOver(by,
+/// because)`. The skip, the answer and the record of the skip (`skipped`)
+/// are written in one operation: all happen or none.
 pub fn skip(
   system: System(origin),
   work: Work,
@@ -2058,23 +1960,27 @@ pub fn skip(
     Deliver(_, line) ->
       case system.backend.line(line) {
         Error(failure) -> Error(unrecorded(failure))
-        Ok(Some(backend.Stored(root:, message: backend.Ask(partition:, ..), ..))) ->
-          Ok(
-            Some(backend.Owed(
-              partition:,
-              line: backend.Line(
-                cause: id_of(work),
-                message: backend.Answer(
-                  ask: line,
-                  came: contract.PassedOver(by:, because:),
-                ),
-              ),
-              root:,
-            )),
-          )
-        Ok(_) -> Ok(None)
+        Ok(Some(stored)) ->
+          case receiver(stored) {
+            Ok(#(_, partition)) ->
+              Ok(
+                Some(backend.Owed(
+                  partition:,
+                  line: backend.Line(
+                    cause: id_of(work),
+                    message: backend.Answer(
+                      ask: line,
+                      came: contract.PassedOver(by:, because:),
+                    ),
+                  ),
+                  root: stored.root,
+                )),
+              )
+            Error(Nil) -> Ok(None)
+          }
+        Ok(None) -> Ok(None)
       }
-    Call(_) | Fire(_) -> Ok(None)
+    Fire(_) -> Ok(None)
   })
   let at = system.backend.now()
   system.backend.pass_over(
@@ -2317,11 +2223,10 @@ pub type Violation {
   /// `reader` is past `line`, which it reads, and no turn of it recorded
   /// the line's delivery, and no person skipped it: the line is lost.
   LineLost(reader: Name, line: LineId)
-  /// The calling context is past its call `call`, and its result's turn is
-  /// not recorded, and no person skipped it.
-  ResultLost(call: LineId)
   /// The ask `ask` was delivered (its receiver's turn recorded, or a
-  /// person passed it over) and no answer line answers it.
+  /// person passed it over) and no answer line answers it. A call is an
+  /// ask whose receiver is the partition that called: delivered once its
+  /// result was stored, or a person passed it over.
   Unanswered(ask: LineId)
   /// More than one answer line, `answers`, answers the ask `ask`.
   AnsweredTwice(ask: LineId, answers: List(LineId))
@@ -2459,7 +2364,7 @@ fn reader_checks(
   use of_heads <- result.try(
     list.filter_map(read, fn(one) { one.1 })
     |> list.try_map(fn(head) {
-      let work = work_of(reader.name, head.id)
+      let work = Deliver(reader.name, head.id)
       use track <- result.map(
         system.backend.track(work) |> result.map_error(store_error),
       )
@@ -2489,14 +2394,11 @@ fn outcome(
   reader: Member,
   line: backend.Stored,
 ) -> Result(Option(Violation), StoreError) {
-  let work = backend.work_of(reader.name, line)
+  let work = Deliver(reader.name, line.id)
   use track <- result.try(
     system.backend.track(work) |> result.map_error(store_error),
   )
-  let lost = case line.message {
-    backend.Call(..) -> ResultLost(line.id)
-    _ -> LineLost(reader.name, line.id)
-  }
+  let lost = LineLost(reader.name, line.id)
   case track {
     Some(Track(status: work.Skipped(..), ..)) -> Ok(None)
     _ -> {
@@ -2523,8 +2425,8 @@ fn outcome(
   }
 }
 
-/// Each ask delivered with no answer or with more than one, and each
-/// answer that answers no ask its writer took.
+/// Each ask or call delivered with no answer or with more than one, and
+/// each answer that answers no ask or call its writer took.
 fn ask_checks(
   system: System(origin),
   contents: List(#(Member, List(backend.Contents))),
@@ -2553,8 +2455,9 @@ fn ask_checks(
       Error(failure) -> Error(store_error(failure))
     }
   }
-  // An ask is delivered once its receiver decided it, or a person passed
-  // it over, which answers it as well.
+  // An ask is delivered once its receiver decided it, a call once its
+  // result was stored, or a person passed either over, which answers it as
+  // well.
   let delivered = fn(to: Name, partition: Partition, ask: LineId) {
     case system.backend.recorded(to, partition, id_of(Deliver(to, ask))) {
       Error(failure) -> Error(store_error(failure))
@@ -2572,8 +2475,22 @@ fn ask_checks(
     }
   }
   list.try_map(lines, fn(line) {
-    case line.message {
-      backend.Ask(to:, partition:, ..) ->
+    case line.message, receiver(line) {
+      backend.Answer(ask:, ..), _ -> {
+        let writer = line.id.of
+        let here = line.id.partition
+        case dict.get(by_id, ask) |> result.try(receiver) {
+          Ok(by) if by == #(writer, here) -> {
+            use was <- result.try(delivered(writer, here, ask))
+            case was && line.cause == id_of(Deliver(writer, ask)) {
+              True -> Ok([])
+              False -> unless_skipped(line.id, ask)
+            }
+          }
+          _ -> unless_skipped(line.id, ask)
+        }
+      }
+      _, Ok(#(to, partition)) ->
         case list.contains(names, to) {
           False -> Ok([])
           True -> {
@@ -2585,23 +2502,7 @@ fn ask_checks(
             }
           }
         }
-      backend.Answer(ask:, ..) -> {
-        let writer = line.id.of
-        let here = line.id.partition
-        case dict.get(by_id, ask) {
-          Ok(backend.Stored(message: backend.Ask(to:, partition:, ..), ..))
-            if to == writer && partition == here
-          -> {
-            use was <- result.try(delivered(writer, here, ask))
-            case was && line.cause == id_of(Deliver(writer, ask)) {
-              True -> Ok([])
-              False -> unless_skipped(line.id, ask)
-            }
-          }
-          _ -> unless_skipped(line.id, ask)
-        }
-      }
-      _ -> Ok([])
+      _, Error(Nil) -> Ok([])
     }
   })
   |> result.map(list.flatten)

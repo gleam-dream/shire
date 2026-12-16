@@ -76,8 +76,8 @@ import canton/backend.{
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type LineId, type Root, type TimerId, type Track, type Why, type Work, Call,
-  Deliver, Fire, LineId, Root, TimerId, Track,
+  type LineId, type Root, type TimerId, type Track, type Why, type Work, Deliver,
+  Fire, LineId, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -360,11 +360,10 @@ fn running(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
 }
 
 /// The context whose schema keeps a piece of work's place, timer and
-/// track: the reader's, the caller's, the timer's.
+/// track: the reader's (of a call, the caller's), the timer's.
 fn owner(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }
@@ -2429,7 +2428,7 @@ fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
   let count = list.length(values)
   let at = fn(i) { "$" <> int.to_string(count + i) }
   let #(scheduled, more) = case work {
-    Deliver(_, line) | Call(line) -> #(
+    Deliver(_, line) -> #(
       "UPDATE {places} SET wait = "
         <> at(1)
         <> ", parked = "
@@ -2507,7 +2506,6 @@ fn pass_over(
 ) -> Result(Nil, Failure) {
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
-    Call(call) -> skip_place(call)
     Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
   }
   let done =
@@ -2653,13 +2651,6 @@ fn work_key(work: Work) -> String {
         contract.partition_text(line.partition),
         int.to_string(line.seq),
       ])
-    Call(call) ->
-      fields([
-        "call",
-        contract.name_text(call.of),
-        contract.partition_text(call.partition),
-        int.to_string(call.seq),
-      ])
     Fire(timer) ->
       fields([
         "fire",
@@ -2680,10 +2671,6 @@ fn work_from_key(key: String) -> Result(Work, Nil) {
         contract.name(reader),
         LineId(contract.name(of), contract.partition(partition), seq),
       )
-    }
-    ["call", of, partition, seq] -> {
-      use seq <- result.map(int.parse(seq))
-      Call(LineId(contract.name(of), contract.partition(partition), seq))
     }
     ["fire", of, partition, command, generation] -> {
       use generation <- result.map(int.parse(generation))

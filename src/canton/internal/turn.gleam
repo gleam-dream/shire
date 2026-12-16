@@ -73,9 +73,9 @@ pub type Arrival {
   /// From the ask written as the line `ask`, which came of `root`: an
   /// answer is owed to it.
   Asked(ask: LineId, root: Root)
-  /// An answer to, or the result of, something the partition `to` asked
-  /// or called, which came of `root`: the command must be of that
-  /// partition.
+  /// An answer to something the partition `to` asked, or the result of
+  /// something it called, which came of `root`: the command must be of
+  /// that partition.
   Back(to: Partition, root: Root)
 }
 
@@ -183,6 +183,48 @@ fn fire_armed(
       }
       #(ending, answer)
     }
+  }
+}
+
+/// Store what came of the call written as the line `call`, under `id`, in
+/// a turn of the partition that called: the result as the call's answer,
+/// a line of that partition, with the record of `id` and the calling
+/// context's place moved past the call, in one commit; only while the call
+/// is still its reader's head and offered. No command runs: the answer
+/// line is delivered as an ask's answer is.
+pub fn store(
+  backend: Backend,
+  call: LineId,
+  id: Id,
+  input: String,
+  root: Root,
+  came: contract.Reply(String, String),
+) -> Run(Nil, refusal) {
+  let entry =
+    backend.Entry(
+      id:,
+      guard: backend.Delivering(line: call, now: backend.now()),
+    )
+  let ran =
+    backend.turn(call.of, call.partition, entry, fn(_session) {
+      #(
+        Commit(
+          record: Record(
+            id:,
+            digest: digest(input),
+            outcome: WasApplied(""),
+            source: backend.Derived(root),
+          ),
+          lines: [Line(cause: id, message: backend.Answer(ask: call, came:))],
+          timers: [],
+        ),
+        to_dynamic(Nil),
+      )
+    })
+  case ran {
+    Ok(_) -> Ran(Applied(Nil), passed: True)
+    Error(backend.NotOffered) -> Moot
+    Error(failure) -> Ran(failed(failure), passed: False)
   }
 }
 

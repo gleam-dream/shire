@@ -128,7 +128,7 @@ pub opaque type Faulty {
 type Cell
 
 /// What the hand holds: the faults armed, those injected, and each call
-/// performed after its result was recorded.
+/// performed after its result was stored.
 type Hand {
   Hand(armed: List(Fault), injected: List(Fault), again: List(LineId))
 }
@@ -315,12 +315,13 @@ fn take(faulty: Faulty, matches: fn(Fault) -> Bool) -> Option(Fault) {
 
 /// The system with its outside calls performed through the hand: an
 /// answer lost, a crash after performing, a call performed twice. A call
-/// performed after its result was recorded, which the system never
+/// performed after its result was stored, which the system never
 /// should do, is noted for the run that holds the hand.
 pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
   system.around_calls(system, fn(_outside, call, perform) {
     let inner = faulty.inner
-    let id = system.id_of(work.Call(call))
+    let work = work.Deliver(call.of, call)
+    let id = system.id_of(work)
     case inner.recorded(call.of, call.partition, id) {
       Ok(Some(_)) -> {
         let hand = cell_get(faulty.cell)
@@ -328,7 +329,7 @@ pub fn calls(system: System(origin), faulty: Faulty) -> System(origin) {
       }
       _ -> Nil
     }
-    let uncounted = case inner.track(work.Call(call)) {
+    let uncounted = case inner.track(work) {
       Ok(Some(track)) -> track.counted == 0
       _ -> True
     }
@@ -684,7 +685,7 @@ pub type Problem {
   /// A command was answered as a conflict, though its id was only ever
   /// used for it.
   Conflicted(context: Name, id: String)
-  /// An outside call was performed after its result was recorded.
+  /// An outside call was performed after its result was stored.
   PerformedAfterResult(call: LineId)
   /// The end differs from that of the run of the same script in order.
   NotAsInOrder(in_order: String, simulated: String)

@@ -134,8 +134,7 @@ pub type Backend {
     query: fn(Name, Partition, fn(Dynamic) -> Dynamic) ->
       Result(Dynamic, Failure),
     /// What a partition of a context recorded under an id, as committed,
-    /// outside any turn: how a call whose result already applied is not
-    /// performed again.
+    /// outside any turn: for the reconciliation and for roots.
     ///
     /// Postgres: `SELECT ... FROM records WHERE (context, partition, id) =
     /// ($1, $2, $3)`.
@@ -192,7 +191,7 @@ pub type Backend {
     advance: fn(Name, LineId) -> Result(Bool, Failure),
     /// Whether the line is the head recorded at its reader's place, and
     /// offered at `now`: what a call is checked against before it is
-    /// performed.
+    /// performed, outside any turn.
     offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
@@ -232,9 +231,9 @@ pub type Backend {
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the
-    /// timer's instance, as a `Spend` change does), write the answer owed, if the
-    /// line is an ask, and record its track, which says who skipped it and
-    /// why. All are written or none.
+    /// timer's instance, as a `Spend` change does), write the answer owed,
+    /// if the line is an ask or a call, and record its track, which says
+    /// who skipped it and why. All are written or none.
     ///
     /// Postgres: `BEGIN; INSERT INTO places ... ON CONFLICT DO UPDATE ...`
     /// (or `UPDATE timers SET status = 'fired' ...`)`; with an answer owed,
@@ -409,9 +408,10 @@ pub type Claim {
   Claim(holder: String, now: Timestamp, until: Timestamp)
 }
 
-/// The answer a reader owes an ask it passes over: `line`, written in the
-/// outbox of the reader's `partition` the ask addressed, under that
-/// partition's lock, naming the ask's `root`.
+/// The answer a reader owes an ask or a call it passes over: `line`,
+/// written in the outbox of the reader's `partition` the ask addressed (of
+/// a call, the partition that called), under that partition's lock,
+/// naming the `root` of what it answers.
 pub type Owed {
   Owed(partition: Partition, line: Line, root: Root)
 }
@@ -427,8 +427,7 @@ pub type Source {
   /// Sent directly, with its origin as the plan's codec wrote it: it is
   /// its own root.
   Direct(origin: String)
-  /// Came of the direct command at `root`: a delivery, a firing or a
-  /// result.
+  /// Came of the direct command at `root`: a delivery or a firing.
   Derived(root: Root)
 }
 
@@ -478,10 +477,12 @@ pub type Message {
   /// The same, with an answer owed back to the line's partition.
   Ask(to: Name, version: Int, partition: Partition, body: String)
   /// The answer to the ask written as the line `ask`, for the partition
-  /// that asked: the answer (`Ok`) or the refusal (`Error`), as the asked
-  /// inbox's codecs wrote them.
+  /// that asked, as the asked inbox's codecs wrote it; or the result of
+  /// the call written as the line `ask`, stored in the partition that
+  /// called: the outside's output answered, its uncertainty refused.
   Answer(ask: LineId, came: Reply(String, String))
-  /// A call of the outside system `outside`.
+  /// A call of the outside system `outside`: an ask whose receiver is the
+  /// world, read by the context that called.
   Call(outside: String, body: String)
 }
 
@@ -495,15 +496,6 @@ pub fn reads(reading: Reading, message: Message) -> Bool {
       kinds_contain(reading.kinds, kind, version)
     Error(Nil), Call(..) -> reading.source == reading.reader
     Error(Nil), _ -> False
-  }
-}
-
-/// The work of a line its reader reads: performing it, if it is a call;
-/// delivering it otherwise.
-pub fn work_of(reader: Name, line: Stored) -> Work {
-  case line.message {
-    Call(..) -> work.Call(line.id)
-    _ -> work.Deliver(reader, line.id)
   }
 }
 

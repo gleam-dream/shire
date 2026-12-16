@@ -12,7 +12,7 @@ import canton/backend.{type Backend, Backend}
 import canton/contract
 import canton/memory
 import canton/system.{type System, Retrying, Settled, Stale}
-import canton/work.{type Work, Call, Deliver, LineId, Track}
+import canton/work.{type Work, Deliver, LineId, Track}
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -330,14 +330,20 @@ pub fn two_copies_performing_one_call_at_once_apply_its_result_once_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let work = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let work =
+    Deliver(
+      contract.name("notices"),
+      LineId(contract.name("notices"), contract.partition("n1"), 1),
+    )
   assert listing.pending(one) == [work]
   // Copy one is held inside the mailer; copy two, finding no result
-  // recorded, calls the mailer too, and its result applies; copy one's
+  // stored, calls the mailer too, and its result is stored; copy one's
   // result finds the call passed, and is dropped.
   assert race(one, two, work, performing) == #(Stale, Settled)
-  // The mailer was called twice; the result applied once, the second's.
+  // The mailer was called twice; one result was stored, the second's, and
+  // it applies once.
   assert count_of(calls) == 2
+  assert listing.settle(one) == 1
   assert system.read(notices, contract.partition("n1"))
     == Ok(notices.Sent("receipt-2:hi"))
   assert listing.pending(one) == []

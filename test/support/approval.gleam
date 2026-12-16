@@ -227,7 +227,7 @@ pub fn definition(
     answer: canton.no_answer,
     hears: [
       canton.on_result(model(), fn(partition, _subject, came) {
-        Modelled(contract.partition_text(partition), came)
+        Modelled(contract.partition_text(partition), result_of(came))
       }),
     ],
   )
@@ -243,5 +243,18 @@ pub fn model_says(
     "unsure" -> Error(Uncertain("no reply"))
     "fine" -> Ok("approve")
     other -> Ok("doubt:" <> int.to_string(string.length(other)))
+  }
+}
+
+/// A call's result as these rules read it: a person's skip of the call
+/// leaves its outcome unknown.
+fn result_of(
+  came: contract.Reply(output, contract.Uncertain),
+) -> Result(output, contract.Uncertain) {
+  case came {
+    contract.Answered(output) -> Ok(output)
+    contract.Refused(uncertain) -> Error(uncertain)
+    contract.PassedOver(by:, because:) ->
+      Error(contract.Uncertain("passed over by " <> by <> ": " <> because))
   }
 }

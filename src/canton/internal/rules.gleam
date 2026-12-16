@@ -5,7 +5,6 @@
 
 import canton/contract.{
   type Codec, type DecodeError, type Name, type Partition, type Reply,
-  type Uncertain,
 }
 import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
@@ -65,10 +64,11 @@ pub type Hearing(command) {
     as_command: fn(Partition, String, Reply(String, String)) ->
       Result(command, DecodeError),
   )
-  /// The result of a call of the outside system `outside`.
+  /// The result of a call of the outside system `outside`: its output
+  /// answered, its uncertainty refused, as written.
   OnResult(
     outside: String,
-    as_command: fn(Partition, String, Result(String, Uncertain)) ->
+    as_command: fn(Partition, String, Reply(String, String)) ->
       Result(command, DecodeError),
   )
 }

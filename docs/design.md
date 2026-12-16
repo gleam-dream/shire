@@ -88,7 +88,7 @@ pub fn inbox(of: Name, version: Int, commands: Codec(command),
 pub fn answering(inbox: Inbox(command, Nil, refusal), with: Codec(answer)) -> Inbox(command, answer, refusal)
 pub fn refusing(inbox: Inbox(command, answer, Nil), with: Codec(refusal)) -> Inbox(command, answer, refusal)
 
-/// What an asker hears back.
+/// What an asker hears back, and a caller of an outside.
 pub type Reply(answer, refusal) {
   Answered(answer)  Refused(refusal)  PassedOver(by: String, because: String)
 }
@@ -120,6 +120,9 @@ pub fn outside_output(outside) -> Codec(output)
   codec of a run from its state's and its command's.
 - An id a caller gives and an id the library derives for a delivery or a
   timer are different constructors of `Id`: they cannot collide.
+- A call's result is heard as a `Reply(output, Uncertain)`: the outside's
+  output `Answered`, its uncertainty `Refused`, and a person's skip of the
+  call `PassedOver`, as for an ask.
 
 ## 3. Storage
 
@@ -173,9 +176,10 @@ pub fn on_answer(
   to: Inbox(other, answer, refusal),
   as_command: fn(Partition, other, Reply(answer, refusal)) -> command,
 ) -> Hearing(command)
+/// The result of a call of `outside`, heard as an answer is.
 pub fn on_result(
   outside: Outside(input, output),
-  as_command: fn(Partition, input, Result(output, Uncertain)) -> command,
+  as_command: fn(Partition, input, Reply(output, Uncertain)) -> command,
 ) -> Hearing(command)
 ```
 
@@ -214,7 +218,9 @@ from how the command arrived: from a direct caller or an ask, it is owed,
 recorded and sent; from a fact, a tell, an answer, a result or a timer,
 nobody is owed it, nothing is written, and the work is parked for a
 person. A retry of that work decides again against the state it then
-finds.
+finds. A result is stored before it is delivered (section 5), so a retry
+delivers the same result again: refusing a result never performs the
+call again.
 
 ## 5. A system
 
@@ -223,8 +229,8 @@ finds.
 /// A plan whose direct commands are sent with an origin written with `origins`.
 pub fn plan(origins: Codec(origin)) -> Plan(origin)
 pub fn add(plan: Plan(o), definition: Definition(s, c, a, r)) -> #(Plan(o), Handle(s, c, a, r))
-/// Who performs an outside call. The id is the call's own, for the
-/// outside's idempotency.
+/// Who performs an outside call. The id is the call's own, the same on
+/// every performance, for the outside's idempotency.
 pub fn performs(plan: Plan(o), outside: Outside(input, output),
   with: fn(Id, input) -> Result(output, Uncertain)) -> Plan(o)
 pub fn edges(plan: Plan(o)) -> List(Edge)
@@ -284,10 +290,10 @@ known), never a crash of the caller or of its driver.
 - **Origins.** Every direct command is sent with a typed origin (who sent
   it and why), declared once per system with its codec. The origin is
   recorded with the command's record in the same commit. Every record of
-  a delivery, a firing or a result, every line and every arming names the
-  direct command it came of (its root); `root` answers, for any of them,
-  which direct command, by whom and why, is at the root. Deliveries,
-  firings and results carry no origin of their own. Sending an id again
+  a delivery or a firing, every line and every arming names the direct
+  command it came of (its root); `root` answers, for any of them, which
+  direct command, by whom and why, is at the root. Deliveries and firings
+  carry no origin of their own. Sending an id again
   answers from its record, whatever origin the repeat carries.
 - **Addressing.** A turn tells or asks only an inbox the system has, at its
   version: otherwise the sender's turn is `Crashed`, naming the target,
@@ -321,16 +327,28 @@ known), never a crash of the caller or of its driver.
   reader never made is parked at once. A person's skip of a parked ask
   answers its asker that it was passed over (by whom, why), in the same
   transaction as the skip; the asker hears `PassedOver`.
-- An outside call is performed outside any transaction, then its result is
-  delivered as a command to the partition that called. It may be performed
-  more than once; the first result committed stands, and applies once.
+- An outside call is an ask whose receiver is the world. The calling
+  context reads its own call as a receiver reads an ask: it performs the
+  call outside any transaction, then stores the result as the call's
+  answer, a line of the partition that called, in a commit of its own
+  under the call's id, which moves its place past the call. The result
+  then reaches that partition by the path an answer takes, and parks, is
+  retried and is skipped as an answer is. A call whose result is stored
+  is never performed again: a retry delivers the stored result. A
+  person's skip of a parked call writes its result as `PassedOver`, in
+  one transaction, as for an ask.
+- What remains: a crash after the outside performed a call and before its
+  result was stored performs it again, under the same id, so an outside
+  must take a repeated id as the same call. A store commit whose answer
+  was lost is `Unknown`, as any turn's: if it was written the call is no
+  longer offered, and if not it is performed again.
 - A timer instance is its partition, its command and a generation that
   rises on every arming. A firing runs only if its instance is still the
   armed one, checked under the partition's lock. The firing's turn spends
   its instance in its own commit, so `armed` lists exactly the timers that
   will fire: a timer whose firing committed is not armed, whatever
   bookkeeping is still to be written.
-- One rule decides what becomes of any delivery, timer or result:
+- One rule decides what becomes of any delivery or timer:
 
   | Answer                                           | Owed an answer | Becomes                                    |
   | ------------------------------------------------ | -------------- | ------------------------------------------ |
@@ -341,7 +359,8 @@ known), never a crash of the caller or of its driver.
   | `NotWritten(Deferred \| Crashed \| Undecodable)` | any            | counted; parked at `max_attempts`          |
 
 - A person's skip moves the place (or spends the timer), writes the answer
-  owed to an asker, and records who and why, in one transaction.
+  owed to an asker or the result owed to a caller, and records who and
+  why, in one transaction.
 - A track is written only while its work waits at its place: a copy whose
   turn failed never undoes a skip, a delivery or a firing that another
   made meanwhile.
@@ -368,11 +387,13 @@ known), never a crash of the caller or of its driver.
 The reconciliation reads only. Its `Report` holds the violations and,
 apart from them, what is parked, skipped or still being tried: work with a
 person is not a violation. A `Violation` names exactly what and where: a
-line lost; a result lost; an ask unanswered, or answered twice; an answer
-without its ask; a timer overdue past the grace, or spent without having
-fired; a skip that did not pass; a line nobody reads; a state that does
-not load; a broken business invariant. A skipped ask counts as delivered,
-and an answer a person skipped at its asker counts as having its ask. An
+line lost; an ask unanswered, or answered twice; an answer without its
+ask; a timer overdue past the grace, or spent without having fired; a skip
+that did not pass; a line nobody reads; a state that does not load; a
+broken business invariant. A call is checked as an ask whose receiver is
+the partition that called, and its result as the answer. A skipped ask
+counts as delivered, and an answer a person skipped at its asker counts as
+having its ask. An
 `Invariant` is a named check over a `View`: a read of every partition of
 a context a committed turn wrote, as it is when looked at.
 
@@ -508,5 +529,3 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
    before anything of it reached the database is tried again on another
    checkout, a millisecond later, at most three times in all. Each time
    the server closes a connection, the pool keeps one more dead one.
-5. A refused result of an outside call, parked and retried, performs the
-   call again under the same call id: its refusal wrote no record.

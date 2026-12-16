@@ -11,7 +11,7 @@
 
 import canton/contract.{
   type Inbox, type Name, type Outside, type Partition, type Reply, type Topic,
-  type Uncertain,
+  type Uncertain, Uncertain,
 }
 import canton/internal/effect
 import canton/internal/rules
@@ -339,17 +339,19 @@ pub fn on_answer(
   )
 }
 
-/// The result of a call of `outside`, as this context's own command: the
-/// partition that called, what it called with, and what came back, an
-/// output or the outside's uncertainty, which the rules decide the meaning
-/// of. The command must belong to the partition that called, and runs
-/// there under the call's id; it is not refusable: a refusal of it is
-/// parked for a person. Declaring it is what lets this context call
-/// `outside`, and a system starts only if someone performs it
+/// The result of a call of `outside`, as this context's own command, heard
+/// as the answer to an ask is: the partition that called, what it called
+/// with, and what came back: the output (`Answered`), the outside's
+/// uncertainty (`Refused`), which the rules decide the meaning of, or that
+/// a person passed the call over (`PassedOver`). The result is stored
+/// before it is delivered, so a refusal of it parks for a person, and a
+/// retry delivers the same result without calling again. The command must
+/// belong to the partition that called. Declaring it is what lets this
+/// context call `outside`, and a system starts only if someone performs it
 /// (`system.performs`).
 pub fn on_result(
   outside: Outside(input, output),
-  as_command: fn(Partition, input, Result(output, Uncertain)) -> command,
+  as_command: fn(Partition, input, Reply(output, Uncertain)) -> command,
 ) -> Hearing(command) {
   Hearing(
     rules.OnResult(
@@ -357,9 +359,12 @@ pub fn on_result(
       as_command: fn(partition, input, came) {
         use input <- result.try(contract.outside_input(outside).decode(input))
         use came <- result.map(case came {
-          Ok(output) ->
-            contract.outside_output(outside).decode(output) |> result.map(Ok)
-          Error(uncertain) -> Ok(Error(uncertain))
+          contract.Answered(output) ->
+            contract.outside_output(outside).decode(output)
+            |> result.map(contract.Answered)
+          contract.Refused(reason) -> Ok(contract.Refused(Uncertain(reason)))
+          contract.PassedOver(by:, because:) ->
+            Ok(contract.PassedOver(by:, because:))
         })
         as_command(partition, input, came)
       },

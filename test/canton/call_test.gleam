@@ -1,16 +1,18 @@
-//// Outside calls: offered as work, performed outside any turn with the
-//// call's own id, and their result delivered as a command of the partition
-//// that called.
+//// Outside calls: an ask whose receiver is the world. Offered as work to
+//// the context that called, performed outside any turn with the call's own
+//// id, their result stored as the call's answer, and then delivered as an
+//// answer is, as a command of the partition that called.
 
 import canton.{Applied, Crashed, NotWritten}
-import canton/backend.{type Backend, Backend, TurnCrashed}
+import canton/backend.{type Backend}
 import canton/contract.{type Id, Uncertain}
 import canton/memory
+import canton/simulation.{LoseCommit, LoseReply}
 import canton/system.{
   type Context, type System, NoPerformer, Parked, PerformedTwice, Retrying,
   Settled, Stale,
 }
-import canton/work.{type Work, Call, LineId}
+import canton/work.{type Work, Deliver, LineId}
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option
@@ -123,7 +125,15 @@ fn send(world: World, notice: String, text: String) -> Nil {
 
 /// The call the notice `notice` wrote.
 fn call(notice: String) -> Work {
-  Call(LineId(contract.name("notices"), contract.partition(notice), 1))
+  line(notice, 1)
+}
+
+/// The delivery of the `seq`th line of the notice `notice` to the notices.
+fn line(notice: String, seq: Int) -> Work {
+  Deliver(
+    contract.name("notices"),
+    LineId(contract.name("notices"), contract.partition(notice), seq),
+  )
 }
 
 fn notice(world: World, notice: String) -> notices.State {
@@ -148,11 +158,16 @@ pub fn a_call_is_performed_and_its_result_delivered_test() {
   send(world, "n1", "hello")
   assert listing.pending(world.system) == [call("n1")]
   assert listing.perform(world.system, call("n1")) == Settled
-  assert notice(world, "n1") == notices.Sent("receipt:hello")
-  // Performed once, with the call's own id.
+  // Performed once, with the call's own id, and its result stored as the
+  // call's answer, the notice's next line: delivered as an answer is.
   assert called(world.calls) == [#(system.id_of(call("n1")), "hello")]
+  assert notice(world, "n1") == notices.Sending("hello")
+  assert listing.pending(world.system) == [line("n1", 2)]
+  assert listing.perform(world.system, line("n1", 2)) == Settled
+  assert notice(world, "n1") == notices.Sent("receipt:hello")
   assert listing.pending(world.system) == []
   assert listing.perform(world.system, call("n1")) == Stale
+  assert listing.perform(world.system, line("n1", 2)) == Stale
   assert called(world.calls) == []
 }
 
@@ -161,6 +176,7 @@ pub fn an_uncertain_result_reaches_the_rules_test() {
   let world = world(rig)
   send(world, "n2", "unsure")
   assert listing.perform(world.system, call("n2")) == Settled
+  assert listing.perform(world.system, line("n2", 2)) == Settled
   assert notice(world, "n2") == notices.Unsure("no reply")
   // An uncertain result is a result: the library does not call again.
   assert list.length(called(world.calls)) == 1
@@ -183,12 +199,20 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
   let assert [system.ParkedWork(work: parked, tries: 2, ..)] =
     listing.parked(world.system)
   assert parked == call("n3")
-  // Skipped by a person, the call is passed over: the notice's next call
-  // is not held behind it, and it is never performed.
+  // Skipped by a person, the call is passed over, as an ask is: its result
+  // is written as passed over, with who and why, and delivered to the
+  // notice; the call is never performed.
   assert system.skip(world.system, call("n3"), by: "ana", because: "a test")
     == Ok(Nil)
+  assert listing.pending(world.system) == [line("n3", 2)]
+  assert listing.perform(world.system, line("n3", 2)) == Settled
+  assert notice(world, "n3") == notices.Dropped("ana", "a test")
   assert listing.pending(world.system) == []
   assert called(world.calls) == []
+  let assert [
+    system.SkippedWork(work: skipped, by: "ana", because: "a test", ..),
+  ] = listing.skipped(world.system)
+  assert skipped == call("n3")
   assert system.send(
       world.notices,
       contract.id("again-n3"),
@@ -196,52 +220,42 @@ pub fn a_performer_that_crashes_is_tried_again_and_parks_test() {
       notices.Send("n3", "hello"),
     )
     == Applied(Nil)
-  let again =
-    Call(LineId(contract.name("notices"), contract.partition("n3"), 2))
+  let again = line("n3", 3)
   assert listing.pending(world.system) == [again]
   assert listing.perform(world.system, again) == Settled
+  assert listing.perform(world.system, line("n3", 4)) == Settled
   assert notice(world, "n3") == notices.Sent("receipt:hello")
 }
 
-pub fn a_call_performed_twice_applies_its_result_once_test() {
+pub fn a_crash_before_the_result_is_stored_calls_again_under_the_same_id_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world, "n4", "hello")
-  // The result's turn does not commit: the call is performed again, at
-  // least once more, always with the same id.
-  let crashing =
-    with(world, fn(backend) {
-      Backend(..backend, turn: fn(name, partition, entry, work) {
-        case name == contract.name("notices") {
-          True -> Error(TurnCrashed("the notices crashed"))
-          False -> backend.turn(name, partition, entry, work)
-        }
-      })
-    })
-  let assert Retrying(work.NotWritten(Crashed(_)), at:) =
-    listing.perform(crashing.system, call("n4"))
+  let #(backend, hand) = simulation.faulty(world.backend)
+  let lossy = with(world, fn(_) { backend })
+  // Performed, and the commit that stores its result lost: nothing was
+  // stored, so the call is performed again, under the same id.
+  simulation.inject(hand, [LoseCommit])
+  let assert Retrying(work.Unknown(_), at:) =
+    listing.perform(lossy.system, call("n4"))
   memory.set(world.clock, to: at)
-  // The result's turn commits, and its reply is lost.
-  let lost =
-    with(world, fn(backend) {
-      Backend(..backend, turn: fn(name, partition, entry, work) {
-        case backend.turn(name, partition, entry, work) {
-          Ok(_) ->
-            Error(backend.OutcomeUnknown(canton.CommitUnanswered("lost")))
-          Error(failure) -> Error(failure)
-        }
-      })
-    })
+  // Performed again, and the commit stored, its reply lost.
+  simulation.inject(hand, [LoseReply])
   let assert Retrying(work.Unknown(_), _) =
-    listing.perform(lost.system, call("n4"))
+    listing.perform(lossy.system, call("n4"))
+  assert simulation.injected(hand) == [LoseCommit, LoseReply]
+  simulation.close(hand)
   let id = system.id_of(call("n4"))
   assert called(world.calls) == [#(id, "hello"), #(id, "hello")]
-  // Its result committed with its place moved: the call is not performed
-  // again.
+  // Its result is stored with its place moved: the call is not performed
+  // again, and its result is delivered once.
   assert listing.perform(world.system, call("n4")) == Stale
   assert called(world.calls) == []
+  assert listing.pending(world.system) == [line("n4", 2)]
+  assert listing.perform(world.system, line("n4", 2)) == Settled
   assert notice(world, "n4") == notices.Sent("receipt:hello")
-  assert recorded(world, "n4") == 2
+  // The send, the result stored, the result delivered.
+  assert recorded(world, "n4") == 3
 }
 
 pub fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem_test() {
@@ -292,4 +306,39 @@ pub fn calling_an_outside_without_hearing_its_result_writes_nothing_test() {
       partition: contract.partition("n1"),
     )
     == Ok(memory.Snapshot([], [], []))
+}
+
+/// Perform what is pending until nothing is.
+fn drain(world: World) -> Nil {
+  case listing.pending(world.system) {
+    [] -> Nil
+    pending -> {
+      list.each(pending, fn(work) { system.perform(world.system, work) })
+      drain(world)
+    }
+  }
+}
+
+pub fn a_refused_result_is_retried_without_calling_again_test() {
+  use rig <- rig.each()
+  let world = world(rig)
+  send(world, "n6", "hold")
+  drain(world)
+  let assert [system.ParkedWork(work: parked, why: work.Refused("held"), ..)] =
+    listing.parked(world.system)
+  assert system.send(
+      world.notices,
+      contract.id("release-n6"),
+      origin.a_test(),
+      notices.Release("n6"),
+    )
+    == Applied(Nil)
+  assert system.retry(world.system, parked) == Ok(Nil)
+  drain(world)
+  assert notice(world, "n6") == notices.Sent("receipt:hold")
+  assert listing.parked(world.system) == []
+  // Performed once: the retry delivered the result as stored, and did not
+  // call the mailer again. The parked work was the result's delivery.
+  assert parked == line("n6", 2)
+  assert called(world.calls) == [#(system.id_of(call("n6")), "hold")]
 }

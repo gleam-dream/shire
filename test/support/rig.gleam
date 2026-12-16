@@ -11,7 +11,7 @@ import canton/contract.{
 import canton/memory
 import canton/postgres
 import canton/storage.{type Storage}
-import canton/work.{type Work, Call, Deliver, Fire}
+import canton/work.{type Work, Deliver, Fire}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
 import gleam/int
@@ -346,7 +346,6 @@ fn current(backend: Backend) -> Backend {
 fn owner(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
-    Call(call) -> call.of
     Fire(timer) -> timer.of
   }
 }

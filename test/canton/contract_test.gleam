@@ -90,7 +90,8 @@ pub fn an_id_is_read_back_from_its_key_test() {
       partition: contract.partition("t:1"),
       seq: 12,
     ),
-    contract.call_id(
+    contract.delivery_id(
+      reader: contract.name("é"),
       of: contract.name("é"),
       partition: contract.partition(""),
       seq: 3,

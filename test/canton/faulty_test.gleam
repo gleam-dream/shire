@@ -11,7 +11,7 @@ import canton/simulation.{
   LoseReply, Note, PerformTwice, RefuseTurn, Survey,
 }
 import canton/system.{type Context, type System, Settled}
-import canton/work.{Call, Deliver, LineId}
+import canton/work.{Deliver, LineId}
 import gleam/erlang/process
 import gleam/list
 import gleam/option
@@ -249,9 +249,14 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let call =
+    Deliver(
+      contract.name("notices"),
+      LineId(contract.name("notices"), contract.partition("n1"), 1),
+    )
   simulation.inject(world.faulty, [AnswerUncertain])
   assert listing.perform(world.system, call) == Settled
+  assert listing.settle(world.system) == 1
   assert mailed(world) == 1
   let assert Ok(notices.Unsure(_)) =
     system.read(world.notices, contract.partition("n1"))
@@ -262,9 +267,14 @@ pub fn an_outside_performed_twice_and_unsure_test() {
       notices.Send("n2", "hi"),
     )
     == Applied(Nil)
-  let call = Call(LineId(contract.name("notices"), contract.partition("n2"), 1))
+  let call =
+    Deliver(
+      contract.name("notices"),
+      LineId(contract.name("notices"), contract.partition("n2"), 1),
+    )
   simulation.inject(world.faulty, [PerformTwice])
   assert listing.perform(world.system, call) == Settled
+  assert listing.settle(world.system) == 1
   assert mailed(world) == 2
   assert system.read(world.notices, contract.partition("n2"))
     == Ok(notices.Sent("receipt:hi"))
@@ -280,7 +290,11 @@ pub fn an_outside_that_crashes_after_performing_is_performed_again_test() {
       notices.Send("n1", "hi"),
     )
     == Applied(Nil)
-  let call = Call(LineId(contract.name("notices"), contract.partition("n1"), 1))
+  let call =
+    Deliver(
+      contract.name("notices"),
+      LineId(contract.name("notices"), contract.partition("n1"), 1),
+    )
   simulation.inject(world.faulty, [CrashAfterPerforming])
   let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
     listing.perform(world.system, call)

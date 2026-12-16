@@ -20,13 +20,11 @@ pub type Root {
 pub type Work {
   /// Deliver the outbox line `line` to the context `reader`, which reads
   /// it: a fact it hears, or a line addressed to it. Each context keeps its
-  /// own place in each source partition, and reads its lines in order.
+  /// own place in each source partition, and reads its lines in order. A
+  /// context also reads its own calls of outside systems, as the receiver
+  /// of an ask: delivering a call performs it and stores its result as the
+  /// call's answer, a line the calling partition then reads.
   Deliver(reader: Name, line: LineId)
-  /// Make the call of an outside system written as the line `call`, and
-  /// deliver its result to the partition that called. The calling context
-  /// reads its own calls, in its partition's order, like the lines
-  /// addressed to it.
-  Call(call: LineId)
   /// Fire the timer `timer` in its partition.
   Fire(timer: TimerId)
 }

@@ -712,11 +712,24 @@ pub fn definition(
         option.Some(HoldEnded(ended.order, PaymentPart, ended.why))
       }),
       canton.on_result(outside.model(), fn(partition, _asked, came) {
-        Recommended(contract.partition_text(partition), came)
+        Recommended(contract.partition_text(partition), result_of(came))
       }),
       canton.on_result(outside.issuer(), fn(partition, issue, came) {
-        IssueCame(contract.partition_text(partition), issue, came)
+        IssueCame(contract.partition_text(partition), issue, result_of(came))
       }),
     ],
   )
+}
+
+/// A call's result as these rules read it: a person's skip of the call
+/// leaves its outcome unknown.
+fn result_of(
+  came: contract.Reply(output, contract.Uncertain),
+) -> Result(output, contract.Uncertain) {
+  case came {
+    contract.Answered(output) -> Ok(output)
+    contract.Refused(uncertain) -> Error(uncertain)
+    contract.PassedOver(by:, because:) ->
+      Error(contract.Uncertain("passed over by " <> by <> ": " <> because))
+  }
 }

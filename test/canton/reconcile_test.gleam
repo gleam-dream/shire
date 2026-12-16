@@ -219,14 +219,14 @@ pub fn a_line_passed_without_its_turn_is_lost_test() {
   )
 }
 
-pub fn a_call_passed_without_its_result_is_lost_test() {
+pub fn a_call_passed_without_its_result_stored_is_lost_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world.notices, "n1", notices.Send("n1", "hello"))
   let call = line("notices", "n1", 1)
   let _ = listing.pending(world.system)
   let assert Ok(True) = world.backend.advance(contract.name("notices"), call)
-  assert violations(world) == [system.ResultLost(call)]
+  assert violations(world) == [system.LineLost(contract.name("notices"), call)]
 }
 
 pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {

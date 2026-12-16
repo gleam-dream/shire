@@ -514,8 +514,9 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
     }),
   )
   |> simulation.expect_parked(fn(parked) {
+    // A call of the model, or its result: a line its own context reads.
     case parked.work {
-      work.Call(_) -> True
+      work.Deliver(reader, line) -> reader == line.of
       _ -> False
     }
   })

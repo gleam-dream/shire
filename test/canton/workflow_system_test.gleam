@@ -10,7 +10,7 @@ import canton/backend.{type Timer, Armed, Disarmed}
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Settled, Stale}
-import canton/work.{type Work, Call, Fire}
+import canton/work.{type Work, Deliver, Fire}
 import canton/workflow.{type Run, Ended, Run, Waiting}
 import gleam/list
 import gleam/time/duration.{type Duration}
@@ -211,9 +211,10 @@ fn is_fire(work: Work) -> Bool {
   }
 }
 
+/// A call, or its result: a line its own context reads.
 fn is_call(work: Work) -> Bool {
   case work {
-    Call(_) -> True
+    Deliver(reader, line) -> reader == line.of
     _ -> False
   }
 }

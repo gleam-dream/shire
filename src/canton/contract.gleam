@@ -56,10 +56,6 @@ pub opaque type Id {
   /// The id of the delivery of the `seq`th line of `partition` of `of` to
   /// the context `reader`.
   Delivery(reader: Name, of: Name, partition: Partition, seq: Int)
-  /// The id of the `seq`th line of `partition` of `of`, a call of an
-  /// outside system: what its performer is given, and what the turn of its
-  /// result runs under.
-  Calling(of: Name, partition: Partition, seq: Int)
   /// The id of the firing of an instance of a timer: the `generation`th
   /// arming of the timer of `command` in `partition` of `of`.
   Firing(of: Name, partition: Partition, command: String, generation: Int)
@@ -79,11 +75,6 @@ pub fn id_key(id: Id) -> String {
     Delivery(reader:, of:, partition:, seq:) ->
       "canton:delivery:"
       <> field(reader.text)
-      <> field(of.text)
-      <> field(partition.key)
-      <> int.to_string(seq)
-    Calling(of:, partition:, seq:) ->
-      "canton:call:"
       <> field(of.text)
       <> field(partition.key)
       <> int.to_string(seq)
@@ -108,12 +99,6 @@ pub fn id_from_key(key: String) -> Result(Id, Nil) {
       use #(partition, rest) <- result.try(take_field(rest))
       use seq <- result.map(int.parse(rest))
       Delivery(Name(reader), Name(of), Partition(partition), seq)
-    }
-    "canton:call:" <> rest -> {
-      use #(of, rest) <- result.try(take_field(rest))
-      use #(partition, rest) <- result.try(take_field(rest))
-      use seq <- result.map(int.parse(rest))
-      Calling(Name(of), Partition(partition), seq)
     }
     "canton:firing:" <> rest -> {
       use #(of, rest) <- result.try(take_field(rest))
@@ -163,16 +148,6 @@ pub fn delivery_id(
   seq seq: Int,
 ) -> Id {
   Delivery(reader:, of:, partition:, seq:)
-}
-
-/// Internal: the id of a call of an outside system.
-@internal
-pub fn call_id(
-  of of: Name,
-  partition partition: Partition,
-  seq seq: Int,
-) -> Id {
-  Calling(of:, partition:, seq:)
 }
 
 /// Internal: the id of the firing of an instance of a timer.
@@ -301,13 +276,15 @@ pub fn inbox_refusals(
 
 /// What an asker hears back from an ask: the receiver's answer, its
 /// refusal, or that a person passed the ask over, who and why, so the
-/// receiver never decided it.
+/// receiver never decided it. A caller of an outside hears the same of its
+/// call (`Reply(output, Uncertain)`): the outside's output, its
+/// uncertainty, or that a person passed the call over.
 pub type Reply(answer, refusal) {
-  /// The receiver accepted it, with this answer.
+  /// The receiver accepted it, with this answer; or the outside's output.
   Answered(answer: answer)
-  /// The receiver refused it.
+  /// The receiver refused it; or the outside did not say for certain.
   Refused(refusal: refusal)
-  /// A person skipped the ask where it was parked at the receiver.
+  /// A person skipped the ask or the call where it was parked.
   PassedOver(by: String, because: String)
 }
 

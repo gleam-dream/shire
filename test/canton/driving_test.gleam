@@ -72,7 +72,6 @@ fn pending(system: System(Origin), at_most: Int) -> List(Work) {
 fn reader(work: Work) -> String {
   case work {
     Deliver(reader, _) -> contract.name_text(reader)
-    work.Call(call) -> contract.name_text(call.of)
     Fire(timer) -> contract.name_text(timer.of)
   }
 }

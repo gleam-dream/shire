@@ -168,8 +168,21 @@ pub fn definition(
         option.Some(Tell(fact.order, fact.customer))
       }),
       canton.on_result(outside.provider(), fn(partition, notice, came) {
-        Came(contract.partition_text(partition), notice, came)
+        Came(contract.partition_text(partition), notice, result_of(came))
       }),
     ],
   )
+}
+
+/// A call's result as these rules read it: a person's skip of the call
+/// leaves its outcome unknown.
+fn result_of(
+  came: contract.Reply(output, contract.Uncertain),
+) -> Result(output, contract.Uncertain) {
+  case came {
+    contract.Answered(output) -> Ok(output)
+    contract.Refused(uncertain) -> Error(uncertain)
+    contract.PassedOver(by:, because:) ->
+      Error(contract.Uncertain("passed over by " <> by <> ": " <> because))
+  }
 }

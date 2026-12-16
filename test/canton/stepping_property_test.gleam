@@ -359,5 +359,9 @@ pub fn any_order_with_duplicates_ends_as_the_in_order_run_test() {
   })
   assert list.contains(notices, Ok(notices.Sent("receipt:hello")))
   assert list.contains(notices, Ok(notices.Unsure("no reply")))
-  assert list.any(parked, string.starts_with(_, "Call("))
+  // A call, or its result: a line its own context reads.
+  assert list.any(parked, string.starts_with(
+    _,
+    "Deliver(Name(\"notices\"), LineId(Name(\"notices\")",
+  ))
 }

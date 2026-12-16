@@ -630,7 +630,6 @@ pub fn parked(app: App, at: String) -> List(system.ParkedWork(String)) {
 pub fn reader(work: work.Work) -> contract.Name {
   case work {
     work.Deliver(reader, _) -> reader
-    work.Call(call) -> call.of
     work.Fire(timer) -> timer.of
   }
 }
