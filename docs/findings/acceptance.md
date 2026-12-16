@@ -160,6 +160,9 @@ says so. The ten that cost the most come first.
    key (`order#attempt`) and the try number in the input, and match the
    result on both to tell a stale try's answer from the current one.
    `call` could take a key, and `on_result` could say which try answered.
+   Later (calls performed at most once, below): this is now the only way
+   to repeat a call. The library performs each call id at most once, and
+   the flow's tries under one key are exactly the rules' own retries.
 6. **No decision point.** The model's recommendation, the policy, the
    person, the lapse, the record of what was decided: all are hand-written
    states of the order (`Deciding`, `Approving`), and "what was decided"
@@ -327,7 +330,9 @@ faults can reach:
 
 No order was left in flight, with the issuer uncertain, or with a refused
 issue: uncertain answers (injected under `outside`) were all settled by the
-order's own tries under its key or by the person's "ask again". Before the
+order's own tries under its key or by the person's "ask again". (Later:
+the fault that performed a call twice is gone, since a call is performed
+at most once; performing one twice now fails the run as `CalledTwice`.) Before the
 holds were lengthened, 4,000 seeds also passed, with nearly every order
 lapsed; that run says little, and is why the hold length matters.
 
@@ -988,3 +993,52 @@ Chaos with the driver after both changes, seeds 1 to 6: 43, 41, 52, 46,
 reconciled with no violation, nothing parked, nothing answered applied
 missing and nothing answered not written present, and every `Unknown`
 asked again was applied once.
+
+## Calls performed at most once
+
+Before this change a call was performed again whenever what performed it
+crashed, or a copy died after performing and before its result was
+stored, or a claim lapsed while the call was out: always under the same
+id, and the outside had to take a repeated id as the same call. Now each
+call id is performed at most once, and every outside declares its
+patience.
+
+A copy reads a call's input, then begins the call: one write on the
+reading context's place, which claims the call until the patience lapses
+and marks it begun. Only once that write is known committed is the
+performer invoked. Mark and claim are one column on the place (`begun`,
+tables version 4) and one statement, which replaced the `offered` read
+the call took before: an outside call costs 6.04 round trips in the
+bench before and after. A crash of the performer, a lapsed patience, and
+a crash between the mark and the invocation all store `Refused(Uncertain
+(reason))`; a store failure while writing the mark invokes nothing; an
+answer that comes after another result was stored is `Dropped(came)`,
+counted by the driver.
+
+The tests, written first on both backends: a copy that stops after the
+outside performed, a lost reply of the result's commit, a call slower
+than a claim with a rival copy, a call past its patience with its late
+answer dropped, a crashing performer, a beginning whose commit is
+unknown or failed, the bound (the call's result is stored by the first
+look at or after its begin plus its patience, the time `next_wake`
+names), and rules that call again on an uncertain result, under a new
+id. With the mark taken out (every beginning answered as begun), 11 of
+321 tests fail, and the flow's simulation fails 23 of seeds 1 to 40 with
+`CalledTwice`. With it, all pass, as do seeds 1 to 2,000 of every
+scenario and of the flow (`FIRST=1 SEEDS=2000 gleam run -m
+flow_simulate`).
+
+The flow already stated its retries in its rules: an uncertain issue is
+asked again as a new call under the same issuer key, four times, then a
+person decides; an uncertain recommendation goes to a person. So the
+change cost it nothing but the patience of each outside.
+
+Chaos, seeds 1 to 6 (44, 41, 52, 46 and 46 faults in seeds 1 to 5):
+every seed reconciled with no violation, nothing parked, and every
+`Unknown` asked again was applied once. Seed 1 took 112 s to come to
+rest, not 4 to 5 s: a copy killed while it called the model holds the
+call for its patience (two minutes), as the bound says. Once, seed 4 did
+not come to rest within the run's three minutes and reconciled with one
+violation; its rerun, with the wait extended by the issuer's patience
+(five minutes), came to rest in 3.8 s with none. The violation was not
+kept, and the run did not repeat it.
