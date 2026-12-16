@@ -372,7 +372,10 @@ known), never a crash of the caller or of its driver.
   command it came of (its root); `root` answers, for any of them, which
   direct command, by whom and why, is at the root. Deliveries and firings
   carry no origin of their own. Sending an id again
-  answers from its record, whatever origin the repeat carries.
+  answers from its record, whatever origin the repeat carries. A signal's
+  turn runs under an id derived from the work it runs for: found recorded
+  by a turn of what it came of, it is done; found recorded by a direct
+  command, the id was taken by other content, a `Conflict`.
 - **Time.** A turn reads the backend's clock once, before it decides:
   that instant is what its guard is checked at (a timer due, a line
   offered) and what `decide` or `react` is given, and it is recorded with

@@ -107,7 +107,7 @@ Parked work waits for a person, and holds back only the later lines of its
 own partition, for its own reader.
 
 1. List it: `system.parked(system)`, or `system.parked_in(context)` for a
-   context's refusals in its own type. Each says why it parked and since
+   context's refusals of told commands in its own type. Each says why it parked and since
    when.
 2. Fix the cause: the receiver's code, its data, or what it waits for.
 3. Either `system.retry(system, work)` to try it again, or
@@ -116,7 +116,7 @@ own partition, for its own reader.
    skipped call its caller, that it was passed over.
 
 A call's result is stored before the calling context hears it, so
-retrying a refused result never calls the outside again. Neither does
+retrying a result the rules crashed on never calls the outside again. Neither does
 anything else: a begun call is never performed again (see Outside
 calls).
 
@@ -131,7 +131,8 @@ calls).
   read as they are.
 - That holds for every codec whose text another copy reads: commands,
   answers and refusals, facts, an outside's input and output, origins,
-  and the codecs of stored states and workflow runs.
+  the signals a context arms, and the codecs of stored states and workflow
+  runs.
 - Roll back only to a release whose codecs read every format already
   written.
 - A copy that meets a body it cannot read writes nothing and answers
@@ -140,18 +141,18 @@ calls).
   `max_attempts` it is parked for every copy. Readers first means no copy
   meets one. If one did, `system.retry` the parked work once every copy
   reads the format.
-- A codec may write an existing value anew. A command's record and a
-  timer are matched by the command's value, read back with the codec: a
-  command sent again under an older id answers from its record, and the
-  same command disarms or replaces a timer armed in an older format. A
-  copy that cannot read a recorded command or an armed timer a turn
-  needs answers `NotWritten(Undecodable)` for that turn and writes
-  nothing, as for any body.
+- A codec may write an existing value anew. A command's record is matched
+  by the command's value and a timer by its signal's, each read back with
+  its codec: a command sent again under an older id answers from its
+  record, and the same signal disarms or replaces a timer armed in an
+  older format. A copy that cannot read a recorded command or an armed
+  timer a turn needs answers `NotWritten(Undecodable)` for that turn and
+  writes nothing, as for any body.
 - The library's tables carry a version. A start refuses tables at another
   version; apply the migrations of the new release (`postgres.migrations`)
   with your migration tool before the new copies start. A version with no
-  step from the one installed (version 3, from 1 or 2) is installed in a
-  drained store.
+  step from the one installed (version 5, from any before it) is installed
+  in a drained store.
 
 ## Retention
 
