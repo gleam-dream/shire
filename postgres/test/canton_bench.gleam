@@ -8,8 +8,8 @@
 
 import canton.{Accept, Applied, Decider, Reaction}
 import canton/contract.{Codec, DecodeError}
-import canton/postgres
 import canton/system
+import canton_postgres as postgres
 import conformance/support/clerk
 import conformance/support/codecs
 import conformance/support/desk

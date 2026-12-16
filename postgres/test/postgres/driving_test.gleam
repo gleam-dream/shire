@@ -4,9 +4,9 @@
 
 import canton.{Applied}
 import canton/contract
-import canton/postgres
 import canton/system.{Settled}
 import canton/work.{Deliver, LineId}
+import canton_postgres as postgres
 import conformance/driving_test.{add, pending, started, t0}
 import conformance/support/origin
 import conformance/support/tabs

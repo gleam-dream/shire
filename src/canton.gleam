@@ -284,8 +284,7 @@ pub type NoCommand
 /// answer, so nothing can be sent, told or asked of it. It hears what
 /// `hears` declares, and takes each signal with `react`, as any context
 /// does; its name is `named`. A storage generic in its command type, as
-/// `canton/memory.storage` and `canton/postgres.document` are, keeps its
-/// state.
+/// `canton/memory.storage` is, keeps its state.
 pub fn listener(
   named name: Name,
   react react: fn(state, Timestamp, signal) -> Reaction(signal, change),

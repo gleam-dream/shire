@@ -25,9 +25,9 @@ import canton/backend
 import canton/contract.{type Name}
 import canton/driver
 import canton/memory
-import canton/postgres
 import canton/system.{type System}
 import canton/work
+import canton_postgres as postgres
 import conformance/flow/app
 import conformance/flow/state
 import conformance/support/codecs

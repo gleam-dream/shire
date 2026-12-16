@@ -1,8 +1,8 @@
 //// The storage check on an author's own SQL storage, of two tables.
 
 import canton/contract
-import canton/postgres
 import canton/testing.{StateDiffers}
+import canton_postgres as postgres
 import conformance/support/tabs.{Tab}
 import conformance/testing_test as conformance_testing
 import gleam/time/timestamp

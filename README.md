@@ -3,17 +3,20 @@
 canton (working name) is a small Gleam library that turns a business area into
 an isolated context: pure rules per partition that decide on its commands
 and react to its own signals, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
-as rows, workflows as state machines, and a reconciliation, on a Postgres
-backend or an in-memory twin used for deterministic simulation testing. It
-targets Erlang.
+as rows, workflows as state machines, and a reconciliation, on a backend
+behind one port, with an in-memory backend used for deterministic simulation
+testing. It targets Erlang. The Postgres backend is a package of its own,
+`canton_postgres` in [postgres/](postgres/), built on this library's public
+API alone.
 
 **Status:** under design. Contexts, their turns, and the stepping of their
 facts, tells, asks and answers, answers owed and settled later, outside calls,
-and timers run on the in-memory
-backend and on the Postgres backend, as do workflows, the timers a partition
-has armed, and the reconciliation. The deterministic simulation runs on the
-in-memory backend; one of its scenarios also runs on Postgres. A supervised
-driver (`canton/driver`) runs a started system in each copy of a service.
+and timers run on the in-memory backend, as do workflows, the timers a
+partition has armed, and the reconciliation. Every backend runs the same
+scenarios (`test/conformance/`): this library on memory, the Postgres
+package on Postgres. The deterministic simulation runs on the in-memory backend, or on
+any backend given (`simulation.run_on`). A supervised driver (`canton/driver`)
+runs a started system in each copy of a service.
 [docs/design.md](docs/design.md) is the accepted design;
 [docs/operating.md](docs/operating.md) says how to run it.
 
@@ -166,16 +169,18 @@ pub fn run() -> Int {
 nix develop --command gleam test
 ```
 
-That runs every test on the in-memory backend, and says the Postgres runs were
-skipped. To run them on Postgres too, start the private test cluster first,
-and stop it after:
+That runs every test on the in-memory backend, the scenarios every backend
+runs (`test/conformance/`) among them. The Postgres package runs the same
+scenarios on Postgres, beside its own tests; start its private test cluster
+first, and stop it after:
 
 ```sh
-nix develop --command sh -c 'scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
+nix develop --command sh -c 'cd postgres && scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
 ```
 
+Without a test cluster, its run says the Postgres tests were skipped;
 `CANTON_REQUIRE_POSTGRES=1` makes a missing test database fail the run
-instead of skipping the Postgres half.
+instead.
 
 ## The long simulation
 
@@ -197,12 +202,3 @@ FIRST=1 SEEDS=2000 nix develop --command gleam run -m flow_simulate
 A failing seed prints one line that names the seed and how to run it again;
 `simulation.replay` reruns a failure from its trace exactly, and
 `simulation.shrink` makes it smaller.
-
-## The bench
-
-With the test cluster running, rough Postgres numbers (turns per second, and
-round trips per turn):
-
-```sh
-nix develop --command sh -c 'scripts/test-db.sh start && gleam run -m canton_bench; s=$?; scripts/test-db.sh stop; exit $s'
-```

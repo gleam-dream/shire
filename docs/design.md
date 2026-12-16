@@ -30,7 +30,7 @@ Design rules that follow:
 | `Storage`  | `load` and `save` on the author's own tables                  | `canton/storage`   |
 | context    | a decider, its storage and its contract                       | `canton`           |
 | system     | contexts started on a backend, stepped, and their parked work | `canton/system`    |
-| backend    | where turns, the outbox and timers live: memory or Postgres   | `canton/memory`, … |
+| backend    | where turns, the outbox and timers live: memory, or a package | `canton/memory`, … |
 | `Workflow` | a decider whose runs wait on deadlines or rest                | `canton/workflow`  |
 
 `canton` holds only what rules are written with and imports nothing that
@@ -283,9 +283,9 @@ storage owns it, and nothing else is given one. A storage holds no rules:
 `save` is given the state the changes lead to, folded once with the
 context's own `evolve`, so no second decider can disagree with it.
 `canton/memory.storage(initial)` holds states as values in the memory
-backend, under the context's name and the partition;
-`canton/postgres.document(codec:, initial:)` keeps a partition's state as
-one row. Either way the state is the backend's: a plan built again, with
+backend, under the context's name and the partition; a database
+backend's storage keeps it in the context's tables (the Postgres package's
+`document(codec:, initial:)` as one row per partition). Either way the state is the backend's: a plan built again, with
 its storage made anew, reads what its contexts left there. A storage runs on one kind of backend (`runs_on`); a system on
 another kind does not start.
 
@@ -964,27 +964,18 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 
 - `canton/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`,
   `stop`.
-- `canton/postgres`: a store per context (its pool and its schema; a
-  context may have its own database). One transaction per turn under the
-  partition row's lock. Each context's role needs grants on its own schema
-  only; reading a source goes through the source's own store. The
-  library's tables are migration text an application applies
-  (`migrations(schema)`); a start refuses tables that are missing or at
-  another version.
-  - "Busy" is exact: the lock timeout is set inside the lock statement.
-  - An overrun after the lock is bounded by the pool's own checkout limit;
-    there is no watchdog process.
-  - Whether the commit was sent decides the answer: any failure before it
-    is certain (nothing written); a commit sent and unanswered is
-    `Unknown`.
-  - Outside a turn, a bookkeeping write that fails may have been done;
-    each is idempotent, so doing it again is safe.
-  - A call's row, and an answer owed, are rows of the calling or owing
-    context's own schema, written in the turn that calls or owes, and
-    each changed only under the partition's lock (a result stored, an
-    answer settled) or by the one statement that begins a call. Both
-    are found by partial indexes over the rows still open, so a system
-    that owes nothing and calls nothing pays one probe each.
+- Other backends are packages of their own, built on the public API alone:
+  the port (`canton/backend`), a storage's turn (`backend.native_of`,
+  `backend.storage_turn`) and ids kept by their keys
+  (`backend.id_from_key`). Each runs the library's own scenarios on
+  itself (`test/conformance/`, which name no backend), with a `rig`
+  module of its own for the backend under test: a fresh backend on a
+  manual clock, sharing nothing with any made before; a storage on that
+  kind of backend that keeps any state; and what a partition holds
+  outside its storage, as committed. The Postgres backend is
+  one, `canton_postgres` in `postgres/`, whose own design
+  ([postgres/docs/design.md](../postgres/docs/design.md)) says how it
+  keeps each promise of the port.
 - `canton/driver`: the one process the library owns. It runs a started
   system: it takes at most a batch from `pending`, performs it, backs off
   while the store fails (doubling, within bounds), sleeps until

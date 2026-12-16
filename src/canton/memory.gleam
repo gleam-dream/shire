@@ -216,7 +216,7 @@ pub const kind = "memory"
 /// it.
 ///
 /// The state is the backend's, kept under the context's name and the
-/// partition, as a Postgres storage keeps it in the context's tables: every
+/// partition, as a database's storage keeps it in the context's tables: every
 /// system on one backend, from one plan or from a plan built again, reads
 /// what a context of that name saved there. A context's state has one type:
 /// two contexts of one name on one backend with states of different types

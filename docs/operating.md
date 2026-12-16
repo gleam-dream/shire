@@ -46,13 +46,8 @@ are in [design.md](design.md).
   each direct command's turn (`Sent`) and each piece of work performed
   (`Performed`), with how long it took by the backend's clock and what
   came of it. A crash in it is dropped, and it must return at once.
-- On Postgres, keep each pool's checkout limit above the lock budget, and
-  do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
-  on its connections. The pool library keeps a connection the server
-  closed; the backend tries an operation that met one again on another
-  connection, but each connection the server closes stays dead in its
-  pool. After the database restarted, or dropped connections, restart
-  the copies (or their pools) when convenient.
+- What a backend asks of its own store (its pools, its connections, its
+  migrations) is in that backend's package.
 
 ## What to watch
 
@@ -153,11 +148,10 @@ calls).
   older format. A copy that cannot read a recorded command or an armed
   timer a turn needs answers `NotWritten(Undecodable)` for that turn and
   writes nothing, as for any body.
-- The library's tables carry a version. A start refuses tables at another
-  version; apply the migrations of the new release (`postgres.migrations`)
-  with your migration tool before the new copies start. A version with no
-  step from the one installed (the current one has none from any earlier
-  version) is installed in a drained store.
+- A backend's tables carry a version. A start refuses tables at another
+  version (`NotInstalled`); apply that backend's migrations of the new
+  release with your migration tool before the new copies start, as its
+  package says.
 
 ## Retention
 

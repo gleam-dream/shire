@@ -4,8 +4,8 @@
 //// the total too, summed from the other, for the whole partition.
 
 import canton/contract
-import canton/postgres
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
+import canton_postgres as postgres
 import conformance/support/tabs.{type Change, type Command, type Tab, Tab}
 import gleam/dynamic/decode
 import gleam/list

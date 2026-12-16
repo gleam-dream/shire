@@ -3788,14 +3788,14 @@ fn describe(error: pog.QueryError) -> String {
 
 // Foreign functions.
 
-@external(erlang, "canton_ffi", "identity")
+@external(erlang, "canton_postgres_ffi", "identity")
 fn to_dynamic(value: a) -> Dynamic
 
-@external(erlang, "canton_ffi", "rescue")
+@external(erlang, "canton_postgres_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
 
-@external(erlang, "canton_ffi", "postgres_turn")
+@external(erlang, "canton_postgres_ffi", "postgres_turn")
 fn postgres_turn(native: Dynamic) -> Result(PostgresTurn, Nil)
 
-@external(erlang, "canton_ffi", "postgres_backend")
+@external(erlang, "canton_postgres_ffi", "postgres_backend")
 fn postgres_backend(native: Dynamic) -> Result(PostgresBackend, Nil)

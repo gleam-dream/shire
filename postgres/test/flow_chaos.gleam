@@ -15,8 +15,8 @@ import canton.{Applied, NotWritten, Owed, Unknown}
 import canton/contract
 import canton/driver
 import canton/memory
-import canton/postgres
 import canton/system
+import canton_postgres as postgres
 import conformance/flow/app
 import conformance/flow/invariants
 import conformance/flow/order

@@ -1,5 +1,6 @@
-//// Storage: how a context keeps a partition's state, in tables of its own
-//// (on Postgres) or as values (`canton/memory.storage`). The library opens
+//// Storage: how a context keeps a partition's state, in the backend's
+//// own store (in tables of its own, on a database) or as values
+//// (`canton/memory.storage`). The library opens
 //// a `Turn` around every load and save; storage never opens one itself.
 
 import canton/contract.{type Partition}
@@ -36,7 +37,7 @@ pub type Need(command) {
 }
 
 /// One turn of one partition: its partition and the backend's handle on
-/// it (on Postgres, its transaction). Opaque; only the library opens one,
+/// it (on a database, its transaction). Opaque; only the library opens one,
 /// always under the partition's lock when it may write.
 pub opaque type Turn {
   Turn(partition: Partition, native: Dynamic)

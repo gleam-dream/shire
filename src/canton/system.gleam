@@ -618,7 +618,7 @@ pub fn start_with(
 ) -> Result(System(origin), List(Problem)) {
   let members = list.reverse(plan.members)
   let performers = list.reverse(plan.performers)
-  // A store client that crashes (pog on an error it has no clause for)
+  // A store client that crashes (on an error it has no clause for)
   // is a store that does not answer, never a crash of the caller.
   let backend = rescued(backend)
   let found =

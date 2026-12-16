@@ -1,5 +1,8 @@
 # Acceptance findings
 
+> The Postgres tests, the chaos run and the benches named below are in the
+> Postgres package, under `postgres/test/`.
+
 What the library did when a full reference flow was built on it, held to an
 independent specification of 54 cases, run under every simulated fault, on
 real Postgres under faults, and under load. This file records what was

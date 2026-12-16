@@ -33,20 +33,6 @@
 //// (`Spend`), so a timer whose firing committed is never offered again,
 //// and is not armed.
 ////
-//// ## On Postgres
-////
-//// Each operation below says how a Postgres backend realises it, against
-//// these tables: `outbox(partition, seq, tx, at, cause, message...)` with a
-//// primary key on `(partition, seq)` and an index on `(tx, partition,
-//// seq)`; `marks(source, tx, partition, seq)`; `places(source, partition,
-//// next, upto, head, schedule, ends, holder)`; `timers(partition, signal,
-//// due, generation, status, schedule, ends, holder)` with a primary key on
-//// `(partition, signal)`, where an arming is `INSERT ... ON CONFLICT DO
-//// UPDATE SET due = excluded.due, generation = timers.generation + 1,
-//// status = 'armed'`; `tracks(work, tries, counted, retry_at, last,
-//// status, ...)`. The columns `schedule, ends, holder` are a `Schedule`:
-//// its state, when its pause or lease ends, and its holder.
-////
 //// ## Finding work
 ////
 //// A reader's progress in a source is kept in the reader's own tables, in
@@ -80,14 +66,23 @@
 ////
 //// An outside call is the one piece of work that is not done twice. Each
 //// call is a row of its own, written in the commit that writes its line
-//// (`calls(partition, seq, at, schedule, ends, holder, begun)`, a
-//// `CallState`), not a line read through a place: so a call begun holds
+//// (a `CallRow`: its line and its `CallState`), not a line read through a
+//// place: so a call begun holds
 //// back no other work. `begin_call` marks it begun until the outside's
 //// patience lapses, in one statement, before it is performed. A call
 //// begun is offered to no copy until its patience lapses, and then, as
 //// its schedule says, only to have its result stored as uncertain. The
 //// row is done in the commit that stores the call's result (`Storing`),
 //// or in a person's skip.
+////
+//// ## A backend of its own package
+////
+//// A backend is built on this module and the public API alone: it fills
+//// a `Backend`; its storages reach its own handle on a turn with
+//// `native_of`; it keeps ids by their keys (`contract.id_key`) and reads
+//// them back with `id_from_key`; and its test suite runs the scenarios
+//// the library runs on memory (its `test/conformance/`) on it, beside the
+//// tests only it can pass.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
@@ -108,15 +103,13 @@ pub type Backend {
   Backend(
     /// The backend's own handle, read only by the backend's own module.
     native: Dynamic,
-    /// Which backend this is (`memory.kind`, `postgres.kind`): a storage
+    /// Which kind of backend this is (`memory.kind`, or another backend's own): a storage
     /// runs on one kind of backend only (`storage.Storage.runs_on`).
     kind: String,
     /// The backend's clock.
     now: fn() -> Timestamp,
     /// Whether the tables of `context` are installed as this backend
     /// expects them: checked once, when a system starts.
-    ///
-    /// Postgres: `SELECT version FROM <schema>.canton_version`.
     installation: fn(Name) -> Result(Installation, Failure),
     /// Take the partition's lock, open its transaction and run `work` with
     /// the turn's session. Then end it as `work` says: `Commit` writes the
@@ -135,9 +128,8 @@ pub type Backend {
     /// its place is in the same store.
     ///
     /// The lines a commit writes are numbered in the order given, after
-    /// the partition's last line, from 1. On Postgres the number is
-    /// `max(seq) + 1` of the partition, read inside the turn: the
-    /// partition's lock makes it safe.
+    /// the partition's last line, from 1: the partition's lock makes the
+    /// last line read inside the turn the last there is.
     turn: fn(Name, Partition, Entry, fn(Session) -> #(Ending, Dynamic)) ->
       Result(Dynamic, TurnFailure),
     /// Run `read` with the native handle for a query of a partition, and
@@ -146,18 +138,10 @@ pub type Backend {
     /// reads what is committed, takes no lock, and cannot write. What
     /// `read` returns passes through untouched. A failure is the store's:
     /// it gave no handle to read with.
-    ///
-    /// Postgres: one `REPEATABLE READ, READ ONLY` transaction on a
-    /// connection of the context's pool, got the way a turn gets one:
-    /// `SELECT turns ... FROM partitions LEFT JOIN timers ...`, then
-    /// `read`.
     query: fn(Name, Partition, fn(Dynamic) -> Dynamic) ->
       Result(#(Dynamic, Standing), Failure),
     /// What a partition of a context recorded under an id, as committed,
     /// outside any turn: for the reconciliation and for roots.
-    ///
-    /// Postgres: `SELECT ... FROM records WHERE (context, partition, id) =
-    /// ($1, $2, $3)`.
     recorded: fn(Name, Partition, Id) -> Result(Option(Record), Failure),
     /// What a reader's store holds of the work waiting for it, for one
     /// copy, at the claim's `now`: the reader's scan mark in each of
@@ -167,38 +151,21 @@ pub type Backend {
     /// most `at_most` of the reader's own armed timers due and offered, the
     /// earliest due first; and at most `at_most` of the reader's own calls
     /// not done and offered, the earliest written first. Reads only.
-    ///
-    /// Postgres: one statement in the reader's schema, `marks` and, per
-    /// source, `places WHERE next <= upto AND <offered> ... ORDER BY since
-    /// LIMIT $n` (a partial index), and `timers WHERE status = 'armed' AND
-    /// due <= $now AND <offered> ... ORDER BY due LIMIT $n`, `<offered>`
-    /// being `offered` rendered over the schedule columns.
     survey: fn(Name, List(Name), Int, Claim) -> Result(Survey, Failure),
     /// The lines of `source` committed past each reading's mark, in commit
     /// order, at most `limit` walked per reading: of them, those the reader
     /// reads, and the mark past the last line walked. Reads only. A line is
     /// walked only once the transaction that wrote it and every transaction
     /// older than it has ended, so no line is ever committed behind a mark.
-    ///
-    /// Postgres: one statement in the source's schema, per reading `outbox
-    /// WHERE (tx, partition, seq) > $mark AND tx <
-    /// pg_snapshot_xmin(pg_current_snapshot()) ORDER BY tx, partition, seq
-    /// LIMIT $n`, on the index `(tx, partition, seq)`.
     walk: fn(Name, List(#(Reading, Mark)), Int) -> Result(List(Walked), Failure),
     /// The mark past every line of `source` that a walk could read now, and
     /// before every line it could not: where an edge that starts now
     /// starts. Reads only.
-    ///
-    /// Postgres: `SELECT pg_snapshot_xmin(pg_current_snapshot())`, the
-    /// mark `(xmin, '', 0)`.
     frontier: fn(Name) -> Result(Mark, Failure),
     /// Keep, in the reader's store, the start of each of its edges given,
     /// `(source, kind, start)`, unless a start of that edge is kept
     /// already; then give the start kept of each. Its own transaction;
     /// doing it again changes nothing.
-    ///
-    /// Postgres: `INSERT INTO edges ... ON CONFLICT (source, kind) DO
-    /// NOTHING`, then `SELECT ... FROM edges`, in one statement.
     starts: fn(Name, List(#(Name, String, Mark))) ->
       Result(List(#(Name, String, Mark)), Failure),
     /// Note on the reader's places the lines walked of each source that it
@@ -225,9 +192,6 @@ pub type Backend {
     /// line, if the line is the head recorded there: whether it moved. Its
     /// own transaction: for a line delivered with no turn (a fact the
     /// reader ignores) or whose turn found its outcome recorded elsewhere.
-    ///
-    /// Postgres: `UPDATE places SET next = $seq + 1, head = NULL, ...
-    /// WHERE (source, partition) = ($1, $2) AND head = $seq`.
     advance: fn(Name, LineId) -> Result(Bool, Failure),
     /// Whether the line is the head recorded at its reader's place, and
     /// offered at `now`: not parked, not waiting to be tried again. Of a
@@ -244,28 +208,18 @@ pub type Backend {
     /// statement in the reader's store, which waits on no lock but its
     /// row's: two copies never both begin one call. A write whose answer
     /// was lost may have begun the call (`StoreDown`).
-    ///
-    /// Postgres: `UPDATE calls SET begun = COALESCE(begun, $until), ...
-    /// WHERE (partition, seq) = ($1, $2) AND <offered> RETURNING begun =
-    /// $until`.
     begin_call: fn(Name, LineId, Claim) -> Result(Beginning, Failure),
     /// Let go of every claim the holder given holds in the reader's store,
     /// on its places, its timers and its calls, so that any copy is offered
     /// the work at once: for a copy that stops. A call begun stays begun:
     /// it is held for its outside's patience, which no claim is. Its own
     /// transaction; doing it again is safe.
-    ///
-    /// Postgres: `UPDATE places SET schedule = 'free', ... WHERE holder =
-    /// $1`, the same of `timers` and of `calls`, in one statement.
     release: fn(Name, String) -> Result(Nil, Failure),
     /// Each place of `reader` in the partitions of `source` that it has
     /// moved, with its `next` line: for the reconciliation.
     places: fn(Name, Name) -> Result(List(#(Partition, Int)), Failure),
     /// The line `id`, as committed, if there is one: how a reader finds
     /// the ask an answer answers.
-    ///
-    /// Postgres: `SELECT ... FROM outbox WHERE (context, partition, seq) =
-    /// ($1, $2, $3)`.
     line: fn(LineId) -> Result(Option(Stored), Failure),
     /// The earliest time after which one of the contexts given has work
     /// that waits on the clock: an armed timer coming due, or an instant of
@@ -279,8 +233,6 @@ pub type Backend {
     first_after: fn(Name, List(Mark)) ->
       Result(List(Option(Timestamp)), Failure),
     /// What is recorded of the tries of a piece of work, if anything.
-    ///
-    /// Postgres: `SELECT ... FROM tracks WHERE work = $1`.
     track: fn(Work) -> Result(Option(Track), Failure),
     /// Record what is known of the tries of a piece of work, replacing
     /// what was, and schedule it so: while open, it is offered again from
@@ -288,36 +240,19 @@ pub type Backend {
     /// let go. Its own transaction. Only while the work still waits at
     /// its place (its line the place's head, or its timer instance armed):
     /// work passed over, delivered or fired meanwhile keeps its track.
-    ///
-    /// Postgres: the place or the timer row updated, and the track written
-    /// with `INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE` only if
-    /// that update found the row, in one statement.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
     /// reader's place past the line, as `advance` does, or spend the
     /// timer's instance, as a `Spend` change does), write the answer owed,
     /// if the line is an ask or a call, and record its track, which says
     /// who skipped it and why. All are written or none.
-    ///
-    /// Postgres: `BEGIN; INSERT INTO places ... ON CONFLICT DO UPDATE ...`
-    /// (or `UPDATE timers SET status = 'fired' ...`)`; with an answer owed,
-    /// the partition's lock as `turn` takes it and `INSERT INTO outbox
-    /// ...`; INSERT INTO tracks ... ON CONFLICT (work) DO UPDATE ...;
-    /// COMMIT`.
     pass_over: fn(Work, Track, Option(Owed)) -> Result(Nil, Failure),
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
-    ///
-    /// Postgres: `SELECT ... FROM tracks WHERE status <> 'open' ORDER BY
-    /// recorded_at`.
     set_aside: fn() -> Result(List(#(Work, Track)), Failure),
     /// Every line of `source` that is addressed to a context none of the
     /// contexts `readers` is (`unread_by`), whatever any place: in the
     /// order of the partitions' keys and then of the lines.
-    ///
-    /// Postgres: `SELECT ... FROM outbox WHERE kind IN ('tell', 'ask',
-    /// 'answer') AND NOT (addressee = ANY($1))`, ordered by partition and
-    /// line.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
     /// What each partition of `context` that a committed turn wrote (or
     /// only the partition given) holds outside its storage: its lines, in
@@ -326,16 +261,10 @@ pub type Backend {
     /// one moment, that takes no lock and writes nothing: for the
     /// reconciliation, which checks every line and timer, and for a screen
     /// that shows until when a partition waits.
-    ///
-    /// Postgres: in one `REPEATABLE READ, READ ONLY` transaction, `SELECT
-    /// partition FROM partitions [WHERE partition = $2]`, then the
-    /// partitions' lines from `outbox` and their rows from `timers`.
     contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
     /// Every answer `context` owes, with the partition that owes it, in
     /// the order of the partitions' keys and then in the order owed. A
     /// read of what is committed, of the rows still owed only.
-    ///
-    /// Postgres: `SELECT ... FROM owed ORDER BY partition, n`.
     owed: fn(Name) -> Result(List(#(Partition, Owing)), Failure),
   )
 }
@@ -596,21 +525,16 @@ pub type Contents {
 /// One open turn, under its partition's lock.
 pub type Session {
   Session(
-    /// The backend's handle on this turn (on Postgres, its transaction),
+    /// The backend's handle on this turn (on a database, its transaction),
     /// for the context's storage.
     native: Dynamic,
     /// What this partition recorded before under this id.
     recorded: fn(Id) -> Result(Option(Record), Failure),
     /// This partition's armed timer rows, in the order of their keys, read
     /// in the turn.
-    ///
-    /// Postgres: `SELECT ... FROM timers WHERE partition = $1 AND status =
-    /// 'armed' ORDER BY signal`.
     armed: fn() -> Result(List(Timer), Failure),
     /// The answers this partition owes, in the order owed, read in the
     /// turn.
-    ///
-    /// Postgres: `SELECT ... FROM owed WHERE partition = $1 ORDER BY n`.
     owed: fn() -> Result(List(Owing), Failure),
   )
 }
@@ -670,8 +594,8 @@ pub type Guard {
 
 /// How far a reader has walked the lines of one source, in the order they
 /// were committed: past the line `(tx, partition, seq)`, where `tx` orders
-/// commits (on Postgres the writing transaction's id; in memory a count of
-/// commits). The mark of a reader that has walked nothing is `start`.
+/// commits (on a database, say, the writing transaction's id; in memory a
+/// count of commits). The mark of a reader that has walked nothing is `start`.
 pub type Mark {
   Mark(tx: Int, partition: String, seq: Int)
 }
@@ -868,8 +792,8 @@ pub type Line {
 }
 
 /// A line as committed, with its identity, its chain, `tx`, which orders
-/// the commits of its context (on Postgres the writing transaction's id; in
-/// memory a count of commits), and `at`, the time of the turn that wrote
+/// the commits of its context (on a database, say, the writing
+/// transaction's id; in memory a count of commits), and `at`, the time of the turn that wrote
 /// it, by the backend's clock.
 pub type Stored {
   Stored(

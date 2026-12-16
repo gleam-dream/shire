@@ -8,10 +8,10 @@ import canton.{Applied, Busy, CommitUnanswered, NotWritten, Unavailable, Unknown
 import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
-import canton/postgres
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/system.{type Context}
 import canton/work
+import canton_postgres as postgres
 import conformance/support/codecs
 import conformance/support/ledger
 import conformance/support/origin.{type Origin}
