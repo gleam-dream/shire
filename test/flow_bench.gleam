@@ -252,7 +252,7 @@ fn flow_run(orders: Int, copies: Int) {
   let took = monotonic_us() - began
   let statuses =
     list.map(drivers, fn(one) {
-      let status = driver.status(one, 60_000)
+      let assert Ok(status) = driver.status(one, 60_000)
       driver.stop(one, 60_000)
       status
     })

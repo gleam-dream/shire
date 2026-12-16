@@ -214,7 +214,7 @@ fn watch_driver(
   failing: Option(#(Int, Int)),
 ) -> Nil {
   process.sleep(200)
-  let status = driver.status(driver, 60_000)
+  let assert Ok(status) = driver.status(driver, 60_000)
   let failing = case status.last_error, failing {
     Some(error), None -> {
       say(

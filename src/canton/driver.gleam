@@ -50,7 +50,7 @@ pub type Options {
     /// The longest sleep with nothing to do.
     longest_sleep: Duration,
     /// A name to register the driver under, so that what starts before it,
-    /// such as the system's `on_commit`, can nudge it:
+    /// such as what sends commands, can nudge it:
     /// `nudge(process.named_subject(name))`.
     name: Option(process.Name(Message)),
   )
@@ -187,16 +187,21 @@ pub fn nudge(driver: Subject(Message)) -> Nil {
 @external(erlang, "canton_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
 
-/// What the driver has done, after the round it is in.
-pub fn status(driver: Subject(Message), within: Int) -> Status {
-  process.call(driver, within, Look)
+/// What the driver has done, after the round it is in; `Error(Nil)` when
+/// it does not run (stopped, or never registered under its name) or does
+/// not answer within `within` milliseconds. Never a crash of the caller.
+pub fn status(driver: Subject(Message), within: Int) -> Result(Status, Nil) {
+  rescue(fn() { process.call(driver, within, Look) })
+  |> result.replace_error(Nil)
 }
 
 /// Stop the driver after the round it is in, letting go of the work it
 /// took and did not do (`system.release`), so that another copy takes it at
-/// once.
+/// once. A driver that does not run is left as it is: never a crash of
+/// the caller.
 pub fn stop(driver: Subject(Message), within: Int) -> Nil {
-  process.call(driver, within, Stop)
+  let _ = rescue(fn() { process.call(driver, within, Stop) })
+  Nil
 }
 
 fn on_message(

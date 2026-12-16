@@ -137,7 +137,7 @@ pub fn a_driver_runs_the_work_to_rest_and_sleeps_until_the_next_timer_test() {
   let sleep = next_sleep(asked)
   assert seen(world) == [5]
   assert sleep.milliseconds == 3_600_000
-  let assert Status(done: 2, failures: 0, last_error: None, ..) =
+  let assert Ok(Status(done: 2, failures: 0, last_error: None, ..)) =
     driver.status(started.data, 1000)
   // The hour passes: the timer fires, and it sleeps with nothing armed.
   memory.advance(world.clock, by: duration.hours(1))
@@ -161,7 +161,7 @@ pub fn a_driver_measures_its_sleep_by_the_backends_clock_test() {
   let assert Ok(started) = driver.start(world.system, options(), manual(asked))
   let sleep = next_sleep(asked)
   assert sleep.milliseconds == 3_600_000
-  let assert Status(sleeping_until: Some(until), ..) =
+  let assert Ok(Status(sleeping_until: Some(until), ..)) =
     driver.status(started.data, 1000)
   assert until == timestamp.add(t0(), duration.hours(1))
   driver.stop(started.data, 1000)
@@ -181,7 +181,7 @@ pub fn a_nudge_wakes_a_sleeping_driver_test() {
   assert seen(world) == [5]
   // The sleep the nudge cut short wakes nothing when it ends.
   first.wake()
-  let assert Status(done: 2, ..) = driver.status(started.data, 1000)
+  let assert Ok(Status(done: 2, ..)) = driver.status(started.data, 1000)
   assert process.receive(asked, 0) == Error(Nil)
   driver.stop(started.data, 1000)
 }
@@ -205,20 +205,20 @@ pub fn a_driver_backs_off_while_the_store_fails_test() {
   let assert Ok(started) = driver.start(world.system, options(), manual(asked))
   let #(pauses, last) = backoffs(asked, 8)
   assert pauses == [10, 20, 40, 80, 160, 320, 500, 500]
-  let assert Status(
+  let assert Ok(Status(
     failures: 8,
     last_error: Some(_),
     backoff: Some(backoff),
     done: 0,
     ..,
-  ) = driver.status(started.data, 1000)
+  )) = driver.status(started.data, 1000)
   assert backoff == duration.milliseconds(500)
   // It heals: the work is done, and the backoff is gone.
   last.wake()
   let last = next_sleep(asked)
   assert last.milliseconds == 3_600_000
   assert seen(world) == [5]
-  let assert Status(last_error: None, backoff: None, failures: 8, ..) =
+  let assert Ok(Status(last_error: None, backoff: None, failures: 8, ..)) =
     driver.status(started.data, 1000)
   driver.stop(started.data, 1000)
 }
@@ -397,7 +397,7 @@ pub fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do_test() {
   let asked = process.new_subject()
   let assert Ok(started) = driver.start(one, options(), manual(asked))
   let _ = next_sleep(asked)
-  let assert Status(failures: 1, ..) = driver.status(started.data, 1000)
+  let assert Ok(Status(failures: 1, ..)) = driver.status(started.data, 1000)
   // While it runs, the work is its own.
   assert system.pending(other, at_most: 10) == Ok([])
   // It stops: what it took and did not do is offered to the other copy at
@@ -429,4 +429,29 @@ pub fn a_nudge_to_a_driver_that_does_not_run_is_dropped_test() {
   driver.stop(started.data, 1000)
   driver.nudge(process.named_subject(name))
   driver.nudge(started.data)
+}
+
+pub fn the_status_and_stop_of_a_driver_that_does_not_run_crash_nobody_test() {
+  use rig <- rig.each()
+  let world = world(rig, fn(backend) { backend })
+  // A name no driver was ever registered under.
+  let nobody = process.named_subject(process.new_name("nobody"))
+  assert driver.status(nobody, 100) == Error(Nil)
+  driver.stop(nobody, 100)
+  // A driver that ran under a name, and stopped.
+  let name = process.new_name("driver")
+  let asked = process.new_subject()
+  let assert Ok(started) =
+    driver.start(
+      world.system,
+      driver.Options(..options(), name: Some(name)),
+      manual(asked),
+    )
+  let _ = next_sleep(asked)
+  let assert Ok(Status(..)) = driver.status(started.data, 1000)
+  driver.stop(started.data, 1000)
+  assert driver.status(process.named_subject(name), 100) == Error(Nil)
+  assert driver.status(started.data, 100) == Error(Nil)
+  driver.stop(process.named_subject(name), 100)
+  driver.stop(started.data, 100)
 }
