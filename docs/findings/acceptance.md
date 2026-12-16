@@ -866,3 +866,79 @@ every seed. With the old audit put back (calling `pending` while it waits),
 seeds 2 and 6 still came to rest, in 3.0 s and 3.3 s: under the new rule
 a process that lists and never finishes delays work by one lease at
 most.
+
+## The scan mark as a hint, and one way to a connection
+
+**The mark.** A reader's scan mark only saves walking a source again:
+what is done is decided by each line's place and the id its delivery runs
+under. A walk from a mark left behind notes lines already noted, which
+changes nothing (`upto` only grows; a line before `next` is never
+behind), so a stale or missing mark costs a walk again, never work skipped
+or repeated. The mark now moves only forward, and a copy that finds its
+row held by another copy, or its first row being inserted by one, leaves
+it and goes on (`port_test.a_mark_only_moves_forward_test`, both
+backends; `postgres_test.a_mark_another_copy_holds_is_skipped_and_never_waited_for_test`
+and `a_first_mark_another_copy_is_writing_is_never_waited_for_test`, which
+hold the row in another session and waited 4 s before).
+
+The flow bench, 1, 2 and 4 copies, in one session on a shared laptop (12
+cores, load average 8 to 17 throughout, another agent running tests).
+First three sets back to back, four runs each: before, after the mark
+alone. Then three rounds alternating the code before and the code after
+both changes, two runs each per round, six runs in all per cell: mean and
+range.
+
+| Copies | Before (4 runs)  | Mark only (4 runs) | Before, alternated (6) | After both, alternated (6) |
+| -----: | ---------------- | ------------------ | ---------------------- | -------------------------- |
+|      1 | 36.4 (30.2–41.0) | 26.6 (22.6–31.7)   | 23.3 (17.0–30.9)       | 24.6 (15.1–32.7)           |
+|      2 | 38.5 (36.6–40.5) | 37.8 (30.6–48.1)   | 37.6 (28.8–45.5)       | 32.6 (26.1–49.0)           |
+|      4 | 44.8 (17.9–67.0) | 35.4 (33.3–38.0)   | 36.7 (16.3–58.1)       | 33.9 (16.2–58.8)           |
+
+Orders per second. One copy, whose path the change does not touch, moved
+from 36 to 23 between sets: the machine, not the code. No cell differs
+from its neighbour by more than the runs of one cell differ from each
+other, so the numbers show no gain and no loss. Turns per order stay at
+18.0 to 18.1 and stale performs at 0 to 0.2 throughout.
+
+What the samples of the server (every 20 ms) say, with four copies: before,
+the lock waits were on the claim (`WITH pl AS (UPDATE ... places`, 0 to
+0.8 busy connections) and on the note (none in the first set, 0 to 0.9
+in the alternated runs). After, no copy waits on a mark, but the note still waits (0 to 0.5)
+on the reader's places it upserts, the same rows every copy notes, and the
+claim's waits are unchanged (0 to 1.7). The mark was one of three queues,
+not the one that stops four copies beating two.
+
+Round trips per order: 222, 217, 239 before; 216, 216, 235 with the mark
+alone; 265, 253, 275 after both. The rise is the bench's own watcher,
+which reads the ledger of ten customers every 10 ms through the copies'
+pools: a `system.read` now runs in a transaction of its own (3 round trips,
+was 1). A turn is unchanged: 7.0 round trips for a trivial turn, 4.0 for a
+repeated command.
+
+**The connection.** pgo 0.20 keeps a connection the server closed in its
+pool for good, beside the one it reopened, and answers each statement on
+it at once with a closed socket. Seen on a pool of one: queries 250 ms
+apart alternate failed and answered for as long as watched (40 queries);
+back to back, every query after the first success fails, because the pool
+hands out the idle connection checked in earliest by the millisecond, and
+of two within the same millisecond the older, dead one. Every operation
+now gets its connection one way: one that found it closed before anything
+of the operation reached the database (at BEGIN or its first statement,
+or a one-statement read or idempotent write) is tried again on another
+checkout a millisecond later, three attempts at most. Tried once at once,
+as the turn's cure did, the reads test failed 4 runs in 6; once a
+millisecond later, 3 in 8; three attempts, 0 in 10
+(`postgres_test.reads_on_a_connection_the_server_closed_heal_test`: read,
+armed, watch, parked, next_wake and pending, twice over, back to back,
+after the server closed the pool's one connection).
+
+The flow's simulation over seeds 1 to 2,000, every fault on: 1,996 pass;
+seeds 667, 1327, 1582 and 1782 end with work held back
+(`HeldBack`), and fail the same way, at the same step, on the code before
+both changes.
+
+Chaos with the driver after both changes, seeds 1 to 6: 43, 41, 52, 46,
+47 and 37 faults; every seed came to rest 4.6 to 4.9 s after its faults,
+reconciled with no violation, nothing parked, nothing answered applied
+missing and nothing answered not written present, and every `Unknown`
+asked again was applied once.
