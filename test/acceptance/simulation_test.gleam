@@ -37,6 +37,18 @@ pub fn the_flow_holds_under_every_fault_test() {
   }
 }
 
+/// Seeds where the copy whose writes fail was offered work, its lease
+/// lapsed, and another copy was offered the work before the first listed
+/// it again: the work was never held back from the others.
+pub fn work_offered_to_another_copy_is_not_held_back_test() {
+  let failed =
+    list.flat_map([667, 1327, 1582, 1782], fn(seed) { scenario.run(seed, 1) })
+  case failed {
+    [] -> Nil
+    [first, ..] -> panic as simulation.describe(first)
+  }
+}
+
 @external(erlang, "canton_test_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
 

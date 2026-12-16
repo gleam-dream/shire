@@ -915,7 +915,8 @@ type State {
     injected: Int,
     /// What the copy whose writes fail was offered the last time it
     /// listed, each with when it was first offered it, without a listing
-    /// between that missed it.
+    /// of its own between that missed it, or a listing of another copy
+    /// that included it.
     held: List(#(Work, Timestamp)),
   )
 }
@@ -1047,7 +1048,11 @@ fn chaos(
         state,
         system.pending(sim.system, at_most: 1000),
       ))
-      let state = State(..state, seen: remember(state.seen, pending))
+      let state =
+        State(
+          ..offered_elsewhere(state, pending),
+          seen: remember(state.seen, pending),
+        )
       use state <- result.try(take_step(sim, state, step.action, step.armed))
       chaos(sim, state, Replaying(rest))
     }
@@ -1060,7 +1065,11 @@ fn chaos(
         state,
         system.pending(sim.system, at_most: 1000),
       ))
-      let state = State(..state, seen: remember(state.seen, pending))
+      let state =
+        State(
+          ..offered_elsewhere(state, pending),
+          seen: remember(state.seen, pending),
+        )
       case state.next >= sim.inputs && pending == [] {
         True -> Ok(state)
         False -> {
@@ -1341,10 +1350,11 @@ fn act(
 fn rival(sim: Sim(origin), state: State, failing: Bool, at_most: Int) -> State {
   case sim.rivals, failing {
     None, _ -> state
-    Some(#(dying, _)), False -> {
-      let _ = system.pending(dying, at_most:)
-      state
-    }
+    Some(#(dying, _)), False ->
+      case system.pending(dying, at_most:) {
+        Ok(listed) -> offered_elsewhere(state, listed)
+        Error(_) -> state
+      }
     Some(#(_, broken)), True -> {
       let listed = system.pending(broken, at_most:) |> result.unwrap([])
       let now = memory.now(sim.clock)
@@ -1359,6 +1369,17 @@ fn rival(sim: Sim(origin), state: State, failing: Bool, at_most: Int) -> State {
       State(..state, held:)
     }
   }
+}
+
+/// Forget, of the work the copy whose writes fail holds, what another
+/// copy was just offered: once a lease lapses the work is offered to every
+/// other copy at once, so the copy that cannot write no longer holds it
+/// back, whenever it lists it again.
+fn offered_elsewhere(state: State, listed: List(Work)) -> State {
+  State(
+    ..state,
+    held: list.filter(state.held, fn(one) { !list.contains(listed, one.0) }),
+  )
 }
 
 /// The backend of a copy whose every write fails, as one whose store
@@ -1581,6 +1602,7 @@ fn drain_from(
     state,
     system.pending(sim.system, at_most: 1000),
   ))
+  let state = offered_elsewhere(state, pending)
   case list.find(pending, fn(work) { !set.contains(done, work) }) {
     Error(Nil) -> Ok(state)
     Ok(work) -> {
