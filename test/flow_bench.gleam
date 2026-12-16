@@ -27,6 +27,7 @@ import canton/driver
 import canton/memory
 import canton/postgres
 import canton/system.{type System}
+import canton/work
 import flow/app
 import flow/state
 import gleam/dict
@@ -1014,7 +1015,14 @@ fn survey_due(backend: backend.Backend, clock: memory.Clock) {
     1000,
     backend.Claim(holder: "bench", now:, until: now),
   )
-  |> result.map(fn(survey) { survey.timers })
+  |> result.map(fn(survey) {
+    list.filter(survey.offers, fn(offer) {
+      case offer {
+        backend.Ready(work.Fire(_), ..) -> True
+        _ -> False
+      }
+    })
+  })
 }
 
 /// What a caught-up `pending` asks of the listener's and the source's

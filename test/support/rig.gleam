@@ -285,9 +285,9 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(source)
       now().heads(source, places)
     },
-    claim: fn(reader, places, timers, calls, claim) {
+    claim: fn(reader, works, claim) {
       ensure(reader)
-      now().claim(reader, places, timers, calls, claim)
+      now().claim(reader, works, claim)
     },
     advance: fn(reader, line) {
       ensure(reader)

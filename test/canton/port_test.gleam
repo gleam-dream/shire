@@ -420,28 +420,25 @@ fn offer_to(
   let places =
     list.append(
       noted,
-      list.filter(survey.places, fn(place) {
+      list.filter(places_of(survey), fn(place) {
         !list.any(noted, fn(other) { other.partition == place.partition })
       }),
     )
   let assert Ok(heads) =
     backend.heads(tabs(), list.map(places, fn(place) { #(reading, place) }))
-  let assert Ok(backend.Claimed(lines: claimed, timers: [], calls: [])) =
+  let assert Ok(claimed) =
     backend.claim(
       reading.reader,
-      list.filter_map(places, fn(place) {
-        list.find_map(heads, fn(head) {
-          case { head.1 }.partition == place.partition {
-            True -> Ok(#(place, { head.1 }.seq))
-            False -> Error(Nil)
-          }
-        })
-      }),
-      [],
-      [],
+      list.map(heads, fn(head) { work.Deliver(reading.reader, head.1) }),
       claim,
     )
-  list.sort(claimed, fn(a, b) {
+  list.filter_map(claimed, fn(work) {
+    case work {
+      work.Deliver(line:, ..) -> Ok(line)
+      _ -> Error(Nil)
+    }
+  })
+  |> list.sort(fn(a, b) {
     string.compare(
       contract.partition_text(a.partition),
       contract.partition_text(b.partition),
@@ -579,12 +576,16 @@ pub fn a_place_is_never_claimed_with_a_head_behind_it_test() {
   assert offer_to(backend, x, claim) == [line_id("t1", 1)]
   let assert Ok(True) = backend.advance(x.reader, line_id("t1", 1))
   let assert Ok(survey) = backend.survey(x.reader, [tabs()], 100, claim)
-  let assert [place] = survey.places
+  let assert [place] = places_of(survey)
   assert place.next == 2
-  assert backend.claim(x.reader, [#(place, 1)], [], [], claim)
-    == Ok(backend.Claimed([], [], []))
-  assert backend.claim(x.reader, [#(place, 2)], [], [], claim)
-    == Ok(backend.Claimed([line_id("t1", 2)], [], []))
+  assert backend.claim(
+      x.reader,
+      [work.Deliver(x.reader, line_id("t1", 1))],
+      claim,
+    )
+    == Ok([])
+  let second = work.Deliver(x.reader, line_id("t1", 2))
+  assert backend.claim(x.reader, [second], claim) == Ok([second])
 }
 
 /// A settled answer is written once: settling an id whose record is no
@@ -709,19 +710,18 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     })
   let due = fn(at) {
     let assert Ok(survey) = backend.survey(tabs(), [], 100, claim_at("one", at))
-    survey.timers
+    timers_of(survey)
   }
   assert due(start()) == []
   let k = TimerId(of: tabs(), partition: t1(), signal: "k", generation: 1)
-  assert due(soon) == [backend.Due(timer: k, due: soon)]
+  assert due(soon) == [#(k, soon)]
   assert backend.next_wake([tabs()], claim_at("me", start())) == Ok(Some(soon))
   // Claimed by one copy: not due for another until the claim lapses.
-  assert backend.claim(tabs(), [], [k], [], claim_at("one", soon))
-    == Ok(backend.Claimed([], [k], []))
+  assert backend.claim(tabs(), [Fire(k)], claim_at("one", soon))
+    == Ok([Fire(k)])
   let assert Ok(survey) = backend.survey(tabs(), [], 100, claim_at("two", soon))
-  assert survey.timers == []
-  assert backend.claim(tabs(), [], [k], [], claim_at("two", soon))
-    == Ok(backend.Claimed([], [], []))
+  assert timers_of(survey) == []
+  assert backend.claim(tabs(), [Fire(k)], claim_at("two", soon)) == Ok([])
   assert backend.next_wake([tabs()], claim_at("two", soon))
     == Ok(Some(timestamp.add(soon, duration.minutes(1))))
   let assert Ok(_) =
@@ -754,7 +754,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   spend("f1", 1)
   assert due(soon) == []
   let assert [j] = due(later)
-  assert j.timer.signal == "j"
+  assert { j.0 }.signal == "j"
   assert snapshot(rig, backend).timers
     |> list.map(fn(timer) { #(timer.signal, timer.status) })
     == [#("j", Armed), #("k", Fired), #("off", Disarmed)]
@@ -952,22 +952,20 @@ pub fn a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once_t
   // The copy `one` takes all three, and begins the call.
   assert offer_to(backend, x, one) == [line_id("t1", 1)]
   assert calls_offered(backend, one) == [call]
-  assert backend.claim(tabs(), [], [k], [call], one)
-    == Ok(backend.Claimed([], [k], [call]))
+  assert backend.claim(tabs(), [Fire(k), work.Call(call)], one)
+    == Ok([Fire(k), work.Call(call)])
   assert backend.begin_call(tabs(), call, one) == Ok(backend.Began)
   // Another holder's letting go lets go of nothing of `one`'s.
   assert backend.release(x.reader, "two") == Ok(Nil)
   assert backend.release(tabs(), "two") == Ok(Nil)
   assert offer_to(backend, x, two) == []
-  assert backend.claim(tabs(), [], [k], [call], two)
-    == Ok(backend.Claimed([], [], []))
+  assert backend.claim(tabs(), [Fire(k), work.Call(call)], two) == Ok([])
   // `one` lets go: what it took is the other copy's at once, by the same
   // clock; the call it began stays held for its patience.
   assert backend.release(x.reader, "one") == Ok(Nil)
   assert backend.release(tabs(), "one") == Ok(Nil)
   assert offer_to(backend, x, two) == [line_id("t1", 1)]
-  assert backend.claim(tabs(), [], [k], [call], two)
-    == Ok(backend.Claimed([], [k], []))
+  assert backend.claim(tabs(), [Fire(k), work.Call(call)], two) == Ok([Fire(k)])
   assert calls_offered(backend, two) == []
   assert backend.begin_call(tabs(), call, two) == Ok(backend.NotBegun)
 }
@@ -978,5 +976,32 @@ fn calls_offered(
   claim: backend.Claim,
 ) -> List(work.LineId) {
   let assert Ok(survey) = backend.survey(tabs(), [], 100, claim)
-  list.map(survey.calls, fn(waiting) { waiting.call })
+  list.filter_map(survey.offers, fn(offer) {
+    case offer {
+      backend.Ready(work.Call(call), ..) -> Ok(call)
+      _ -> Error(Nil)
+    }
+  })
+}
+
+/// The places behind a survey offers.
+fn places_of(survey: backend.Survey) -> List(backend.Candidate) {
+  list.filter_map(survey.offers, fn(offer) {
+    case offer {
+      backend.Behind(place) -> Ok(place)
+      _ -> Error(Nil)
+    }
+  })
+}
+
+/// The timer instances due a survey offers, with when each was due.
+fn timers_of(
+  survey: backend.Survey,
+) -> List(#(work.TimerId, timestamp.Timestamp)) {
+  list.filter_map(survey.offers, fn(offer) {
+    case offer {
+      backend.Ready(Fire(timer), since) -> Ok(#(timer, since))
+      _ -> Error(Nil)
+    }
+  })
 }

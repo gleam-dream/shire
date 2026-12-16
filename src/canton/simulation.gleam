@@ -207,10 +207,8 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       heads: fn(source, places) {
         fails(faulty, Heads, fn() { backend.heads(source, places) })
       },
-      claim: fn(reader, places, timers, calls, claim) {
-        fails(faulty, Claim, fn() {
-          backend.claim(reader, places, timers, calls, claim)
-        })
+      claim: fn(reader, works, claim) {
+        fails(faulty, Claim, fn() { backend.claim(reader, works, claim) })
       },
       advance: fn(reader, line) {
         fails(faulty, Advance, fn() { backend.advance(reader, line) })

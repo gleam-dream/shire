@@ -78,15 +78,15 @@ import canton/backend.{
   type Backend, type Candidate, type Claim, type Ending, type Entry,
   type Failure, type Line, type Mark, type Reading, type Record, type Session,
   type Stored, type Timer, type TimerChange, type TurnFailure, type Walked,
-  Backend, Candidate, Commit, Due, Installed, LockNotTaken, Mark, NotInstalled,
+  Backend, Candidate, Commit, Installed, LockNotTaken, Mark, NotInstalled,
   OutcomeUnknown, Record, Rollback, Seen, Session, StoreDown, Stored, Timer,
   TurnCrashed, Unanswered, Walked,
 }
 import canton/contract.{type Codec, type Id, type Name, type Partition}
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
 import canton/work.{
-  type Chain, type LineId, type Root, type TimerId, type Track, type Why,
-  type Work, Chain, Deliver, Fire, LineId, Root, TimerId, Track,
+  type Chain, type LineId, type Root, type Track, type Why, type Work, Chain,
+  Deliver, Fire, LineId, Root, TimerId, Track,
 }
 import gleam/bit_array
 import gleam/bool
@@ -99,6 +99,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/result
+import gleam/set
 import gleam/string
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
@@ -290,10 +291,10 @@ pub fn backend(
       use store <- result.try(running(stores, source))
       heads(store, places)
     },
-    claim: fn(reader, places, timers, calls, claim) {
+    claim: fn(reader, works, claim) {
       use <- guarded
       use store <- result.try(running(stores, reader))
-      claim_work(store, places, timers, calls, claim)
+      claim_work(store, works, claim)
     },
     advance: fn(reader, line) {
       use <- guarded
@@ -2081,28 +2082,24 @@ UNION ALL
           _ -> Error(Nil)
         }
       }),
-      places: list.filter_map(rows, fn(row) {
+      offers: list.filter_map(rows, fn(row) {
+        let since = option.unwrap(row.at, claim.now)
         case row.tag {
-          "p" -> Ok(candidate_of(row))
-          _ -> Error(Nil)
-        }
-      }),
-      timers: list.filter_map(rows, fn(row) {
-        case row.tag {
+          "p" -> Ok(backend.Behind(candidate_of(row)))
           "t" ->
-            Ok(Due(
-              TimerId(store.context, contract.partition(row.a), row.b, row.m),
-              option.unwrap(row.at, claim.now),
+            Ok(backend.Ready(
+              Fire(TimerId(
+                store.context,
+                contract.partition(row.a),
+                row.b,
+                row.m,
+              )),
+              since,
             ))
-          _ -> Error(Nil)
-        }
-      }),
-      calls: list.filter_map(rows, fn(row) {
-        case row.tag {
           "c" ->
-            Ok(backend.Waiting(
-              LineId(store.context, contract.partition(row.a), row.m),
-              option.unwrap(row.at, claim.now),
+            Ok(backend.Ready(
+              work.Call(LineId(store.context, contract.partition(row.a), row.m)),
+              since,
             ))
           _ -> Error(Nil)
         }
@@ -2374,19 +2371,38 @@ CROSS JOIN LATERAL (
 
 fn claim_work(
   store: Store,
-  places: List(#(Candidate, Int)),
-  timers: List(TimerId),
-  calls: List(LineId),
+  works: List(Work),
   claim: Claim,
-) -> Result(backend.Claimed, Failure) {
+) -> Result(List(Work), Failure) {
+  let places =
+    list.filter_map(works, fn(work) {
+      case work {
+        Deliver(reader, line) if reader == store.context -> Ok(line)
+        _ -> Error(Nil)
+      }
+    })
+  let timers =
+    list.filter_map(works, fn(work) {
+      case work {
+        Fire(timer) if timer.of == store.context -> Ok(timer)
+        _ -> Error(Nil)
+      }
+    })
+  let calls =
+    list.filter_map(works, fn(work) {
+      case work {
+        work.Call(call) if call.of == store.context -> Ok(call)
+        _ -> Error(Nil)
+      }
+    })
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
   UPDATE " <> t("canton_places") <> " p SET holder = $1,
     lease = CASE WHEN p.holder = $1 AND p.lease > $3 THEN p.lease ELSE $2 END,
     head = v.head
-  FROM unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[])
-    AS v(source, partition, next, head)
-  WHERE p.source = v.source AND p.partition = v.partition AND p.next = v.next
+  FROM unnest($4::text[], $5::text[], $6::bigint[])
+    AS v(source, partition, head)
+  WHERE p.source = v.source AND p.partition = v.partition
     AND v.head >= p.next AND p.next <= p.upto AND " <> offered_sql(
     "p.",
     "$3",
@@ -2397,7 +2413,7 @@ fn claim_work(
 tm AS (
   UPDATE " <> t("canton_timers") <> " t SET holder = $1,
     lease = CASE WHEN t.holder = $1 AND t.lease > $3 THEN t.lease ELSE $2 END
-  FROM unnest($8::text[], $9::text[], $10::bigint[])
+  FROM unnest($7::text[], $8::text[], $9::bigint[])
     AS v(partition, signal, generation)
   WHERE t.partition = v.partition AND t.signal = v.signal
     AND t.generation = v.generation AND t.status = 'armed' AND " <> offered_sql(
@@ -2410,7 +2426,7 @@ tm AS (
 ca AS (
   UPDATE " <> t("canton_calls") <> " c SET holder = $1,
     lease = CASE WHEN c.holder = $1 AND c.lease > $3 THEN c.lease ELSE $2 END
-  FROM unnest($11::text[], $12::bigint[]) AS v(partition, seq)
+  FROM unnest($10::text[], $11::bigint[]) AS v(partition, seq)
   WHERE c.partition = v.partition AND c.seq = v.seq AND NOT c.done AND " <> call_offered_sql(
     "c.",
     "$3",
@@ -2425,17 +2441,13 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
   |> pog.parameter(pog.timestamp(claim.now))
   |> pog.parameter(pog.array(
     pog.text,
-    list.map(places, fn(one) { contract.name_text({ one.0 }.source) }),
+    list.map(places, fn(line) { contract.name_text(line.of) }),
   ))
   |> pog.parameter(pog.array(
     pog.text,
-    list.map(places, fn(one) { contract.partition_text({ one.0 }.partition) }),
+    list.map(places, fn(line) { contract.partition_text(line.partition) }),
   ))
-  |> pog.parameter(pog.array(
-    pog.int,
-    list.map(places, fn(one) { { one.0 }.next }),
-  ))
-  |> pog.parameter(pog.array(pog.int, list.map(places, fn(one) { one.1 })))
+  |> pog.parameter(pog.array(pog.int, list.map(places, fn(line) { line.seq })))
   |> pog.parameter(pog.array(
     pog.text,
     list.map(timers, fn(timer) { contract.partition_text(timer.partition) }),
@@ -2457,32 +2469,36 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
   |> execute(store)
   |> result.map_error(query_failed)
   |> result.map(fn(returned) {
-    backend.Claimed(
-      lines: list.filter_map(returned.rows, fn(row) {
+    let claimed =
+      list.filter_map(returned.rows, fn(row) {
         case row.tag {
           "p" ->
-            Ok(LineId(
-              of: contract.name(row.a),
-              partition: contract.partition(row.b),
-              seq: row.m,
+            Ok(Deliver(
+              store.context,
+              LineId(
+                of: contract.name(row.a),
+                partition: contract.partition(row.b),
+                seq: row.m,
+              ),
             ))
-          _ -> Error(Nil)
-        }
-      }),
-      timers: list.filter_map(returned.rows, fn(row) {
-        case row.tag {
           "t" ->
-            Ok(TimerId(store.context, contract.partition(row.a), row.b, row.m))
+            Ok(
+              Fire(TimerId(
+                store.context,
+                contract.partition(row.a),
+                row.b,
+                row.m,
+              )),
+            )
+          "c" ->
+            Ok(
+              work.Call(LineId(store.context, contract.partition(row.a), row.m)),
+            )
           _ -> Error(Nil)
         }
-      }),
-      calls: list.filter_map(returned.rows, fn(row) {
-        case row.tag {
-          "c" -> Ok(LineId(store.context, contract.partition(row.a), row.m))
-          _ -> Error(Nil)
-        }
-      }),
-    )
+      })
+      |> set.from_list
+    list.filter(works, set.contains(claimed, _))
   })
 }
 

@@ -26,9 +26,7 @@ import canton.{
   type Answer, type Definition, type NotWritten, Applied, Busy, Conflict,
   Crashed, NotWritten, Refused, Unavailable, Undecodable, Unknown,
 }
-import canton/backend.{
-  type Backend, type Due, type Failure, type Reading, Reading,
-}
+import canton/backend.{type Backend, type Failure, type Reading, Reading}
 import canton/contract.{
   type Codec, type Envelope, type Id, type Name, type NotDone, type Outside,
   type Partition, type Position, type Reply, type Topic, Envelope,
@@ -739,7 +737,7 @@ fn rescued(inner: Backend) -> Backend {
     starts: fn(a, b) { down(fn() { inner.starts(a, b) }) },
     note: fn(a, b, c) { down(fn() { inner.note(a, b, c) }) },
     heads: fn(a, b) { down(fn() { inner.heads(a, b) }) },
-    claim: fn(a, b, c, d, e) { down(fn() { inner.claim(a, b, c, d, e) }) },
+    claim: fn(a, b, c) { down(fn() { inner.claim(a, b, c) }) },
     advance: fn(a, b) { down(fn() { inner.advance(a, b) }) },
     offered: fn(a, b, c) { down(fn() { inner.offered(a, b, c) }) },
     begin_call: fn(a, b, c) { down(fn() { inner.begin_call(a, b, c) }) },
@@ -1487,16 +1485,25 @@ pub fn pending(
             && Ok(walk.mark) != list.key_find(survey.marks, walk.reading.source)
             && walk.mark != backend.start
           })
+        let places =
+          list.filter_map(survey.offers, fn(offer) {
+            case offer {
+              backend.Behind(place) -> Ok(place)
+              backend.Ready(..) -> Error(Nil)
+            }
+          })
         case moved {
-          [] -> Ok(#(reader, survey.places))
+          [] -> Ok(#(reader, places))
           _ ->
             system.backend.note(reader.name, moved, claim)
             |> result.map(fn(noted) {
-              #(reader, merge_candidates(survey.places, noted))
+              #(reader, merge_candidates(places, noted))
             })
         }
       }),
     )
+    // Each source's places behind, each reader's timers due and each
+    // reader's calls waiting are a unit of the fair pick.
     let picked =
       fair(
         list.flat_map(noted, fn(one) {
@@ -1505,21 +1512,28 @@ pub fn pending(
           |> dict.to_list
           |> list.map(fn(group) {
             list.sort(group.1, fn(a, b) { timestamp.compare(a.since, b.since) })
-            |> list.map(fn(place) { #(place.since, PickedPlace(reader, place)) })
+            |> list.map(fn(place) {
+              #(place.since, #(reader, backend.Behind(place)))
+            })
           })
         })
           |> list.append(
-            list.map(surveys, fn(one) {
-              list.map({ one.1 }.timers, fn(due: Due) {
-                #(due.due, PickedTimer(due.timer))
+            list.flat_map(surveys, fn(one) {
+              let #(reader, survey) = one
+              list.filter_map(survey.offers, fn(offer) {
+                case offer {
+                  backend.Ready(..) ->
+                    Ok(#(backend.offered_since(offer), #(reader, offer)))
+                  backend.Behind(..) -> Error(Nil)
+                }
               })
-            }),
-          )
-          |> list.append(
-            list.map(surveys, fn(one) {
-              list.map({ one.1 }.calls, fn(waiting: backend.Waiting) {
-                #(waiting.since, PickedCall(waiting.call))
+              |> list.group(fn(one) {
+                case one.1.1 {
+                  backend.Ready(Fire(_), ..) -> "timers"
+                  _ -> "calls"
+                }
               })
+              |> dict.values
             }),
           ),
         at_most,
@@ -1528,8 +1542,8 @@ pub fn pending(
     let places =
       list.filter_map(picked, fn(one) {
         case one {
-          PickedPlace(reader, place) -> Ok(#(reader, place))
-          PickedTimer(_) | PickedCall(_) -> Error(Nil)
+          #(reader, backend.Behind(place)) -> Ok(#(reader, place))
+          #(_, backend.Ready(..)) -> Error(Nil)
         }
       })
     use heads <- result.try(
@@ -1545,51 +1559,29 @@ pub fn pending(
       })
       |> result.map(list.flatten),
     )
-    let heads =
-      list.map(heads, fn(head) {
-        #(#(head.0, { head.1 }.of, { head.1 }.partition), { head.1 }.seq)
-      })
-      |> dict.from_list
-    let head_of = fn(reader: Member, place: backend.Candidate) {
-      dict.get(heads, #(reader.name, place.source, place.partition))
-    }
-    // Claimed in each reader's store.
+    // Claimed in each reader's store: the deliveries of the heads read, and
+    // the work offered as it is.
     use claimed <- result.map(
       list.try_map(system.members, fn(reader) {
-        let places =
-          list.filter_map(places, fn(one) {
-            case { one.0 }.name == reader.name {
-              False -> Error(Nil)
-              True ->
-                head_of(reader, one.1)
-                |> result.map(fn(head) { #(one.1, head) })
-            }
-          })
-        let timers =
-          list.filter_map(picked, fn(one) {
-            case one {
-              PickedTimer(timer) if timer.of == reader.name -> Ok(timer)
-              _ -> Error(Nil)
-            }
-          })
-        let calls =
-          list.filter_map(picked, fn(one) {
-            case one {
-              PickedCall(call) if call.of == reader.name -> Ok(call)
-              _ -> Error(Nil)
-            }
-          })
-        case places, timers, calls {
-          [], [], [] -> Ok([])
-          _, _, _ ->
-            system.backend.claim(reader.name, places, timers, calls, claim)
-            |> result.map(fn(claimed) {
-              list.flatten([
-                list.map(claimed.lines, Deliver(reader.name, _)),
-                list.map(claimed.timers, Fire),
-                list.map(claimed.calls, work.Call),
-              ])
-            })
+        let works =
+          list.append(
+            list.filter_map(heads, fn(head) {
+              case head.0 == reader.name {
+                True -> Ok(Deliver(reader.name, head.1))
+                False -> Error(Nil)
+              }
+            }),
+            list.filter_map(picked, fn(one) {
+              case one {
+                #(of, backend.Ready(work:, ..)) if of.name == reader.name ->
+                  Ok(work)
+                _ -> Error(Nil)
+              }
+            }),
+          )
+        case works {
+          [] -> Ok([])
+          _ -> system.backend.claim(reader.name, works, claim)
         }
       })
       |> result.map(list.flatten),
@@ -1597,29 +1589,7 @@ pub fn pending(
     // In one order whatever the backend, so that a run reads the same on
     // each: the order the picks were made in depends on when lines were
     // committed, by the backend's clock.
-    let claimed = set.from_list(claimed)
-    list.filter_map(picked, fn(one) {
-      let work = case one {
-        PickedPlace(reader, place) ->
-          head_of(reader, place)
-          |> result.map(fn(seq) {
-            Deliver(
-              reader.name,
-              work.LineId(of: place.source, partition: place.partition, seq:),
-            )
-          })
-        PickedTimer(timer) -> Ok(Fire(timer))
-        PickedCall(call) -> Ok(work.Call(call))
-      }
-      case work {
-        Ok(work) ->
-          case set.contains(claimed, work) {
-            True -> Ok(work)
-            False -> Error(Nil)
-          }
-        Error(Nil) -> Error(Nil)
-      }
-    })
+    claimed
     |> list.sort(fn(a, b) { string.compare(order_key(a), order_key(b)) })
   }
   |> result.map_error(store_error)
@@ -1777,13 +1747,6 @@ fn walk_all(
       )
     }
   }
-}
-
-/// A piece of work picked from what the stores hold.
-type Picked {
-  PickedPlace(reader: Member, place: backend.Candidate)
-  PickedTimer(timer: TimerId)
-  PickedCall(call: LineId)
 }
 
 /// The places noted, and the ones surveyed that were not noted again.

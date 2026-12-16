@@ -207,15 +207,16 @@ pub type Backend {
     /// that its reader reads. Reads only, in the source's store.
     heads: fn(Name, List(#(Reading, Candidate))) ->
       Result(List(#(Name, LineId)), Failure),
-    /// Claim, for the claim's holder until `claim.until`, each place given
-    /// with its head, if it is still at the `next` given, its head is at or
-    /// after that `next`, and it is offered, and record the head on it; and each timer instance given, if it is
-    /// still armed and offered; and each call given, if it is still not
-    /// done and offered. What was claimed. One statement in the reader's
-    /// store. A live claim of the holder's own keeps its lease: a claim is
-    /// never extended.
-    claim: fn(Name, List(#(Candidate, Int)), List(TimerId), List(LineId), Claim) ->
-      Result(Claimed, Failure),
+    /// Claim, for the claim's holder until `claim.until`, each piece of
+    /// the reader's work given: a delivery of the head `heads` read, if its
+    /// place is behind, not past the head, and offered, recording the head
+    /// on it (a place moves only past a line its reader reads, so a head
+    /// not passed is still its place's head); a firing, if its instance is
+    /// still armed and offered; a call, if it is still not done and
+    /// offered. The work claimed, in the order given. One statement in the
+    /// reader's store. A live claim of the holder's own keeps its lease: a
+    /// claim is never extended.
+    claim: fn(Name, List(Work), Claim) -> Result(List(Work), Failure),
     /// Move the place of `reader` in the line's source partition past the
     /// line, if the line is the head recorded there: whether it moved. Its
     /// own transaction: for a line delivered with no turn (a fact the
@@ -389,16 +390,6 @@ pub type Standing {
   Standing(turns: Int, armed: List(Timer), owed: List(Owing))
 }
 
-/// What `claim` claimed: delivered lines, timer instances, and calls.
-pub type Claimed {
-  Claimed(lines: List(LineId), timers: List(TimerId), calls: List(LineId))
-}
-
-/// A call not done, offered, and when it was written (`survey`).
-pub type Waiting {
-  Waiting(call: LineId, since: Timestamp)
-}
-
 /// The row of one outside call of a partition: the line that wrote it,
 /// until when it is begun, if it is, and whether its result is stored or
 /// a person passed it over.
@@ -541,12 +532,29 @@ pub type Survey {
   Survey(
     /// The reader's mark in each source it has walked.
     marks: List(#(Name, Mark)),
-    places: List(Candidate),
-    /// The reader's own timers due and offered, the earliest due first.
-    timers: List(Due),
-    /// The reader's own calls not done and offered, the earliest first.
-    calls: List(Waiting),
+    /// Its places behind, then its own timers due, the earliest due
+    /// first, then its own calls not done, the earliest written first:
+    /// each offered.
+    offers: List(Offer),
   )
+}
+
+/// Something offered to a reader (`survey`).
+pub type Offer {
+  /// A place behind: its head is read from its source before it is
+  /// claimed as a delivery.
+  Behind(place: Candidate)
+  /// A timer instance due, or a call not done, and since when: the
+  /// instant it was due, or the time it was written.
+  Ready(work: Work, since: Timestamp)
+}
+
+/// Since when an offer has waited.
+pub fn offered_since(offer: Offer) -> Timestamp {
+  case offer {
+    Behind(place) -> place.since
+    Ready(since:, ..) -> since
+  }
 }
 
 /// A reader's place in one partition of a source that is behind and
@@ -801,11 +809,6 @@ pub type Timer {
     status: TimerStatus,
     chain: Chain,
   )
-}
-
-/// A due timer, offered to fire, and when it was due.
-pub type Due {
-  Due(timer: TimerId, due: Timestamp)
 }
 
 /// Whether a timer will fire.

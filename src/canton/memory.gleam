@@ -7,7 +7,7 @@ import canton/backend.{
   type Backend, type Candidate, type Claim, type Ending, type Entry,
   type Failure, type Guard, type Line, type Mark, type Reading, type Record,
   type Session, type Stored, type Timer, type TimerChange, type Walked, Armed,
-  Backend, Candidate, Claim, Commit, Disarmed, Due, Fired, Mark, Rollback, Seen,
+  Backend, Candidate, Claim, Commit, Disarmed, Fired, Mark, Rollback, Seen,
   Session, StoreDown, Stored, Timer, TurnCrashed, Walked,
 }
 import canton/contract.{type Id, type Name, type Partition}
@@ -114,8 +114,8 @@ pub fn backend(clock: Clock) -> Backend {
       ask(keeper, Note(reader, walked, claim, _))
     },
     heads: fn(source, places) { ask(keeper, HeadsOf(source, places, _)) },
-    claim: fn(reader, places, timers, calls, claim) {
-      ask(keeper, ClaimFor(reader, places, timers, calls, claim, _))
+    claim: fn(reader, works, claim) {
+      ask(keeper, ClaimFor(reader, works, claim, _))
     },
     advance: fn(reader, line) { ask(keeper, Advance(reader, line, _)) },
     offered: fn(reader, line, at) { ask(keeper, Offered(reader, line, at, _)) },
@@ -504,11 +504,9 @@ type Message {
   )
   ClaimFor(
     reader: Name,
-    places: List(#(Candidate, Int)),
-    timers: List(TimerId),
-    calls: List(LineId),
+    works: List(Work),
     claim: Claim,
-    reply: Subject(backend.Claimed),
+    reply: Subject(List(Work)),
   )
   Advance(reader: Name, line: LineId, reply: Subject(Bool))
   Offered(reader: Name, line: LineId, at: Timestamp, reply: Subject(Bool))
@@ -784,7 +782,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           |> order.break_tie(string.compare({ a.0 }.signal, { b.0 }.signal))
         })
         |> list.take(at_most)
-        |> list.map(fn(one) { Due(one.0, { one.1 }.due) })
+        |> list.map(fn(one) { backend.Ready(Fire(one.0), { one.1 }.due) })
       let calls =
         calls_of(state, reader)
         |> list.filter(fn(one) { offered_now({ one.1 }.schedule, claim) })
@@ -797,8 +795,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           |> order.break_tie(int.compare({ a.0 }.seq, { b.0 }.seq))
         })
         |> list.take(at_most)
-        |> list.map(fn(one) { backend.Waiting(one.0, { one.1 }.at) })
-      process.send(reply, backend.Survey(marks:, places:, timers:, calls:))
+        |> list.map(fn(one) { backend.Ready(work.Call(one.0), { one.1 }.at) })
+      let offers =
+        list.flatten([list.map(places, backend.Behind), timers, calls])
+      process.send(reply, backend.Survey(marks:, offers:))
       actor.continue(state)
     }
     WatchedOf(reader, reply) -> {
@@ -954,110 +954,16 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    ClaimFor(reader, places, timers, calls, claim, reply) -> {
-      let #(state, lines) =
-        list.fold(places, #(state, []), fn(acc, one) {
-          let #(state, lines) = acc
-          let #(candidate, head) = one
-          let key = #(reader, candidate.source, candidate.partition)
-          case dict.get(state.places, key) {
-            Ok(place)
-              if place.next == candidate.next
-              && place.next <= place.upto
-              && head >= place.next
-            ->
-              case offered_now(place.schedule, claim) {
-                False -> acc
-                True -> {
-                  let place =
-                    Place(
-                      ..place,
-                      head: Some(head),
-                      schedule: claimed(place.schedule, claim),
-                    )
-                  #(
-                    State(
-                      ..state,
-                      places: dict.insert(state.places, key, place),
-                    ),
-                    [
-                      LineId(
-                        of: candidate.source,
-                        partition: candidate.partition,
-                        seq: head,
-                      ),
-                      ..lines
-                    ],
-                  )
-                }
-              }
-            _ -> acc
+    ClaimFor(reader, works, claim, reply) -> {
+      let #(state, claimed) =
+        list.fold(works, #(state, []), fn(acc, work) {
+          let #(state, claimed) = acc
+          case claim_one(state, reader, work, claim) {
+            Ok(state) -> #(state, [work, ..claimed])
+            Error(Nil) -> acc
           }
         })
-      let #(state, fired) =
-        list.fold(timers, #(state, []), fn(acc, timer) {
-          let #(state, fired) = acc
-          let key = #(timer.of, timer.partition, timer.signal)
-          let row =
-            dict.get(
-              kept(state, #(timer.of, timer.partition)).timers,
-              timer.signal,
-            )
-          let schedule = dict.get(state.schedules, key) |> result.unwrap(free())
-          case row {
-            Ok(row)
-              if row.status == Armed && row.generation == timer.generation
-            ->
-              case offered_now(schedule, claim) {
-                False -> acc
-                True -> #(
-                  State(
-                    ..state,
-                    schedules: dict.insert(
-                      state.schedules,
-                      key,
-                      claimed(schedule, claim),
-                    ),
-                  ),
-                  [timer, ..fired],
-                )
-              }
-            _ -> acc
-          }
-        })
-      let #(state, called) =
-        list.fold(calls, #(state, []), fn(acc, call) {
-          let #(state, called) = acc
-          let key = #(call.of, call.partition, call.seq)
-          case dict.get(state.calls, key) {
-            Ok(Calling(done: False, schedule:, ..) as row)
-              if call.of == reader
-            ->
-              case offered_now(schedule, claim) {
-                False -> acc
-                True -> #(
-                  State(
-                    ..state,
-                    calls: dict.insert(
-                      state.calls,
-                      key,
-                      Calling(..row, schedule: claimed(schedule, claim)),
-                    ),
-                  ),
-                  [call, ..called],
-                )
-              }
-            _ -> acc
-          }
-        })
-      process.send(
-        reply,
-        backend.Claimed(
-          lines: list.reverse(lines),
-          timers: list.reverse(fired),
-          calls: list.reverse(called),
-        ),
-      )
+      process.send(reply, list.reverse(claimed))
       actor.continue(state)
     }
     Advance(reader, line, reply) -> {
@@ -1753,6 +1659,83 @@ fn append(
       written: seq,
     )
   })
+}
+
+/// The state with `work` claimed for `claim`'s holder, if it is the
+/// reader's and offered (`claim`).
+fn claim_one(
+  state: State,
+  reader: Name,
+  work: Work,
+  claim: Claim,
+) -> Result(State, Nil) {
+  case work {
+    Deliver(of, line) if of == reader -> {
+      let key = #(reader, line.of, line.partition)
+      case dict.get(state.places, key) {
+        Ok(place) if place.next <= place.upto && line.seq >= place.next ->
+          case offered_now(place.schedule, claim) {
+            False -> Error(Nil)
+            True -> {
+              let place =
+                Place(
+                  ..place,
+                  head: Some(line.seq),
+                  schedule: claimed(place.schedule, claim),
+                )
+              Ok(State(..state, places: dict.insert(state.places, key, place)))
+            }
+          }
+        _ -> Error(Nil)
+      }
+    }
+    Fire(timer) if timer.of == reader -> {
+      let key = #(timer.of, timer.partition, timer.signal)
+      let row =
+        dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.signal)
+      let schedule = dict.get(state.schedules, key) |> result.unwrap(free())
+      case row {
+        Ok(row) if row.status == Armed && row.generation == timer.generation ->
+          case offered_now(schedule, claim) {
+            False -> Error(Nil)
+            True ->
+              Ok(
+                State(
+                  ..state,
+                  schedules: dict.insert(
+                    state.schedules,
+                    key,
+                    claimed(schedule, claim),
+                  ),
+                ),
+              )
+          }
+        _ -> Error(Nil)
+      }
+    }
+    work.Call(call) if call.of == reader -> {
+      let key = #(call.of, call.partition, call.seq)
+      case dict.get(state.calls, key) {
+        Ok(Calling(done: False, schedule:, ..) as row) ->
+          case offered_now(schedule, claim) {
+            False -> Error(Nil)
+            True ->
+              Ok(
+                State(
+                  ..state,
+                  calls: dict.insert(
+                    state.calls,
+                    key,
+                    Calling(..row, schedule: claimed(schedule, claim)),
+                  ),
+                ),
+              )
+          }
+        _ -> Error(Nil)
+      }
+    }
+    _ -> Error(Nil)
+  }
 }
 
 fn record_track(state: State, work: Work, track: Track) -> State {
