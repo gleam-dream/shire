@@ -14,11 +14,11 @@
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
 //// `canton/driver`, taking BATCH pieces of work at a time (100) and
 //// sleeping at most SLEEP milliseconds (5); COPIES runs one number of
-//// copies (1, 2 and 4); RUNS sets the runs per number (3). Each run's
-//// pools stay open until the process ends: past about ten runs of four
-//// copies the bench runs out of sockets, so run 4 copies alone.
-//// Run one at a time, and not beside the chaos run, which terminates
-//// connections.
+//// copies (1, 2 and 4); RUNS sets the runs per number (3). Each run
+//// closes its pools and its proxy, and says what the server's busy
+//// connections were doing (sampled every 20 ms), the time per round trip
+//// and the machine's load. Run one at a time, and not beside the chaos
+//// run, which terminates connections.
 
 import canton.{Accept, Applied, Decider}
 import canton/backend
@@ -173,7 +173,10 @@ fn flow_bench() -> Nil {
 }
 
 fn flow_run(orders: Int, copies: Int) {
-  let setup = rig.pool(user: "canton", size: 2)
+  // Every pool and the proxy close at the end of the run: runs repeated
+  // in one process would otherwise run out of sockets.
+  let #(setup, close_setup) =
+    rig.closable_pool_on(rig.port(), user: "canton", size: 2)
   let schemas =
     list.map(app.names(), fn(name) {
       let schema = rig.fresh_schema("bench_" <> contract.name_text(name))
@@ -184,9 +187,13 @@ fn flow_run(orders: Int, copies: Int) {
   let clock = memory.clock(at: app.t0())
   let tag = "bench" <> int.to_string(state.unique())
   let #(plan, handles) = app.plan(rig.Postgres, tag, True)
-  let apps =
+  let pools =
     list.map(list.repeat(Nil, copies), fn(_) {
-      let pool = rig.pool_on(port, user: "canton", size: 5)
+      rig.closable_pool_on(port, user: "canton", size: 5)
+    })
+  let apps =
+    list.map(pools, fn(one) {
+      let pool = one.0
       let stores =
         list.map(schemas, fn(one) { postgres.store(one.0, pool, one.1) })
       let assert Ok(backend) =
@@ -222,6 +229,7 @@ fn flow_run(orders: Int, copies: Int) {
       started.data
     })
   let ticker = process.spawn_unlinked(fn() { tick(clock) })
+  let sampler = start_sampler(setup)
   let began = monotonic_us()
   // The feeder opens every order, as fast as one caller can.
   let opened =
@@ -249,6 +257,16 @@ fn flow_run(orders: Int, copies: Int) {
     })
   process.kill(ticker)
   let trips = proxy_sent(proxy) - before
+  say_samples(sampler, statuses, took, trips)
+  list.each(pools, fn(one) { one.1() })
+  proxy_stop(proxy)
+  list.each(schemas, fn(one) {
+    let _ =
+      pog.query("DROP SCHEMA " <> postgres.schema_name(one.1) <> " CASCADE")
+      |> pog.execute(setup)
+    Nil
+  })
+  close_setup()
   let latency =
     dict.to_list(posted)
     |> list.map(fn(one) {
@@ -307,6 +325,100 @@ fn server_connections(pool: pog.Connection) -> Int {
   let assert [n] = returned.rows
   n
 }
+
+/// A process that samples, every 20 ms, what each busy server connection
+/// of the test database waits on; asked, it answers the counts and stops.
+fn start_sampler(
+  pool: pog.Connection,
+) -> process.Subject(process.Subject(dict.Dict(String, Int))) {
+  let ready = process.new_subject()
+  process.spawn_unlinked(fn() {
+    let asks = process.new_subject()
+    process.send(ready, asks)
+    sample(pool, asks, dict.new())
+  })
+  let assert Ok(asks) = process.receive(ready, 5000)
+  asks
+}
+
+fn sample(
+  pool: pog.Connection,
+  asks: process.Subject(process.Subject(dict.Dict(String, Int))),
+  counts: dict.Dict(String, Int),
+) -> Nil {
+  case process.receive(asks, 20) {
+    Ok(reply) -> process.send(reply, counts)
+    Error(Nil) -> {
+      let one = fn(n) { option.unwrap(n, 0) + 1 }
+      let counts = case
+        pog.query(
+          "SELECT CASE WHEN wait_event_type IN ('Lock', 'LWLock')
+             THEN wait_event_type || ' ' || wait_event || ' in '
+               || left(regexp_replace(query, '\\s+', ' ', 'g'), 40)
+             ELSE coalesce(wait_event_type, 'on CPU') END
+           FROM pg_stat_activity
+           WHERE datname = 'canton_test' AND state = 'active'
+             AND pid <> pg_backend_pid()",
+        )
+        |> pog.returning({
+          use w <- decode.field(0, decode.string)
+          decode.success(w)
+        })
+        |> pog.execute(pool)
+      {
+        Ok(returned) ->
+          list.fold(
+            returned.rows,
+            dict.upsert(counts, "samples", one),
+            fn(counts, wait) { dict.upsert(counts, wait, one) },
+          )
+        Error(_) -> counts
+      }
+      sample(pool, asks, counts)
+    }
+  }
+}
+
+/// Say what the busy server connections did, how long a round trip took,
+/// what the drivers found, and the machine's load.
+fn say_samples(
+  sampler: process.Subject(process.Subject(dict.Dict(String, Int))),
+  statuses: List(driver.Status),
+  took: Int,
+  trips: Int,
+) -> Nil {
+  let counts = process.call(sampler, 5000, fn(reply) { reply })
+  let samples = dict.get(counts, "samples") |> result.unwrap(1)
+  let busy =
+    dict.delete(counts, "samples")
+    |> dict.to_list
+    |> list.sort(fn(a, b) { int.compare(b.1, a.1) })
+  let per_sample = fn(n: Int) {
+    float.to_string(float.to_precision(
+      int.to_float(n) /. int.to_float(samples),
+      2,
+    ))
+  }
+  let total = fn(of: fn(driver.Status) -> Int) {
+    list.fold(statuses, 0, fn(sum, status) { sum + of(status) })
+  }
+  io.println(
+    "    busy server connections, mean: "
+    <> string.join(
+      list.map(busy, fn(one) { one.0 <> " " <> per_sample(one.1) }),
+      ", ",
+    )
+    <> "; us per round trip: "
+    <> int.to_string(took / int.max(trips, 1))
+    <> "; failures: "
+    <> int.to_string(total(fn(s) { s.failures }))
+    <> "; load: "
+    <> string.trim(load()),
+  )
+}
+
+@external(erlang, "canton_test_ffi", "load")
+fn load() -> String
 
 fn decode_int() {
   use n <- decode.field(0, decode.int)
@@ -917,6 +1029,9 @@ type Proxy
 
 @external(erlang, "canton_test_ffi", "proxy_start")
 fn proxy_start(target: Int) -> #(Int, Proxy)
+
+@external(erlang, "canton_test_ffi", "proxy_stop")
+fn proxy_stop(proxy: Proxy) -> Nil
 
 @external(erlang, "canton_test_ffi", "proxy_sent")
 fn proxy_sent(proxy: Proxy) -> Int

@@ -2,7 +2,8 @@
 -export([getenv/1, port_open/2, remember/2, recall/1, new_table/0, table_put/3,
          table_get/2, table_values/1, encode_term/1, decode_term/1,
          labelled/2, say/1, identity/1, spawn_holder/1, monotonic_ms/0,
-         proxy_start/1, proxy_arm/2, proxy_sent/1, free_port/0,
+         proxy_start/1, proxy_arm/2, proxy_sent/1, proxy_stop/1,
+         spawn_closable/1, load/0, free_port/0,
          count_new/0, count_up/1, count_of/1]).
 
 %% An environment variable, if set.
@@ -75,6 +76,19 @@ spawn_holder(Start) ->
 
 monotonic_ms() -> erlang:monotonic_time(millisecond).
 
+%% As spawn_holder, with a function that stops the holder, and so what it
+%% started linked to it.
+spawn_closable(Start) ->
+    Self = self(),
+    Ref = make_ref(),
+    Holder = spawn(fun() ->
+        Self ! {Ref, Start()},
+        receive stop -> ok end
+    end),
+    receive {Ref, Result} ->
+        {Result, fun() -> Holder ! stop, nil end}
+    end.
+
 %% A TCP proxy on 127.0.0.1, in front of 127.0.0.1:Target. It passes
 %% everything through until it is armed (proxy_arm): then, at the next
 %% `commit` a client sends, it either forwards the commit, waits for the
@@ -82,12 +96,13 @@ monotonic_ms() -> erlang:monotonic_time(millisecond).
 %% (reply_lost), or closes both sides without forwarding it (commit_lost);
 %% or, armed with row_garbled, garbles the next data row the server sends
 %% (see proxy_garble).
-%% Returns {ListenPort, Arm} where Arm is the cell proxy_arm writes.
+%% Returns {ListenPort, Proxy}: what proxy_arm arms, proxy_sent counts
+%% and proxy_stop stops.
 proxy_start(Target) ->
     Self = self(),
     Ref = make_ref(),
     Arm = atomics:new(2, []),
-    spawn(fun() ->
+    Acceptor = spawn(fun() ->
         {ok, Listen} = gen_tcp:listen(0, [binary, {active, false},
                                           {reuseaddr, true},
                                           {ip, {127, 0, 0, 1}}]),
@@ -95,28 +110,48 @@ proxy_start(Target) ->
         Self ! {Ref, Port},
         proxy_accept(Listen, Target, Arm)
     end),
-    receive {Ref, Port} -> {Port, Arm} end.
+    receive {Ref, Port} -> {Port, {proxy, Arm, Acceptor}} end.
+
+%% Stop accepting: the listening socket closes with its owner. What it
+%% relays closes as its clients close.
+proxy_stop({proxy, _, Acceptor}) -> exit(Acceptor, kill), nil.
 
 %% How many times clients sent something through the proxy: each is one
 %% round trip, as a pgo connection waits for the answer before it sends
 %% again.
-proxy_sent(Arm) -> atomics:get(Arm, 2).
+proxy_sent({proxy, Arm, _}) -> atomics:get(Arm, 2).
 
-proxy_arm(Arm, reply_lost) -> atomics:put(Arm, 1, 1), nil;
-proxy_arm(Arm, commit_lost) -> atomics:put(Arm, 1, 2), nil;
-proxy_arm(Arm, row_garbled) -> atomics:put(Arm, 1, 3), nil;
-proxy_arm(Arm, dropping) -> atomics:put(Arm, 1, 4), nil;
-proxy_arm(Arm, passing) -> atomics:put(Arm, 1, 0), nil.
+proxy_arm({proxy, Arm, _}, reply_lost) -> atomics:put(Arm, 1, 1), nil;
+proxy_arm({proxy, Arm, _}, commit_lost) -> atomics:put(Arm, 1, 2), nil;
+proxy_arm({proxy, Arm, _}, row_garbled) -> atomics:put(Arm, 1, 3), nil;
+proxy_arm({proxy, Arm, _}, dropping) -> atomics:put(Arm, 1, 4), nil;
+proxy_arm({proxy, Arm, _}, passing) -> atomics:put(Arm, 1, 0), nil.
 
+%% A client the server does not take, or that went away before it was
+%% relayed, is closed; the proxy goes on accepting.
 proxy_accept(Listen, Target, Arm) ->
-    {ok, Client} = gen_tcp:accept(Listen),
-    {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, Target,
-                                   [binary, {active, false}]),
-    Relay = spawn(fun() -> receive go -> proxy_relay(Client, Server, Arm) end end),
-    ok = gen_tcp:controlling_process(Client, Relay),
-    ok = gen_tcp:controlling_process(Server, Relay),
-    Relay ! go,
+    case gen_tcp:accept(Listen) of
+        {ok, Client} ->
+            case gen_tcp:connect({127, 0, 0, 1}, Target,
+                                 [binary, {active, false}]) of
+                {ok, Server} -> proxy_hand_over(Client, Server, Arm);
+                {error, _} -> gen_tcp:close(Client)
+            end;
+        {error, closed} -> exit(normal);
+        {error, _} -> timer:sleep(50)
+    end,
     proxy_accept(Listen, Target, Arm).
+
+proxy_hand_over(Client, Server, Arm) ->
+    Relay = spawn(fun() -> receive go -> proxy_relay(Client, Server, Arm) end end),
+    case {gen_tcp:controlling_process(Client, Relay),
+          gen_tcp:controlling_process(Server, Relay)} of
+        {ok, ok} -> Relay ! go;
+        _ ->
+            exit(Relay, kill),
+            gen_tcp:close(Client),
+            gen_tcp:close(Server)
+    end.
 
 proxy_relay(Client, Server, Arm) ->
     ok = inet:setopts(Client, [{active, once}]),
@@ -245,3 +280,11 @@ free_port() ->
 count_new() -> atomics:new(1, [{signed, false}]).
 count_up(Count) -> atomics:add_get(Count, 1, 1).
 count_of(Count) -> atomics:get(Count, 1).
+
+%% The machine's load averages, as `uptime` says them.
+load() ->
+    Line = unicode:characters_to_binary(os:cmd("uptime")),
+    case binary:split(Line, <<"load average">>) of
+        [_, Rest] -> <<"load average", Rest/binary>>;
+        _ -> Line
+    end.

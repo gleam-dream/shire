@@ -153,6 +153,16 @@ pub fn dead_pool() -> pog.Connection {
 fn free_port() -> Int
 
 pub fn pool_on(port: Int, user user: String, size size: Int) -> pog.Connection {
+  closable_pool_on(port, user:, size:).0
+}
+
+/// A new pool, as `pool_on`, with what closes it and its connections: for
+/// a run that starts pools again and again.
+pub fn closable_pool_on(
+  port: Int,
+  user user: String,
+  size size: Int,
+) -> #(pog.Connection, fn() -> Nil) {
   let name = process.new_name("canton_test_pool")
   let config =
     pog.default_config(pool_name: name)
@@ -161,11 +171,14 @@ pub fn pool_on(port: Int, user user: String, size size: Int) -> pog.Connection {
     |> pog.database("canton_test")
     |> pog.user(user)
     |> pog.pool_size(size)
-  let assert Ok(actor.Started(data: connection, ..)) =
-    spawn_holder(fn() { pog.start(config) })
+  let #(started, close) = spawn_closable(fn() { pog.start(config) })
+  let assert Ok(actor.Started(data: connection, ..)) = started
   ready(connection, 50)
-  connection
+  #(connection, close)
 }
+
+@external(erlang, "canton_test_ffi", "spawn_closable")
+fn spawn_closable(start: fn() -> a) -> #(a, fn() -> Nil)
 
 fn ready(connection: pog.Connection, tries: Int) -> Nil {
   case pog.query("SELECT 1") |> pog.execute(connection), tries {
