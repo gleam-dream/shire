@@ -489,10 +489,13 @@ pub type Guard {
   Unguarded
   /// The line is its reader's head, recorded at its place by `claim`, and
   /// is offered at `now`: not parked, not waiting to be tried again. The
-  /// reader is the context whose turn it is. `passes`: the turn's commit
-  /// moves the reader's place past the line; a line heard as several
-  /// signals passes in the turn of the last.
-  Delivering(line: LineId, now: Timestamp, passes: Bool)
+  /// reader is the context whose turn it is. The turn's commit moves the
+  /// reader's place past the line.
+  Delivering(line: LineId, now: Timestamp)
+  /// As `Delivering`, for a turn of one of the signals a fact is heard as,
+  /// before the last: its commit leaves the reader's place where it is,
+  /// and the turn of the last signal moves it.
+  Hearing(line: LineId, now: Timestamp)
   /// The instance is its timer's armed one, due at `now`, and offered.
   Firing(timer: TimerId, now: Timestamp)
   /// The call is not done: no result of it is stored, and no person passed

@@ -1805,7 +1805,7 @@ fn performed(system: System(origin), work: Work) -> Done {
       use member <- found(member(system, reader))
       use stored <- read_line(system, line)
       use <- too_deep(system, work, stored, now)
-      let on = on(system, backend.Delivering(line:, now:, passes: True))
+      let on = on(system, backend.Delivering(line:, now:))
       let id = delivery_id(reader, line, _)
       let ran = case stored.message {
         backend.Fact(of:, kind:, ..) ->
@@ -1938,8 +1938,10 @@ fn hear(
         case ran {
           turn.Unturned(turn.Took) | turn.Ran(turn.Took, _) -> {
             let #(partition, run) = one
-            let guard =
-              backend.Delivering(line: line.id, now:, passes: index == last)
+            let guard = case index == last {
+              True -> backend.Delivering(line: line.id, now:)
+              False -> backend.Hearing(line: line.id, now:)
+            }
             run(
               on(system, guard),
               delivery_id(member.name, line.id, partition),

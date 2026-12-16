@@ -619,7 +619,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         Ok(held) if held.tx == tx -> {
           process.send(reply, Ok(Nil))
           let passing = case guard {
-            backend.Delivering(line:, passes: True, ..) -> Some(line)
+            backend.Delivering(line:, ..) -> Some(line)
             _ -> None
           }
           let storing = case guard {
@@ -1454,7 +1454,8 @@ fn is_firing(state: State, timer: TimerId, at: Timestamp) -> Bool {
 fn guarded(state: State, key: Key, guard: Guard) -> Bool {
   case guard {
     backend.Unguarded -> True
-    backend.Delivering(line:, now:, ..) -> is_offered(state, key.0, line, now)
+    backend.Delivering(line:, now:) | backend.Hearing(line:, now:) ->
+      is_offered(state, key.0, line, now)
     backend.Firing(timer:, now:) -> is_firing(state, timer, now)
     backend.Storing(call) ->
       case dict.get(state.calls, #(call.of, call.partition, call.seq)) {

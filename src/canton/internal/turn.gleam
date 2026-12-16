@@ -113,7 +113,9 @@ pub type Run {
 /// read once.
 fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
   case guard {
-    backend.Delivering(now:, ..) | backend.Firing(now:, ..) -> now
+    backend.Delivering(now:, ..)
+    | backend.Hearing(now:, ..)
+    | backend.Firing(now:, ..) -> now
     backend.Unguarded | backend.Storing(_) -> backend.now()
   }
 }
@@ -131,7 +133,7 @@ fn turned(
 ) -> Result(#(a, Bool), TurnFailure) {
   let now = time_of(backend, guard)
   let delivering = case guard {
-    backend.Delivering(passes:, ..) -> passes
+    backend.Delivering(..) -> True
     _ -> False
   }
   backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {

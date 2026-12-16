@@ -1052,7 +1052,7 @@ fn in_transaction(
   // A delivery's commit moves its reader's place past its line.
   let pass = fn() {
     case entry.guard {
-      backend.Delivering(line:, passes: True, ..) ->
+      backend.Delivering(line:, ..) ->
         pass_place(line)
         |> query_in(store.schema)
         |> pog.execute(conn)
@@ -1129,7 +1129,7 @@ fn lock(
 ) -> Result(Int, Stop) {
   let #(condition, values) = case guard {
     backend.Unguarded -> #("", [])
-    backend.Delivering(line:, now:, ..) -> #(
+    backend.Delivering(line:, now:) | backend.Hearing(line:, now:) -> #(
       "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "canton_places")
         <> " WHERE source = $3 AND partition = $4 AND head = $5 AND NOT parked
@@ -1403,7 +1403,7 @@ fn write_record(
   // The reader's place passes the line delivered, as a statement of its
   // own put before the rest: `WITH passed AS (UPDATE ...)`.
   let passing = case guard {
-    backend.Delivering(line:, passes: True, ..) -> Some(line)
+    backend.Delivering(line:, ..) -> Some(line)
     _ -> None
   }
   let #(sql, values) = case passing {
