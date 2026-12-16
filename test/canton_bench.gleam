@@ -1,6 +1,7 @@
 //// Rough numbers for the Postgres backend, on the test database: round
 //// trips per trivial turn, per repeated command, per turn that arms a
-//// timer and per outside call performed; and turns per second for a trivial turn (a counter's increment,
+//// timer, per outside call performed, per turn that owes or settles an
+//// answer and per ask answered later; and turns per second for a trivial turn (a counter's increment,
 //// kept as a document) on one partition and on 50, with a pool of 10,
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
 //// canton_bench` while the test database runs.
@@ -17,6 +18,8 @@ import gleam/list
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
+import support/clerk
+import support/desk
 import support/notices
 import support/origin
 import support/rig
@@ -28,6 +31,7 @@ pub fn main() -> Nil {
   let pool = rig.pool(user: "canton", size: 10)
   round_trips(pool)
   call_trips(pool)
+  owed_trips(pool)
   list.each([#(1, 10), #(50, 10), #(50, 50)], fn(shape) {
     let #(partitions, processes) = shape
     let per_second = run(pool, partitions, processes)
@@ -129,6 +133,97 @@ fn call_trips(pool) -> Nil {
       int.to_float(proxy_sent(proxy) - before)
       /. int.to_float(list.length(calls)),
     ),
+  )
+}
+
+/// Round trips per turn that owes its answer, per turn that settles one,
+/// and per ask answered later, from the ask delivered to its answer heard,
+/// counted by a proxy in front of a pool of one. The desk keeps its state
+/// as a document, so a settling turn loads it again for the command owed.
+fn owed_trips(pool) -> Nil {
+  let desk_schema = rig.fresh_schema("bench")
+  let clerk_schema = rig.fresh_schema("bench")
+  let assert Ok(Nil) = postgres.install(pool, desk_schema)
+  let assert Ok(Nil) = postgres.install(pool, clerk_schema)
+  let #(port, proxy) = proxy_start(rig.port())
+  let through = rig.pool_on(port, user: "canton", size: 1)
+  let assert Ok(backend) =
+    postgres.backend(
+      [
+        postgres.store(desk.name(), through, desk_schema),
+        postgres.store(clerk.name(), through, clerk_schema),
+      ],
+      fn() { timestamp.from_unix_seconds(0) },
+    )
+  let #(plan, desk_handle) =
+    system.plan(origins: origin.codec())
+    |> system.add(
+      desk.definition(postgres.document(
+        codec: rig.term(),
+        initial: desk.initial(),
+      )),
+    )
+  let #(plan, clerk_handle) =
+    system.add(
+      plan,
+      clerk.definition(postgres.document(
+        codec: rig.term(),
+        initial: clerk.initial(),
+      )),
+    )
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(desks) = system.get(started, desk_handle)
+  let assert Ok(clerks) = system.get(started, clerk_handle)
+  let ticket = fn(i) { "t" <> int.to_string(i) }
+  let to_desk = fn(id, command) {
+    system.send(desks, contract.id(id), origin.a_test(), command)
+  }
+  let assert canton.Owed = to_desk("warm", desk.Request("p", "warm"))
+  let before = proxy_sent(proxy)
+  list.each(numbers(100), fn(i) {
+    let assert canton.Owed =
+      to_desk("r" <> ticket(i), desk.Request("p", ticket(i)))
+  })
+  io.println(
+    "round trips per turn that owes its answer: "
+    <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
+  )
+  let before = proxy_sent(proxy)
+  list.each(numbers(100), fn(i) {
+    let assert Applied(desk.Yes) =
+      to_desk("d" <> ticket(i), desk.Decide("p", ticket(i), True, desk.Own))
+  })
+  io.println(
+    "round trips per turn that settles an answer owed: "
+    <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
+  )
+  // Asks: filed, then measured from the asks delivered to their answers
+  // heard, the settling turns included.
+  list.each(numbers(100), fn(i) {
+    let assert Applied(Nil) =
+      system.send(
+        clerks,
+        contract.id("f" <> ticket(i)),
+        origin.a_test(),
+        clerk.File("c", "q", ticket(i)),
+      )
+  })
+  let before = proxy_sent(proxy)
+  let assert Ok(asks) = system.pending(started, at_most: 1000)
+  list.each(asks, fn(ask) {
+    let assert system.Settled = system.perform(started, ask)
+  })
+  list.each(numbers(100), fn(i) {
+    let assert Applied(desk.Yes) =
+      to_desk("q" <> ticket(i), desk.Decide("q", ticket(i), True, desk.Own))
+  })
+  let assert Ok(answers) = system.pending(started, at_most: 1000)
+  list.each(answers, fn(answer) {
+    let assert system.Settled = system.perform(started, answer)
+  })
+  io.println(
+    "round trips per ask answered later (delivered, settled, heard): "
+    <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
   )
 }
 
