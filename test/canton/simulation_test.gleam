@@ -1,9 +1,11 @@
-//// The simulation, over five systems of different shapes, each with its
+//// The simulation, over seven systems of different shapes, each with its
 //// invariants, through many seeds with every fault on: a projection
 //// hearing two sources; a checkout asking the holds, waiting, and giving
 //// up on a deadline; an approval calling an outside model and handing to
 //// a person; a chain of three contexts telling each other a bounded
-//// number of times; and one hot partition many sources tell.
+//// number of times; one hot partition many sources tell; and a desk that
+//// owes its answers to direct callers and to a clerk who asks it; and
+//// trips asking errands, workflows answered when their runs rest.
 ////
 //// The chain also runs once on Postgres, to show the scenarios do not
 //// depend on the memory backend.
@@ -33,6 +35,7 @@ import support/chain
 import support/checkout
 import support/clerk
 import support/desk
+import support/errand
 import support/flows
 import support/holds
 import support/joined
@@ -856,4 +859,89 @@ pub fn desk_build(backend: Backend) -> Scenario(Origin) {
 
 pub fn a_desk_owing_answers_to_callers_and_a_clerk_test() {
   check("desk", desk_build)
+}
+
+// (g) Trips asking errands, two workflows: an errand's rest answers the
+// trip that asked it, done in time, lapsed on its own deadline, or done
+// late after it lapsed, which answers nobody again.
+
+pub fn trips_build(backend: Backend) -> Scenario(Origin) {
+  let #(plan, errands) =
+    system.plan(origins: origin.codec())
+    |> system.add(errand.errand(memory.storage(errand.errand_initial())))
+  let #(plan, trips) =
+    system.add(plan, errand.trip(memory.storage(errand.trip_initial())))
+  let started = start(plan, backend)
+  let errands = get(started, errands)
+  let trips = get(started, trips)
+  let go = fn(trip, minutes) {
+    simulation.send(
+      trips,
+      "go-" <> trip,
+      origin.a_test(),
+      errand.Go(trip, "e-" <> trip, minutes),
+    )
+  }
+  let finish = fn(id, trip) {
+    simulation.send(errands, id, origin.a_test(), errand.Finish("e-" <> trip))
+  }
+  let script = [
+    go("in-time", 30),
+    go("lapses", 10),
+    go("late", 10),
+    simulation.advance(by: duration.minutes(5)),
+    finish("f-in-time", "in-time"),
+    simulation.advance(by: duration.minutes(10)),
+    finish("f-late", "late"),
+  ]
+  let trip_states = system.view(of: trips, by: reads.state)
+  simulation.scenario(started, script)
+  |> simulation.finally(
+    system.invariant(
+      named: "every trip rests: back with what its errand answered, or given up",
+      over: trip_states,
+      check: fn(read) {
+        list.filter_map(read, fn(one) {
+          let #(partition, run) = one
+          let run: Run(errand.Trip, errand.TripSignal) = run
+          case run.standing, run.state {
+            // The clock may pass the trip's day before its errand answers.
+            Resting, errand.Back(_) | Resting, errand.GaveUp -> Error(Nil)
+            _, state ->
+              Ok(
+                contract.partition_text(partition)
+                <> ": "
+                <> string.inspect(state),
+              )
+          }
+        })
+      },
+    ),
+  )
+  |> simulation.always(
+    system.invariant(
+      named: "a trip back heard its errand once the errand rested",
+      over: trip_states,
+      check: fn(read) {
+        list.filter_map(read, fn(one) {
+          let #(partition, run) = one
+          let run: Run(errand.Trip, errand.TripSignal) = run
+          case run.state {
+            errand.Back(errand.Working) | errand.Back(errand.Idle) ->
+              Ok(
+                contract.partition_text(partition)
+                <> ": answered before its errand rested",
+              )
+            _ -> Error(Nil)
+          }
+        })
+      },
+    ),
+  )
+  |> simulation.always(workflow.awake(of: trips))
+  |> simulation.always(workflow.awake(of: errands))
+}
+
+pub fn trips_asking_errands_answered_at_their_rest_test() {
+  check("trips", trips_build)
 }

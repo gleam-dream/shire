@@ -108,7 +108,7 @@ fn given_up(world: World, id: String, account: String, amount: Int) -> Nil {
     )
     == canton.Applied(holds.Done)
   assert send(world, "reserve-" <> id, reservation.Reserve(id, account, amount))
-    == canton.Applied(Nil)
+    == canton.Owed
   memory.advance(world.clock, by: duration.minutes(5))
   perform_only(world, is_fire)
   assert a_reservation(world, id) == Run(GaveUp(account), Resting)
@@ -143,7 +143,7 @@ pub fn a_resting_run_waits_again_test() {
   listing.settle(world.system)
   // Reserved again, within the limit: it waits again, and is kept.
   assert send(world, "again", reservation.Reserve("r3", "acc3", 4))
-    == canton.Applied(Nil)
+    == canton.Owed
   let assert Run(reservation.Asking("acc3"), workflow.Waiting(_)) =
     a_reservation(world, "r3")
   listing.settle(world.system)

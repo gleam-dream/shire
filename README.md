@@ -8,7 +8,8 @@ backend or an in-memory twin used for deterministic simulation testing. It
 targets Erlang.
 
 **Status:** under design. Contexts, their turns, and the stepping of their
-facts, tells, asks and answers, outside calls, and timers run on the in-memory
+facts, tells, asks and answers, answers owed and settled later, outside calls,
+and timers run on the in-memory
 backend and on the Postgres backend, as do workflows, the timers a partition
 has armed, and the reconciliation. The deterministic simulation runs on the
 in-memory backend; one of its scenarios also runs on Postgres. A supervised
@@ -178,14 +179,14 @@ instead of skipping the Postgres half.
 
 ## The long simulation
 
-The simulation runs each of its five scenarios over 150 seeds with every fault
+The simulation runs each of its seven scenarios over 150 seeds with every fault
 on. To run more, and to print how many seeds a second each scenario runs:
 
 ```sh
 CANTON_SEEDS=5000 nix develop --command gleam test
 ```
 
-`CANTON_SEEDS` reaches those five scenarios only. The reference flow's
+`CANTON_SEEDS` reaches those seven scenarios only. The reference flow's
 simulation in the tests runs 8 seeds, set by `CANTON_FLOW_SEEDS`; its long
 sweep runs on its own, with `FIRST` and `SEEDS`:
 

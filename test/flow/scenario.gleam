@@ -168,6 +168,28 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
   )
   |> list.fold(invariants.all(scope, settled: True), _, simulation.finally)
   |> simulation.finally(tally(runs))
+  // A wait with a person renews its deadline until the person's word, so
+  // its order still owes the answer to its open. Anything else still owed
+  // once every deadline passed is stuck, and fails the run.
+  |> simulation.expect_owed(fn(owed) {
+    owed.context == contract.name("orders")
+    && case system.read(s.orders, owed.partition) {
+      Ok(read) -> with_a_person(read.state)
+      Error(_) -> False
+    }
+  })
+}
+
+/// Whether a run waits on a person's word.
+fn with_a_person(run: workflow.Run(order.State, order.Signal)) -> Bool {
+  case run.standing, run.state {
+    workflow.Waiting(_), order.Approving(..)
+    | workflow.Waiting(_), order.Resolving(..)
+    | workflow.Waiting(_), order.Unsure(..)
+    | workflow.Waiting(_), order.IssueRefusedWait(..)
+    -> True
+    _, _ -> False
+  }
 }
 
 /// Not a check: counts how the orders ended across runs (`outcomes`), to

@@ -95,7 +95,7 @@ fn open(world: World, id: String, subject: String) -> Nil {
       origin.a_test(),
       approval.Open(id, subject),
     )
-    == Applied(Nil)
+    == canton.Owed
   Nil
 }
 
@@ -138,7 +138,7 @@ fn start(
       origin.a_test(),
       checkout.Start(order, account, amount, minutes),
     )
-    == Applied(Nil)
+    == canton.Owed
   Nil
 }
 

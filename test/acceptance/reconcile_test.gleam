@@ -27,7 +27,7 @@ import support/rig
 fn one_issued(rig: rig.Rig) -> App {
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 100) == Applied(Nil)
-  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 30) == canton.Owed
   app.settle(s)
   clean(s)
   s
@@ -121,7 +121,7 @@ pub fn an_order_waiting_with_no_deadline_is_caught_test() {
   use rig <- rig.each
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
-  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 150) == canton.Owed
   app.settle(s)
   let late = order.signals().encode(order.Late("person"))
   app.inject(s, order.name(), "i1", "lost", [], [backend.Disarm(late)])

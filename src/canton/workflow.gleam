@@ -41,6 +41,16 @@
 //// A late command is refused by its time, not by a timer: `decide` is
 //// given the turn's instant, and compares it with the run's deadlines.
 ////
+//// ## Answers
+////
+//// A workflow answers when its run rests. A command after which the run
+//// rests is answered in its turn; one after which it waits is owed
+//// (`canton.Owe`) until the run next rests. Every move that takes a
+//// waiting run to a rest, by `decide` or by `react`, settles every answer
+//// the partition owes (`canton.settle_all`), after the move's own effects
+//// and the deadlines'. A refused command is answered in its turn; a tell
+//// owes nobody.
+////
 //// ## The initial run
 ////
 //// The storage owns the run of a partition that holds nothing, and is
@@ -48,7 +58,7 @@
 //// resting, as in `memory.storage(workflow.initial_run(flow))`.
 
 import canton.{
-  type Decider, type Effect, Accept, Decider, Reaction, Refuse, SetAside,
+  type Decider, type Effect, Accept, Decider, Owe, Reaction, Refuse, SetAside,
 }
 import canton/contract.{type Codec, type DecodeError, Codec, DecodeError}
 import canton/internal/effect
@@ -163,8 +173,11 @@ pub fn decider(
       case workflow.decide(run.state, at, command) {
         Error(refusal) -> Refuse(refusal)
         Ok(next) -> {
-          let #(changes, effects) = moved(run, next)
-          Accept(changes, effects)
+          let #(changes, effects, to) = moved(run, next)
+          case to {
+            Waiting(_) -> Owe(changes, effects)
+            Resting -> Accept(changes, effects)
+          }
         }
       }
     },
@@ -172,7 +185,7 @@ pub fn decider(
       case workflow.react(run.state, at, signal) {
         Error(because) -> SetAside(because)
         Ok(next) -> {
-          let #(changes, effects) = moved(run, next)
+          let #(changes, effects, _) = moved(run, next)
           Reaction(changes, effects)
         }
       }
@@ -192,13 +205,14 @@ pub fn evolve(
   }
 }
 
-/// The change and the effects of a decision that gave `next`: its move, if
-/// it is one, with the decision's own effects and, after them, the
-/// deadlines'.
+/// The change and the effects of a decision that gave `next`, and where
+/// the run then stands: its move, if it is one, with the decision's own
+/// effects and, after them, the deadlines' and, if the move took a waiting
+/// run to a rest, the settling of every answer the partition owes.
 fn moved(
   run: Run(state, signal),
   next: Next(state, signal),
-) -> #(List(Moved(state, signal)), List(Effect(signal))) {
+) -> #(List(Moved(state, signal)), List(Effect(signal)), Standing(signal)) {
   let #(change, effects) = case next {
     Wait(state:, until:, effects:) -> #(
       Some(MovedToWait(state:, until:)),
@@ -215,7 +229,15 @@ fn moved(
     False, Some(change) -> [change]
     _, _ -> []
   }
-  #(changes, list.append(effects, kept(run.standing, to.standing, effects)))
+  let settles = case run.standing, to.standing {
+    Waiting(_), Resting -> [canton.settle_all()]
+    _, _ -> []
+  }
+  #(
+    changes,
+    list.flatten([effects, kept(run.standing, to.standing, effects), settles]),
+    to.standing,
+  )
 }
 
 /// The timers' effects of a move from one standing to another, after the

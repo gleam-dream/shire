@@ -483,7 +483,7 @@ pub fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline_
   let kept = rig.storage(rig, workflow.Run(Nil, workflow.Resting))
   let #(_, before) = waiting(backend, Old, kept)
   assert system.send(before, contract.id("c1"), origin.a_test(), Arm(1))
-    == canton.Applied(Nil)
+    == canton.Owed
   let #(after, flow) = waiting(backend, Both, kept)
   assert system.send(flow, contract.id("c2"), origin.a_test(), Stop(1))
     == canton.Applied(Nil)

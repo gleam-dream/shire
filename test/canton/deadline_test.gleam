@@ -208,12 +208,12 @@ fn at(world: World, hour: Int) -> Nil {
 pub fn a_change_of_state_never_moves_a_deadline_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
   assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
   // A note half an hour later changes the state and declares the same
   // deadlines: they stand where they were.
   memory.set(world.clock, to: timestamp.add(t0(), duration.minutes(30)))
-  assert send(world, "n", Note("s1")) == Applied(Nil)
+  assert send(world, "n", Note("s1")) == canton.Owed
   assert run(world).state == Ordered(due: hours(8), notes: 1, stubborn: False)
   assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
   // Not armed again either: each timer is the one the order armed.
@@ -223,7 +223,7 @@ pub fn a_change_of_state_never_moves_a_deadline_test() {
 pub fn a_run_waits_on_several_deadlines_and_each_fires_once_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
   let assert Waiting(until:) = run(world).standing
   assert workflow.deadlines(until)
     == [Deadline(hours(1), Remind), Deadline(hours(8), Expire)]
@@ -244,7 +244,7 @@ pub fn a_run_waits_on_several_deadlines_and_each_fires_once_test() {
 pub fn a_late_command_is_refused_by_its_time_before_the_deadline_fires_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
   // Nine hours later, with the expiry not yet fired: the time refuses it.
   at(world, 9)
   assert send(world, "late", Ship("s1")) == Refused(TooLate(hours(8)))
@@ -253,7 +253,7 @@ pub fn a_late_command_is_refused_by_its_time_before_the_deadline_fires_test() {
 pub fn a_command_on_time_is_taken_and_the_run_rests_unarmed_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
   at(world, 7)
   assert send(world, "ship", Ship("s1")) == Applied(Nil)
   assert run(world) == Run(Shipped(hours(7)), Resting)
@@ -263,20 +263,20 @@ pub fn a_command_on_time_is_taken_and_the_run_rests_unarmed_test() {
 pub fn a_resting_run_waits_again_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o1", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o1", Order("s1", False)) == canton.Owed
   at(world, 8)
   let _ = listing.settle(world.system)
   assert run(world) == Run(Expired, Resting)
   // Ordered again an hour later: it waits on new deadlines.
   at(world, 9)
-  assert send(world, "o2", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o2", Order("s1", False)) == canton.Owed
   assert armed(world) == [#(Remind, hours(10)), #(Expire, hours(17))]
 }
 
 pub fn a_run_left_waiting_on_spent_deadlines_is_reported_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", True)) == Applied(Nil)
+  assert send(world, "o", Order("s1", True)) == canton.Owed
   at(world, 8)
   let _ = listing.settle(world.system)
   // Its rules kept it waiting on deadlines that all fired: nothing will
@@ -295,7 +295,7 @@ pub fn a_run_left_waiting_on_spent_deadlines_is_reported_test() {
 pub fn a_resend_answers_from_the_record_at_the_recorded_time_test() {
   use rig <- rig.each()
   let world = world(rig)
-  assert send(world, "o", Order("s1", False)) == Applied(Nil)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
   at(world, 7)
   assert send(world, "ship", Ship("s1")) == Applied(Nil)
   // Sent again at nine, after the deadline: the record answers, as it was

@@ -4,9 +4,11 @@
 //// again unchanged moves nothing (so a change of state never moves a
 //// deadline, and a fired one is not armed again), one the move's own
 //// effects touch is armed again after them, and the workflow's own
-//// effects pass through before the deadlines'.
+//// effects pass through before the deadlines'. A command after which the
+//// run waits owes its answer; a move from a wait to a rest settles every
+//// answer owed, last.
 
-import canton.{type Decision, type Reaction, Accept, Reaction, Refuse}
+import canton.{type Decision, type Reaction, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/workflow.{
   type Moved, type Run, MovedToRest, MovedToWait, Rest, Resting, Run, Stay, Wait,
@@ -200,7 +202,7 @@ pub fn a_run_starts_with_the_initial_state_resting_test() {
 
 pub fn entering_a_wait_arms_its_deadline_after_the_own_effects_test() {
   assert decide(workflow.initial_run(flow()), Open)
-    == Accept([MovedToWait("open", late())], [
+    == Owe([MovedToWait("open", late())], [
       own("opened"),
       canton.arm(at: due(), signal: Late),
     ])
@@ -208,7 +210,7 @@ pub fn entering_a_wait_arms_its_deadline_after_the_own_effects_test() {
 
 pub fn moving_to_another_wait_disarms_the_old_deadline_and_arms_the_new_test() {
   assert decide(open(), Answer("yes"))
-    == Accept([MovedToWait("answered", late_answer())], [
+    == Owe([MovedToWait("answered", late_answer())], [
       own("yes"),
       canton.disarm(Late),
       canton.arm(at: at(120), signal: LateAnswer),
@@ -216,13 +218,13 @@ pub fn moving_to_another_wait_disarms_the_old_deadline_and_arms_the_new_test() {
 }
 
 pub fn a_change_of_state_never_moves_a_deadline_test() {
-  assert decide(open(), Touch) == Accept([MovedToWait("touched", late())], [])
+  assert decide(open(), Touch) == Owe([MovedToWait("touched", late())], [])
 }
 
 pub fn a_deadline_named_at_another_instant_is_armed_again_test() {
   let later = workflow.deadline(at: at(90), fires: Late)
   assert decide(open(), Postpone)
-    == Accept([MovedToWait("open", later)], [
+    == Owe([MovedToWait("open", later)], [
       canton.arm(at: at(90), signal: Late),
     ])
 }
@@ -230,7 +232,7 @@ pub fn a_deadline_named_at_another_instant_is_armed_again_test() {
 pub fn a_deadline_added_is_armed_and_the_one_kept_is_not_test() {
   let both = workflow.also(late(), at: at(120), fires: LateAnswer)
   assert decide(open(), Both)
-    == Accept([MovedToWait("both", both)], [
+    == Owe([MovedToWait("both", both)], [
       canton.arm(at: at(120), signal: LateAnswer),
     ])
 }
@@ -253,11 +255,15 @@ pub fn the_same_deadlines_in_any_order_are_equal_test() {
 
 pub fn resting_disarms_the_deadline_test() {
   assert decide(open(), Close)
-    == Accept([MovedToRest("closed")], [own("closed"), canton.disarm(Late)])
+    == Accept([MovedToRest("closed")], [
+      own("closed"),
+      canton.disarm(Late),
+      canton.settle_all(),
+    ])
 }
 
 pub fn declaring_the_same_wait_again_moves_nothing_test() {
-  assert decide(open(), Poke) == Accept([], [])
+  assert decide(open(), Poke) == Owe([], [])
 }
 
 pub fn a_fired_deadline_declared_again_unchanged_is_not_armed_again_test() {
@@ -278,12 +284,15 @@ pub fn a_refused_command_leaves_the_wait_and_its_deadline_test() {
 
 pub fn a_late_command_is_refused_by_its_time_test() {
   assert decide_at(open(), at(60), Ship)
-    == Accept([MovedToRest("shipped")], [canton.disarm(Late)])
+    == Accept([MovedToRest("shipped")], [
+      canton.disarm(Late),
+      canton.settle_all(),
+    ])
   assert decide_at(open(), at(61), Ship) == Refuse("too late")
 }
 
 pub fn a_resting_run_hears_every_signal_test() {
-  // Corrected by what came late.
+  // Corrected by what came late: rest to rest settles nothing.
   assert react(Run("gave up", Resting), Remind("answer"))
     == Reaction([MovedToRest("answered late")], [])
   // Waits again.
@@ -298,19 +307,22 @@ pub fn a_resting_run_hears_every_signal_test() {
 
 pub fn a_resting_run_may_take_a_command_and_wait_again_test() {
   assert decide(Run("closed", Resting), Open)
-    == Accept([MovedToWait("open", late())], [
+    == Owe([MovedToWait("open", late())], [
       canton.arm(at: due(), signal: Late),
     ])
 }
 
 pub fn a_deadline_reaction_moves_to_rest_test() {
   assert react(answered(), LateAnswer)
-    == Reaction([MovedToRest("gave up")], [canton.disarm(LateAnswer)])
+    == Reaction([MovedToRest("gave up")], [
+      canton.disarm(LateAnswer),
+      canton.settle_all(),
+    ])
 }
 
 pub fn own_effects_that_touch_a_deadline_are_followed_by_it_test() {
   assert decide(open(), Meddle)
-    == Accept([], [canton.disarm(Late), canton.arm(at: due(), signal: Late)])
+    == Owe([], [canton.disarm(Late), canton.arm(at: due(), signal: Late)])
 }
 
 pub fn the_deadline_wins_over_own_effects_on_the_wait_it_leaves_test() {
@@ -318,6 +330,7 @@ pub fn the_deadline_wins_over_own_effects_on_the_wait_it_leaves_test() {
     == Accept([MovedToRest("closed")], [
       canton.arm(at: due(), signal: Late),
       canton.disarm(Late),
+      canton.settle_all(),
     ])
 }
 
@@ -334,7 +347,7 @@ pub fn evolve_gives_the_run_the_move_test() {
 // Staying.
 
 pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
-  assert decide(open(), Nudge) == Accept([], [own("nudged")])
+  assert decide(open(), Nudge) == Owe([], [own("nudged")])
 }
 
 pub fn a_stay_before_the_first_move_stays_resting_test() {

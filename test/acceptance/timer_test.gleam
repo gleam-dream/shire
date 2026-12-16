@@ -70,7 +70,7 @@ pub fn a_timer_fired_twice_applies_once_test() {
   use rig <- rig.each
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
-  assert app.open_with(s, "i1", "A", "cu", 150, 15) == Applied(Nil)
+  assert app.open_with(s, "i1", "A", "cu", 150, 15) == canton.Owed
   app.settle(s)
   let first = deadline(s, "i1")
   memory.advance(s.clock, duration.minutes(15))
@@ -87,7 +87,7 @@ pub fn a_timer_fired_twice_applies_once_test() {
   assert system.perform(s.system, fire) == system.Stale
   assert deadline(s, "i1") == first + 1
   let assert WithAPerson(OnApproval, _) = app.act(s, "i1")
-  assert app.approve(s, "i1") == Applied(Nil)
+  assert app.approve(s, "i1") == canton.Owed
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 150
@@ -100,7 +100,7 @@ pub fn a_timer_fired_late_changes_nothing_test() {
   use rig <- rig.each
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 100) == Applied(Nil)
-  assert app.open(s, "i1", "cu", 30) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 30) == canton.Owed
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   let fired =
@@ -126,7 +126,7 @@ pub fn a_timer_whose_turn_cannot_run_goes_to_a_person_test() {
   use rig <- rig.each
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
-  assert app.open(s, "i1", "cu", 150) == Applied(Nil)
+  assert app.open(s, "i1", "cu", 150) == canton.Owed
   app.settle(s)
   let assert WithAPerson(OnApproval, _) = app.act(s, "i1")
   switch.set(s.tag, "credit", "cu", switch.Broken)
