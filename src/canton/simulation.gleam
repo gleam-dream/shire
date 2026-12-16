@@ -198,6 +198,8 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       walk: fn(source, readings, limit) {
         fails(faulty, Walk, fn() { backend.walk(source, readings, limit) })
       },
+      frontier: backend.frontier,
+      starts: backend.starts,
       note: fn(reader, walked, claim) {
         fails(faulty, Note, fn() { backend.note(reader, walked, claim) })
       },

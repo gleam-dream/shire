@@ -89,8 +89,11 @@ import canton/work.{
   type LineId, type Root, type TimerId, type Track, type Work, Root,
 }
 import gleam/dynamic.{type Dynamic}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option}
+import gleam/order
+import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 
 /// A backend, as the library uses it.
@@ -173,6 +176,22 @@ pub type Backend {
     /// pg_snapshot_xmin(pg_current_snapshot()) ORDER BY tx, partition, seq
     /// LIMIT $n`, on the index `(tx, partition, seq)`.
     walk: fn(Name, List(#(Reading, Mark)), Int) -> Result(List(Walked), Failure),
+    /// The mark past every line of `source` that a walk could read now, and
+    /// before every line it could not: where an edge that starts now
+    /// starts. Reads only.
+    ///
+    /// Postgres: `SELECT pg_snapshot_xmin(pg_current_snapshot())`, the
+    /// mark `(xmin, '', 0)`.
+    frontier: fn(Name) -> Result(Mark, Failure),
+    /// Keep, in the reader's store, the start of each of its edges given,
+    /// `(source, kind, start)`, unless a start of that edge is kept
+    /// already; then give the start kept of each. Its own transaction;
+    /// doing it again changes nothing.
+    ///
+    /// Postgres: `INSERT INTO edges ... ON CONFLICT (source, kind) DO
+    /// NOTHING`, then `SELECT ... FROM edges`, in one statement.
+    starts: fn(Name, List(#(Name, String, Mark))) ->
+      Result(List(#(Name, String, Mark)), Failure),
     /// Note on the reader's places the lines walked of each source that it
     /// reads, and move its mark in that source forward to the walk's, in
     /// one transaction; then give each place noted that is now behind and
@@ -245,11 +264,10 @@ pub type Backend {
     /// What the reader's store says of its backlog, for watching: never a
     /// scan of the store, only of what is behind, waiting or parked.
     watched: fn(Name) -> Result(Watched, Failure),
-    /// The store's time now, and when the first line past each mark was
-    /// committed, if there is one, by the store's clock: one index probe
-    /// per mark.
+    /// The time of the turn of the first line past each mark, if there is
+    /// one: one index probe per mark.
     first_after: fn(Name, List(Mark)) ->
-      Result(#(Timestamp, List(Option(Timestamp))), Failure),
+      Result(List(Option(Timestamp)), Failure),
     /// What is recorded of the tries of a piece of work, if anything.
     ///
     /// Postgres: `SELECT ... FROM tracks WHERE work = $1`.
@@ -382,8 +400,10 @@ pub type Guard {
   Unguarded
   /// The line is its reader's head, recorded at its place by `claim`, and
   /// is offered at `now`: not parked, not waiting to be tried again. The
-  /// reader is the context whose turn it is.
-  Delivering(line: LineId, now: Timestamp)
+  /// reader is the context whose turn it is. `passes`: the turn's commit
+  /// moves the reader's place past the line; a line heard as several
+  /// signals passes in the turn of the last.
+  Delivering(line: LineId, now: Timestamp, passes: Bool)
   /// The instance is its timer's armed one, due at `now`, and offered.
   Firing(timer: TimerId, now: Timestamp)
 }
@@ -402,8 +422,6 @@ pub const start = Mark(tx: 0, partition: "", seq: 0)
 /// What a reader's store says of its backlog (`watched`).
 pub type Watched {
   Watched(
-    /// The store's time now, by the clock it stamps lines with.
-    now: Timestamp,
     /// Per source: the lines noted behind on its places, parked or not,
     /// and since when the longest behind has been.
     behind: List(#(Name, Int, Option(Timestamp))),
@@ -440,16 +458,11 @@ pub type Candidate {
   )
 }
 
-/// What one walk found for one reading: the lines it reads, each with
-/// when it was committed, its mark after the walk, and whether the walk
-/// stopped at its limit, so that more lines may be past the mark.
+/// What one walk found for one reading: the lines it reads, its mark
+/// after the walk, and whether the walk stopped at its limit, so that more
+/// lines may be past the mark.
 pub type Walked {
-  Walked(
-    reading: Reading,
-    lines: List(#(LineId, Timestamp)),
-    mark: Mark,
-    more: Bool,
-  )
+  Walked(reading: Reading, lines: List(Stored), mark: Mark, more: Bool)
 }
 
 /// Who takes the work `claim` gives, at what time, and until when no
@@ -469,9 +482,9 @@ pub type Claim {
 /// The answer a reader owes an ask or a call it passes over: `line`,
 /// written in the outbox of the reader's `partition` the ask addressed (of
 /// a call, the partition that called), under that partition's lock,
-/// naming the `root` of what it answers.
+/// naming the `root` of what it answers, at the time of the skip.
 pub type Owed {
-  Owed(partition: Partition, line: Line, root: Root)
+  Owed(partition: Partition, line: Line, root: Root, at: Timestamp)
 }
 
 /// What a partition recorded for one id: the command as its codec wrote
@@ -525,16 +538,47 @@ pub type Line {
   Line(cause: Id, message: Message)
 }
 
-/// A line as committed, with its identity and the direct command at its
-/// root.
+/// A line as committed, with its identity, the direct command at its
+/// root, `tx`, which orders the commits of its context (on Postgres the
+/// writing transaction's id; in memory a count of commits), and `at`, the
+/// time of the turn that wrote it, by the backend's clock.
 pub type Stored {
-  Stored(id: LineId, cause: Id, root: Root, message: Message)
+  Stored(
+    id: LineId,
+    cause: Id,
+    root: Root,
+    message: Message,
+    tx: Int,
+    at: Timestamp,
+  )
+}
+
+/// Where a line stands in the order its context's lines were committed.
+pub fn mark_of(line: Stored) -> Mark {
+  Mark(
+    tx: line.tx,
+    partition: contract.partition_text(line.id.partition),
+    seq: line.id.seq,
+  )
+}
+
+/// The order of two marks: the order lines were committed in.
+pub fn compare_marks(a: Mark, b: Mark) -> order.Order {
+  int.compare(a.tx, b.tx)
+  |> order.break_tie(string.compare(a.partition, b.partition))
+  |> order.break_tie(int.compare(a.seq, b.seq))
+}
+
+/// Whether the mark `a` is past the mark `b`.
+pub fn past(a: Mark, b: Mark) -> Bool {
+  compare_marks(a, b) == order.Gt
 }
 
 /// What one context reads of one source context: the facts of the kinds
-/// it hears, and the lines addressed to it.
+/// it hears, each past where its edge starts, and the lines addressed to
+/// it.
 pub type Reading {
-  Reading(reader: Name, source: Name, kinds: List(String))
+  Reading(reader: Name, source: Name, kinds: List(#(String, Mark)))
 }
 
 /// What a line carries and where it goes. Bodies are written with their
@@ -556,13 +600,16 @@ pub type Message {
   Call(outside: String, body: String)
 }
 
-/// Whether a reading reads a message of its source: a fact of a kind it
-/// hears, a line addressed to its reader (a tell, an ask, or the answer to
+/// Whether a reading reads a line of its source: a fact of a kind it
+/// hears, past where its edge starts, a line addressed to its reader (a tell, an ask, or the answer to
 /// one of its asks), or, from the reader's own partitions, a call it made.
-pub fn reads(reading: Reading, message: Message) -> Bool {
-  case addressee(message), message {
+pub fn reads(reading: Reading, line: Stored) -> Bool {
+  case addressee(line.message), line.message {
     Ok(to), _ -> to == reading.reader
-    Error(Nil), Fact(kind:, ..) -> list.contains(reading.kinds, kind)
+    Error(Nil), Fact(kind:, ..) ->
+      list.any(reading.kinds, fn(one) {
+        one.0 == kind && past(mark_of(line), one.1)
+      })
     Error(Nil), Call(..) -> reading.source == reading.reader
     Error(Nil), _ -> False
   }

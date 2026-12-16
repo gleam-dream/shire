@@ -11,6 +11,7 @@ import canton/work.{type Work, Deliver, LineId}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/time/timestamp
+import support/ids
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
@@ -202,7 +203,7 @@ pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
   // Nobody is owed the refusal: parked, and nothing recorded.
   let told = to("x", "t1", 1)
   assert listing.perform(started, told) == Parked(work.Refused("unwelcome"))
-  assert backend.recorded(contract.name("x"), book, system.id_of(told))
+  assert backend.recorded(contract.name("x"), book, ids.of(told, into: "book"))
     == Ok(None)
   // The state changes; a person's retry decides again, against it.
   assert system.send(x, contract.id("w"), origin.a_test(), "welcome bad")

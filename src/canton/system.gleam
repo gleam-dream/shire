@@ -30,8 +30,8 @@ import canton/backend.{
   type Backend, type Due, type Failure, type Reading, Reading,
 }
 import canton/contract.{
-  type Codec, type Id, type Name, type Outside, type Partition, type Reply,
-  type Uncertain,
+  type Codec, type Envelope, type Id, type Name, type Outside, type Partition,
+  type Position, type Reply, type Topic, type Uncertain, Envelope,
 }
 import canton/internal/rules.{type Rules, OnAnswer, OnFact, OnResult}
 import canton/internal/turn
@@ -76,15 +76,18 @@ type Member {
     addressable: Bool,
     /// The kind of backend its storage runs on.
     runs_on: String,
-    /// The facts it hears, in the order its definition lists them.
-    heard: List(Fact),
-    /// Run a fact it hears, of the body given, as its signal under the id
-    /// given, as having come of the root given.
-    hear: fn(On, Id, Fact, String, Root) -> turn.Run(Nil, String),
-    /// The partition a fact it hears, of the body given, is its signal
-    /// of, or `None` if it ignores the fact; `Error` if the fact cannot be
-    /// read.
-    heard_in: fn(Fact, String) -> Result(Option(Partition), Nil),
+    /// The facts it hears, each with where its edge starts, in the order
+    /// its definition lists them.
+    heard: List(#(Fact, canton.Start)),
+    /// The signals a fact it hears makes, of the line given: each with the
+    /// partition it runs in and its turn there, under the id given, as
+    /// having come of the root given. `Error`: the fact makes none it can
+    /// run, and this is why.
+    hear: fn(Fact, backend.Stored) ->
+      Result(
+        List(#(Partition, fn(On, Id, Root) -> turn.Run(Nil, String))),
+        Answer(Nil, String),
+      ),
     /// Run a command told or asked of it, of the body given, under the id
     /// given, as it arrived.
     take: fn(On, Id, String, turn.Arrival) -> turn.Run(Nil, String),
@@ -161,6 +164,9 @@ pub opaque type System(origin) {
     around: Around,
     /// Who this copy is, in the claims it takes: unique to this start.
     holder: String,
+    /// The kinds each reader hears of each source, by reader and source,
+    /// each with where its edge starts.
+    kinds: Dict(#(Name, Name), List(#(String, backend.Mark))),
   )
 }
 
@@ -356,9 +362,9 @@ pub type Heard {
 }
 
 /// An edge of a plan's graph: `listener` hears `owner`'s facts of the topic
-/// `kind`.
+/// `kind`, from where `from` says.
 pub type Edge {
-  Edge(owner: Name, kind: String, listener: Name)
+  Edge(owner: Name, kind: String, listener: Name, from: canton.Start)
 }
 
 /// Why `get` gave no context.
@@ -385,7 +391,10 @@ pub fn add(
   let heard =
     list.filter_map(canton.definition_hears(definition), fn(hearing) {
       case hearing {
-        OnFact(of:, kind:, ..) -> Ok(Fact(of, kind))
+        OnFact(of:, kind:, from_now: True, ..) ->
+          Ok(#(Fact(of, kind), canton.FromNow))
+        OnFact(of:, kind:, from_now: False, ..) ->
+          Ok(#(Fact(of, kind), canton.FromBeginning))
         _ -> Error(Nil)
       }
     })
@@ -394,36 +403,11 @@ pub fn add(
   let fact_hearing = fn(heard) {
     list.find_map(hearings, fn(hearing) {
       case hearing {
-        OnFact(of:, kind:, as_signal:) if Fact(of, kind) == heard ->
-          Ok(as_signal)
+        OnFact(of:, kind:, as_signals:, ..) if Fact(of, kind) == heard ->
+          Ok(as_signals)
         _ -> Error(Nil)
       }
     })
-  }
-  // Run a signal as read from a line, under `id`, in its partition.
-  let react = fn(
-    on: On,
-    id: Id,
-    read: fn() -> Result(Option(#(Partition, signal)), contract.DecodeError),
-    root: Root,
-  ) {
-    case rescue(read) {
-      Error(reason) -> unturned(NotWritten(Crashed(reason)))
-      Ok(Error(error)) -> unturned(NotWritten(Undecodable(error.reason)))
-      // Ignored: settled with no turn.
-      Ok(Ok(None)) -> unturned(Applied(Nil))
-      Ok(Ok(Some(#(partition, signal)))) ->
-        turn.react(
-          on.backend,
-          rules,
-          on.directory,
-          id,
-          signal,
-          partition,
-          root,
-          on.guard,
-        )
-    }
   }
   let member =
     Member(
@@ -432,24 +416,52 @@ pub fn add(
       addressable: rules.addressable,
       runs_on: rules.runs_on,
       heard:,
-      hear: fn(on, id, heard, body, root) {
-        case fact_hearing(heard) {
-          Error(Nil) -> unturned(NotWritten(Crashed(no_hearing)))
-          Ok(as_signal) -> react(on, id, fn() { as_signal(body) }, root)
-        }
-      },
-      heard_in: fn(heard, body) {
-        fact_hearing(heard)
-        |> result.try(fn(as_signal) {
-          case
-            rescue(fn() {
-              as_signal(body) |> result.map(option.map(_, fn(one) { one.0 }))
-            })
-          {
-            Ok(Ok(partition)) -> Ok(partition)
-            _ -> Error(Nil)
+      hear: fn(heard, line: backend.Stored) {
+        use as_signals <- result.try(
+          fact_hearing(heard)
+          |> result.replace_error(NotWritten(Crashed(no_hearing))),
+        )
+        let envelope =
+          Envelope(
+            fact: fact_body(line.message),
+            from: line.id.partition,
+            at: line.at,
+            position: position_of(line),
+          )
+        case rescue(fn() { as_signals(envelope) }) {
+          Error(reason) -> Error(NotWritten(Crashed(reason)))
+          Ok(Error(error)) -> Error(NotWritten(Undecodable(error.reason)))
+          Ok(Ok(signals)) -> {
+            let partitions = list.map(signals, fn(one) { one.0 })
+            case repeated(partitions) {
+              [twice, ..] ->
+                Error(
+                  NotWritten(Crashed(
+                    "the hearing made two signals for the partition "
+                    <> contract.partition_text(twice),
+                  )),
+                )
+              [] ->
+                Ok(
+                  list.map(signals, fn(one) {
+                    let #(partition, signal) = one
+                    #(partition, fn(on: On, id, root) {
+                      turn.react(
+                        on.backend,
+                        rules,
+                        on.directory,
+                        id,
+                        signal,
+                        partition,
+                        root,
+                        on.guard,
+                      )
+                    })
+                  }),
+                )
+            }
           }
-        })
+        }
       },
       take: fn(on, id, body, arrival) {
         case rescue(fn() { rules.commands.decode(body) }) {
@@ -475,7 +487,7 @@ pub fn add(
             }
         }
       },
-      answered: fn(on, id, asked, partition, came, root) {
+      answered: fn(on: On, id, asked, partition, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing, asked {
@@ -489,14 +501,25 @@ pub fn add(
               _, _ -> Error(Nil)
             }
           })
-          |> result.map(fn(read) {
-            fn() {
-              read() |> result.map(fn(signal) { Some(#(partition, signal)) })
-            }
-          })
         case found {
           Error(Nil) -> unturned(NotWritten(Crashed(no_answer_hearing)))
-          Ok(read) -> react(on, id, read, root)
+          Ok(read) ->
+            case rescue(read) {
+              Error(reason) -> unturned(NotWritten(Crashed(reason)))
+              Ok(Error(error)) ->
+                unturned(NotWritten(Undecodable(error.reason)))
+              Ok(Ok(signal)) ->
+                turn.react(
+                  on.backend,
+                  rules,
+                  on.directory,
+                  id,
+                  signal,
+                  partition,
+                  root,
+                  on.guard,
+                )
+            }
         }
       },
       answers: rules.asks,
@@ -509,6 +532,19 @@ pub fn add(
     Plan(..plan, members: [member, ..plan.members]),
     Handle(slot:, name:, rules:),
   )
+}
+
+/// The body of a fact's line, as its topic's codec wrote it.
+fn fact_body(message: backend.Message) -> String {
+  case message {
+    backend.Fact(body:, ..) -> body
+    _ -> ""
+  }
+}
+
+/// Where a line stands in its context's lines.
+fn position_of(line: backend.Stored) -> Position {
+  position_at(backend.mark_of(line))
 }
 
 /// An answer reached with no turn.
@@ -547,7 +583,8 @@ pub fn edges(plan: Plan(origin)) -> List(Edge) {
   list.reverse(plan.members)
   |> list.flat_map(fn(member) {
     list.map(member.heard, fn(heard) {
-      Edge(heard.owner, heard.kind, member.name)
+      let #(fact, from) = heard
+      Edge(owner: fact.owner, kind: fact.kind, listener: member.name, from:)
     })
   })
 }
@@ -580,8 +617,9 @@ pub fn start_with(
       backend_problems(backend, members),
     ])
   case found {
-    [] ->
-      Ok(System(
+    [] -> {
+      use kinds <- result.map(edge_starts(backend, members))
+      System(
         backend:,
         members:,
         performers:,
@@ -589,9 +627,63 @@ pub fn start_with(
         options:,
         around: fn(_, _, perform) { perform() },
         holder: holder(),
-      ))
+        kinds:,
+      )
+    }
     problems -> Error(problems)
   }
+}
+
+/// Where each edge starts: an edge from the beginning, before every line;
+/// an edge from now, where its listener's store keeps its start, kept
+/// there by the first start that met the edge, at its source's frontier.
+fn edge_starts(
+  backend: Backend,
+  members: List(Member),
+) -> Result(Dict(#(Name, Name), List(#(String, backend.Mark))), List(Problem)) {
+  list.try_map(members, fn(reader) {
+    let from_now =
+      list.filter_map(reader.heard, fn(heard) {
+        case heard {
+          #(fact, canton.FromNow) -> Ok(fact)
+          #(_, canton.FromBeginning) -> Error(Nil)
+        }
+      })
+    use kept <- result.map(case from_now {
+      [] -> Ok([])
+      _ ->
+        list.try_map(from_now, fn(fact) {
+          backend.frontier(fact.owner)
+          |> result.map(fn(frontier) { #(fact.owner, fact.kind, frontier) })
+        })
+        |> result.try(backend.starts(reader.name, _))
+        |> result.map_error(fn(failure) {
+          [StoreUnavailable(reader.name, describe(failure))]
+        })
+    })
+    list.map(reader.heard, fn(heard) {
+      let #(fact, from) = heard
+      let start = case from {
+        canton.FromBeginning -> backend.start
+        canton.FromNow ->
+          list.find_map(kept, fn(one) {
+            case one.0 == fact.owner && one.1 == fact.kind {
+              True -> Ok(one.2)
+              False -> Error(Nil)
+            }
+          })
+          |> result.unwrap(backend.start)
+      }
+      #(#(reader.name, fact.owner), #(fact.kind, start))
+    })
+  })
+  |> result.map(fn(all) {
+    list.flatten(all)
+    |> list.group(fn(one) { one.0 })
+    |> dict.map_values(fn(_, group) {
+      list.reverse(list.map(group, fn(one) { one.1 }))
+    })
+  })
 }
 
 /// The backend with every call that crashes answering as a store that
@@ -616,6 +708,8 @@ fn rescued(inner: Backend) -> Backend {
     recorded: fn(a, b, c) { down(fn() { inner.recorded(a, b, c) }) },
     survey: fn(a, b, c, d) { down(fn() { inner.survey(a, b, c, d) }) },
     walk: fn(a, b, c) { down(fn() { inner.walk(a, b, c) }) },
+    frontier: fn(a) { down(fn() { inner.frontier(a) }) },
+    starts: fn(a, b) { down(fn() { inner.starts(a, b) }) },
     note: fn(a, b, c) { down(fn() { inner.note(a, b, c) }) },
     heads: fn(a, b) { down(fn() { inner.heads(a, b) }) },
     claim: fn(a, b, c, d) { down(fn() { inner.claim(a, b, c, d) }) },
@@ -716,7 +810,7 @@ fn problems(members: List(Member)) -> List(Problem) {
   let twice =
     list.flat_map(members, fn(member) {
       list.flatten([
-        repeated(member.heard)
+        repeated(list.map(member.heard, fn(heard) { heard.0 }))
           |> list.map(fn(fact) { Facts(fact.owner, fact.kind) }),
         repeated(member.answers) |> list.map(Answers),
         repeated(member.results) |> list.map(Results),
@@ -726,9 +820,10 @@ fn problems(members: List(Member)) -> List(Problem) {
   let unknown =
     list.flat_map(members, fn(member) {
       list.filter_map(member.heard, fn(heard) {
-        case set.contains(known, heard.owner) {
+        let #(fact, _) = heard
+        case set.contains(known, fact.owner) {
           True -> Error(Nil)
-          False -> Ok(UnknownContext(heard.owner, member.name, heard.kind))
+          False -> Ok(UnknownContext(fact.owner, member.name, fact.kind))
         }
       })
     })
@@ -756,7 +851,7 @@ fn cycles(members: List(Member)) -> List(Problem) {
   let listeners =
     list.fold(members, dict.new(), fn(graph, member) {
       list.fold(member.heard, graph, fn(graph, heard) {
-        dict.upsert(graph, heard.owner, fn(listeners) {
+        dict.upsert(graph, { heard.0 }.owner, fn(listeners) {
           [member.name, ..option.unwrap(listeners, [])]
         })
       })
@@ -988,6 +1083,113 @@ pub type RootError {
   OriginUnreadable(reason: String)
 }
 
+/// The facts of a topic past a position, each in its envelope, in the
+/// order its owner's lines were committed: at most `at_most` of them, and
+/// the position the next read resumes from. This is the read the system's
+/// own delivery makes of the owner's lines, so it reads a line only once
+/// no line can be committed before it; `next` is past every line this read
+/// passed, of the topic or not, so a reader kept at `next` misses nothing
+/// and reads nothing twice. A page with no fact is caught up: nothing past
+/// `next` is yet to read.
+pub fn facts(
+  system: System(origin),
+  topic: Topic(fact),
+  after after: Position,
+  at_most at_most: Int,
+) -> Result(Page(fact), FactsError) {
+  let owner = contract.topic_name(topic)
+  let kind = contract.topic_kind(topic)
+  use <- bool.guard(
+    !list.any(system.members, fn(member) { member.name == owner }),
+    Error(OwnerNotInSystem(owner)),
+  )
+  let #(tx, partition, seq) = contract.position_parts(after)
+  let reading =
+    Reading(reader: owner, source: owner, kinds: [#(kind, backend.start)])
+  case at_most < 1 {
+    True -> Ok(Page(facts: [], next: after))
+    False ->
+      facts_page(
+        system,
+        topic,
+        reading,
+        backend.Mark(tx:, partition:, seq:),
+        at_most,
+        [],
+      )
+  }
+}
+
+/// A page of a topic's facts, and the position the next read resumes
+/// from.
+pub type Page(fact) {
+  Page(facts: List(Envelope(fact)), next: Position)
+}
+
+/// Why `facts` read no page.
+pub type FactsError {
+  /// The topic's owner is not a context of this system.
+  OwnerNotInSystem(owner: Name)
+  /// The store did not answer.
+  FactsUnread(StoreError)
+  /// The fact at `position` did not decode with the topic's codec.
+  FactUndecodable(position: Position, reason: String)
+}
+
+fn facts_page(
+  system: System(origin),
+  topic: Topic(fact),
+  reading: Reading,
+  mark: backend.Mark,
+  at_most: Int,
+  found: List(Envelope(fact)),
+) -> Result(Page(fact), FactsError) {
+  use walked <- result.try(
+    system.backend.walk(reading.source, [#(reading, mark)], at_most)
+    |> result.map_error(fn(failure) { FactsUnread(store_error(failure)) }),
+  )
+  use walk <- result.try(case walked {
+    [walk] -> Ok(walk)
+    _ -> Error(FactsUnread(StoreError("the walk gave no lines")))
+  })
+  use read <- result.try(
+    list.filter(walk.lines, fn(line) {
+      case line.message {
+        backend.Fact(..) -> True
+        _ -> False
+      }
+    })
+    |> list.try_map(fn(line) {
+      let position = position_of(line)
+      let body = fact_body(line.message)
+      case rescue(fn() { contract.topic_codec(topic).decode(body) }) {
+        Ok(Ok(fact)) ->
+          Ok(Envelope(fact:, from: line.id.partition, at: line.at, position:))
+        Ok(Error(error)) -> Error(FactUndecodable(position, error.reason))
+        Error(reason) -> Error(FactUndecodable(position, reason))
+      }
+    }),
+  )
+  let found = list.append(found, read)
+  case list.length(found) >= at_most, walk.more {
+    True, _ -> {
+      let page = list.take(found, at_most)
+      let next =
+        list.last(page)
+        |> result.map(fn(last) { last.position })
+        |> result.unwrap(position_at(walk.mark))
+      Ok(Page(facts: page, next:))
+    }
+    False, True -> facts_page(system, topic, reading, walk.mark, at_most, found)
+    False, False -> Ok(Page(facts: found, next: position_at(walk.mark)))
+  }
+}
+
+/// A mark as a position.
+fn position_at(mark: backend.Mark) -> Position {
+  contract.position(tx: mark.tx, partition: mark.partition, seq: mark.seq)
+}
+
 /// The direct command at the root of a record, a line or a timer: every
 /// record of a delivery or a firing, every line and every arming names the
 /// direct command it came of, whose record holds the origin it was sent
@@ -1066,22 +1268,25 @@ pub type StoreError {
   StoreError(reason: String)
 }
 
-/// Internal: the id the turn of a piece of work runs under, derived from
-/// the work alone, so performing it twice, from any copy, applies it once.
-/// No id a caller gives is one of these.
-@internal
-pub fn id_of(work: Work) -> Id {
-  case work {
-    Deliver(reader, line) ->
-      contract.delivery_id(
-        reader:,
-        of: line.of,
-        partition: line.partition,
-        seq: line.seq,
-      )
-    Fire(TimerId(of:, partition:, signal:, generation:)) ->
-      contract.firing_id(of:, partition:, signal:, generation:)
-  }
+/// The id the turn of a delivery runs under, derived from the line, its
+/// reader and the reader's partition the turn runs in, so performing it
+/// twice, from any copy, applies it once. No id a caller gives is one of
+/// these.
+fn delivery_id(reader: Name, line: LineId, into: Partition) -> Id {
+  contract.delivery_id(
+    reader:,
+    of: line.of,
+    partition: line.partition,
+    seq: line.seq,
+    into:,
+  )
+}
+
+/// The id the turn of a firing runs under, derived from the timer's
+/// instance alone.
+fn firing_id(timer: TimerId) -> Id {
+  let TimerId(of:, partition:, signal:, generation:) = timer
+  contract.firing_id(of:, partition:, signal:, generation:)
 }
 
 /// How many lines past its mark a reader walks of one source in one
@@ -1128,7 +1333,7 @@ pub fn pending(
           list.map(surveys, fn(one) {
             let #(reader, survey) = one
             #(
-              reading(reader, source.name),
+              reading(system, reader, source.name),
               list.key_find(survey.marks, source.name)
                 |> result.unwrap(backend.start),
             )
@@ -1192,7 +1397,9 @@ pub fn pending(
       |> list.try_map(fn(group) {
         system.backend.heads(
           group.0,
-          list.map(group.1, fn(one) { #(reading(one.0, group.0), one.1) }),
+          list.map(group.1, fn(one) {
+            #(reading(system, one.0, group.0), one.1)
+          }),
         )
       })
       |> result.map(list.flatten),
@@ -1334,6 +1541,9 @@ pub type Lag {
 /// counts of work tried again and parked.
 pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
   let names = list.map(system.members, fn(member) { member.name })
+  // Lines carry the time of their turn by the backend's clock: their age
+  // is by it too.
+  let now = system.backend.now()
   {
     use watched <- result.try(
       list.try_map(names, fn(reader) {
@@ -1349,9 +1559,7 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
             |> result.unwrap(backend.start)
           })
         system.backend.first_after(source, marks)
-        |> result.map(fn(found) {
-          let #(now, firsts) = found
-          // As an age by the source store's own clock.
+        |> result.map(fn(firsts) {
           list.zip(list.map(watched, fn(one) { one.0 }), firsts)
           |> list.map(fn(one) {
             #(#(one.0, source), option.map(one.1, timestamp.difference(_, now)))
@@ -1369,7 +1577,7 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
             |> result.map(fn(behind) { #(behind.1, behind.2) })
             |> result.unwrap(#(0, None))
           let first = dict.get(firsts, #(reader, source)) |> result.unwrap(None)
-          let since = option.map(since, timestamp.difference(_, watched.now))
+          let since = option.map(since, timestamp.difference(_, now))
           let oldest =
             [since, first]
             |> option.values
@@ -1454,9 +1662,13 @@ fn fair(units: List(List(#(Timestamp, a))), at_most: Int) -> List(a) {
 }
 
 /// What a member reads of the context `source`: the facts of the kinds it
-/// hears and the lines addressed to it.
-fn reading(reader: Member, source: Name) -> Reading {
-  Reading(reader: reader.name, source:, kinds: kinds(reader, source))
+/// hears, each past where its edge starts, and the lines addressed to it.
+fn reading(system: System(origin), reader: Member, source: Name) -> Reading {
+  Reading(
+    reader: reader.name,
+    source:,
+    kinds: dict.get(system.kinds, #(reader.name, source)) |> result.unwrap([]),
+  )
 }
 
 /// `each` of every item, in order, until one fails.
@@ -1465,16 +1677,6 @@ fn every(
   each: fn(a) -> Result(List(b), e),
 ) -> Result(List(b), e) {
   list.try_map(items, each) |> result.map(list.flatten)
-}
-
-/// The kinds of `owner`'s facts a member hears.
-fn kinds(member: Member, owner: Name) -> List(String) {
-  list.filter_map(member.heard, fn(heard) {
-    case heard.owner == owner {
-      True -> Ok(heard.kind)
-      False -> Error(Nil)
-    }
-  })
 }
 
 /// Perform one piece of work, if it is still pending: a piece that is not
@@ -1497,32 +1699,37 @@ pub fn perform(system: System(origin), work: Work) -> Done {
 
 fn performed(system: System(origin), work: Work) -> Done {
   let now = system.backend.now()
-  let guard = backend.Delivering(line: line_of(work), now:)
   case work {
     Deliver(reader, line) -> {
       use member <- found(member(system, reader))
       use stored <- read_line(system, line)
-      let on = on(system, guard)
+      let on = on(system, backend.Delivering(line:, now:, passes: True))
+      let id = delivery_id(reader, line, _)
       let ran = case stored.message {
-        backend.Fact(of:, kind:, body:) ->
+        backend.Fact(of:, kind:, ..) ->
+          Ok(#(hear(system, member, stored, Fact(of, kind), now), OwnSignal))
+        backend.Tell(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.hear(on, id_of(work), Fact(of, kind), body, stored.root),
-            OwnSignal,
-          ))
-        backend.Tell(to:, body:, ..) if to == reader ->
-          Ok(#(
-            member.take(on, id_of(work), body, turn.Delivered(stored.root)),
+            member.take(on, id(partition), body, turn.Delivered(stored.root)),
             ToldCommand,
           ))
-        backend.Ask(to:, body:, ..) if to == reader ->
+        backend.Ask(to:, body:, partition:) if to == reader ->
           Ok(#(
-            member.take(on, id_of(work), body, turn.Asked(line, stored.root)),
+            member.take(on, id(partition), body, turn.Asked(line, stored.root)),
             AskedCommand,
           ))
         // A call read by the context that made it: begun, performed
         // outside any turn, then its result stored.
         backend.Call(outside:, body:) if line.of == reader ->
-          call_outside(system, work, line, outside, body, stored.root, now)
+          call_outside(
+            system,
+            id(line.partition),
+            line,
+            outside,
+            body,
+            stored.root,
+            now,
+          )
         // The answer to an ask, or the result of a call, written by
         // whoever the ask or the call addressed.
         backend.Answer(ask:, came:) if ask.of == reader -> {
@@ -1538,7 +1745,7 @@ fn performed(system: System(origin), work: Work) -> Done {
               Ok(#(
                 member.answered(
                   on,
-                  id_of(work),
+                  id(ask.partition),
                   asked.message,
                   ask.partition,
                   came,
@@ -1572,13 +1779,51 @@ fn performed(system: System(origin), work: Work) -> Done {
     }
     Fire(timer) -> {
       use member <- found(member(system, timer.of))
-      case member.fire(on(system, backend.Unguarded), timer, id_of(work)) {
+      case member.fire(on(system, backend.Unguarded), timer, firing_id(timer)) {
         turn.Moot -> Stale
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
         turn.Ran(answer, _) | turn.Unturned(answer) ->
           conclude(system, work, answer, OwnSignal, True)
       }
+    }
+  }
+}
+
+/// Deliver a fact to a member that hears it: each signal it makes runs in
+/// a turn of its own partition, in the order made, each under its own id;
+/// only the last turn's commit passes the reader's place, so a delivery cut
+/// short is delivered again, its turns that committed found recorded and
+/// run no more. A fact that makes no signal runs no turn.
+fn hear(
+  system: System(origin),
+  member: Member,
+  line: backend.Stored,
+  fact: Fact,
+  now: Timestamp,
+) -> turn.Run(Nil, String) {
+  case member.hear(fact, line) {
+    Error(answer) -> unturned(answer)
+    Ok([]) -> unturned(Applied(Nil))
+    Ok(signals) -> {
+      let last = list.length(signals) - 1
+      list.index_fold(signals, unturned(Applied(Nil)), fn(ran, one, index) {
+        case ran {
+          turn.Unturned(Applied(_)) | turn.Ran(Applied(_), _) -> {
+            let #(partition, run) = one
+            let guard =
+              backend.Delivering(line: line.id, now:, passes: index == last)
+            run(
+              on(system, guard),
+              delivery_id(member.name, line.id, partition),
+              line.root,
+            )
+          }
+          // A turn that did not apply ends the delivery: it is tried
+          // again from its first signal.
+          _ -> ran
+        }
+      })
     }
   }
 }
@@ -1622,14 +1867,13 @@ fn read_line(
 /// its patience lapses. Nothing here is tried again or parked.
 fn call_outside(
   system: System(origin),
-  work: Work,
+  id: Id,
   call: LineId,
   outside: String,
   input: String,
   root: Root,
   now: Timestamp,
 ) -> Result(#(turn.Run(Nil, String), Input), Done) {
-  let id = id_of(work)
   let store = fn(came) {
     turn.store(system.backend, call, id, input, root, came)
   }
@@ -2074,13 +2318,14 @@ pub fn skip(
                 Some(backend.Owed(
                   partition:,
                   line: backend.Line(
-                    cause: id_of(work),
+                    cause: delivery_id(reader_of(work), line, partition),
                     message: backend.Answer(
                       ask: line,
                       came: contract.PassedOver(by:, because:),
                     ),
                   ),
                   root: stored.root,
+                  at: system.backend.now(),
                 )),
               )
             Error(Nil) -> Ok(None)
@@ -2468,7 +2713,7 @@ fn reader_checks(
   source: Member,
   contents: List(backend.Contents),
 ) -> Result(List(#(List(Violation), List(TryingWork))), StoreError) {
-  let reading = reading(reader, source.name)
+  let reading = reading(system, reader, source.name)
   use places <- result.try(
     system.backend.places(reader.name, source.name)
     |> result.map_error(store_error),
@@ -2477,8 +2722,7 @@ fn reader_checks(
   let read =
     list.map(contents, fn(one) {
       let next = dict.get(at, one.partition) |> result.unwrap(1)
-      let lines =
-        list.filter(one.lines, fn(line) { backend.reads(reading, line.message) })
+      let lines = list.filter(one.lines, backend.reads(reading, _))
       #(
         list.filter(lines, fn(line) { line.id.seq < next }),
         list.find(lines, fn(line) { line.id.seq >= next }),
@@ -2524,26 +2768,49 @@ fn outcome(
   let lost = LineLost(reader.name, line.id)
   case track {
     Some(Track(status: work.Skipped(..), ..)) -> Ok(None)
-    _ -> {
-      let partition = case line.message {
-        backend.Fact(of:, kind:, body:) -> reader.heard_in(Fact(of, kind), body)
-        backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
-          Ok(Some(partition))
-        backend.Answer(ask:, ..) -> Ok(Some(ask.partition))
-        backend.Call(..) -> Ok(Some(line.id.partition))
-      }
-      case partition {
+    _ ->
+      case targets(reader, line) {
         Error(Nil) -> Ok(Some(lost))
-        // A fact the reader ignores: settled with nothing recorded.
-        Ok(None) -> Ok(None)
-        Ok(Some(partition)) ->
-          case system.backend.recorded(reader.name, partition, id_of(work)) {
-            Error(failure) -> Error(store_error(failure))
-            Ok(Some(_)) -> Ok(None)
-            Ok(None) -> Ok(Some(lost))
-          }
+        // Every turn the line makes is recorded; a fact the reader
+        // ignores makes none, and is settled with nothing recorded.
+        Ok(partitions) ->
+          list.try_fold(partitions, None, fn(found, partition) {
+            case found {
+              Some(_) -> Ok(found)
+              None ->
+                case
+                  system.backend.recorded(
+                    reader.name,
+                    partition,
+                    delivery_id(reader.name, line.id, partition),
+                  )
+                {
+                  Error(failure) -> Error(store_error(failure))
+                  Ok(Some(_)) -> Ok(None)
+                  Ok(None) -> Ok(Some(lost))
+                }
+            }
+          })
       }
-    }
+  }
+}
+
+/// The partitions of a reader whose turns a line it reads makes: those of
+/// the signals a fact makes, or the one a tell, an ask, an answer or a
+/// call runs in. `Error`: the fact cannot be read.
+fn targets(
+  reader: Member,
+  line: backend.Stored,
+) -> Result(List(Partition), Nil) {
+  case line.message {
+    backend.Fact(of:, kind:, ..) ->
+      reader.hear(Fact(of, kind), line)
+      |> result.map(list.map(_, fn(one) { one.0 }))
+      |> result.replace_error(Nil)
+    backend.Tell(partition:, ..) | backend.Ask(partition:, ..) ->
+      Ok([partition])
+    backend.Answer(ask:, ..) -> Ok([ask.partition])
+    backend.Call(..) -> Ok([line.id.partition])
   }
 }
 
@@ -2581,7 +2848,9 @@ fn ask_checks(
   // result was stored, or a person passed either over, which answers it as
   // well.
   let delivered = fn(to: Name, partition: Partition, ask: LineId) {
-    case system.backend.recorded(to, partition, id_of(Deliver(to, ask))) {
+    case
+      system.backend.recorded(to, partition, delivery_id(to, ask, partition))
+    {
       Error(failure) -> Error(store_error(failure))
       Ok(Some(_)) -> Ok(True)
       Ok(None) -> skipped(Deliver(to, ask))
@@ -2604,7 +2873,7 @@ fn ask_checks(
         case dict.get(by_id, ask) |> result.try(receiver) {
           Ok(by) if by == #(writer, here) -> {
             use was <- result.try(delivered(writer, here, ask))
-            case was && line.cause == id_of(Deliver(writer, ask)) {
+            case was && line.cause == delivery_id(writer, ask, here) {
               True -> Ok([])
               False -> unless_skipped(line.id, ask)
             }
@@ -2685,7 +2954,11 @@ fn timer_checks(
           Some(Track(status: work.Skipped(..), ..)) -> Ok(#([], []))
           _ ->
             case
-              system.backend.recorded(member.name, one.0.partition, id_of(work))
+              system.backend.recorded(
+                member.name,
+                one.0.partition,
+                firing_id(id),
+              )
             {
               Error(failure) -> Error(store_error(failure))
               Ok(Some(_)) -> Ok(#([], []))

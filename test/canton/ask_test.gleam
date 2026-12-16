@@ -19,6 +19,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/holds
+import support/ids
 import support/listing
 import support/orders
 import support/origin.{type Origin}
@@ -183,7 +184,7 @@ pub fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn_test() {
   assert holds_lines(world)
     == [
       Line(
-        cause: system.id_of(ask("o1")),
+        cause: ids.of(ask("o1"), into: "a"),
         message: Answer(
           ask: ask_line("o1"),
           came: contract.Answered("hold-placed|o1|30"),
@@ -200,13 +201,13 @@ pub fn a_refused_ask_is_recorded_and_its_refusal_answered_test() {
   assert listing.perform(world.system, ask("o2")) == Settled
   assert listing.parked(world.system) == []
   assert list.contains(recorded(world), #(
-    system.id_of(ask("o2")),
+    ids.of(ask("o2"), into: "a"),
     WasRefused("over-limit|100"),
   ))
   assert holds_lines(world)
     == [
       Line(
-        cause: system.id_of(ask("o2")),
+        cause: ids.of(ask("o2"), into: "a"),
         message: Answer(
           ask: ask_line("o2"),
           came: contract.Refused("over-limit|100"),
@@ -348,7 +349,7 @@ pub fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over_test() {
     ),
   ] = holds_lines(world)
   assert asked == ask_line("o1")
-  assert cause == system.id_of(ask("o1"))
+  assert cause == ids.of(ask("o1"), into: "a")
   let _ = listing.settle(world.system)
   assert order(world, "o1") == orders.PassedOver("ana", "holds moved")
   let assert Ok(report) =
@@ -465,7 +466,7 @@ pub fn an_answer_delivered_twice_applies_once_test() {
   assert list.length(before.recorded) == 2
   // The answer ran under the id derived from its line.
   assert list.any(before.recorded, fn(record) {
-    record.id == system.id_of(answer(1))
+    record.id == ids.of(answer(1), into: "o1")
   })
   assert order(world, "o1") == orders.Held(30)
 }

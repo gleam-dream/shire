@@ -760,18 +760,27 @@ pub fn definition(
       canton.on_answer(payment.inbox(), fn(_partition, asked, came) {
         PaymentCame(asked, came)
       }),
-      canton.on_fact(credit.ended(), fn(ended) {
-        option.Some(#(
-          contract.partition(ended.order),
-          HoldEnded(CreditPart, ended.why),
-        ))
-      }),
-      canton.on_fact(payment.ended(), fn(ended) {
-        option.Some(#(
-          contract.partition(ended.order),
-          HoldEnded(PaymentPart, ended.why),
-        ))
-      }),
+      canton.on_fact(
+        credit.ended(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let ended = heard.fact
+          [#(contract.partition(ended.order), HoldEnded(CreditPart, ended.why))]
+        },
+      ),
+      canton.on_fact(
+        payment.ended(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let ended = heard.fact
+          [
+            #(
+              contract.partition(ended.order),
+              HoldEnded(PaymentPart, ended.why),
+            ),
+          ]
+        },
+      ),
       canton.on_result(outside.model(), fn(_partition, _asked, came) {
         Recommended(result_of(came))
       }),

@@ -907,6 +907,7 @@ fn documented() -> List(Grant) {
         #("canton_timers", all),
         #("canton_places", all),
         #("canton_marks", all),
+        #("canton_edges", written_once),
         #("canton_tracks", all),
         #("canton_documents", all),
       ],
@@ -969,9 +970,11 @@ fn through_roles(
   let #(plan, picky_handle) =
     system.add(
       plan,
-      picky.definition(
+      // From now: its start is kept in its own schema.
+      picky.listening(
         "picky",
         tabs.added("tabs"),
+        canton.FromNow,
         postgres.document(codec: rig.term(), initial: picky.initial()),
       ),
     )

@@ -13,7 +13,6 @@ import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import flow/order
 import flow/outside.{type Delivered, Notice}
 import gleam/int
-import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import support/rig
@@ -159,12 +158,14 @@ pub fn definition(
     signals: rig.term(),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
-        option.Some(#(
-          contract.partition(fact.order),
-          Tell(fact.order, fact.customer),
-        ))
-      }),
+      canton.on_fact(
+        order.issued(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.order), Tell(fact.order, fact.customer))]
+        },
+      ),
       canton.on_result(outside.provider(), fn(_partition, notice, came) {
         Came(notice, result_of(came))
       }),

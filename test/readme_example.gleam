@@ -3,7 +3,6 @@ import canton/contract.{Codec, DecodeError}
 import canton/memory
 import canton/system
 import gleam/int
-import gleam/option.{Some}
 import gleam/string
 import gleam/time/timestamp
 
@@ -87,9 +86,14 @@ pub fn totals() {
     storage: memory.storage(0),
     signals: amounts(),
     hears: [
-      canton.on_fact(placed(), fn(amount) {
-        Some(#(contract.partition("all"), amount))
-      }),
+      canton.on_fact(
+        placed(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let amount = heard.fact
+          [#(contract.partition("all"), amount)]
+        },
+      ),
     ],
   )
 }

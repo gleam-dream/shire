@@ -6,7 +6,6 @@ import canton.{Reaction}
 import canton/contract.{type Codec, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
-import gleam/option
 import gleam/string
 import support/meter
 
@@ -85,12 +84,22 @@ pub fn definition(
     storage:,
     signals: signals(),
     hears: [
-      canton.on_fact(meter.moved("east"), fn(fact) {
-        option.Some(#(contract.partition(fact.0), FromEast(fact.0, fact.1)))
-      }),
-      canton.on_fact(meter.moved("west"), fn(fact) {
-        option.Some(#(contract.partition(fact.0), FromWest(fact.0, fact.1)))
-      }),
+      canton.on_fact(
+        meter.moved("east"),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.0), FromEast(fact.0, fact.1))]
+        },
+      ),
+      canton.on_fact(
+        meter.moved("west"),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.0), FromWest(fact.0, fact.1))]
+        },
+      ),
     ],
   )
 }

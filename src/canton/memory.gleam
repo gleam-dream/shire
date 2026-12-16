@@ -79,7 +79,7 @@ pub fn backend(clock: Clock) -> Backend {
     // Nothing to install: the keeper holds everything.
     installation: fn(_) { Ok(backend.Installed) },
     turn: fn(context, partition, entry, work) {
-      turn(keeper, clock, context, partition, entry, work)
+      turn(keeper, context, partition, entry, work)
     },
     // The partition as committed, all of one moment: its state, its
     // count of turns and its armed timers, taken from the keeper at once.
@@ -107,6 +107,8 @@ pub fn backend(clock: Clock) -> Backend {
     walk: fn(source, readings, limit) {
       ask(keeper, Walk(source, readings, limit, _))
     },
+    frontier: fn(_source) { ask(keeper, Frontier) },
+    starts: fn(reader, edges) { ask(keeper, Starts(reader, edges, _)) },
     note: fn(reader, walked, claim) {
       ask(keeper, Note(reader, walked, claim, _))
     },
@@ -123,14 +125,12 @@ pub fn backend(clock: Clock) -> Backend {
     places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
     next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
-    watched: fn(reader) { ask(keeper, WatchedOf(reader, now(clock), _)) },
-    first_after: fn(source, marks) {
-      ask(keeper, FirstAfter(source, marks, now(clock), _))
-    },
+    watched: fn(reader) { ask(keeper, WatchedOf(reader, _)) },
+    first_after: fn(source, marks) { ask(keeper, FirstAfter(source, marks, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
     pass_over: fn(work, track, owed) {
-      ask(keeper, PassOver(work, track, owed, now(clock), _))
+      ask(keeper, PassOver(work, track, owed, _))
     },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
@@ -197,7 +197,7 @@ pub fn snapshot(
         string.compare(contract.id_key(a.id), contract.id_key(b.id))
       }),
     lines: list.reverse(kept.lines)
-      |> list.map(fn(one) { backend.Line(one.stored.cause, one.stored.message) }),
+      |> list.map(fn(one) { backend.Line(one.cause, one.message) }),
     timers: dict.values(kept.timers)
       |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
   )
@@ -260,7 +260,6 @@ pub fn storage(initial: state) -> Storage(state, command, change) {
 
 fn turn(
   keeper: Subject(Message),
-  clock: Clock,
   context: Name,
   partition: Partition,
   entry: Entry,
@@ -288,21 +287,14 @@ fn turn(
           armed: fn() { ask(keeper, ArmedRows(key, _)) },
         )
       let passing = case entry.guard {
-        backend.Delivering(line:, ..) -> Some(line)
+        backend.Delivering(line:, passes: True, ..) -> Some(line)
         _ -> None
       }
       case rescue(fn() { work(session) }) {
         Ok(#(ending, carried)) ->
           case
             rescue(fn() {
-              process.call_forever(keeper, End(
-                key,
-                tx,
-                ending,
-                passing,
-                now(clock),
-                _,
-              ))
+              process.call_forever(keeper, End(key, tx, ending, passing, _))
             })
           {
             Ok(Ok(Nil)) -> Ok(carried)
@@ -312,14 +304,7 @@ fn turn(
         Error(reason) -> {
           let _ =
             rescue(fn() {
-              process.call_forever(keeper, End(
-                key,
-                tx,
-                Rollback,
-                None,
-                now(clock),
-                _,
-              ))
+              process.call_forever(keeper, End(key, tx, Rollback, None, _))
             })
           Error(TurnCrashed(reason))
         }
@@ -350,18 +335,12 @@ type MemoryTurn {
   )
 }
 
-/// A line as kept: when it was committed, in the order of every commit of
-/// the backend (`stamp`) and by the clock (`at`).
-type KeptLine {
-  KeptLine(stored: Stored, stamp: Int, at: Timestamp)
-}
-
 /// What one partition holds.
 type Kept {
   Kept(
     recorded: Dict(Id, Record),
     /// The lines, the last written first.
-    lines: List(KeptLine),
+    lines: List(Stored),
     /// How many lines were written.
     written: Int,
     /// How many turns committed.
@@ -434,6 +413,9 @@ type State {
     stamp: Int,
     /// Each reading context's scan mark in each source.
     marks: Dict(#(Name, Name), Mark),
+    /// Where each edge of each reading context starts: by reader, source
+    /// and kind.
+    edges: Dict(#(Name, Name, String), Mark),
     /// Each reading context's place, per source partition: by reader,
     /// source context and partition.
     places: Dict(#(Name, Name, Partition), Place),
@@ -456,10 +438,15 @@ type Message {
     tx: Int,
     ending: Ending,
     passing: Option(LineId),
-    at: Timestamp,
     reply: Subject(Result(Nil, Nil)),
   )
   Get(key: Key, reply: Subject(Option(Kept)))
+  Frontier(reply: Subject(Mark))
+  Starts(
+    reader: Name,
+    edges: List(#(Name, String, Mark)),
+    reply: Subject(List(#(Name, String, Mark))),
+  )
   ArmedRows(key: Key, reply: Subject(List(Timer)))
   SurveyOf(
     reader: Name,
@@ -468,12 +455,11 @@ type Message {
     claim: Claim,
     reply: Subject(backend.Survey),
   )
-  WatchedOf(reader: Name, at: Timestamp, reply: Subject(backend.Watched))
+  WatchedOf(reader: Name, reply: Subject(backend.Watched))
   FirstAfter(
     source: Name,
     marks: List(Mark),
-    at: Timestamp,
-    reply: Subject(#(Timestamp, List(Option(Timestamp)))),
+    reply: Subject(List(Option(Timestamp))),
   )
   Walk(
     source: Name,
@@ -521,7 +507,6 @@ type Message {
     work: Work,
     track: Track,
     owed: Option(backend.Owed),
-    at: Timestamp,
     reply: Subject(Nil),
   )
   SetAside(reply: Subject(List(#(Work, Track))))
@@ -544,6 +529,7 @@ fn start_keeper() -> Subject(Message) {
         next_tx: 1,
         stamp: 0,
         marks: dict.new(),
+        edges: dict.new(),
         places: dict.new(),
         schedules: dict.new(),
         tracks: dict.new(),
@@ -603,7 +589,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           actor.continue(state)
         }
       }
-    End(key, tx, ending, passing, at, reply) ->
+    End(key, tx, ending, passing, reply) ->
       case dict.get(state.held, key) {
         Ok(held) if held.tx == tx -> {
           process.send(reply, Ok(Nil))
@@ -620,10 +606,13 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   let id = LineId(of: key.0, partition: key.1, seq:)
                   #(
                     [
-                      KeptLine(
-                        Stored(id, line.cause, root, line.message),
-                        stamp,
-                        at,
+                      Stored(
+                        id:,
+                        cause: line.cause,
+                        root:,
+                        message: line.message,
+                        tx: stamp,
+                        at: record.at,
                       ),
                       ..acc.0
                     ],
@@ -667,6 +656,31 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, dict.get(state.kept, key) |> option.from_result)
       actor.continue(state)
     }
+    // Past every line committed, before every line to come.
+    Frontier(reply) -> {
+      process.send(reply, Mark(tx: state.stamp + 1, partition: "", seq: 0))
+      actor.continue(state)
+    }
+    Starts(reader, edges, reply) -> {
+      let kept =
+        list.fold(edges, state.edges, fn(kept, edge) {
+          let #(source, kind, start) = edge
+          case dict.has_key(kept, #(reader, source, kind)) {
+            True -> kept
+            False -> dict.insert(kept, #(reader, source, kind), start)
+          }
+        })
+      dict.to_list(kept)
+      |> list.filter_map(fn(one) {
+        let #(#(r, source, kind), start) = one
+        case r == reader {
+          True -> Ok(#(source, kind, start))
+          False -> Error(Nil)
+        }
+      })
+      |> process.send(reply, _)
+      actor.continue(State(..state, edges: kept))
+    }
     ArmedRows(key, reply) -> {
       process.send(
         reply,
@@ -706,7 +720,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       process.send(reply, backend.Survey(marks:, places:, timers:))
       actor.continue(state)
     }
-    WatchedOf(reader, at, reply) -> {
+    WatchedOf(reader, reply) -> {
       let places =
         dict.to_list(state.places)
         |> list.filter(fn(one) { one.0.0 == reader })
@@ -735,7 +749,6 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           armed_of(state, reader) |> list.map(fn(one) { one.2 }),
         )
       backend.Watched(
-        now: at,
         behind:,
         marks: dict.to_list(state.marks)
           |> list.filter_map(fn(one) {
@@ -753,19 +766,18 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    FirstAfter(source, marks, at, reply) -> {
+    FirstAfter(source, marks, reply) -> {
       let lines =
         partitions_of(state, source, None)
         |> list.flat_map(fn(one) { one.1.lines })
-        |> list.sort(fn(a, b) { compare_marks(mark_of(a), mark_of(b)) })
-      list.map(marks, fn(mark) {
-        list.find(lines, fn(line) {
-          compare_marks(mark_of(line), mark) == order.Gt
+        |> list.sort(fn(a, b) {
+          backend.compare_marks(backend.mark_of(a), backend.mark_of(b))
         })
+      list.map(marks, fn(mark) {
+        list.find(lines, fn(line) { backend.past(backend.mark_of(line), mark) })
         |> result.map(fn(line) { line.at })
         |> option.from_result
       })
-      |> fn(firsts) { #(at, firsts) }
       |> process.send(reply, _)
       actor.continue(state)
     }
@@ -773,24 +785,26 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let lines =
         partitions_of(state, source, None)
         |> list.flat_map(fn(one) { one.1.lines })
-        |> list.sort(fn(a, b) { compare_marks(mark_of(a), mark_of(b)) })
+        |> list.sort(fn(a, b) {
+          backend.compare_marks(backend.mark_of(a), backend.mark_of(b))
+        })
       list.map(readings, fn(one) {
         let #(reading, mark) = one
         let walked =
           list.filter(lines, fn(line) {
-            compare_marks(mark_of(line), mark) == order.Gt
+            backend.past(backend.mark_of(line), mark)
           })
         let more = list.length(walked) > limit
         let walked = list.take(walked, limit)
         let mark = case list.last(walked) {
-          Ok(line) -> mark_of(line)
+          Ok(line) -> backend.mark_of(line)
           Error(Nil) -> mark
         }
         Walked(
           reading:,
           lines: list.filter_map(walked, fn(line) {
-            case backend.reads(reading, line.stored.message) {
-              True -> Ok(#(line.stored.id, line.at))
+            case backend.reads(reading, line) {
+              True -> Ok(line)
               False -> Error(Nil)
             }
           }),
@@ -810,7 +824,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           let moved = dict.insert(state.marks, #(reader, source), one.mark)
           let marks = case dict.get(state.marks, #(reader, source)) {
             Ok(mark) ->
-              case compare_marks(one.mark, mark) {
+              case backend.compare_marks(one.mark, mark) {
                 order.Gt -> moved
                 _ -> state.marks
               }
@@ -819,10 +833,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           let state = State(..state, marks:)
           let state =
             list.fold(one.lines, state, fn(state, line) {
-              note(state, reader, line.0, line.1)
+              note(state, reader, line.id, line.at)
             })
           let partitions =
-            list.map(one.lines, fn(line) { { line.0 }.partition })
+            list.map(one.lines, fn(line) { line.id.partition })
             |> set.from_list
           #(
             state,
@@ -843,10 +857,9 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         let #(reading, place) = one
         list.reverse(kept(state, #(source, place.partition)).lines)
         |> list.find(fn(line) {
-          line.stored.id.seq >= place.next
-          && backend.reads(reading, line.stored.message)
+          line.id.seq >= place.next && backend.reads(reading, line)
         })
-        |> result.map(fn(line) { #(reading.reader, line.stored.id) })
+        |> result.map(fn(line) { #(reading.reader, line.id) })
       })
       |> process.send(reply, _)
       actor.continue(state)
@@ -1028,8 +1041,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     }
     LineOf(id, reply) -> {
       kept(state, #(id.of, id.partition)).lines
-      |> list.find(fn(line) { line.stored.id == id })
-      |> result.map(fn(line) { line.stored })
+      |> list.find(fn(line) { line.id == id })
       |> option.from_result
       |> process.send(reply, _)
       actor.continue(state)
@@ -1123,14 +1135,14 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       })
     }
     // One message to the one process: both or neither.
-    PassOver(work, track, owed, at, reply) -> {
+    PassOver(work, track, owed, reply) -> {
       process.send(reply, Nil)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
         Fire(timer) -> spend_timer(state, timer)
       }
       let state = case work, owed {
-        Deliver(reader, _), Some(backend.Owed(partition:, line:, root:)) -> {
+        Deliver(reader, _), Some(backend.Owed(partition:, line:, root:, at:)) -> {
           let key = #(reader, partition)
           let before = kept(state, key)
           let seq = before.written + 1
@@ -1140,7 +1152,14 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             Kept(
               ..before,
               lines: [
-                KeptLine(Stored(id, line.cause, root, line.message), stamp, at),
+                Stored(
+                  id:,
+                  cause: line.cause,
+                  root:,
+                  message: line.message,
+                  tx: stamp,
+                  at:,
+                ),
                 ..before.lines
               ],
               written: seq,
@@ -1197,7 +1216,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
 
 /// A partition's lines, in order.
 fn lines_of(kept: Kept) -> List(Stored) {
-  list.reverse(kept.lines) |> list.map(fn(line) { line.stored })
+  list.reverse(kept.lines)
 }
 
 fn latest(a: Timestamp, b: Timestamp) -> Timestamp {
@@ -1255,20 +1274,6 @@ fn claimed(schedule: Schedule, claim: Claim) -> Schedule {
     _, _ -> claim.until
   }
   Schedule(..schedule, holder: Some(claim.holder), lease: Some(lease))
-}
-
-fn mark_of(line: KeptLine) -> Mark {
-  Mark(
-    tx: line.stamp,
-    partition: contract.partition_text(line.stored.id.partition),
-    seq: line.stored.id.seq,
-  )
-}
-
-fn compare_marks(a: Mark, b: Mark) -> order.Order {
-  int.compare(a.tx, b.tx)
-  |> order.break_tie(string.compare(a.partition, b.partition))
-  |> order.break_tie(int.compare(a.seq, b.seq))
 }
 
 /// Note a line a reader reads on its place.
@@ -1372,7 +1377,7 @@ fn is_firing(state: State, timer: TimerId, at: Timestamp) -> Bool {
 fn guarded(state: State, key: Key, guard: Guard) -> Bool {
   case guard {
     backend.Unguarded -> True
-    backend.Delivering(line:, now:) -> is_offered(state, key.0, line, now)
+    backend.Delivering(line:, now:, ..) -> is_offered(state, key.0, line, now)
     backend.Firing(timer:, now:) -> is_firing(state, timer, now)
   }
 }

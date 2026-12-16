@@ -189,7 +189,11 @@ pub fn store(
   came: contract.Reply(String, String),
 ) -> Run(Nil, refusal) {
   let now = backend.now()
-  let entry = backend.Entry(id:, guard: backend.Delivering(line: call, now:))
+  let entry =
+    backend.Entry(
+      id:,
+      guard: backend.Delivering(line: call, now:, passes: True),
+    )
   let ran =
     backend.turn(call.of, call.partition, entry, fn(_session) {
       #(
@@ -289,7 +293,7 @@ fn guarded(
 ) -> Run(answer, refusal) {
   let now = time_of(backend, guard)
   let delivering = case guard {
-    backend.Delivering(..) -> True
+    backend.Delivering(passes:, ..) -> passes
     _ -> False
   }
   let ran =

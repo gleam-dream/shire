@@ -77,10 +77,30 @@ pub fn the_edges_are_the_union_of_the_hearings_test() {
   use rig <- rig.each()
   assert system.edges(wired(rig))
     == [
-      Edge(owner: name("tabs"), kind: "added", listener: name("counter")),
-      Edge(owner: name("tabs"), kind: "added", listener: name("gate")),
-      Edge(owner: name("counter"), kind: "counted", listener: name("gate")),
-      Edge(owner: name("tabs"), kind: "added", listener: name("picky")),
+      Edge(
+        owner: name("tabs"),
+        kind: "added",
+        listener: name("counter"),
+        from: canton.FromBeginning,
+      ),
+      Edge(
+        owner: name("tabs"),
+        kind: "added",
+        listener: name("gate"),
+        from: canton.FromBeginning,
+      ),
+      Edge(
+        owner: name("counter"),
+        kind: "counted",
+        listener: name("gate"),
+        from: canton.FromBeginning,
+      ),
+      Edge(
+        owner: name("tabs"),
+        kind: "added",
+        listener: name("picky"),
+        from: canton.FromBeginning,
+      ),
     ]
   let assert Ok(_) = system.start(wired(rig), on: backend(rig))
 }

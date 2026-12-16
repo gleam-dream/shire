@@ -4,11 +4,11 @@
 //// needs `canton`'s own types, so both can import it.
 
 import canton/contract.{
-  type Codec, type DecodeError, type Name, type Partition, type Reply,
+  type Codec, type DecodeError, type Envelope, type Name, type Partition,
+  type Reply,
 }
 import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
-import gleam/option.{type Option}
 import gleam/time/timestamp.{type Timestamp}
 
 /// What `decide` said of a command, with what it needs to be written: the
@@ -69,9 +69,13 @@ pub type Hearing(signal) {
   OnFact(
     of: Name,
     kind: String,
-    /// The signal a fact's body makes and the partition it runs in, or
-    /// `None` if it is ignored.
-    as_signal: fn(String) -> Result(Option(#(Partition, signal)), DecodeError),
+    /// Whether the edge starts where it was first started, not at the
+    /// topic's first fact.
+    from_now: Bool,
+    /// The signals a fact makes, in its envelope, each with the partition
+    /// it runs in.
+    as_signals: fn(Envelope(String)) ->
+      Result(List(#(Partition, signal)), DecodeError),
   )
   /// The answer to an ask of `to`'s inbox.
   OnAnswer(

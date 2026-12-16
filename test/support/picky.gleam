@@ -7,7 +7,6 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import support/tabs
@@ -127,11 +126,21 @@ pub fn evolve(taken: List(Int), change: Change) -> List(Int) {
   list.append(taken, [amount])
 }
 
-/// A picky listener named `name`, hearing `topic`: by default what the tab
-/// context `source` added (`tabs.added(source)`).
+/// A picky listener named `name`, hearing `topic` from its beginning: by
+/// default what the tab context `source` added (`tabs.added(source)`).
 pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
+  storage: Storage(List(Int), Command, Change),
+) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
+  listening(name, topic, canton.FromBeginning, storage)
+}
+
+/// A picky listener named `name`, hearing `topic` from where `from` says.
+pub fn listening(
+  name: String,
+  topic: Topic(#(String, Int)),
+  from: canton.Start,
   storage: Storage(List(Int), Command, Change),
 ) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
   canton.context(
@@ -140,7 +149,11 @@ pub fn definition(
     accepts: inbox(name),
     signals: signals(),
     answer: canton.no_answer,
-    hears: [canton.on_fact(topic, fn(fact) { Some(heard(fact)) })],
+    hears: [
+      canton.on_fact(topic, from:, as_signals: fn(envelope) {
+        [heard(envelope.fact)]
+      }),
+    ],
   )
 }
 
@@ -159,12 +172,17 @@ pub fn ignoring(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(topic, fn(fact) {
-        case fact.1 < below {
-          True -> None
-          False -> Some(heard(fact))
-        }
-      }),
+      canton.on_fact(
+        topic,
+        from: canton.FromBeginning,
+        as_signals: fn(envelope) {
+          let fact = envelope.fact
+          case fact.1 < below {
+            True -> []
+            False -> [heard(fact)]
+          }
+        },
+      ),
     ],
   )
 }

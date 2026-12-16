@@ -483,9 +483,14 @@ fn listener(name: String, store) {
     signals: rig.term(),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(counted(), fn(c: #(String, Int)) {
-        option.Some(#(contract.partition(c.0), c))
-      }),
+      canton.on_fact(
+        counted(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let c: #(String, Int) = heard.fact
+          [#(contract.partition(c.0), c)]
+        },
+      ),
     ],
   )
 }

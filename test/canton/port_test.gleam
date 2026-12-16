@@ -359,7 +359,11 @@ fn heads(backend: backend.Backend, reading: Reading) -> List(LineId) {
 }
 
 fn reading(reader: String, kinds: List(String)) -> Reading {
-  Reading(reader: contract.name(reader), source: tabs(), kinds:)
+  Reading(
+    reader: contract.name(reader),
+    source: tabs(),
+    kinds: list.map(kinds, fn(kind) { #(kind, backend.start) }),
+  )
 }
 
 fn tell(to: String, body: String) -> backend.Message {
@@ -444,7 +448,7 @@ pub fn a_walk_goes_in_commit_order_and_its_mark_moves_past_what_it_walked_test()
   let x = reading("x", ["a"])
   let walk = fn(mark) {
     let assert Ok([walked]) = backend.walk(tabs(), [#(x, mark)], 2)
-    #(list.map(walked.lines, fn(line) { line.0 }), walked.mark)
+    #(list.map(walked.lines, fn(line) { line.id }), walked.mark)
   }
   let #(first, mark) = walk(backend.start)
   // Two lines walked, of which x reads one.
@@ -653,6 +657,8 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
       contract.id("c2"),
       root("t1", "c2"),
       tell("x", "2"),
+      tx: 0,
+      at: start(),
     ),
   ]
   let t1_timers = [
@@ -665,6 +671,8 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
       contract.id("c1"),
       root("t2", "c1"),
       fact("a", "1"),
+      tx: 0,
+      at: start(),
     ),
   ]
   // A partition whose turns wrote only their records holds nothing here,
@@ -681,13 +689,25 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
     backend.turn(tabs(), contract.partition("t4"), unguarded("c4"), fn(_) {
       #(Rollback, dynamic.nil())
     })
-  assert backend.contents(tabs(), None)
+  // Of each line, all but the commit's order, which the store gives.
+  let contents = fn(partition) {
+    backend.contents(tabs(), partition)
+    |> result.map(
+      list.map(_, fn(one: backend.Contents) {
+        backend.Contents(
+          ..one,
+          lines: list.map(one.lines, fn(line) { backend.Stored(..line, tx: 0) }),
+        )
+      }),
+    )
+  }
+  assert contents(None)
     == Ok([
       backend.Contents(t1(), t1_lines, t1_timers),
       backend.Contents(contract.partition("t2"), t2_lines, []),
       backend.Contents(contract.partition("t3"), [], []),
     ])
-  assert backend.contents(tabs(), Some(t1()))
+  assert contents(Some(t1()))
     == Ok([backend.Contents(t1(), t1_lines, t1_timers)])
   assert backend.contents(tabs(), Some(contract.partition("none"))) == Ok([])
   assert backend.contents(contract.name("other"), None) == Ok([])

@@ -9,7 +9,6 @@ import canton/contract
 import canton/memory
 import canton/storage.{type Storage}
 import canton/system.{Edge}
-import gleam/option
 import gleam/time/timestamp
 import support/ledger
 import support/origin
@@ -28,10 +27,15 @@ fn summing(
     storage:,
     signals: rig.term(),
     hears: [
-      canton.on_fact(tabs.added("tabs"), fn(heard) {
-        let #(tab, amount) = heard
-        option.Some(#(contract.partition(tab), #(tab, amount)))
-      }),
+      canton.on_fact(
+        tabs.added("tabs"),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let heard = heard.fact
+          let #(tab, amount) = heard
+          [#(contract.partition(tab), #(tab, amount))]
+        },
+      ),
     ],
   )
 }
@@ -49,6 +53,7 @@ pub fn a_listener_hears_and_is_read_test() {
         owner: contract.name("tabs"),
         kind: "added",
         listener: contract.name("sums"),
+        from: canton.FromBeginning,
       ),
     ]
   let assert Ok(started) =

@@ -22,14 +22,13 @@
 //// timers.
 
 import canton/contract.{
-  type Codec, type Inbox, type Name, type Outside, type Partition, type Reply,
-  type Topic, type Uncertain, Uncertain,
+  type Codec, type Envelope, type Inbox, type Name, type Outside, type Partition,
+  type Reply, type Topic, type Uncertain, Envelope, Uncertain,
 }
 import canton/internal/effect
 import canton/internal/rules
 import canton/storage.{type Storage}
 import gleam/list
-import gleam/option.{type Option}
 import gleam/result
 import gleam/time/timestamp.{type Timestamp}
 
@@ -399,22 +398,45 @@ pub opaque type Hearing(signal) {
   Hearing(data: rules.Hearing(signal))
 }
 
-/// What a context hears of a topic, as its own signal, and the partition
-/// the signal runs in. Hearing a topic makes the context a listener of the
-/// topic's owner: the system's edges are the union of these hearings. A
-/// fact `as_signal` makes `None` of is ignored: its line settles with no
-/// turn and nothing recorded. It must say the same of the same fact every
-/// time.
+/// Where an edge starts reading its topic: from the topic's first fact, or
+/// from the moment the edge was first started. The start of an edge from
+/// now is kept in the listener's store by the first start that meets the
+/// edge; every later start keeps it.
+pub type Start {
+  FromBeginning
+  FromNow
+}
+
+/// What a context hears of a topic, as its own signals: each fact, in its
+/// envelope, makes a list of signals, each with the partition it runs in.
+/// Hearing a topic makes the context a listener of the topic's owner: the
+/// system's edges are the union of these hearings, and each starts where
+/// `from` says. A fact that makes no signal is ignored: its line settles
+/// with no turn and nothing recorded. Each signal runs in a turn of its
+/// own, under an id derived from the fact's line, the listener and its
+/// partition, so each applies once however often the line is delivered.
+/// The list must name a partition at most once, and must say the same of
+/// the same fact every time.
 pub fn on_fact(
   topic: Topic(fact),
-  as_signal: fn(fact) -> Option(#(Partition, signal)),
+  from from: Start,
+  as_signals as_signals: fn(Envelope(fact)) -> List(#(Partition, signal)),
 ) -> Hearing(signal) {
   Hearing(
     rules.OnFact(
       of: contract.topic_name(topic),
       kind: contract.topic_kind(topic),
-      as_signal: fn(body) {
-        contract.topic_codec(topic).decode(body) |> result.map(as_signal)
+      from_now: from == FromNow,
+      as_signals: fn(envelope: Envelope(String)) {
+        contract.topic_codec(topic).decode(envelope.fact)
+        |> result.map(fn(fact) {
+          as_signals(Envelope(
+            fact:,
+            from: envelope.from,
+            at: envelope.at,
+            position: envelope.position,
+          ))
+        })
       },
     ),
   )

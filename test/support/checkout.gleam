@@ -12,7 +12,6 @@ import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import gleam/int
-import gleam/option
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -223,9 +222,14 @@ pub fn definition(
       canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
         Answered(came)
       }),
-      canton.on_fact(holds.hold_ended(), fn(ended) {
-        option.Some(#(contract.partition(ended), HoldEnded))
-      }),
+      canton.on_fact(
+        holds.hold_ended(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let ended = heard.fact
+          [#(contract.partition(ended), HoldEnded)]
+        },
+      ),
     ],
   )
 }

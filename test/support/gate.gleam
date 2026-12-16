@@ -7,7 +7,6 @@ import canton/contract.{type Codec, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
-import gleam/option
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import support/counter
@@ -114,12 +113,22 @@ pub fn definition(
     storage:,
     signals: signals(),
     hears: [
-      canton.on_fact(tabs.added(source), fn(fact) {
-        option.Some(#(contract.partition(fact.0), Arrive(fact.0, fact.1)))
-      }),
-      canton.on_fact(counter.counted(counter_name), fn(fact) {
-        option.Some(#(contract.partition(fact.0), Seen(fact.0, fact.1)))
-      }),
+      canton.on_fact(
+        tabs.added(source),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.0), Arrive(fact.0, fact.1))]
+        },
+      ),
+      canton.on_fact(
+        counter.counted(counter_name),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.0), Seen(fact.0, fact.1))]
+        },
+      ),
     ],
   )
 }

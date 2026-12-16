@@ -268,6 +268,15 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
       ensure(source)
       now().walk(source, readings, limit)
     },
+    frontier: fn(source) {
+      ensure(source)
+      now().frontier(source)
+    },
+    starts: fn(reader, edges) {
+      ensure(reader)
+      list.each(edges, fn(edge) { ensure(edge.0) })
+      now().starts(reader, edges)
+    },
     note: fn(reader, walked, claim) {
       ensure(reader)
       now().note(reader, walked, claim)

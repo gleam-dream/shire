@@ -8,7 +8,6 @@ import canton/storage.{type Storage}
 import flow/ledger
 import flow/order
 import gleam/dict.{type Dict}
-import gleam/option
 import gleam/time/timestamp.{type Timestamp}
 import support/rig
 
@@ -68,12 +67,19 @@ pub fn definition(
     storage:,
     signals: rig.term(),
     hears: [
-      canton.on_fact(order.issued(), fn(fact: order.IssuedFact) {
-        option.Some(#(
-          contract.partition(fact.customer),
-          Award(fact.customer, fact.order, fact.amount),
-        ))
-      }),
+      canton.on_fact(
+        order.issued(),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [
+            #(
+              contract.partition(fact.customer),
+              Award(fact.customer, fact.order, fact.amount),
+            ),
+          ]
+        },
+      ),
     ],
   )
 }

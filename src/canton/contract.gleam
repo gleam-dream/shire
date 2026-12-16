@@ -13,6 +13,7 @@ import gleam/int
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 
 /// A context's name. Two handles of one context carry the same name.
 pub opaque type Name {
@@ -55,8 +56,14 @@ pub opaque type Id {
   /// A caller's id.
   Given(text: String)
   /// The id of the delivery of the `seq`th line of `partition` of `of` to
-  /// the context `reader`.
-  Delivery(reader: Name, of: Name, partition: Partition, seq: Int)
+  /// the context `reader`, in a turn of its partition `into`.
+  Delivery(
+    reader: Name,
+    of: Name,
+    partition: Partition,
+    seq: Int,
+    into: Partition,
+  )
   /// The id of the firing of an instance of a timer: the `generation`th
   /// arming of the timer of `signal` in `partition` of `of`.
   Firing(of: Name, partition: Partition, signal: String, generation: Int)
@@ -73,11 +80,12 @@ pub fn id(text: String) -> Id {
 pub fn id_key(id: Id) -> String {
   case id {
     Given(text) -> "id:" <> text
-    Delivery(reader:, of:, partition:, seq:) ->
+    Delivery(reader:, of:, partition:, seq:, into:) ->
       "canton:delivery:"
       <> field(reader.text)
       <> field(of.text)
       <> field(partition.key)
+      <> field(into.key)
       <> int.to_string(seq)
     Firing(of:, partition:, signal:, generation:) ->
       "canton:firing:"
@@ -98,8 +106,15 @@ pub fn id_from_key(key: String) -> Result(Id, Nil) {
       use #(reader, rest) <- result.try(take_field(rest))
       use #(of, rest) <- result.try(take_field(rest))
       use #(partition, rest) <- result.try(take_field(rest))
+      use #(into, rest) <- result.try(take_field(rest))
       use seq <- result.map(int.parse(rest))
-      Delivery(Name(reader), Name(of), Partition(partition), seq)
+      Delivery(
+        Name(reader),
+        Name(of),
+        Partition(partition),
+        seq,
+        Partition(into),
+      )
     }
     "canton:firing:" <> rest -> {
       use #(of, rest) <- result.try(take_field(rest))
@@ -140,15 +155,17 @@ fn field(text: String) -> String {
   int.to_string(bit_array.byte_size(bit_array.from_string(text))) <> ":" <> text
 }
 
-/// Internal: the id of the delivery of a line to a reader.
+/// Internal: the id of the delivery of a line to a reader, in a turn of
+/// the reader's partition `into`.
 @internal
 pub fn delivery_id(
   reader reader: Name,
   of of: Name,
   partition partition: Partition,
   seq seq: Int,
+  into into: Partition,
 ) -> Id {
-  Delivery(reader:, of:, partition:, seq:)
+  Delivery(reader:, of:, partition:, seq:, into:)
 }
 
 /// Internal: the id of the firing of an instance of a timer.
@@ -285,6 +302,64 @@ pub type Reply(answer, refusal) {
   Refused(refusal: refusal)
   /// A person skipped the ask or the call where it was parked.
   PassedOver(by: String, because: String)
+}
+
+/// A place in the order a context's lines were committed: where a read of
+/// one of its topics resumes. Positions of one context are ordered as its
+/// lines were committed, the order every reader reads them in. Written as
+/// text to be kept (`position_text`).
+pub opaque type Position {
+  Position(tx: Int, partition: String, seq: Int)
+}
+
+/// The position before every line.
+pub fn beginning() -> Position {
+  Position(tx: 0, partition: "", seq: 0)
+}
+
+/// A text that names a position, to keep it and read it back with
+/// `position_from_text`.
+pub fn position_text(position: Position) -> String {
+  int.to_string(position.tx)
+  <> ":"
+  <> int.to_string(position.seq)
+  <> ":"
+  <> position.partition
+}
+
+/// The position a text names (`position_text`).
+pub fn position_from_text(text: String) -> Result(Position, Nil) {
+  use #(tx, rest) <- result.try(string.split_once(text, ":"))
+  use #(seq, partition) <- result.try(string.split_once(rest, ":"))
+  use tx <- result.try(int.parse(tx))
+  use seq <- result.try(int.parse(seq))
+  case tx >= 0 && seq >= 0 {
+    True -> Ok(Position(tx:, partition:, seq:))
+    False -> Error(Nil)
+  }
+}
+
+/// Internal: a position from its parts, as a backend orders lines.
+@internal
+pub fn position(
+  tx tx: Int,
+  partition partition: String,
+  seq seq: Int,
+) -> Position {
+  Position(tx:, partition:, seq:)
+}
+
+/// Internal: the parts of a position.
+@internal
+pub fn position_parts(position: Position) -> #(Int, String, Int) {
+  #(position.tx, position.partition, position.seq)
+}
+
+/// A fact and its envelope: the partition whose turn announced it, the
+/// time of that turn by the backend's clock, and its position in its
+/// context's lines.
+pub type Envelope(fact) {
+  Envelope(fact: fact, from: Partition, at: Timestamp, position: Position)
 }
 
 /// A kind of fact a context announces.

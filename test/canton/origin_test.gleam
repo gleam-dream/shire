@@ -9,6 +9,7 @@ import canton/system.{OfLine, OfRecord, OfTimer, Rooted}
 import canton/work.{Deliver, Fire, LineId, Root, TimerId}
 import gleam/time/duration
 import gleam/time/timestamp
+import support/ids
 import support/ledger
 import support/origin.{Origin}
 import support/rig
@@ -58,7 +59,7 @@ pub fn every_record_line_and_timer_names_the_direct_command_at_its_root_test() {
   let assert Ok(_) = system.settle(started)
   memory.advance(clock, by: duration.hours(1))
   let assert Ok(_) = system.settle(started)
-  let delivered = system.id_of(Deliver(contract.name("ledger"), tell))
+  let delivered = ids.of(Deliver(contract.name("ledger"), tell), into: "book")
   assert system.root(
       started,
       of: OfRecord(
@@ -68,7 +69,7 @@ pub fn every_record_line_and_timer_names_the_direct_command_at_its_root_test() {
       ),
     )
     == Ok(Rooted(added, bob))
-  let fired = system.id_of(Fire(remind))
+  let fired = ids.of(Fire(remind), into: "t1")
   assert system.root(started, of: OfRecord(tabs_name(), t1(), fired))
     == Ok(Rooted(added, bob))
   // Nothing there has no root.

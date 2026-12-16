@@ -23,6 +23,7 @@ import gleam/option
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
+import support/ids
 import support/listing
 import support/notices
 import support/origin.{type Origin}
@@ -223,7 +224,7 @@ pub fn a_call_is_performed_and_its_result_delivered_test() {
   assert listing.perform(world.system, call("n1")) == Settled
   // Performed once, with the call's own id, and its result stored as the
   // call's answer, the notice's next line: delivered as an answer is.
-  assert called(world.calls) == [#(system.id_of(call("n1")), "hello")]
+  assert called(world.calls) == [#(ids.of(call("n1"), into: "n1"), "hello")]
   assert notice(world, "n1") == notices.Sending("hello")
   assert listing.pending(world.system) == [line("n1", 2)]
   assert listing.perform(world.system, line("n1", 2)) == Settled
@@ -263,7 +264,7 @@ pub fn a_performer_that_crashes_leaves_its_call_uncertain_test() {
   // The crash is the call's result: uncertain, with the reason, stored at
   // once. Nothing is tried again and nothing parks.
   assert listing.perform(world.system, call("n3")) == Settled
-  assert called(world.calls) == [#(system.id_of(call("n3")), "crash")]
+  assert called(world.calls) == [#(ids.of(call("n3"), into: "n3"), "crash")]
   assert listing.pending(world.system) == [line("n3", 2)]
   assert listing.perform(world.system, line("n3", 2)) == Settled
   let assert notices.Unsure(reason) = notice(world, "n3")
@@ -330,7 +331,7 @@ pub fn a_copy_that_stops_after_performing_never_performs_again_test() {
   let assert StoreFailed(_) = listing.perform(lossy.system, call("n4"))
   assert simulation.injected(hand) == [LoseCommit]
   simulation.close(hand)
-  assert called(world.calls) == [#(system.id_of(call("n4")), "hello")]
+  assert called(world.calls) == [#(ids.of(call("n4"), into: "n4"), "hello")]
   // Begun, it is never performed again: no copy is offered it while its
   // patience runs, and a performance of it from an older listing runs
   // nothing.
@@ -367,7 +368,7 @@ pub fn a_result_stored_with_its_reply_lost_is_delivered_test() {
   assert notice(world, "n4") == notices.Sent("receipt:hello")
   memory.set(world.clock, to: lapsed(t0()))
   assert listing.pending(world.system) == []
-  assert called(world.calls) == [#(system.id_of(call("n4")), "hello")]
+  assert called(world.calls) == [#(ids.of(call("n4"), into: "n4"), "hello")]
 }
 
 pub fn a_call_slower_than_a_claim_is_performed_once_test() {
@@ -387,7 +388,7 @@ pub fn a_call_slower_than_a_claim_is_performed_once_test() {
   })
   assert listing.perform(world.system, call("n5")) == Settled
   assert process.receive(seen, 0) == Ok(#([], Stale))
-  assert called(world.calls) == [#(system.id_of(call("n5")), "hello")]
+  assert called(world.calls) == [#(ids.of(call("n5"), into: "n5"), "hello")]
   assert listing.perform(world.system, line("n5", 2)) == Settled
   assert notice(world, "n5") == notices.Sent("receipt:hello")
   assert listing.pending(rival) == []
@@ -413,7 +414,7 @@ pub fn a_call_past_its_patience_is_uncertain_and_its_late_answer_dropped_test() 
   assert listing.perform(world.system, call("n7"))
     == Dropped(Ok("receipt:late"))
   assert process.receive(seen, 0) == Ok(#([call("n7")], Settled))
-  assert called(world.calls) == [#(system.id_of(call("n7")), "late")]
+  assert called(world.calls) == [#(ids.of(call("n7"), into: "n7"), "late")]
   assert listing.pending(world.system) == [line("n7", 2)]
   assert listing.perform(world.system, line("n7", 2)) == Settled
   let assert notices.Unsure(_) = notice(world, "n7")
@@ -443,7 +444,7 @@ pub fn a_call_whose_beginning_is_not_known_is_never_performed_test() {
   let assert StoreFailed(_) = listing.perform(lossy.system, call("n9"))
   assert called(world.calls) == []
   assert listing.perform(lossy.system, call("n9")) == Settled
-  assert called(world.calls) == [#(system.id_of(call("n9")), "hello")]
+  assert called(world.calls) == [#(ids.of(call("n9"), into: "n9"), "hello")]
   simulation.close(hand)
   memory.set(world.clock, to: lapsed(t0()))
   assert listing.perform(world.system, call("n8")) == Settled
@@ -490,8 +491,8 @@ pub fn a_begun_call_has_a_result_once_its_patience_lapses_test() {
   assert system.perform(lossy.system, second) == Settled
   assert called(world.calls)
     == [
-      #(system.id_of(call("n10")), "hello"),
-      #(system.id_of(call("n11")), "hello"),
+      #(ids.of(call("n10"), into: "n10"), "hello"),
+      #(ids.of(call("n11"), into: "n11"), "hello"),
     ]
   simulation.close(hand)
 }
@@ -508,8 +509,8 @@ pub fn rules_that_call_again_on_an_uncertain_result_make_a_new_call_test() {
   assert listing.perform(world.system, line("n12", 3)) == Settled
   assert listing.perform(world.system, line("n12", 4)) == Settled
   assert notice(world, "n12") == notices.Sent("receipt:hello")
-  let first = system.id_of(call("n12"))
-  let second = system.id_of(line("n12", 3))
+  let first = ids.of(call("n12"), into: "n12")
+  let second = ids.of(line("n12", 3), into: "n12")
   assert first != second
   assert called(world.calls) == [#(first, "again:hello"), #(second, "hello")]
 }
@@ -603,5 +604,5 @@ pub fn a_result_set_aside_is_retried_without_calling_again_test() {
   // Performed once: the retry delivered the result as stored, and did not
   // call the mailer again. The parked work was the result's delivery.
   assert parked == line("n6", 2)
-  assert called(world.calls) == [#(system.id_of(call("n6")), "hold")]
+  assert called(world.calls) == [#(ids.of(call("n6"), into: "n6"), "hold")]
 }

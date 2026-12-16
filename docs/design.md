@@ -316,7 +316,10 @@ pub fn on_result(
   reads every fact the topic has, `FromNow` only those committed after
   the edge was first started. There is no default. The start of an edge
   from now is fixed, in the listener's store, by the first start that
-  meets it; a later start, of any copy, keeps it.
+  meets it; a later start, of any copy, keeps it. It is the point of the
+  topic's order before which every line is already safe to read: no fact
+  committed after that start is missed, and a fact whose commit was in
+  flight as it started may be read.
 - A turn that asks an inbox, or calls an outside, for which the context
   declared no hearing is a defect of the rules: nothing is written.
 - Fact edges are derived from `on_fact` hearings. There is no second
@@ -387,8 +390,12 @@ pub type Armed(signal) { Armed(signal: signal, due: Timestamp) }
 /// The facts of a topic past a position, in their envelopes, at most
 /// `at_most` of them, and the position the next read starts from.
 pub fn facts(system: System(o), topic: Topic(fact), after: Position, at_most: Int)
-  -> Result(Facts(fact), FactsError)
-pub type Facts(fact) { Facts(facts: List(Envelope(fact)), next: Position) }
+  -> Result(Page(fact), FactsError)
+pub type Page(fact) { Page(facts: List(Envelope(fact)), next: Position) }
+pub type FactsError {
+  OwnerNotInSystem(owner: Name)  FactsUnread(StoreError)
+  FactUndecodable(position: Position, reason: String)
+}
 /// The direct command at the root of a record, a line or a timer, and its origin.
 pub fn root(system: System(origin), of: Traced) -> Result(Rooted(origin), RootError)
 

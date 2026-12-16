@@ -21,6 +21,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/holds
+import support/ids
 import support/ledger
 import support/listing
 import support/notices
@@ -258,7 +259,7 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
   let ask = line("orders", "acc", 1)
   // The holds record the ask's delivery and write no answer.
-  let delivery = system.id_of(Deliver(contract.name("holds"), ask))
+  let delivery = ids.of(Deliver(contract.name("holds"), ask), into: "acc")
   commit(
     world,
     "holds",
@@ -286,7 +287,7 @@ pub fn an_ask_answered_twice_is_found_test() {
   listing.settle(world.system)
   assert violations(world) == []
   let ask = line("orders", "acc", 1)
-  let delivery = system.id_of(Deliver(contract.name("holds"), ask))
+  let delivery = ids.of(Deliver(contract.name("holds"), ask), into: "acc")
   commit(
     world,
     "holds",

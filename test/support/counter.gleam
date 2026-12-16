@@ -9,7 +9,6 @@ import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
-import gleam/option
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -179,9 +178,14 @@ pub fn definition(
     signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_fact(tabs.added(source), fn(fact) {
-        option.Some(#(contract.partition(fact.0), Count(fact.0, fact.1)))
-      }),
+      canton.on_fact(
+        tabs.added(source),
+        from: canton.FromBeginning,
+        as_signals: fn(heard) {
+          let fact = heard.fact
+          [#(contract.partition(fact.0), Count(fact.0, fact.1))]
+        },
+      ),
     ],
   )
 }

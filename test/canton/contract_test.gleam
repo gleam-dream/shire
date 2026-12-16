@@ -85,12 +85,14 @@ pub fn an_id_is_read_back_from_its_key_test() {
       of: contract.name("tabs"),
       partition: contract.partition("t:1"),
       seq: 12,
+      into: contract.partition("a:b"),
     ),
     contract.delivery_id(
       reader: contract.name("é"),
       of: contract.name("é"),
       partition: contract.partition(""),
       seq: 3,
+      into: contract.partition("é"),
     ),
     contract.firing_id(
       of: contract.name("tabs"),

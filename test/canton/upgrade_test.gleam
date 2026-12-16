@@ -20,7 +20,7 @@ import canton/work.{Deliver, LineId}
 import canton/workflow
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -217,7 +217,16 @@ fn start(
       accepts: receiver_inbox(format),
       signals: signals(format),
       answer: canton.no_answer,
-      hears: [canton.on_fact(sent(format), fn(n) { Some(#(r(), Heard(n))) })],
+      hears: [
+        canton.on_fact(
+          sent(format),
+          from: canton.FromBeginning,
+          as_signals: fn(heard) {
+            let n = heard.fact
+            [#(r(), Heard(n))]
+          },
+        ),
+      ],
     )
   let #(plan, sender_handle) =
     system.plan(origins: origin.codec()) |> system.add(sender)

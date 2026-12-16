@@ -22,6 +22,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
 import support/gate
+import support/ids
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
@@ -277,7 +278,7 @@ pub fn an_id_used_for_other_content_parks_at_once_test() {
   // signal's turn finds it taken by another.
   assert system.send(
       world.picky,
-      system.id_of(work),
+      ids.of(work, into: "t1"),
       origin.a_test(),
       picky.Take("t1", 1),
     )

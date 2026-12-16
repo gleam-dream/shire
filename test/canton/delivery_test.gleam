@@ -10,6 +10,7 @@ import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
+import support/ids
 import support/ledger
 import support/listing
 import support/origin.{type Origin}
@@ -253,7 +254,7 @@ pub fn no_id_a_caller_gives_is_the_id_of_a_delivery_test() {
   send(world, "c1", tabs.Open("t1"))
   send(world, "c2", tabs.Add("t1", 5))
   let work = Deliver(contract.name("picky"), line("t1", 2))
-  let derived = system.id_of(work)
+  let derived = ids.of(work, into: "t1")
   // Whatever text a caller picks, even the text that names the derived
   // id, its id is another id: `contract.id` builds only a caller's.
   list.each(
