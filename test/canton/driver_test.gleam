@@ -402,3 +402,23 @@ pub fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do_test() {
 
 @external(erlang, "canton_test_ffi", "count_of")
 fn count_of(count: Count) -> Int
+
+pub fn a_nudge_to_a_driver_that_does_not_run_is_dropped_test() {
+  use rig <- rig.each()
+  let world = world(rig, fn(backend) { backend })
+  // A name no driver was ever registered under.
+  driver.nudge(process.named_subject(process.new_name("nobody")))
+  // A driver that ran under a name, and stopped.
+  let name = process.new_name("driver")
+  let asked = process.new_subject()
+  let assert Ok(started) =
+    driver.start(
+      world.system,
+      driver.Options(..options(), name: Some(name)),
+      manual(asked),
+    )
+  let _ = next_sleep(asked)
+  driver.stop(started.data, 1000)
+  driver.nudge(process.named_subject(name))
+  driver.nudge(started.data)
+}

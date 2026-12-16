@@ -17,7 +17,8 @@
 ////   `longest_sleep`: other copies write work a nudge here never hears of,
 ////   so a driver looks again at least that often.
 //// - `nudge` wakes it at once. A nudge is lossy, as any wake is: it only
-////   brings a look forward.
+////   brings a look forward, and one to a driver that does not run is
+////   dropped.
 //// - Every instant it compares comes from the backend's clock, through
 ////   `system.now`. Only what schedules a wake-up is injected: `real_time`
 ////   for a service, a manual one for a test, which then sleeps for real
@@ -175,10 +176,16 @@ pub fn supervised(
   supervision.worker(fn() { start(system, options, time) })
 }
 
-/// Wake the driver now, to look for work.
+/// Wake the driver now, to look for work. Safe to send to a driver that
+/// does not run, stopped or never registered under its name: the nudge is
+/// dropped, as any nudge may be.
 pub fn nudge(driver: Subject(Message)) -> Nil {
-  process.send(driver, Nudge)
+  let _ = rescue(fn() { process.send(driver, Nudge) })
+  Nil
 }
+
+@external(erlang, "canton_ffi", "rescue")
+fn rescue(work: fn() -> a) -> Result(a, String)
 
 /// What the driver has done, after the round it is in.
 pub fn status(driver: Subject(Message), within: Int) -> Status {

@@ -557,7 +557,7 @@ pub fn run_codec(state: Codec(state), command: Codec(command)) -> Codec(Run(stat
   system: it takes at most a batch from `pending`, performs it, backs off
   while the store fails (doubling, within bounds), sleeps until
   `next_wake` and at most a longest sleep (other copies' work wakes
-  nobody), wakes early on `nudge`, and stops after its round, releasing
+  nobody), wakes early on `nudge` (dropped when it does not run), and stops after its round, releasing
   what it took and did not do. Every instant it compares is the
   backend's (`system.now`); only what schedules a wake-up is injected
   (`Time(after)`). Its `Status` is data: rounds, work done,
