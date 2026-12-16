@@ -705,9 +705,8 @@ known), never a crash of the caller or of its driver.
   calling context reads the call's input first: a copy that cannot read
   it begins nothing, and the call goes by the rule below as any
   unreadable work does, parked on its own row. Then it **begins** the
-  call: one write, its own transaction, on the call's row, that claims
-  the call for this copy until the outside's patience lapses and marks
-  it begun. Only once that write is known committed is the performer
+  call: one write, its own transaction, on the call's row, that marks it
+  begun until the outside's patience lapses. Only once that write is known committed is the performer
   invoked, outside any transaction; a write that failed, or whose answer
   was lost, invokes nothing, and the call is left as the store has it.
 - The performer finishes the call (`Finished`), or takes it (`Taken`):
@@ -726,10 +725,10 @@ known), never a crash of the caller or of its driver.
   person at a decision point is a call completed later: the performer
   shows the call to the person and takes it, and the person's verdict is
   completed.
-- The row and the claim are one thing: the claim on a begun call is the
-  outside's patience, not `Options.claim`, and nothing lets it go early. A
-  begun call is offered to no copy, the one that began it included, until
-  its patience lapses; then to every copy at once. A copy that finds a
+- A begun call is held by the outside's patience, not by a claim of
+  `Options.claim`, and nothing lets it go early. It is offered to no
+  copy, the one that began it included, until its patience lapses; then
+  to every copy at once, and claimed as any work is. A copy that finds a
   call begun never invokes the performer: if its patience lapsed, it
   stores the result as uncertain; otherwise it does nothing.
 - **Uncertainty is the outcome, never a repeat.** A crash of the performer
@@ -824,6 +823,12 @@ known), never a crash of the caller or of its driver.
   claimed by a copy that cannot finish it is offered to others after at
   most one lease, whatever that copy does. Claims are written in the
   store; nothing in the core sleeps or keeps a process.
+- How a place, a timer or a call is offered is one **schedule**: free,
+  paused until a time (tried before), parked, or held by a copy until its
+  lease. A call is also pending, begun until its patience lapses, or
+  done. Both backends decide what is offered, claimed and when a copy
+  wakes by the same rules over it (`backend.offered`, `backend.claimed`,
+  `backend.wakes`).
 - **Retention** (promised; not built, built when a table's size asks for
   it). One duration per system, `keep`. The same id answers the same for
   at least `keep`. A line is kept until every declared reader has passed

@@ -1328,7 +1328,7 @@ pub fn complete_written(
                 list.flat_map(contents, fn(one) { one.calls })
                 |> list.find(fn(row) { row.seq == seq })
               case row {
-                Ok(backend.CallRow(begun: Some(_), done: False, ..)) ->
+                Ok(backend.CallRow(state: backend.Begun(..), ..)) ->
                   case
                     turn.store(system.backend, call, id, stored.chain, reply)
                   {
@@ -1337,7 +1337,7 @@ pub fn complete_written(
                     turn.NotStored(why) -> NotStored(why)
                     turn.StoreUnsure(why) -> Unsure(why)
                   }
-                Ok(backend.CallRow(done: True, ..)) ->
+                Ok(backend.CallRow(state: backend.Done, ..)) ->
                   stored_as(system, call, reply)
                 _ -> NoSuchCall
               }
@@ -2904,10 +2904,10 @@ fn call_checks(
     )
     case row, track {
       Error(Nil), _ -> Ok(#([lost], []))
-      Ok(backend.CallRow(done: True, ..)),
+      Ok(backend.CallRow(state: backend.Done, ..)),
         Some(Track(status: work.Skipped(..), ..))
       -> Ok(#([], []))
-      Ok(backend.CallRow(done: True, ..)), _ ->
+      Ok(backend.CallRow(state: backend.Done, ..)), _ ->
         case
           system.backend.recorded(
             member.name,

@@ -39,12 +39,13 @@
 //// these tables: `outbox(partition, seq, tx, at, cause, message...)` with a
 //// primary key on `(partition, seq)` and an index on `(tx, partition,
 //// seq)`; `marks(source, tx, partition, seq)`; `places(source, partition,
-//// next, upto, head, wait, parked, holder, lease)`; `timers(partition,
-//// signal, due, generation, status, wait, parked, holder, lease)` with a
-//// primary key on `(partition, signal)`, where an arming is `INSERT ...
-//// ON CONFLICT DO UPDATE SET due = excluded.due, generation =
-//// timers.generation + 1, status = 'armed'`; `tracks(work, tries, counted,
-//// retry_at, last, status, ...)`.
+//// next, upto, head, schedule, ends, holder)`; `timers(partition, signal,
+//// due, generation, status, schedule, ends, holder)` with a primary key on
+//// `(partition, signal)`, where an arming is `INSERT ... ON CONFLICT DO
+//// UPDATE SET due = excluded.due, generation = timers.generation + 1,
+//// status = 'armed'`; `tracks(work, tries, counted, retry_at, last,
+//// status, ...)`. The columns `schedule, ends, holder` are a `Schedule`:
+//// its state, when its pause or lease ends, and its holder.
 ////
 //// ## Finding work
 ////
@@ -79,13 +80,14 @@
 ////
 //// An outside call is the one piece of work that is not done twice. Each
 //// call is a row of its own, written in the commit that writes its line
-//// (`calls(partition, seq, at, wait, parked, holder, lease, begun,
-//// done)`), not a line read through a place: so a call begun holds back
-//// no other work. `begin_call` claims it for the outside's patience, and
-//// marks it begun, in one statement, before it is performed. A call begun
-//// is offered to no copy until its patience lapses, and then only to have
-//// its result stored as uncertain. The row is done in the commit that
-//// stores the call's result (`Storing`), or in a person's skip.
+//// (`calls(partition, seq, at, schedule, ends, holder, begun)`, a
+//// `CallState`), not a line read through a place: so a call begun holds
+//// back no other work. `begin_call` marks it begun until the outside's
+//// patience lapses, in one statement, before it is performed. A call
+//// begun is offered to no copy until its patience lapses, and then, as
+//// its schedule says, only to have its result stored as uncertain. The
+//// row is done in the commit that stores the call's result (`Storing`),
+//// or in a person's skip.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}
@@ -245,7 +247,7 @@ pub type Backend {
     /// Postgres: `UPDATE calls SET begun = COALESCE(begun, $until), holder
     /// = ..., lease = ... WHERE (partition, seq) = ($1, $2) AND NOT done
     /// AND (begun IS NULL OR begun <= $now) AND <offered> RETURNING begun`.
-    begin_call: fn(Name, LineId, Claim) -> Result(Begun, Failure),
+    begin_call: fn(Name, LineId, Claim) -> Result(Beginning, Failure),
     /// Let go of every claim the holder given holds in the reader's store,
     /// on its places and its timers, so that any copy is offered the work
     /// at once: for a copy that stops. A call begun is not let go: it is
@@ -393,14 +395,150 @@ pub type Standing {
 }
 
 /// The row of one outside call of a partition: the line that wrote it,
-/// until when it is begun, if it is, and whether its result is stored or
-/// a person passed it over.
+/// and where the call stands.
 pub type CallRow {
-  CallRow(seq: Int, begun: Option(Timestamp), done: Bool)
+  CallRow(seq: Int, state: CallState)
+}
+
+/// Where an outside call stands.
+pub type CallState {
+  /// Not begun: offered as `schedule` says.
+  Pending(schedule: Schedule)
+  /// Begun, and held for its outside's patience, `until`: offered to no
+  /// copy before, then as `schedule` says, only to store its result as
+  /// uncertain.
+  Begun(until: Timestamp, schedule: Schedule)
+  /// Its result is stored, or a person passed it over: offered no more.
+  Done
+}
+
+/// How a piece of work (a reader's place behind, a timer's armed instance,
+/// a call not begun) is offered to the copies of a system.
+pub type Schedule {
+  /// Offered to every copy.
+  Free
+  /// Tried before, and offered to no copy before `until`.
+  Paused(until: Timestamp)
+  /// Set aside for a person: offered to no copy until a person retries it.
+  Parked
+  /// Claimed by the copy `holder` until `lease` (see `Claim`).
+  Held(holder: String, lease: Timestamp)
+}
+
+/// Whether work so scheduled waits on nothing at `now` but, perhaps, a
+/// claim: not parked, and its pause over.
+pub fn ready(schedule: Schedule, now: Timestamp) -> Bool {
+  case schedule {
+    Free | Held(..) -> True
+    Paused(until) -> reached(until, now)
+    Parked -> False
+  }
+}
+
+/// Whether work so scheduled is offered to the claim's copy at its time:
+/// ready, and claimed by no other copy whose lease runs. A claim is its
+/// holder's until its lease, which it never extends; once lapsed, the work
+/// is offered to every other copy at once, and to the holder that let it
+/// lapse only one lease later.
+pub fn offered(schedule: Schedule, claim: Claim) -> Bool {
+  case schedule {
+    Held(holder:, lease:) if holder == claim.holder ->
+      !reached(lease, claim.now)
+      || reached(after_lapse(lease, claim), claim.now)
+    Held(lease:, ..) -> reached(lease, claim.now)
+    _ -> ready(schedule, claim.now)
+  }
+}
+
+/// Work so scheduled claimed for the claim's copy: a live claim of its own
+/// keeps its lease; any other schedule is held until the claim's `until`.
+pub fn claimed(schedule: Schedule, claim: Claim) -> Schedule {
+  case schedule {
+    Held(holder:, lease:) if holder == claim.holder ->
+      case reached(lease, claim.now) {
+        False -> schedule
+        True -> Held(claim.holder, claim.until)
+      }
+    _ -> Held(claim.holder, claim.until)
+  }
+}
+
+/// The instants after the claim's `now` at which work so scheduled, not
+/// offered to the claim's copy, may be offered to it by the clock alone:
+/// its pause ending, another copy's lease lapsing, or its own lapsed lease
+/// one lease later.
+pub fn wakes(schedule: Schedule, claim: Claim) -> List(Timestamp) {
+  case schedule {
+    Paused(until) -> [until]
+    Held(holder:, lease:) if holder == claim.holder ->
+      case reached(lease, claim.now) {
+        True -> [after_lapse(lease, claim)]
+        False -> []
+      }
+    Held(lease:, ..) -> [lease]
+    Free | Parked -> []
+  }
+  |> list.filter(fn(at) { !reached(at, claim.now) })
+}
+
+/// Whether a call so standing is offered to the claim's copy: as its
+/// schedule says, and, once begun, not before its patience lapses.
+pub fn call_offered(state: CallState, claim: Claim) -> Bool {
+  case state {
+    Pending(schedule) -> offered(schedule, claim)
+    Begun(until:, schedule:) ->
+      reached(until, claim.now) && offered(schedule, claim)
+    Done -> False
+  }
+}
+
+/// `wakes`, of a call so standing: its patience lapsing, too.
+pub fn call_wakes(state: CallState, claim: Claim) -> List(Timestamp) {
+  case state {
+    Pending(schedule) -> wakes(schedule, claim)
+    Begun(until:, schedule:) ->
+      [until, ..wakes(schedule, claim)]
+      |> list.filter(fn(at) { !reached(at, claim.now) })
+    Done -> []
+  }
+}
+
+/// A call so standing, its schedule changed by `change`: a call done has
+/// none.
+pub fn rescheduled(
+  state: CallState,
+  change: fn(Schedule) -> Schedule,
+) -> CallState {
+  case state {
+    Pending(schedule) -> Pending(change(schedule))
+    Begun(until:, schedule:) -> Begun(until:, schedule: change(schedule))
+    Done -> Done
+  }
+}
+
+/// How work is scheduled after a try that did not settle it, as `track`
+/// records: offered again from its `retry_at`, or parked.
+pub fn scheduled(track: Track) -> Schedule {
+  case track.status, track.retry_at {
+    work.Open, Some(at) -> Paused(at)
+    work.Open, None -> Free
+    _, _ -> Parked
+  }
+}
+
+/// Whether `now` is at or past `at`.
+fn reached(at: Timestamp, now: Timestamp) -> Bool {
+  timestamp.compare(at, now) != order.Gt
+}
+
+/// When a lapsed lease is offered again to the holder that let it lapse:
+/// one lease, of the claim's length, after it lapsed.
+fn after_lapse(lease: Timestamp, claim: Claim) -> Timestamp {
+  timestamp.add(lease, timestamp.difference(claim.now, claim.until))
 }
 
 /// What beginning an outside call found (`begin_call`).
-pub type Begun {
+pub type Beginning {
   /// This copy began the call, and is to perform it.
   Began
   /// The call was begun before and its patience lapsed: it is not

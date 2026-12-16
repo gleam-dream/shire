@@ -837,6 +837,48 @@ pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
   assert backend.track(k) == Ok(None)
 }
 
+pub fn a_begun_call_is_tried_again_only_once_its_patience_lapses_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [
+    backend.Call(outside: "mail", body: "hi"),
+    backend.Call(outside: "mail", body: "ho"),
+  ])
+  let first = line_id("t1", 1)
+  let second = line_id("t1", 2)
+  let one = claim_at("one", start())
+  let soon = timestamp.add(start(), duration.seconds(1))
+  let lapsed = timestamp.add(start(), duration.minutes(1))
+  assert backend.claim(tabs(), [work.Call(first), work.Call(second)], one)
+    == Ok([work.Call(first), work.Call(second)])
+  assert backend.begin_call(tabs(), first, one) == Ok(backend.Began)
+  assert backend.begin_call(tabs(), second, one) == Ok(backend.Began)
+  // The copy that began them records a try of each: one to be tried again
+  // soon, one parked.
+  let again = Track(1, 1, Some(soon), Some(work.Conflict), Open)
+  let parked = Track(1, 1, None, None, Parked(work.Conflict, start()))
+  let assert Ok(Nil) = backend.keep_track(work.Call(first), again)
+  let assert Ok(Nil) = backend.keep_track(work.Call(second), parked)
+  assert backend.track(work.Call(first)) == Ok(Some(again))
+  // Before the patience lapses neither is offered, to the copy that began
+  // them or to another, and each copy wakes when it lapses.
+  let before = timestamp.add(lapsed, duration.milliseconds(-1))
+  assert calls_offered(backend, claim_at("one", soon)) == []
+  assert calls_offered(backend, claim_at("two", before)) == []
+  assert backend.next_wake([tabs()], claim_at("one", soon)) == Ok(Some(lapsed))
+  assert backend.next_wake([tabs()], claim_at("two", soon)) == Ok(Some(lapsed))
+  // Then the one not parked is offered to every copy, its beginner too,
+  // and is found begun.
+  assert calls_offered(backend, claim_at("one", lapsed)) == [first]
+  assert calls_offered(backend, claim_at("two", lapsed)) == [first]
+  let two = claim_at("two", lapsed)
+  assert backend.claim(tabs(), [work.Call(first), work.Call(second)], two)
+    == Ok([work.Call(first)])
+  assert backend.begin_call(tabs(), first, two) == Ok(backend.Lapsed)
+  // Claimed, it is that copy's.
+  assert calls_offered(backend, claim_at("one", lapsed)) == []
+}
+
 pub fn contents_are_every_partitions_lines_and_timers_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))

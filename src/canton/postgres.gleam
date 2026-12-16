@@ -447,7 +447,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 10
+const current_version = 11
 
 fn current() -> Int {
   current_version
@@ -458,12 +458,12 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   [
     // There is no step from an earlier version: such a store is drained
     // and installed afresh.
-    #(10, "canton tables", [
+    #(11, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (10)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (11)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL,
@@ -516,24 +516,18 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   status text NOT NULL CHECK (status IN ('armed', 'disarmed', 'fired')),
   root text NOT NULL,
   depth integer NOT NULL,
-  wait timestamptz,
-  parked boolean NOT NULL DEFAULT false,
-  holder text,
-  lease timestamptz,
+  " <> schedule_columns(work_states) <> ",
   PRIMARY KEY (partition, signal)
 )",
       "CREATE INDEX canton_timers_armed ON "
         <> t("canton_timers")
-        <> " (due) WHERE status = 'armed' AND NOT parked",
-      "CREATE INDEX canton_timers_waiting ON "
+        <> " (due) WHERE status = 'armed' AND schedule <> 'parked'",
+      "CREATE INDEX canton_timers_ends ON "
         <> t("canton_timers")
-        <> " (wait) WHERE wait IS NOT NULL",
+        <> " (ends) WHERE ends IS NOT NULL",
       "CREATE INDEX canton_timers_parked ON "
         <> t("canton_timers")
-        <> " (partition) WHERE parked",
-      "CREATE INDEX canton_timers_claimed ON "
-        <> t("canton_timers")
-        <> " (lease) WHERE holder IS NOT NULL",
+        <> " (partition) WHERE schedule = 'parked'",
       "CREATE TABLE " <> t("canton_places") <> " (
   source text NOT NULL,
   partition text NOT NULL,
@@ -541,24 +535,19 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   upto bigint NOT NULL,
   since timestamptz NOT NULL,
   head bigint,
-  wait timestamptz,
-  parked boolean NOT NULL DEFAULT false,
-  holder text,
-  lease timestamptz,
+  " <> schedule_columns(work_states) <> ",
   PRIMARY KEY (source, partition)
 )",
       "CREATE INDEX canton_places_behind ON "
         <> t("canton_places")
-        <> " (source, since, partition) WHERE next <= upto AND NOT parked",
-      "CREATE INDEX canton_places_waiting ON "
+        <> " (source, since, partition)
+  WHERE next <= upto AND schedule <> 'parked'",
+      "CREATE INDEX canton_places_ends ON "
         <> t("canton_places")
-        <> " (wait) WHERE wait IS NOT NULL",
-      "CREATE INDEX canton_places_claimed ON "
-        <> t("canton_places")
-        <> " (lease) WHERE holder IS NOT NULL",
+        <> " (ends) WHERE ends IS NOT NULL",
       "CREATE INDEX canton_places_parked ON "
         <> t("canton_places")
-        <> " (source) WHERE parked",
+        <> " (source) WHERE schedule = 'parked'",
       "CREATE TABLE " <> t("canton_marks") <> " (
   source text PRIMARY KEY,
   tx bigint NOT NULL,
@@ -596,29 +585,22 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   partition text NOT NULL,
   seq bigint NOT NULL,
   at timestamptz NOT NULL,
-  wait timestamptz,
-  parked boolean NOT NULL DEFAULT false,
-  holder text,
-  lease timestamptz,
+  " <> schedule_columns(call_states) <> ",
   begun timestamptz,
-  done boolean NOT NULL DEFAULT false,
   PRIMARY KEY (partition, seq)
 )",
       "CREATE INDEX canton_calls_pending ON "
         <> t("canton_calls")
-        <> " (at, partition, seq) WHERE NOT done AND NOT parked",
-      "CREATE INDEX canton_calls_waiting ON "
+        <> " (at, partition, seq) WHERE schedule <> 'done'",
+      "CREATE INDEX canton_calls_ends ON "
         <> t("canton_calls")
-        <> " (wait) WHERE wait IS NOT NULL AND NOT done",
-      "CREATE INDEX canton_calls_claimed ON "
-        <> t("canton_calls")
-        <> " (lease) WHERE holder IS NOT NULL AND NOT done",
+        <> " (ends) WHERE ends IS NOT NULL",
       "CREATE INDEX canton_calls_begun ON "
         <> t("canton_calls")
-        <> " (begun) WHERE begun IS NOT NULL AND NOT done",
+        <> " (begun) WHERE begun IS NOT NULL",
       "CREATE INDEX canton_calls_parked ON "
         <> t("canton_calls")
-        <> " (partition) WHERE parked AND NOT done",
+        <> " (partition) WHERE schedule = 'parked'",
       // An answer owed, until the turn that settles it: to the direct caller
       // of the record `id`, or to the ask `asked` (its line and chain, as
       // one text); `n` orders them as owed.
@@ -1126,8 +1108,9 @@ fn lock(
     backend.Delivering(line:, now:) | backend.Hearing(line:, now:) -> #(
       "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "canton_places")
-        <> " WHERE source = $3 AND partition = $4 AND head = $5 AND NOT parked
-  AND (wait IS NULL OR wait <= $6))",
+        <> " WHERE source = $3 AND partition = $4 AND head = $5 AND "
+        <> ready_sql("$6")
+        <> ")",
       [
         pog.text(contract.name_text(line.of)),
         pog.text(contract.partition_text(line.partition)),
@@ -1139,14 +1122,15 @@ fn lock(
       "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "canton_timers")
         <> " WHERE partition = $1 AND signal = $3 AND generation = $4
-  AND status = 'armed' AND due <= $5 AND NOT parked
-  AND (wait IS NULL OR wait <= $5))",
+  AND status = 'armed' AND due <= $5 AND "
+        <> ready_sql("$5")
+        <> ")",
       [pog.text(timer.signal), pog.int(timer.generation), pog.timestamp(now)],
     )
     backend.Storing(call) -> #(
       "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "canton_calls")
-        <> " WHERE partition = $1 AND seq = $3 AND NOT done)",
+        <> " WHERE partition = $1 AND seq = $3 AND schedule <> 'done')",
       [pog.int(call.seq)],
     )
   }
@@ -1372,8 +1356,9 @@ fn write_record(
           "stored",
           "UPDATE "
             <> table(schema, "canton_calls")
-            <> " SET done = true, holder = NULL, lease = NULL, wait = NULL,
-  parked = false WHERE partition = $1 AND seq = $"
+            <> " SET "
+            <> done_sql
+            <> " WHERE partition = $1 AND seq = $"
             <> int.to_string(n + 1),
           sql,
         ),
@@ -1533,8 +1518,8 @@ fn change_timer(
 VALUES ($1, $2, $3, 1, 'armed', $4, $5)
 ON CONFLICT (partition, signal) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
-  root = excluded.root, depth = excluded.depth, wait = NULL, parked = false,
-  holder = NULL, lease = NULL",
+  root = excluded.root, depth = excluded.depth, "
+        <> free_sql,
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
@@ -1546,9 +1531,9 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       pog.query(
         "UPDATE "
         <> table(schema, "canton_timers")
-        <> " SET status = 'disarmed', holder = NULL, lease = NULL, wait = NULL,
-  parked = false
-WHERE partition = $1 AND signal = $2",
+        <> " SET status = 'disarmed', "
+        <> free_sql
+        <> " WHERE partition = $1 AND signal = $2",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
@@ -1922,77 +1907,130 @@ fn turn_failure_reason(failure: TurnFailure) -> String {
   }
 }
 
-/// Who may be given a place or a timer row at `$now` by the holder
-/// `$holder` of the claim `claim`, as SQL over its columns prefixed by
-/// `p`. A claim is its holder's until its lease, which it never extends;
-/// once lapsed, the work is offered to every other copy at once, and to
-/// the holder that let it lapse only one lease later. A call begun is
-/// offered to no copy until its patience lapses, then to every copy at
-/// once, the one that began it included.
-fn offered_sql(p: String, now: String, holder: String, claim: Claim) -> String {
-  offered_sql_of(p, now, holder, claim, False)
+/// The states of a schedule (`backend.Schedule`), as its rows store them.
+const work_states = "'free', 'paused', 'parked', 'held'"
+
+/// The states of a call's schedule, or `done` (`backend.CallState`).
+const call_states = "'free', 'paused', 'parked', 'held', 'done'"
+
+/// The columns of how a row's work is offered, of the states `states`: the
+/// state, when its pause, lease or patience ends, and its holder.
+fn schedule_columns(states: String) -> String {
+  "schedule text NOT NULL DEFAULT 'free' CHECK (schedule IN (" <> states <> ")),
+  ends timestamptz,
+  holder text,
+  CHECK ((ends IS NOT NULL) = (schedule IN ('paused', 'held'))),
+  CHECK ((holder IS NOT NULL) = (schedule = 'held'))"
 }
 
-/// `offered_sql` over a call's columns, which may hold it begun.
+/// Work offered to every copy.
+const free_sql = "schedule = 'free', ends = NULL, holder = NULL"
+
+/// A call done.
+const done_sql = "schedule = 'done', ends = NULL, holder = NULL, begun = NULL"
+
+/// `backend.ready`, as SQL over the schedule columns at `now`; a call done
+/// is not.
+fn ready_sql(now: String) -> String {
+  "schedule NOT IN ('parked', 'done')
+  AND (schedule <> 'paused' OR ends <= " <> now <> ")"
+}
+
+/// `backend.offered`, as SQL over the schedule columns prefixed by `p`, at
+/// `now`, for the holder `holder` of the claim `claim`; a call done is not.
+fn offered_sql(p: String, now: String, holder: String, claim: Claim) -> String {
+  p
+  <> "schedule NOT IN ('parked', 'done') AND CASE "
+  <> p
+  <> "schedule WHEN 'free' THEN true WHEN 'held' THEN CASE WHEN "
+  <> p
+  <> "holder = "
+  <> holder
+  <> " THEN "
+  <> p
+  <> "ends > "
+  <> now
+  <> " OR "
+  <> p
+  <> "ends + "
+  <> lease_span(claim)
+  <> " <= "
+  <> now
+  <> " ELSE "
+  <> p
+  <> "ends <= "
+  <> now
+  <> " END ELSE "
+  <> p
+  <> "ends <= "
+  <> now
+  <> " END"
+}
+
+/// `backend.call_offered`, as SQL over a call's columns prefixed by `p`.
 fn call_offered_sql(
   p: String,
   now: String,
   holder: String,
   claim: Claim,
 ) -> String {
-  offered_sql_of(p, now, holder, claim, True)
-}
-
-fn offered_sql_of(
-  p: String,
-  now: String,
-  holder: String,
-  claim: Claim,
-  call: Bool,
-) -> String {
-  let span = lease_span(claim)
-  let #(begun, exempt) = case call {
-    False -> #("", "")
-    True -> #(
-      " AND (" <> p <> "begun IS NULL OR " <> p <> "begun <= " <> now <> ")",
-      " OR " <> p <> "lease = " <> p <> "begun",
-    )
-  }
-  "NOT "
-  <> p
-  <> "parked AND ("
-  <> p
-  <> "wait IS NULL OR "
-  <> p
-  <> "wait <= "
-  <> now
-  <> ") AND ("
-  <> p
-  <> "holder IS NULL OR ("
-  <> p
-  <> "holder <> "
-  <> holder
-  <> " AND "
-  <> p
-  <> "lease <= "
-  <> now
-  <> ") OR ("
-  <> p
-  <> "holder = "
-  <> holder
+  offered_sql(p, now, holder, claim)
   <> " AND ("
   <> p
-  <> "lease > "
-  <> now
-  <> " OR "
+  <> "begun IS NULL OR "
   <> p
-  <> "lease + "
-  <> span
-  <> " <= "
+  <> "begun <= "
   <> now
-  <> exempt
-  <> ")))"
-  <> begun
+  <> ")"
+}
+
+/// `backend.claimed`, as the SQL assignments over the schedule columns
+/// prefixed by `p`, for the holder `holder` until `until`, at `now`.
+fn claimed_sql(
+  p: String,
+  holder: String,
+  until: String,
+  now: String,
+) -> String {
+  "schedule = 'held', holder = " <> holder <> ",
+  ends = CASE WHEN " <> p <> "schedule = 'held' AND " <> p <> "holder = " <> holder <> "
+    AND " <> p <> "ends > " <> now <> " THEN " <> p <> "ends ELSE " <> until <> " END"
+}
+
+/// `backend.wakes` over the rows of
+/// `table` that `only` selects, as SQL arms of a union of instants after
+/// `$1` for the holder `$2`: one probe of an index each.
+fn wakes_sql(table: String, only: String, claim: Claim) -> String {
+  let span = lease_span(claim)
+  "(SELECT ends FROM " <> table <> " WHERE " <> only <> "
+    schedule = 'paused' AND ends > $1 ORDER BY ends LIMIT 1)
+  UNION ALL (SELECT ends FROM " <> table <> " WHERE " <> only <> "
+    schedule = 'held' AND holder <> $2 AND ends > $1 ORDER BY ends LIMIT 1)
+  UNION ALL (SELECT ends + " <> span <> " FROM " <> table <> " WHERE " <> only <> "
+    schedule = 'held' AND holder = $2 AND ends <= $1 AND ends + " <> span <> " > $1
+    ORDER BY ends LIMIT 1)"
+}
+
+/// A call's state, from its schedule columns from the column `at` on.
+fn call_state_decoder(at: Int) -> Decoder(backend.CallState) {
+  use state <- decode.field(at, decode.string)
+  use ends <- decode.field(at + 1, decode.optional(micros_decoder()))
+  use holder <- decode.field(at + 2, decode.optional(decode.string))
+  use begun <- decode.field(at + 3, decode.optional(micros_decoder()))
+  let schedule = case state, ends, holder {
+    "free", None, None -> Ok(backend.Free)
+    "paused", Some(until), None -> Ok(backend.Paused(until))
+    "parked", None, None -> Ok(backend.Parked)
+    "held", Some(lease), Some(holder) -> Ok(backend.Held(holder:, lease:))
+    _, _, _ -> Error(Nil)
+  }
+  case schedule, begun {
+    Error(Nil), None if state == "done" -> decode.success(backend.Done)
+    Ok(schedule), None -> decode.success(backend.Pending(schedule))
+    Ok(schedule), Some(until) ->
+      decode.success(backend.Begun(until:, schedule:))
+    _, _ -> decode.failure(backend.Done, "a call's state")
+  }
 }
 
 /// The length of a claim's lease, as an SQL interval literal.
@@ -2076,7 +2114,7 @@ UNION ALL
     <> " FROM "
     <> t("canton_calls")
     <> "
-  WHERE NOT done AND "
+  WHERE "
     <> call_offered_sql("", "$2", "$3", claim)
     <> "
   ORDER BY at, partition, seq LIMIT $4)",
@@ -2412,8 +2450,12 @@ fn claim_work(
     })
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
-  UPDATE " <> t("canton_places") <> " p SET holder = $1,
-    lease = CASE WHEN p.holder = $1 AND p.lease > $3 THEN p.lease ELSE $2 END,
+  UPDATE " <> t("canton_places") <> " p SET " <> claimed_sql(
+    "p.",
+    "$1",
+    "$2",
+    "$3",
+  ) <> ",
     head = v.head
   FROM unnest($4::text[], $5::text[], $6::bigint[])
     AS v(source, partition, head)
@@ -2426,8 +2468,12 @@ fn claim_work(
   ) <> "
   RETURNING 'p'::text, p.source, p.partition, v.head, 0::bigint),
 tm AS (
-  UPDATE " <> t("canton_timers") <> " t SET holder = $1,
-    lease = CASE WHEN t.holder = $1 AND t.lease > $3 THEN t.lease ELSE $2 END
+  UPDATE " <> t("canton_timers") <> " t SET " <> claimed_sql(
+    "t.",
+    "$1",
+    "$2",
+    "$3",
+  ) <> "
   FROM unnest($7::text[], $8::text[], $9::bigint[])
     AS v(partition, signal, generation)
   WHERE t.partition = v.partition AND t.signal = v.signal
@@ -2439,10 +2485,14 @@ tm AS (
   ) <> "
   RETURNING 't'::text, t.partition, t.signal, t.generation, 0::bigint),
 ca AS (
-  UPDATE " <> t("canton_calls") <> " c SET holder = $1,
-    lease = CASE WHEN c.holder = $1 AND c.lease > $3 THEN c.lease ELSE $2 END
+  UPDATE " <> t("canton_calls") <> " c SET " <> claimed_sql(
+    "c.",
+    "$1",
+    "$2",
+    "$3",
+  ) <> "
   FROM unnest($10::text[], $11::bigint[]) AS v(partition, seq)
-  WHERE c.partition = v.partition AND c.seq = v.seq AND NOT c.done AND " <> call_offered_sql(
+  WHERE c.partition = v.partition AND c.seq = v.seq AND " <> call_offered_sql(
     "c.",
     "$3",
     "$1",
@@ -2535,25 +2585,21 @@ fn with(name: String, statement: String, sql: String) -> String {
 /// Move a reader's place past `line`, its head, as a delivery's commit
 /// does: never back. The table is named `{places}`.
 fn pass_place(line: LineId) -> #(String, List(pog.Value)) {
-  #(
-    "UPDATE {places} SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
-  holder = NULL, lease = NULL
-WHERE source = $1 AND partition = $2 AND next <= $3",
-    [
-      pog.text(contract.name_text(line.of)),
-      pog.text(contract.partition_text(line.partition)),
-      pog.int(line.seq),
-    ],
-  )
+  #("UPDATE {places} SET next = $3 + 1, head = NULL, " <> free_sql <> "
+WHERE source = $1 AND partition = $2 AND next <= $3", [
+    pog.text(contract.name_text(line.of)),
+    pog.text(contract.partition_text(line.partition)),
+    pog.int(line.seq),
+  ])
 }
 
 fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
   pog.query(
     "UPDATE "
     <> table(store.schema, "canton_places")
-    <> " SET next = $3 + 1, head = NULL, wait = NULL, parked = false,
-  holder = NULL, lease = NULL
-WHERE source = $1 AND partition = $2 AND head = $3",
+    <> " SET next = $3 + 1, head = NULL, "
+    <> free_sql
+    <> " WHERE source = $1 AND partition = $2 AND head = $3",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
@@ -2569,13 +2615,14 @@ fn offered(store: Store, line: LineId, at: Timestamp) -> Result(Bool, Failure) {
   pog.query(
     "SELECT 1 FROM "
     <> table(store.schema, "canton_places")
-    <> " WHERE source = $1 AND partition = $2 AND head = $3 AND NOT parked
-  AND (wait IS NULL OR wait <= $4)
+    <> " WHERE source = $1 AND partition = $2 AND head = $3 AND "
+    <> ready_sql("$4")
+    <> "
 UNION ALL
 SELECT 1 FROM "
     <> table(store.schema, "canton_calls")
-    <> " WHERE $1 = $5 AND partition = $2 AND seq = $3 AND NOT done
-  AND NOT parked AND (wait IS NULL OR wait <= $4)",
+    <> " WHERE $1 = $5 AND partition = $2 AND seq = $3 AND "
+    <> ready_sql("$4"),
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
@@ -2587,22 +2634,22 @@ SELECT 1 FROM "
   |> result.map_error(query_failed)
 }
 
-/// Begin a call, in one statement: a call not begun is claimed for the
-/// holder until `claim.until` and marked begun until then; a call begun
-/// whose patience lapsed is found so. Under a row lock, so that two copies
+/// Begin a call, in one statement: a call not begun is begun until
+/// `claim.until`; a call begun whose patience lapsed is found so. Under a row lock, so that two copies
 /// never both begin one call: the second re-reads the row the first wrote.
 fn begin_call(
   store: Store,
   line: LineId,
   claim: Claim,
-) -> Result(backend.Begun, Failure) {
+) -> Result(backend.Beginning, Failure) {
   pog.query(
     "UPDATE "
     <> table(store.schema, "canton_calls")
     <> " p SET begun = COALESCE(p.begun, $5),
-  holder = CASE WHEN p.begun IS NULL THEN $4 ELSE p.holder END,
-  lease = CASE WHEN p.begun IS NULL THEN $5 ELSE p.lease END
-WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND NOT p.done AND "
+  schedule = CASE WHEN p.begun IS NULL THEN 'free' ELSE p.schedule END,
+  holder = CASE WHEN p.begun IS NULL THEN NULL ELSE p.holder END,
+  ends = CASE WHEN p.begun IS NULL THEN NULL ELSE p.ends END
+WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND "
     <> call_offered_sql("p.", "$6", "$4", claim)
     <> " RETURNING p.begun = $5",
   )
@@ -2625,19 +2672,19 @@ WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND NOT p.done AND "
   |> result.map_error(query_failed)
 }
 
-/// Let go of the holder's claims on its places, its timers, and its calls
-/// but a call begun, in one statement.
+/// Let go of the holder's claims on its places, its timers, and its calls,
+/// in one statement.
 fn release(store: Store, holder: String) -> Result(Nil, Failure) {
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
-  UPDATE " <> t("canton_places") <> " SET holder = NULL, lease = NULL
+  UPDATE " <> t("canton_places") <> " SET " <> free_sql <> "
   WHERE holder = $1 RETURNING 1),
 tm AS (
-  UPDATE " <> t("canton_timers") <> " SET holder = NULL, lease = NULL
+  UPDATE " <> t("canton_timers") <> " SET " <> free_sql <> "
   WHERE holder = $1 RETURNING 1),
 ca AS (
-  UPDATE " <> t("canton_calls") <> " SET holder = NULL, lease = NULL
-  WHERE holder = $1 AND begun IS NULL AND NOT done RETURNING 1)
+  UPDATE " <> t("canton_calls") <> " SET " <> free_sql <> "
+  WHERE holder = $1 RETURNING 1)
 SELECT (SELECT count(*) FROM pl) + (SELECT count(*) FROM tm)
   + (SELECT count(*) FROM ca)")
   |> pog.parameter(pog.text(holder))
@@ -2675,19 +2722,19 @@ fn watched(store: Store) -> Result(backend.Watched, Failure) {
     <> micros("min(since)")
     <> " FROM "
     <> t("canton_places")
-    <> " WHERE next <= upto AND NOT parked GROUP BY source
+    <> " WHERE next <= upto AND schedule <> 'parked' GROUP BY source
 UNION ALL
 SELECT 'b', source, '', sum(upto - next + 1)::bigint, NULL::bigint, "
     <> micros("min(since)")
     <> " FROM "
     <> t("canton_places")
-    <> " WHERE parked GROUP BY source
+    <> " WHERE schedule = 'parked' GROUP BY source
 UNION ALL
 SELECT 'b', $1, '', count(*), NULL::bigint, "
     <> micros("min(at)")
     <> " FROM "
     <> t("canton_calls")
-    <> " WHERE NOT done HAVING count(*) > 0
+    <> " WHERE schedule <> 'done' HAVING count(*) > 0
 UNION ALL
 SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
     <> t("canton_marks")
@@ -2695,20 +2742,19 @@ SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
 UNION ALL
 SELECT 'r', '', '', (SELECT count(*) FROM "
     <> t("canton_places")
-    <> " WHERE wait IS NOT NULL AND NOT parked) + (SELECT count(*) FROM "
+    <> " WHERE schedule = 'paused') + (SELECT count(*) FROM "
     <> t("canton_timers")
-    <> " WHERE wait IS NOT NULL AND NOT parked) + (SELECT count(*) FROM "
+    <> " WHERE schedule = 'paused') + (SELECT count(*) FROM "
     <> t("canton_calls")
-    <> " WHERE wait IS NOT NULL AND NOT parked AND NOT done), NULL::bigint,
-  NULL::bigint
+    <> " WHERE schedule = 'paused'), NULL::bigint, NULL::bigint
 UNION ALL
 SELECT 'k', '', '', (SELECT count(*) FROM "
     <> t("canton_places")
-    <> " WHERE parked) + (SELECT count(*) FROM "
+    <> " WHERE schedule = 'parked') + (SELECT count(*) FROM "
     <> t("canton_timers")
-    <> " WHERE parked) + (SELECT count(*) FROM "
+    <> " WHERE schedule = 'parked') + (SELECT count(*) FROM "
     <> t("canton_calls")
-    <> " WHERE parked AND NOT done), NULL::bigint, NULL::bigint
+    <> " WHERE schedule = 'parked'), NULL::bigint, NULL::bigint
 ",
   )
   |> pog.parameter(pog.text(contract.name_text(store.context)))
@@ -2786,21 +2832,16 @@ fn next_wake(
   stores: List(Store),
   claim: Claim,
 ) -> Result(Option(Timestamp), Failure) {
-  let span = lease_span(claim)
   list.try_map(stores, fn(store) {
     let t = table(store.schema, _)
     pog.query("SELECT " <> micros("min(w)") <> " FROM (
-  (SELECT due FROM " <> t("canton_timers") <> " WHERE status = 'armed' AND NOT parked AND due > $1 ORDER BY due LIMIT 1)
-  UNION ALL (SELECT wait FROM " <> t("canton_timers") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
-  UNION ALL (SELECT lease FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_timers") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT wait FROM " <> t("canton_places") <> " WHERE wait > $1 ORDER BY wait LIMIT 1)
-  UNION ALL (SELECT lease FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_places") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT wait FROM " <> t("canton_calls") <> " WHERE wait > $1 AND NOT done ORDER BY wait LIMIT 1)
-  UNION ALL (SELECT lease FROM " <> t("canton_calls") <> " WHERE holder IS NOT NULL AND lease > $1 AND holder <> $2 AND NOT done ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT lease + " <> span <> " FROM " <> t("canton_calls") <> " WHERE holder IS NOT NULL AND lease <= $1 AND lease + " <> span <> " > $1 AND holder = $2 AND lease IS DISTINCT FROM begun AND NOT done ORDER BY lease LIMIT 1)
-  UNION ALL (SELECT begun FROM " <> t("canton_calls") <> " WHERE begun > $1 AND NOT done ORDER BY begun LIMIT 1)
+  (SELECT due FROM " <> t("canton_timers") <> " WHERE status = 'armed'
+    AND schedule <> 'parked' AND due > $1 ORDER BY due LIMIT 1)
+  UNION ALL " <> wakes_sql(t("canton_timers"), "status = 'armed' AND", claim) <> "
+  UNION ALL " <> wakes_sql(t("canton_places"), "", claim) <> "
+  UNION ALL " <> wakes_sql(t("canton_calls"), "", claim) <> "
+  UNION ALL (SELECT begun FROM " <> t("canton_calls") <> " WHERE begun > $1
+    ORDER BY begun LIMIT 1)
 ) AS w(w)")
     |> pog.parameter(pog.timestamp(claim.now))
     |> pog.parameter(pog.text(claim.holder))
@@ -2830,16 +2871,12 @@ fn spend_timer(
   signal: String,
   generation: Int,
 ) -> #(String, List(pog.Value)) {
-  #(
-    "UPDATE {timers} SET status = 'fired', holder = NULL, lease = NULL,
-  wait = NULL, parked = false
-WHERE partition = $1 AND signal = $2 AND generation = $3 AND status = 'armed'",
-    [
-      pog.text(contract.partition_text(partition)),
-      pog.text(signal),
-      pog.int(generation),
-    ],
-  )
+  #("UPDATE {timers} SET status = 'fired', " <> free_sql <> "
+WHERE partition = $1 AND signal = $2 AND generation = $3 AND status = 'armed'", [
+    pog.text(contract.partition_text(partition)),
+    pog.text(signal),
+    pog.int(generation),
+  ])
 }
 
 /// A statement with its tables filled in for `schema`.
@@ -2938,9 +2975,11 @@ fn contents(
       ))
       use calls <- result.try(run(
         pog.query(
-          "SELECT partition, seq, "
+          "SELECT partition, seq, schedule, "
+          <> micros("ends")
+          <> ", holder, "
           <> micros("begun")
-          <> ", done FROM "
+          <> " FROM "
           <> table(store.schema, "canton_calls")
           <> " WHERE $1::text IS NULL OR partition = $1",
         )
@@ -2948,9 +2987,8 @@ fn contents(
         |> pog.returning({
           use partition <- decode.field(0, decode.string)
           use seq <- decode.field(1, decode.int)
-          use begun <- decode.field(2, decode.optional(micros_decoder()))
-          use done <- decode.field(3, decode.bool)
-          decode.success(#(partition, backend.CallRow(seq:, begun:, done:)))
+          use state <- decode.then(call_state_decoder(2))
+          decode.success(#(partition, backend.CallRow(seq:, state:)))
         }),
       ))
       use timers <- result.map(run(
@@ -3096,9 +3134,10 @@ ON CONFLICT (work) DO UPDATE SET
 
 fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
   let schema = store.schema
-  let #(wait, parked) = case track.status {
-    work.Open -> #(track.retry_at, False)
-    _ -> #(None, True)
+  let #(state, ends) = case backend.scheduled(track) {
+    backend.Paused(until) -> #("paused", Some(until))
+    backend.Parked -> #("parked", None)
+    _ -> #("free", None)
   }
   let #(recorded, values) =
     record_track(work, track, when: " WHERE EXISTS (SELECT 1 FROM scheduled)")
@@ -3107,11 +3146,11 @@ fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
   let at = fn(i) { "$" <> int.to_string(count + i) }
   let #(scheduled, more) = case work {
     Deliver(_, line) -> #(
-      "UPDATE {places} SET wait = "
+      "UPDATE {places} SET schedule = "
         <> at(1)
-        <> ", parked = "
+        <> ", ends = "
         <> at(2)
-        <> ", holder = NULL, lease = NULL
+        <> ", holder = NULL
 WHERE source = "
         <> at(3)
         <> " AND partition = "
@@ -3126,25 +3165,24 @@ WHERE source = "
       ],
     )
     work.Call(call) -> #(
-      "UPDATE {calls} SET wait = "
+      "UPDATE {calls} SET schedule = "
         <> at(1)
-        <> ", parked = "
+        <> ", ends = "
         <> at(2)
-        <> ", holder = CASE WHEN begun IS NULL THEN NULL ELSE holder END,
-  lease = CASE WHEN begun IS NULL THEN NULL ELSE lease END
+        <> ", holder = NULL
 WHERE partition = "
         <> at(3)
         <> " AND seq = "
         <> at(4)
-        <> " AND NOT done RETURNING 1",
+        <> " AND schedule <> 'done' RETURNING 1",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> #(
-      "UPDATE {timers} SET wait = "
+      "UPDATE {timers} SET schedule = "
         <> at(1)
-        <> ", parked = "
+        <> ", ends = "
         <> at(2)
-        <> ", holder = NULL, lease = NULL
+        <> ", holder = NULL
 WHERE partition = "
         <> at(3)
         <> " AND signal = "
@@ -3165,7 +3203,7 @@ WHERE partition = "
     "WITH scheduled AS (" <> scheduled <> ") " <> recorded,
     list.flatten([
       values,
-      [pog.nullable(pog.timestamp, wait), pog.bool(parked)],
+      [pog.text(state), pog.nullable(pog.timestamp, ends)],
       more,
     ]),
   )
@@ -3199,8 +3237,7 @@ fn pass_over(
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
     work.Call(call) -> #(
-      "UPDATE {calls} SET done = true, holder = NULL, lease = NULL,
-  wait = NULL, parked = false WHERE partition = $1 AND seq = $2",
+      "UPDATE {calls} SET " <> done_sql <> " WHERE partition = $1 AND seq = $2",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
@@ -3248,19 +3285,15 @@ fn pass_over(
 /// Move a reader's place past `line`, a person's skip: never back. The
 /// table is named `{places}`.
 fn skip_place(line: LineId) -> #(String, List(pog.Value)) {
-  #(
-    "INSERT INTO {places} AS p (source, partition, next, upto, since)
+  #("INSERT INTO {places} AS p (source, partition, next, upto, since)
 VALUES ($1, $2, $3 + 1, $3, now())
 ON CONFLICT (source, partition) DO UPDATE
 SET next = greatest(p.next, excluded.next),
-  head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END,
-  wait = NULL, parked = false, holder = NULL, lease = NULL",
-    [
-      pog.text(contract.name_text(line.of)),
-      pog.text(contract.partition_text(line.partition)),
-      pog.int(line.seq),
-    ],
-  )
+  head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END, " <> free_sql, [
+    pog.text(contract.name_text(line.of)),
+    pog.text(contract.partition_text(line.partition)),
+    pog.int(line.seq),
+  ])
 }
 
 /// Write the answer owed to an ask passed over, as the next line of its
