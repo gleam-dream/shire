@@ -108,7 +108,8 @@ own partition, for its own reader.
 
 1. List it: `system.parked(system)`, or `system.parked_in(context)` for a
    context's refusals of told commands in its own type. Each says why it parked and since
-   when.
+   when: a told command refused, a signal set aside (`SetAside`, with the
+   rules' reason), a conflict, or the last failure of its tries.
 2. Fix the cause: the receiver's code, its data, or what it waits for.
 3. Either `system.retry(system, work)` to try it again, or
    `system.skip(system, work, by:, because:)` to pass it over. A skip is
@@ -116,7 +117,7 @@ own partition, for its own reader.
    skipped call its caller, that it was passed over.
 
 A call's result is stored before the calling context hears it, so
-retrying a result the rules crashed on never calls the outside again. Neither does
+retrying a result the rules set aside, or crashed on, never calls the outside again. Neither does
 anything else: a begun call is never performed again (see Outside
 calls).
 

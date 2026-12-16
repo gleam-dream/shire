@@ -53,7 +53,10 @@ pub type Decision(signal, change, refusal) {
 }
 
 pub type Reaction(signal, change) {
+  /// Taken: applied and performed in one commit.
   Reaction(changes: List(change), effects: List(Effect(signal)))
+  /// Not taken: set aside for a person, because the context cannot take it.
+  SetAside(because: String)
 }
 
 pub opaque type Effect(signal)
@@ -71,8 +74,12 @@ pub fn disarm(signal: signal) -> Effect(signal)
   carries, it has a codec, it comes from a caller, a tell or an ask, and
   `decide` may refuse it. A **signal** is the context's own: a timer
   coming due, the answer to an ask it made, the result of a call it made,
-  a fact it heard. `react` cannot refuse it: nobody is there to hear a
-  refusal. A signal is a type of its own, which no inbox carries, so there
+  a fact it heard. Nobody is owed a refusal of a signal, so `react` cannot
+  refuse one; but a context may be unable to take it, a fact that
+  contradicts its state, and then `react` sets it aside for a person
+  (`SetAside`, with the reason). A command may be refused to whoever sent
+  it; a signal is taken or set aside for a person. A signal is a type of
+  its own, which no inbox carries, so there
   is no way to write a send, a tell or an ask of one: `send`, `tell` and
   `ask` take the inbox's command type only.
 - **The time of the turn** is an input of every decision. It is read once
@@ -287,9 +294,11 @@ is an outcome follows from how the command arrived. From a direct caller
 or an ask, it is owed, recorded and sent; from a tell, nobody is owed it,
 nothing is written, and the tell is parked for a person, who retries it
 against the state it then finds, or skips it. A signal is never refused:
-its turn applies what `react` says, or, if the rules, the storage or a
-codec crash, or a body does not decode, writes nothing and is tried again
-and parked as any work is (section 5). A result is stored before it is
+its turn applies what `react` takes, or, set aside, writes nothing and is
+parked at once for a person, who retries it against the state it then
+finds, or skips it, as a told command refused. If the rules, the storage
+or a codec crash, or a body does not decode, a turn writes nothing and is
+tried again and parked as any work is (section 5). A result is stored before it is
 delivered (section 5), so a retry delivers the same result again: it never
 performs the call again.
 
@@ -473,16 +482,22 @@ known), never a crash of the caller or of its driver.
   be written.
 - One rule decides what becomes of any delivery or timer:
 
-  | Answer                                       | Owed an answer | Becomes                                    |
-  | -------------------------------------------- | -------------- | ------------------------------------------ |
-  | `Applied`                                    | any            | settled                                    |
-  | `Refused`, `Conflict`                        | yes            | settled: the refusal was recorded and sent |
-  | `Refused`, `Conflict`                        | no             | parked at once; nothing recorded           |
-  | `NotWritten(Busy \| Unavailable)`, `Unknown` | any            | tried again after a pause, never parked    |
-  | `NotWritten(Crashed \| Undecodable)`         | any            | counted; parked at `max_attempts`          |
+  | Outcome                                      | Input         | Becomes                                    |
+  | -------------------------------------------- | ------------- | ------------------------------------------ |
+  | `Applied`, or a signal taken                 | any           | settled                                    |
+  | `Refused`, `Conflict`                        | asked command | settled: the refusal was recorded and sent |
+  | `Refused`                                    | told command  | parked at once; nothing recorded           |
+  | set aside                                    | signal        | parked at once; nothing recorded           |
+  | `Conflict`                                   | told, signal  | parked at once; nothing recorded           |
+  | `NotWritten(Busy \| Unavailable)`, `Unknown` | any           | tried again after a pause, never parked    |
+  | `NotWritten(Crashed \| Undecodable)`         | any           | counted; parked at `max_attempts`          |
 
-  Only a told command is refused with nobody owed the refusal: a signal
-  is never refused.
+  A command may be refused to whoever sent it: owed to a caller or an
+  asker, parked for a person when told. A signal is taken or set aside
+  for a person: no tries and no pauses, and the later lines of its
+  partition wait behind it for its reader, as behind any parked work. A
+  deliberate crash is not a way to set aside: it is tried again after
+  pauses before it parks.
 
 - A person's skip moves the place (or spends the timer), writes the answer
   owed to an asker or the result owed to a caller, and records who and
@@ -542,7 +557,7 @@ pub type Workflow(state, command, signal, refusal) {
   Workflow(
     initial: state,
     decide: fn(state, Timestamp, command) -> Result(Next(state, signal), refusal),
-    react: fn(state, Timestamp, signal) -> Next(state, signal),
+    react: fn(state, Timestamp, signal) -> Result(Next(state, signal), String),
   )
 }
 pub type Next(state, signal) {
@@ -573,7 +588,9 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 ```
 
 - A workflow is a decider; there is no second runtime. It mirrors the
-  decider: `decide` may refuse a command, `react` takes every signal. Both
+  decider: `decide` may refuse a command (`Error(refusal)`); `react`
+  takes a signal, or sets it aside for a person with the reason
+  (`Error(because)`, compiled to `SetAside`), moving nothing. Both
   see every input in every state: a run that rests still hears a late
   answer, and may correct its record or go back to a wait. There is no
   end and no frozen state. The storage of a workflow's context is given
@@ -667,7 +684,8 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 
 - A command over two partitions of one context: use a message.
 - A recurring timer primitive: a decider arms the next one.
-- Sending a signal, or refusing one: a signal is the context's own.
+- Sending a signal, or refusing one: a signal is the context's own, taken
+  or set aside for a person.
 - Putting a decision off: a context that must wait records it in its
   state.
 - An end of a workflow's run that nothing may correct: a run rests.
