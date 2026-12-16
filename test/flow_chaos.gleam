@@ -24,6 +24,7 @@ import flow/outside
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/float
 import gleam/int
 import gleam/io
 import gleam/list
@@ -386,7 +387,12 @@ fn coordinate() -> Nil {
   let running = list.map(upto(copies), start_copy)
   // The audit reads straight from the database, not through the proxy.
   let auditor = flow_on(rig.pool(user: "canton", size: 4), schemas, "audit")
-  let quiet = wait_quiet(auditor, 0, monotonic_ms() + 180_000)
+  // A call begun by a copy that was killed is answered uncertain only
+  // once its patience lapses, so quiet may take that long besides.
+  let longest =
+    duration.to_seconds(outside.issuer_patience()) *. 1000.0
+    |> float.round
+  let quiet = wait_quiet(auditor, 0, monotonic_ms() + 180_000 + longest)
   say("quiet: " <> string.inspect(quiet))
   list.each(running, stop_copy)
   audit(auditor, admin, sent)

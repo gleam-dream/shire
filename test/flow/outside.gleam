@@ -7,7 +7,7 @@ import canton/contract.{type Id, type Outside, type Uncertain, Uncertain}
 import flow/state
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/time/duration
+import gleam/time/duration.{type Duration}
 import support/rig
 
 // The model.
@@ -71,8 +71,15 @@ pub fn issuer() -> Outside(Issue, Issued) {
     called: "issuer",
     input: rig.term(),
     output: rig.term(),
-    patience: duration.minutes(5),
+    patience: issuer_patience(),
   )
+}
+
+/// How long one issue may take: the longest patience of the flow's
+/// outsides, so the longest a call begun by a copy that died holds back
+/// its order.
+pub fn issuer_patience() -> Duration {
+  duration.minutes(5)
 }
 
 pub type Mode {
