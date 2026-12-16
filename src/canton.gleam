@@ -140,13 +140,13 @@ fn addressed(
 /// replaces its instant, and two different signals are two timers. An
 /// instant already past fires as soon as the timer is taken.
 pub fn arm(at at: Timestamp, signal signal: signal) -> Effect(signal) {
-  Effect(effect.Arm(at:, signal:))
+  Effect(effect.Arm(at:, timer: signal))
 }
 
 /// Stop the timer that fires `signal`. Disarming a signal that is not
 /// armed does nothing.
 pub fn disarm(signal: signal) -> Effect(signal) {
-  Effect(effect.Disarm(signal:))
+  Effect(effect.Disarm(timer: signal))
 }
 
 /// Call the outside. Its result comes back as the signal this context
@@ -238,7 +238,7 @@ pub type NotWritten {
 pub opaque type Definition(state, command, signal, answer, refusal) {
   Definition(
     name: Name,
-    hears: List(Hearing(signal)),
+    hears: List(rules.Hearing(rules.Taking(state, command, signal, answer))),
     rules: rules.Rules(state, command, signal, answer, refusal),
   )
 }
@@ -390,13 +390,13 @@ fn defined(
       addressable:,
       commands:,
       key:,
-      signals:,
+      timers: signals,
       answers:,
       refusals:,
       runs_on: storage.runs_on,
       load: storage.load,
       decide:,
-      react:,
+      fire: react,
       asks: list.filter_map(hears, fn(hearing) {
         case hearing.data {
           rules.OnReply(from: rules.Asked(inbox), ..) -> Ok(inbox)
@@ -410,7 +410,15 @@ fn defined(
         }
       }),
     )
-  Definition(name:, hears:, rules:)
+  Definition(
+    name:,
+    hears: list.map(hears, fn(hearing) {
+      rules.map_hearing(hearing.data, fn(signal) {
+        fn(state, at) { react(state, at, signal) }
+      })
+    }),
+    rules:,
+  )
 }
 
 /// The answer of a context whose inbox answers nothing.
@@ -430,12 +438,13 @@ pub fn definition_name(
   definition.name
 }
 
-/// Internal: what a definition hears, as the library reads it.
+/// Internal: what a definition hears, as the library reads it: each
+/// message heard makes the reaction it is taken with.
 @internal
 pub fn definition_hears(
   definition: Definition(state, command, signal, answer, refusal),
-) -> List(rules.Hearing(signal)) {
-  list.map(definition.hears, fn(hearing) { hearing.data })
+) -> List(rules.Hearing(rules.Taking(state, command, signal, answer))) {
+  definition.hears
 }
 
 /// Internal: a definition's rules, as the turn runs them.

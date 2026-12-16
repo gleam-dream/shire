@@ -6,17 +6,17 @@ import canton/contract.{type Name, type Partition}
 import gleam/time/timestamp.{type Timestamp}
 
 /// One effect a decision asks for.
-pub type Effect(signal) {
+pub type Effect(timer) {
   /// A fact of the topic `kind` of `of`.
   Announce(of: Name, kind: String, body: String)
   /// A command for `partition` of the context `to`.
   Tell(to: Name, partition: Partition, body: String)
   /// The same, with an answer owed back.
   Ask(to: Name, partition: Partition, body: String)
-  /// Fire `signal` in this partition at `at`.
-  Arm(at: Timestamp, signal: signal)
-  /// Stop the timer that fires `signal`.
-  Disarm(signal: signal)
+  /// Fire `timer` in this partition at `at`.
+  Arm(at: Timestamp, timer: timer)
+  /// Stop `timer`.
+  Disarm(timer: timer)
   /// Call the outside system `outside` with `body`.
   Call(outside: String, body: String)
   /// Answer the earliest answer owed to a command equal to `body`, a

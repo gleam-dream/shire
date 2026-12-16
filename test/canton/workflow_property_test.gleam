@@ -161,11 +161,11 @@ fn armed(
   list.fold(effects, timers, fn(timers, one) {
     let #(armed, spent) = timers
     case canton.effect_data(one) {
-      effect.Arm(at:, signal:) -> #(
+      effect.Arm(at:, timer: signal) -> #(
         dict.insert(armed, signal, at),
         set.filter(spent, fn(one) { one.0 != signal }),
       )
-      effect.Disarm(signal:) -> #(dict.delete(armed, signal), spent)
+      effect.Disarm(timer: signal) -> #(dict.delete(armed, signal), spent)
       _ -> timers
     }
   })

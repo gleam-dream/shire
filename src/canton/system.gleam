@@ -463,14 +463,14 @@ pub fn add(
               [] ->
                 Ok(
                   list.map(signals, fn(one) {
-                    let #(partition, signal) = one
+                    let #(partition, taking) = one
                     #(partition, fn(on: On, id, chain) {
                       turn.react(
                         on.backend,
                         rules,
                         on.directory,
                         id,
-                        signal,
+                        taking,
                         partition,
                         chain,
                         on.guard,
@@ -519,13 +519,13 @@ pub fn add(
             case rescue(read) {
               Error(reason) -> unturned(Crashed(reason))
               Ok(Error(error)) -> unturned(Undecodable(error.reason))
-              Ok(Ok(signal)) ->
+              Ok(Ok(taking)) ->
                 turn.react(
                   on.backend,
                   rules,
                   on.directory,
                   id,
-                  signal,
+                  taking,
                   partition,
                   chain,
                   on.guard,
@@ -960,7 +960,7 @@ pub fn read(
   ))
   use armed <- result.map(
     list.try_map(standing.armed, fn(timer) {
-      case rescue(fn() { ctx.rules.signals.decode(timer.signal) }) {
+      case rescue(fn() { ctx.rules.timers.decode(timer.signal) }) {
         Ok(Ok(signal)) -> Ok(Armed(signal:, due: timer.due))
         Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
         Error(reason) -> Error(storage.Unreadable(reason))

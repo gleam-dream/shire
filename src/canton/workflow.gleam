@@ -281,8 +281,8 @@ fn deadlines_of(standing: Standing(signal)) -> List(Deadline(signal)) {
 /// Whether an effect arms or disarms the timer of `signal`.
 fn touches(one: Effect(signal), signal: signal) -> Bool {
   case canton.effect_data(one) {
-    effect.Arm(signal: armed, ..) -> armed == signal
-    effect.Disarm(signal: disarmed) -> disarmed == signal
+    effect.Arm(timer: armed, ..) -> armed == signal
+    effect.Disarm(timer: disarmed) -> disarmed == signal
     _ -> False
   }
 }
