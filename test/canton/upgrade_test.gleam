@@ -4,11 +4,17 @@
 //// the lines already in flight with nothing drained first; a reader whose
 //// codec cannot read a body writes nothing, and the same line is applied
 //// once a reader that can read it takes it.
+////
+//// A command's identity is its value, not its text: a command sent again
+//// under its id, and a timer armed or disarmed, are matched by what the
+//// codec reads, so a format that writes an existing value anew changes
+//// neither.
 
 import canton.{Accept, Decider, Undecodable}
 import canton/backend.{type Backend}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/memory
+import canton/storage.{type Storage}
 import canton/system.{type Context, type System, Retrying, Settled}
 import canton/work.{Deliver, LineId}
 import gleam/int
@@ -30,10 +36,14 @@ type Format {
   Both
 }
 
-/// What the receiver is told, or makes of a fact it hears.
+/// What the receiver is told, or makes of a fact it hears; and the timers
+/// it arms (`Arm`), disarms (`Stop`) and that fire (`Ring`).
 type Command {
   Add(n: Int)
   Heard(n: Int)
+  Arm(n: Int)
+  Stop(n: Int)
+  Ring(n: Int)
 }
 
 /// A number as written in the old format, or in the new one.
@@ -73,19 +83,35 @@ fn number(word: String, format: Format) -> Codec(Int) {
 }
 
 fn commands(format: Format) -> Codec(Command) {
-  let add = number("add", format)
-  let heard = number("heard", format)
+  let kinds = [
+    #("add", Add),
+    #("heard", Heard),
+    #("arm", Arm),
+    #("stop", Stop),
+    #("ring", Ring),
+  ]
   Codec(
     encode: fn(command) {
       case command {
-        Add(n) -> add.encode(n)
-        Heard(n) -> heard.encode(n)
+        Add(n) -> number("add", format).encode(n)
+        Heard(n) -> number("heard", format).encode(n)
+        Arm(n) -> number("arm", format).encode(n)
+        Stop(n) -> number("stop", format).encode(n)
+        Ring(n) -> number("ring", format).encode(n)
       }
     },
     decode: fn(text) {
-      case add.decode(text) {
-        Ok(n) -> Ok(Add(n))
-        Error(_) -> heard.decode(text) |> result.map(Heard)
+      let read = fn(kind: #(String, fn(Int) -> Command)) {
+        number(kind.0, format).decode(text) |> result.map(kind.1)
+      }
+      // Every word fails with the same reason: the first one's.
+      case
+        list.find_map(kinds, fn(kind) {
+          option.from_result(read(kind)) |> option.to_result(Nil)
+        })
+      {
+        Ok(command) -> Ok(command)
+        Error(Nil) -> read(#("add", Add))
       }
     },
   )
@@ -119,6 +145,7 @@ fn start(
   rig: Rig,
   backend: Backend,
   format: Format,
+  kept: Storage(List(String), Command, String),
 ) -> #(
   System(Origin),
   Context(Int, Int, Nil, Nil, Origin),
@@ -144,19 +171,19 @@ fn start(
     canton.context(
       decider: Decider(
         decide: fn(_, command) {
-          Accept(
-            [
-              case command {
-                Add(n) -> "add " <> int.to_string(n)
-                Heard(n) -> "heard " <> int.to_string(n)
-              },
-            ],
-            [],
-          )
+          let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
+          case command {
+            Add(n) -> Accept(said("add", n), [])
+            Heard(n) -> Accept(said("heard", n), [])
+            Arm(n) ->
+              Accept(said("arm", n), [canton.arm(duration.minutes(1), Ring(n))])
+            Stop(n) -> Accept(said("stop", n), [canton.disarm(Ring(n))])
+            Ring(n) -> Accept(said("ring", n), [])
+          }
         },
         evolve: fn(kept, entry) { list.append(kept, [entry]) },
       ),
-      storage: rig.storage(rig, []),
+      storage: kept,
       accepts: receiver_inbox(format),
       answer: canton.no_answer,
       hears: [canton.on_fact(sent(format), fn(n) { Some(Heard(n)) })],
@@ -199,14 +226,15 @@ fn t0() {
 pub fn lines_in_an_old_format_are_applied_by_a_codec_that_reads_it_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let #(_, before, _) = start(rig, backend, Old)
+  let #(_, before, _) = start(rig, backend, Old, rig.storage(rig, []))
   send(before, "c1", 1)
   send(before, "c2", 2)
   // In flight, in the old format; nothing is drained.
   assert bodies(rig, backend) == ["add 1", "sent 1", "add 2", "sent 2"]
   // The system starts again whose codecs read both formats and write the
   // new one.
-  let #(after, sender, receiver) = start(rig, backend, Both)
+  let #(after, sender, receiver) =
+    start(rig, backend, Both, rig.storage(rig, []))
   send(sender, "c3", 3)
   assert bodies(rig, backend)
     == ["add 1", "sent 1", "add 2", "sent 2", "add:3;2", "sent:3;2"]
@@ -220,8 +248,8 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let #(new, sender, can_read) = start(rig, backend, Both)
-  let #(old, _, cannot_read) = start(rig, backend, Old)
+  let #(new, sender, can_read) = start(rig, backend, Both, rig.storage(rig, []))
+  let #(old, _, cannot_read) = start(rig, backend, Old, rig.storage(rig, []))
   send(sender, "c1", 1)
   let tell =
     Deliver(
@@ -247,4 +275,60 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
   assert system.read(can_read, contract.partition("r"))
     == Ok(["add 1", "heard 1"])
   assert listing.parked(new) == []
+}
+
+fn tell(
+  receiver: Context(List(String), Command, Nil, Nil, Origin),
+  id: String,
+  command: Command,
+) -> canton.Answer(Nil, Nil) {
+  system.send(receiver, contract.id(id), origin.a_test(), command)
+}
+
+fn r() {
+  contract.partition("r")
+}
+
+/// What the receiver's partition recorded and armed.
+fn receiver_written(rig: Rig, backend: Backend) -> memory.Snapshot {
+  let assert Ok(written) =
+    rig.snapshot(
+      rig,
+      of: backend,
+      context: contract.name("receiver"),
+      partition: r(),
+    )
+  written
+}
+
+pub fn a_command_sent_again_under_a_new_format_answers_from_its_record_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let kept = rig.storage(rig, [])
+  let #(_, _, before) = start(rig, backend, Old, kept)
+  assert tell(before, "c1", Add(1)) == canton.Applied(Nil)
+  let #(_, _, after) = start(rig, backend, Both, kept)
+  // The same value under the same id, written anew: the same answer, from
+  // its record, and nothing run again.
+  assert tell(after, "c1", Add(1)) == canton.Applied(Nil)
+  assert system.read(after, r()) == Ok(["add 1"])
+  // Another value under that id is still a conflict.
+  assert tell(after, "c1", Add(2)) == canton.Conflict
+  assert system.read(after, r()) == Ok(["add 1"])
+}
+
+pub fn a_record_the_codec_cannot_read_writes_nothing_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let kept = rig.storage(rig, [])
+  let #(_, _, new) = start(rig, backend, Both, kept)
+  assert tell(new, "c1", Add(1)) == canton.Applied(Nil)
+  let written = receiver_written(rig, backend)
+  // A copy whose codec reads only the old format cannot tell whether the
+  // command recorded is the one sent again.
+  let #(_, _, old) = start(rig, backend, Old, kept)
+  assert tell(old, "c1", Add(1))
+    == canton.NotWritten(Undecodable("not in the old format: add:1;2"))
+  assert receiver_written(rig, backend) == written
+  assert system.read(old, r()) == Ok(["add 1"])
 }

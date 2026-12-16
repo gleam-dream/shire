@@ -163,7 +163,7 @@ fn fire_armed(
           session,
           timer.partition,
           id,
-          digest(body),
+          body,
           command,
           None,
           backend.Derived(root),
@@ -208,7 +208,7 @@ pub fn store(
         Commit(
           record: Record(
             id:,
-            digest: digest(input),
+            command: input,
             outcome: WasApplied(""),
             source: backend.Derived(root),
           ),
@@ -237,9 +237,7 @@ pub fn run(
   guard: backend.Guard,
 ) -> Run(answer, refusal) {
   let addressed =
-    rescue(fn() {
-      #(rules.key(command), digest(rules.commands.encode(command)))
-    })
+    rescue(fn() { #(rules.key(command), rules.commands.encode(command)) })
   let delivering = case guard {
     backend.Delivering(..) -> True
     _ -> False
@@ -248,7 +246,7 @@ pub fn run(
     Error(reason), _ -> Unturned(NotWritten(Crashed(reason)))
     Ok(#(partition, _)), Back(to:, ..) if partition != to ->
       Unturned(NotWritten(Crashed(back_to_another_partition)))
-    Ok(#(partition, digest)), _ -> {
+    Ok(#(partition, body)), _ -> {
       let owed = case arrival {
         Asked(ask:, ..) -> Some(ask)
         Direct(..) | Delivered(..) | Back(..) -> None
@@ -267,7 +265,7 @@ pub fn run(
                 session,
                 partition,
                 id,
-                digest,
+                body,
                 command,
                 owed,
                 source(arrival),
@@ -295,7 +293,7 @@ fn in_turn(
   session: Session,
   partition: Partition,
   id: Id,
-  digest: String,
+  body: String,
   command: command,
   owed: Option(LineId),
   source: backend.Source,
@@ -309,18 +307,14 @@ fn in_turn(
   }
   case session.recorded(id) {
     Error(failure) -> #(Rollback, failed(failure))
-    Ok(Some(record)) if record.digest != digest -> #(Rollback, Conflict)
-    Ok(Some(Record(outcome: WasApplied(text), ..))) ->
-      case rescue(fn() { rules.answers.decode(text) }) {
-        Ok(Ok(answer)) -> #(backend.Seen, Applied(answer))
-        Ok(Error(error)) -> #(Rollback, undecodable(error))
+    // The id was used before: for the same command if the one recorded,
+    // read with today's codec, is equal to it, whatever text wrote it.
+    Ok(Some(record)) ->
+      case rescue(fn() { rules.commands.decode(record.command) }) {
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-      }
-    Ok(Some(Record(outcome: WasRefused(text), ..))) ->
-      case rescue(fn() { rules.refusals.decode(text) }) {
-        Ok(Ok(refusal)) -> #(backend.Seen, Refused(refusal))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
-        Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+        Ok(Ok(recorded)) if recorded != command -> #(Rollback, Conflict)
+        Ok(Ok(_)) -> answered_before(rules, record.outcome)
       }
     Ok(None) -> {
       let turn =
@@ -330,7 +324,7 @@ fn in_turn(
           native: session.native,
           writable: True,
         )
-      let record = fn(outcome) { Record(id:, digest:, outcome:, source:) }
+      let record = fn(outcome) { Record(id:, command: body, outcome:, source:) }
       case decide(rules, turn, command) {
         Error(unwritten) -> #(Rollback, NotWritten(unwritten))
         Ok(Waits(reason)) -> #(Rollback, NotWritten(Deferred(reason)))
@@ -391,6 +385,27 @@ fn in_turn(
           }
       }
     }
+  }
+}
+
+/// The answer recorded for a command sent again, read with today's codecs.
+fn answered_before(
+  rules: Rules(state, command, answer, refusal),
+  outcome: backend.Outcome,
+) -> #(Ending, Answer(answer, refusal)) {
+  case outcome {
+    WasApplied(text) ->
+      case rescue(fn() { rules.answers.decode(text) }) {
+        Ok(Ok(answer)) -> #(backend.Seen, Applied(answer))
+        Ok(Error(error)) -> #(Rollback, undecodable(error))
+        Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+      }
+    WasRefused(text) ->
+      case rescue(fn() { rules.refusals.decode(text) }) {
+        Ok(Ok(refusal)) -> #(backend.Seen, Refused(refusal))
+        Ok(Error(error)) -> #(Rollback, undecodable(error))
+        Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+      }
   }
 }
 
@@ -573,6 +588,3 @@ fn from_dynamic(value: Dynamic) -> a
 
 @external(erlang, "canton_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
-
-@external(erlang, "canton_ffi", "digest")
-fn digest(text: String) -> String

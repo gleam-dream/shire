@@ -416,10 +416,12 @@ pub type Owed {
   Owed(partition: Partition, line: Line, root: Root)
 }
 
-/// What a partition recorded for one command id: the digest of the
-/// command's encoding, its outcome, and where it came from.
+/// What a partition recorded for one command id: the command as its codec
+/// wrote it (of a call's stored result, the call's input), its outcome,
+/// and where it came from. The same id sent again is the same command when
+/// the one recorded reads, with the codec of the day, as an equal value.
 pub type Record {
-  Record(id: Id, digest: String, outcome: Outcome, source: Source)
+  Record(id: Id, command: String, outcome: Outcome, source: Source)
 }
 
 /// Where a recorded command came from.

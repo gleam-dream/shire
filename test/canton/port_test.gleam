@@ -38,7 +38,7 @@ fn t1() {
 fn record(id: String, outcome) {
   Record(
     id: contract.id(id),
-    digest: "d-" <> id,
+    command: "d-" <> id,
     outcome:,
     source: backend.Direct("origin of " <> id),
   )

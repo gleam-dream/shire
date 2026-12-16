@@ -656,7 +656,7 @@ pub fn inject(
           backend.Commit(
             record: backend.Record(
               id:,
-              digest: cause,
+              command: cause,
               outcome: backend.WasApplied(""),
               source: backend.Direct("a forger|it injects"),
             ),

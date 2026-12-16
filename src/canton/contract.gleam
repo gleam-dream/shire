@@ -163,7 +163,8 @@ pub fn firing_id(
 
 /// How a value is written as text and read back. `decode(encode(a))` must
 /// give `a` back, and `encode` must say all of `a`: equal values encode
-/// equally, and the dedupe compares the encodings of commands.
+/// equally. A command sent again under its id is compared with the one
+/// recorded as a value, read back with the codec.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, DecodeError))
 }

@@ -11,7 +11,7 @@
 //// | -------------------- | ---------------------------------------------------------- |
 //// | `canton_version`     | the version the tables are installed at                    |
 //// | `canton_partitions`  | one row per partition: its lock, and how many lines it wrote |
-//// | `canton_records`     | each command id recorded, with its digest and outcome      |
+//// | `canton_records`     | each command id recorded, with its command and outcome     |
 //// | `canton_outbox`      | each line a turn wrote, numbered per partition             |
 //// | `canton_timers`      | one row per (partition, command), with its generation      |
 //// | `canton_places`      | this context's place in each partition it reads, as reader |
@@ -405,7 +405,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 2
+const current_version = 3
 
 fn current() -> Int {
   current_version
@@ -414,14 +414,15 @@ fn current() -> Int {
 fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   let t = table(schema, _)
   [
-    // Version 1 kept no scan marks and no claims; there is no step from
-    // it: a store at version 1 is drained and installed afresh.
-    #(2, "canton tables", [
+    // Version 1 kept no scan marks and no claims, and version 2 kept a
+    // digest of each command recorded, not the command; there is no step
+    // from either: such a store is drained and installed afresh.
+    #(3, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (2)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (3)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL
@@ -429,7 +430,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
       "CREATE TABLE " <> t("canton_records") <> " (
   partition text NOT NULL,
   id text NOT NULL,
-  digest text NOT NULL,
+  command text NOT NULL,
   answer text,
   refusal text,
   origin text,
@@ -1019,7 +1020,7 @@ fn write_record(
   let record_values = [
     pog.text(contract.partition_text(partition)),
     pog.text(contract.id_key(record.id)),
-    pog.text(record.digest),
+    pog.text(record.command),
     pog.nullable(pog.text, answer),
     pog.nullable(pog.text, refusal),
     pog.nullable(pog.text, origin),
@@ -1029,7 +1030,7 @@ fn write_record(
   let insert_record =
     "INSERT INTO "
     <> table(schema, "canton_records")
-    <> " (partition, id, digest, answer, refusal, origin, root) VALUES ($1, $2, $3, $4, $5, $6, $7)"
+    <> " (partition, id, command, answer, refusal, origin, root) VALUES ($1, $2, $3, $4, $5, $6, $7)"
   let #(sql, values) = case lines {
     [] -> #(insert_record, record_values)
     _ -> {
@@ -1277,11 +1278,11 @@ fn source_decoded(
 }
 
 /// The columns of a record after its id.
-const record_columns = "digest, answer, refusal, origin, root"
+const record_columns = "command, answer, refusal, origin, root"
 
 /// A record of `id` from its columns: the id, then `record_columns`.
 fn record_decoder(id: Id) -> Decoder(Record) {
-  use digest <- decode.field(1, decode.string)
+  use command <- decode.field(1, decode.string)
   use answer <- decode.field(2, decode.optional(decode.string))
   use refusal <- decode.field(3, decode.optional(decode.string))
   use origin <- decode.field(4, decode.optional(decode.string))
@@ -1294,11 +1295,11 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   case outcome {
     Ok(outcome) ->
       source_decoded(origin, root, fn(source) {
-        Record(id:, digest:, outcome:, source:)
+        Record(id:, command:, outcome:, source:)
       })
     Error(Nil) ->
       decode.failure(
-        Record(id, digest, backend.WasRefused(""), backend.Direct("")),
+        Record(id, command, backend.WasRefused(""), backend.Direct("")),
         "a record's outcome",
       )
   }

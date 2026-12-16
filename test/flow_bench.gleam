@@ -539,7 +539,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                 backend.Commit(
                   record: backend.Record(
                     id:,
-                    digest: "",
+                    command: "",
                     outcome: backend.WasApplied(""),
                     source: backend.Direct("a bench|it fills"),
                   ),

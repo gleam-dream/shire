@@ -177,7 +177,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 2, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 3, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -192,13 +192,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 3",
+        <> "\".canton_version SET version = 4",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 2, Some(3))])
+    == Error([system.NotInstalled(contract.name("tabs"), 3, Some(4))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 3, known: 2))
+    == Error(postgres.NewerThanKnown(found: 4, known: 3))
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -221,7 +221,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(2, "canton tables")]
+    == [#(3, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -722,7 +722,7 @@ pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
                   backend.Commit(
                     record: backend.Record(
                       id:,
-                      digest: "",
+                      command: "",
                       outcome: backend.WasApplied(""),
                       source: backend.Direct("a test|it fills"),
                     ),
@@ -1044,7 +1044,7 @@ pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
     refused(role, "DELETE FROM " <> in(schema, "canton_outbox"))
     refused(
       role,
-      "UPDATE " <> in(schema, "canton_records") <> " SET digest = ''",
+      "UPDATE " <> in(schema, "canton_records") <> " SET command = ''",
     )
     refused(role, "DELETE FROM " <> in(schema, "canton_records"))
     refused(

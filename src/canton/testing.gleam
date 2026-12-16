@@ -148,7 +148,7 @@ fn one(
                   Commit(
                     record: Record(
                       id: contract.id("canton/testing " <> int.to_string(at)),
-                      digest: "",
+                      command: "",
                       outcome: backend.WasApplied(""),
                       source: backend.Direct(""),
                     ),

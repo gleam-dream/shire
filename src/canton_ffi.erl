@@ -1,5 +1,5 @@
 -module(canton_ffi).
--export([identity/1, rescue/1, digest/1, unique/0, new_cell/1, cell_get/1,
+-export([identity/1, rescue/1, unique/0, new_cell/1, cell_get/1,
          cell_set/2, memory_turn/1, memory_backend/1, term_cell/1, term_get/1,
          term_set/2, term_drop/1, holder/0, apply_after/2]).
 
@@ -14,10 +14,6 @@ rescue(Fun) ->
         {error, unicode:characters_to_binary(
                   io_lib:format("~p: ~0p", [Class, Reason]))}
     end.
-
-%% The hex SHA-256 of a text.
-digest(Text) ->
-    binary:encode_hex(crypto:hash(sha256, Text), lowercase).
 
 %% An integer unique within this node.
 unique() -> erlang:unique_integer([positive]).
