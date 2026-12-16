@@ -48,7 +48,10 @@ pub type Decider(state, command, signal, change, refusal) {
 }
 
 pub type Decision(signal, change, refusal) {
+  /// Applied, and answered in this turn.
   Accept(changes: List(change), effects: List(Effect(signal)))
+  /// Applied, and its answer owed: a later turn settles it.
+  Owe(changes: List(change), effects: List(Effect(signal)))
   Refuse(refusal)
 }
 
@@ -64,10 +67,15 @@ pub opaque type Effect(signal)
 pub fn announce(topic: Topic(fact), fact: fact) -> Effect(signal)
 pub fn tell(to: Inbox(other, answer, refusal), command: other) -> Effect(signal)
 pub fn ask(to: Inbox(other, answer, refusal), command: other) -> Effect(signal)
-pub fn call(outside: Outside(input, output), input: input) -> Effect(signal)
+pub fn call(outside: Outside(input, output, failure), input: input) -> Effect(signal)
 /// Fire `signal` in this partition at `at`.
 pub fn arm(at: Timestamp, signal: signal) -> Effect(signal)
 pub fn disarm(signal: signal) -> Effect(signal)
+/// Answer, now, the earliest answer this partition owes to a command
+/// equal to `command`, with what the context answers (section 4).
+pub fn settle(own: Inbox(command, answer, refusal), command: command) -> Effect(signal)
+/// Answer, now, every answer this partition owes.
+pub fn settle_all() -> Effect(signal)
 ```
 
 - **Two kinds of input.** A **command** is public: it is what an inbox
@@ -87,8 +95,35 @@ pub fn disarm(signal: signal) -> Effect(signal)
   command sent again answers from its record and is never decided again
   at another time. `decide` and `react` stay pure: a decision is a value
   of its inputs, the time included.
-- There is no `answer` effect. An answer is declared once per context
-  (section 4), so a decider behaves the same however its command arrived.
+- **An answer may be owed.** `decide` accepts a command and answers it in
+  its turn (`Accept`), or accepts it and owes its answer (`Owe`): the
+  changes and effects are written in this turn, and the answer in a later
+  one, a `decide` or a `react` of the same partition whose effects settle
+  it. Nothing is handed to the decision for it: the command it decides
+  is the name of the answer it owes, as a signal is the name of its
+  timer. The state keeps whatever the context needs to settle it later,
+  usually the command or what rebuilds it, with its own storage; the
+  library keeps the asker.
+- `settle(own, command)` answers the earliest answer the partition owes
+  to a command equal to `command` (compared as values with `==`, as
+  timers are); `settle_all()` answers every one. Equal commands from two
+  askers are two answers owed, settled one at a time in the order they
+  were owed, as each was decided on its own. A settle with nothing owed
+  to settle does nothing: a decision cannot know whether its command was
+  owed to anyone (below), so the context that owes cannot know it either.
+  Within a turn, the answer its own decision owes is owed before its
+  effects settle, so `Owe` with a `settle` of its own command answers
+  at once, unless an earlier equal command was owed first.
+- There is no answer value in any effect. An answer is declared once per
+  context (section 4), a pure function of the command, the state and the
+  changes of the turn that writes it, whether that is the command's own
+  turn or a later one. So a decider behaves the same however its command
+  arrived, and an answer settled later cannot have the wrong type.
+- Whether an answer is owed to anyone follows from how the command
+  arrived, as whether a refusal is: owed to a direct caller and to an
+  asker; to nobody for a tell. A told command a decision owes is applied
+  and owes nothing: there is nobody to answer, and nothing is listed as
+  owed.
 - A timer is identified by the signal it fires, as a value: two equal
   signals are one timer, whatever text their codec writes. Arming the
   same signal again replaces its due instant; `disarm` names the signal.
@@ -100,7 +135,8 @@ pub fn disarm(signal: signal) -> Effect(signal)
 - A context that must wait for something records that in its state; no
   decision puts its input off.
 - Two equal effects compare equal with `==`, so a decider is tested by
-  comparing `Decision` and `Reaction` values, with no backend.
+  comparing `Decision` and `Reaction` values, with no backend. A decision
+  that owes is tested the same way: `Owe` holds no function and no token.
 
 ## 2. The contract
 
@@ -139,10 +175,18 @@ pub type Envelope(fact) {
   Envelope(fact: fact, from: Partition, at: Timestamp, position: Position)
 }
 
-pub opaque type Outside(input, output)
+pub opaque type Outside(input, output, failure)
 pub fn outside(called: String, input: Codec(input), output: Codec(output),
-  patience: Duration) -> Outside(input, output)
-pub type Uncertain { Uncertain(reason: String) }
+  patience: Duration) -> Outside(input, output, Nil)
+pub fn failing(outside: Outside(input, output, Nil), with: Codec(failure))
+  -> Outside(input, output, failure)
+/// Why a call did not come to its output.
+pub type NotDone(failure) {
+  /// Certainly not performed, for the reason the outside declares.
+  Failed(failure)
+  /// Not known whether it was performed.
+  Uncertain(reason: String)
+}
 /// Nothing, written as nothing: the codec of a type with one value.
 pub fn nothing() -> Codec(Nil)
 
@@ -153,6 +197,7 @@ pub fn inbox_refusals(inbox) -> Codec(refusal)
 pub fn topic_codec(topic) -> Codec(fact)
 pub fn outside_input(outside) -> Codec(input)
 pub fn outside_output(outside) -> Codec(output)
+pub fn outside_failures(outside) -> Codec(failure)
 ```
 
 - A command names its own partition through its inbox: it cannot be sent
@@ -178,16 +223,24 @@ pub fn outside_output(outside) -> Codec(output)
 - A position orders the lines of one context as they were committed. It
   is the same order the relay reads them in: a position read once is
   never overtaken by a line committed later.
-- An id a caller gives and an id the library derives for a delivery or a
-  timer are different constructors of `Id`: they cannot collide.
-- A call's result is heard as a `Reply(output, Uncertain)`: the outside's
-  output `Answered`, its uncertainty `Refused`, and a person's skip of the
-  call `PassedOver`, as for an ask. A call is uncertain when the outside
-  says so, when what performs it crashes, or when its patience lapses with
-  no result stored.
-- An outside declares its patience: how long one call of it may take. It
-  has no default. It is the lease of a call (section 5): no copy takes a
-  call another began until its patience lapsed.
+- An id a caller gives and an id the library derives for a delivery, a
+  timer or a call are different constructors of `Id`: they cannot
+  collide. A call's id names its line, so `complete` needs nothing else
+  to find it.
+- A call comes to one of three outcomes: done, with its output; failed,
+  certainly not performed, with a reason of the type the outside declares
+  (`failing`, as an inbox declares its refusals; `Nil` until then); or
+  uncertain. Its result is heard as a `Reply(output, NotDone(failure))`:
+  the output `Answered`, a failure or an uncertainty `Refused`, and a
+  person's skip of the call `PassedOver`, as for an ask. A call is
+  uncertain when the outside says so, when what performs it crashes, or
+  when its patience lapses with no result stored. Only the outside can
+  say failed: the library never knows that a call was not performed.
+- An outside declares its patience: how long one call of it may take,
+  from the moment it is begun until its result is stored, whether the
+  performer gives it at once or it is completed later. It has no default.
+  It is the lease of a call (section 5): no copy takes a call another
+  began until its patience lapsed.
 
 **Formats change readers first.** A codec owns compatibility: it reads
 every format its type was ever written in and writes the latest. Every
@@ -286,8 +339,8 @@ pub fn on_answer(
 ) -> Hearing(signal)
 /// The result of a call of `outside`, heard as an answer is.
 pub fn on_result(
-  outside: Outside(input, output),
-  as_signal: fn(Partition, input, Reply(output, Uncertain)) -> signal,
+  outside: Outside(input, output, failure),
+  as_signal: fn(Partition, input, Reply(output, NotDone(failure))) -> signal,
 ) -> Hearing(signal)
 ```
 
@@ -296,12 +349,22 @@ pub fn on_result(
   written with it; the library never writes any other signal as text.
   A context with no signals has `Nil` for them, `contract.nothing()` for
   their codec and `no_reaction` for `react`.
-- `answer` is a pure function of an accepted command, the state its
-  changes lead to, and the changes. It is recorded, encoded, with the
-  command, so the sender hears it in `Applied` and a repeat of the id hears
-  the same; an asker hears the same answer as `Answered`. A refusal reaches
-  the asker as the same typed refusal a direct caller gets. All are written
-  in the receiver's own turn. A signal answers nothing.
+- `answer` is a pure function of an accepted command, and of the state
+  and the changes of the turn that answers it: the command's own turn
+  (`Accept`), or the later turn that settles it (`Owe`, then `settle`).
+  It is recorded, encoded, with the command, so the sender hears it in
+  `Applied` and a repeat of the id hears the same; an asker hears the
+  same answer as `Answered`. A refusal reaches the asker as the same
+  typed refusal a direct caller gets, and is always written in the
+  command's own turn: a later turn answers, it never refuses. A "no"
+  that comes later is a value of the answer type. A signal answers
+  nothing.
+- The library keeps what is owed, in the partition that owes it: the
+  command as its codec wrote it, who is owed (the caller's id, or the ask
+  and its root), and since when. A settling turn reads the partition's
+  answers owed back with the codec of the day and compares them with
+  `==`, as it reads armed timers. One it cannot read answers
+  `NotWritten(Undecodable)` and writes nothing.
 - An `on_fact` function sees the fact in its envelope and makes a list of
   signals, each in its partition. An empty list ignores the fact: the
   line settles with no turn and nothing recorded, and the reconciliation
@@ -337,6 +400,9 @@ pub fn on_result(
 ```gleam
 pub type Answer(answer, refusal) {
   Applied(answer)
+  /// Applied: its changes and effects are written, and its answer is owed.
+  /// Send the same id again to hear it once a later turn settled it.
+  Owed
   Refused(refusal)
   /// This id was used before for other content.
   Conflict
@@ -349,7 +415,13 @@ pub type NotWritten { Busy  Unavailable  Crashed(reason: String)  Undecodable(re
 pub type Unknown { CommitUnanswered(detail: String) }
 ```
 
-One answer type, whoever asked. A refusal is a command's only: whether it
+One answer type, whoever asked. A direct caller whose command is owed
+hears `Owed`; the same id sent again hears `Owed` until a later turn
+settles it, then `Applied(answer)`, the same from then on. No call
+blocks or waits for the answer, and the library notifies nobody: the
+caller sends again (a driver's `on_commit` may tell it when to). An asker
+hears nothing until the answer is settled, then hears it as `Answered`,
+as if it had come at once. A refusal is a command's only: whether it
 is an outcome follows from how the command arrived. From a direct caller
 or an ask, it is owed, recorded and sent; from a tell, nobody is owed it,
 nothing is written, and the tell is parked for a person, who retries it
@@ -371,8 +443,30 @@ pub fn plan(origins: Codec(origin)) -> Plan(origin)
 pub fn add(plan: Plan(o), definition: Definition(s, c, sg, a, r)) -> #(Plan(o), Handle(s, c, sg, a, r))
 /// Who performs an outside call, at most once per call, with the call's
 /// own id.
-pub fn performs(plan: Plan(o), outside: Outside(input, output),
-  with: fn(Id, input) -> Result(output, Uncertain)) -> Plan(o)
+pub fn performs(plan: Plan(o), outside: Outside(input, output, failure),
+  with: fn(Id, input) -> Performed(output, failure)) -> Plan(o)
+pub type Performed(output, failure) {
+  /// Finished now: done, or not done.
+  Finished(Result(output, NotDone(failure)))
+  /// Taken, not finished: completed later by `complete`, within patience.
+  Taken
+}
+/// Complete, from outside any turn, a call its performer took: its result
+/// stored as the call's, unless another result was stored first.
+pub fn complete(system: System(o), outside: Outside(input, output, failure),
+  call: Id, came: Result(output, NotDone(failure))) -> Completion
+pub type Completion {
+  /// This result is the call's: stored now, or before by the same.
+  Completed
+  /// Another result was stored first: this one is dropped.
+  Dropped
+  /// No call of `outside` under this id was begun.
+  NoSuchCall
+  /// Certain: nothing was stored. Complete again later.
+  NotStored(why: NotWritten)
+  /// Not known whether it was stored. Complete again with the same.
+  Unsure(why: Unknown)
+}
 pub fn edges(plan: Plan(o)) -> List(Edge)
 pub fn start(plan: Plan(o), on: Backend) -> Result(System(o), List(Problem))
 pub fn start_with(plan: Plan(o), on: Backend, options: Options) -> Result(System(o), List(Problem))
@@ -415,6 +509,9 @@ pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
 /// parked: read from indexes, never a scan of the store.
 pub fn watch(system: System(o)) -> Result(Watch, StoreError)
 pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
+/// Every answer owed, with who is owed it and since when: read from an
+/// index, never a scan of the store.
+pub fn owed(system: System(o)) -> Result(List(OwedAnswer), StoreError)
 /// The work parked in one context, its refusal as the context's own type.
 pub fn parked_in(ctx: Context(s, c, sg, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
 pub fn skipped(system: System(o)) -> Result(List(SkippedWork), StoreError)
@@ -425,7 +522,19 @@ pub fn skip(system: System(o), work: Work, by: String, because: String) -> Resul
 pub fn view(of: Context(state, c, sg, a, r, o), by: fn(Context(..), Partition) -> Result(x, LoadError))
   -> View(List(#(Partition, x)))
 pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
+
+pub type OwedAnswer {
+  OwedAnswer(context: Name, partition: Partition, id: Id,
+    /// The ask owed the answer; `None`: a direct caller, under `id`.
+    asked: Option(LineId), since: Timestamp, age: Duration)
+}
 ```
+
+`work.Work` gains a third kind, `Call(line: LineId)`: perform the call
+written as `line`, by the context that made it, beside `Deliver` and
+`Fire`. `Done` gains `Taken`: the performer took the call and will not
+give its result now; and `Dropped` carries the performance's
+`Result(String, NotDone(String))`.
 
 `Options` are `max_attempts`, `pause`, `longest_pause`, `claim` (how
 long a copy holds work it was offered), `deepest` (the greatest depth of
@@ -515,11 +624,17 @@ known), never a crash of the caller or of its driver.
   through messages.
 
 - A context reads each source partition's lines in order: the facts it
-  hears and the lines addressed to it (tells, asks, answers), and its own
-  calls. Each reading context keeps its own place per source partition, so
-  parked work holds back only the later lines of that partition for that
-  reader. A listener reads a topic from where its edge starts.
-- Finding work costs what is found. Each reader keeps, per source, a mark
+  hears and the lines addressed to it (tells, asks, answers). Each
+  reading context keeps its own place per source partition, so parked
+  work holds back only the later lines of that partition for that
+  reader. A listener reads a topic from where its edge starts. Order is kept among
+  messages to one context, not among calls to the world: a context's own
+  calls are not read through a place (below), so a slow, taken or parked
+  call holds back nothing. A run that needs one call's result before
+  the next call waits for the result.
+- Finding work costs what is found. A context's calls are found as its
+  timers are, by an index of its call rows that are offered, and add
+  nothing to the walk. Each reader keeps, per source, a mark
   in the source's commit order; `pending` walks only the lines past it,
   notes on the reader's places which partitions are behind, and offers
   places behind, timers due, and nothing else. A caught-up reader costs
@@ -530,33 +645,60 @@ known), never a crash of the caller or of its driver.
   forward, and a copy that finds it held by another copy skips writing it:
   no copy waits on a mark.
 - `pending` takes at most what it is asked for, fairly: every reader's
-  and source's first place before any one's second, then the longest
-  waiting first. Its list comes in one order whatever the backend.
+  and source's first place, and every context's first timer and first
+  call, before any one's second, then the longest waiting first. Its
+  list comes in one order whatever the backend.
 - A delivery's turn commits in the receiver's partition under an id derived
   from the line and the reader, and moves the reader's place in that same
   commit, checked under the partition's lock: a line that is no longer its
   reader's next runs nothing. A line whose turn was recorded before only
   moves the place.
-- An ask is answered in the receiver's own commit. An answer whose ask the
-  reader never made is parked at once. A person's skip of a parked ask
-  answers its asker that it was passed over (by whom, why), in the same
-  transaction as the skip; the asker hears `PassedOver`.
+- An ask is answered in the receiver's own commit, or, owed, in the
+  commit of the turn that settles it, in the partition the ask
+  addressed. Either way the answer is a line of that partition naming
+  its ask, and the line names the root of the ask, whatever turn wrote
+  it, so `root` of what the asker does with the answer leads to the
+  asker's direct command. An answer whose ask the reader never made is
+  parked at once. A person's skip of a parked ask answers its asker that
+  it was passed over (by whom, why), in the same transaction as the
+  skip; the asker hears `PassedOver`. An answer owed is not work: it is
+  not parked and has no skip; it is the owing context's to settle, and
+  the reconciliation lists it (below).
+- Settling is checked in the turn: `settle` given another context's
+  inbox, or a command whose key is another partition, is a defect of the
+  rules, and the turn writes nothing. A settled answer is written once:
+  a settle finds only answers still owed, under the partition's lock.
 - An outside call is an ask whose receiver is the world, performed at
-  most once per call id. The calling context reads its own call as a
-  receiver reads an ask. It reads the call's input first: a copy that
-  cannot read it begins nothing, and the call goes by the rule below as
-  any unreadable work does. Then it **begins** the call: one write, its
-  own transaction, on the reading context's place, that claims the call
-  for this copy until the outside's patience lapses and marks it begun.
-  Only once that write is known committed is the performer invoked,
-  outside any transaction; a write that failed, or whose answer was lost,
-  invokes nothing, and the call is left as the store has it. The result
-  is stored as the call's answer, a line of the partition that called, in
-  a commit of its own under the call's id, which moves the place past the
-  call (and so drops the mark). It then reaches that partition by the
-  path an answer takes, and parks, is retried and is skipped as an answer
-  is: a retry delivers the stored result, never the call again.
-- The mark and the claim are one thing: the claim on a begun call is the
+  most once per call id. A call is kept as a timer is: the turn that
+  calls writes the call's line and, in the same commit, the call's own
+  row, offered at once. It is not read through any place, so each call
+  is a piece of work of its own (`Call(line)`), claimed, tried, parked
+  and skipped by its row, and a call does not wait behind another. The
+  calling context reads the call's input first: a copy that cannot read
+  it begins nothing, and the call goes by the rule below as any
+  unreadable work does, parked on its own row. Then it **begins** the
+  call: one write, its own transaction, on the call's row, that claims
+  the call for this copy until the outside's patience lapses and marks
+  it begun. Only once that write is known committed is the performer
+  invoked, outside any transaction; a write that failed, or whose answer
+  was lost, invokes nothing, and the call is left as the store has it.
+- The performer finishes the call (`Finished`), or takes it (`Taken`):
+  the outside has it and will finish it later. A result, given now or
+  through `complete` later, is stored as the call's answer, a line of
+  the partition that called, in a turn of that partition under the
+  call's id that marks the row stored. It then reaches that partition by
+  the path an answer takes, and parks, is retried and is skipped as an
+  answer is: a retry delivers the stored result, never the call again.
+- `complete` is how the outside gives a taken call's result: the call's
+  id names it, and nothing else does. It runs a turn of the partition
+  that called, guarded by the call's row: begun, and no result stored.
+  It is safe to repeat: completing again with an equal result (compared
+  as values) answers `Completed` again; with another, or after another
+  result was stored first, `Dropped`. It never invokes the performer. A
+  person at a decision point is a call completed later: the performer
+  shows the call to the person and takes it, and the person's verdict is
+  completed.
+- The row and the claim are one thing: the claim on a begun call is the
   outside's patience, not `Options.claim`, and nothing lets it go early. A
   begun call is offered to no copy, the one that began it included, until
   its patience lapses; then to every copy at once. A copy that finds a
@@ -565,27 +707,29 @@ known), never a crash of the caller or of its driver.
 - **Uncertainty is the outcome, never a repeat.** A crash of the performer
   (or of the output's codec) stores the result as uncertain at once, with
   the reason; nothing is tried again or parked for it. A call whose
-  patience lapses with no result stored is stored as uncertain by the
-  copy that takes it then. A crash after the call was begun and before
-  the performer was invoked reports uncertain though nothing was sent;
-  that is the price of never sending twice. The context's rules decide
-  what uncertain means; rules whose call is safe to repeat issue a new
-  `call`, a new call with its own id. The library never repeats a call.
-- **The first result stored stands.** A performer that answers after
-  another result was stored (its patience lapsed and the call was stored
-  uncertain, or a person passed it over) has its answer dropped: its
-  perform is `Dropped(came)`, which a driver counts. What the outside did
-  stands; rules that called again on the uncertain result have two
-  calls' worth of effects, by their own choice. A result that could not
-  be stored (the store failed, its commit lost) is lost: the call is
-  uncertain once its patience lapses, unless the commit did write it.
+  patience lapses with no result stored, taken or not, is stored as
+  uncertain by the copy that takes it then. A crash after the call was
+  begun and before the performer was invoked reports uncertain though
+  nothing was sent; that is the price of never sending twice. The
+  context's rules decide what uncertain and failed mean; rules whose
+  call is safe to repeat issue a new `call`, a new call with its own id.
+  The library never repeats a call.
+- **The first result stored stands.** A performer, or a `complete`, that
+  answers after another result was stored (its patience lapsed and the
+  call was stored uncertain, or a person passed it over) has its answer
+  dropped: the perform is `Dropped(came)`, which a driver counts, and
+  the completion `Dropped`. What the outside did stands; rules that
+  called again on the uncertain result have two calls' worth of effects,
+  by their own choice. A result that could not be stored (the store
+  failed, its commit lost) is lost: the call is uncertain once its
+  patience lapses, unless the commit did write it.
 - **A result always arrives.** Once a call's effect committed, the
-  calling context hears the call's result, its answer or uncertain,
-  within the outside's patience after the call was begun, plus the time
-  a copy takes to look for work (a driver's `longest_sleep`, or less:
-  `next_wake` names the lapse), as long as any copy runs. A copy that dies
-  holding a call it has not begun holds it for at most one claim first,
-  as for any work.
+  calling context hears the call's result, its output, its failure or
+  uncertain, within the outside's patience after the call was begun,
+  plus the time a copy takes to look for work (a driver's
+  `longest_sleep`, or less: `next_wake` names the lapse), as long as any
+  copy runs. A copy that dies holding a call it has not begun holds it
+  for at most one claim first, as for any work.
 - A person's skip of a parked call writes its result as `PassedOver`, in
   one transaction, as for an ask. A call parks only before it is begun
   (its input unreadable); a begun call never parks.
@@ -603,7 +747,7 @@ known), never a crash of the caller or of its driver.
 
   | Outcome                                      | Input         | Becomes                                    |
   | -------------------------------------------- | ------------- | ------------------------------------------ |
-  | `Applied`, or a signal taken                 | any           | settled                                    |
+  | `Applied`, `Owed`, or a signal taken         | any           | settled                                    |
   | `Refused`, `Conflict`                        | asked command | settled: the refusal was recorded and sent |
   | `Refused`                                    | told command  | parked at once; nothing recorded           |
   | set aside                                    | signal        | parked at once; nothing recorded           |
@@ -612,6 +756,9 @@ known), never a crash of the caller or of its driver.
   | `NotWritten(Busy \| Unavailable)`, `Unknown` | any           | tried again after a pause, never parked    |
   | `NotWritten(Crashed \| Undecodable)`         | any           | counted; parked at `max_attempts`          |
 
+  `Owed` settles the work like `Applied`: the line is delivered, and its
+  answer is the owing context's to write. The rule applies to a call's
+  row as to a line: a call begun is settled by its result, never parked.
   A command may be refused to whoever sent it: owed to a caller or an
   asker, parked for a person when told. A signal is taken or set aside
   for a person: no tries and no pauses, and the later lines of its
@@ -619,15 +766,17 @@ known), never a crash of the caller or of its driver.
   deliberate crash is not a way to set aside: it is tried again after
   pauses before it parks.
 
-- A person's skip moves the place (or spends the timer), writes the answer
+- A person's skip moves the place (or spends the timer, or marks the
+  call's row stored), writes the answer
   owed to an asker or the result owed to a caller, and records who and
   why, in one transaction.
-- A track is written only while its work waits at its place: a copy whose
+- A track is written only while its work waits at its place, timer or
+  row: a copy whose
   turn failed never undoes a skip, a delivery or a firing that another
   made meanwhile.
 - A listing never hides a store failure behind an empty list.
 - **Copies.** Any number of copies of a system may run on one backend.
-  `pending` claims what it offers, a place or a timer, for this copy until
+  `pending` claims what it offers, a place, a timer or a call, for this copy until
   the claim's lease lapses; another copy is offered it only then. Listing
   is taking: a process that only watches reads `watch`, not `pending`. Claims
   divide the work and never decide an outcome: two copies that perform
@@ -647,7 +796,8 @@ known), never a crash of the caller or of its driver.
   it). One duration per system, `keep`. The same id answers the same for
   at least `keep`. A line is kept until every declared reader has passed
   it and it is older than `keep`; an ask or a call is read again when its
-  answer is delivered, so it is passed only once its answer is. The sweep
+  answer is delivered, so it is passed only once its answer is, and an
+  ask owed is kept while it is owed. The sweep
   is a timer of the library's own, run as ordinary work: no second
   mechanism. A new listener starts from the oldest line kept. A state row
   belongs to the application's storage: the library never deletes one.
@@ -661,10 +811,17 @@ person is not a violation. A `Violation` names exactly what and where: a
 line lost; an ask unanswered, or answered twice; an answer without its
 ask; a timer overdue past the grace, or spent without having fired; a skip
 that did not pass; a line nobody reads; a state that does not load; a
-broken business invariant. A call is checked as an ask whose receiver is
+broken business invariant. Every ask has exactly one answer: an ask
+decided and answered in its turn has one answer line; an ask owed has
+none while it is owed and exactly one once settled; an answer line
+whose writer did not decide its ask, or a second one, is a violation,
+whatever turn wrote it. A call is checked as an ask whose receiver is
 the partition that called, and its result as the answer. A skipped ask
 counts as delivered, and an answer a person skipped at its asker counts as
-having its ask. An
+having its ask. Apart from the violations, the `Report` lists every
+answer owed (`owed`), to an asker or a direct caller, with its age: an
+answer never settled is the one failure a decision that owes can make,
+and it is not hidden. An
 `Invariant` is a named check over a `View`: a read of every partition of
 a context a committed turn wrote, as it is when looked at.
 
@@ -739,6 +896,19 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
   a timer fires only if its instance is still the armed one.
 - A late command is refused by its time: `decide` compares the turn's
   instant with the run's deadlines. A timer is only a wake-up.
+- **A workflow answers when its run rests.** A command the run accepts
+  and after which it rests is answered in its turn (`Accept`); one after
+  which it waits is owed (`Owe`) until the run next rests. Every move
+  that takes a waiting run to a rest, by `decide` or by `react`, settles
+  every answer the partition owes (`settle_all`), after the move's own
+  effects. Each answer is the context's `answer` of the command asked,
+  the run as it rests and the move's changes. There is no notion of the
+  command that started a run: the ask that took a resting run to a wait
+  and an ask a waiting run accepted later are both answered at its next
+  rest; a refused command is answered in its turn, as anywhere; a tell
+  owes nobody. A run that rests and is moved back to a wait by a late
+  signal owes nothing for it. The workflow never names what it owes,
+  and `Workflow`, `Next` and `Run` are unchanged.
 
 ## 7. Backends and testing
 
@@ -759,6 +929,12 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
     `Unknown`.
   - Outside a turn, a bookkeeping write that fails may have been done;
     each is idempotent, so doing it again is safe.
+  - A call's row, and an answer owed, are rows of the calling or owing
+    context's own schema, written in the turn that calls or owes, and
+    each changed only under the partition's lock (a result stored, an
+    answer settled) or by the one statement that begins a call. Both
+    are found by partial indexes over the rows still open, so a system
+    that owes nothing and calls nothing pays one probe each.
 - `canton/driver`: the one process the library owns. It runs a started
   system: it takes at most a batch from `pending`, performs it, backs off
   while the store fails (doubling, within bounds), sleeps until
@@ -804,6 +980,19 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
   failure carries its seed and its trace, replays exactly, and can be
   shrunk.
 
+  Outside calls may also be taken: by the seed, a performance takes its
+  call and the scheduler completes it later as a step of its own, before
+  its patience lapses or after, once or again with the same or another
+  result, with the completion's commit or its reply lost, or never. The
+  run fails if a call is performed twice under one id, if a call has
+  other than exactly one result stored, or if a completion answered
+  `Completed` and the result stored is not the one it gave. A command
+  answered `Owed` and sent again hears `Owed` or, once settled,
+  `Applied`, and an `Applied` never changes after. A run that comes to
+  rest with an answer still owed fails, as work still parked does,
+  unless the scenario expects it: once the clock passed every deadline
+  and every patience, a context that settles what it owes owes nothing.
+
 ## 8. What is refused by design
 
 - A command over two partitions of one context: use a message.
@@ -811,7 +1000,16 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
 - Sending a signal, or refusing one: a signal is the context's own, taken
   or set aside for a person.
 - Putting a decision off: a context that must wait records it in its
-  state.
+  state. Owing an answer does not put a decision off: the command is
+  decided and applied in its turn; only its answer is written later.
+- A refusal written after the command's turn: a later "no" is a value of
+  the answer type.
+- An answer value in an effect, or a token for an answer owed handed to
+  a decision: the command names the answer owed, and the context's one
+  `answer` writes it.
+- A person's skip of an answer owed: it is the owing context's to settle,
+  through a command a person sends it.
+- Order among a partition's calls to the world.
 - An end of a workflow's run that nothing may correct: a run rests.
 - Ordering across partitions.
 - Read-your-writes across contexts. Within a context, `read` after
@@ -854,3 +1052,7 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
    counted per source, not per topic, for the same reason.
 7. A chain that waits for the clock at every step is not bounded by
    depth, and may fan out at each step.
+8. A direct caller learns that an owed answer was settled only by
+   sending its id again; each such send takes the partition's lock and
+   writes nothing. Whether a read of an answer by id, without the lock,
+   earns its place is open, until a caller polls often enough to say.
