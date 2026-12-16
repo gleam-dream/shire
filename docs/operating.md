@@ -68,8 +68,14 @@ own partition, for its own reader.
 2. Fix the cause: the receiver's code, its data, or what it waits for.
 3. Either `system.retry(system, work)` to try it again, or
    `system.skip(system, work, by:, because:)` to pass it over. A skip is
-   recorded with who and why; a skipped ask answers its asker that it was
-   passed over.
+   recorded with who and why; a skipped ask answers its asker, and a
+   skipped call its caller, that it was passed over.
+
+A call's result is stored before the calling context hears it, so
+retrying a refused result never calls the outside again. A call is
+performed again only when what performs it crashes or its result could
+not be stored: always under the same id, which the outside must take as
+the same call.
 
 ## Upgrading
 
