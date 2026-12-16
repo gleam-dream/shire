@@ -704,7 +704,7 @@ pub fn a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once_t
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c3", WasApplied("")), lines: [], timers: [
-        Arm(command: "k", due: start()),
+        Arm(signal: "k", due: start()),
       ])
     })
   let x = reading("x", ["a"])

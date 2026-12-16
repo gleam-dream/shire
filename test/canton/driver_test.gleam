@@ -341,7 +341,7 @@ fn world_plan(
   rig: rig.Rig,
 ) -> #(
   system.Plan(Origin),
-  system.Handle(tabs.Tab, tabs.Command, Nil, tabs.Refusal),
+  system.Handle(tabs.Tab, tabs.Command, tabs.Signal, Nil, tabs.Refusal),
 ) {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
