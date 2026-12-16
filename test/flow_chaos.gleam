@@ -599,6 +599,42 @@ fn resting(s: app.App) -> Bool {
 
 fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
   let keys = list.map(sent, fn(one) { one.id })
+  // Each unknown, asked again first: resolves to one or the other. An open
+  // that was never written is written now, with no copy running to relay
+  // what it asks: the auditor steps its own system until nothing is due,
+  // so that what the audit opened ends, or the reconciliation after
+  // reports it.
+  let unknowns = list.filter(sent, fn(one) { one.answer == "unknown" })
+  list.each(unknowns, fn(one) {
+    let assert Ok(recorded) =
+      s.backend.recorded(
+        order.name(),
+        contract.partition(one.id),
+        contract.id("open:" <> one.id),
+      )
+    let again =
+      describe(app.open_with(
+        s,
+        one.id,
+        one.customer,
+        one.customer,
+        one.amount,
+        60,
+      ))
+    say(
+      "unknown "
+      <> one.id
+      <> ": "
+      <> case recorded {
+        Some(_) -> "it was written"
+        None -> "it was not written"
+      }
+      <> "; asked again: "
+      <> again,
+    )
+  })
+  let assert Ok(stepped) = system.settle(s.system)
+  say("audit stepped: " <> int.to_string(stepped) <> " pieces of work")
   let scope =
     invariants.Scope(..app.scope(s), authorizations: fn() {
       authorizations(admin)
@@ -659,36 +695,6 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
     "not written but visible: "
     <> string.inspect(list.map(not_written_seen, fn(o) { o.id })),
   )
-  // Each unknown, asked again: resolves to one or the other.
-  let unknowns = list.filter(sent, fn(one) { one.answer == "unknown" })
-  list.each(unknowns, fn(one) {
-    let assert Ok(recorded) =
-      s.backend.recorded(
-        order.name(),
-        contract.partition(one.id),
-        contract.id("open:" <> one.id),
-      )
-    let again =
-      describe(app.open_with(
-        s,
-        one.id,
-        one.customer,
-        one.customer,
-        one.amount,
-        60,
-      ))
-    say(
-      "unknown "
-      <> one.id
-      <> ": "
-      <> case recorded {
-        Some(_) -> "it was written"
-        None -> "it was not written"
-      }
-      <> "; asked again: "
-      <> again,
-    )
-  })
   let outcomes =
     list.group(keys, fn(id) {
       case app.act(s, id) {
