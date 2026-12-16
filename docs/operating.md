@@ -18,7 +18,7 @@ are in [design.md](design.md).
   connections broken, say), holds back the work it claimed for at most
   one claim: a claim is never extended. Nobody has to do anything: the
   next copy to look takes it over.
-- Calling `pending` takes work. A health check, a dashboard or an audit
+- Calling `pending` takes work. A health check, a status page or an audit
   that wants to know whether work is waiting reads `system.watch`. A
   shorter claim hands work over sooner, and must stay longer than the
   slowest piece of work, an outside call included, or two copies perform
