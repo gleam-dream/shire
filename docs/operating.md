@@ -1,7 +1,7 @@
 # Operating canton
 
 How to run a system in production: copies, what to watch, what a person
-does with parked work, and how to upgrade. The rules behind each answer
+does with parked work, how to upgrade, and what is kept. The rules behind each answer
 are in [design.md](design.md).
 
 ## Running copies
@@ -79,12 +79,40 @@ the same call.
 
 ## Upgrading
 
-- The inbox has one version at a time. To change a command's shape, drain
-  first: stop sending the old commands, let the drivers settle, check that
-  `system.lag` is zero and nothing is parked for that inbox, then deploy
-  the new version.
+- Change a message's format readers first. A contract has no version: an
+  inbox has one command type and a topic one fact type, and each codec
+  reads every format ever written and writes the latest. Deploy in two
+  steps: first every copy with codecs that read the new format and still
+  write the old one; then, once no copy runs without them, the copies that
+  write it. Nothing is drained, and lines in flight in the old format are
+  read as they are.
+- That holds for every codec whose text another copy reads: commands,
+  answers and refusals, facts, an outside's input and output, origins,
+  and the codecs of stored states and workflow runs.
+- Roll back only to a release whose codecs read every format already
+  written.
+- A copy that meets a body it cannot read writes nothing and answers
+  `NotWritten(Undecodable)`. The work is counted, and after a pause it is
+  offered to whichever copy takes it first, the same one or another; at
+  `max_attempts` it is parked for every copy. Readers first means no copy
+  meets one. If one did, `system.retry` the parked work once every copy
+  reads the format.
+- A command's record and a timer are matched by the command as its codec
+  writes it now. A format that writes an existing value anew makes a
+  command sent again under an older id a `Conflict`, and makes a timer
+  armed before it another timer than the one the same command names now:
+  let such timers fire or disarm them before the change.
 - The library's tables carry a version. A start refuses tables at another
   version; apply the migrations of the new release (`postgres.migrations`)
   with your migration tool before the new copies start.
-- Retention: nothing is deleted. Lines, records and tracks stay in the
-  store; the reads above do not grow with them, but disk does.
+
+## Retention
+
+Nothing is deleted yet: lines, records and tracks stay in the store; the
+reads above do not grow with them, but disk does. Retention is promised
+and not built; it is built when a table's size asks for it. A system will
+keep one duration, `keep`: the same id answers the same for at least
+`keep`, and a line is kept until every reader has passed it (an ask or a
+call, until its answer is passed too) and it is older than `keep`. The
+sweep will run as ordinary work of each copy's driver. Your states are
+yours: the library never deletes a state row.
