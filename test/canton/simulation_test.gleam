@@ -31,6 +31,8 @@ import gleam/time/duration
 import support/approval
 import support/chain
 import support/checkout
+import support/clerk
+import support/desk
 import support/flows
 import support/holds
 import support/joined
@@ -780,3 +782,78 @@ fn getenv(name: String) -> Result(String, Nil)
 
 @external(erlang, "support_ffi", "monotonic_microseconds")
 fn monotonic_microseconds() -> Int
+
+// (f) A desk that owes its answers, asked by direct callers and by a
+// clerk, settled by decisions, by the desk's closing and by lapses.
+
+pub fn desk_build(backend: Backend) -> Scenario(Origin) {
+  let #(plan, front) =
+    system.plan(origins: origin.codec())
+    |> system.add(desk.definition(memory.storage(desk.initial())))
+  let #(plan, filer) =
+    system.add(plan, clerk.definition(memory.storage(clerk.initial())))
+  let started = start(plan, backend)
+  let front = get(started, front)
+  let filer = get(started, filer)
+  let request = fn(id, at, ticket) {
+    simulation.send(front, id, origin.a_test(), desk.Request(at, ticket))
+  }
+  let decide = fn(id, at, ticket, granted, settles) {
+    simulation.send(
+      front,
+      id,
+      origin.a_test(),
+      desk.Decide(at, ticket, granted, settles),
+    )
+  }
+  let file = fn(id, at, ticket) {
+    simulation.send(filer, id, origin.a_test(), clerk.File("c", at, ticket))
+  }
+  let script = [
+    request("r1", "d1", "t1"),
+    file("f1", "d1", "t1"),
+    simulation.attempt(front, "r2", origin.a_test(), desk.Request("d1", "t2")),
+    request("r3", "d2", "t3"),
+    file("f2", "d2", "t4"),
+    simulation.send(
+      filer,
+      "w1",
+      origin.a_test(),
+      clerk.Forward("c", "d1", "t5"),
+    ),
+    decide("x1", "d1", "t1", True, desk.Every),
+    simulation.advance(by: duration.minutes(20)),
+    request("r4", "d1", "t1"),
+    simulation.send(front, "q1", origin.a_test(), desk.Quick("d2", "t6")),
+    decide("x2", "d2", "t3", False, desk.Own),
+    simulation.advance(by: duration.minutes(50)),
+    file("f3", "d2", "t7"),
+    simulation.send(front, "c2", origin.a_test(), desk.Close("d2")),
+  ]
+  let answered = fn(ctx, partition) {
+    reads.state(ctx, partition)
+    |> result.map(fn(state: clerk.State) { state.heard })
+  }
+  simulation.scenario(started, script)
+  |> simulation.finally(
+    system.invariant(
+      named: "the clerk heard each ticket it filed once",
+      over: system.view(of: filer, by: answered),
+      check: fn(read) {
+        list.flat_map(read, fn(one) {
+          let heard = list.map({ one.1 }, fn(heard) { heard.0 })
+          list.filter_map(["t1", "t4", "t7"], fn(ticket) {
+            case list.count(heard, fn(one) { one == ticket }) {
+              1 -> Error(Nil)
+              n -> Ok(ticket <> " heard " <> int.to_string(n) <> " times")
+            }
+          })
+        })
+      },
+    ),
+  )
+}
+
+pub fn a_desk_owing_answers_to_callers_and_a_clerk_test() {
+  check("desk", desk_build)
+}

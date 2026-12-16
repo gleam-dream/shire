@@ -2868,6 +2868,9 @@ pub type Violation {
   Unanswered(ask: LineId)
   /// More than one answer line, `answers`, answers the ask `ask`.
   AnsweredTwice(ask: LineId, answers: List(LineId))
+  /// The ask `ask` is owed its answer, and the answer lines `answers`
+  /// answer it already.
+  AnsweredWhileOwed(ask: LineId, answers: List(LineId))
   /// The answer line `answer` answers no ask its writer took: the line it
   /// names is not an ask of the writer's partition, or the ask was neither
   /// decided nor passed over, or something else than its delivery wrote
@@ -3147,8 +3150,20 @@ fn targets(
   }
 }
 
-/// Each ask or call delivered with no answer or with more than one, and
-/// each answer that answers no ask or call its writer took.
+/// Where an ask stands at its receiver.
+type AskStands {
+  /// Neither decided nor passed over.
+  NotDelivered
+  /// Decided, its answer owed: it has no answer yet.
+  Owing
+  /// Decided and answered, or passed over by a person.
+  Delivered
+}
+
+/// Each ask or call delivered with no answer or with more than one, each
+/// ask owed that has an answer already, and each answer that answers no ask
+/// or call its writer took. An ask has exactly one answer line, whatever
+/// turn wrote it: none while it is owed.
 fn ask_checks(
   system: System(origin),
   contents: List(#(Member, List(backend.Contents))),
@@ -3179,19 +3194,26 @@ fn ask_checks(
   }
   // An ask is delivered once its receiver decided it, a call once its
   // result was stored, or a person passed either over, which answers it as
-  // well.
+  // well; and, decided, its answer may be owed.
   let delivered = fn(to: Name, partition: Partition, ask: LineId) {
     case
       system.backend.recorded(to, partition, delivery_id(to, ask, partition))
     {
       Error(failure) -> Error(store_error(failure))
-      Ok(Some(_)) -> Ok(True)
+      Ok(Some(backend.Record(outcome: backend.WasOwed, ..))) -> Ok(Owing)
+      Ok(Some(_)) -> Ok(Delivered)
       Ok(None) ->
         case dict.get(by_id, ask) {
           Ok(backend.Stored(message: backend.Call(..), ..)) ->
             skipped(work.Call(ask))
           _ -> skipped(Deliver(to, ask))
         }
+        |> result.map(fn(was) {
+          case was {
+            True -> Delivered
+            False -> NotDelivered
+          }
+        })
     }
   }
   // An answer without its ask that a person skipped where it was parked
@@ -3211,7 +3233,10 @@ fn ask_checks(
         case dict.get(by_id, ask) |> result.try(receiver) {
           Ok(by) if by == #(writer, here) -> {
             use was <- result.try(delivered(writer, here, ask))
-            case was && line.cause == delivery_id(writer, ask, here) {
+            case
+              was != NotDelivered
+              && line.cause == delivery_id(writer, ask, here)
+            {
               True -> Ok([])
               False -> unless_skipped(line.id, ask)
             }
@@ -3225,9 +3250,12 @@ fn ask_checks(
           True -> {
             use was <- result.map(delivered(to, partition, line.id))
             case was, dict.get(answers, line.id) {
-              False, _ | True, Ok([_]) -> []
-              True, Ok([_, _, ..] as twice) -> [AnsweredTwice(line.id, twice)]
-              True, _ -> [Unanswered(line.id)]
+              NotDelivered, _ | Owing, Error(Nil) | Delivered, Ok([_]) -> []
+              Owing, Ok(early) -> [AnsweredWhileOwed(line.id, early)]
+              Delivered, Ok([_, _, ..] as twice) -> [
+                AnsweredTwice(line.id, twice),
+              ]
+              Delivered, _ -> [Unanswered(line.id)]
             }
           }
         }
