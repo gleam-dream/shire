@@ -375,7 +375,7 @@ pub fn backend(
       owed_query(store.schema, None)
       |> execute(store)
       |> result.map(fn(returned) { returned.rows })
-      |> result.map_error(fn(error) { StoreDown(describe(error)) })
+      |> result.map_error(query_failed)
     },
   )
 }
@@ -446,7 +446,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 8
+const current_version = 9
 
 fn current() -> Int {
   current_version
@@ -455,18 +455,14 @@ fn current() -> Int {
 fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   let t = table(schema, _)
   [
-    // Version 1 kept no scan marks and no claims, version 2 kept a digest
-    // of each command recorded, not the command, versions 3 and 4 kept no
-    // time with a record and keyed timers by a command, and version 5
-    // counted no turns, version 6 kept a call on its caller's place, and
-    // version 7 owed no answer; there is no step from any of them: such a
-    // store is drained and installed afresh.
-    #(8, "canton tables", [
+    // There is no step from an earlier version: such a store is drained
+    // and installed afresh.
+    #(9, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (8)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (9)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL,
@@ -948,7 +944,7 @@ ORDER BY t.signal",
       owed: [],
     )
   })
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+  |> result.map_error(query_failed)
 }
 
 // A turn.
@@ -1077,7 +1073,7 @@ fn in_transaction(
         |> result.map(fn(returned) {
           list.map(returned.rows, fn(row) { row.1 })
         })
-        |> result.map_error(fn(error) { StoreDown(describe(error)) })
+        |> result.map_error(query_failed)
       },
     )
   case rescue(fn() { work(session) }) {
@@ -1727,7 +1723,9 @@ fn armed_rows(
   partition: Partition,
 ) -> Result(List(Timer), Failure) {
   pog.query(
-    "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth FROM "
+    "SELECT "
+    <> timer_columns
+    <> " FROM "
     <> table(schema, "canton_timers")
     <> " WHERE partition = $1 AND status = 'armed' ORDER BY signal",
   )
@@ -1735,7 +1733,7 @@ fn armed_rows(
   |> pog.returning(timer_decoder())
   |> pog.execute(conn)
   |> result.map(fn(returned) { returned.rows })
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+  |> result.map_error(query_failed)
 }
 
 /// A timer row from its columns: signal, due, generation, status, root,
@@ -1777,6 +1775,10 @@ fn timer_decoder_from(first: Int) -> Decoder(Timer) {
 }
 
 // Lines.
+
+/// The columns of a timer row, as `timer_decoder` reads them.
+const timer_columns =
+  "signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth"
 
 const line_columns =
   "partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, tx, (extract(epoch FROM at) * 1000000)::bigint, depth"
@@ -2820,7 +2822,7 @@ fn line(store: Store, id: LineId) -> Result(Option(Stored), Failure) {
   |> pog.returning(line_decoder(id.of))
   |> execute(store)
   |> result.map(fn(returned) { list.first(returned.rows) |> option.from_result })
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+  |> result.map_error(query_failed)
 }
 
 fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
@@ -2835,7 +2837,7 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
   |> pog.returning(line_decoder(store.context))
   |> execute(store)
   |> result.map(fn(returned) { by_partition(returned.rows) })
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+  |> result.map_error(query_failed)
 }
 
 // Contents.
@@ -2906,7 +2908,9 @@ fn contents(
       ))
       use timers <- result.map(run(
         pog.query(
-          "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth, partition FROM "
+          "SELECT "
+          <> timer_columns
+          <> ", partition FROM "
           <> table(store.schema, "canton_timers")
           <> " WHERE $1::text IS NULL OR partition = $1",
         )
@@ -3001,7 +3005,7 @@ fn tracks_of(
       |> pog.parameter(pog.array(pog.text, list.map(works, work_key)))
       |> pog.returning(track_decoder())
       |> execute(store)
-      |> result.map_error(fn(error) { StoreDown(describe(error)) })
+      |> result.map_error(query_failed)
       |> result.try(fn(returned) {
         list.try_map(returned.rows, fn(row) {
           result.replace_error(row, StoreDown("a track did not decode"))
@@ -3016,9 +3020,9 @@ fn track(store: Store, work: Work) -> Result(Option(Track), Failure) {
   dict.get(tracks, work) |> option.from_result
 }
 
-/// Record a track, replacing what was. The table is named `{tracks}`.
-/// The statement that writes the track of `work`, if `when` (a `WHERE`
-/// clause, or nothing) holds.
+/// The statement that records the track of `work`, replacing what was, if
+/// `when` (a `WHERE` clause, or nothing) holds. The table is named
+/// `{tracks}`.
 fn record_track(
   work: Work,
   track: Track,
@@ -3121,7 +3125,7 @@ WHERE partition = "
   |> query_in(schema)
   |> execute(store)
   |> result.replace(Nil)
-  |> result.map_error(fn(error) { StoreDown(describe(error)) })
+  |> result.map_error(query_failed)
 }
 
 fn with_order(
@@ -3261,7 +3265,9 @@ fn set_aside(
     pog.query(
       "SELECT "
       <> track_columns
-      <> ", (extract(epoch FROM recorded_at) * 1000000)::bigint, recorded FROM "
+      <> ", "
+      <> micros("recorded_at")
+      <> ", recorded FROM "
       <> table(store.schema, "canton_tracks")
       <> " WHERE status <> 'open'",
     )
@@ -3272,7 +3278,7 @@ fn set_aside(
       decode.success(#(track, at, recorded))
     })
     |> execute(store)
-    |> result.map_error(fn(error) { StoreDown(describe(error)) })
+    |> result.map_error(query_failed)
     |> result.try(fn(returned) {
       list.try_map(returned.rows, fn(row) {
         let #(track, at, recorded) = row
@@ -3661,7 +3667,9 @@ pub fn snapshot(
   )
   use timers <- result.map(
     pog.query(
-      "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, depth FROM "
+      "SELECT "
+      <> timer_columns
+      <> " FROM "
       <> table(store.schema, "canton_timers")
       <> " WHERE partition = $1",
     )
@@ -3712,8 +3720,8 @@ fn to_dynamic(value: a) -> Dynamic
 @external(erlang, "canton_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
 
-@external(erlang, "canton_postgres_ffi", "postgres_turn")
+@external(erlang, "canton_ffi", "postgres_turn")
 fn postgres_turn(native: Dynamic) -> Result(PostgresTurn, Nil)
 
-@external(erlang, "canton_postgres_ffi", "postgres_backend")
+@external(erlang, "canton_ffi", "postgres_backend")
 fn postgres_backend(native: Dynamic) -> Result(PostgresBackend, Nil)

@@ -299,19 +299,19 @@ fn failed(state: State(origin), error: StoreError) -> State(origin) {
       last_error: Some(error),
       backoff: Some(backoff),
     )
-  sleep(State(..state, status:), milliseconds(backoff))
+  sleep(State(..state, status:), duration.to_milliseconds(backoff))
 }
 
 /// Nothing was offered: sleep until the next thing falls due, at most the
 /// longest sleep.
 fn idle(state: State(origin)) -> State(origin) {
-  let longest = milliseconds(state.options.longest_sleep)
+  let longest = duration.to_milliseconds(state.options.longest_sleep)
   case system.next_wake(state.system) {
     Error(error) -> failed(state, error)
     Ok(None) -> sleep(cleared(state), longest)
     Ok(Some(at)) -> {
       let now = system.now(state.system)
-      let until = milliseconds(timestamp.difference(now, at))
+      let until = duration.to_milliseconds(timestamp.difference(now, at))
       sleep(cleared(state), int.clamp(until, min: 0, max: longest))
     }
   }
@@ -345,9 +345,4 @@ fn least(a: Duration, b: Duration) -> Duration {
     order.Gt -> b
     _ -> a
   }
-}
-
-fn milliseconds(of: Duration) -> Int {
-  let #(seconds, nanoseconds) = duration.to_seconds_and_nanoseconds(of)
-  seconds * 1000 + nanoseconds / 1_000_000
 }

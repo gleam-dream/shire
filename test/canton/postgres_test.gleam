@@ -152,13 +152,7 @@ pub fn a_backend_takes_one_store_per_context_test() {
 }
 
 pub fn the_connection_is_only_a_postgres_turns_test() {
-  let turn =
-    storage.open(
-      context: contract.name("tabs"),
-      partition: t1(),
-      native: dynamic.nil(),
-      writable: True,
-    )
+  let turn = storage.open(partition: t1(), native: dynamic.nil())
   assert postgres.connection(turn) == Error(postgres.NotPostgres)
   let assert Error(LoadFailed(_)) = document().load(turn, storage.Whole)
   let assert Error(SaveFailed(_)) =
@@ -180,7 +174,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 8, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 9, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -195,13 +189,13 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 9",
+        <> "\".canton_version SET version = 10",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(9))])
+    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(10))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 9, known: 8))
+    == Error(postgres.NewerThanKnown(found: 10, known: 9))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -223,12 +217,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 8, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 9, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -251,7 +245,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(8, "canton tables")]
+    == [#(9, "canton tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)

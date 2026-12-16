@@ -77,16 +77,12 @@ pub type Operation {
   Advance
   Offered
   BeginCall
-  Places
   Line
-  NextWake
   Track
   KeepTrack
   PassOver
   SetAside
-  Unread
   Recorded
-  Contents
 }
 
 /// One fault, injected into the next operation it matches.
@@ -163,10 +159,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
     )
   let wrapped =
     Backend(
-      native: backend.native,
-      kind: backend.kind,
-      now: backend.now,
-      installation: backend.installation,
+      ..backend,
       turn: fn(context, partition, entry, work) {
         case take(faulty, is_turn) {
           Some(LoseReply) ->
@@ -195,7 +188,6 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
           None -> backend.turn(context, partition, entry, work)
         }
       },
-      query: backend.query,
       recorded: fn(context, partition, id) {
         fails(faulty, Recorded, fn() {
           backend.recorded(context, partition, id)
@@ -209,8 +201,6 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       walk: fn(source, readings, limit) {
         fails(faulty, Walk, fn() { backend.walk(source, readings, limit) })
       },
-      frontier: backend.frontier,
-      starts: backend.starts,
       note: fn(reader, walked, claim) {
         fails(faulty, Note, fn() { backend.note(reader, walked, claim) })
       },
@@ -233,18 +223,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
           backend.begin_call(reader, line, claim)
         })
       },
-      // A copy that stops lets go: the simulation never calls it.
-      release: backend.release,
-      places: fn(reader, source) {
-        fails(faulty, Places, fn() { backend.places(reader, source) })
-      },
       line: fn(id) { fails(faulty, Line, fn() { backend.line(id) }) },
-      next_wake: fn(contexts, claim) {
-        fails(faulty, NextWake, fn() { backend.next_wake(contexts, claim) })
-      },
-      // Reads for watching only: the simulation never calls them.
-      watched: backend.watched,
-      first_after: backend.first_after,
       track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
       keep_track: fn(work, track) {
         fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })
@@ -253,15 +232,6 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
         fails(faulty, PassOver, fn() { backend.pass_over(work, track, owed) })
       },
       set_aside: fn() { fails(faulty, SetAside, backend.set_aside) },
-      unread: fn(source, readers) {
-        fails(faulty, Unread, fn() { backend.unread(source, readers) })
-      },
-      contents: fn(context, partition) {
-        fails(faulty, Contents, fn() { backend.contents(context, partition) })
-      },
-      // A read for watching and the reconciliation's report: the simulation
-      // reads it with faults off.
-      owed: backend.owed,
     )
   #(wrapped, faulty)
 }
@@ -1473,12 +1443,10 @@ fn act(
         Error(Nil) -> #(state, [])
         Ok(#(outside, _, given)) -> {
           let id =
-            contract.delivery_id(
-              reader: call.of,
+            contract.call_id(
               of: call.of,
               partition: call.partition,
               seq: call.seq,
-              into: call.partition,
             )
           let came = case how {
             Otherwise -> Error(Uncertain("completed otherwise"))

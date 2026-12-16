@@ -437,7 +437,7 @@ One answer type, whoever asked. A direct caller whose command is owed
 hears `Owed`; the same id sent again hears `Owed` until a later turn
 settles it, then `Applied(answer)`, the same from then on. No call
 blocks or waits for the answer, and the library notifies nobody: the
-caller sends again (a driver's `on_commit` may tell it when to). An asker
+caller sends again. An asker
 hears nothing until the answer is settled, then hears it as `Answered`,
 as if it had come at once. A refusal is a command's only: whether it
 is an outcome follows from how the command arrived. From a direct caller
@@ -550,13 +550,13 @@ pub type OwedAnswer {
 }
 ```
 
-`work.Work` gains a third kind, `Call(line: LineId)`: perform the call
-written as `line`, by the context that made it, beside `Deliver` and
-`Fire`. `Done` gains `CallTaken`: the performer took the call and will
-not give its result now; and `Dropped` carries the performance's
-`Result(String, NotDone(String))`. (`Taken` and `Dropped` name the
-performer's and the performance's outcomes, so the completion's own
-"dropped" is `Superseded`: one module cannot name two constructors
+`work.Work` has three kinds: `Deliver` a line to its reader, `Fire` a
+timer, and `Call(line: LineId)`, perform the call written as `line`, by
+the context that made it. Of `Done`, `CallTaken` says the performer took
+the call and will not give its result now, and `Dropped` carries the
+performance's `Result(String, NotDone(String))`. (`Taken` and `Dropped`
+name the performer's and the performance's outcomes, so the completion's
+own "dropped" is `Superseded`: one module cannot name two constructors
 alike.)
 
 `Options` are `max_attempts`, `pause`, `longest_pause`, `claim` (how

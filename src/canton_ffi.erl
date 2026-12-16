@@ -1,6 +1,7 @@
 -module(canton_ffi).
 -export([identity/1, rescue/1, unique/0, new_cell/1, cell_get/1,
-         cell_set/2, memory_turn/1, memory_backend/1, term_cell/1, term_get/1,
+         cell_set/2, memory_turn/1, memory_backend/1, postgres_turn/1,
+         postgres_backend/1, term_cell/1, term_get/1,
          term_set/2, term_drop/1, holder/0, apply_after/2]).
 
 %% A value as another type: used only where the library itself put the
@@ -38,6 +39,13 @@ memory_turn(_) -> {error, nil}.
 
 memory_backend({memory_backend, _} = Handle) -> {ok, Handle};
 memory_backend(_) -> {error, nil}.
+
+%% A native handle, when it is the Postgres backend's.
+postgres_turn({postgres_turn, _, _, _, _} = Handle) -> {ok, Handle};
+postgres_turn(_) -> {error, nil}.
+
+postgres_backend({postgres_backend, _} = Handle) -> {ok, Handle};
+postgres_backend(_) -> {error, nil}.
 
 %% A cell holding any value, private to the process that makes it, without
 %% a process of its own: an ETS table of one row, dropped with term_drop.

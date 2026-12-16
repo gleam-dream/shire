@@ -2,7 +2,7 @@
 //// (on Postgres) or as values (`canton/memory.storage`). The library opens
 //// a `Turn` around every load and save; storage never opens one itself.
 
-import canton/contract.{type Name, type Partition}
+import canton/contract.{type Partition}
 import gleam/dynamic.{type Dynamic}
 
 /// A context's load and save.
@@ -39,7 +39,7 @@ pub type Need(command) {
 /// it (on Postgres, its transaction). Opaque; only the library opens one,
 /// always under the partition's lock when it may write.
 pub opaque type Turn {
-  Turn(context: Name, partition: Partition, native: Dynamic, writable: Bool)
+  Turn(partition: Partition, native: Dynamic)
 }
 
 /// The partition this turn is of: every load and save of the turn reads
@@ -48,35 +48,18 @@ pub fn partition(turn: Turn) -> Partition {
   turn.partition
 }
 
-/// Internal: a turn of `partition` of `context`, holding the backend's own
-/// handle `native`. A turn that is not `writable` serves a query: a save in
-/// it must fail.
+/// Internal: a turn of `partition`, holding the backend's own handle
+/// `native`, which says whether it may write: a save in a query's must
+/// fail.
 @internal
-pub fn open(
-  context context: Name,
-  partition partition: Partition,
-  native native: Dynamic,
-  writable writable: Bool,
-) -> Turn {
-  Turn(context:, partition:, native:, writable:)
-}
-
-/// Internal: the context this turn is of.
-@internal
-pub fn context(turn: Turn) -> Name {
-  turn.context
+pub fn open(partition partition: Partition, native native: Dynamic) -> Turn {
+  Turn(partition:, native:)
 }
 
 /// Internal: the backend's own handle on this turn.
 @internal
 pub fn native(turn: Turn) -> Dynamic {
   turn.native
-}
-
-/// Internal: whether this turn may write.
-@internal
-pub fn writable(turn: Turn) -> Bool {
-  turn.writable
 }
 
 /// Why a load gave no state. Nothing is decided on a load that failed.

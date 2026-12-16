@@ -67,6 +67,9 @@ pub opaque type Id {
   /// The id of the firing of an instance of a timer: the `generation`th
   /// arming of the timer of `signal` in `partition` of `of`.
   Firing(of: Name, partition: Partition, signal: String, generation: Int)
+  /// The id of the outside call written as the `seq`th line of `partition`
+  /// of `of`: what its performer is given, and its result is stored under.
+  Call(of: Name, partition: Partition, seq: Int)
 }
 
 /// A caller's id, from its text.
@@ -93,6 +96,11 @@ pub fn id_key(id: Id) -> String {
       <> field(partition.key)
       <> field(signal)
       <> int.to_string(generation)
+    Call(of:, partition:, seq:) ->
+      "canton:call:"
+      <> field(of.text)
+      <> field(partition.key)
+      <> int.to_string(seq)
   }
 }
 
@@ -122,6 +130,12 @@ pub fn id_from_key(key: String) -> Result(Id, Nil) {
       use #(signal, rest) <- result.try(take_field(rest))
       use generation <- result.map(int.parse(rest))
       Firing(Name(of), Partition(partition), signal, generation)
+    }
+    "canton:call:" <> rest -> {
+      use #(of, rest) <- result.try(take_field(rest))
+      use #(partition, rest) <- result.try(take_field(rest))
+      use seq <- result.map(int.parse(rest))
+      Call(Name(of), Partition(partition), seq)
     }
     _ -> Error(Nil)
   }
@@ -168,14 +182,23 @@ pub fn delivery_id(
   Delivery(reader:, of:, partition:, seq:, into:)
 }
 
+/// Internal: the id of the outside call written as the `seq`th line of
+/// `partition` of `of`.
+@internal
+pub fn call_id(
+  of of: Name,
+  partition partition: Partition,
+  seq seq: Int,
+) -> Id {
+  Call(of:, partition:, seq:)
+}
+
 /// Internal: the call an id names, if it is the id of one: the line of
 /// the context that made it, `#(of, partition, seq)`.
 @internal
 pub fn call_of(id: Id) -> Result(#(Name, Partition, Int), Nil) {
   case id {
-    Delivery(reader:, of:, partition:, seq:, into:)
-      if reader == of && partition == into
-    -> Ok(#(of, partition, seq))
+    Call(of:, partition:, seq:) -> Ok(#(of, partition, seq))
     _ -> Error(Nil)
   }
 }

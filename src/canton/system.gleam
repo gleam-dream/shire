@@ -766,6 +766,7 @@ fn rescued(inner: Backend) -> Backend {
     set_aside: fn() { down(fn() { inner.set_aside() }) },
     unread: fn(a, b) { down(fn() { inner.unread(a, b) }) },
     contents: fn(a, b) { down(fn() { inner.contents(a, b) }) },
+    owed: fn(a) { down(fn() { inner.owed(a) }) },
   )
 }
 
@@ -1896,15 +1897,16 @@ fn performed(system: System(origin), work: Work) -> Done {
         // The answer to an ask, or the result of a call, written by
         // whoever the ask or the call addressed.
         backend.Answer(ask:, came:) if ask.of == reader -> {
-          let writer = #(line.of, line.partition)
           case
             system.backend.line(ask)
             |> result.map(
-              option.map(_, fn(asked) { #(asked, receiver(asked)) }),
+              option.map(_, fn(asked) { #(asked, answerer(asked)) }),
             )
           {
             Error(failure) -> Error(store_failed(failure))
-            Ok(Some(#(asked, Ok(by)))) if by == writer ->
+            Ok(Some(#(asked, Ok(by))))
+              if by.context == line.of && by.partition == line.partition
+            ->
               Ok(#(
                 member.answered(
                   on,
@@ -1926,19 +1928,7 @@ fn performed(system: System(origin), work: Work) -> Done {
         }
         _ -> Error(Stale)
       }
-      case ran {
-        Error(done) -> done
-        Ok(#(turn.Moot, _)) -> Stale
-        Ok(#(turn.Ran(answer, passed), input)) ->
-          conclude(system, work, answer, input, passed)
-        // No turn read whether the line is still offered: read it now.
-        Ok(#(turn.Unturned(answer), input)) ->
-          case system.backend.offered(reader, line, now) {
-            Error(failure) -> store_failed(failure)
-            Ok(False) -> Stale
-            Ok(True) -> conclude(system, work, answer, input, False)
-          }
-      }
+      concluded(system, work, line, now, ran)
     }
     // A call, performed by the context that made it: begun, performed
     // outside any turn, then its result stored.
@@ -1950,7 +1940,7 @@ fn performed(system: System(origin), work: Work) -> Done {
         backend.Call(outside:, body:) ->
           call_outside(
             system,
-            delivery_id(call.of, call, call.partition),
+            call_id(call),
             call,
             outside,
             body,
@@ -1960,18 +1950,7 @@ fn performed(system: System(origin), work: Work) -> Done {
           )
         _ -> Error(Stale)
       }
-      case ran {
-        Error(done) -> done
-        Ok(#(turn.Moot, _)) -> Stale
-        Ok(#(turn.Ran(answer, passed), input)) ->
-          conclude(system, work, answer, input, passed)
-        Ok(#(turn.Unturned(answer), input)) ->
-          case system.backend.offered(call.of, call, now) {
-            Error(failure) -> store_failed(failure)
-            Ok(False) -> Stale
-            Ok(True) -> conclude(system, work, answer, input, False)
-          }
-      }
+      concluded(system, work, call, now, ran)
     }
     Fire(timer) -> {
       use member <- found(member(system, timer.of))
@@ -1988,9 +1967,35 @@ fn performed(system: System(origin), work: Work) -> Done {
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
         Ok(turn.Ran(answer, _)) | Ok(turn.Unturned(answer)) ->
-          conclude(system, work, answer, OwnSignal, True)
+          conclude(system, work, answer, OwnSignal, None)
       }
     }
+  }
+}
+
+/// What became of the work that delivers or performs `line`, by what its
+/// turn did.
+fn concluded(
+  system: System(origin),
+  work: Work,
+  line: LineId,
+  now: Timestamp,
+  ran: Result(#(turn.Run(Nil, String), Input), Done),
+) -> Done {
+  case ran {
+    Error(done) -> done
+    Ok(#(turn.Moot, _)) -> Stale
+    Ok(#(turn.Ran(answer, True), input)) ->
+      conclude(system, work, answer, input, None)
+    Ok(#(turn.Ran(answer, False), input)) ->
+      conclude(system, work, answer, input, Some(line))
+    // No turn read whether the line is still offered: read it now.
+    Ok(#(turn.Unturned(answer), input)) ->
+      case system.backend.offered(runs_in(work), line, now) {
+        Error(failure) -> store_failed(failure)
+        Ok(False) -> Stale
+        Ok(True) -> conclude(system, work, answer, input, Some(line))
+      }
   }
 }
 
@@ -2042,18 +2047,10 @@ fn too_deep(
   otherwise: fn() -> Done,
 ) -> Done {
   use <- bool.lazy_guard(stored.depth <= system.options.deepest, otherwise)
-  case system.backend.offered(reader_of(work), stored.id, now) {
+  case system.backend.offered(runs_in(work), stored.id, now) {
     Error(failure) -> store_failed(failure)
     Ok(False) -> Stale
     Ok(True) -> park(system, work, work.TooDeep(stored.depth))
-  }
-}
-
-/// The line a piece of work delivers, if it delivers one.
-fn line_of(work: Work) -> LineId {
-  case work {
-    Deliver(_, line) | work.Call(line) -> line
-    Fire(timer) -> work.LineId(of: timer.of, partition: timer.partition, seq: 0)
   }
 }
 
@@ -2182,15 +2179,29 @@ fn unstored(reason: String) -> Done {
   StoreFailed(StoreError(reason))
 }
 
-/// Where a line owed an answer is answered: an ask's receiver and the
-/// partition it addressed; a call's, the partition that called, which
-/// stores the world's result.
-fn receiver(line: backend.Stored) -> Result(#(Name, Partition), Nil) {
+/// Who answers a line owed an answer: the context and the partition whose
+/// turn writes the answer, and the id it is written under. An ask's
+/// receiver, in the partition the ask addressed, under the ask's
+/// delivery; a call's, the partition that called, which stores the world's
+/// result under the call's own id.
+type Answerer {
+  Answerer(context: Name, partition: Partition, id: Id)
+}
+
+fn answerer(line: backend.Stored) -> Result(Answerer, Nil) {
   case line.message {
-    backend.Ask(to:, partition:, ..) -> Ok(#(to, partition))
-    backend.Call(..) -> Ok(#(line.id.of, line.id.partition))
+    backend.Ask(to:, partition:, ..) ->
+      Ok(Answerer(to, partition, delivery_id(to, line.id, partition)))
+    backend.Call(..) ->
+      Ok(Answerer(line.id.of, line.id.partition, call_id(line.id)))
     _ -> Error(Nil)
   }
+}
+
+/// The id of a call: the id its performer is given, and its result is
+/// stored under.
+fn call_id(call: LineId) -> Id {
+  contract.call_id(of: call.of, partition: call.partition, seq: call.seq)
 }
 
 fn member(system: System(origin), name: Name) -> Result(Member, Nil) {
@@ -2283,25 +2294,18 @@ fn disposition(
 }
 
 /// Act on an answer to a piece of work: settle it, or record that it is
-/// to be tried again or parked. `passed`: its turn's commit already
-/// settled it (a delivery's place moved, a timer's instance spent); a line
-/// settled with no turn of its own, as a fact its reader ignores, moves its
-/// reader's place here.
+/// to be tried again or parked. `unpassed`: the line its turn's commit
+/// left in place, if any; with no line, its commit already settled it (a
+/// delivery's place moved, a timer's instance spent). A line settled with
+/// no commit of its own, as a fact its reader ignores, moves its reader's
+/// place here.
 fn conclude(
   system: System(origin),
   work: Work,
   answer: Answer(Nil, String),
   input: Input,
-  passed: Bool,
+  unpassed: Option(LineId),
 ) -> Done {
-  // Only work that does not settle reads what was recorded of its tries.
-  let tried = fn(then: fn(Track) -> Done) {
-    case system.backend.track(work) {
-      Error(failure) -> store_failed(failure)
-      Ok(track) ->
-        then(option.unwrap(track, Track(0, 0, None, None, work.Open)))
-    }
-  }
   let disposition = fn(counted) {
     disposition(
       answer,
@@ -2310,16 +2314,17 @@ fn conclude(
       max_attempts: system.options.max_attempts,
     )
   }
-  case disposition(0), passed {
-    Settle, True -> Settled
-    Settle, False ->
-      case system.backend.advance(reader_of(work), line_of(work)) {
+  case disposition(0), unpassed {
+    Settle, None -> Settled
+    Settle, Some(line) ->
+      case system.backend.advance(runs_in(work), line) {
         Ok(True) -> Settled
         Ok(False) -> Stale
         Error(failure) -> store_failed(failure)
       }
+    // Only work that does not settle reads what was recorded of its tries.
     _, _ -> {
-      use before <- tried
+      use before <- tried(system, work)
       case disposition(before.counted) {
         Settle -> Settled
         Again(why, counted) -> {
@@ -2342,26 +2347,18 @@ fn conclude(
   }
 }
 
-/// The context whose place or timer a piece of work moves.
-fn reader_of(work: Work) -> Name {
-  case work {
-    Deliver(reader, _) -> reader
-    work.Call(call) -> call.of
-    Fire(timer) -> timer.of
+/// What is recorded of the tries of a piece of work, or that it was never
+/// tried.
+fn tried(system: System(origin), work: Work, then: fn(Track) -> Done) -> Done {
+  case system.backend.track(work) {
+    Error(failure) -> store_failed(failure)
+    Ok(track) -> then(option.unwrap(track, work.untried))
   }
 }
 
 fn park(system: System(origin), work: Work, why: Why(String)) -> Done {
-  case system.backend.track(work) {
-    Error(failure) -> store_failed(failure)
-    Ok(track) ->
-      park_after(
-        system,
-        work,
-        option.unwrap(track, Track(0, 0, None, None, work.Open)),
-        why,
-      )
-  }
+  use before <- tried(system, work)
+  park_after(system, work, before, why)
 }
 
 fn park_after(
@@ -2461,7 +2458,6 @@ fn set_aside(
   |> result.map_error(store_error)
 }
 
-/// Whether a piece of work belongs to one of this system's contexts.
 /// The work parked whose turn runs in the context of `ctx`, in the order it
 /// was parked, its refusal read as the context's own type: what a person
 /// sees on a screen.
@@ -2517,6 +2513,7 @@ fn runs_in(work: Work) -> Name {
   }
 }
 
+/// Whether a piece of work belongs to one of this system's contexts.
 fn is_of(system: System(origin), work: Work) -> Bool {
   result.is_ok(member(system, runs_in(work)))
 }
@@ -2525,7 +2522,7 @@ fn is_of(system: System(origin), work: Work) -> Bool {
 /// offered again at once.
 pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
-  system.backend.keep_track(work, Track(0, 0, None, track.last, work.Open))
+  system.backend.keep_track(work, Track(..work.untried, last: track.last))
   |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
 }
 
@@ -2548,13 +2545,13 @@ pub fn skip(
       case system.backend.line(line) {
         Error(failure) -> Error(unrecorded(failure))
         Ok(Some(stored)) ->
-          case receiver(stored) {
-            Ok(#(_, partition)) ->
+          case answerer(stored) {
+            Ok(answering) ->
               Ok(
                 Some(backend.Owed(
-                  partition:,
+                  partition: answering.partition,
                   line: backend.Line(
-                    cause: delivery_id(reader_of(work), line, partition),
+                    cause: answering.id,
                     message: backend.Answer(
                       ask: line,
                       came: contract.PassedOver(by:, because:),
@@ -2634,8 +2631,8 @@ pub fn unrouted(system: System(origin)) -> Result(List(Unrouted), StoreError) {
 /// were performed. Each piece is performed at most once per call: work
 /// that is tried again later waits for the backend's clock, which does not
 /// move inside a call unless something else moves it. So `settle` ends
-/// once the work the rules cause is finite: a cycle of facts is refused at
-/// start, but rules that tell each other forever are not detected.
+/// once the work the rules cause is finite: a chain that does not wait for
+/// the clock parks at the system's `deepest`.
 ///
 /// If the store does not answer which work is pending, `settle` stops and
 /// says so; the work performed before stays performed.
@@ -2986,16 +2983,7 @@ fn reader_checks(
       use track <- result.map(
         system.backend.track(work) |> result.map_error(store_error),
       )
-      case track {
-        Some(Track(status: work.Skipped(..), ..)) -> #(
-          [SkipNotPassed(work)],
-          [],
-        )
-        Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
-          if tries > 0
-        -> #([], [TryingWork(work, last, tries, retry_at)])
-        _ -> #([], [])
-      }
+      still_waiting(work, track)
     }),
   )
   use passed <- result.map(
@@ -3040,21 +3028,32 @@ fn call_checks(
           system.backend.recorded(
             member.name,
             line.id.partition,
-            delivery_id(member.name, line.id, line.id.partition),
+            call_id(line.id),
           )
         {
           Error(failure) -> Error(store_error(failure))
           Ok(Some(_)) -> Ok(#([], []))
           Ok(None) -> Ok(#([lost], []))
         }
-      Ok(_), Some(Track(status: work.Skipped(..), ..)) ->
-        Ok(#([SkipNotPassed(work)], []))
-      Ok(_), Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
-        if tries > 0
-      -> Ok(#([], [TryingWork(work, last, tries, retry_at)]))
-      Ok(_), _ -> Ok(#([], []))
+      Ok(_), _ -> Ok(still_waiting(work, track))
     }
   })
+}
+
+/// What the track of work still waiting at its place, timer or row says:
+/// a skip that did not pass it, or that it is being tried again.
+fn still_waiting(
+  work: Work,
+  track: Option(Track),
+) -> #(List(Violation), List(TryingWork)) {
+  case track {
+    Some(Track(status: work.Skipped(..), ..)) -> #([SkipNotPassed(work)], [])
+    Some(Track(status: work.Open, tries:, last:, retry_at:, ..)) if tries > 0 -> #(
+      [],
+      [TryingWork(work, last, tries, retry_at)],
+    )
+    _ -> #([], [])
+  }
 }
 
 /// The violation, if any, of a line `reader` passed: none when its
@@ -3163,10 +3162,8 @@ fn ask_checks(
   // An ask is delivered once its receiver decided it, a call once its
   // result was stored, or a person passed either over, which answers it as
   // well; and, decided, its answer may be owed.
-  let delivered = fn(to: Name, partition: Partition, ask: LineId) {
-    case
-      system.backend.recorded(to, partition, delivery_id(to, ask, partition))
-    {
+  let delivered = fn(by: Answerer, ask: LineId) {
+    case system.backend.recorded(by.context, by.partition, by.id) {
       Error(failure) -> Error(store_error(failure))
       Ok(Some(backend.Record(outcome: backend.WasOwed, ..))) -> Ok(Owing)
       Ok(Some(_)) -> Ok(Delivered)
@@ -3174,7 +3171,7 @@ fn ask_checks(
         case dict.get(by_id, ask) {
           Ok(backend.Stored(message: backend.Call(..), ..)) ->
             skipped(work.Call(ask))
-          _ -> skipped(Deliver(to, ask))
+          _ -> skipped(Deliver(by.context, ask))
         }
         |> result.map(fn(was) {
           case was {
@@ -3194,17 +3191,14 @@ fn ask_checks(
     }
   }
   list.try_map(lines, fn(line) {
-    case line.message, receiver(line) {
+    case line.message, answerer(line) {
       backend.Answer(ask:, ..), _ -> {
-        let writer = line.id.of
-        let here = line.id.partition
-        case dict.get(by_id, ask) |> result.try(receiver) {
-          Ok(by) if by == #(writer, here) -> {
-            use was <- result.try(delivered(writer, here, ask))
-            case
-              was != NotDelivered
-              && line.cause == delivery_id(writer, ask, here)
-            {
+        case dict.get(by_id, ask) |> result.try(answerer) {
+          Ok(by)
+            if by.context == line.id.of && by.partition == line.id.partition
+          -> {
+            use was <- result.try(delivered(by, ask))
+            case was != NotDelivered && line.cause == by.id {
               True -> Ok([])
               False -> unless_skipped(line.id, ask)
             }
@@ -3212,11 +3206,11 @@ fn ask_checks(
           _ -> unless_skipped(line.id, ask)
         }
       }
-      _, Ok(#(to, partition)) ->
-        case list.contains(names, to) {
+      _, Ok(by) ->
+        case list.contains(names, by.context) {
           False -> Ok([])
           True -> {
-            use was <- result.map(delivered(to, partition, line.id))
+            use was <- result.map(delivered(by, line.id))
             case was, dict.get(answers, line.id) {
               NotDelivered, _ | Owing, Error(Nil) | Delivered, Ok([_]) -> []
               Owing, Ok(early) -> [AnsweredWhileOwed(line.id, early)]
@@ -3264,20 +3258,10 @@ fn timer_checks(
         use track <- result.map(
           system.backend.track(work) |> result.map_error(store_error),
         )
-        let trying = case track {
-          Some(Track(status: work.Open, tries:, last:, retry_at:, ..))
-            if tries > 0
-          -> [TryingWork(work, last, tries, retry_at)]
-          _ -> []
-        }
-        case track {
-          Some(Track(status: work.Parked(..), ..)) -> #([], [])
-          Some(Track(status: work.Skipped(..), ..)) -> #(
-            [SkipNotPassed(work)],
-            [],
-          )
-          _ if late -> #([TimerOverdue(id, timer.due)], trying)
-          _ -> #([], trying)
+        case track, still_waiting(work, track) {
+          Some(Track(status: work.Parked(..), ..)), _ -> #([], [])
+          _, #([], trying) if late -> #([TimerOverdue(id, timer.due)], trying)
+          _, waiting -> waiting
         }
       }
       backend.Fired -> {

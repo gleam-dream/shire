@@ -59,7 +59,7 @@ pub fn storage_conforms(
   let whole = fn(after, expected) {
     let loaded =
       backend.query(context, partition, fn(native) {
-        let turn = storage.open(context:, partition:, native:, writable: False)
+        let turn = storage.open(partition:, native:)
         to_dynamic(storage.load(turn, storage.Whole))
       })
       |> result.map(fn(read) { from_dynamic(read.0) })
@@ -112,13 +112,7 @@ fn one(
     )
   let ran =
     backend.turn(context, partition, entry, fn(session) {
-      let turn =
-        storage.open(
-          context:,
-          partition:,
-          native: session.native,
-          writable: True,
-        )
+      let turn = storage.open(partition:, native: session.native)
       let #(ending, outcome) = case storage.load(turn, storage.For(command)) {
         Error(error) -> #(Rollback, Error(LoadBroke(at:, error:)))
         Ok(loaded) -> {

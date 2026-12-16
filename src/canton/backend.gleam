@@ -308,13 +308,13 @@ pub type Backend {
     /// Postgres: `SELECT ... FROM tracks WHERE status <> 'open' ORDER BY
     /// recorded_at`.
     set_aside: fn() -> Result(List(#(Work, Track)), Failure),
-    /// Every line of `source` that none of the contexts `readers` reads
-    /// and that is addressed to a context (`unread_by`), whatever any
-    /// place: in the order of the partitions' keys and then of the lines.
+    /// Every line of `source` that is addressed to a context none of the
+    /// contexts `readers` is (`unread_by`), whatever any place: in the
+    /// order of the partitions' keys and then of the lines.
     ///
-    /// Postgres: `SELECT ... FROM outbox WHERE context = $1 AND kind IN
-    /// ('tell', 'ask', 'answer', 'call') AND (addressee IS NULL OR NOT
-    /// addressee = ANY($2)) ORDER BY partition, seq`.
+    /// Postgres: `SELECT ... FROM outbox WHERE kind IN ('tell', 'ask',
+    /// 'answer') AND NOT (addressee = ANY($1))`, ordered by partition and
+    /// line.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
     /// What each partition of `context` that a committed turn wrote (or
     /// only the partition given) holds outside its storage: its lines, in

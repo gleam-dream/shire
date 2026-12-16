@@ -643,31 +643,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                     backend.settled_line(one) |> option.to_result(Nil)
                   }),
                 )
-              let #(stored, written) =
-                list.fold(
-                  rooted,
-                  #(before.lines, before.written),
-                  fn(acc, rooted) {
-                    let #(line, root) = rooted
-                    let seq = acc.1 + 1
-                    let id = LineId(of: key.0, partition: key.1, seq:)
-                    #(
-                      [
-                        Stored(
-                          id:,
-                          cause: line.cause,
-                          root:,
-                          message: line.message,
-                          tx: stamp,
-                          at: record.at,
-                          depth: line.depth,
-                        ),
-                        ..acc.0
-                      ],
-                      seq,
-                    )
-                  },
-                )
+              let Kept(lines: stored, written:, ..) =
+                append(before, key, rooted, stamp, record.at)
               let recorded =
                 list.fold(
                   settled,
@@ -1314,27 +1291,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let state = case owing, owed {
         Some(reader), Some(backend.Owed(partition:, line:, root:, at:)) -> {
           let key = #(reader, partition)
-          let before = kept(state, key)
-          let seq = before.written + 1
           let stamp = state.stamp + 1
-          let id = LineId(of: reader, partition:, seq:)
-          let after =
-            Kept(
-              ..before,
-              lines: [
-                Stored(
-                  id:,
-                  cause: line.cause,
-                  root:,
-                  message: line.message,
-                  tx: stamp,
-                  at:,
-                  depth: line.depth,
-                ),
-                ..before.lines
-              ],
-              written: seq,
-            )
+          let after = append(kept(state, key), key, [#(line, root)], stamp, at)
           State(..state, kept: dict.insert(state.kept, key, after), stamp:)
         }
         _, _ -> state
@@ -1650,17 +1608,13 @@ fn move_place(state: State, reader: Name, line: LineId) -> State {
   State(..state, places:)
 }
 
-/// Set how a piece of work is scheduled: on its place while its line is
-/// the head there, or on its timer while the instance is armed.
 /// The state with the schedule of `work` set to `schedule`, if the work
-/// still waits at its place: its reader's place is at its line, or its
-/// timer is armed as that instance.
+/// still waits at its place: its reader's place is at its line, its timer
+/// is armed as that instance, or its call is not done.
 fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   let on_place = fn(reader: Name, line: LineId) {
     let key = #(reader, line.of, line.partition)
     case dict.get(state.places, key) {
-      // A call begun stays begun: what is recorded of its tries does not
-      // offer it to anyone before its patience lapses.
       Ok(Place(head: Some(head), ..) as place) if head == line.seq ->
         Ok(
           State(
@@ -1759,22 +1713,44 @@ fn calls_of(state: State, context: Name) -> List(#(LineId, Calling)) {
 fn spend_timer(state: State, timer: TimerId) -> State {
   let key = #(timer.of, timer.partition)
   let before = kept(state, key)
-  case dict.get(before.timers, timer.signal) {
-    Ok(row) if row.status == Armed && row.generation == timer.generation -> {
-      let timers =
-        dict.insert(before.timers, timer.signal, Timer(..row, status: Fired))
-      State(
-        ..state,
-        kept: dict.insert(state.kept, key, Kept(..before, timers:)),
-        schedules: dict.delete(state.schedules, #(
-          timer.of,
-          timer.partition,
-          timer.signal,
-        )),
-      )
-    }
-    _ -> state
-  }
+  let #(timers, schedules) =
+    spend(before.timers, state.schedules, key, timer.signal, timer.generation)
+  State(
+    ..state,
+    kept: dict.insert(state.kept, key, Kept(..before, timers:)),
+    schedules:,
+  )
+}
+
+/// The lines given, each with its root, written after the partition's
+/// last, in one commit `tx` at `at`.
+fn append(
+  before: Kept,
+  key: Key,
+  rooted: List(#(Line, work.Root)),
+  tx: Int,
+  at: Timestamp,
+) -> Kept {
+  list.fold(rooted, before, fn(kept, rooted) {
+    let #(line, root) = rooted
+    let seq = kept.written + 1
+    Kept(
+      ..kept,
+      lines: [
+        Stored(
+          id: LineId(of: key.0, partition: key.1, seq:),
+          cause: line.cause,
+          root:,
+          message: line.message,
+          tx:,
+          at:,
+          depth: line.depth,
+        ),
+        ..kept.lines
+      ],
+      written: seq,
+    )
+  })
 }
 
 fn record_track(state: State, work: Work, track: Track) -> State {
@@ -1846,13 +1822,25 @@ fn change_timer(
         Error(Nil) -> #(timers, schedules)
       }
     backend.Spend(signal, generation) ->
-      case dict.get(timers, signal) {
-        Ok(timer) if timer.status == Armed && timer.generation == generation -> #(
-          dict.insert(timers, signal, Timer(..timer, status: Fired)),
-          dict.delete(schedules, #(key.0, key.1, signal)),
-        )
-        _ -> #(timers, schedules)
-      }
+      spend(timers, schedules, key, signal, generation)
+  }
+}
+
+/// The instance `generation` of the timer of `signal` spent, if it is
+/// still the armed one.
+fn spend(
+  timers: Dict(String, Timer),
+  schedules: Dict(#(Name, Partition, String), Schedule),
+  key: Key,
+  signal: String,
+  generation: Int,
+) -> #(Dict(String, Timer), Dict(#(Name, Partition, String), Schedule)) {
+  case dict.get(timers, signal) {
+    Ok(timer) if timer.status == Armed && timer.generation == generation -> #(
+      dict.insert(timers, signal, Timer(..timer, status: Fired)),
+      dict.delete(schedules, #(key.0, key.1, signal)),
+    )
+    _ -> #(timers, schedules)
   }
 }
 

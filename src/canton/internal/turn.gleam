@@ -501,7 +501,7 @@ fn decided(
         Ok(Ok(_)) -> answered_before(rules, record.outcome)
       }
     Ok(None) -> {
-      let turn = writable(rules, partition, session)
+      let turn = storage.open(partition:, native: session.native)
       let record = fn(outcome) {
         Record(id:, command: body, outcome:, source:, at: now)
       }
@@ -652,7 +652,7 @@ fn reacted(
     // Recorded by a turn of what it came of: this signal's, applied.
     Ok(Some(_)) -> #(backend.Seen, Applied(Nil))
     Ok(None) -> {
-      let turn = writable(rules, partition, session)
+      let turn = storage.open(partition:, native: session.native)
       let reaction = {
         use state <- result.try(load(rules, turn, Whole))
         rescue(fn() { rules.react(state, now, signal) })
@@ -699,20 +699,6 @@ fn reacted(
       }
     }
   }
-}
-
-/// The turn's storage handle on its partition.
-fn writable(
-  rules: Rules(state, command, signal, answer, refusal),
-  partition: Partition,
-  session: Session,
-) -> Turn {
-  storage.open(
-    context: rules.name,
-    partition:,
-    native: session.native,
-    writable: True,
-  )
 }
 
 /// What a turn writes beside its record: its lines and timer changes, the
@@ -1033,8 +1019,7 @@ pub fn read(
 ) -> Result(#(state, backend.Standing), LoadError) {
   let read =
     backend.query(rules.name, partition, fn(native) {
-      let turn =
-        storage.open(context: rules.name, partition:, native:, writable: False)
+      let turn = storage.open(partition:, native:)
       to_dynamic(case rescue(fn() { rules.load(turn, Whole) }) {
         Ok(loaded) -> loaded
         Error(reason) -> Error(LoadFailed("the load crashed: " <> reason))

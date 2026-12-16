@@ -1,11 +1,11 @@
 //// The work a started system performs, as data: delivering an outbox line
-//// to whoever reads it, and firing a timer. Every value here compares with
+//// to whoever reads it, firing a timer, and performing an outside call. Every value here compares with
 //// `==`, so a caller can pick any piece of work, keep it, and perform it
 //// again later. Also what is recorded of the tries of each piece of work.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition}
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 import gleam/time/timestamp.{type Timestamp}
 
 /// Where a direct command is recorded: in `partition` of the context `of`,
@@ -90,6 +90,10 @@ pub type Track {
     status: Status,
   )
 }
+
+/// The track of work never tried.
+pub const untried =
+  Track(tries: 0, counted: 0, retry_at: None, last: None, status: Open)
 
 /// Whether a piece of work is offered.
 pub type Status {

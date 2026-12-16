@@ -156,8 +156,8 @@ calls).
 - The library's tables carry a version. A start refuses tables at another
   version; apply the migrations of the new release (`postgres.migrations`)
   with your migration tool before the new copies start. A version with no
-  step from the one installed (version 5, from any before it) is installed
-  in a drained store.
+  step from the one installed (the current one has none from any earlier
+  version) is installed in a drained store.
 
 ## Retention
 

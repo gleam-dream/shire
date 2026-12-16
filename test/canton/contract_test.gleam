@@ -100,6 +100,11 @@ pub fn an_id_is_read_back_from_its_key_test() {
       signal: "remind|t1",
       generation: 2,
     ),
+    contract.call_id(
+      of: contract.name("tabs"),
+      partition: contract.partition("t:1"),
+      seq: 4,
+    ),
   ]
   list.each(ids, fn(id) {
     assert contract.id_from_key(contract.id_key(id)) == Ok(id)
