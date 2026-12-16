@@ -16,6 +16,7 @@ import gleam/time/timestamp
 import support/counter
 import support/gate
 import support/holds
+import support/ledger
 import support/notices
 import support/orders
 import support/origin.{type Origin}
@@ -348,4 +349,34 @@ pub fn a_storage_of_another_backend_does_not_start_test() {
         started_on:,
       ),
     ]
+}
+
+/// A plan built again, with a storage made anew, for a context of the same
+/// name on the same backend, reads the state that context left there: the
+/// state of a context lives with the backend, not with one storage value.
+pub fn a_plan_built_again_reads_what_its_context_left_on_the_backend_test() {
+  use rig <- rig.each()
+  let on = backend(rig)
+  let build = fn() {
+    let #(plan, tabs) =
+      system.plan(origins: origin.codec())
+      |> system.add(tabs.definition("tabs", tab_store(rig)))
+    let plan = ledger.joins(plan, rig.storage(rig, []))
+    let assert Ok(started) = system.start(plan, on:)
+    let assert Ok(tabs) = system.get(started, tabs)
+    tabs
+  }
+  let first = build()
+  assert system.send(first, contract.id("o"), origin.a_test(), tabs.Open("t1"))
+    == canton.Applied(Nil)
+  assert system.send(
+      first,
+      contract.id("a"),
+      origin.a_test(),
+      tabs.Add("t1", 7),
+    )
+    == canton.Applied(Nil)
+  let again = build()
+  assert system.read(again, contract.partition("t1"))
+    == Ok(tabs.Tab(open: True, total: 7))
 }

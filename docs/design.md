@@ -171,9 +171,11 @@ pub opaque type Turn
 storage owns it, and nothing else is given one. A storage holds no rules:
 `save` is given the state the changes lead to, folded once with the
 context's own `evolve`, so no second decider can disagree with it.
-`canton/memory.storage(initial)` holds states as values;
+`canton/memory.storage(initial)` holds states as values in the memory
+backend, under the context's name and the partition;
 `canton/postgres.document(codec:, initial:)` keeps a partition's state as
-one row. A storage runs on one kind of backend (`runs_on`); a system on
+one row. Either way the state is the backend's: a plan built again, with
+its storage made anew, reads what its contexts left there. A storage runs on one kind of backend (`runs_on`); a system on
 another kind does not start.
 
 `canton/testing.storage_conforms(storage:, decider:, initial:, commands:,

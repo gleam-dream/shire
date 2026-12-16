@@ -196,11 +196,13 @@ pub const kind = "memory"
 /// turn's changes lead to. Only a memory backend's turns can load or save
 /// it.
 ///
-/// Each call makes a store of its own: two systems on one backend share a
-/// context's state only when they share this storage, as two systems
-/// started from one plan do.
+/// The state is the backend's, kept under the context's name and the
+/// partition, as a Postgres storage keeps it in the context's tables: every
+/// system on one backend, from one plan or from a plan built again, reads
+/// what a context of that name saved there. A context's state has one type:
+/// two contexts of one name on one backend with states of different types
+/// are a defect of the caller.
 pub fn storage(initial: state) -> Storage(state, command, change) {
-  let slot = unique()
   Storage(
     runs_on: kind,
     load: fn(turn, _need) {
@@ -208,9 +210,7 @@ pub fn storage(initial: state) -> Storage(state, command, change) {
         memory_turn(storage.native(turn))
         |> result.replace_error(LoadFailed("not a memory backend's turn")),
       )
-      case
-        process.call_forever(keeper, Value(#(context, partition), slot, tx, _))
-      {
+      case process.call_forever(keeper, Value(#(context, partition), tx, _)) {
         Some(value) -> Ok(from_dynamic(value))
         None -> Ok(initial)
       }
@@ -226,7 +226,6 @@ pub fn storage(initial: state) -> Storage(state, command, change) {
           process.call_forever(keeper, Stage(
             #(context, partition),
             tx,
-            slot,
             to_dynamic(changed.after),
             _,
           ))
@@ -338,7 +337,8 @@ type Kept {
     /// How many lines were written.
     written: Int,
     timers: Dict(String, Timer),
-    values: Dict(Int, Dynamic),
+    /// The state its storage saved, if it saved one.
+    value: Option(Dynamic),
   )
 }
 
@@ -348,7 +348,7 @@ fn empty() -> Kept {
     lines: [],
     written: 0,
     timers: dict.new(),
-    values: dict.new(),
+    value: None,
   )
 }
 
@@ -383,13 +383,13 @@ fn free() -> Schedule {
   Schedule(wait: None, parked: False, holder: None, lease: None, begun: None)
 }
 
-/// Who holds a partition, its transaction's staged values, and who waits
+/// Who holds a partition, its transaction's staged value, and who waits
 /// for it, in the order they asked.
 type Held {
   Held(
     tx: Int,
     monitor: Monitor,
-    staged: Dict(Int, Dynamic),
+    staged: Option(Dynamic),
     waiting: List(#(Pid, Guard, Subject(Result(Int, Nil)))),
   )
 }
@@ -418,14 +418,8 @@ type State {
 type Message {
   Begin(key: Key, guard: Guard, holder: Pid, reply: Subject(Result(Int, Nil)))
   Recorded(key: Key, id: Id, reply: Subject(Option(Record)))
-  Value(key: Key, slot: Int, tx: Option(Int), reply: Subject(Option(Dynamic)))
-  Stage(
-    key: Key,
-    tx: Int,
-    slot: Int,
-    value: Dynamic,
-    reply: Subject(Result(Nil, Nil)),
-  )
+  Value(key: Key, tx: Option(Int), reply: Subject(Option(Dynamic)))
+  Stage(key: Key, tx: Int, value: Dynamic, reply: Subject(Result(Nil, Nil)))
   End(
     key: Key,
     tx: Int,
@@ -556,24 +550,20 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       )
       actor.continue(state)
     }
-    Value(key, slot, tx, reply) -> {
+    Value(key, tx, reply) -> {
       let staged = case tx, dict.get(state.held, key) {
-        Some(tx), Ok(held) if held.tx == tx -> dict.get(held.staged, slot)
-        _, _ -> Error(Nil)
+        Some(tx), Ok(held) if held.tx == tx -> held.staged
+        _, _ -> None
       }
-      let value = case staged {
-        Ok(value) -> Ok(value)
-        Error(Nil) -> dict.get(kept(state, key).values, slot)
-      }
-      process.send(reply, option.from_result(value))
+      process.send(reply, option.or(staged, kept(state, key).value))
       actor.continue(state)
     }
-    Stage(key, tx, slot, value, reply) ->
+    Stage(key, tx, value, reply) ->
       case dict.get(state.held, key) {
         Ok(held) if held.tx == tx -> {
           process.send(reply, Ok(Nil))
-          let staged = dict.insert(held.staged, slot, value)
-          let held = dict.insert(state.held, key, Held(..held, staged:))
+          let held =
+            dict.insert(state.held, key, Held(..held, staged: Some(value)))
           actor.continue(State(..state, held:))
         }
         _ -> {
@@ -622,7 +612,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
                   lines: stored,
                   written:,
                   timers: timers_after,
-                  values: dict.merge(before.values, held.staged),
+                  value: option.or(held.staged, before.value),
                 )
               State(
                 ..state,
@@ -1571,7 +1561,7 @@ fn grant(
           let monitor = process.monitor(holder)
           let tx = state.next_tx
           process.send(reply, Ok(tx))
-          let held = Held(tx:, monitor:, staged: dict.new(), waiting: rest)
+          let held = Held(tx:, monitor:, staged: None, waiting: rest)
           State(
             ..state,
             held: dict.insert(state.held, key, held),
@@ -1587,17 +1577,13 @@ fn grant(
 @external(erlang, "canton_ffi", "identity")
 fn to_dynamic(value: a) -> Dynamic
 
-/// Read back a value this module stored under the slot of the storage
-/// that reads it: the slot is unique to one storage, so the type is the
-/// one it was stored as.
+/// Read back a state this module stored for a context: a context's state
+/// has one type, so the type is the one it was stored as.
 @external(erlang, "canton_ffi", "identity")
 fn from_dynamic(value: Dynamic) -> a
 
 @external(erlang, "canton_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
-
-@external(erlang, "canton_ffi", "unique")
-fn unique() -> Int
 
 @external(erlang, "canton_ffi", "new_cell")
 fn new_cell(value: Int) -> Cell
