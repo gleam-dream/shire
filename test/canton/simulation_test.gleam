@@ -24,7 +24,7 @@ import gleam/dict
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -53,11 +53,11 @@ const budget = 4000
 
 fn options() -> system.Options {
   system.Options(
+    ..system.defaults(),
     max_attempts: 3,
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
     claim: duration.seconds(30),
-    on_commit: None,
   )
 }
 

@@ -234,11 +234,11 @@ pub fn options_out_of_range_are_refused_test() {
   use rig <- rig.each()
   let options =
     Options(
+      ..system.defaults(),
       max_attempts: 0,
       pause: duration.seconds(0),
       longest_pause: duration.seconds(-1),
       claim: duration.seconds(0),
-      on_commit: None,
     )
   assert system.start_with(
       system.plan(origins: origin.codec()),

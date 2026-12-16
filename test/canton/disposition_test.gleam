@@ -18,7 +18,6 @@ import canton/work.{type Work, Deliver, Fire, LineId, TimerId}
 import gleam/dynamic
 import gleam/int
 import gleam/list
-import gleam/option
 import gleam/time/duration
 import gleam/time/timestamp
 import support/counter
@@ -141,11 +140,11 @@ type World {
 
 fn options(max_attempts: Int) -> system.Options {
   system.Options(
+    ..system.defaults(),
     max_attempts:,
     pause: duration.seconds(1),
     longest_pause: duration.seconds(8),
     claim: duration.seconds(30),
-    on_commit: option.None,
   )
 }
 

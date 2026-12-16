@@ -37,11 +37,15 @@ are in [design.md](design.md).
   default), because work written by another copy does not wake it.
   `driver.nudge` brings a look forward. To run a copy's own new work at
   once, make a `process.Name` first, give it to the driver's options
-  (`name`), and pass the system
-  `on_commit: Some(fn(_, _) { driver.nudge(process.named_subject(name)) })`.
-  A nudge to a driver that does not run (not started yet, stopped, or
-  restarting under its supervisor) is dropped, never a crash of the
-  committing process.
+  (`name`), and call `driver.nudge(process.named_subject(name))` after
+  sending. A nudge to a driver that does not run (not started yet,
+  stopped, or restarting under its supervisor) is dropped, never a crash
+  of the sender; `driver.status` is then an error and `driver.stop` does
+  nothing.
+- Telemetry is one function given in the system's options (`observe`):
+  each direct command's turn (`Sent`) and each piece of work performed
+  (`Performed`), with how long it took by the backend's clock and what
+  came of it. A crash in it is dropped, and it must return at once.
 - On Postgres, keep each pool's checkout limit above the lock budget, and
   do not set `transaction_timeout` or `idle_in_transaction_session_timeout`
   on its connections. The pool library keeps a connection the server

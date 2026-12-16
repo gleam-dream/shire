@@ -140,11 +140,11 @@ pub const hold_minutes = 30
 
 pub fn options() -> system.Options {
   system.Options(
+    ..system.defaults(),
     max_attempts: 3,
     pause: duration.seconds(1),
     longest_pause: duration.seconds(30),
     claim: duration.seconds(1),
-    on_commit: None,
   )
 }
 

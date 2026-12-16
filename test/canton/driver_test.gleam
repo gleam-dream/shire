@@ -245,45 +245,7 @@ fn backoffs(asked: Subject(Asked), n: Int) -> #(List(Int), Asked) {
   }
 }
 
-// The lossy notice of a commit.
-
-pub fn a_commit_is_noticed_after_it_commits_and_a_failing_notice_changes_nothing_test() {
-  use rig <- rig.each()
-  let noticed = process.new_subject()
-  let #(plan, tabs) =
-    system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
-  let options =
-    system.Options(
-      ..system.defaults(),
-      on_commit: Some(fn(context, partition) {
-        process.send(noticed, #(
-          contract.name_text(context),
-          contract.partition_text(partition),
-        ))
-        panic as "a notice that fails"
-      }),
-    )
-  let assert Ok(started) =
-    system.start_with(
-      plan,
-      on: rig.backend(rig, memory.clock(at: t0())),
-      options:,
-    )
-  let assert Ok(tabs) = system.get(started, tabs)
-  // The notice fails; the turn applied all the same.
-  assert system.send(tabs, contract.id("o"), origin.a_test(), tabs.Open("t1"))
-    == Applied(Nil)
-  assert process.receive(noticed, 1000) == Ok(#("tabs", "t1"))
-  // A command sent again is answered from its record: nothing commits,
-  // and nothing is noticed.
-  assert system.send(tabs, contract.id("o"), origin.a_test(), tabs.Open("t1"))
-    == Applied(Nil)
-  assert process.receive(noticed, 0) == Error(Nil)
-}
-
-pub fn a_named_driver_is_nudged_by_each_commit_test() {
+pub fn a_named_driver_is_nudged_by_whoever_sends_test() {
   use rig <- rig.each()
   let name = process.new_name("driver")
   let clock = memory.clock(at: t0())
@@ -296,15 +258,7 @@ pub fn a_named_driver_is_nudged_by_each_commit_test() {
       plan,
       counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
     )
-  let assert Ok(started) =
-    system.start_with(
-      plan,
-      on: rig.backend(rig, clock),
-      options: system.Options(
-        ..system.defaults(),
-        on_commit: Some(fn(_, _) { driver.nudge(process.named_subject(name)) }),
-      ),
-    )
+  let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
   let world =
     World(
       system: started,
@@ -327,9 +281,12 @@ pub fn a_named_driver_is_nudged_by_each_commit_test() {
     )
   let first = next_sleep(asked)
   assert first.milliseconds == 7_200_000
-  // Nobody wakes it but the commits: after each, it runs and sleeps.
+  // Nobody wakes it but whoever sends: after each nudge, it runs and
+  // sleeps.
   open(world)
+  driver.nudge(process.named_subject(name))
   add(world, "a1", 5)
+  driver.nudge(process.named_subject(name))
   assert sleeps_until(asked, fn() { seen(world) == [5] }, 10)
   driver.stop(running.data, 1000)
 }

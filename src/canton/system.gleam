@@ -42,7 +42,6 @@ import canton/work.{
 }
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -239,6 +238,7 @@ pub opaque type Context(state, command, signal, answer, refusal, origin) {
     backend: Backend,
     directory: turn.Directory,
     origins: Codec(origin),
+    observe: fn(Event) -> Nil,
   )
 }
 
@@ -261,26 +261,40 @@ pub type Options {
     /// held for its outside's patience instead, once begun, and is never
     /// performed twice. Longer than zero.
     claim: Duration,
-    /// Called with the context and the partition after a turn of this
-    /// copy commits, to say that something changed there: for example
-    /// `fn(_, _) { driver.nudge(driver) }`. Outside every guarantee: it is
-    /// called at most once per commit, never for another copy's, and not
-    /// when the commit's answer was lost; a failure in it is dropped. It
-    /// runs in the committing process, after the commit, and must return
-    /// at once.
-    on_commit: Option(fn(Name, Partition) -> Nil),
+    /// Given each `Event` as it happens: for telemetry only. It is given
+    /// values, never a handle on the store, after what it reports is over;
+    /// a crash in it is dropped, so it cannot change a turn. It runs in the
+    /// process that sent the command or performed the work, and must
+    /// return at once.
+    observe: fn(Event) -> Nil,
   )
 }
 
+/// Something that happened in a system, for telemetry. Durations are read
+/// on the backend's clock.
+pub type Event {
+  /// A direct command's turn: where it ran, how long it took, and what it
+  /// answered, its refusal as the context's codec writes it.
+  Sent(
+    context: Name,
+    partition: Partition,
+    took: Duration,
+    answer: Answer(Nil, String),
+  )
+  /// A piece of work performed: how long it took, and what became of it,
+  /// its parking included.
+  Performed(work: Work, took: Duration, done: Done)
+}
+
 /// The options `start` uses: 5 attempts, pauses from 1 second up to 5
-/// minutes, claims of 30 seconds.
+/// minutes, claims of 30 seconds, and nothing observed.
 pub fn defaults() -> Options {
   Options(
     max_attempts: 5,
     pause: duration.seconds(1),
     longest_pause: duration.minutes(5),
     claim: duration.seconds(30),
-    on_commit: None,
+    observe: fn(_) { Nil },
   )
 }
 
@@ -557,10 +571,6 @@ pub fn start_with(
       option_problems(options),
       backend_problems(backend, members),
     ])
-  let backend = case options.on_commit {
-    None -> backend
-    Some(notice) -> noticing(backend, notice)
-  }
   case found {
     [] ->
       Ok(System(
@@ -576,7 +586,6 @@ pub fn start_with(
   }
 }
 
-/// `inner`, telling `notice` of each turn of its that commits.
 /// The backend with every call that crashes answering as a store that
 /// does not answer; a turn that crashes outside its work, as one whose
 /// commit may or may not have been written.
@@ -628,29 +637,6 @@ fn down(
     Ok(answer) -> answer
     Error(reason) -> Error(backend.StoreDown("the store crashed: " <> reason))
   }
-}
-
-fn noticing(inner: Backend, notice: fn(Name, Partition) -> Nil) -> Backend {
-  backend.Backend(..inner, turn: fn(name, partition, entry, work) {
-    let ended = process.new_subject()
-    let turned =
-      inner.turn(name, partition, entry, fn(session) {
-        let #(ending, carried) = work(session)
-        case ending {
-          backend.Commit(..) -> process.send(ended, Nil)
-          _ -> Nil
-        }
-        #(ending, carried)
-      })
-    case turned, process.receive(ended, 0) {
-      Ok(_), Ok(Nil) -> {
-        let _ = rescue(fn() { notice(name, partition) })
-        Nil
-      }
-      _, _ -> Nil
-    }
-    turned
-  })
 }
 
 /// Each context whose storage runs on another kind of backend, and each
@@ -864,6 +850,7 @@ pub fn get(
         backend: system.backend,
         directory: directory(system.members),
         origins: system.origins,
+        observe: system.options.observe,
       ))
     False -> Error(NotOfThisSystem(handle.name))
   }
@@ -880,7 +867,8 @@ pub fn send(
   origin: origin,
   command: command,
 ) -> Answer(answer, refusal) {
-  case rescue(fn() { ctx.origins.encode(origin) }) {
+  let began = ctx.backend.now()
+  let answer = case rescue(fn() { ctx.origins.encode(origin) }) {
     Error(reason) -> NotWritten(Crashed(reason))
     Ok(origin) ->
       case
@@ -899,6 +887,22 @@ pub fn send(
         turn.Moot -> NotWritten(Busy)
       }
   }
+  observed(ctx.observe, fn() {
+    Sent(
+      context: ctx.rules.name,
+      partition: ctx.rules.key(command),
+      took: timestamp.difference(began, ctx.backend.now()),
+      answer: written_with(answer, ctx.rules.refusals),
+    )
+  })
+  answer
+}
+
+/// Tell `observe` of the event `event` makes, if it is made: whatever
+/// crashes in either is dropped.
+fn observed(observe: fn(Event) -> Nil, event: fn() -> Event) -> Nil {
+  let _ = rescue(fn() { observe(event()) })
+  Nil
 }
 
 /// A query: the partition's state as committed, outside any turn.
@@ -1462,6 +1466,19 @@ fn kinds(member: Member, owner: Name) -> List(String) {
 /// read under the lock its turn takes, so two copies that perform one
 /// piece at once never both run it.
 pub fn perform(system: System(origin), work: Work) -> Done {
+  let began = system.backend.now()
+  let done = performed(system, work)
+  observed(system.options.observe, fn() {
+    Performed(
+      work:,
+      took: timestamp.difference(began, system.backend.now()),
+      done:,
+    )
+  })
+  done
+}
+
+fn performed(system: System(origin), work: Work) -> Done {
   let now = system.backend.now()
   let guard = backend.Delivering(line: line_of(work), now:)
   case work {
