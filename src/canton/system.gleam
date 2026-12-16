@@ -82,13 +82,10 @@ type Member {
     /// standing in the chain given. `Error`: the fact makes none it can
     /// run, and this is why.
     hear: fn(Fact, backend.Stored) ->
-      Result(
-        List(#(Partition, fn(On, Id, Chain) -> turn.Run(Nil, String))),
-        Answer(Nil, String),
-      ),
+      Result(List(#(Partition, fn(On, Id, Chain) -> turn.Run)), NotWritten),
     /// Run a command told or asked of it, of the body given, under the id
     /// given, as it arrived.
-    take: fn(On, Id, String, turn.Arrival) -> turn.Run(Nil, String),
+    take: fn(On, Id, String, turn.Arrival) -> turn.Run,
     /// Run the answer to an ask, or the result of a call, as the signal
     /// its hearing makes of it, under the id given, in the partition that
     /// asked: of the message asked (the ask or the call), that partition,
@@ -100,7 +97,7 @@ type Member {
       Partition,
       Reply(String, String),
       Chain,
-    ) -> turn.Run(Nil, String),
+    ) -> turn.Run,
     /// The inboxes whose answers it hears, in the order its definition
     /// lists them.
     answers: List(Name),
@@ -108,8 +105,8 @@ type Member {
     /// definition lists them.
     results: List(String),
     /// Fire one of its timers under the id given, unless it is deeper
-    /// than the depth given (`Error`, with its depth).
-    fire: fn(On, TimerId, Id, Int) -> Result(turn.Run(Nil, String), Int),
+    /// than the depth given.
+    fire: fn(On, TimerId, Id, Int) -> turn.Run,
   )
 }
 
@@ -442,7 +439,7 @@ pub fn add(
       hear: fn(heard, line: backend.Stored) {
         use as_signals <- result.try(
           fact_hearing(heard)
-          |> result.replace_error(NotWritten(Crashed(no_hearing))),
+          |> result.replace_error(Crashed(no_hearing)),
         )
         let envelope =
           Envelope(
@@ -452,18 +449,16 @@ pub fn add(
             position: position_of(line),
           )
         case rescue(fn() { as_signals(envelope) }) {
-          Error(reason) -> Error(NotWritten(Crashed(reason)))
-          Ok(Error(error)) -> Error(NotWritten(Undecodable(error.reason)))
+          Error(reason) -> Error(Crashed(reason))
+          Ok(Error(error)) -> Error(Undecodable(error.reason))
           Ok(Ok(signals)) -> {
             let partitions = list.map(signals, fn(one) { one.0 })
             case repeated(partitions) {
               [twice, ..] ->
-                Error(
-                  NotWritten(Crashed(
-                    "the hearing made two signals for the partition "
-                    <> contract.partition_text(twice),
-                  )),
-                )
+                Error(Crashed(
+                  "the hearing made two signals for the partition "
+                  <> contract.partition_text(twice),
+                ))
               [] ->
                 Ok(
                   list.map(signals, fn(one) {
@@ -488,26 +483,18 @@ pub fn add(
       },
       take: fn(on, id, body, arrival) {
         case rescue(fn() { rules.commands.decode(body) }) {
-          Error(reason) -> unturned(NotWritten(Crashed(reason)))
-          Ok(Error(error)) -> unturned(NotWritten(Undecodable(error.reason)))
+          Error(reason) -> unturned(Crashed(reason))
+          Ok(Error(error)) -> unturned(Undecodable(error.reason))
           Ok(Ok(command)) ->
-            case
-              turn.run(
-                on.backend,
-                rules,
-                on.directory,
-                id,
-                command,
-                arrival,
-                on.guard,
-              )
-            {
-              turn.Moot -> turn.Moot
-              turn.Ran(answer, passed) ->
-                turn.Ran(written_with(answer, rules.refusals), passed:)
-              turn.Unturned(answer) ->
-                turn.Unturned(written_with(answer, rules.refusals))
-            }
+            turn.run(
+              on.backend,
+              rules,
+              on.directory,
+              id,
+              command,
+              arrival,
+              on.guard,
+            )
         }
       },
       answered: fn(on: On, id, asked, partition, came, chain) {
@@ -526,12 +513,11 @@ pub fn add(
           })
         }
         case found {
-          Error(Nil) -> unturned(NotWritten(Crashed(no_answer_hearing)))
+          Error(Nil) -> unturned(Crashed(no_answer_hearing))
           Ok(read) ->
             case rescue(read) {
-              Error(reason) -> unturned(NotWritten(Crashed(reason)))
-              Ok(Error(error)) ->
-                unturned(NotWritten(Undecodable(error.reason)))
+              Error(reason) -> unturned(Crashed(reason))
+              Ok(Error(error)) -> unturned(Undecodable(error.reason))
               Ok(Ok(signal)) ->
                 turn.react(
                   on.backend,
@@ -571,9 +557,9 @@ fn position_of(line: backend.Stored) -> Position {
   position_at(backend.mark_of(line))
 }
 
-/// An answer reached with no turn.
-fn unturned(answer: Answer(Nil, String)) -> turn.Run(Nil, String) {
-  turn.Unturned(answer)
+/// Work not taken with no turn: nothing was written, for `why`.
+fn unturned(why: NotWritten) -> turn.Run {
+  turn.Unturned(turn.NotTaken(work.NotWritten(why)))
 }
 
 const no_answer_hearing = "the context has no hearing for this answer"
@@ -1823,16 +1809,15 @@ fn performed(system: System(origin), work: Work) -> Done {
       let id = delivery_id(reader, line, _)
       let ran = case stored.message {
         backend.Fact(of:, kind:, ..) ->
-          Ok(#(hear(system, member, stored, Fact(of, kind), now), OwnSignal))
+          Ok(hear(system, member, stored, Fact(of, kind), now))
         backend.Tell(to:, body:, partition:) if to == reader ->
-          Ok(#(
-            member.take(on, id(partition), body, turn.Delivered(stored.chain)),
-            ToldCommand,
-          ))
+          Ok(member.take(on, id(partition), body, turn.Delivered(stored.chain)))
         backend.Ask(to:, body:, partition:) if to == reader ->
-          Ok(#(
-            member.take(on, id(partition), body, turn.Asked(line, stored.chain)),
-            AskedCommand,
+          Ok(member.take(
+            on,
+            id(partition),
+            body,
+            turn.Asked(line, stored.chain),
           ))
         // The answer to an ask, or the result of a call, written by
         // whoever the ask or the call addressed.
@@ -1847,16 +1832,13 @@ fn performed(system: System(origin), work: Work) -> Done {
             Ok(Some(#(asked, Ok(by))))
               if by.context == line.of && by.partition == line.partition
             ->
-              Ok(#(
-                member.answered(
-                  on,
-                  id(ask.partition),
-                  asked.message,
-                  ask.partition,
-                  came,
-                  stored.chain,
-                ),
-                OwnSignal,
+              Ok(member.answered(
+                on,
+                id(ask.partition),
+                asked.message,
+                ask.partition,
+                came,
+                stored.chain,
               ))
             Ok(_) ->
               case system.backend.offered(reader, line, now) {
@@ -1901,12 +1883,11 @@ fn performed(system: System(origin), work: Work) -> Done {
           system.options.deepest,
         )
       {
-        Ok(turn.Moot) -> Stale
-        Error(depth) -> park(system, work, work.TooDeep(depth))
+        turn.Moot -> Stale
         // The turn spent the timer's instance in its own commit: nothing
         // is left to write.
-        Ok(turn.Ran(answer, _)) | Ok(turn.Unturned(answer)) ->
-          conclude(system, work, answer, OwnSignal, None)
+        turn.Ran(verdict, _) | turn.Unturned(verdict) ->
+          conclude(system, work, verdict, None)
       }
     }
   }
@@ -1919,21 +1900,19 @@ fn concluded(
   work: Work,
   line: LineId,
   now: Timestamp,
-  ran: Result(#(turn.Run(Nil, String), Input), Done),
+  ran: Result(turn.Run, Done),
 ) -> Done {
   case ran {
     Error(done) -> done
-    Ok(#(turn.Moot, _)) -> Stale
-    Ok(#(turn.Ran(answer, True), input)) ->
-      conclude(system, work, answer, input, None)
-    Ok(#(turn.Ran(answer, False), input)) ->
-      conclude(system, work, answer, input, Some(line))
+    Ok(turn.Moot) -> Stale
+    Ok(turn.Ran(verdict, True)) -> conclude(system, work, verdict, None)
+    Ok(turn.Ran(verdict, False)) -> conclude(system, work, verdict, Some(line))
     // No turn read whether the line is still offered: read it now.
-    Ok(#(turn.Unturned(answer), input)) ->
+    Ok(turn.Unturned(verdict)) ->
       case system.backend.offered(runs_in(work), line, now) {
         Error(failure) -> store_failed(failure)
         Ok(False) -> Stale
-        Ok(True) -> conclude(system, work, answer, input, Some(line))
+        Ok(True) -> conclude(system, work, verdict, Some(line))
       }
   }
 }
@@ -1949,15 +1928,15 @@ fn hear(
   line: backend.Stored,
   fact: Fact,
   now: Timestamp,
-) -> turn.Run(Nil, String) {
+) -> turn.Run {
   case member.hear(fact, line) {
-    Error(answer) -> unturned(answer)
-    Ok([]) -> unturned(Applied(Nil))
+    Error(why) -> unturned(why)
+    Ok([]) -> turn.Unturned(turn.Took)
     Ok(signals) -> {
       let last = list.length(signals) - 1
-      list.index_fold(signals, unturned(Applied(Nil)), fn(ran, one, index) {
+      list.index_fold(signals, turn.Unturned(turn.Took), fn(ran, one, index) {
         case ran {
-          turn.Unturned(Applied(_)) | turn.Ran(Applied(_), _) -> {
+          turn.Unturned(turn.Took) | turn.Ran(turn.Took, _) -> {
             let #(partition, run) = one
             let guard =
               backend.Delivering(line: line.id, now:, passes: index == last)
@@ -1967,7 +1946,7 @@ fn hear(
               line.chain,
             )
           }
-          // A turn that did not apply ends the delivery: it is tried
+          // A turn that did not take it ends the delivery: it is tried
           // again from its first signal.
           _ -> ran
         }
@@ -2033,15 +2012,15 @@ fn call_outside(
   input: String,
   chain: Chain,
   now: Timestamp,
-) -> Result(#(turn.Run(Nil, String), Input), Done) {
+) -> Result(turn.Run, Done) {
   let store = fn(came) {
     turn.store(system.backend, call, id, input, chain, came)
   }
   case list.find(system.performers, fn(one) { one.outside == outside }) {
-    Error(Nil) -> Ok(#(unturned(NotWritten(Crashed(no_performer))), OwnSignal))
+    Error(Nil) -> Ok(unturned(Crashed(no_performer)))
     Ok(performer) ->
       case performer.read(input) {
-        Error(why) -> Ok(#(unturned(NotWritten(why)), OwnSignal))
+        Error(why) -> Ok(unturned(why))
         Ok(performance) -> {
           let claim =
             backend.Claim(
@@ -2178,63 +2157,40 @@ type Disposition {
   Park(why: Why(String))
 }
 
-/// What a piece of work brings its receiver.
-type Input {
-  /// An asked command: its asker is owed the answer.
-  AskedCommand
-  /// A told command: nobody is owed a refusal of it.
-  ToldCommand
-  /// A signal of the receiver's own: a fact heard, an answer, a call's
-  /// result, a timer. Nobody is owed a refusal of it: not taken, it was
-  /// set aside.
-  OwnSignal
-}
-
-/// The one rule, for deliveries and timers alike, from the receiver's
-/// answer, what the work brought it, and the counted tries before this
-/// one:
+/// The one rule, for deliveries, timers and calls alike, from the
+/// turn's verdict and the counted tries before this one:
 ///
-/// | answer                                      | input         | then                          |
-/// | ------------------------------------------- | ------------- | ----------------------------- |
-/// | `Applied`                                   | any           | settled                       |
-/// | `Refused`, `Conflict`                       | asked command | settled: the answer carries it |
-/// | `Refused`                                   | told command  | parked at once, as refused    |
-/// | `Refused`                                   | signal        | parked at once, as set aside  |
-/// | `Conflict`                                  | told, signal  | parked at once                |
-/// | `NotWritten(Busy)`, `NotWritten(Unavailable)`, `Unknown` | any | tried again later, never parked |
-/// | `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
+/// | verdict                                                  | then                            |
+/// | -------------------------------------------------------- | ------------------------------- |
+/// | taken                                                    | settled                         |
+/// | not taken: `NotWritten(Busy \| Unavailable)`, `Unknown`  | tried again later, never parked |
+/// | not taken: `NotWritten(Crashed \| Undecodable)`          | counted; parked when the counted tries reach `max_attempts`, else tried again later |
+/// | not taken otherwise: refused, set aside, `Conflict`, too deep | parked at once              |
 ///
-/// An answer is owed exactly when the work delivers an ask: its receiver's
-/// turn recorded the refusal and wrote it as the answer, so the refusal is
-/// an outcome. A Conflict on an ask's delivery means its id was recorded
-/// before, by the turn that first answered it. A refusal nobody is owed,
-/// or a signal set aside, wrote nothing: parked, it is decided again when
-/// a person retries it.
+/// A refusal or a conflict owed to an asker is taken: the asker's turn
+/// recorded it and wrote it as the answer. A refusal nobody is owed, or a
+/// signal set aside, wrote nothing: parked, it is decided again when a
+/// person retries it.
 fn disposition(
-  answer: Answer(Nil, String),
-  input input: Input,
+  verdict: turn.Verdict,
   counted counted: Int,
   max_attempts max_attempts: Int,
 ) -> Disposition {
-  case answer, input {
-    // An answer owed is the owing context's to write: the work is done.
-    Applied(_), _ | canton.Owed, _ -> Settle
-    Refused(_), AskedCommand | Conflict, AskedCommand -> Settle
-    Refused(refusal), ToldCommand -> Park(work.Refused(refusal))
-    Refused(because), OwnSignal -> Park(work.SetAside(because))
-    Conflict, _ -> Park(work.Conflict)
-    NotWritten(Busy as why), _ | NotWritten(Unavailable as why), _ ->
-      Again(work.NotWritten(why), counted: False)
-    Unknown(reason), _ -> Again(work.Unknown(reason), counted: False)
-    NotWritten(why), _ ->
+  case verdict {
+    turn.Took -> Settle
+    turn.NotTaken(work.NotWritten(Busy) as why)
+    | turn.NotTaken(work.NotWritten(Unavailable) as why)
+    | turn.NotTaken(work.Unknown(_) as why) -> Again(why, counted: False)
+    turn.NotTaken(work.NotWritten(_) as why) ->
       case counted + 1 >= max_attempts {
-        True -> Park(work.NotWritten(why))
-        False -> Again(work.NotWritten(why), counted: True)
+        True -> Park(why)
+        False -> Again(why, counted: True)
       }
+    turn.NotTaken(why) -> Park(why)
   }
 }
 
-/// Act on an answer to a piece of work: settle it, or record that it is
+/// Act on the verdict of a piece of work: settle it, or record that it is
 /// to be tried again or parked. `unpassed`: the line its turn's commit
 /// left in place, if any; with no line, its commit already settled it (a
 /// delivery's place moved, a timer's instance spent). A line settled with
@@ -2243,17 +2199,11 @@ fn disposition(
 fn conclude(
   system: System(origin),
   work: Work,
-  answer: Answer(Nil, String),
-  input: Input,
+  verdict: turn.Verdict,
   unpassed: Option(LineId),
 ) -> Done {
   let disposition = fn(counted) {
-    disposition(
-      answer,
-      input:,
-      counted:,
-      max_attempts: system.options.max_attempts,
-    )
+    disposition(verdict, counted:, max_attempts: system.options.max_attempts)
   }
   case disposition(0), unpassed {
     Settle, None -> Settled

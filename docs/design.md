@@ -773,18 +773,20 @@ known), never a crash of the caller or of its driver.
   commit, so `armed` lists exactly the timers that will fire: a timer
   whose firing committed is not armed, whatever bookkeeping is still to
   be written.
-- One rule decides what becomes of any delivery or timer:
+- One rule decides what becomes of any delivery, timer or call. The
+  turn returns its verdict, as it knows how its work arrived: taken, or
+  not taken and why.
 
-  | Outcome                                      | Input         | Becomes                                    |
-  | -------------------------------------------- | ------------- | ------------------------------------------ |
-  | `Applied`, `Owed`, or a signal taken         | any           | settled                                    |
-  | `Refused`, `Conflict`                        | asked command | settled: the refusal was recorded and sent |
-  | `Refused`                                    | told command  | parked at once; nothing recorded           |
-  | set aside                                    | signal        | parked at once; nothing recorded           |
-  | past `deepest`                               | any           | parked at once; nothing run                |
-  | `Conflict`                                   | told, signal  | parked at once; nothing recorded           |
-  | `NotWritten(Busy \| Unavailable)`, `Unknown` | any           | tried again after a pause, never parked    |
-  | `NotWritten(Crashed \| Undecodable)`         | any           | counted; parked at `max_attempts`          |
+  | Verdict                                                 | Becomes                                    |
+  | ------------------------------------------------------- | ------------------------------------------ |
+  | taken: `Applied`, `Owed`, or a signal taken             | settled                                    |
+  | taken: `Refused` or `Conflict` of an asked command      | settled: the refusal was recorded and sent |
+  | not taken: `Refused`, of a told command                 | parked at once; nothing recorded           |
+  | not taken: set aside, a signal                          | parked at once; nothing recorded           |
+  | not taken: `Conflict`, of a told command or a signal    | parked at once; nothing recorded           |
+  | not taken: past `deepest`                               | parked at once; nothing run                |
+  | not taken: `NotWritten(Busy \| Unavailable)`, `Unknown` | tried again after a pause, never parked    |
+  | not taken: `NotWritten(Crashed \| Undecodable)`         | counted; parked at `max_attempts`          |
 
   `Owed` settles the work like `Applied`: the line is delivered, and its
   answer is the owing context's to write. The rule applies to a call's
