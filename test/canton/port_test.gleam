@@ -7,6 +7,7 @@ import canton/backend.{
   WasApplied, WasRefused,
 }
 import canton/contract
+import canton/internal/turn
 import canton/memory
 import canton/storage.{For, Whole}
 import canton/work.{
@@ -204,6 +205,63 @@ pub fn a_derived_turn_writes_one_turn_down_its_chain_test() {
     == [
       Timer("later", later, 1, Armed, work.Chain(root("t9", "c0"), 0)),
       Timer("now", start(), 1, Armed, work.Chain(root("t9", "c0"), 5)),
+    ]
+}
+
+pub fn a_turn_that_stores_a_call_s_result_begins_a_new_chain_at_its_root_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let call =
+    Line(
+      cause: contract.id("d1"),
+      message: backend.Call(outside: "stamp", body: "x"),
+    )
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(
+        record: backend.Decided(
+          id: contract.id("d1"),
+          command: "",
+          outcome: WasApplied(""),
+          source: backend.Derived(work.Chain(root("t9", "c0"), 3)),
+          at: start(),
+        ),
+        lines: [call],
+        timers: [],
+        owes: option.None,
+        settled: [],
+      )
+    })
+  let called = line_id("t1", 1)
+  let came = contract.Answered("done")
+  assert turn.store(
+      backend,
+      called,
+      contract.id("r1"),
+      work.Chain(root("t9", "c0"), 4),
+      came,
+    )
+    == turn.Stored
+  // A result arrives from outside the system: its turn stands at depth 0
+  // of the call's root, and writes the call's answer one turn down.
+  let snapshot = snapshot(rig, backend)
+  assert snapshot.lines
+    == [
+      #(call, work.Chain(root("t9", "c0"), 4)),
+      #(
+        backend.answer_line(contract.id("r1"), called, came),
+        work.Chain(root("t9", "c0"), 1),
+      ),
+    ]
+  assert list.filter(snapshot.recorded, fn(record) {
+      record.id == contract.id("r1")
+    })
+    == [
+      backend.Noted(
+        id: contract.id("r1"),
+        chain: work.Chain(root("t9", "c0"), 0),
+        at: start(),
+      ),
     ]
 }
 

@@ -18,8 +18,9 @@ pub type Root {
 
 /// Where a record, a line or a timer stands in what came of a direct
 /// command: the command at its `root`, and its `depth`, how many turns
-/// down from where its chain began, at the direct command, a person's
-/// action, or a timer that waited for the clock.
+/// down from where its chain began, at an arrival from outside the system:
+/// the direct command, a person's action, a timer that waited for the
+/// clock, or an outside call's result.
 pub type Chain {
   Chain(root: Root, depth: Int)
 }

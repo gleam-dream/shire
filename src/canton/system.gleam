@@ -291,9 +291,10 @@ pub type Options {
     /// performed twice. Longer than zero.
     claim: Duration,
     /// The greatest depth of a message: how many turns down from what began
-    /// its chain (a direct command, a person's action, or a timer that
-    /// waited for the clock) it may be made and still run. A message past
-    /// it parks for a person at once, its reason `TooDeep`. At least 1.
+    /// its chain (a direct command, a person's action, a timer that waited
+    /// for the clock, or an outside call's result) it may be made and still
+    /// run. A message past it parks for a person at once, its reason
+    /// `TooDeep`. At least 1.
     deepest: Int,
     /// Given each `Event` as it happens: for telemetry only. It is given
     /// values, never a handle on the store, after what it reports is over;

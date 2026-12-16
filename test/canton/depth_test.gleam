@@ -2,13 +2,15 @@
 //// turn's input, a direct command is at depth zero, and a message past
 //// the system's deepest parks at once for a person, with its depth as its
 //// reason. A timer that waits for the clock begins a new chain; one due at
-//// once continues its chain.
+//// once continues its chain. An outside call's result begins a new chain,
+//// however it came; an ask's answer is one deeper than the ask.
 
 import canton.{Accept, Decider, Reaction}
 import canton/contract.{type Inbox}
 import canton/memory
 import canton/system.{type Context, type System, Options}
 import canton/work.{Deliver, Fire, LineId}
+import gleam/erlang/process
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -210,4 +212,237 @@ pub fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begi
   let _ = listing.settle(started)
   assert parked_why(started) == parked
   assert reads.armed(tabs_context, contract.partition("t1")) == Ok([])
+}
+
+// A courier makes outside calls in sequence, each after asking an oracle.
+
+/// What a courier is sent: make `n` rounds, each an ask of the oracle and
+/// then a call of the stamp, counting down; or ask the oracle for ever.
+type Errand {
+  Rounds(n: Int)
+  Endless
+}
+
+/// What a courier hears: the oracle's answer, or the stamp's result.
+type Heard {
+  Told(n: Int)
+  Stamped(n: Int)
+}
+
+/// The oracle answers the number it is asked.
+fn oracle_inbox() -> Inbox(Int, Int, Nil) {
+  contract.inbox(of: contract.name("oracle"), commands: rig.term(), key: fn(_) {
+    contract.partition("o")
+  })
+  |> contract.answering(rig.term())
+}
+
+fn oracle(rig: Rig) -> canton.Definition(List(Int), Int, Nil, Int, Nil) {
+  canton.context(
+    decider: Decider(
+      decide: fn(_, _, n) { Accept([n], []) },
+      react: canton.no_reaction,
+      evolve: fn(asked, n) { list.append(asked, [n]) },
+    ),
+    storage: rig.storage(rig, []),
+    accepts: oracle_inbox(),
+    signals: rig.term(),
+    answer: fn(n, _, _) { n },
+    hears: [],
+  )
+}
+
+fn stamp() -> contract.Outside(Int, Int, Nil) {
+  contract.outside(
+    called: "stamp",
+    input: rig.term(),
+    output: rig.term(),
+    patience: duration.minutes(5),
+  )
+}
+
+fn courier_inbox() -> Inbox(Errand, Nil, Nil) {
+  contract.inbox(of: contract.name("courier"), commands: rig.term(), key: fn(_) {
+    contract.partition("k")
+  })
+}
+
+/// A courier keeps the rounds stamped, and the negative numbers the oracle
+/// told it while it asks for ever.
+fn courier(rig: Rig) -> canton.Definition(List(Int), Errand, Heard, Nil, Nil) {
+  canton.context(
+    decider: Decider(
+      decide: fn(_, _, errand) {
+        case errand {
+          Rounds(n) -> Accept([], [canton.ask(oracle_inbox(), n)])
+          Endless -> Accept([], [canton.ask(oracle_inbox(), -1)])
+        }
+      },
+      react: fn(_, _, heard) {
+        case heard {
+          Told(n) if n < 0 -> Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
+          Told(n) -> Reaction([], [canton.call(stamp(), n)])
+          Stamped(n) if n > 1 ->
+            Reaction([n], [canton.ask(oracle_inbox(), n - 1)])
+          Stamped(n) -> Reaction([n], [])
+        }
+      },
+      evolve: fn(kept, n) { list.append(kept, [n]) },
+    ),
+    storage: rig.storage(rig, []),
+    accepts: courier_inbox(),
+    signals: rig.term(),
+    answer: canton.no_answer,
+    hears: [
+      canton.on_answer(oracle_inbox(), fn(asked, came) {
+        case came {
+          contract.Answered(n) -> Told(n)
+          _ -> Told(asked)
+        }
+      }),
+      canton.on_result(stamp(), fn(n, _) { Stamped(n) }),
+    ],
+  )
+}
+
+type Couriers {
+  Couriers(
+    system: System(Origin),
+    courier: Context(List(Int), Errand, Heard, Nil, Nil, Origin),
+  )
+}
+
+fn couriers(
+  rig: Rig,
+  backend,
+  deepest: Int,
+  perform: fn(contract.Id, Int) -> system.Performed(Int, Nil),
+) -> Couriers {
+  let #(plan, courier) =
+    system.plan(origins: origin.codec())
+    |> system.add(courier(rig))
+  let #(plan, _) = system.add(plan, oracle(rig))
+  let plan = system.performs(plan, stamp(), with: perform)
+  let options = Options(..system.defaults(), deepest:)
+  let assert Ok(started) = system.start_with(plan, on: backend, options:)
+  let assert Ok(courier) = system.get(started, courier)
+  Couriers(system: started, courier:)
+}
+
+fn dispatch(couriers: Couriers, errand: Errand) -> Nil {
+  assert system.send(
+      couriers.courier,
+      contract.id("e1"),
+      origin.a_test(),
+      errand,
+    )
+    == canton.Applied(Nil)
+  Nil
+}
+
+fn kept(couriers: Couriers) -> List(Int) {
+  let assert Ok(kept) = reads.state(couriers.courier, contract.partition("k"))
+  kept
+}
+
+/// Ten rounds, newest last.
+fn ten_rounds() -> List(Int) {
+  [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+}
+
+pub fn a_call_s_result_begins_a_new_chain_so_sequential_calls_run_past_the_deepest_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  // Each round is four turns: ask, answer, call, result. Ten rounds run
+  // forty turns down from the errand, under a deepest of six.
+  let couriers = couriers(rig, backend, 6, fn(_, n) { system.Finished(Ok(n)) })
+  dispatch(couriers, Rounds(10))
+  let _ = listing.settle(couriers.system)
+  assert kept(couriers) == ten_rounds()
+  assert listing.parked(couriers.system) == []
+}
+
+pub fn a_call_completed_later_begins_a_new_chain_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let taken = process.new_subject()
+  let couriers =
+    couriers(rig, backend, 6, fn(id, n) {
+      process.send(taken, #(id, n))
+      system.Taken
+    })
+  dispatch(couriers, Rounds(10))
+  assert complete_each(couriers, taken) == 10
+  assert kept(couriers) == ten_rounds()
+  assert listing.parked(couriers.system) == []
+}
+
+/// Settle, then complete the call taken, until none is: how many were.
+fn complete_each(
+  couriers: Couriers,
+  taken: process.Subject(#(contract.Id, Int)),
+) -> Int {
+  let _ = listing.settle(couriers.system)
+  case process.receive(taken, 0) {
+    Error(Nil) -> 0
+    Ok(#(id, n)) -> {
+      assert system.complete(couriers.system, stamp(), call: id, came: Ok(n))
+        == system.Completed
+      1 + complete_each(couriers, taken)
+    }
+  }
+}
+
+pub fn a_call_whose_patience_lapses_begins_a_new_chain_with_its_uncertain_result_test() {
+  use rig <- rig.each()
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let taken = process.new_subject()
+  let couriers =
+    couriers(rig, backend, 6, fn(id, n) {
+      process.send(taken, #(id, n))
+      system.Taken
+    })
+  dispatch(couriers, Rounds(10))
+  assert lapse_each(couriers, clock, taken) == 10
+  assert kept(couriers) == ten_rounds()
+  assert listing.parked(couriers.system) == []
+}
+
+/// Settle, then let the patience of the call taken lapse, until none is:
+/// how many lapsed.
+fn lapse_each(
+  couriers: Couriers,
+  clock: memory.Clock,
+  taken: process.Subject(#(contract.Id, Int)),
+) -> Int {
+  let _ = listing.settle(couriers.system)
+  case process.receive(taken, 0) {
+    Error(Nil) -> 0
+    Ok(_) -> {
+      memory.advance(clock, by: duration.minutes(6))
+      1 + lapse_each(couriers, clock, taken)
+    }
+  }
+}
+
+pub fn two_contexts_that_ask_each_other_for_ever_park_past_the_deepest_test() {
+  use rig <- rig.each()
+  let backend = rig.backend(rig, memory.clock(at: t0()))
+  let couriers = couriers(rig, backend, 6, fn(_, n) { system.Finished(Ok(n)) })
+  dispatch(couriers, Endless)
+  let _ = listing.settle(couriers.system)
+  // An answer is one deeper than its ask: the answers are heard at depths
+  // 2, 4 and 6, and the ask made at depth 6 parks at depth 7.
+  assert kept(couriers) == [-1, -2, -3]
+  assert parked_why(couriers.system)
+    == [
+      #(
+        Deliver(
+          contract.name("oracle"),
+          LineId(contract.name("courier"), contract.partition("k"), 4),
+        ),
+        work.TooDeep(7),
+      ),
+    ]
 }

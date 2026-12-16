@@ -814,6 +814,15 @@ pub fn arming_chain(
   }
 }
 
+/// The chain of the turn that stores the result of a call that stands in
+/// `call`: a result arrives from outside the system, so its turn begins a
+/// new chain at the call's root, as a timer that waits for the clock does,
+/// however the result came (performed, uncertain once its patience lapsed,
+/// or completed later), and the call's answer stands one turn down.
+pub fn result_chain(call: Chain) -> Chain {
+  Chain(..call, depth: 0)
+}
+
 /// A recorded outcome.
 pub type Outcome {
   /// Applied, with its answer as its codec wrote it.

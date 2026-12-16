@@ -11,7 +11,7 @@ import canton.{
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Owing, type Session,
   type Settled, type Timer, type TimerChange, type TurnFailure, Commit, Decided,
-  Line, Noted, Rollback, WasApplied, WasOwed, WasRefused,
+  Line, Noted, Rollback, WasApplied, WasOwed, WasRefused, result_chain,
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
@@ -258,12 +258,12 @@ pub type Storing {
   StoreUnsure(why: canton.Unknown)
 }
 
-/// Store what came of the call written as the line `call`, in `chain`,
-/// under `id`, in a turn of the partition that called: the result as the
-/// call's answer, a line of that partition one deeper than the call, with
-/// the record of `id`, in one commit that makes the call done; only while
-/// the call is not done. No rule runs: the answer line is delivered as an
-/// ask's answer is.
+/// Store what came of the call written as the line `call`, which stands in
+/// `chain`, under `id`, in a turn of the partition that called: the result
+/// as the call's answer, a line of that partition, with the record of
+/// `id`, in one commit that makes the call done; only while the call is
+/// not done. The turn begins a new chain (`backend.result_chain`). No rule
+/// runs: the answer line is delivered as an ask's answer is.
 pub fn store(
   backend: Backend,
   call: LineId,
@@ -271,6 +271,7 @@ pub fn store(
   chain: Chain,
   came: contract.Reply(String, String),
 ) -> Storing {
+  let chain = result_chain(chain)
   let turned =
     turned(
       backend,

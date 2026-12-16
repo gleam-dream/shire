@@ -627,14 +627,20 @@ known), never a crash of the caller or of its driver.
   that follows a partition, a projection outside the system: each is
   this read, kept at its own position.
 - **Depth.** Every record, line and timer stands in a chain
-  (`work.Chain`): the direct command at its root, and its depth. A direct
-  command begins its own chain at depth zero; any other turn's record
-  stands in the chain of the input it handled, and the turn's lines are
-  one turn down from it (`work.next`). The backend derives each line's
-  and each arming's chain from the record it commits under, so a turn
-  never names a depth. The answer a person's skip writes is at depth
-  zero. A call's result
-  is one deeper than the call. A line past the system's `deepest` is not
+  (`work.Chain`): the direct command at its root, and its depth. A chain
+  is what follows from one arrival from outside the system: a direct
+  command, a person's action, the clock, or the result of an outside
+  call. A direct command begins its own chain at depth zero; any other
+  turn's record stands in the chain of the input it handled, and the
+  turn's lines are one turn down from it (`work.next`). The backend
+  derives each line's and each arming's chain from the record it commits
+  under, so a turn never names a depth. The answer a person's skip
+  writes is at depth zero. The turn that stores a call's result begins a
+  new chain at the call's root (`backend.result_chain`), however the
+  result came: performed, uncertain once its patience lapsed, or
+  completed later through `system.complete`; the call's answer is one
+  turn down, and what the turn that hears it makes two. An ask's answer, by
+  contrast, is one deeper than the ask. A line past the system's `deepest` is not
   delivered, and a timer past it does not fire: it parks at once for a
   person, its reason `TooDeep` with its depth. A
   person skips it, which ends the chain; a retry checks it again against
@@ -650,6 +656,13 @@ known), never a crash of the caller or of its driver.
   reminder is, and the clock bounds it: each step waits for its instant.
   A chain that does not wait is bounded by depth, through timers as
   through messages.
+- **A call's result starts a new chain**, so a workflow that makes
+  outside calls in sequence runs as long as it needs, however many calls
+  it makes. A loop between contexts that passes through an outside call
+  is therefore not bounded by depth: each round costs a real call,
+  performed at most once and paced by its outside's patience, and only
+  the rules end it. A loop of asks, answers and tells alone stays bounded
+  by depth.
 
 - A context reads each source partition's lines in order: the facts it
   hears and the lines addressed to it (tells, asks, answers). Each
@@ -1087,8 +1100,8 @@ pub fn awake(of: Context(Run(state, signal), c, signal, a, r, o)) -> Invariant
    reads that source reads only what its places have not passed; and a
    hearing removed passes its topic's unread lines without a word. Lag is
    counted per source, not per topic, for the same reason.
-7. A chain that waits for the clock at every step is not bounded by
-   depth, and may fan out at each step.
+7. A chain that waits for the clock, or for an outside call's result, at
+   every step is not bounded by depth, and may fan out at each step.
 8. A direct caller learns that an owed answer was settled only by
    sending its id again; each such send takes the partition's lock and
    writes nothing. Whether a read of an answer by id, without the lock,
