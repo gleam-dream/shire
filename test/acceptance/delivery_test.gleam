@@ -16,7 +16,6 @@ import flow/expect
 import flow/ledger
 import flow/numbers
 import flow/order
-import flow/points
 import flow/switch
 import gleam/erlang/process
 import gleam/int
@@ -85,9 +84,9 @@ pub fn the_same_id_with_other_content_is_a_conflict_test() {
 
 /// The fact "issued" said again on another line is heard once by every
 /// listener, which knows it by the order it is about; said again with
-/// another amount, each listener refuses it, so it is parked for a person
-/// and never applied. A person's retry is taken (the reference refuses
-/// it), runs the line again, and it parks again: never applied.
+/// another amount, each listener's rules crash on it (a signal is never
+/// refused), so it is parked for a person and never applied. A person's
+/// retry is taken, runs the line again, and it parks again: never applied.
 pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   use rig <- rig.each
   let s = app.new(rig)
@@ -100,17 +99,21 @@ pub fn a_fact_said_again_is_heard_once_and_a_changed_one_parked_test() {
   assert app.posted(s, "cu") == 35
   clean(s)
   app.say_issued(s, "changed", order_fact("i1", 95))
-  app.settle(s)
+  // A crash is tried again after a pause, and parks at the last try.
+  settle_for(s, 4)
   assert app.points_of(s, "cu") == 3
   assert app.posted(s, "cu") == 35
-  // A person's screen reads each refusal as its context's own type.
+  // A person's screen reads why each was parked.
   let assert option.Some(in_points) = s.points
   let assert Ok([held]) = system.parked_in(in_points)
-  assert held.why == work.Refused(points.Changed("i1", was: 35, now: 95))
+  let changed = ledger.changed("i1", 35, 95)
+  let assert work.NotWritten(canton.Crashed(reason)) = held.why
+  assert string.contains(reason, changed)
   let assert Ok([ledger_held]) = system.parked_in(s.ledger)
-  assert ledger_held.why == work.Refused(ledger.Changed("i1", was: 35, now: 95))
+  let assert work.NotWritten(canton.Crashed(reason)) = ledger_held.why
+  assert string.contains(reason, changed)
   assert system.retry(s.system, held.work) == Ok(Nil)
-  app.settle(s)
+  settle_for(s, 4)
   assert app.points_of(s, "cu") == 3
   let assert [_] = app.parked(s, "points")
 }

@@ -151,11 +151,11 @@ pub fn stop(backend: Backend) -> Result(Nil, NotMemory) {
 /// needed to check what its turns wrote.
 pub type Snapshot {
   Snapshot(
-    /// Each command id recorded, in the order of their ids' keys.
+    /// Each turn's id recorded, in the order of their ids' keys.
     recorded: List(Record),
     /// The outbox lines, in the order they were written.
     lines: List(Line),
-    /// The timer rows, in the order of their commands.
+    /// The timer rows, in the order of their signals.
     timers: List(Timer),
   )
 }
@@ -185,7 +185,7 @@ pub fn snapshot(
     lines: list.reverse(kept.lines)
       |> list.map(fn(one) { backend.Line(one.stored.cause, one.stored.message) }),
     timers: dict.values(kept.timers)
-      |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+      |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
   )
 }
 
@@ -407,7 +407,7 @@ type State {
     /// Each reading context's place, per source partition: by reader,
     /// source context and partition.
     places: Dict(#(Name, Name, Partition), Place),
-    /// How each timer is scheduled: by context, partition and command.
+    /// How each timer is scheduled: by context, partition and signal.
     schedules: Dict(#(Name, Partition, String), Schedule),
     /// What is recorded of each piece of work, with when it was recorded.
     tracks: Dict(Work, #(Int, Track)),
@@ -641,7 +641,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         reply,
         dict.values(kept(state, key).timers)
           |> list.filter(fn(timer) { timer.status == Armed })
-          |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+          |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
       )
       actor.continue(state)
     }
@@ -668,7 +668,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             contract.partition_text({ a.0 }.partition),
             contract.partition_text({ b.0 }.partition),
           ))
-          |> order.break_tie(string.compare({ a.0 }.command, { b.0 }.command))
+          |> order.break_tie(string.compare({ a.0 }.signal, { b.0 }.signal))
         })
         |> list.take(at_most)
         |> list.map(fn(one) { Due(one.0, { one.1 }.due) })
@@ -863,11 +863,11 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       let #(state, fired) =
         list.fold(timers, #(state, []), fn(acc, timer) {
           let #(state, fired) = acc
-          let key = #(timer.of, timer.partition, timer.command)
+          let key = #(timer.of, timer.partition, timer.signal)
           let row =
             dict.get(
               kept(state, #(timer.of, timer.partition)).timers,
-              timer.command,
+              timer.signal,
             )
           let schedule = dict.get(state.schedules, key) |> result.unwrap(free())
           case row {
@@ -1145,7 +1145,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           partition:,
           lines: lines_of(kept),
           timers: dict.values(kept.timers)
-            |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+            |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
         )
       })
       |> process.send(reply, _)
@@ -1322,11 +1322,11 @@ fn is_offered(state: State, reader: Name, line: LineId, at: Timestamp) -> Bool {
 /// `at`, and offered.
 fn is_firing(state: State, timer: TimerId, at: Timestamp) -> Bool {
   case
-    dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.command)
+    dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.signal)
   {
     Ok(row) if row.status == Armed && row.generation == timer.generation -> {
       let schedule =
-        dict.get(state.schedules, #(timer.of, timer.partition, timer.command))
+        dict.get(state.schedules, #(timer.of, timer.partition, timer.signal))
         |> result.unwrap(free())
       timestamp.compare(row.due, at) != order.Gt
       && offered_now(
@@ -1355,9 +1355,9 @@ fn armed_of(state: State, context: Name) -> List(#(TimerId, Timer, Schedule)) {
     |> list.filter(fn(timer) { timer.status == Armed })
     |> list.map(fn(timer) {
       #(
-        TimerId(context, partition, timer.command, timer.generation),
+        TimerId(context, partition, timer.signal, timer.generation),
         timer,
-        dict.get(state.schedules, #(context, partition, timer.command))
+        dict.get(state.schedules, #(context, partition, timer.signal))
           |> result.unwrap(free()),
       )
     })
@@ -1431,10 +1431,7 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
     Deliver(reader, line) -> on_place(reader, line)
     Fire(timer) ->
       case
-        dict.get(
-          kept(state, #(timer.of, timer.partition)).timers,
-          timer.command,
-        )
+        dict.get(kept(state, #(timer.of, timer.partition)).timers, timer.signal)
       {
         Ok(row) if row.status == Armed && row.generation == timer.generation ->
           Ok(
@@ -1442,7 +1439,7 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
               ..state,
               schedules: dict.insert(
                 state.schedules,
-                #(timer.of, timer.partition, timer.command),
+                #(timer.of, timer.partition, timer.signal),
                 schedule,
               ),
             ),
@@ -1455,17 +1452,17 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
 fn spend_timer(state: State, timer: TimerId) -> State {
   let key = #(timer.of, timer.partition)
   let before = kept(state, key)
-  case dict.get(before.timers, timer.command) {
+  case dict.get(before.timers, timer.signal) {
     Ok(row) if row.status == Armed && row.generation == timer.generation -> {
       let timers =
-        dict.insert(before.timers, timer.command, Timer(..row, status: Fired))
+        dict.insert(before.timers, timer.signal, Timer(..row, status: Fired))
       State(
         ..state,
         kept: dict.insert(state.kept, key, Kept(..before, timers:)),
         schedules: dict.delete(state.schedules, #(
           timer.of,
           timer.partition,
-          timer.command,
+          timer.signal,
         )),
       )
     }
@@ -1518,34 +1515,34 @@ fn change_timer(
   root: work.Root,
 ) -> #(Dict(String, Timer), Dict(#(Name, Partition, String), Schedule)) {
   case change {
-    backend.Arm(command, due) -> {
-      let generation = case dict.get(timers, command) {
+    backend.Arm(signal, due) -> {
+      let generation = case dict.get(timers, signal) {
         Ok(timer) -> timer.generation + 1
         Error(Nil) -> 1
       }
       #(
         dict.insert(
           timers,
-          command,
-          Timer(command:, due:, generation:, status: Armed, root:),
+          signal,
+          Timer(signal:, due:, generation:, status: Armed, root:),
         ),
         // A new instance is scheduled afresh.
-        dict.delete(schedules, #(key.0, key.1, command)),
+        dict.delete(schedules, #(key.0, key.1, signal)),
       )
     }
-    backend.Disarm(command) ->
-      case dict.get(timers, command) {
+    backend.Disarm(signal) ->
+      case dict.get(timers, signal) {
         Ok(timer) -> #(
-          dict.insert(timers, command, Timer(..timer, status: Disarmed)),
+          dict.insert(timers, signal, Timer(..timer, status: Disarmed)),
           schedules,
         )
         Error(Nil) -> #(timers, schedules)
       }
-    backend.Spend(command, generation) ->
-      case dict.get(timers, command) {
+    backend.Spend(signal, generation) ->
+      case dict.get(timers, signal) {
         Ok(timer) if timer.status == Armed && timer.generation == generation -> #(
-          dict.insert(timers, command, Timer(..timer, status: Fired)),
-          dict.delete(schedules, #(key.0, key.1, command)),
+          dict.insert(timers, signal, Timer(..timer, status: Fired)),
+          dict.delete(schedules, #(key.0, key.1, signal)),
         )
         _ -> #(timers, schedules)
       }

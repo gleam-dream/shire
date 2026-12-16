@@ -19,8 +19,11 @@
 //// `issued`, announced only once the issuer authorized it (or a person
 //// read that it did).
 ////
-//// Every wait has its deadline (the library makes it so); a wait that has
-//// nothing to do when its deadline fires waits again.
+//// Every wait names its deadline, an instant: the holds' wait keeps the
+//// instant it opened with however many answers come, and a wait that has
+//// nothing to do when its deadline fires waits again, from then. Once done,
+//// the order rests: a number or hold granted after the end is let go when
+//// its answer comes.
 
 import canton.{type Effect}
 import canton/contract.{
@@ -28,7 +31,7 @@ import canton/contract.{
   PassedOver, Refused,
 }
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, End, Stay, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import flow/credit
 import flow/numbers
 import flow/outside.{type Issue, type Recommendation, Issue, Recommend}
@@ -36,6 +39,7 @@ import flow/payment
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 import support/rig
 
 /// What an order is about, fixed when it opens.
@@ -66,8 +70,15 @@ pub type Outcome {
 
 pub type State {
   New
-  /// Asked for the three parts; what each granted so far.
-  Holding(order: Order, number: Option(Int), credit: Bool, payment: Bool)
+  /// Asked for the three parts, to answer by `due`; what each granted so
+  /// far.
+  Holding(
+    order: Order,
+    number: Option(Int),
+    credit: Bool,
+    payment: Bool,
+    due: Timestamp,
+  )
   /// The model was asked.
   Deciding(order: Order, number: Int)
   /// A person decides.
@@ -117,37 +128,29 @@ pub type Command {
     amount: Int,
     wait_minutes: Int,
   )
-  NumberCame(
-    order: String,
-    asked: numbers.Command,
-    came: Reply(numbers.Answer, numbers.Refusal),
-  )
-  CreditCame(
-    order: String,
-    asked: credit.Command,
-    came: Reply(Nil, credit.Refusal),
-  )
-  PaymentCame(
-    order: String,
-    asked: payment.Command,
-    came: Reply(Nil, payment.Refusal),
-  )
-  HoldEnded(order: String, part: Part, why: String)
-  Recommended(order: String, came: Result(Recommendation, Uncertain))
-  IssueCame(
-    order: String,
-    issue: Issue,
-    came: Result(outside.Issued, Uncertain),
-  )
-  /// A wait's deadline, named after its stage.
-  Late(order: String, stage: String)
-  /// The pause before the next try of an uncertain issue is over.
-  Wake(order: String)
   Approve(order: String, by: String)
   ApproveAnyway(order: String, by: String)
   Decline(order: String, by: String, reason: String)
   Resolve(order: String, wait: Int, word: Word)
   AnswerIssue(order: String, wait: Int, word: IssueWord)
+}
+
+/// What only the order itself takes: its answers, results, the holds' ends
+/// it hears, and its deadlines.
+pub type Signal {
+  NumberCame(
+    asked: numbers.Command,
+    came: Reply(numbers.Answer, numbers.Refusal),
+  )
+  CreditCame(asked: credit.Command, came: Reply(Nil, credit.Refusal))
+  PaymentCame(asked: payment.Command, came: Reply(Nil, payment.Refusal))
+  HoldEnded(part: Part, why: String)
+  Recommended(came: Result(Recommendation, Uncertain))
+  IssueCame(issue: Issue, came: Result(outside.Issued, Uncertain))
+  /// A wait's deadline, named after its stage.
+  Late(stage: String)
+  /// The pause before the next try of an uncertain issue is over.
+  Wake
 }
 
 pub type Refusal {
@@ -182,6 +185,11 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   |> contract.refusing(with: rig.term())
 }
 
+/// The codec the order's armed deadlines are written with.
+pub fn signals() -> contract.Codec(Signal) {
+  rig.term()
+}
+
 pub fn issued() -> Topic(IssuedFact) {
   contract.topic(of: name(), kind: "issued", codec: rig.term())
 }
@@ -206,49 +214,53 @@ pub fn backoff(try: Int) -> Duration {
 
 // The rules.
 
-pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:, after:)
+pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
+  Workflow(initial: New, decide:, react:)
 }
 
-/// Wait in `state` on its stage's deadline, with `effects`.
-fn wait(state: State, effects: List(Effect(Command))) -> Next(State, Command) {
-  let #(order, stage) = case state {
-    Holding(order:, ..) -> #(order, "answers")
-    Deciding(order:, ..) -> #(order, "model")
-    Approving(order:, ..) | Resolving(order:, ..) | Unsure(order:, ..) -> #(
-      order,
-      "person",
-    )
-    IssueRefusedWait(order:, ..) -> #(order, "person")
-    Confirming(order:, ..) -> #(order, "confirm")
-    Issuing(order:, ..) -> #(order, "issue")
-    Sleeping(order:, try:, ..) ->
-      // The pause is the wait: its deadline wakes it.
-      #(order, "sleep:" <> int.to_string(try))
-    New | Done(_) -> #(Order("", "", "", 0, duration.minutes(1)), "none")
-  }
-  case stage {
-    "sleep:" <> try -> {
-      let assert Ok(try) = int.parse(try)
-      Wait(state, backoff(try), Wake(order.id), effects)
-    }
-    _ -> Wait(state, within(stage, order), Late(order.id, stage), effects)
-  }
-}
-
-/// Changes nothing: the run waits on as it stands, its deadline running.
-fn stay() -> Result(Next(State, Command), Refusal) {
-  Ok(Stay([]))
-}
-
-fn done(outcome: Outcome, effects: List(Effect(Command))) {
-  Ok(End(Done(outcome), effects))
-}
-
-pub fn step(
+/// Wait in `state` on its stage's deadline from `at`, with `effects`; the
+/// holds' wait on the instant it keeps.
+fn wait(
   state: State,
+  at: Timestamp,
+  effects: List(Effect(Signal)),
+) -> Next(State, Signal) {
+  let until = case state {
+    Holding(due:, ..) -> workflow.deadline(at: due, fires: Late("answers"))
+    Sleeping(try:, ..) ->
+      // The pause is the wait: its deadline wakes it.
+      workflow.deadline(at: timestamp.add(at, backoff(try)), fires: Wake)
+    _ -> {
+      let #(order, stage) = case state {
+        Deciding(order:, ..) -> #(order, "model")
+        Approving(order:, ..)
+        | Resolving(order:, ..)
+        | Unsure(order:, ..)
+        | IssueRefusedWait(order:, ..) -> #(order, "person")
+        Confirming(order:, ..) -> #(order, "confirm")
+        _ -> #(Order("", "", "", 0, duration.minutes(1)), "issue")
+      }
+      workflow.deadline(
+        at: timestamp.add(at, within(stage, order)),
+        fires: Late(stage),
+      )
+    }
+  }
+  Wait(state, until:, effects:)
+}
+
+fn done(
+  outcome: Outcome,
+  effects: List(Effect(Signal)),
+) -> Next(State, Signal) {
+  Rest(Done(outcome), effects)
+}
+
+pub fn decide(
+  state: State,
+  at: Timestamp,
   command: Command,
-) -> Result(Next(State, Command), Refusal) {
+) -> Result(Next(State, Signal), Refusal) {
   case state, command {
     New, Open(id, series, customer, amount, minutes) ->
       case amount > 0, minutes > 0 {
@@ -257,8 +269,9 @@ pub fn step(
         True, True -> {
           let order =
             Order(id, series, customer, amount, duration.minutes(minutes))
+          let due = timestamp.add(at, within("answers", order))
           Ok(
-            wait(Holding(order, None, False, False), [
+            wait(Holding(order, None, False, False, due), at, [
               canton.ask(numbers.inbox(), numbers.Take(series, id)),
               canton.ask(credit.inbox(), credit.Place(customer, id, amount)),
               canton.ask(payment.inbox(), payment.Place(customer, id, amount)),
@@ -269,13 +282,73 @@ pub fn step(
     New, _ -> Error(NotNow)
     _, Open(..) -> Error(AlreadyOpen)
 
+    // The decision point's verdicts.
+    Approving(order, number, Some(Recommend(True)), _), Approve(..) ->
+      Ok(proceed(order, number, at))
+    Approving(..), Approve(..) -> Error(NothingRecommended)
+    Approving(order, number, _, _), ApproveAnyway(..) ->
+      Ok(proceed(order, number, at))
+    Approving(order:, ..), Decline(by:, reason:, ..)
+    | Deciding(order:, ..), Decline(by:, reason:, ..)
+    -> Ok(done(Declined(by, reason), release(order)))
+
+    // A person's word on a refused confirm.
+    Resolving(order, number, part, wait, _), Resolve(wait: at_wait, word:, ..)
+    ->
+      case at_wait == wait, word {
+        False, _ -> Error(StaleWait(wait))
+        True, Retry(_) -> Ok(retake(order, number, part, wait, at))
+        True, Abandon(by, reason) ->
+          Ok(done(Abandoned(by, reason), give_back(order)))
+      }
+
+    // A person's word on the issue.
+    Unsure(order, number, attempt, wait, _),
+      AnswerIssue(wait: at_wait, word:, ..)
+    ->
+      case at_wait == wait, word {
+        False, _ -> Error(StaleWait(wait))
+        True, AskAgain(_) -> Ok(issue(order, number, attempt, 1, wait, at))
+        True, SaysIssued(_) -> Ok(issued_now(order, number))
+        True, SaysNeverIssued(by, reason) ->
+          Ok(done(
+            Abandoned(by, "the issuer never issued it: " <> reason),
+            give_back_voided(order),
+          ))
+      }
+    Unsure(..), Resolve(..) -> Error(IssueMayHaveHappened)
+    IssueRefusedWait(order, number, attempt, wait, _),
+      Resolve(wait: at_wait, word:, ..)
+    ->
+      case at_wait == wait, word {
+        False, _ -> Error(StaleWait(wait))
+        True, Retry(_) -> Ok(issue(order, number, attempt + 1, 1, wait, at))
+        True, Abandon(by, reason) ->
+          Ok(done(Abandoned(by, reason), give_back_voided(order)))
+      }
+
+    // A person's word where it does not fit is refused.
+    _, Approve(..)
+    | _, ApproveAnyway(..)
+    | _, Decline(..)
+    | _, Resolve(..)
+    | _, AnswerIssue(..)
+    -> Error(NotNow)
+  }
+}
+
+pub fn react(
+  state: State,
+  at: Timestamp,
+  signal: Signal,
+) -> Next(State, Signal) {
+  case state, signal {
     // Before the verdict: the holds. The first refusal or lapse ends it.
-    Holding(order:, ..) as holding,
-      NumberCame(asked: numbers.Take(..), came:, ..)
+    Holding(order:, ..) as holding, NumberCame(asked: numbers.Take(..), came:)
     ->
       case came {
         Answered(numbers.Number(n)) ->
-          gathered(Holding(..holding, number: Some(n)))
+          gathered(Holding(..holding, number: Some(n)), at)
         Answered(numbers.Done) ->
           refused(order, "numbers", "no number answered")
         Refused(numbers.NoNumberHeld) ->
@@ -283,38 +356,44 @@ pub fn step(
         PassedOver(by:, because:) ->
           refused(order, "numbers", passed_over(by, because))
       }
-    Holding(order:, ..) as holding,
-      CreditCame(asked: credit.Place(..), came:, ..)
+    Holding(order:, ..) as holding, CreditCame(asked: credit.Place(..), came:)
     ->
       case came {
-        Answered(Nil) -> gathered(Holding(..holding, credit: True))
+        Answered(Nil) -> gathered(Holding(..holding, credit: True), at)
         Refused(refusal) -> refused(order, "credit", credit.describe(refusal))
         PassedOver(by:, because:) ->
           refused(order, "credit", passed_over(by, because))
       }
-    Holding(order:, ..) as holding,
-      PaymentCame(asked: payment.Place(..), came:, ..)
+    Holding(order:, ..) as holding, PaymentCame(asked: payment.Place(..), came:)
     ->
       case came {
-        Answered(Nil) -> gathered(Holding(..holding, payment: True))
+        Answered(Nil) -> gathered(Holding(..holding, payment: True), at)
         Refused(refusal) -> refused(order, "payment", payment.describe(refusal))
         PassedOver(by:, because:) ->
           refused(order, "payment", passed_over(by, because))
       }
     Holding(order:, ..), HoldEnded(why:, ..) ->
       done(Lapsed(why, opened: False), release(order))
+    // The answers are late: they are waited for anew.
+    Holding(order:, ..) as holding, Late(..) ->
+      wait(
+        Holding(..holding, due: timestamp.add(at, within("answers", order))),
+        at,
+        [],
+      )
 
     // The decision point.
-    Deciding(order, number), Recommended(came:, ..) ->
+    Deciding(order, number), Recommended(came:) ->
       case came {
         Ok(Recommend(True)) if order.amount <= policy_limit ->
-          proceed(order, number)
+          proceed(order, number, at)
         Ok(Recommend(True) as recommended) ->
           approving(
             order,
             number,
             Some(recommended),
             "review: over " <> int.to_string(policy_limit),
+            at,
           )
         Ok(Recommend(False) as recommended) ->
           approving(
@@ -322,45 +401,53 @@ pub fn step(
             number,
             Some(recommended),
             "the model advises against",
+            at,
           )
         Error(contract.Uncertain(reason)) ->
-          approving(order, number, None, "no recommendation: " <> reason)
+          approving(order, number, None, "no recommendation: " <> reason, at)
       }
-    Deciding(order, number), Late(stage: "model", ..) ->
-      approving(order, number, None, "no recommendation: the model was late")
-    Approving(order, number, Some(Recommend(True)), _), Approve(..) ->
-      proceed(order, number)
-    Approving(..), Approve(..) -> Error(NothingRecommended)
-    Approving(order, number, _, _), ApproveAnyway(..) -> proceed(order, number)
-    Approving(order:, ..), Decline(by:, reason:, ..)
-    | Deciding(order:, ..), Decline(by:, reason:, ..)
-    -> done(Declined(by, reason), release(order))
+    Deciding(order, number), Late(stage: "model") ->
+      approving(
+        order,
+        number,
+        None,
+        "no recommendation: the model was late",
+        at,
+      )
     Deciding(order:, ..), HoldEnded(why:, ..)
     | Approving(order:, ..), HoldEnded(why:, ..)
     -> done(Lapsed(why, opened: True), release(order))
 
     // After the verdict: the confirms, in order.
     Confirming(order, number, NumberPart, _, waits),
-      NumberCame(asked: numbers.Use(..), came: Answered(_), ..)
-    -> confirm(order, number, CreditPart, False, waits)
+      NumberCame(asked: numbers.Use(..), came: Answered(_))
+    -> confirm(order, number, CreditPart, False, waits, at)
     Confirming(order, number, CreditPart, _, waits),
-      CreditCame(asked: credit.Confirm(..), came: Answered(_), ..)
+      CreditCame(asked: credit.Confirm(..), came: Answered(_))
     | Confirming(order, number, CreditPart, _, waits),
-      CreditCame(asked: credit.Take(..), came: Answered(_), ..)
-    -> confirm(order, number, PaymentPart, False, waits)
+      CreditCame(asked: credit.Take(..), came: Answered(_))
+    -> confirm(order, number, PaymentPart, False, waits, at)
     Confirming(order, number, PaymentPart, _, waits),
-      PaymentCame(asked: payment.Confirm(..), came: Answered(_), ..)
+      PaymentCame(asked: payment.Confirm(..), came: Answered(_))
     | Confirming(order, number, PaymentPart, _, waits),
-      PaymentCame(asked: payment.Take(..), came: Answered(_), ..)
-    -> issue(order, number, 1, 1, waits)
+      PaymentCame(asked: payment.Take(..), came: Answered(_))
+    -> issue(order, number, 1, 1, waits, at)
     Confirming(order, number, NumberPart, again, waits),
-      NumberCame(asked: numbers.Use(..), came: Refused(_), ..)
+      NumberCame(asked: numbers.Use(..), came: Refused(_))
     ->
-      refused_confirm(order, number, NumberPart, again, waits, "no number held")
+      refused_confirm(
+        order,
+        number,
+        NumberPart,
+        again,
+        waits,
+        "no number held",
+        at,
+      )
     Confirming(order, number, CreditPart, again, waits),
-      CreditCame(asked: credit.Confirm(..), came: Refused(refusal), ..)
+      CreditCame(asked: credit.Confirm(..), came: Refused(refusal))
     | Confirming(order, number, CreditPart, again, waits),
-      CreditCame(asked: credit.Take(..), came: Refused(refusal), ..)
+      CreditCame(asked: credit.Take(..), came: Refused(refusal))
     ->
       refused_confirm(
         order,
@@ -369,11 +456,12 @@ pub fn step(
         again,
         waits,
         credit.describe(refusal),
+        at,
       )
     Confirming(order, number, PaymentPart, again, waits),
-      PaymentCame(asked: payment.Confirm(..), came: Refused(refusal), ..)
+      PaymentCame(asked: payment.Confirm(..), came: Refused(refusal))
     | Confirming(order, number, PaymentPart, again, waits),
-      PaymentCame(asked: payment.Take(..), came: Refused(refusal), ..)
+      PaymentCame(asked: payment.Take(..), came: Refused(refusal))
     ->
       refused_confirm(
         order,
@@ -382,6 +470,7 @@ pub fn step(
         again,
         waits,
         payment.describe(refusal),
+        at,
       )
     Confirming(order, number, NumberPart as part, again, waits),
       NumberCame(came: PassedOver(by:, because:), ..)
@@ -397,116 +486,68 @@ pub fn step(
         again,
         waits,
         passed_over(by, because),
+        at,
       )
-    Resolving(order, number, part, wait, _), Resolve(wait: at, word:, ..) ->
-      case at == wait, word {
-        False, _ -> Error(StaleWait(wait))
-        True, Retry(_) -> retake(order, number, part, wait)
-        True, Abandon(by, reason) ->
-          done(Abandoned(by, reason), give_back(order))
-      }
 
     // The issue.
-    Issuing(order, number, attempt, try, waits), IssueCame(issue:, came:, ..) ->
+    Issuing(order, number, attempt, try, waits), IssueCame(issue:, came:) ->
       case issue.key == key(order, attempt), came, issue.try == try {
         // The answer to another request: a refused one, done with.
-        False, _, _ -> stay()
+        False, _, _ -> Stay([])
         True, Ok(outside.Authorized), _ -> issued_now(order, number)
         True, Ok(outside.IssueRefused(reason)), _ ->
-          Ok(
-            wait(
-              IssueRefusedWait(
-                order,
-                number,
-                attempt,
-                waits + 1,
-                "the issue refused: " <> reason,
-              ),
-              [],
+          wait(
+            IssueRefusedWait(
+              order,
+              number,
+              attempt,
+              waits + 1,
+              "the issue refused: " <> reason,
             ),
+            at,
+            [],
           )
         True, Error(contract.Uncertain(reason)), True ->
-          uncertain(order, number, attempt, try, waits, reason)
+          uncertain(order, number, attempt, try, waits, reason, at)
         // An uncertain answer of an earlier try: the current one answers.
-        True, Error(_), False -> stay()
+        True, Error(_), False -> Stay([])
       }
-    Issuing(order, number, attempt, try, waits), Late(stage: "issue", ..) ->
-      uncertain(order, number, attempt, try, waits, "no answer in time")
-    Sleeping(order, number, attempt, try, waits), Wake(..) ->
-      issue(order, number, attempt, try + 1, waits)
+    Issuing(order, number, attempt, try, waits), Late(stage: "issue") ->
+      uncertain(order, number, attempt, try, waits, "no answer in time", at)
+    Sleeping(order, number, attempt, try, waits), Wake ->
+      issue(order, number, attempt, try + 1, waits, at)
     Sleeping(order:, number:, attempt:, ..),
-      IssueCame(issue:, came: Ok(outside.Authorized), ..)
+      IssueCame(issue:, came: Ok(outside.Authorized))
     | Unsure(order:, number:, attempt:, ..),
-      IssueCame(issue:, came: Ok(outside.Authorized), ..)
+      IssueCame(issue:, came: Ok(outside.Authorized))
     ->
       case issue.key == key(order, attempt) {
         True -> issued_now(order, number)
-        False -> stay()
-      }
-    Unsure(order, number, attempt, wait, _), AnswerIssue(wait: at, word:, ..) ->
-      case at == wait, word {
-        False, _ -> Error(StaleWait(wait))
-        True, AskAgain(_) -> issue(order, number, attempt, 1, wait)
-        True, SaysIssued(_) -> issued_now(order, number)
-        True, SaysNeverIssued(by, reason) ->
-          done(
-            Abandoned(by, "the issuer never issued it: " <> reason),
-            give_back_voided(order),
-          )
-      }
-    Unsure(..), Resolve(..) -> Error(IssueMayHaveHappened)
-    IssueRefusedWait(order, number, attempt, wait, _),
-      Resolve(wait: at, word:, ..)
-    ->
-      case at == wait, word {
-        False, _ -> Error(StaleWait(wait))
-        True, Retry(_) -> issue(order, number, attempt + 1, 1, wait)
-        True, Abandon(by, reason) ->
-          done(Abandoned(by, reason), give_back_voided(order))
+        False -> Stay([])
       }
 
-    // A person's word where it does not fit is refused.
-    _, Approve(..)
-    | _, ApproveAnyway(..)
-    | _, Decline(..)
-    | _, Resolve(..)
-    | _, AnswerIssue(..)
-    -> Error(NotNow)
+    // Done: a number or a hold granted after the end is let go.
+    Done(_), NumberCame(asked: numbers.Take(series, order), came: Answered(_))
+    -> Stay([canton.tell(numbers.inbox(), numbers.Free(series, order))])
+    Done(_),
+      CreditCame(asked: credit.Place(customer, order, _), came: Answered(_))
+    -> Stay([canton.tell(credit.inbox(), credit.Release(customer, order))])
+    Done(_),
+      PaymentCame(asked: payment.Place(customer, order, _), came: Answered(_))
+    -> Stay([canton.tell(payment.inbox(), payment.Release(customer, order))])
+
+    // A deadline with nothing to do: the wait starts anew from now.
+    Deciding(..), Late(..)
+    | Approving(..), Late(..)
+    | Confirming(..), Late(..)
+    | Resolving(..), Late(..)
+    | Issuing(..), Late(..)
+    | Unsure(..), Late(..)
+    | IssueRefusedWait(..), Late(..)
+    -> wait(state, at, [])
     // Anything else that arrives (a late answer, a hold ending after the
-    // verdict, a deadline with nothing to do) changes nothing: never a
-    // refusal, which would park what only arrived late.
-    _, _ -> stay()
-  }
-}
-
-/// Once the order is done: what arrives late (an answer, a result, a hold
-/// ending, a deadline) is taken with nothing to do, but a number or a hold
-/// granted after the end is let go; an open or a person's word is refused.
-pub fn after(
-  _state: State,
-  command: Command,
-) -> Result(List(Effect(Command)), Refusal) {
-  case command {
-    Open(..) -> Error(AlreadyOpen)
-    NumberCame(asked: numbers.Take(series, order), came: Answered(_), ..) ->
-      Ok([canton.tell(numbers.inbox(), numbers.Free(series, order))])
-    CreditCame(asked: credit.Place(customer, order, _), came: Answered(_), ..) ->
-      Ok([canton.tell(credit.inbox(), credit.Release(customer, order))])
-    PaymentCame(asked: payment.Place(customer, order, _), came: Answered(_), ..) ->
-      Ok([canton.tell(payment.inbox(), payment.Release(customer, order))])
-    Approve(..)
-    | ApproveAnyway(..)
-    | Decline(..)
-    | Resolve(..)
-    | AnswerIssue(..) -> Error(NotNow)
-    NumberCame(..)
-    | CreditCame(..)
-    | PaymentCame(..)
-    | HoldEnded(..)
-    | Recommended(..)
-    | IssueCame(..)
-    | Late(..)
-    | Wake(..) -> Ok([])
+    // verdict) changes nothing.
+    _, _ -> Stay([])
   }
 }
 
@@ -522,30 +563,28 @@ fn passed_over(by: String, because: String) -> String {
 
 /// A part refused: the order ends refused, naming it, and every part is
 /// let go.
-fn refused(order: Order, part: String, reason: String) {
+fn refused(order: Order, part: String, reason: String) -> Next(State, Signal) {
   done(RefusedBy(part, reason), release(order))
 }
 
 /// All three granted: on to the decision; until then, it waits on.
-fn gathered(holding: State) -> Result(Next(State, Command), Refusal) {
+fn gathered(holding: State, at: Timestamp) -> Next(State, Signal) {
   case holding {
-    Holding(order, Some(n), True, True) ->
-      Ok(
-        wait(Deciding(order, n), [
-          canton.call(outside.model(), outside.Asked(order.id, order.amount)),
-        ]),
-      )
-    _ -> Ok(wait(holding, []))
+    Holding(order, Some(n), True, True, _) ->
+      wait(Deciding(order, n), at, [
+        canton.call(outside.model(), outside.Asked(order.id, order.amount)),
+      ])
+    _ -> wait(holding, at, [])
   }
 }
 
-fn approving(order, number, recommended, why) {
-  Ok(wait(Approving(order, number, recommended, why), []))
+fn approving(order, number, recommended, why, at) -> Next(State, Signal) {
+  wait(Approving(order, number, recommended, why), at, [])
 }
 
 /// The verdict is to proceed: confirm the number first.
-fn proceed(order: Order, number: Int) -> Result(Next(State, Command), Refusal) {
-  confirm(order, number, NumberPart, False, 0)
+fn proceed(order: Order, number: Int, at: Timestamp) -> Next(State, Signal) {
+  confirm(order, number, NumberPart, False, 0, at)
 }
 
 fn confirm(
@@ -554,7 +593,8 @@ fn confirm(
   part: Part,
   again: Bool,
   waits: Int,
-) -> Result(Next(State, Command), Refusal) {
+  at: Timestamp,
+) -> Next(State, Signal) {
   let ask = case part, again {
     NumberPart, _ ->
       canton.ask(numbers.inbox(), numbers.Use(order.series, order.id))
@@ -573,19 +613,33 @@ fn confirm(
         payment.Take(order.customer, order.id, order.amount),
       )
   }
-  Ok(wait(Confirming(order, number, part, again, waits), [ask]))
+  wait(Confirming(order, number, part, again, waits), at, [ask])
 }
 
-fn retake(order: Order, number: Int, part: Part, wait: Int) {
-  confirm(order, number, part, True, wait)
+fn retake(
+  order: Order,
+  number: Int,
+  part: Part,
+  wait: Int,
+  at: Timestamp,
+) -> Next(State, Signal) {
+  confirm(order, number, part, True, wait, at)
 }
 
-fn refused_confirm(order, number, part, again, waits, reason) {
+fn refused_confirm(
+  order,
+  number,
+  part,
+  again,
+  waits,
+  reason,
+  at,
+) -> Next(State, Signal) {
   let why = case again {
     False -> "the " <> part_name(part) <> " confirm refused: " <> reason
     True -> part_name(part) <> "'s hold, again refused: " <> reason
   }
-  Ok(wait(Resolving(order, number, part, waits + 1, why), []))
+  wait(Resolving(order, number, part, waits + 1, why), at, [])
 }
 
 pub fn part_name(part: Part) -> String {
@@ -602,7 +656,8 @@ fn issue(
   attempt: Int,
   try: Int,
   waits: Int,
-) -> Result(Next(State, Command), Refusal) {
+  at: Timestamp,
+) -> Next(State, Signal) {
   let request =
     Issue(
       key: key(order, attempt),
@@ -613,36 +668,38 @@ fn issue(
       amount: order.amount,
       try:,
     )
-  Ok(
-    wait(Issuing(order, number, attempt, try, waits), [
-      canton.call(outside.issuer(), request),
-    ]),
-  )
+  wait(Issuing(order, number, attempt, try, waits), at, [
+    canton.call(outside.issuer(), request),
+  ])
 }
 
-fn uncertain(order, number, attempt, try, waits, reason) {
+fn uncertain(
+  order,
+  number,
+  attempt,
+  try,
+  waits,
+  reason,
+  at,
+) -> Next(State, Signal) {
   case try < issue_tries {
-    True -> Ok(wait(Sleeping(order, number, attempt, try, waits), []))
+    True -> wait(Sleeping(order, number, attempt, try, waits), at, [])
     False ->
-      Ok(
-        wait(
-          Unsure(
-            order,
-            number,
-            attempt,
-            waits + 1,
-            " after " <> int.to_string(try) <> " tries: " <> reason,
-          ),
-          [],
+      wait(
+        Unsure(
+          order,
+          number,
+          attempt,
+          waits + 1,
+          " after " <> int.to_string(try) <> " tries: " <> reason,
         ),
+        at,
+        [],
       )
   }
 }
 
-fn issued_now(
-  order: Order,
-  number: Int,
-) -> Result(Next(State, Command), Refusal) {
+fn issued_now(order: Order, number: Int) -> Next(State, Signal) {
   done(Issued(number), [
     canton.announce(
       issued(),
@@ -652,7 +709,7 @@ fn issued_now(
 }
 
 /// Before the verdict: let every hold go.
-fn release(order: Order) -> List(Effect(Command)) {
+fn release(order: Order) -> List(Effect(Signal)) {
   [
     canton.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Release(order.customer, order.id)),
@@ -662,7 +719,7 @@ fn release(order: Order) -> List(Effect(Command)) {
 
 /// After the verdict, by a person's word, before anything was shown
 /// outside: what was confirmed is given back, what was held let go.
-fn give_back(order: Order) -> List(Effect(Command)) {
+fn give_back(order: Order) -> List(Effect(Signal)) {
   [
     canton.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Restore(order.customer, order.id)),
@@ -672,7 +729,7 @@ fn give_back(order: Order) -> List(Effect(Command)) {
 
 /// The same once the issuer was asked: the number is voided, never given
 /// to another order.
-fn give_back_voided(order: Order) -> List(Effect(Command)) {
+fn give_back_voided(order: Order) -> List(Effect(Signal)) {
   [
     canton.tell(numbers.inbox(), numbers.Void(order.series, order.id)),
     canton.tell(credit.inbox(), credit.Restore(order.customer, order.id)),
@@ -680,39 +737,46 @@ fn give_back_voided(order: Order) -> List(Effect(Command)) {
   ]
 }
 
-pub fn initial() -> Run(State, Command) {
-  workflow.not_started(flow())
+pub fn initial() -> Run(State, Signal) {
+  workflow.initial_run(flow())
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
+  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
+) -> canton.Definition(Run(State, Signal), Command, Signal, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(numbers.inbox(), fn(partition, asked, came) {
-        NumberCame(contract.partition_text(partition), asked, came)
+      canton.on_answer(numbers.inbox(), fn(_partition, asked, came) {
+        NumberCame(asked, came)
       }),
-      canton.on_answer(credit.inbox(), fn(partition, asked, came) {
-        CreditCame(contract.partition_text(partition), asked, came)
+      canton.on_answer(credit.inbox(), fn(_partition, asked, came) {
+        CreditCame(asked, came)
       }),
-      canton.on_answer(payment.inbox(), fn(partition, asked, came) {
-        PaymentCame(contract.partition_text(partition), asked, came)
+      canton.on_answer(payment.inbox(), fn(_partition, asked, came) {
+        PaymentCame(asked, came)
       }),
       canton.on_fact(credit.ended(), fn(ended) {
-        option.Some(HoldEnded(ended.order, CreditPart, ended.why))
+        option.Some(#(
+          contract.partition(ended.order),
+          HoldEnded(CreditPart, ended.why),
+        ))
       }),
       canton.on_fact(payment.ended(), fn(ended) {
-        option.Some(HoldEnded(ended.order, PaymentPart, ended.why))
+        option.Some(#(
+          contract.partition(ended.order),
+          HoldEnded(PaymentPart, ended.why),
+        ))
       }),
-      canton.on_result(outside.model(), fn(partition, _asked, came) {
-        Recommended(contract.partition_text(partition), result_of(came))
+      canton.on_result(outside.model(), fn(_partition, _asked, came) {
+        Recommended(result_of(came))
       }),
-      canton.on_result(outside.issuer(), fn(partition, issue, came) {
-        IssueCame(contract.partition_text(partition), issue, result_of(came))
+      canton.on_result(outside.issuer(), fn(_partition, issue, came) {
+        IssueCame(issue, result_of(came))
       }),
     ],
   )

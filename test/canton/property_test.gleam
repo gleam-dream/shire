@@ -2,7 +2,7 @@
 //// gives is the fold of `evolve` over the accepted changes, and sending
 //// every command twice changes nothing.
 
-import canton.{type Answer, Accept, Applied, Defer, NotWritten, Refuse, Refused}
+import canton.{type Answer, Accept, Applied, NotWritten, Refuse, Refused}
 import canton/contract
 import canton/memory
 import canton/system
@@ -14,9 +14,7 @@ import support/ledger
 import support/origin
 import support/random.{type Random, Random, next, pick}
 import support/rig.{type Rig}
-import support/tabs.{
-  type Command, type Refusal, type Tab, Add, Close, Open, Remind,
-}
+import support/tabs.{type Command, type Refusal, type Tab, Add, Close, Open}
 
 const partitions = ["t1", "t2", "t3"]
 
@@ -35,8 +33,7 @@ fn command(random: Random) -> #(Command, Random) {
   let #(kind, random) = next(random, 10)
   case kind {
     0 | 1 -> #(Open(tab), random)
-    2 -> #(Close(tab), random)
-    3 -> #(Remind(tab), random)
+    2 | 3 -> #(Close(tab), random)
     _ -> {
       let #(amount, random) = next(random, 13)
       #(Add(tab, amount - 3), random)
@@ -60,13 +57,12 @@ fn model(
   command: Command,
 ) -> #(Answer(Nil, Refusal), Dict(String, Tab)) {
   let state = dict.get(states, command.tab) |> unwrap(tabs.initial())
-  case tabs.decide(state, command) {
+  case tabs.decide(state, timestamp.from_unix_seconds(0), command) {
     Accept(changes, _) -> #(
       Applied(Nil),
       dict.insert(states, command.tab, list.fold(changes, state, tabs.evolve)),
     )
     Refuse(refusal) -> #(Refused(refusal), states)
-    Defer(reason) -> #(NotWritten(canton.Deferred(reason)), states)
   }
 }
 

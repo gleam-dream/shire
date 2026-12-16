@@ -2,7 +2,7 @@
 //// of two meter contexts ("east" and "west"), one partition per meter. It
 //// keeps, per meter, the sum heard from each, and how many it heard.
 
-import canton.{Accept, Decider}
+import canton.{Accept, Decider, Reaction}
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
@@ -14,13 +14,18 @@ pub type State {
   State(east: Int, west: Int, heard: Int)
 }
 
-pub type Command {
+/// The projection takes no command of anyone: it only hears.
+pub type Command =
+  Nil
+
+/// A reading heard from one of the two meters.
+pub type Signal {
   FromEast(tab: String, amount: Int)
   FromWest(tab: String, amount: Int)
 }
 
 pub type Change {
-  Heard(command: Command)
+  Heard(signal: Signal)
 }
 
 pub type Refusal {
@@ -31,10 +36,10 @@ pub fn initial() -> State {
   State(0, 0, 0)
 }
 
-pub fn commands() -> Codec(Command) {
+pub fn signals() -> Codec(Signal) {
   Codec(
-    encode: fn(command) {
-      case command {
+    encode: fn(signal) {
+      case signal {
         FromEast(tab, amount) -> "east|" <> tab <> "|" <> int.to_string(amount)
         FromWest(tab, amount) -> "west|" <> tab <> "|" <> int.to_string(amount)
       }
@@ -45,9 +50,9 @@ pub fn commands() -> Codec(Command) {
           case from, int.parse(amount) {
             "east", Ok(amount) -> Ok(FromEast(tab, amount))
             "west", Ok(amount) -> Ok(FromWest(tab, amount))
-            _, _ -> Error(DecodeError("not a command: " <> text))
+            _, _ -> Error(DecodeError("not a signal: " <> text))
           }
-        _ -> Error(DecodeError("not a command: " <> text))
+        _ -> Error(DecodeError("not a signal: " <> text))
       }
     },
   )
@@ -56,8 +61,8 @@ pub fn commands() -> Codec(Command) {
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
   contract.inbox(
     of: contract.name("projection"),
-    commands: commands(),
-    key: fn(command: Command) { contract.partition(command.tab) },
+    commands: contract.nothing(),
+    key: fn(_) { contract.partition("") },
   )
   |> contract.refusing(
     with: Codec(encode: fn(_) { "never" }, decode: fn(_) { Ok(Never) }),
@@ -73,24 +78,29 @@ pub fn evolve(state: State, change: Change) -> State {
   }
 }
 
-pub fn decider() -> canton.Decider(State, Command, Change, Refusal) {
-  Decider(decide: fn(_, command) { Accept([Heard(command)], []) }, evolve:)
+pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
+  Decider(
+    decide: fn(_, _, _) { Accept([], []) },
+    react: fn(_, _, signal) { Reaction([Heard(signal)], []) },
+    evolve:,
+  )
 }
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
       canton.on_fact(meter.moved("east"), fn(fact) {
-        option.Some(FromEast(fact.0, fact.1))
+        option.Some(#(contract.partition(fact.0), FromEast(fact.0, fact.1)))
       }),
       canton.on_fact(meter.moved("west"), fn(fact) {
-        option.Some(FromWest(fact.0, fact.1))
+        option.Some(#(contract.partition(fact.0), FromWest(fact.0, fact.1)))
       }),
     ],
   )

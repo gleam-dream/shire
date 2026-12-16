@@ -1,22 +1,21 @@
-//// What reaches a workflow's run after it ended, on each backend: a
+//// What reaches a workflow's run once it rests, on each backend: a
 //// reservation (`support/reservation`) that gave up before the holds
-//// answered. A late hold it lets go is let go, a direct command it refuses
-//// is answered refused, the same each time, and a late answer it refuses
-//// is parked; its run stays as it ended in each.
+//// answered. A late hold corrects it, a late refusal changes nothing and
+//// parks nothing, and a resting run reserved again waits again.
 
 import canton.{Refused}
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Settled}
-import canton/work.{type Work, Deliver, Fire}
-import canton/workflow.{type Run, Ended, Run}
+import canton/work.{type Work, Fire}
+import canton/workflow.{type Run, Resting, Run}
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import support/holds
 import support/listing
 import support/origin.{type Origin}
-import support/reservation.{GaveUp, Over}
+import support/reservation.{AlreadyReserved, GaveUp, Kept, LetGo}
 import support/rig.{type Rig}
 
 type World {
@@ -24,8 +23,9 @@ type World {
     system: System(Origin),
     clock: memory.Clock,
     reservation: Context(
-      Run(reservation.State, reservation.Command),
+      Run(reservation.State, reservation.Signal),
       reservation.Command,
+      reservation.Signal,
       Nil,
       reservation.Refusal,
       Origin,
@@ -33,6 +33,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -67,7 +68,7 @@ fn send(
 fn a_reservation(
   world: World,
   id: String,
-) -> Run(reservation.State, reservation.Command) {
+) -> Run(reservation.State, reservation.Signal) {
   let assert Ok(run) = system.read(world.reservation, contract.partition(id))
   run
 }
@@ -109,42 +110,45 @@ fn given_up(world: World, id: String, account: String, amount: Int) -> Nil {
     == canton.Applied(Nil)
   memory.advance(world.clock, by: duration.minutes(5))
   perform_only(world, is_fire)
-  assert a_reservation(world, id) == Run(GaveUp(account), Ended)
+  assert a_reservation(world, id) == Run(GaveUp(account), Resting)
 }
 
-pub fn a_late_hold_an_ended_run_lets_go_is_let_go_test() {
+pub fn a_late_hold_corrects_a_resting_run_test() {
   use rig <- rig.each()
   let world = world(rig)
   given_up(world, "r1", "acc1", 4)
-  // The holds place the hold and answer; the ended run tells them to let
-  // it go, and they do.
+  // The holds place the hold and answer; the resting run hears it, rests
+  // let go, and tells them to let it go, which they do.
   listing.settle(world.system)
   assert holds.available(an_account(world, "acc1")) == 10
-  assert a_reservation(world, "r1") == Run(GaveUp("acc1"), Ended)
+  assert a_reservation(world, "r1") == Run(LetGo("acc1"), Resting)
   assert listing.parked(world.system) == []
 }
 
-pub fn a_direct_command_an_ended_run_refuses_is_answered_refused_test() {
+pub fn a_late_refusal_changes_a_resting_run_in_nothing_test() {
   use rig <- rig.each()
   let world = world(rig)
-  given_up(world, "r2", "acc2", 4)
-  let refused = Refused(Over(GaveUp("acc2")))
-  assert send(world, "late", reservation.TooLate("r2")) == refused
-  // The same id answers the same again.
-  assert send(world, "late", reservation.TooLate("r2")) == refused
-  assert a_reservation(world, "r2") == Run(GaveUp("acc2"), Ended)
+  // More than the limit: the holds refuse; the run hears it and stays.
+  given_up(world, "r2", "acc2", 50)
+  listing.settle(world.system)
+  assert a_reservation(world, "r2") == Run(GaveUp("acc2"), Resting)
+  assert listing.parked(world.system) == []
 }
 
-pub fn a_late_answer_an_ended_run_refuses_is_parked_test() {
+pub fn a_resting_run_waits_again_test() {
   use rig <- rig.each()
   let world = world(rig)
-  // More than the limit: the holds refuse, and the run refuses their
-  // answer.
   given_up(world, "r3", "acc3", 50)
   listing.settle(world.system)
-  let assert Ok([parked]) = system.parked_in(world.reservation)
-  let assert Deliver(reader, _) = parked.work
-  assert reader == contract.name("reservation")
-  assert parked.why == work.Refused(Over(GaveUp("acc3")))
-  assert a_reservation(world, "r3") == Run(GaveUp("acc3"), Ended)
+  // Reserved again, within the limit: it waits again, and is kept.
+  assert send(world, "again", reservation.Reserve("r3", "acc3", 4))
+    == canton.Applied(Nil)
+  let assert Run(reservation.Asking("acc3"), workflow.Waiting(_)) =
+    a_reservation(world, "r3")
+  listing.settle(world.system)
+  assert a_reservation(world, "r3") == Run(Kept("acc3"), Resting)
+  // Kept, it refuses another reservation, the same each time.
+  let refused = Refused(AlreadyReserved(Kept("acc3")))
+  assert send(world, "more", reservation.Reserve("r3", "acc3", 1)) == refused
+  assert send(world, "more", reservation.Reserve("r3", "acc3", 1)) == refused
 }

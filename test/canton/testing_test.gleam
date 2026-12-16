@@ -23,7 +23,6 @@ fn commands() -> List(Command) {
     tabs.Add("t1", 3),
     tabs.Open("t1"),
     tabs.Add("t1", 2),
-    tabs.Remind("t1"),
   ]
 }
 
@@ -98,7 +97,7 @@ pub fn a_storage_that_loads_too_little_for_a_command_is_caught_test() {
   let assert Error(DecidesOtherwise(
     at: 2,
     command: tabs.Add("t1", 5),
-    loaded: canton.Defer(_),
+    loaded: canton.Refuse(tabs.NotOpen),
     expected: canton.Accept([tabs.Added(5)], _),
   )) = conforms(storage, backend, "tabs")
 }

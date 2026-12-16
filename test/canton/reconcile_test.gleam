@@ -39,18 +39,34 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
     ),
-    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    orders: Context(
+      orders.State,
+      orders.Command,
+      orders.Signal,
+      Nil,
+      orders.Refusal,
+      Origin,
+    ),
     holds: Context(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -58,6 +74,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
+      notices.Signal,
       Nil,
       notices.Refusal,
       Origin,
@@ -121,7 +138,11 @@ fn world(rig: Rig) -> World {
   World(started, backend, clock, tabs, counter, orders, holds, notices)
 }
 
-fn send(ctx: Context(s, c, answer, r, Origin), id: String, command: c) -> Nil {
+fn send(
+  ctx: Context(s, c, sg, answer, r, Origin),
+  id: String,
+  command: c,
+) -> Nil {
   let assert Applied(_) =
     system.send(ctx, contract.id(id), origin.a_test(), command)
   Nil
@@ -167,7 +188,7 @@ fn commit(
 fn busy(world: World) -> Nil {
   send(world.tabs, "o1", tabs.Open("t1"))
   send(world.tabs, "a1", tabs.Add("t1", 5))
-  // The picky listener refuses 60: parked, nobody owed the refusal.
+  // The picky listener crashes on 60: tried again after a pause.
   send(world.tabs, "a2", tabs.Add("t1", 60))
   send(world.holds, "l1", holds.SetLimit("acc", 100))
   send(world.orders, "s1", orders.Start("acc", "acc", 10))
@@ -180,13 +201,16 @@ pub fn a_system_at_rest_reconciles_clean_and_lists_what_is_aside_test() {
   use rig <- rig.each()
   let world = world(rig)
   busy(world)
+  // The picky listener crashed on 60 at its last try: parked.
+  memory.advance(world.clock, by: duration.minutes(1))
+  listing.settle(world.system)
   // The counter crashes on 13 on every try, until it is parked.
   send(world.tabs, "o2", tabs.Open("t2"))
   send(world.tabs, "a3", tabs.Add("t2", 13))
   listing.settle(world.system)
   let found = report(world, [])
   assert found.violations == []
-  // The picky listener's refusal is with a person, not a violation.
+  // The picky listener's crash is with a person, not a violation.
   assert list.map(found.parked, fn(parked) { parked.work })
     == [Deliver(contract.name("picky"), line("tabs", "t1", 4))]
   assert found.skipped == []
@@ -247,6 +271,7 @@ pub fn an_ask_whose_turn_is_recorded_without_its_answer_is_unanswered_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [],
       timers: [],
@@ -274,6 +299,7 @@ pub fn an_ask_answered_twice_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [Line(delivery, Answer(ask:, came: contract.Answered("done")))],
       timers: [],
@@ -302,6 +328,7 @@ pub fn an_answer_with_no_ask_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [
         Line(
@@ -332,6 +359,7 @@ pub fn an_answer_written_outside_the_asks_turn_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [
         Line(
@@ -354,7 +382,7 @@ pub fn a_timer_past_due_beyond_the_grace_is_overdue_test() {
     TimerId(
       contract.name("holds"),
       contract.partition("acc"),
-      holds.commands().encode(holds.Expire("acc", "h1")),
+      holds.signals().encode(holds.Lapse("h1")),
       1,
     )
   let due = timestamp.add(t0(), duration.minutes(30))
@@ -381,18 +409,14 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [],
-      timers: [Arm("expire|acc|h1", t0())],
+      timers: [Arm("lapse|h1", t0())],
     ),
   )
   let timer =
-    TimerId(
-      contract.name("holds"),
-      contract.partition("acc"),
-      "expire|acc|h1",
-      1,
-    )
+    TimerId(contract.name("holds"), contract.partition("acc"), "lapse|h1", 1)
   // Spent by a commit that records another id than its firing's.
   commit(
     world,
@@ -404,9 +428,10 @@ pub fn a_timer_spent_without_its_firing_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a forger|it forges"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [],
-      timers: [backend.Spend("expire|acc|h1", 1)],
+      timers: [backend.Spend("lapse|h1", 1)],
     ),
   )
   assert violations(world) == [system.TimerSpent(timer)]
@@ -511,6 +536,7 @@ pub fn a_state_that_cannot_be_read_is_found_test() {
         "d",
         WasApplied(""),
         backend.Direct("a test|it writes"),
+        timestamp.from_unix_seconds(0),
       ),
       lines: [],
       timers: [],

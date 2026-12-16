@@ -5,11 +5,12 @@
 //// ones until it is honoured again. Captured money is given back only by
 //// a refund.
 
-import canton.{type Decision, Accept, Decider, Refuse}
+import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Inbox, type Name, type Topic}
 import canton/storage.{type Storage}
 import gleam/list
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 import support/rig
 
 pub type Status {
@@ -38,9 +39,13 @@ pub type Command {
   Take(customer: String, order: String, amount: Int)
   Release(customer: String, order: String)
   Refund(customer: String, order: String)
-  Expire(customer: String, order: String)
   DeclineMethod(customer: String)
   HonourMethod(customer: String)
+}
+
+pub type Signal {
+  /// The charge's time is up (its timer).
+  Expire(customer: String, order: String)
 }
 
 pub type Change {
@@ -93,9 +98,10 @@ pub fn charge_of(state: State, order: String) -> Result(Charge, Nil) {
 
 pub fn decider(
   hold_for: Duration,
-) -> canton.Decider(State, Command, Change, Refusal) {
+) -> canton.Decider(State, Command, Signal, Change, Refusal) {
   Decider(
-    decide: fn(state, command) { decide(hold_for, state, command) },
+    decide: fn(state, at, command) { decide(hold_for, state, at, command) },
+    react:,
     evolve:,
   )
 }
@@ -103,8 +109,9 @@ pub fn decider(
 fn decide(
   hold_for: Duration,
   state: State,
+  at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command {
     Place(customer, order, amount) ->
       case charge_of(state, order), state.declined {
@@ -112,7 +119,10 @@ fn decide(
         _, True -> Refuse(MethodDeclined)
         _, False ->
           Accept([Placed(order, amount)], [
-            canton.arm(hold_for, Expire(customer, order)),
+            canton.arm(
+              at: timestamp.add(at, hold_for),
+              signal: Expire(customer, order),
+            ),
           ])
       }
     Confirm(customer, order) ->
@@ -152,14 +162,6 @@ fn decide(
           ])
         _ -> Accept([], [])
       }
-    Expire(customer, order) ->
-      case charge_of(state, order) {
-        Ok(Charge(status: Held, ..)) ->
-          Accept([Became(order, Expired)], [
-            canton.announce(ended(), Ended(customer, order, "a hold expired")),
-          ])
-        _ -> Accept([], [])
-      }
     DeclineMethod(customer) -> {
       let why = "the method was declined"
       let held =
@@ -179,6 +181,21 @@ fn decide(
       )
     }
     HonourMethod(_) -> Accept([Declined(False)], [])
+  }
+}
+
+fn react(
+  state: State,
+  _at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  let Expire(customer, order) = signal
+  case charge_of(state, order) {
+    Ok(Charge(status: Held, ..)) ->
+      Reaction([Became(order, Expired)], [
+        canton.announce(ended(), Ended(customer, order, "a hold expired")),
+      ])
+    _ -> Reaction([], [])
   }
 }
 
@@ -206,11 +223,12 @@ pub fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   hold_for: Duration,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(hold_for),
     storage:,
     accepts: inbox(),
+    signals: rig.term(),
     answer: canton.no_answer,
     hears: [],
   )

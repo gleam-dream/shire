@@ -364,7 +364,7 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
   let plan = ledger.joins(plan, rig.storage(rig, []))
   // The mirror hears what tabs added, as its own additions to a tab it
-  // never opened: deferred on every try.
+  // never opened: its rules crash on every try.
   let #(plan, _) =
     system.add(
       plan,
@@ -390,14 +390,14 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
       LineId(contract.name("tabs"), contract.partition("t1"), 2),
     )
   assert list.contains(listing.pending(one), work)
-  // Both copies try it, are deferred, and record their try from the same
-  // track they read: one try is counted, though two ran.
+  // Both copies try it, crash, and record their try from the same track
+  // they read: one try is counted, though two ran.
   let assert #(Retrying(..), Retrying(..)) = race(one, two, work, keep_track)
   let assert Ok(Some(Track(
     tries: 1,
     counted: 1,
     retry_at: Some(_),
-    last: Some(work.NotWritten(canton.Deferred(_))),
+    last: Some(work.NotWritten(canton.Crashed(_))),
     status: work.Open,
   ))) = backend.track(work)
   // A try not counted only delays parking: it never parks early, and the

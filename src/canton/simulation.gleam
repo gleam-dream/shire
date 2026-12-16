@@ -463,7 +463,7 @@ type Sender {
 /// id, later, until its answer is certain: told nothing was written, or
 /// that the outcome is not known. A refusal is final.
 pub fn send(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -474,7 +474,7 @@ pub fn send(
 /// A caller who sends as `send` does, except that told nothing was
 /// written, it may give up: whatever it gave up on must never be written.
 pub fn attempt(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -486,7 +486,7 @@ pub fn attempt(
 /// again later under a fresh id (`id`, then `id~2`, `id~3`, ...), as one
 /// who acts when the work is theirs. They never give up.
 pub fn insist(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -495,7 +495,7 @@ pub fn insist(
 }
 
 fn sending(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
@@ -583,7 +583,7 @@ pub fn always(
 }
 
 /// An invariant that holds at the end, once the run quiesced: that every
-/// order ended, say.
+/// order settled, say.
 pub fn finally(
   scenario: Scenario(origin),
   invariant: Invariant,

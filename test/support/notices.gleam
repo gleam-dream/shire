@@ -5,11 +5,11 @@
 //// was: what an uncertain result means is the rules' to decide, and these
 //// rules record it as unsure, except for a notice whose text starts with
 //// "again:", whose rules call the mailer once more, with the rest of the
-//// text, under a new call. A notice sent as "hold" refuses its result
-//// until it is released. The mailer cannot read the input "unreadable"
-//// until a later release.
+//// text, under a new call. The rules of a notice sent as "hold" crash on
+//// its result until it is released. The mailer cannot read the input
+//// "unreadable" until a later release.
 
-import canton.{type Decision, Accept, Decider, Refuse}
+import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{
   type Codec, type Inbox, type Outside, type Reply, Answered, Codec, DecodeError,
   Refused, Uncertain,
@@ -17,6 +17,7 @@ import canton/contract.{
 import canton/storage.{type Storage}
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/codecs
 
 pub type State {
@@ -30,9 +31,13 @@ pub type State {
 
 pub type Command {
   Send(notice: String, text: String)
-  Delivered(notice: String, came: Reply(String, contract.Uncertain))
   /// Let a notice held take its result.
   Release(notice: String)
+}
+
+/// The mailer's result.
+pub type Signal {
+  Delivered(came: Reply(String, contract.Uncertain))
 }
 
 pub type Change {
@@ -44,8 +49,6 @@ pub type Change {
 
 pub type Refusal {
   AlreadySent
-  /// A result came for a notice held.
-  Held
 }
 
 /// The mailer: it takes a text and gives back a receipt. This release
@@ -89,13 +92,11 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
       encode: fn(refusal) {
         case refusal {
           AlreadySent -> "already-sent"
-          Held -> "held"
         }
       },
       decode: fn(text) {
         case text {
           "already-sent" -> Ok(AlreadySent)
-          "held" -> Ok(Held)
           _ -> Error(DecodeError("not a refusal: " <> text))
         }
       },
@@ -108,24 +109,12 @@ pub fn commands() -> Codec(Command) {
     encode: fn(command) {
       case command {
         Send(notice, text) -> "send|" <> notice <> "|" <> text
-        Delivered(notice, Answered(receipt)) ->
-          "delivered|" <> notice <> "|ok|" <> receipt
-        Delivered(notice, Refused(Uncertain(reason))) ->
-          "delivered|" <> notice <> "|unsure|" <> reason
-        Delivered(notice, contract.PassedOver(by, because)) ->
-          "delivered|" <> notice <> "|passed|" <> by <> "|" <> because
         Release(notice) -> "release|" <> notice
       }
     },
     decode: fn(text) {
       case string.split(text, "|") {
         ["send", notice, ..rest] -> Ok(Send(notice, string.join(rest, "|")))
-        ["delivered", notice, "ok", ..rest] ->
-          Ok(Delivered(notice, Answered(string.join(rest, "|"))))
-        ["delivered", notice, "unsure", ..rest] ->
-          Ok(Delivered(notice, Refused(Uncertain(string.join(rest, "|")))))
-        ["delivered", notice, "passed", by, ..rest] ->
-          Ok(Delivered(notice, contract.PassedOver(by, string.join(rest, "|"))))
         ["release", notice] -> Ok(Release(notice))
         _ -> Error(DecodeError("not a command: " <> text))
       }
@@ -133,14 +122,39 @@ pub fn commands() -> Codec(Command) {
   )
 }
 
-pub fn decider() -> canton.Decider(State, Command, Change, Refusal) {
-  Decider(decide:, evolve:)
+/// The codec of the mailer's results, which are never armed.
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal) {
+      case signal {
+        Delivered(Answered(receipt)) -> "ok|" <> receipt
+        Delivered(Refused(Uncertain(reason))) -> "unsure|" <> reason
+        Delivered(contract.PassedOver(by, because)) ->
+          "passed|" <> by <> "|" <> because
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["ok", ..rest] -> Ok(Delivered(Answered(string.join(rest, "|"))))
+        ["unsure", ..rest] ->
+          Ok(Delivered(Refused(Uncertain(string.join(rest, "|")))))
+        ["passed", by, ..rest] ->
+          Ok(Delivered(contract.PassedOver(by, string.join(rest, "|"))))
+        _ -> Error(DecodeError("not a signal: " <> text))
+      }
+    },
+  )
+}
+
+pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
+  Decider(decide:, react:, evolve:)
 }
 
 pub fn decide(
   state: State,
+  _at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command, state {
     // Sent again before a result came: the mailer is called again.
     Send(_, text), Draft
@@ -148,20 +162,28 @@ pub fn decide(
     | Send(_, text), Dropped(..)
     -> Accept([Requested(text)], [canton.call(mailer(), text)])
     Send(..), _ -> Refuse(AlreadySent)
-    Delivered(..), Sending("hold") -> Refuse(Held)
     Release(_), Sending("hold") -> Accept([Requested("released")], [])
     Release(_), _ -> Accept([], [])
-    Delivered(_, Answered(receipt)), Sending(..) ->
-      Accept([Receipted(receipt)], [])
-    Delivered(_, contract.PassedOver(by, because)), Sending(..) ->
-      Accept([PassedOver(by, because)], [])
+  }
+}
+
+pub fn react(
+  state: State,
+  _at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  let Delivered(came) = signal
+  case came, state {
+    _, Sending("hold") -> panic as "a result came for a notice held"
+    Answered(receipt), Sending(..) -> Reaction([Receipted(receipt)], [])
+    contract.PassedOver(by, because), Sending(..) ->
+      Reaction([PassedOver(by, because)], [])
     // An uncertain result is the rules' to decide: these call again, under
     // a new call, when the notice asked for it.
-    Delivered(_, Refused(Uncertain(_))), Sending("again:" <> text) ->
-      Accept([Requested(text)], [canton.call(mailer(), text)])
-    Delivered(_, Refused(Uncertain(reason))), Sending(..) ->
-      Accept([NotKnown(reason)], [])
-    Delivered(..), _ -> Accept([], [])
+    Refused(Uncertain(_)), Sending("again:" <> text) ->
+      Reaction([Requested(text)], [canton.call(mailer(), text)])
+    Refused(Uncertain(reason)), Sending(..) -> Reaction([NotKnown(reason)], [])
+    _, _ -> Reaction([], [])
   }
 }
 
@@ -181,30 +203,29 @@ pub fn initial() -> State {
 /// The notices, hearing the mailer's results.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   hearing(storage, mailer())
 }
 
 /// The notices of a later release, which reads every input of the mailer.
 pub fn later(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   hearing(storage, later_mailer())
 }
 
 fn hearing(
   storage: Storage(State, Command, Change),
   mailer: Outside(String, String),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_result(mailer, fn(partition, _text, came) {
-        Delivered(contract.partition_text(partition), came)
-      }),
+      canton.on_result(mailer, fn(_partition, _text, came) { Delivered(came) }),
     ],
   )
 }
@@ -213,11 +234,12 @@ fn hearing(
 /// it is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [],
   )

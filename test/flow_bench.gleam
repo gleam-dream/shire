@@ -20,7 +20,7 @@
 //// and the machine's load. Run one at a time, and not beside the chaos
 //// run, which terminates connections.
 
-import canton.{Accept, Applied, Decider}
+import canton.{Accept, Applied, Decider, Reaction}
 import canton/backend
 import canton/contract.{type Name}
 import canton/driver
@@ -41,6 +41,7 @@ import gleam/option.{None}
 import gleam/result
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp
 import pog
 import support/origin.{type Origin}
 import support/rig
@@ -442,19 +443,26 @@ fn counted() {
 fn source(store, announces: Bool) {
   let decider =
     Decider(
-      decide: fn(_, c: #(String, Int)) {
+      decide: fn(_, at, c: #(String, Int)) {
         Accept([1], case announces, c.1 {
-          _, n if n < 0 -> [canton.arm(duration.seconds(-n), #(c.0, 0))]
+          _, n if n < 0 -> [
+            canton.arm(at: timestamp.add(at, duration.seconds(-n)), signal: #(
+              c.0,
+              0,
+            )),
+          ]
           True, _ -> [canton.announce(counted(), c)]
           False, _ -> []
         })
       },
+      react: fn(_, _, _) { Reaction([1], []) },
       evolve: fn(n, by) { n + by },
     )
   canton.context(
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name("src")),
+    signals: rig.term(),
     answer: canton.no_answer,
     hears: [],
   )
@@ -462,15 +470,20 @@ fn source(store, announces: Bool) {
 
 fn listener(name: String, store) {
   let decider =
-    Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
+    Decider(
+      decide: fn(_, _, _) { Accept([1], []) },
+      react: fn(_, _, _) { Reaction([1], []) },
+      evolve: fn(n, by) { n + by },
+    )
   canton.context(
     decider:,
     storage: store(),
     accepts: counter_inbox(contract.name(name)),
+    signals: rig.term(),
     answer: canton.no_answer,
     hears: [
       canton.on_fact(counted(), fn(c: #(String, Int)) {
-        option.Some(#(c.0, c.1))
+        option.Some(#(contract.partition(c.0), c))
       }),
     ],
   )
@@ -542,6 +555,7 @@ fn fill(backend: backend.Backend, partitions: Int, count: Int, fact: Bool) {
                     command: "",
                     outcome: backend.WasApplied(""),
                     source: backend.Direct("a bench|it fills"),
+                    at: backend.now(),
                   ),
                   lines: [backend.Line(id, line)],
                   timers: [],

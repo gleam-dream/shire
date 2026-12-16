@@ -66,13 +66,20 @@ type World {
   World(
     rig: Rig,
     plan: system.Plan(Origin),
-    handle: system.Handle(notices.State, notices.Command, Nil, notices.Refusal),
+    handle: system.Handle(
+      notices.State,
+      notices.Command,
+      notices.Signal,
+      Nil,
+      notices.Refusal,
+    ),
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
     notices: Context(
       notices.State,
       notices.Command,
+      notices.Signal,
       Nil,
       notices.Refusal,
       Origin,
@@ -568,13 +575,15 @@ fn drain(world: World) -> Nil {
   }
 }
 
-pub fn a_refused_result_is_retried_without_calling_again_test() {
+pub fn a_result_its_rules_crash_on_is_tried_again_without_calling_again_test() {
   use rig <- rig.each()
   let world = world(rig)
   send(world, "n6", "hold")
   drain(world)
-  let assert [system.ParkedWork(work: parked, why: work.Refused("held"), ..)] =
-    listing.parked(world.system)
+  // The rules crash on the result of a notice held: it is tried again
+  // after a pause, never parked at once.
+  assert listing.parked(world.system) == []
+  assert notice(world, "n6") == notices.Sending("hold")
   assert system.send(
       world.notices,
       contract.id("release-n6"),
@@ -582,12 +591,11 @@ pub fn a_refused_result_is_retried_without_calling_again_test() {
       notices.Release("n6"),
     )
     == Applied(Nil)
-  assert system.retry(world.system, parked) == Ok(Nil)
+  memory.advance(world.clock, by: duration.minutes(1))
   drain(world)
   assert notice(world, "n6") == notices.Sent("receipt:hold")
   assert listing.parked(world.system) == []
-  // Performed once: the retry delivered the result as stored, and did not
-  // call the mailer again. The parked work was the result's delivery.
-  assert parked == line("n6", 2)
+  // Performed once: the try again delivered the result as stored, and did
+  // not call the mailer again.
   assert called(world.calls) == [#(system.id_of(call("n6")), "hold")]
 }

@@ -94,9 +94,9 @@ pub fn moved(name: String) -> Topic(#(String, Int)) {
 
 pub fn decider(
   name: String,
-) -> canton.Decider(Meter, Command, Change, Refusal) {
+) -> canton.Decider(Meter, Command, Nil, Change, Refusal) {
   Decider(
-    decide: fn(_, command) {
+    decide: fn(_, _at, command) {
       case command {
         Read(_, amount) if amount <= 0 -> Refuse(NotPositive)
         Read(meter, amount) ->
@@ -107,6 +107,7 @@ pub fn decider(
         Note(_, entry) -> Accept([], [canton.tell(ledger.inbox(), entry)])
       }
     },
+    react: canton.no_reaction,
     evolve: fn(meter: Meter, change) {
       let Moved(amount) = change
       Meter(meter.total + amount, meter.readings + 1)
@@ -118,11 +119,12 @@ pub fn decider(
 pub fn definition(
   name: String,
   storage: Storage(Meter, Command, Change),
-) -> canton.Definition(Meter, Command, Nil, Refusal) {
+) -> canton.Definition(Meter, Command, Nil, Nil, Refusal) {
   canton.context(
     decider: decider(name),
     storage:,
     accepts: inbox(name),
+    signals: contract.nothing(),
     answer: canton.no_answer,
     hears: [],
   )

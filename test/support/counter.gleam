@@ -1,9 +1,10 @@
-//// Test support: a counter that only hears facts. Per tab, it keeps the
+//// Test support: a counter that hears facts. Per tab, it keeps the
 //// amounts a tab context added, in the order they arrived, announces each
 //// count, and arms a summary an hour after each count, replacing the one
-//// before. Its rules crash on an amount of 13.
+//// before; anyone may ask for a summary at once. Its rules crash on an
+//// amount of 13.
 
-import canton.{type Decision, Accept, Decider}
+import canton.{type Reaction, Accept, Decider, Reaction}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
@@ -11,15 +12,23 @@ import gleam/list
 import gleam/option
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/tabs
 
 pub type State {
   State(seen: List(Int), summarized: Int)
 }
 
+/// What anyone may ask of a counter: a summary now.
 pub type Command {
-  Count(tab: String, amount: Int)
   Summarize(tab: String)
+}
+
+/// The counter's own: an amount a tab added, heard, and its summary
+/// coming due.
+pub type Signal {
+  Count(tab: String, amount: Int)
+  SummaryDue(tab: String)
 }
 
 pub type Change {
@@ -66,8 +75,24 @@ pub fn commands() -> Codec(Command) {
   Codec(
     encode: fn(command) {
       case command {
-        Count(tab, amount) -> "count|" <> tab <> "|" <> int.to_string(amount)
         Summarize(tab) -> "summarize|" <> tab
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["summarize", tab] -> Ok(Summarize(tab))
+        _ -> Error(DecodeError("not a command: " <> text))
+      }
+    },
+  )
+}
+
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal) {
+      case signal {
+        Count(tab, amount) -> "count|" <> tab <> "|" <> int.to_string(amount)
+        SummaryDue(tab) -> "summarize|" <> tab
       }
     },
     decode: fn(text) {
@@ -77,8 +102,8 @@ pub fn commands() -> Codec(Command) {
             Ok(amount) -> Ok(Count(tab, amount))
             Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
           }
-        ["summarize", tab] -> Ok(Summarize(tab))
-        _ -> Error(DecodeError("not a command: " <> text))
+        ["summarize", tab] -> Ok(SummaryDue(tab))
+        _ -> Error(DecodeError("not a signal: " <> text))
       }
     },
   )
@@ -94,28 +119,43 @@ pub fn initial() -> State {
 
 pub fn decider(
   name: String,
-) -> canton.Decider(State, Command, Change, Refusal) {
-  Decider(decide: fn(state, command) { decide(name, state, command) }, evolve:)
+) -> canton.Decider(State, Command, Signal, Change, Refusal) {
+  Decider(
+    decide: fn(state, _at, command) {
+      let Summarize(_) = command
+      Accept(summary(state), [])
+    },
+    react: fn(state, at, signal) { react(name, state, at, signal) },
+    evolve:,
+  )
 }
 
-fn decide(
+/// A summary, unless nothing is new since the last one, as when the timer
+/// fires late.
+fn summary(state: State) -> List(Change) {
+  case list.length(state.seen) == state.summarized {
+    True -> []
+    False -> [Summarized(list.length(state.seen))]
+  }
+}
+
+fn react(
   name: String,
   state: State,
-  command: Command,
-) -> Decision(Command, Change, Refusal) {
-  case command {
+  at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  case signal {
     Count(_, 13) -> panic as "the counter crashes on 13"
     Count(tab, amount) ->
-      Accept([Counted(amount)], [
+      Reaction([Counted(amount)], [
         canton.announce(counted(name), #(tab, list.length(state.seen) + 1)),
-        canton.arm(duration.hours(1), Summarize(tab)),
+        canton.arm(
+          at: timestamp.add(at, duration.hours(1)),
+          signal: SummaryDue(tab),
+        ),
       ])
-    // Nothing new since the last summary, as when the timer fires late.
-    Summarize(_) ->
-      case list.length(state.seen) == state.summarized {
-        True -> Accept([], [])
-        False -> Accept([Summarized(list.length(state.seen))], [])
-      }
+    SummaryDue(_) -> Reaction(summary(state), [])
   }
 }
 
@@ -131,15 +171,16 @@ pub fn definition(
   name: String,
   source: String,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(name),
     storage:,
     accepts: inbox(name),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
       canton.on_fact(tabs.added(source), fn(fact) {
-        option.Some(Count(fact.0, fact.1))
+        option.Some(#(contract.partition(fact.0), Count(fact.0, fact.1)))
       }),
     ],
   )

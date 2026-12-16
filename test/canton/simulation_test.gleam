@@ -19,7 +19,7 @@ import canton/simulation.{type Scenario}
 import canton/storage
 import canton/system.{type Context}
 import canton/work
-import canton/workflow.{type Run, Ended}
+import canton/workflow.{type Run, Resting}
 import gleam/dict
 import gleam/int
 import gleam/io
@@ -74,7 +74,7 @@ fn start(plan: system.Plan(Origin), backend: Backend) -> system.System(Origin) {
 
 /// The states of every partition of a context.
 fn states(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
 ) -> system.View(List(#(Partition, state))) {
   system.view(of: ctx, by: system.read)
 }
@@ -200,10 +200,10 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let sorted = fn(ctx, partition) {
     system.read(ctx, partition) |> result.map(list.sort(_, string.compare))
   }
-  // The picky listener is not insensitive to order: a refused reading
-  // holds back the readings after it in its partition. What it took is
-  // the east readings of each meter, in the order east wrote them, up to
-  // its first refusal: all of them, at the end.
+  // The picky listener is not insensitive to order: a reading its rules
+  // crash on holds back the readings after it in its partition. What it
+  // took is the east readings of each meter, in the order east wrote them,
+  // up to the first it crashed on: all of them, at the end.
   let east = contract.name("east")
   let taken_and_written = fn(ctx, partition) {
     use taken <- result.try(system.read(ctx, partition))
@@ -264,18 +264,18 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   ))
   |> simulation.expect_parked(fn(parked) {
     case parked.work, parked.why {
-      work.Deliver(reader, _), work.Refused(_) ->
+      work.Deliver(reader, _), work.NotWritten(canton.Crashed(_)) ->
         reader == contract.name("picky")
       _, _ -> False
     }
   })
   |> simulation.always(system.invariant(
-    named: "the picky listener took east's readings in order, none past a refusal",
+    named: "the picky listener took east's readings in order, none past a crash",
     over: taken,
     check: in_order(False),
   ))
   |> simulation.finally(system.invariant(
-    named: "the picky listener took every reading before its first refusal",
+    named: "the picky listener took every reading before its first crash",
     over: taken,
     check: in_order(True),
   ))
@@ -380,11 +380,20 @@ pub fn checkout_scenario(backend: Backend) {
         },
       ),
     )
-    |> simulation.always(flows.deadlines_armed(out))
+    |> simulation.always(workflow.awake(of: out))
+    |> simulation.always(flows.rests_unarmed(out))
     |> simulation.between_steps(
-      named: "an order that ended stays as it ended",
+      named: "an order paid, lost, given up or expired stays so",
       over: runs,
-      check: flows.ends_once,
+      check: flows.final_once(fn(state) {
+        case state {
+          checkout.Paid(_)
+          | checkout.Lost(_)
+          | checkout.GaveUp
+          | checkout.Expired -> True
+          checkout.New | checkout.Holding(..) | checkout.Held(..) -> False
+        }
+      }),
     )
     |> simulation.finally(
       system.invariant(
@@ -402,14 +411,14 @@ pub fn checkout_scenario(backend: Backend) {
               |> result.unwrap(holds.initial())
             let hold = dict.get(state.holds, order)
             let fine = case run.standing, run.state, hold {
-              Ended, checkout.Paid(amount), Ok(holds.Used(used)) ->
+              Resting, checkout.Paid(amount), Ok(holds.Used(used)) ->
                 used == amount
               // The hold expired before the payment's confirmation reached
               // it: the confirmation is refused and parked.
-              Ended, checkout.Paid(_), Error(Nil) -> True
-              Ended, checkout.Lost(_), Error(Nil) -> True
-              Ended, checkout.GaveUp, Error(Nil) -> True
-              Ended, checkout.Expired, Error(Nil) -> True
+              Resting, checkout.Paid(_), Error(Nil) -> True
+              Resting, checkout.Lost(_), Error(Nil) -> True
+              Resting, checkout.GaveUp, Error(Nil) -> True
+              Resting, checkout.Expired, Error(Nil) -> True
               _, _, _ -> False
             }
             case fine {
@@ -475,7 +484,7 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
       }),
       [simulation.advance(by: duration.minutes(2)), simulation.retry_parked()],
       // Nobody gives a verdict for days: the reminders run out, and the
-      // deadline a run then refuses is armed again.
+      // run rests with the person, reminded no more.
       list.repeat(simulation.advance(by: duration.hours(49)), 5),
       list.index_map(approvals, fn(one, index) {
         simulation.insist(
@@ -489,21 +498,27 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
     ])
   let runs = states(ctx)
   simulation.scenario(started, script)
-  |> simulation.always(flows.deadlines_armed(ctx))
+  |> simulation.always(workflow.awake(of: ctx))
+  |> simulation.always(flows.rests_unarmed(ctx))
   |> simulation.between_steps(
-    named: "an approval ends once",
+    named: "an approval approved or rejected stays so",
     over: runs,
-    check: flows.ends_once,
+    check: flows.final_once(fn(state) {
+      case state {
+        approval.Approved(_) | approval.Rejected(_) -> True
+        approval.New | approval.Modelling(..) | approval.WithPerson(..) -> False
+      }
+    }),
   )
   |> simulation.finally(
     system.invariant(named: "every approval ends", over: runs, check: fn(runs) {
       list.filter_map(runs, fn(one) {
         let #(partition, run): #(
           Partition,
-          Run(approval.State, approval.Command),
+          Run(approval.State, approval.Signal),
         ) = one
         case run.standing, run.state {
-          Ended, approval.Approved(_) | Ended, approval.Rejected(_) ->
+          Resting, approval.Approved(_) | Resting, approval.Rejected(_) ->
             Error(Nil)
           _, _ ->
             Ok(

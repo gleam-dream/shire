@@ -41,6 +41,7 @@ fn record(id: String, outcome) {
     command: "d-" <> id,
     outcome:,
     source: backend.Direct("origin of " <> id),
+    at: start(),
   )
 }
 
@@ -96,7 +97,7 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
     run(backend, fn(session) {
       assert session.recorded(contract.id("c1")) == Ok(None)
       Commit(record: record("c1", WasApplied("")), lines: [line], timers: [
-        Arm(command: "remind|t1", due:),
+        Arm(signal: "remind|t1", due:),
       ])
     })
   assert snapshot(rig, backend)
@@ -105,7 +106,7 @@ pub fn a_committed_turn_writes_its_record_lines_and_timers_test() {
       lines: [line],
       timers: [
         Timer(
-          command: "remind|t1",
+          signal: "remind|t1",
           due:,
           generation: 1,
           status: Armed,
@@ -144,7 +145,7 @@ pub fn an_id_is_recorded_per_partition_test() {
     == Ok(Some(record("c1", WasRefused("no"))))
 }
 
-pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
+pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
   let early = timestamp.add(start(), duration.minutes(1))
@@ -152,18 +153,18 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c1", WasApplied("")), lines: [], timers: [
-        Arm(command: "a", due: early),
-        Arm(command: "b", due: early),
-        Disarm(command: "unknown"),
+        Arm(signal: "a", due: early),
+        Arm(signal: "b", due: early),
+        Disarm(signal: "unknown"),
       ])
     })
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(command: "a", due: late),
+        Arm(signal: "a", due: late),
       ])
     })
-  // Two commands are two timers; the same command again is the same
+  // Two signals are two timers; the same signal again is the same
   // timer, armed a second time.
   assert snapshot(rig, backend).timers
     == [
@@ -173,7 +174,7 @@ pub fn arming_a_command_again_replaces_it_and_disarming_marks_it_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c3", WasApplied("")), lines: [], timers: [
-        Disarm(command: "a"),
+        Disarm(signal: "a"),
       ])
     })
   assert snapshot(rig, backend).timers
@@ -522,10 +523,10 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     run(backend, fn(session) {
       assert session.armed() == Ok([])
       Commit(record: record("c1", WasApplied("")), lines: [], timers: [
-        Arm(command: "k", due: soon),
-        Arm(command: "j", due: later),
-        Arm(command: "off", due: soon),
-        Disarm(command: "off"),
+        Arm(signal: "k", due: soon),
+        Arm(signal: "j", due: later),
+        Arm(signal: "off", due: soon),
+        Disarm(signal: "off"),
       ])
     })
   let due = fn(at) {
@@ -533,7 +534,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     survey.timers
   }
   assert due(start()) == []
-  let k = TimerId(of: tabs(), partition: t1(), command: "k", generation: 1)
+  let k = TimerId(of: tabs(), partition: t1(), signal: "k", generation: 1)
   assert due(soon) == [backend.Due(timer: k, due: soon)]
   assert backend.next_wake([tabs()], claim_at("me", start())) == Ok(Some(soon))
   // Claimed by one copy: not due for another until the claim lapses.
@@ -547,8 +548,8 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     run(backend, fn(session) {
       // Only the armed rows, in the order of their keys.
       let assert Ok([
-        Timer(command: "j", status: Armed, ..),
-        Timer(command: "k", status: Armed, ..),
+        Timer(signal: "j", status: Armed, ..),
+        Timer(signal: "k", status: Armed, ..),
       ]) = session.armed()
       Rollback
     })
@@ -557,7 +558,7 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
     let assert Ok(_) =
       run(backend, fn(_) {
         Commit(record: record(id, WasApplied("")), lines: [], timers: [
-          Spend(command: "k", generation:),
+          Spend(signal: "k", generation:),
         ])
       })
     Nil
@@ -567,9 +568,9 @@ pub fn due_timers_are_those_armed_and_due_by_the_clock_test() {
   spend("f1", 1)
   assert due(soon) == []
   let assert [j] = due(later)
-  assert j.timer.command == "j"
+  assert j.timer.signal == "j"
   assert snapshot(rig, backend).timers
-    |> list.map(fn(timer) { #(timer.command, timer.status) })
+    |> list.map(fn(timer) { #(timer.signal, timer.status) })
     == [#("j", Armed), #("k", Fired), #("off", Disarmed)]
 }
 
@@ -583,7 +584,7 @@ pub fn tracks_are_kept_and_those_set_aside_listed_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(command: "k", due: start()),
+        Arm(signal: "k", due: start()),
       ])
     })
   let one = Deliver(contract.name("x"), line_id("t1", 1))
@@ -618,14 +619,14 @@ pub fn a_track_is_kept_only_while_its_work_waits_at_its_place_test() {
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("c2", WasApplied("")), lines: [], timers: [
-        Arm(command: "k", due: start()),
+        Arm(signal: "k", due: start()),
       ])
     })
   let k = Fire(TimerId(tabs(), t1(), "k", 1))
   let assert Ok(_) =
     run(backend, fn(_) {
       Commit(record: record("f1", WasApplied("")), lines: [], timers: [
-        Spend(command: "k", generation: 1),
+        Spend(signal: "k", generation: 1),
       ])
     })
   let assert Ok(Nil) =
@@ -643,7 +644,7 @@ pub fn contents_are_every_partitions_lines_and_timers_test() {
       Commit(
         record: record("c2", WasApplied("")),
         lines: [Line(contract.id("c2"), tell("x", "2"))],
-        timers: [Arm(command: "k", due:), Arm(command: "b", due:)],
+        timers: [Arm(signal: "k", due:), Arm(signal: "b", due:)],
       )
     })
   let t1_lines = [

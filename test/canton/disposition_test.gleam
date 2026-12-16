@@ -2,7 +2,7 @@
 //// person's hands.
 
 import canton.{
-  Applied, Busy, CommitUnanswered, Crashed, Deferred, Unavailable, Undecodable,
+  Applied, Busy, CommitUnanswered, Crashed, Unavailable, Undecodable,
 }
 import canton/backend.{
   type Backend, Arm, Backend, Commit, LockNotTaken, OutcomeUnknown, Record,
@@ -40,10 +40,28 @@ fn t0() {
 type Plan {
   Plan(
     plan: system.Plan(Origin),
-    tabs: system.Handle(tabs.Tab, tabs.Command, Nil, tabs.Refusal),
-    counter: system.Handle(counter.State, counter.Command, Nil, counter.Refusal),
-    gate: system.Handle(gate.State, gate.Command, Nil, gate.Refusal),
-    picky: system.Handle(List(Int), picky.Command, Nil, picky.Refusal),
+    tabs: system.Handle(tabs.Tab, tabs.Command, tabs.Signal, Nil, tabs.Refusal),
+    counter: system.Handle(
+      counter.State,
+      counter.Command,
+      counter.Signal,
+      Nil,
+      counter.Refusal,
+    ),
+    gate: system.Handle(
+      gate.State,
+      gate.Command,
+      gate.Signal,
+      Nil,
+      gate.Refusal,
+    ),
+    picky: system.Handle(
+      List(Int),
+      picky.Command,
+      picky.Signal,
+      Nil,
+      picky.Refusal,
+    ),
   )
 }
 
@@ -86,16 +104,38 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
     ),
-    gate: Context(gate.State, gate.Command, Nil, gate.Refusal, Origin),
-    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
+    gate: Context(
+      gate.State,
+      gate.Command,
+      gate.Signal,
+      Nil,
+      gate.Refusal,
+      Origin,
+    ),
+    picky: Context(
+      List(Int),
+      picky.Command,
+      picky.Signal,
+      Nil,
+      picky.Refusal,
+      Origin,
+    ),
   )
 }
 
@@ -205,26 +245,22 @@ pub fn applied_settles_test() {
   assert taken(world, "t1") == [5]
 }
 
-pub fn a_refusal_nobody_is_owed_parks_at_once_and_holds_only_its_partition_for_its_listener_test() {
+pub fn a_heard_fact_that_crashes_parks_and_holds_only_its_partition_for_its_listener_test() {
   use rig <- rig.each()
-  let world = world(rig, 5, [#("t1", 60), #("t1", 7), #("t2", 8)])
-  assert listing.perform(world.system, fact("picky", "t1", 1))
-    == Parked(work.Refused("too-much|60"))
+  let world = world(rig, 1, [#("t1", 60), #("t1", 7), #("t2", 8)])
+  let assert Parked(work.NotWritten(Crashed(_))) =
+    listing.perform(world.system, fact("picky", "t1", 1))
   let _ = listing.settle(world.system)
   // The picky listener's t1 waits behind its parked line; its t2 and the
   // other listeners' t1 went on.
   assert taken(world, "t1") == []
   assert taken(world, "t2") == [8]
   assert heard_by(world, "picky") == []
-  assert listing.parked(world.system)
-    == [
-      ParkedWork(
-        work: fact("picky", "t1", 1),
-        why: work.Refused("too-much|60"),
-        tries: 1,
-        since: t0(),
-      ),
-    ]
+  let assert [
+    ParkedWork(work: parked, why: work.NotWritten(Crashed(_)), tries: 1, since:),
+  ] = listing.parked(world.system)
+  assert parked == fact("picky", "t1", 1)
+  assert since == t0()
   let assert Ok(counted) = system.read(world.counter, contract.partition("t1"))
   assert counted.seen == [60, 7]
 }
@@ -233,7 +269,8 @@ pub fn an_id_used_for_other_content_parks_at_once_test() {
   use rig <- rig.each()
   let world = world(rig, 5, [#("t1", 5)])
   let work = fact("picky", "t1", 1)
-  // Someone sent the listener other content under the delivery's id.
+  // Someone sent the listener a command under the delivery's id: the
+  // signal's turn finds it taken by another.
   assert system.send(
       world.picky,
       system.id_of(work),
@@ -305,38 +342,24 @@ pub fn an_unknown_outcome_that_was_written_settles_once_test() {
   assert taken(world, "t1") == [5]
 }
 
-pub fn a_deferral_resolves_once_what_it_waits_for_arrives_test() {
+pub fn what_waits_is_recorded_and_passes_once_what_it_waits_for_arrives_test() {
   use rig <- rig.each()
   let world = world(rig, 5, [#("t1", 5)])
-  let assert Retrying(why: work.NotWritten(Deferred(_)), ..) =
-    listing.perform(world.system, fact("gate", "t1", 1))
-  // The counter counts, its fact reaches the gate; then the clock moves.
-  let _ = listing.settle(world.system)
-  later(world)
+  // Heard before the count: the gate records it as waiting.
+  assert listing.perform(world.system, fact("gate", "t1", 1)) == Settled
+  assert system.read(world.gate, contract.partition("t1"))
+    == Ok(gate.State(counted: 0, passed: [], waiting: [5]))
+  // The counter counts, its fact reaches the gate.
   let _ = listing.settle(world.system)
   assert system.read(world.gate, contract.partition("t1"))
-    == Ok(gate.State(counted: 1, passed: [5]))
+    == Ok(gate.State(counted: 1, passed: [5], waiting: []))
   assert listing.parked(world.system) == []
 }
 
 pub fn counted_failures_park_exactly_at_max_attempts_test() {
   use rig <- rig.each()
-  // Deferred: the gate's count never comes while the counter crashes on 13.
+  // The counter crashes on 13.
   let world = world(rig, 3, [#("t1", 13)])
-  let work = fact("gate", "t1", 1)
-  let assert Retrying(work.NotWritten(Deferred(_)), _) =
-    listing.perform(world.system, work)
-  later(world)
-  let assert Retrying(work.NotWritten(Deferred(_)), _) =
-    listing.perform(world.system, work)
-  later(world)
-  let assert Parked(work.NotWritten(Deferred(_))) =
-    listing.perform(world.system, work)
-  let assert [ParkedWork(work: parked, tries: 3, ..)] =
-    listing.parked(world.system)
-  assert parked == work
-
-  // Crashed: the counter crashes on 13.
   let work = fact("counter", "t1", 1)
   let assert Retrying(work.NotWritten(Crashed(_)), _) =
     listing.perform(world.system, work)
@@ -346,6 +369,9 @@ pub fn counted_failures_park_exactly_at_max_attempts_test() {
   later(world)
   let assert Parked(work.NotWritten(Crashed(_))) =
     listing.perform(world.system, work)
+  let assert [ParkedWork(work: parked, tries: 3, ..)] =
+    listing.parked(world.system)
+  assert parked == work
 }
 
 pub fn tries_that_do_not_count_do_not_bring_parking_closer_test() {
@@ -405,10 +431,10 @@ pub fn a_parked_line_skipped_by_a_person_lets_its_partition_go_on_test() {
   assert taken(world, "t1") == [7]
 }
 
-/// Arm a timer in the tab `t1` directly, firing the command written as
+/// Arm a timer in the tab `t1` directly, firing the signal written as
 /// given, due now.
-fn arm(world: World, command: String) -> Work {
-  let cause = contract.id("arm-" <> command)
+fn arm(world: World, signal: String) -> Work {
+  let cause = contract.id("arm-" <> signal)
   let assert Ok(_) =
     world.backend.turn(
       contract.name("tabs"),
@@ -422,32 +448,41 @@ fn arm(world: World, command: String) -> Work {
               "d",
               WasApplied(""),
               backend.Direct("a test|it arms"),
+              memory.now(world.clock),
             ),
             lines: [],
             timers: [
-              Arm(command:, due: memory.now(world.clock)),
+              Arm(signal:, due: memory.now(world.clock)),
             ],
           ),
           dynamic.nil(),
         )
       },
     )
-  Fire(TimerId(contract.name("tabs"), contract.partition("t1"), command, 1))
+  Fire(TimerId(contract.name("tabs"), contract.partition("t1"), signal, 1))
 }
 
 pub fn timers_follow_the_same_rule_test() {
   use rig <- rig.each()
   let world = world(rig, 1, [])
-  // A refused timer command parks at once.
-  let refused = arm(world, "open|t1")
-  assert listing.perform(world.system, refused)
-    == Parked(work.Refused("already-open"))
-  // One that does not decode parks once its tries reach max_attempts.
+  assert system.send(
+      world.tabs,
+      contract.id("close-t1"),
+      origin.a_test(),
+      tabs.Close("t1"),
+    )
+    == Applied(Nil)
+  // A timer whose signal crashes the rules parks once its tries reach
+  // max_attempts: an addition heard for a tab not open.
+  let crashing = arm(world, "heard|t1|5")
+  let assert Parked(work.NotWritten(Crashed(_))) =
+    listing.perform(world.system, crashing)
+  // So does one that does not decode.
   let unreadable = arm(world, "garbage")
   let assert Parked(work.NotWritten(Undecodable(_))) =
     listing.perform(world.system, unreadable)
   assert list.map(listing.parked(world.system), fn(parked) { parked.work })
-    == [refused, unreadable]
+    == [crashing, unreadable]
   assert listing.pending(world.system) == []
   // Retried, it is offered again; skipped, it is spent and never fires.
   assert system.retry(world.system, unreadable) == Ok(Nil)

@@ -9,34 +9,45 @@ import canton/contract.{
 import canton/internal/effect.{type Effect}
 import canton/storage.{type LoadError, type Need, type SaveError, type Turn}
 import gleam/option.{type Option}
+import gleam/time/timestamp.{type Timestamp}
 
-/// What `decide` said, with what it needs to be written: the changes are
-/// held by `apply`, which folds `evolve` over the state as loaded and saves,
-/// and by `answer`.
-pub type Decided(command, answer, refusal) {
+/// What `decide` said of a command, with what it needs to be written: the
+/// changes are held by `apply`, which folds `evolve` over the state as
+/// loaded and saves, and by `answer`.
+pub type Decided(signal, answer, refusal) {
   Accepted(
     apply: fn(Turn) -> Result(Nil, SaveError),
-    effects: List(Effect(command)),
+    effects: List(Effect(signal)),
     /// The answer to the command: computed in the turn, recorded, and sent
     /// to whoever asked.
     answer: fn() -> answer,
   )
   Refused(refusal: refusal)
-  Deferred(reason: String)
+}
+
+/// What `react` said of a signal, with what it needs to be written.
+pub type Reacted(signal) {
+  Reacted(
+    apply: fn(Turn) -> Result(Nil, SaveError),
+    effects: List(Effect(signal)),
+  )
 }
 
 /// A context's turn, as the turn reads it.
-pub type Rules(state, command, answer, refusal) {
+pub type Rules(state, command, signal, answer, refusal) {
   Rules(
     name: Name,
     commands: Codec(command),
     key: fn(command) -> Partition,
+    /// What an armed signal is written with.
+    signals: Codec(signal),
     answers: Codec(answer),
     refusals: Codec(refusal),
     /// The kind of backend its storage runs on.
     runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    decide: fn(state, command) -> Decided(command, answer, refusal),
+    decide: fn(state, Timestamp, command) -> Decided(signal, answer, refusal),
+    react: fn(state, Timestamp, signal) -> Reacted(signal),
     /// The inboxes whose answers the context hears: the only ones it may
     /// ask.
     asks: List(Name),
@@ -48,25 +59,26 @@ pub type Rules(state, command, answer, refusal) {
 
 /// Something a context hears from others, with every message still in the
 /// text its codec wrote.
-pub type Hearing(command) {
+pub type Hearing(signal) {
   /// A fact of `of`'s topic `kind`.
   OnFact(
     of: Name,
     kind: String,
-    /// The command a fact's body makes, or `None` if it is ignored.
-    as_command: fn(String) -> Result(Option(command), DecodeError),
+    /// The signal a fact's body makes and the partition it runs in, or
+    /// `None` if it is ignored.
+    as_signal: fn(String) -> Result(Option(#(Partition, signal)), DecodeError),
   )
   /// The answer to an ask of `to`'s inbox.
   OnAnswer(
     to: Name,
-    as_command: fn(Partition, String, Reply(String, String)) ->
-      Result(command, DecodeError),
+    as_signal: fn(Partition, String, Reply(String, String)) ->
+      Result(signal, DecodeError),
   )
   /// The result of a call of the outside system `outside`: its output
   /// answered, its uncertainty refused, as written.
   OnResult(
     outside: String,
-    as_command: fn(Partition, String, Reply(String, String)) ->
-      Result(command, DecodeError),
+    as_signal: fn(Partition, String, Reply(String, String)) ->
+      Result(signal, DecodeError),
   )
 }

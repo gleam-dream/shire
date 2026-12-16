@@ -1,134 +1,168 @@
-//// For random command sequences, from a seeded generator, over a small
-//// workflow whose own effects meddle with its timeouts: a run that waits
-//// has exactly one armed deadline, its own timeout; a run that has not
-//// started or has ended has none; after the end a command reaches `after`,
-//// never `step`, its effects pass through as they are, and the run never
-//// changes again; and `evolve` over a decision's changes gives the state
-//// `step` returned.
+//// For random sequences of commands and firings, from a seeded generator,
+//// over a small workflow that waits on several deadlines at once, rests,
+//// and meddles with its own deadlines' timers: the timers armed are always
+//// the run's deadlines, each at its instant, but for one that fired and
+//// was declared again unchanged, which stays spent; a run that rests has
+//// nothing armed; and `evolve` over a decision's changes gives the state
+//// the rules moved to.
 
-import canton.{type Effect, Accept, Defer, Refuse}
+import canton.{type Effect, Accept, Reaction, Refuse}
 import canton/internal/effect
 import canton/workflow.{
-  type Next, type Run, End, Ended, NotStarted, Wait, Waiting, Workflow,
+  type Next, type Run, Rest, Resting, Wait, Waiting, Workflow,
 }
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/set.{type Set}
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/random.{type Random, Random, next}
 
 const seeds = 100
 
 const length = 40
 
-/// The waits there are, each on its own timeout.
+/// The deadlines there are, each its own signal.
 const waits = 3
 
 type State {
-  /// How many moves the rules made, and the wait they are in.
-  State(moves: Int, wait: Int)
+  /// How many moves the rules made, and the deadlines they name: none once
+  /// finished.
+  State(moves: Int, waits: List(#(Int, Int)))
 }
 
 type Command {
-  /// Move to the wait `wait`.
-  Go(wait: Int)
-  /// Stay where it is: no move.
-  Stay
-  /// Stay, disarming the timeout of the wait `wait` on its own.
+  /// Wait on these deadlines: each a wait and the minute it is due.
+  Go(waits: List(#(Int, Int)))
+  /// Declare the same wait again, in a new state.
+  Again
+  /// Stay where it is.
+  Hold
+  /// Stay, disarming the timer of a deadline on its own.
   Disarm(wait: Int)
-  /// Stay, arming the current timeout on its own, for a minute.
-  Rearm
-  /// The deadline of the wait `wait`.
-  Timeout(wait: Int)
-  /// End, arming the timeout of the wait it leaves on its own.
+  /// Stay, arming the timer of a deadline on its own, at another instant.
+  Rearm(wait: Int)
   Finish
   Reject
 }
 
-fn within(wait: Int) {
-  duration.minutes(wait + 1)
+type Signal {
+  Timeout(wait: Int)
+  /// Something heard, in any standing.
+  Heard
 }
 
-/// The same wait, restated in a new state: a move, on the same timeout.
-fn restated(state: State) -> Next(State, Command) {
-  Wait(state, within(state.wait), Timeout(state.wait), [])
+fn minute(n: Int) -> Timestamp {
+  timestamp.add(timestamp.from_unix_seconds(0), duration.minutes(n))
 }
 
-fn step(
+fn until(waits: List(#(Int, Int))) {
+  let assert [#(wait, at), ..rest] = waits
+  list.fold(
+    rest,
+    workflow.deadline(at: minute(at), fires: Timeout(wait)),
+    fn(deadlines, one) {
+      workflow.also(deadlines, at: minute(one.1), fires: Timeout(one.0))
+    },
+  )
+}
+
+/// Wait again on the deadlines the state names, if any, else rest.
+fn restated(state: State) -> Next(State, Signal) {
+  case state.waits {
+    [] -> Rest(state, [])
+    waits -> Wait(state, until: until(waits), effects: [])
+  }
+}
+
+fn decide(
   state: State,
+  _at: Timestamp,
   command: Command,
-) -> Result(Next(State, Command), String) {
+) -> Result(Next(State, Signal), String) {
+  let moved = State(..state, moves: state.moves + 1)
   case command {
-    Go(wait) ->
-      Ok(Wait(State(state.moves + 1, wait), within(wait), Timeout(wait), []))
-    Stay -> Ok(workflow.Stay([]))
-    Disarm(wait) -> Ok(workflow.Stay([canton.disarm(Timeout(wait))]))
-    // Before any move there is no timeout of its own to meddle with.
-    Rearm if state.moves == 0 -> Ok(workflow.Stay([]))
-    Rearm ->
-      Ok(workflow.Stay([canton.arm(duration.minutes(1), Timeout(state.wait))]))
-    // The rules refuse a deadline after an even number of moves.
-    Timeout(wait) if wait == state.wait ->
-      case int.is_even(state.moves) {
-        True -> Error("not now")
-        False -> Ok(restated(State(..state, moves: state.moves + 1)))
+    Go(waits) -> Ok(restated(State(state.moves + 1, waits)))
+    Again -> Ok(restated(moved))
+    Hold -> Ok(workflow.Stay([]))
+    // Only the timer of a deadline it names is its own to meddle with.
+    Disarm(wait) | Rearm(wait) ->
+      case list.key_find(state.waits, wait), command {
+        Error(Nil), _ -> Ok(workflow.Stay([]))
+        Ok(_), Disarm(_) -> Ok(workflow.Stay([canton.disarm(Timeout(wait))]))
+        Ok(_), _ ->
+          Ok(workflow.Stay([canton.arm(at: minute(99), signal: Timeout(wait))]))
       }
-    Timeout(_) -> Error("not this wait")
-    // Before any move there is no timeout of its own to meddle with.
-    Finish if state.moves == 0 -> Ok(End(state, []))
-    Finish -> Ok(End(state, [canton.arm(within(0), Timeout(state.wait))]))
+    Finish -> Ok(Rest(State(..moved, waits: []), []))
     Reject -> Error("rejected")
   }
 }
 
-/// After the end: a rejection is refused, a timeout is taken with nothing,
-/// and anything else is taken with a timer of the workflow's own.
-fn after(
-  state: State,
-  command: Command,
-) -> Result(List(Effect(Command)), String) {
-  case command {
-    Reject -> Error("ended after " <> int.to_string(state.moves))
-    Timeout(_) -> Ok([])
-    _ -> Ok([canton.arm(duration.minutes(1), Stay), canton.disarm(Stay)])
+/// A deadline that fires is declared again unchanged after an odd number
+/// of moves, and stays after an even one; what is heard declares again the
+/// deadlines the state names, in any standing.
+fn react(state: State, _at: Timestamp, signal: Signal) -> Next(State, Signal) {
+  case signal {
+    Timeout(_) ->
+      case int.is_odd(state.moves) {
+        True -> restated(State(..state, moves: state.moves + 1))
+        False -> workflow.Stay([])
+      }
+    Heard -> restated(State(..state, moves: state.moves + 1))
   }
 }
 
-fn flow() -> workflow.Workflow(State, Command, String) {
-  Workflow(initial: State(0, 0), step:, after:)
+fn flow() -> workflow.Workflow(State, Command, Signal, String) {
+  Workflow(initial: State(0, []), decide:, react:)
 }
 
-fn generate(random: Random) -> #(Command, Random) {
-  let #(kind, random) = next(random, 9)
+type Input {
+  Send(Command)
+  Fire(wait: Int)
+  Hear
+}
+
+fn generate(random: Random) -> #(Input, Random) {
+  let #(kind, random) = next(random, 10)
   let #(wait, random) = next(random, waits)
+  let #(at, random) = next(random, 3)
   case kind {
-    0 | 1 -> #(Go(wait), random)
-    2 -> #(Stay, random)
-    3 -> #(Disarm(wait), random)
-    4 -> #(Rearm, random)
-    5 | 6 -> #(Timeout(wait), random)
-    7 -> #(Finish, random)
-    _ -> #(Reject, random)
+    0 | 1 -> {
+      let #(more, random) = next(random, 2)
+      let #(other, random) = next(random, waits)
+      let waits = case more {
+        0 -> [#(wait, at)]
+        _ -> [#(wait, at), #(other, 2 - at)]
+      }
+      #(Send(Go(waits)), random)
+    }
+    2 -> #(Send(Again), random)
+    3 -> #(Send(Hold), random)
+    4 -> #(Send(Disarm(wait)), random)
+    5 -> #(Send(Rearm(wait)), random)
+    6 -> #(Send(Finish), random)
+    7 -> #(Send(Reject), random)
+    8 -> #(Fire(wait), random)
+    _ -> #(Hear, random)
   }
 }
 
-/// Which timeouts are armed, by the effects in order.
-fn armed(timers: Dict(Command, Bool), effects: List(Effect(Command))) {
+/// The timers armed, by signal, after the effects in order; an arm takes
+/// its signal out of the spent ones.
+fn armed(
+  timers: #(Dict(Signal, Timestamp), Set(#(Signal, Timestamp))),
+  effects: List(Effect(Signal)),
+) {
   list.fold(effects, timers, fn(timers, one) {
+    let #(armed, spent) = timers
     case canton.effect_data(one) {
-      effect.Arm(command:, ..) -> dict.insert(timers, command, True)
-      effect.Disarm(command:) -> dict.insert(timers, command, False)
+      effect.Arm(at:, signal:) -> #(
+        dict.insert(armed, signal, at),
+        set.filter(spent, fn(one) { one.0 != signal }),
+      )
+      effect.Disarm(signal:) -> #(dict.delete(armed, signal), spent)
       _ -> timers
-    }
-  })
-}
-
-fn armed_deadlines(timers: Dict(Command, Bool)) -> List(Command) {
-  dict.to_list(timers)
-  |> list.filter_map(fn(one) {
-    case one {
-      #(Timeout(_) as timeout, True) -> Ok(timeout)
-      _ -> Error(Nil)
     }
   })
 }
@@ -136,54 +170,57 @@ fn armed_deadlines(timers: Dict(Command, Bool)) -> List(Command) {
 fn check(
   random: Random,
   left: Int,
-  run: Run(State, Command),
-  timers: Dict(Command, Bool),
+  run: Run(State, Signal),
+  timers: #(Dict(Signal, Timestamp), Set(#(Signal, Timestamp))),
 ) -> Nil {
   case left {
     0 -> Nil
     _ -> {
-      let #(command, random) = generate(random)
       let decider = workflow.decider(flow())
-      let decision = decider.decide(run, command)
-      let #(run, timers) = case decision {
-        Accept(changes, effects) -> {
-          let moved = list.fold(changes, run, decider.evolve)
-          // The state is the one `step` moved to, unless the run had
-          // ended or `step` refused its deadline.
-          let expected = case run.standing, step(run.state, command) {
-            Ended, _ -> run.state
-            _, Ok(workflow.Wait(state:, ..))
-            | _, Ok(workflow.End(state:, ..))
-            -> state
-            _, Ok(workflow.Stay(_)) -> run.state
-            _, Error(_) -> run.state
-          }
-          assert moved.state == expected
-          // An end stays an end.
-          assert run.standing != Ended || changes == []
-          #(moved, armed(timers, effects))
-        }
-        Refuse(_) -> #(run, timers)
-        Defer(_) -> panic as "a workflow never defers"
-      }
-      case run.standing {
-        NotStarted -> {
-          assert armed_deadlines(timers) == []
-        }
-        Waiting(timeout:, ..) -> {
-          assert armed_deadlines(timers) == [timeout]
-        }
-        Ended -> {
-          assert armed_deadlines(timers) == []
-          // A command reaches `after`, never `step`: its effects pass
-          // through as they are, and the run stays as it ended.
-          let #(late, _) = generate(random)
-          let decision = decider.decide(run, late)
-          assert decision
-            == case after(run.state, late) {
-              Ok(effects) -> Accept([], effects)
-              Error(refusal) -> Refuse(refusal)
+      let #(input, random) = generate(random)
+      let now = minute(0)
+      let #(run, timers) = case input {
+        Send(command) ->
+          case decider.decide(run, now, command) {
+            Accept(changes, effects) -> {
+              let moved = list.fold(changes, run, decider.evolve)
+              let assert Ok(next) = decide(run.state, now, command)
+              assert moved == after(run, next)
+              #(moved, armed(timers, effects))
             }
+            Refuse(_) -> #(run, timers)
+          }
+        // Only a timer armed fires, and firing spends it.
+        Fire(wait) -> {
+          let signal = Timeout(wait)
+          case dict.get(timers.0, signal) {
+            Error(Nil) -> #(run, timers)
+            Ok(at) -> {
+              let timers = #(
+                dict.delete(timers.0, signal),
+                set.insert(timers.1, #(signal, at)),
+              )
+              reacted(run, now, signal, timers)
+            }
+          }
+        }
+        Hear -> reacted(run, now, Heard, timers)
+      }
+      let #(armed, spent) = timers
+      case run.standing {
+        Resting -> {
+          assert armed == dict.new()
+        }
+        Waiting(until:) -> {
+          let deadlines =
+            workflow.deadlines(of: until)
+            |> list.map(fn(one) { #(one.fires, one.at) })
+          // Every timer armed is a deadline, at its instant.
+          assert list.all(dict.to_list(armed), list.contains(deadlines, _))
+          // Every deadline is armed, or fired at that instant and spent.
+          assert list.all(deadlines, fn(one) {
+            dict.get(armed, one.0) == Ok(one.1) || set.contains(spent, one)
+          })
         }
       }
       check(random, left - 1, run, timers)
@@ -191,8 +228,33 @@ fn check(
   }
 }
 
-pub fn a_run_always_holds_exactly_its_own_deadline_test() {
+fn reacted(
+  run: Run(State, Signal),
+  now: Timestamp,
+  signal: Signal,
+  timers: #(Dict(Signal, Timestamp), Set(#(Signal, Timestamp))),
+) {
+  let decider = workflow.decider(flow())
+  let Reaction(changes, effects) = decider.react(run, now, signal)
+  let moved = list.fold(changes, run, decider.evolve)
+  assert moved == after(run, react(run.state, now, signal))
+  #(moved, armed(timers, effects))
+}
+
+/// The run a move gives.
+fn after(run: Run(State, Signal), next: Next(State, Signal)) {
+  case next {
+    Wait(state:, until:, ..) -> workflow.Run(state, Waiting(until))
+    Rest(state:, ..) -> workflow.Run(state, Resting)
+    workflow.Stay(_) -> run
+  }
+}
+
+pub fn the_timers_armed_are_always_the_runs_deadlines_test() {
   list.each(random.numbers(1, seeds), fn(seed) {
-    check(Random(seed), length, workflow.not_started(flow()), dict.new())
+    check(Random(seed), length, workflow.initial_run(flow()), #(
+      dict.new(),
+      set.new(),
+    ))
   })
 }

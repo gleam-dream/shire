@@ -49,21 +49,51 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
     ),
-    gate: Context(gate.State, gate.Command, Nil, gate.Refusal, Origin),
-    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
-    ledger: Context(List(String), String, Nil, ledger.Refusal, Origin),
-    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    gate: Context(
+      gate.State,
+      gate.Command,
+      gate.Signal,
+      Nil,
+      gate.Refusal,
+      Origin,
+    ),
+    picky: Context(
+      List(Int),
+      picky.Command,
+      picky.Signal,
+      Nil,
+      picky.Refusal,
+      Origin,
+    ),
+    ledger: Context(List(String), String, Nil, Nil, ledger.Refusal, Origin),
+    orders: Context(
+      orders.State,
+      orders.Command,
+      orders.Signal,
+      Nil,
+      orders.Refusal,
+      Origin,
+    ),
     holds: Context(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -71,6 +101,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
+      notices.Signal,
       Nil,
       notices.Refusal,
       Origin,
@@ -171,8 +202,8 @@ fn command(random: Random) -> #(tabs.Command, Random) {
     0 -> #(tabs.Open(tab), random)
     1 -> #(tabs.Close(tab), random)
     _ -> {
-      // From -2 to 70: some refused by the tab, some by the picky
-      // listener, and 13 crashes the counter.
+      // From -2 to 70: some refused by the tab, some over 50 crash the
+      // picky listener, and 13 crashes the counter.
       let #(amount, random) = next(random, 73)
       #(tabs.Add(tab, amount - 2), random)
     }

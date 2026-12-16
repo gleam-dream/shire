@@ -5,7 +5,7 @@
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
 //// canton_bench` while the test database runs.
 
-import canton.{Accept, Applied, Decider}
+import canton.{Accept, Applied, Decider, Reaction}
 import canton/contract.{Codec, DecodeError}
 import canton/postgres
 import canton/system
@@ -151,12 +151,15 @@ fn counter(pool, schema, arms: Bool) {
     )
   let decider =
     Decider(
-      decide: fn(_, p) {
+      decide: fn(_, at, p) {
         Accept([1], case arms {
-          True -> [canton.arm(duration.minutes(1), p)]
+          True -> [
+            canton.arm(at: timestamp.add(at, duration.minutes(1)), signal: p),
+          ]
           False -> []
         })
       },
+      react: fn(_, _, _) { Reaction([1], []) },
       evolve: fn(n, by) { n + by },
     )
   let #(plan, handle) =
@@ -166,6 +169,7 @@ fn counter(pool, schema, arms: Bool) {
         decider:,
         storage: postgres.document(codec: rig.term(), initial: 0),
         accepts: inbox,
+        signals: contract.inbox_commands(inbox),
         answer: canton.no_answer,
         hears: [],
       ),

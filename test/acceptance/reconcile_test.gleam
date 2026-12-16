@@ -123,12 +123,11 @@ pub fn an_order_waiting_with_no_deadline_is_caught_test() {
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
   assert app.open(s, "i1", "cu", 150) == Applied(Nil)
   app.settle(s)
-  let late =
-    contract.inbox_commands(order.inbox()).encode(order.Late("i1", "person"))
+  let late = order.signals().encode(order.Late("person"))
   app.inject(s, order.name(), "i1", "lost", [], [backend.Disarm(late)])
   assert list.any(broken(s, duration.minutes(1)), fn(violation) {
     case violation {
-      system.Broken("a run that waits has its deadline armed", detail) ->
+      system.Broken("a run that waits has a deadline armed", detail) ->
         string.starts_with(detail, "i1 waits on")
       _ -> False
     }

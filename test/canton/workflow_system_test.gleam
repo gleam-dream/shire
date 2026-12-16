@@ -1,7 +1,8 @@
 //// Workflows run as contexts on each backend, stepped by hand with
 //// the manual clock: an approval that calls an outside model and then
-//// waits on a person (`support/approval`), and a checkout that asks the
-//// holds for a hold and races the hold's expiry (`support/checkout`).
+//// waits on a person, reminding them up to three times
+//// (`support/approval`), and a checkout that asks the holds for a hold and
+//// races the hold's expiry (`support/checkout`).
 //// Then the same scenarios with the pending work performed in a seeded
 //// random order, some of it twice, end as they do in order.
 
@@ -11,7 +12,7 @@ import canton/contract
 import canton/memory
 import canton/system.{type Context, type System, Settled, Stale}
 import canton/work.{type Work, Deliver, Fire}
-import canton/workflow.{type Run, Ended, Run, Waiting}
+import canton/workflow.{type Run, Resting, Run, Waiting}
 import gleam/list
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp
@@ -30,15 +31,17 @@ type World {
     backend: backend.Backend,
     clock: memory.Clock,
     approval: Context(
-      Run(approval.State, approval.Command),
+      Run(approval.State, approval.Signal),
       approval.Command,
+      approval.Signal,
       Nil,
       approval.Refusal,
       Origin,
     ),
     checkout: Context(
-      Run(checkout.State, checkout.Command),
+      Run(checkout.State, checkout.Signal),
       checkout.Command,
+      checkout.Signal,
       Nil,
       checkout.Refusal,
       Origin,
@@ -46,6 +49,7 @@ type World {
     holds: Context(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -108,7 +112,7 @@ fn verdict(world: World, id: String, by: String, approve: Bool) -> Nil {
 fn an_approval(
   world: World,
   id: String,
-) -> Run(approval.State, approval.Command) {
+) -> Run(approval.State, approval.Signal) {
   let assert Ok(run) = system.read(world.approval, contract.partition(id))
   run
 }
@@ -151,7 +155,7 @@ fn pay(world: World, order: String) -> Nil {
 fn an_order(
   world: World,
   order: String,
-) -> Run(checkout.State, checkout.Command) {
+) -> Run(checkout.State, checkout.Signal) {
   let assert Ok(run) = system.read(world.checkout, contract.partition(order))
   run
 }
@@ -173,16 +177,16 @@ fn timers(world: World, context: String, partition: String) -> List(Timer) {
   snapshot.timers
 }
 
-/// The timer row of a command, as its codec writes it.
+/// The timer row of a signal, as its codec writes it.
 fn timer(
   world: World,
   context: String,
   partition: String,
-  command: String,
+  signal: String,
 ) -> Timer {
   let assert Ok(row) =
     list.find(timers(world, context, partition), fn(row) {
-      row.command == command
+      row.signal == signal
     })
   row
 }
@@ -234,24 +238,39 @@ fn later(world: World, by: Duration) -> Nil {
   memory.advance(world.clock, by:)
 }
 
-fn due(after: Duration) {
+fn due(after: Duration) -> timestamp.Timestamp {
   timestamp.add(t0(), after)
+}
+
+/// A person has the approval `id` of `subject`, reminded `reminders`
+/// times, until `until`.
+fn with_person(
+  id: String,
+  subject: String,
+  reminders: Int,
+  until: Duration,
+) -> Run(approval.State, approval.Signal) {
+  Run(
+    approval.WithPerson(id, subject, reminders, due(until)),
+    Waiting(workflow.deadline(at: due(until), fires: approval.Overdue)),
+  )
 }
 
 // The approval.
 
-pub fn an_approval_the_model_approves_ends_with_nothing_armed_test() {
+pub fn an_approval_the_model_approves_rests_with_nothing_armed_test() {
   use rig <- rig.each()
   let world = world(rig)
   open(world, "a1", "fine")
   assert an_approval(world, "a1").standing
-    == Waiting(approval.model_time(), approval.ModelLate("a1"))
-  assert timer(world, "approval", "a1", "model-late|a1").status == Armed
+    == Waiting(workflow.deadline(
+      at: due(approval.model_time()),
+      fires: approval.ModelLate,
+    ))
+  assert timer(world, "approval", "a1", "model-late").status == Armed
   listing.settle(world.system)
-  assert an_approval(world, "a1") == Run(approval.Approved("model"), Ended)
-  assert list.all(timers(world, "approval", "a1"), fn(row) {
-    row.status != Armed
-  })
+  assert an_approval(world, "a1") == Run(approval.Approved("model"), Resting)
+  assert system.armed(world.approval, contract.partition("a1")) == Ok([])
   assert listing.parked(world.system) == []
 }
 
@@ -262,30 +281,29 @@ pub fn the_models_deadline_hands_it_to_a_person_who_is_reminded_test() {
   // The model does not answer in time.
   later(world, approval.model_time())
   perform_only(world, is_fire)
-  assert an_approval(world, "a2")
-    == Run(
-      approval.WithPerson("slow", 0),
-      Waiting(approval.person_time(), approval.Overdue("a2")),
-    )
-  assert timer(world, "approval", "a2", "model-late|a2").status != Armed
-  // Each time the person lets it pass, it is announced and armed again.
+  let first = duration.add(approval.model_time(), hours(48))
+  assert an_approval(world, "a2") == with_person("a2", "slow", 0, first)
+  assert timer(world, "approval", "a2", "model-late").status != Armed
+  // Each time the person lets it pass, it is announced, and the person
+  // has two days more, from then.
   later(world, approval.person_time())
   perform_only(world, is_fire)
   later(world, approval.person_time())
   perform_only(world, is_fire)
-  assert an_approval(world, "a2").state == approval.WithPerson("slow", 2)
+  let third = duration.add(approval.model_time(), hours(144))
+  assert an_approval(world, "a2") == with_person("a2", "slow", 2, third)
   assert overdue(world, "a2") == 2
-  let row = timer(world, "approval", "a2", "overdue|a2")
+  let row = timer(world, "approval", "a2", "overdue")
   assert row.status == Armed
   assert row.generation == 3
-  assert row.due == due(duration.add(approval.model_time(), hours(144)))
+  assert row.due == due(third)
   // The person decides; the model's result comes after and changes nothing.
   verdict(world, "a2", "ana", True)
-  assert an_approval(world, "a2") == Run(approval.Approved("ana"), Ended)
-  assert timer(world, "approval", "a2", "overdue|a2").status == Disarmed
+  assert an_approval(world, "a2") == Run(approval.Approved("ana"), Resting)
+  assert timer(world, "approval", "a2", "overdue").status == Disarmed
   assert list.any(listing.pending(world.system), is_call)
   listing.settle(world.system)
-  assert an_approval(world, "a2") == Run(approval.Approved("ana"), Ended)
+  assert an_approval(world, "a2") == Run(approval.Approved("ana"), Resting)
   assert listing.parked(world.system) == []
 }
 
@@ -295,37 +313,36 @@ pub fn a_model_result_while_a_person_has_it_lets_the_deadline_run_on_test() {
   open(world, "a3", "slow")
   later(world, approval.model_time())
   perform_only(world, is_fire)
-  let before = timer(world, "approval", "a3", "overdue|a3")
+  let before = timer(world, "approval", "a3", "overdue")
+  let waiting = an_approval(world, "a3")
   later(world, hours(1))
   perform_only(world, is_call)
-  assert an_approval(world, "a3").state == approval.WithPerson("slow", 0)
-  assert timer(world, "approval", "a3", "overdue|a3") == before
+  assert an_approval(world, "a3") == waiting
+  assert timer(world, "approval", "a3", "overdue") == before
 }
 
-pub fn a_deadline_the_rules_refuse_is_armed_again_test() {
+pub fn after_three_reminders_it_rests_with_the_person_test() {
   use rig <- rig.each()
   let world = world(rig)
   open(world, "a4", "unsure")
   listing.settle(world.system)
-  assert an_approval(world, "a4").state == approval.WithPerson("unsure", 0)
+  assert an_approval(world, "a4") == with_person("a4", "unsure", 0, hours(48))
   list.each([1, 2, 3], fn(_) {
     later(world, approval.person_time())
     perform_only(world, is_fire)
   })
-  assert an_approval(world, "a4").state == approval.WithPerson("unsure", 3)
-  // The rules refuse the fourth: the wait keeps a deadline, armed afresh.
+  assert an_approval(world, "a4")
+    == with_person("a4", "unsure", 3, hours(48 * 4))
+  // The fourth time it rests with the person, reminded no more.
   later(world, approval.person_time())
   perform_only(world, is_fire)
   assert an_approval(world, "a4")
-    == Run(
-      approval.WithPerson("unsure", 3),
-      Waiting(approval.person_time(), approval.Overdue("a4")),
-    )
-  let row = timer(world, "approval", "a4", "overdue|a4")
-  assert row.status == Armed
-  assert row.generation == 5
-  assert row.due == due(hours(48 * 5))
+    == Run(approval.WithPerson("a4", "unsure", 3, due(hours(48 * 4))), Resting)
+  assert system.armed(world.approval, contract.partition("a4")) == Ok([])
   assert overdue(world, "a4") == 3
+  // A person's verdict still settles it.
+  verdict(world, "a4", "ana", False)
+  assert an_approval(world, "a4") == Run(approval.Rejected("ana"), Resting)
   assert listing.parked(world.system) == []
 }
 
@@ -338,14 +355,14 @@ pub fn a_late_firing_of_a_wait_left_runs_nothing_test() {
   let assert Ok(late) = list.find(listing.pending(world.system), is_fire)
   perform_only(world, is_call)
   let after = an_approval(world, "a5")
-  assert after.state == approval.WithPerson("slow", 0)
+  let assert approval.WithPerson(reminders: 0, ..) = after.state
   assert listing.perform(world.system, late) == Stale
   assert an_approval(world, "a5") == after
 }
 
 // The checkout.
 
-pub fn a_late_firing_of_the_same_timeout_runs_nothing_test() {
+pub fn a_late_firing_of_the_same_deadline_runs_nothing_test() {
   use rig <- rig.each()
   let world = world(rig)
   start(world, "o1", "acc1", 5, 20)
@@ -355,21 +372,21 @@ pub fn a_late_firing_of_the_same_timeout_runs_nothing_test() {
   perform_only(world, fn(work) { !is_fire(work) })
   assert an_order(world, "o1")
     == Run(
-      checkout.Held("acc1", 5),
-      Waiting(minutes(20), checkout.GiveUp("o1")),
+      checkout.Held("o1", "acc1", 5),
+      Waiting(workflow.deadline(at: due(minutes(25)), fires: checkout.GiveUp)),
     )
-  let row = timer(world, "checkout", "o1", "give-up|o1")
+  let row = timer(world, "checkout", "o1", "give-up")
   assert row.status == Armed
   assert row.generation == 2
   assert row.due == due(minutes(25))
-  // The wait entered armed the same timeout again: the earlier instance
-  // does not fire into it, even once the new one is due too.
+  // The wait entered names the same signal at another instant: the earlier
+  // instance does not fire into it, even once the new one is due too.
   later(world, minutes(20))
   assert listing.perform(world.system, late) == Stale
-  assert an_order(world, "o1").state == checkout.Held("acc1", 5)
+  assert an_order(world, "o1").state == checkout.Held("o1", "acc1", 5)
   // The new one does.
   perform_only(world, is_fire)
-  assert an_order(world, "o1") == Run(checkout.GaveUp, Ended)
+  assert an_order(world, "o1") == Run(checkout.GaveUp, Resting)
 }
 
 pub fn the_orders_deadline_before_the_holds_expiry_test() {
@@ -377,14 +394,14 @@ pub fn the_orders_deadline_before_the_holds_expiry_test() {
   let world = world(rig)
   start(world, "o2", "acc2", 5, 20)
   listing.settle(world.system)
-  assert an_order(world, "o2").state == checkout.Held("acc2", 5)
+  assert an_order(world, "o2").state == checkout.Held("o2", "acc2", 5)
   later(world, minutes(20))
   listing.settle(world.system)
-  assert an_order(world, "o2") == Run(checkout.GaveUp, Ended)
-  // The hold expires after: its fact reaches an ended run.
+  assert an_order(world, "o2") == Run(checkout.GaveUp, Resting)
+  // The hold expires after: its fact reaches a resting run, which stays.
   later(world, minutes(10))
   listing.settle(world.system)
-  assert an_order(world, "o2") == Run(checkout.GaveUp, Ended)
+  assert an_order(world, "o2") == Run(checkout.GaveUp, Resting)
   assert holds.available(an_account(world, "acc2")) == 10
   assert listing.parked(world.system) == []
 }
@@ -396,11 +413,11 @@ pub fn the_holds_expiry_before_the_orders_deadline_test() {
   listing.settle(world.system)
   later(world, minutes(30))
   listing.settle(world.system)
-  assert an_order(world, "o3") == Run(checkout.Expired, Ended)
-  assert timer(world, "checkout", "o3", "give-up|o3").status == Disarmed
+  assert an_order(world, "o3") == Run(checkout.Expired, Resting)
+  assert timer(world, "checkout", "o3", "give-up").status == Disarmed
   later(world, minutes(10))
   assert listing.settle(world.system) == 0
-  assert an_order(world, "o3") == Run(checkout.Expired, Ended)
+  assert an_order(world, "o3") == Run(checkout.Expired, Resting)
   assert listing.parked(world.system) == []
 }
 
@@ -411,10 +428,10 @@ pub fn a_paid_order_confirms_its_hold_test() {
   listing.settle(world.system)
   pay(world, "o4")
   listing.settle(world.system)
-  assert an_order(world, "o4") == Run(checkout.Paid(5), Ended)
+  assert an_order(world, "o4") == Run(checkout.Paid(5), Resting)
   later(world, hours(1))
   listing.settle(world.system)
-  assert an_order(world, "o4") == Run(checkout.Paid(5), Ended)
+  assert an_order(world, "o4") == Run(checkout.Paid(5), Resting)
   assert holds.available(an_account(world, "acc4")) == 5
   assert listing.parked(world.system) == []
 }
@@ -423,32 +440,36 @@ pub fn a_run_shows_until_when_it_waits_test() {
   use rig <- rig.each()
   let world = world(rig)
   start(world, "o5", "acc5", 5, 20)
-  // Asked for its hold: it waits five minutes for the answer.
+  // Asked for its hold: it waits five minutes for the answer, as its run
+  // and its timers say.
+  assert an_order(world, "o5").standing
+    == Waiting(workflow.deadline(at: due(minutes(5)), fires: checkout.GiveUp))
   assert system.armed(world.checkout, contract.partition("o5"))
-    == Ok([system.Armed(checkout.GiveUp("o5"), due(minutes(5)))])
+    == Ok([system.Armed(checkout.GiveUp, due(minutes(5)))])
   later(world, minutes(1))
   listing.settle(world.system)
-  // Held: the same timeout, armed again for the payment.
+  // Held: the same signal, due again for the payment.
   assert system.armed(world.checkout, contract.partition("o5"))
-    == Ok([system.Armed(checkout.GiveUp("o5"), due(minutes(21)))])
-  // The hold it took expires on its own deadline, in the holds.
+    == Ok([system.Armed(checkout.GiveUp, due(minutes(21)))])
+  // The hold it took lapses on its own deadline, in the holds.
   assert system.armed(world.holds, contract.partition("acc5"))
-    == Ok([system.Armed(holds.Expire("acc5", "o5"), due(minutes(31)))])
+    == Ok([system.Armed(holds.Lapse("o5"), due(minutes(31)))])
   pay(world, "o5")
   listing.settle(world.system)
-  // Ended: nothing is armed, though the disarmed timer is still a row.
+  // Resting: nothing is armed, though the disarmed timer is still a row.
   assert system.armed(world.checkout, contract.partition("o5")) == Ok([])
   assert system.armed(world.holds, contract.partition("acc5")) == Ok([])
   assert system.armed(world.checkout, contract.partition("none")) == Ok([])
 }
 
-pub fn a_refused_hold_ends_the_order_test() {
+pub fn a_refused_hold_rests_the_order_lost_test() {
   use rig <- rig.each()
   let world = world(rig)
   start(world, "o5", "acc5", 50, 20)
   listing.settle(world.system)
-  assert an_order(world, "o5") == Run(checkout.Lost(holds.OverLimit(10)), Ended)
-  assert timer(world, "checkout", "o5", "give-up|o5").status == Disarmed
+  assert an_order(world, "o5")
+    == Run(checkout.Lost(holds.OverLimit(10)), Resting)
+  assert timer(world, "checkout", "o5", "give-up").status == Disarmed
 }
 
 // In a random order.
@@ -532,19 +553,16 @@ pub fn the_scenarios_in_any_order_end_as_in_order_test() {
   let in_order = run(rig, scenario(), in_order, Nil)
   assert in_order.0
     == [
-      Run(approval.Approved("model"), Ended),
-      Run(approval.Approved("ana"), Ended),
-      Run(
-        approval.WithPerson("unsure", 2),
-        Waiting(approval.person_time(), approval.Overdue("a3")),
-      ),
+      Run(approval.Approved("model"), Resting),
+      Run(approval.Approved("ana"), Resting),
+      with_person("a3", "unsure", 2, duration.add(minutes(40), hours(144))),
     ]
   assert in_order.1
     == [
-      Run(checkout.GaveUp, Ended),
-      Run(checkout.Expired, Ended),
-      Run(checkout.Paid(5), Ended),
-      Run(checkout.Lost(holds.OverLimit(10)), Ended),
+      Run(checkout.GaveUp, Resting),
+      Run(checkout.Expired, Resting),
+      Run(checkout.Paid(5), Resting),
+      Run(checkout.Lost(holds.OverLimit(10)), Resting),
     ]
   assert in_order.3 == []
   list.each(random.numbers(1, 20), fn(seed) {

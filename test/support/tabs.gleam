@@ -1,8 +1,10 @@
 //// Test support: a tab that is opened, added to and closed, one partition
-//// per tab. Its rules announce, tell and arm, and a few commands misuse
-//// the library on purpose.
+//// per tab. Its rules announce, tell and arm a reminder an hour after each
+//// addition, and a few commands misuse the library on purpose. A tab
+//// context may hear what other tab contexts added, as its own additions:
+//// its rules crash on one heard for a tab it never opened.
 
-import canton.{type Decision, Accept, Decider, Defer, Refuse}
+import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
@@ -10,6 +12,7 @@ import gleam/list
 import gleam/option
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/ledger
 
 pub type Tab {
@@ -19,18 +22,20 @@ pub type Tab {
 pub type Command {
   Open(tab: String)
   Add(tab: String, amount: Int)
-  Remind(tab: String)
   Close(tab: String)
   /// Crashes `decide`.
   Boom(tab: String)
   /// Crashes `evolve`.
   Explode(tab: String)
-  /// Arms a timer whose command belongs to another partition.
-  Stray(tab: String, other: String)
-  /// Disarms a timer whose command belongs to another partition.
-  Unstray(tab: String, other: String)
   /// Tells the ledger named `to` the entry given.
   Copy(tab: String, to: String, entry: String)
+}
+
+/// A tab's own: its reminder coming due, and an addition heard from
+/// another tab context.
+pub type Signal {
+  Remind(tab: String)
+  Heard(tab: String, amount: Int)
 }
 
 pub type Change {
@@ -85,12 +90,9 @@ pub fn commands() -> Codec(Command) {
       case command {
         Open(tab) -> "open|" <> tab
         Add(tab, amount) -> "add|" <> tab <> "|" <> int.to_string(amount)
-        Remind(tab) -> "remind|" <> tab
         Close(tab) -> "close|" <> tab
         Boom(tab) -> "boom|" <> tab
         Explode(tab) -> "explode|" <> tab
-        Stray(tab, other) -> "stray|" <> tab <> "|" <> other
-        Unstray(tab, other) -> "unstray|" <> tab <> "|" <> other
         Copy(tab, to, entry) -> "copy|" <> tab <> "|" <> to <> "|" <> entry
       }
     },
@@ -102,14 +104,33 @@ pub fn commands() -> Codec(Command) {
             Ok(amount) -> Ok(Add(tab, amount))
             Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
           }
-        ["remind", tab] -> Ok(Remind(tab))
         ["close", tab] -> Ok(Close(tab))
         ["boom", tab] -> Ok(Boom(tab))
         ["explode", tab] -> Ok(Explode(tab))
-        ["stray", tab, other] -> Ok(Stray(tab, other))
-        ["unstray", tab, other] -> Ok(Unstray(tab, other))
         ["copy", tab, to, entry] -> Ok(Copy(tab, to, entry))
         _ -> Error(DecodeError("not a command: " <> text))
+      }
+    },
+  )
+}
+
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal) {
+      case signal {
+        Remind(tab) -> "remind|" <> tab
+        Heard(tab, amount) -> "heard|" <> tab <> "|" <> int.to_string(amount)
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["remind", tab] -> Ok(Remind(tab))
+        ["heard", tab, amount] ->
+          case int.parse(amount) {
+            Ok(amount) -> Ok(Heard(tab, amount))
+            Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
+          }
+        _ -> Error(DecodeError("not a signal: " <> text))
       }
     },
   )
@@ -145,35 +166,56 @@ pub fn initial() -> Tab {
   Tab(open: False, total: 0)
 }
 
-pub fn decider() -> canton.Decider(Tab, Command, Change, Refusal) {
-  Decider(decide:, evolve:)
+pub fn decider() -> canton.Decider(Tab, Command, Signal, Change, Refusal) {
+  Decider(decide:, react:, evolve:)
 }
 
 pub fn decide(
   tab: Tab,
+  at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command {
     Open(_) if tab.open -> Refuse(AlreadyOpen)
     Open(_) -> Accept([Opened], [])
-    Add(_, _) if !tab.open -> Defer("the tab is not open")
+    Add(_, _) if !tab.open -> Refuse(NotOpen)
     Add(_, amount) if amount <= 0 -> Refuse(NotPositive(amount))
     Add(name, amount) ->
-      Accept([Added(amount)], [
-        canton.tell(ledger.inbox(), name),
-        canton.announce(added("tabs"), #(name, amount)),
-        canton.arm(duration.hours(1), Remind(name)),
-      ])
-    Remind(_) -> Accept([], [])
+      Accept([Added(amount)], added_effects(at, name, amount))
     Close(_) if !tab.open -> Refuse(NotOpen)
     Close(name) -> Accept([Closed], [canton.disarm(Remind(name))])
     Boom(_) -> panic as "decide crashed"
     Explode(_) -> Accept([Exploded], [])
-    Stray(_, other) ->
-      Accept([], [canton.arm(duration.minutes(1), Remind(other))])
-    Unstray(_, other) -> Accept([], [canton.disarm(Remind(other))])
     Copy(_, to, entry) ->
       Accept([], [canton.tell(ledger.inbox_named(to), entry)])
+  }
+}
+
+/// What an addition does besides adding: the ledger is told, the addition
+/// announced, and the reminder armed an hour later.
+fn added_effects(
+  at: Timestamp,
+  name: String,
+  amount: Int,
+) -> List(canton.Effect(Signal)) {
+  [
+    canton.tell(ledger.inbox(), name),
+    canton.announce(added("tabs"), #(name, amount)),
+    canton.arm(at: timestamp.add(at, duration.hours(1)), signal: Remind(name)),
+  ]
+}
+
+pub fn react(
+  tab: Tab,
+  at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  case signal {
+    Remind(_) -> Reaction([], [])
+    Heard(_, _) if !tab.open -> panic as "an addition heard for a tab not open"
+    Heard(_, amount) if amount <= 0 -> Reaction([], [])
+    Heard(name, amount) ->
+      Reaction([Added(amount)], added_effects(at, name, amount))
   }
 }
 
@@ -189,7 +231,7 @@ pub fn evolve(tab: Tab, change: Change) -> Tab {
 pub fn definition(
   name: String,
   storage: Storage(Tab, Command, Change),
-) -> canton.Definition(Tab, Command, Nil, Refusal) {
+) -> canton.Definition(Tab, Command, Signal, Nil, Refusal) {
   hearing(name, storage, [])
 }
 
@@ -199,15 +241,16 @@ pub fn hearing(
   name: String,
   storage: Storage(Tab, Command, Change),
   sources: List(String),
-) -> canton.Definition(Tab, Command, Nil, Refusal) {
+) -> canton.Definition(Tab, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
+    signals: signals(),
     answer: canton.no_answer,
     hears: list.map(sources, fn(source) {
       canton.on_fact(added(source), fn(fact) {
-        option.Some(Add(fact.0, fact.1))
+        option.Some(#(contract.partition(fact.0), Heard(fact.0, fact.1)))
       })
     }),
   )

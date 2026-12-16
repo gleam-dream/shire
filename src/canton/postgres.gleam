@@ -11,9 +11,9 @@
 //// | -------------------- | ---------------------------------------------------------- |
 //// | `canton_version`     | the version the tables are installed at                    |
 //// | `canton_partitions`  | one row per partition: its lock, and how many lines it wrote |
-//// | `canton_records`     | each command id recorded, with its command and outcome     |
+//// | `canton_records`     | each turn's id recorded: its command, outcome and time     |
 //// | `canton_outbox`      | each line a turn wrote, numbered per partition             |
-//// | `canton_timers`      | one row per (partition, command), with its generation      |
+//// | `canton_timers`      | one row per (partition, signal), with its generation       |
 //// | `canton_places`      | its place in each partition it reads, and a call begun there |
 //// | `canton_marks`       | how far this context has walked each source's lines        |
 //// | `canton_tracks`      | what is recorded of the tries of this context's work       |
@@ -415,7 +415,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 4
+const current_version = 5
 
 fn current() -> Int {
   current_version
@@ -424,15 +424,17 @@ fn current() -> Int {
 fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   let t = table(schema, _)
   [
-    // Version 1 kept no scan marks and no claims, and version 2 kept a
-    // digest of each command recorded, not the command; there is no step
-    // from either: such a store is drained and installed afresh.
-    #(3, "canton tables", [
+    // Version 1 kept no scan marks and no claims, version 2 kept a digest
+    // of each command recorded, not the command, and versions 3 and 4
+    // kept no time with a record and keyed timers by a command; there is
+    // no step from any of them: such a store is drained and installed
+    // afresh.
+    #(5, "canton tables", [
       "CREATE TABLE " <> t("canton_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (3)",
+      "INSERT INTO " <> t("canton_version") <> " (version) VALUES (5)",
       "CREATE TABLE " <> t("canton_partitions") <> " (
   partition text PRIMARY KEY,
   written bigint NOT NULL
@@ -445,6 +447,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   refusal text,
   origin text,
   root text,
+  at timestamptz NOT NULL,
   CHECK ((answer IS NULL) <> (refusal IS NULL)),
   CHECK ((origin IS NULL) <> (root IS NULL)),
   PRIMARY KEY (partition, id)
@@ -472,7 +475,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
         <> " (tx, partition, seq)",
       "CREATE TABLE " <> t("canton_timers") <> " (
   partition text NOT NULL,
-  command text NOT NULL,
+  signal text NOT NULL,
   due timestamptz NOT NULL,
   generation bigint NOT NULL,
   status text NOT NULL CHECK (status IN ('armed', 'disarmed', 'fired')),
@@ -481,7 +484,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   parked boolean NOT NULL DEFAULT false,
   holder text,
   lease timestamptz,
-  PRIMARY KEY (partition, command)
+  PRIMARY KEY (partition, signal)
 )",
       "CREATE INDEX canton_timers_armed ON "
         <> t("canton_timers")
@@ -506,6 +509,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   parked boolean NOT NULL DEFAULT false,
   holder text,
   lease timestamptz,
+  begun timestamptz,
   PRIMARY KEY (source, partition)
 )",
       "CREATE INDEX canton_places_behind ON "
@@ -545,15 +549,9 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   partition text PRIMARY KEY,
   body text NOT NULL
 )",
-    ]),
-    // An outside call begun, on the place that reads it: offered to no
-    // copy until `begun`, the end of the outside's patience.
-    #(4, "canton outside calls begun", [
-      "ALTER TABLE " <> t("canton_places") <> " ADD COLUMN begun timestamptz",
       "CREATE INDEX canton_places_begun ON "
         <> t("canton_places")
         <> " (begun) WHERE begun IS NOT NULL",
-      "UPDATE " <> t("canton_version") <> " SET version = 4",
     ]),
   ]
 }
@@ -977,10 +975,10 @@ fn lock(
     backend.Firing(timer:, now:) -> #(
       "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "canton_timers")
-        <> " WHERE partition = $1 AND command = $3 AND generation = $4
+        <> " WHERE partition = $1 AND signal = $3 AND generation = $4
   AND status = 'armed' AND due <= $5 AND NOT parked
   AND (wait IS NULL OR wait <= $5))",
-      [pog.text(timer.command), pog.int(timer.generation), pog.timestamp(now)],
+      [pog.text(timer.signal), pog.int(timer.generation), pog.timestamp(now)],
     )
   }
   let taken =
@@ -1044,19 +1042,20 @@ fn write_record(
     pog.nullable(pog.text, refusal),
     pog.nullable(pog.text, origin),
     pog.nullable(pog.text, root),
+    pog.timestamp(record.at),
   ]
   let root = root_key(backend.root_of(context, partition, record))
   let insert_record =
     "INSERT INTO "
     <> table(schema, "canton_records")
-    <> " (partition, id, command, answer, refusal, origin, root) VALUES ($1, $2, $3, $4, $5, $6, $7)"
+    <> " (partition, id, command, answer, refusal, origin, root, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
   let #(sql, values) = case lines {
     [] -> #(insert_record, record_values)
     _ -> {
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 9 + index * 12
+          let base = 10 + index * 12
           let values = line_values(written + index + 1, line, root)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
@@ -1065,7 +1064,7 @@ fn write_record(
       #(
         "WITH counted AS (UPDATE "
           <> table(schema, "canton_partitions")
-          <> " SET written = $8 WHERE partition = $1), recorded AS ("
+          <> " SET written = $9 WHERE partition = $1), recorded AS ("
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "canton_outbox")
@@ -1216,33 +1215,33 @@ fn change_timer(
   root: String,
 ) -> Result(Nil, Stop) {
   let query = case change {
-    backend.Arm(command:, due:) ->
+    backend.Arm(signal:, due:) ->
       pog.query(
         "INSERT INTO "
         <> table(schema, "canton_timers")
-        <> " AS t (partition, command, due, generation, status, root)
+        <> " AS t (partition, signal, due, generation, status, root)
 VALUES ($1, $2, $3, 1, 'armed', $4)
-ON CONFLICT (partition, command) DO UPDATE
+ON CONFLICT (partition, signal) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
   root = excluded.root, wait = NULL, parked = false, holder = NULL,
   lease = NULL",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
-      |> pog.parameter(pog.text(command))
+      |> pog.parameter(pog.text(signal))
       |> pog.parameter(pog.timestamp(due))
       |> pog.parameter(pog.text(root))
-    backend.Disarm(command:) ->
+    backend.Disarm(signal:) ->
       pog.query(
         "UPDATE "
         <> table(schema, "canton_timers")
         <> " SET status = 'disarmed', holder = NULL, lease = NULL, wait = NULL,
   parked = false
-WHERE partition = $1 AND command = $2",
+WHERE partition = $1 AND signal = $2",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
-      |> pog.parameter(pog.text(command))
-    backend.Spend(command:, generation:) ->
-      spend_timer(partition, command, generation) |> query_in(schema)
+      |> pog.parameter(pog.text(signal))
+    backend.Spend(signal:, generation:) ->
+      spend_timer(partition, signal, generation) |> query_in(schema)
   }
   pog.execute(query, conn)
   |> result.replace(Nil)
@@ -1297,7 +1296,8 @@ fn source_decoded(
 }
 
 /// The columns of a record after its id.
-const record_columns = "command, answer, refusal, origin, root"
+const record_columns =
+  "command, answer, refusal, origin, root, (extract(epoch FROM at) * 1000000)::bigint"
 
 /// A record of `id` from its columns: the id, then `record_columns`.
 fn record_decoder(id: Id) -> Decoder(Record) {
@@ -1306,6 +1306,7 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   use refusal <- decode.field(3, decode.optional(decode.string))
   use origin <- decode.field(4, decode.optional(decode.string))
   use root <- decode.field(5, decode.optional(decode.string))
+  use at <- decode.field(6, micros_decoder())
   let outcome = case answer, refusal {
     Some(answer), None -> Ok(backend.WasApplied(answer))
     None, Some(refusal) -> Ok(backend.WasRefused(refusal))
@@ -1314,11 +1315,11 @@ fn record_decoder(id: Id) -> Decoder(Record) {
   case outcome {
     Ok(outcome) ->
       source_decoded(origin, root, fn(source) {
-        Record(id:, command:, outcome:, source:)
+        Record(id:, command:, outcome:, source:, at:)
       })
     Error(Nil) ->
       decode.failure(
-        Record(id, command, backend.WasRefused(""), backend.Direct("")),
+        Record(id, command, backend.WasRefused(""), backend.Direct(""), at),
         "a record's outcome",
       )
   }
@@ -1331,9 +1332,9 @@ fn armed_rows(
   partition: Partition,
 ) -> Result(List(Timer), Failure) {
   pog.query(
-    "SELECT command, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
+    "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
     <> table(schema, "canton_timers")
-    <> " WHERE partition = $1 AND status = 'armed' ORDER BY command",
+    <> " WHERE partition = $1 AND status = 'armed' ORDER BY signal",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
   |> pog.returning(timer_decoder())
@@ -1342,9 +1343,9 @@ fn armed_rows(
   |> result.map_error(fn(error) { StoreDown(describe(error)) })
 }
 
-/// A timer row from its columns: command, due, generation, status, root.
+/// A timer row from its columns: signal, due, generation, status, root.
 fn timer_decoder() -> Decoder(Timer) {
-  use command <- decode.field(0, decode.string)
+  use signal <- decode.field(0, decode.string)
   use due <- decode.field(1, micros_decoder())
   use generation <- decode.field(2, decode.int)
   use status <- decode.field(3, decode.string)
@@ -1357,11 +1358,11 @@ fn timer_decoder() -> Decoder(Timer) {
   }
   case status, root_from_key(root) {
     Ok(status), Ok(root) ->
-      decode.success(Timer(command, due, generation, status, root))
+      decode.success(Timer(signal, due, generation, status, root))
     _, _ ->
       decode.failure(
         Timer(
-          command,
+          signal,
           due,
           generation,
           backend.Armed,
@@ -1607,7 +1608,7 @@ CROSS JOIN LATERAL (
     <> "
   ORDER BY p.since, p.partition LIMIT $4) c
 UNION ALL
-(SELECT 't', partition, command, generation, NULL::bigint, "
+(SELECT 't', partition, signal, generation, NULL::bigint, "
     <> micros("due")
     <> " FROM "
     <> t("canton_timers")
@@ -1615,7 +1616,7 @@ UNION ALL
   WHERE status = 'armed' AND due <= $2 AND "
     <> offered_sql("", "$2", "$3", claim)
     <> "
-  ORDER BY due, partition, command LIMIT $4)",
+  ORDER BY due, partition, signal LIMIT $4)",
   )
   |> pog.parameter(pog.array(pog.text, list.map(sources, contract.name_text)))
   |> pog.parameter(pog.timestamp(claim.now))
@@ -1902,15 +1903,15 @@ tm AS (
   UPDATE " <> t("canton_timers") <> " t SET holder = $1,
     lease = CASE WHEN t.holder = $1 AND t.lease > $3 THEN t.lease ELSE $2 END
   FROM unnest($8::text[], $9::text[], $10::bigint[])
-    AS v(partition, command, generation)
-  WHERE t.partition = v.partition AND t.command = v.command
+    AS v(partition, signal, generation)
+  WHERE t.partition = v.partition AND t.signal = v.signal
     AND t.generation = v.generation AND t.status = 'armed' AND " <> offered_sql(
     "t.",
     "$3",
     "$1",
     claim,
   ) <> "
-  RETURNING 't'::text, t.partition, t.command, t.generation, 0::bigint)
+  RETURNING 't'::text, t.partition, t.signal, t.generation, 0::bigint)
 SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.timestamp(claim.until))
@@ -1934,7 +1935,7 @@ SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm")
   ))
   |> pog.parameter(pog.array(
     pog.text,
-    list.map(timers, fn(timer) { timer.command }),
+    list.map(timers, fn(timer) { timer.signal }),
   ))
   |> pog.parameter(pog.array(
     pog.int,
@@ -2248,16 +2249,16 @@ fn next_wake(
 /// still the armed one.
 fn spend_timer(
   partition: Partition,
-  command: String,
+  signal: String,
   generation: Int,
 ) -> #(String, List(pog.Value)) {
   #(
     "UPDATE {timers} SET status = 'fired', holder = NULL, lease = NULL,
   wait = NULL, parked = false
-WHERE partition = $1 AND command = $2 AND generation = $3 AND status = 'armed'",
+WHERE partition = $1 AND signal = $2 AND generation = $3 AND status = 'armed'",
     [
       pog.text(contract.partition_text(partition)),
-      pog.text(command),
+      pog.text(signal),
       pog.int(generation),
     ],
   )
@@ -2310,7 +2311,7 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
 // Contents.
 
 /// Every partition of the store's context that a committed turn wrote, or
-/// only `only`: its lines in order and its timer rows by command, all read
+/// only `only`: its lines in order and its timer rows by signal, all read
 /// in one read-only transaction, so lines and timers are of one moment.
 fn contents(
   store: Store,
@@ -2358,7 +2359,7 @@ fn contents(
       ))
       use timers <- result.map(run(
         pog.query(
-          "SELECT command, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, partition FROM "
+          "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root, partition FROM "
           <> table(store.schema, "canton_timers")
           <> " WHERE $1::text IS NULL OR partition = $1",
         )
@@ -2397,7 +2398,7 @@ fn contents(
             timers: dict.get(timers, partition)
               |> result.unwrap([])
               |> list.map(fn(one) { one.1 })
-              |> list.sort(fn(a, b) { string.compare(a.command, b.command) }),
+              |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
           )
         }),
       )
@@ -2528,14 +2529,14 @@ WHERE source = "
         <> ", holder = NULL, lease = NULL
 WHERE partition = "
         <> at(3)
-        <> " AND command = "
+        <> " AND signal = "
         <> at(4)
         <> " AND generation = "
         <> at(5)
         <> " AND status = 'armed' RETURNING 1",
       [
         pog.text(contract.partition_text(timer.partition)),
-        pog.text(timer.command),
+        pog.text(timer.signal),
         pog.int(timer.generation),
       ],
     )
@@ -2579,7 +2580,7 @@ fn pass_over(
 ) -> Result(Nil, Failure) {
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
-    Fire(timer) -> spend_timer(timer.partition, timer.command, timer.generation)
+    Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
   }
   let done =
     transacted(store, fn(conn) {
@@ -2730,7 +2731,7 @@ fn work_key(work: Work) -> String {
         "fire",
         contract.name_text(timer.of),
         contract.partition_text(timer.partition),
-        timer.command,
+        timer.signal,
         int.to_string(timer.generation),
       ])
   }
@@ -2746,12 +2747,12 @@ fn work_from_key(key: String) -> Result(Work, Nil) {
         LineId(contract.name(of), contract.partition(partition), seq),
       )
     }
-    ["fire", of, partition, command, generation] -> {
+    ["fire", of, partition, signal, generation] -> {
       use generation <- result.map(int.parse(generation))
       Fire(TimerId(
         contract.name(of),
         contract.partition(partition),
-        command,
+        signal,
         generation,
       ))
     }
@@ -2783,7 +2784,6 @@ fn why_text(why: Why(String)) -> String {
   fields(case why {
     work.Refused(refusal) -> ["refused", refusal]
     work.Conflict -> ["conflict"]
-    work.NotWritten(canton.Deferred(reason)) -> ["deferred", reason]
     work.NotWritten(canton.Busy) -> ["busy"]
     work.NotWritten(canton.Unavailable) -> ["unavailable"]
     work.NotWritten(canton.Crashed(reason)) -> ["crashed", reason]
@@ -2806,7 +2806,6 @@ fn why_from_text(text: String) -> Result(Why(String), Nil) {
   case parts {
     ["refused", refusal] -> Ok(work.Refused(refusal))
     ["conflict"] -> Ok(work.Conflict)
-    ["deferred", reason] -> Ok(work.NotWritten(canton.Deferred(reason)))
     ["busy"] -> Ok(work.NotWritten(canton.Busy))
     ["unavailable"] -> Ok(work.NotWritten(canton.Unavailable))
     ["crashed", reason] -> Ok(work.NotWritten(canton.Crashed(reason)))
@@ -2997,7 +2996,7 @@ pub fn connection(turn: storage.Turn) -> Result(pog.Connection, NotPostgres) {
 
 /// Internal: what a partition holds outside its storage, as committed:
 /// its records in the order of their ids' keys, its lines in order, and
-/// its timers in the order of their commands.
+/// its timers in the order of their signals.
 @internal
 pub fn snapshot(
   of backend: Backend,
@@ -3033,6 +3032,7 @@ pub fn snapshot(
                 "",
                 backend.WasRefused(""),
                 backend.Direct(""),
+                timestamp.from_unix_seconds(0),
               ),
             ),
             "a record's id",
@@ -3068,7 +3068,7 @@ pub fn snapshot(
   )
   use timers <- result.map(
     pog.query(
-      "SELECT command, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
+      "SELECT signal, (extract(epoch FROM due) * 1000000)::bigint, generation, status, root FROM "
       <> table(store.schema, "canton_timers")
       <> " WHERE partition = $1",
     )
@@ -3076,7 +3076,7 @@ pub fn snapshot(
     |> pog.returning(timer_decoder())
     |> execute(store)
     |> result.map(fn(returned) {
-      list.sort(returned.rows, fn(a, b) { string.compare(a.command, b.command) })
+      list.sort(returned.rows, fn(a, b) { string.compare(a.signal, b.signal) })
     })
     |> result.map_error(fail),
   )

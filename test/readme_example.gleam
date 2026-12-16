@@ -1,4 +1,4 @@
-import canton.{Accept, Applied, Decider, Refuse}
+import canton.{Accept, Applied, Decider, Reaction, Refuse}
 import canton/contract.{Codec, DecodeError}
 import canton/memory
 import canton/system
@@ -33,7 +33,7 @@ pub fn placed() {
 pub fn orders() {
   let decider =
     Decider(
-      decide: fn(placed_already: Bool, command: Place) {
+      decide: fn(placed_already: Bool, _at, command: Place) {
         case command.amount > 0, placed_already {
           False, _ -> Refuse(TooSmall)
           True, True -> Accept([], [])
@@ -41,6 +41,7 @@ pub fn orders() {
             Accept([command.amount], [canton.announce(placed(), command.amount)])
         }
       },
+      react: canton.no_reaction,
       evolve: fn(_placed, _amount) { True },
     )
   let inbox =
@@ -70,28 +71,36 @@ pub fn orders() {
     decider:,
     storage: memory.storage(False),
     accepts: inbox,
+    signals: contract.nothing(),
     answer: canton.no_answer,
     hears: [],
   )
 }
 
-// Totals: hears every order placed, and adds it up in one partition.
+// Totals: hears every order placed, and adds it up in one partition. It
+// takes no command: what it hears is its own signal.
 pub fn totals() {
   let inbox =
     contract.inbox(
       of: contract.name("totals"),
-      commands: amounts(),
-      key: fn(_amount) { contract.partition("all") },
+      commands: contract.nothing(),
+      key: fn(_) { contract.partition("all") },
     )
   canton.context(
     decider: Decider(
-      decide: fn(_total, amount: Int) { Accept([amount], []) },
+      decide: fn(_total, _at, _nothing) { Accept([], []) },
+      react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
       evolve: fn(total, amount) { total + amount },
     ),
     storage: memory.storage(0),
     accepts: inbox,
+    signals: amounts(),
     answer: canton.no_answer,
-    hears: [canton.on_fact(placed(), fn(amount) { Some(amount) })],
+    hears: [
+      canton.on_fact(placed(), fn(amount) {
+        Some(#(contract.partition("all"), amount))
+      }),
+    ],
   )
 }
 

@@ -19,7 +19,7 @@ import gleam/time/duration
 import support/rig
 
 /// Every timer row of a partition of a context, with its generation:
-/// `system.armed` gives the command and due time only.
+/// `system.armed` gives the signal and due time only.
 fn timers(s: App, of: contract.Name, partition: String) -> List(Timer) {
   let assert Ok(contents) =
     s.backend.contents(of, Some(contract.partition(partition)))
@@ -28,10 +28,9 @@ fn timers(s: App, of: contract.Name, partition: String) -> List(Timer) {
 
 /// The generation of the order's own deadline.
 fn deadline(s: App, id: String) -> Int {
-  let late =
-    contract.inbox_commands(order.inbox()).encode(order.Late(id, "person"))
+  let late = order.signals().encode(order.Late("person"))
   let assert Ok(timer) =
-    list.find(timers(s, order.name(), id), fn(t) { t.command == late })
+    list.find(timers(s, order.name(), id), fn(t) { t.signal == late })
   timer.generation
 }
 
@@ -50,7 +49,7 @@ fn fire_again(s: App, of: List(#(contract.Name, String))) -> Int {
             work.Fire(work.TimerId(
               of: one.0,
               partition: contract.partition(one.1),
-              command: timer.command,
+              signal: timer.signal,
               generation:,
             )),
             ..acc

@@ -40,8 +40,8 @@
 //// primary key on `(partition, seq)` and an index on `(tx, partition,
 //// seq)`; `marks(source, tx, partition, seq)`; `places(source, partition,
 //// next, upto, head, wait, parked, holder, lease)`; `timers(partition,
-//// command, due, generation, status, wait, parked, holder, lease)` with a
-//// primary key on `(partition, command)`, where an arming is `INSERT ...
+//// signal, due, generation, status, wait, parked, holder, lease)` with a
+//// primary key on `(partition, signal)`, where an arming is `INSERT ...
 //// ON CONFLICT DO UPDATE SET due = excluded.due, generation =
 //// timers.generation + 1, status = 'armed'`; `tracks(work, tries, counted,
 //// retry_at, last, status, ...)`.
@@ -289,7 +289,7 @@ pub type Backend {
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
     /// What each partition of `context` that a committed turn wrote (or
     /// only the partition given) holds outside its storage: its lines, in
-    /// order, and its timer rows, in the order of their commands; in the
+    /// order, and its timer rows, in the order of their signals; in the
     /// order of the partitions' keys. A read of what is committed, all of
     /// one moment, that takes no lock and writes nothing: for the
     /// reconciliation, which checks every line and timer, and for a screen
@@ -339,7 +339,7 @@ pub type Session {
     /// in the turn.
     ///
     /// Postgres: `SELECT ... FROM timers WHERE partition = $1 AND status =
-    /// 'armed' ORDER BY command`.
+    /// 'armed' ORDER BY signal`.
     armed: fn() -> Result(List(Timer), Failure),
   )
 }
@@ -464,12 +464,21 @@ pub type Owed {
   Owed(partition: Partition, line: Line, root: Root)
 }
 
-/// What a partition recorded for one command id: the command as its codec
-/// wrote it (of a call's stored result, the call's input), its outcome,
-/// and where it came from. The same id sent again is the same command when
-/// the one recorded reads, with the codec of the day, as an equal value.
+/// What a partition recorded for one id: the command as its codec wrote
+/// it (of a call's stored result, the call's input; of a signal's turn,
+/// nothing, since a signal is never written as text but armed), its
+/// outcome, where it came from, and the time of its turn, by the backend's
+/// clock, the instant its rules were given. The same id sent again is the
+/// same command when the one recorded reads, with the codec of the day, as
+/// an equal value.
 pub type Record {
-  Record(id: Id, command: String, outcome: Outcome, source: Source)
+  Record(
+    id: Id,
+    command: String,
+    outcome: Outcome,
+    source: Source,
+    at: Timestamp,
+  )
 }
 
 /// Where a recorded command came from.
@@ -477,7 +486,8 @@ pub type Source {
   /// Sent directly, with its origin as the plan's codec wrote it: it is
   /// its own root.
   Direct(origin: String)
-  /// Came of the direct command at `root`: a delivery or a firing.
+  /// Came of the direct command at `root`: a delivery, a firing or a
+  /// call's result.
   Derived(root: Root)
 }
 
@@ -568,30 +578,31 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 }
 
 /// A change a turn makes to its partition's timers. A timer row is keyed
-/// by the command it fires, as its inbox's codec wrote it when the row was
-/// first armed. A turn finds the rows of a command by its value, among the
-/// armed rows (`Session.armed`), and names them here by their keys.
+/// by the signal it fires, as its context's codec of signals wrote it when
+/// the row was first armed. A turn finds the rows of a signal by its value,
+/// among the armed rows (`Session.armed`), and names them here by their
+/// keys.
 pub type TimerChange {
-  /// Arm the timer of the key `command` to fire at `due`: its next
+  /// Arm the timer of the key `signal` to fire at `due`: its next
   /// instance, whether or not it was armed, fired or disarmed before.
-  Arm(command: String, due: Timestamp)
-  /// Disarm the timer of `command`. Disarming a command that has no timer
+  Arm(signal: String, due: Timestamp)
+  /// Disarm the timer of `signal`. Disarming a signal that has no timer
   /// does nothing.
-  Disarm(command: String)
-  /// Spend the instance `generation` of the timer of `command`: mark it
+  Disarm(signal: String)
+  /// Spend the instance `generation` of the timer of `signal`: mark it
   /// fired, if it is still the armed one; otherwise do nothing. A firing's
   /// turn spends its instance first, so that the instance is fired exactly
-  /// when its command's turn committed.
-  Spend(command: String, generation: Int)
+  /// when its signal's turn committed.
+  Spend(signal: String, generation: Int)
 }
 
-/// A timer row of a partition: the command it fires, as written when the
+/// A timer row of a partition: the signal it fires, as written when the
 /// row was first armed, which is the row's key; when; its last instance
 /// (the number of times it was armed); whether it will fire; and the
 /// direct command at the root of the turn that armed that instance.
 pub type Timer {
   Timer(
-    command: String,
+    signal: String,
     due: Timestamp,
     generation: Int,
     status: TimerStatus,
@@ -608,7 +619,7 @@ pub type Due {
 pub type TimerStatus {
   Armed
   Disarmed
-  /// Spent: its command was applied, or a person skipped it. It does not
+  /// Spent: its signal was applied, or a person skipped it. It does not
   /// fire again.
   Fired
 }

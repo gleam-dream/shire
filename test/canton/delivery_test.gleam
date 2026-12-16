@@ -22,15 +22,30 @@ pub type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
     ),
-    picky: Context(List(Int), picky.Command, Nil, picky.Refusal, Origin),
+    picky: Context(
+      List(Int),
+      picky.Command,
+      picky.Signal,
+      Nil,
+      picky.Refusal,
+      Origin,
+    ),
   )
 }
 

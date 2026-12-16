@@ -24,8 +24,9 @@ import support/origin.{type Origin}
 
 pub type Orders =
   Context(
-    Run(order.State, order.Command),
+    Run(order.State, order.Signal),
     order.Command,
+    order.Signal,
     Nil,
     order.Refusal,
     Origin,
@@ -40,28 +41,45 @@ pub type Scope {
     numbers: Context(
       numbers.State,
       numbers.Command,
+      Nil,
       numbers.Answer,
       numbers.Refusal,
       Origin,
     ),
-    credit: Context(credit.State, credit.Command, Nil, credit.Refusal, Origin),
+    credit: Context(
+      credit.State,
+      credit.Command,
+      credit.Signal,
+      Nil,
+      credit.Refusal,
+      Origin,
+    ),
     payment: Context(
       payment.State,
       payment.Command,
+      payment.Signal,
       Nil,
       payment.Refusal,
       Origin,
     ),
-    ledger: Context(ledger.State, ledger.Command, Nil, ledger.Refusal, Origin),
+    ledger: Context(
+      ledger.State,
+      ledger.Command,
+      ledger.Signal,
+      Nil,
+      Nil,
+      Origin,
+    ),
     notifier: Context(
-      Run(notifier.State, notifier.Command),
+      Run(notifier.State, notifier.Signal),
       notifier.Command,
+      notifier.Signal,
       Nil,
       notifier.Refusal,
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, Nil, points.Refusal, Origin),
+      Context(points.State, points.Command, points.Signal, Nil, Nil, Origin),
     ),
   )
 }
@@ -78,12 +96,12 @@ fn states(ctx) {
 /// Where each order stands, by its key.
 pub fn runs(
   scope: Scope,
-) -> system.View(List(#(Partition, Run(order.State, order.Command)))) {
+) -> system.View(List(#(Partition, Run(order.State, order.Signal)))) {
   states(scope.orders)
 }
 
 /// The order an order key ended as, if it ended.
-fn ended(runs: Dict(String, Run(order.State, order.Command)), key: String) {
+fn ended(runs: Dict(String, Run(order.State, order.Signal)), key: String) {
   case dict.get(runs, key) {
     Ok(workflow.Run(state: order.Done(outcome), ..)) -> Some(outcome)
     _ -> None
@@ -100,8 +118,10 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
       issued_number_is_its_hold(scope),
       confirmed_never_undone(scope),
       issued_once_outside(scope),
-      flows.deadlines_armed(scope.orders),
-      flows.deadlines_armed(scope.notifier),
+      workflow.awake(of: scope.orders),
+      workflow.awake(of: scope.notifier),
+      flows.rests_unarmed(scope.orders),
+      flows.rests_unarmed(scope.notifier),
     ],
     case settled {
       True -> [

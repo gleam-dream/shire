@@ -6,7 +6,7 @@ import canton/backend.{type Backend}
 import canton/simulation.{type Scenario}
 import canton/simulation_test
 import canton/system
-import canton/workflow.{Ended}
+import canton/workflow.{Resting}
 import gleam/list
 import gleam/string
 import support/checkout
@@ -74,7 +74,7 @@ fn never_paid(backend: Backend) -> Scenario(Origin) {
       check: fn(runs) {
         list.filter_map(runs, fn(one) {
           case one.1 {
-            workflow.Run(checkout.Paid(_), Ended) -> Ok("paid")
+            workflow.Run(checkout.Paid(_), Resting) -> Ok("paid")
             _ -> Error(Nil)
           }
         })

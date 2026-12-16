@@ -154,11 +154,17 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
   |> simulation.always(invariants.issued_number_is_its_hold(scope))
   |> simulation.always(invariants.confirmed_never_undone(scope))
   |> simulation.always(invariants.issued_once_outside(scope))
-  |> simulation.always(flows.deadlines_armed(s.orders))
+  |> simulation.always(workflow.awake(of: s.orders))
+  |> simulation.always(flows.rests_unarmed(s.orders))
   |> simulation.between_steps(
-    named: "an order ends once",
+    named: "an order done stays as it is done",
     over: runs,
-    check: flows.ends_once,
+    check: flows.final_once(fn(state) {
+      case state {
+        order.Done(_) -> True
+        _ -> False
+      }
+    }),
   )
   |> list.fold(invariants.all(scope, settled: True), _, simulation.finally)
   |> simulation.finally(tally(runs))
@@ -170,7 +176,7 @@ fn tally(runs) {
   system.invariant(named: "tally", over: runs, check: fn(runs) {
     list.each(
       runs,
-      fn(one: #(contract.Partition, workflow.Run(order.State, order.Command))) {
+      fn(one: #(contract.Partition, workflow.Run(order.State, order.Signal))) {
         let outcome = case { one.1 }.state {
           order.Done(order.Issued(_)) -> "issued"
           order.Done(order.RefusedBy(part, _)) -> "refused by " <> part

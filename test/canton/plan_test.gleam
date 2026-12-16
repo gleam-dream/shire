@@ -183,14 +183,13 @@ pub fn a_topic_heard_twice_is_refused_test() {
 
 pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
-  let answered = fn(partition, _asked, came) {
-    orders.Answered(contract.partition_text(partition), came)
-  }
+  let answered = fn(_partition, _asked, came) { orders.Answered(came) }
   let twice =
     canton.context(
       decider: orders.decider(),
       storage: rig.storage(rig, orders.initial()),
       accepts: orders.inbox(),
+      signals: orders.signals(),
       answer: canton.no_answer,
       hears: [
         canton.on_answer(holds.inbox(), answered),
@@ -209,14 +208,13 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
 
 pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   use rig <- rig.each()
-  let resulted = fn(partition, _input, came) {
-    notices.Delivered(contract.partition_text(partition), came)
-  }
+  let resulted = fn(_partition, _input, came) { notices.Delivered(came) }
   let twice =
     canton.context(
       decider: notices.decider(),
       storage: rig.storage(rig, notices.initial()),
       accepts: notices.inbox(),
+      signals: notices.signals(),
       answer: canton.no_answer,
       hears: [
         canton.on_result(notices.mailer(), resulted),

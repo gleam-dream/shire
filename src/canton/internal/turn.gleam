@@ -5,8 +5,8 @@
 //// writes nothing.
 
 import canton.{
-  type Answer, type NotWritten, Applied, Conflict, Crashed, Deferred, NotWritten,
-  Refused, Unavailable, Undecodable, Unknown,
+  type Answer, type NotWritten, Applied, Conflict, Crashed, NotWritten, Refused,
+  Unavailable, Undecodable, Unknown,
 }
 import canton/backend.{
   type Backend, type Ending, type Failure, type Line, type Session, type Timer,
@@ -14,9 +14,7 @@ import canton/backend.{
 }
 import canton/contract.{type DecodeError, type Id, type Name, type Partition}
 import canton/internal/effect.{type Effect}
-import canton/internal/rules.{
-  type Decided, type Rules, Accepted, Deferred as Waits, Refused as Declined,
-}
+import canton/internal/rules.{type Rules, Accepted, Reacted, Refused as Declined}
 import canton/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
 }
@@ -26,13 +24,10 @@ import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/time/timestamp
+import gleam/time/timestamp.{type Timestamp}
 
 /// Why the rules ask for something a turn cannot do. Each is a defect of
-/// the rules, and the same command does it again.
-const timer_of_another_partition =
-  "a timer was armed or disarmed with a command of another partition"
-
+/// the rules, and the same input does it again.
 const topic_of_another_context =
   "a fact was announced on a topic another context owns"
 
@@ -41,9 +36,6 @@ const ask_without_hearing =
 
 const call_without_hearing =
   "an outside was called whose results the context declared no hearing for"
-
-const back_to_another_partition =
-  "an answer or a result became a command of another partition than the one that asked or called"
 
 /// The inboxes of a system's contexts: the only ones a turn may tell or
 /// ask.
@@ -58,30 +50,25 @@ fn not_in_the_system(to: Name) -> String {
   <> ", which the system does not have"
 }
 
-/// How a command came to its turn, which says where it came from, whether
-/// an answer is owed and to which partition the command must belong.
+/// How a command came to its turn, which says where it came from and
+/// whether an answer is owed.
 pub type Arrival {
   /// From a caller, sent with `origin` as the plan's codec wrote it: the
   /// command is its own root.
   Direct(origin: String)
-  /// From a fact or a tell that came of the direct command at `root`: no
-  /// answer is owed.
+  /// From a tell that came of the direct command at `root`: no answer is
+  /// owed.
   Delivered(root: Root)
   /// From the ask written as the line `ask`, which came of `root`: an
   /// answer is owed to it.
   Asked(ask: LineId, root: Root)
-  /// An answer to something the partition `to` asked, or the result of
-  /// something it called, which came of `root`: the command must be of
-  /// that partition.
-  Back(to: Partition, root: Root)
 }
 
 /// Where a command that arrived so came from, as its record says.
 fn source(arrival: Arrival) -> backend.Source {
   case arrival {
     Direct(origin) -> backend.Direct(origin)
-    Delivered(root) | Asked(root:, ..) | Back(root:, ..) ->
-      backend.Derived(root)
+    Delivered(root) | Asked(root:, ..) -> backend.Derived(root)
   }
 }
 
@@ -91,46 +78,46 @@ pub type Run(answer, refusal) {
   /// is not its reader's head, a firing whose instance is not the armed
   /// one or not due): nothing ran.
   Moot
-  /// Its command ran, with this answer. `passed`: its commit moved the
+  /// Its input ran, with this answer. `passed`: its commit moved the
   /// delivering reader's place past the line.
   Ran(answer: Answer(answer, refusal), passed: Bool)
   /// No turn ran, and the answer came without one (a fact its listener
-  /// ignores, a line that cannot become a command): whether what it was
+  /// ignores, a line that cannot become an input): whether what it was
   /// for is still offered was not read.
   Unturned(answer: Answer(answer, refusal))
 }
 
+/// The time of a turn: the instant its guard is checked at, or, for a
+/// command sent directly, the backend's clock read once.
+fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
+  case guard {
+    backend.Delivering(now:, ..) | backend.Firing(now:, ..) -> now
+    backend.Unguarded -> backend.now()
+  }
+}
+
 /// Fire `timer`, under `id`, in a turn of its partition: only if, read
 /// under the partition's lock, this instance is still the armed one, due by
-/// the backend's clock and offered. Its command is the one its row keeps.
+/// the backend's clock and offered. Its signal is the one its row keeps.
 pub fn fire(
   backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
   timer: TimerId,
   id: Id,
-) -> Run(answer, refusal) {
-  let entry =
-    backend.Entry(id:, guard: backend.Firing(timer:, now: backend.now()))
+) -> Run(Nil, r) {
+  let now = backend.now()
+  let entry = backend.Entry(id:, guard: backend.Firing(timer:, now:))
   let ran =
     backend.turn(rules.name, timer.partition, entry, fn(session) {
       let #(ending, answer) = case session.armed() {
         Error(failure) -> #(Rollback, failed(failure))
         Ok(rows) ->
-          case list.partition(rows, fn(row) { row.command == timer.command }) {
+          case list.partition(rows, fn(row) { row.signal == timer.signal }) {
             #([row], others) if row.generation == timer.generation ->
               // The instance is spent first: the others are what stays
-              // armed for the command's own turn.
-              fire_armed(
-                backend,
-                rules,
-                directory,
-                session,
-                timer,
-                id,
-                row,
-                others,
-              )
+              // armed for the signal's own turn.
+              fire_armed(rules, directory, session, timer, id, row, others, now)
             // The guard read it armed under the lock: not reached.
             _ -> #(Rollback, NotWritten(Crashed("the timer moved in its turn")))
           }
@@ -145,39 +132,37 @@ pub fn fire(
 }
 
 fn fire_armed(
-  backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
   session: Session,
   timer: TimerId,
   id: Id,
   row: Timer,
   others: List(Timer),
-) -> #(Ending, Answer(answer, refusal)) {
-  case rescue(fn() { rules.commands.decode(row.command) }) {
+  now: Timestamp,
+) -> #(Ending, Answer(Nil, r)) {
+  case rescue(fn() { rules.signals.decode(row.signal) }) {
     Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
     Ok(Error(error)) -> #(Rollback, undecodable(error))
-    Ok(Ok(command)) -> {
+    Ok(Ok(signal)) -> {
       let #(ending, answer) =
-        in_turn(
-          backend,
+        reacted(
           rules,
           directory,
           session,
           timer.partition,
           id,
-          row.command,
-          command,
-          None,
-          backend.Derived(row.root),
+          signal,
+          row.root,
+          now,
           fn() { Ok(others) },
         )
       // A firing that commits spends its instance in the same commit,
-      // first, so that the command it arms again is a new instance.
+      // first, so that the signal it arms again is a new instance.
       let ending = case ending {
         Commit(record:, lines:, timers:) ->
           Commit(record:, lines:, timers: [
-            backend.Spend(command: timer.command, generation: timer.generation),
+            backend.Spend(signal: timer.signal, generation: timer.generation),
             ..timers
           ])
         other -> other
@@ -191,8 +176,8 @@ fn fire_armed(
 /// a turn of the partition that called: the result as the call's answer,
 /// a line of that partition, with the record of `id` and the calling
 /// context's place moved past the call, in one commit; only while the call
-/// is still its reader's head and offered. No command runs: the answer
-/// line is delivered as an ask's answer is.
+/// is still its reader's head and offered. No rule runs: the answer line
+/// is delivered as an ask's answer is.
 pub fn store(
   backend: Backend,
   call: LineId,
@@ -201,11 +186,8 @@ pub fn store(
   root: Root,
   came: contract.Reply(String, String),
 ) -> Run(Nil, refusal) {
-  let entry =
-    backend.Entry(
-      id:,
-      guard: backend.Delivering(line: call, now: backend.now()),
-    )
+  let now = backend.now()
+  let entry = backend.Entry(id:, guard: backend.Delivering(line: call, now:))
   let ran =
     backend.turn(call.of, call.partition, entry, fn(_session) {
       #(
@@ -215,6 +197,7 @@ pub fn store(
             command: input,
             outcome: WasApplied(""),
             source: backend.Derived(root),
+            at: now,
           ),
           lines: [Line(cause: id, message: backend.Answer(ask: call, came:))],
           timers: [],
@@ -233,67 +216,99 @@ pub fn store(
 /// if `guard` holds under the partition's lock.
 pub fn run(
   backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
   id: Id,
   command: command,
   arrival: Arrival,
   guard: backend.Guard,
 ) -> Run(answer, refusal) {
-  let addressed =
-    rescue(fn() { #(rules.key(command), rules.commands.encode(command)) })
-  let delivering = case guard {
-    backend.Delivering(..) -> True
-    _ -> False
-  }
-  case addressed, arrival {
-    Error(reason), _ -> Unturned(NotWritten(Crashed(reason)))
-    Ok(#(partition, _)), Back(to:, ..) if partition != to ->
-      Unturned(NotWritten(Crashed(back_to_another_partition)))
-    Ok(#(partition, body)), _ -> {
+  case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
+    Error(reason) -> Unturned(NotWritten(Crashed(reason)))
+    Ok(#(partition, body)) -> {
       let owed = case arrival {
         Asked(ask:, ..) -> Some(ask)
-        Direct(..) | Delivered(..) | Back(..) -> None
+        Direct(..) | Delivered(..) -> None
       }
-      let ran =
-        backend.turn(
-          rules.name,
+      guarded(backend, rules.name, partition, id, guard, fn(session, now) {
+        decided(
+          rules,
+          directory,
+          session,
           partition,
-          backend.Entry(id:, guard:),
-          fn(session) {
-            let #(ending, outcome) =
-              in_turn(
-                backend,
-                rules,
-                directory,
-                session,
-                partition,
-                id,
-                body,
-                command,
-                owed,
-                source(arrival),
-                session.armed,
-              )
-            let passed = case ending {
-              Commit(..) | backend.Seen -> delivering
-              Rollback -> False
-            }
-            #(ending, to_dynamic(Ran(outcome, passed:)))
-          },
+          id,
+          body,
+          command,
+          owed,
+          source(arrival),
+          now,
         )
-      case ran {
-        Ok(outcome) -> from_dynamic(outcome)
-        Error(backend.NotOffered) -> Moot
-        Error(failure) -> Ran(failed(failure), passed: False)
-      }
+      })
     }
   }
 }
 
-fn in_turn(
+/// Run `signal`, under `id`, in a turn of `partition`, as having come of
+/// `root`, if `guard` holds under the partition's lock.
+pub fn react(
   backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
+  directory: Directory,
+  id: Id,
+  signal: signal,
+  partition: Partition,
+  root: Root,
+  guard: backend.Guard,
+) -> Run(Nil, r) {
+  guarded(backend, rules.name, partition, id, guard, fn(session, now) {
+    reacted(
+      rules,
+      directory,
+      session,
+      partition,
+      id,
+      signal,
+      root,
+      now,
+      session.armed,
+    )
+  })
+}
+
+/// A turn of `partition`, entered with `guard`, at the time of the guard.
+fn guarded(
+  backend: Backend,
+  context: Name,
+  partition: Partition,
+  id: Id,
+  guard: backend.Guard,
+  work: fn(Session, Timestamp) -> #(Ending, Answer(answer, refusal)),
+) -> Run(answer, refusal) {
+  let now = time_of(backend, guard)
+  let delivering = case guard {
+    backend.Delivering(..) -> True
+    _ -> False
+  }
+  let ran =
+    backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {
+      let #(ending, answer) = work(session, now)
+      let passed = case ending {
+        Commit(..) | backend.Seen -> delivering
+        Rollback -> False
+      }
+      #(ending, to_dynamic(Ran(answer, passed:)))
+    })
+  case ran {
+    Ok(outcome) -> from_dynamic(outcome)
+    Error(backend.NotOffered) -> Moot
+    Error(failure) -> Ran(failed(failure), passed: False)
+  }
+}
+
+/// A command's turn: answered from its record if its id was recorded
+/// before, otherwise decided at `now`.
+fn decided(
+  rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
   session: Session,
   partition: Partition,
@@ -302,7 +317,7 @@ fn in_turn(
   command: command,
   owed: Option(LineId),
   source: backend.Source,
-  armed: fn() -> Result(List(Timer), Failure),
+  now: Timestamp,
 ) -> #(Ending, Answer(answer, refusal)) {
   // The answer owed to an ask, if any, as a line of this turn.
   let answering = fn(came) {
@@ -323,17 +338,17 @@ fn in_turn(
         Ok(Ok(_)) -> answered_before(rules, record.outcome)
       }
     Ok(None) -> {
-      let turn =
-        storage.open(
-          context: rules.name,
-          partition:,
-          native: session.native,
-          writable: True,
-        )
-      let record = fn(outcome) { Record(id:, command: body, outcome:, source:) }
-      case decide(rules, turn, command) {
+      let turn = writable(rules, partition, session)
+      let record = fn(outcome) {
+        Record(id:, command: body, outcome:, source:, at: now)
+      }
+      let decision = {
+        use state <- result.try(load(rules, turn, For(command)))
+        rescue(fn() { rules.decide(state, now, command) })
+        |> result.map_error(Crashed)
+      }
+      case decision {
         Error(unwritten) -> #(Rollback, NotWritten(unwritten))
-        Ok(Waits(reason)) -> #(Rollback, NotWritten(Deferred(reason)))
         // A refusal owed to someone, the sender or an asker, is recorded
         // and sent; one nobody is owed writes nothing, so it is decided
         // again against the state of its next try.
@@ -355,51 +370,134 @@ fn in_turn(
           }
         Ok(Accepted(apply:, effects:, answer:)) ->
           case
-            armed_commands(rules, effects, armed),
             rescue(fn() {
               let answer = answer()
               #(answer, rules.answers.encode(answer))
             })
           {
-            Error(answer), _ -> #(Rollback, answer)
-            _, Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-            Ok(armed), Ok(#(answer, text)) ->
+            Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
+            Ok(#(answer, text)) -> {
+              let owed_line = answering(contract.Answered(text))
               case
-                written(
-                  backend,
+                applied(
                   rules,
                   directory,
-                  partition,
+                  turn,
                   id,
+                  apply,
                   effects,
-                  armed,
-                  owed,
-                  text,
+                  session.armed,
                 )
               {
-                Error(unwritten) -> #(Rollback, NotWritten(unwritten))
-                Ok(#(lines, timers)) ->
-                  case rescue(fn() { apply(turn) }) {
-                    Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
-                    Ok(Error(storage.SaveFailed(_))) -> #(
-                      Rollback,
-                      NotWritten(Unavailable),
-                    )
-                    Ok(Ok(Nil)) -> #(
-                      Commit(record: record(WasApplied(text)), lines:, timers:),
-                      Applied(answer),
-                    )
-                  }
+                Error(answer) -> #(Rollback, answer)
+                Ok(#(lines, timers)) -> #(
+                  Commit(
+                    record: record(WasApplied(text)),
+                    lines: list.append(lines, owed_line),
+                    timers:,
+                  ),
+                  Applied(answer),
+                )
               }
+            }
           }
       }
     }
   }
 }
 
+/// A signal's turn: nothing more if its id was recorded before, otherwise
+/// what `react` says at `now`, which is never a refusal.
+fn reacted(
+  rules: Rules(state, command, signal, answer, refusal),
+  directory: Directory,
+  session: Session,
+  partition: Partition,
+  id: Id,
+  signal: signal,
+  root: Root,
+  now: Timestamp,
+  armed: fn() -> Result(List(Timer), Failure),
+) -> #(Ending, Answer(Nil, r)) {
+  case session.recorded(id) {
+    Error(failure) -> #(Rollback, failed(failure))
+    // An id derived from the work it runs for, taken by a direct command:
+    // another's.
+    Ok(Some(Record(source: backend.Direct(_), ..))) -> #(Rollback, Conflict)
+    // Recorded by a turn of what it came of: this signal's, applied.
+    Ok(Some(_)) -> #(backend.Seen, Applied(Nil))
+    Ok(None) -> {
+      let turn = writable(rules, partition, session)
+      let reaction = {
+        use state <- result.try(load(rules, turn, Whole))
+        rescue(fn() { rules.react(state, now, signal) })
+        |> result.map_error(Crashed)
+      }
+      case reaction {
+        Error(unwritten) -> #(Rollback, NotWritten(unwritten))
+        Ok(Reacted(apply:, effects:)) ->
+          case applied(rules, directory, turn, id, apply, effects, armed) {
+            Error(answer) -> #(Rollback, answer)
+            Ok(#(lines, timers)) -> #(
+              Commit(
+                record: Record(
+                  id:,
+                  command: "",
+                  outcome: WasApplied(""),
+                  source: backend.Derived(root),
+                  at: now,
+                ),
+                lines:,
+                timers:,
+              ),
+              Applied(Nil),
+            )
+          }
+      }
+    }
+  }
+}
+
+/// The turn's storage handle on its partition.
+fn writable(
+  rules: Rules(state, command, signal, answer, refusal),
+  partition: Partition,
+  session: Session,
+) -> Turn {
+  storage.open(
+    context: rules.name,
+    partition:,
+    native: session.native,
+    writable: True,
+  )
+}
+
+/// The effects written and the changes saved, in the turn: its lines and
+/// timer changes, or the answer of a turn that writes nothing.
+fn applied(
+  rules: Rules(state, command, signal, answer, refusal),
+  directory: Directory,
+  turn: Turn,
+  id: Id,
+  apply: fn(Turn) -> Result(Nil, storage.SaveError),
+  effects: List(Effect(signal)),
+  armed: fn() -> Result(List(Timer), Failure),
+) -> Result(#(List(Line), List(TimerChange)), Answer(a, r)) {
+  use armed <- result.try(armed_signals(rules, effects, armed))
+  use written <- result.try(
+    effects_written(rules, directory, id, effects, armed)
+    |> result.map_error(NotWritten),
+  )
+  case rescue(fn() { apply(turn) }) {
+    Error(reason) -> Error(NotWritten(Crashed(reason)))
+    Ok(Error(storage.SaveFailed(_))) -> Error(NotWritten(Unavailable))
+    Ok(Ok(Nil)) -> Ok(written)
+  }
+}
+
 /// The answer recorded for a command sent again, read with today's codecs.
 fn answered_before(
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   outcome: backend.Outcome,
 ) -> #(Ending, Answer(answer, refusal)) {
   case outcome {
@@ -418,18 +516,8 @@ fn answered_before(
   }
 }
 
-fn decide(
-  rules: Rules(state, command, answer, refusal),
-  turn: Turn,
-  command: command,
-) -> Result(Decided(command, answer, refusal), NotWritten) {
-  use state <- result.try(load(rules, turn, For(command)))
-  rescue(fn() { rules.decide(state, command) })
-  |> result.map_error(Crashed)
-}
-
 fn load(
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   turn: Turn,
   need: Need(command),
 ) -> Result(state, NotWritten) {
@@ -441,51 +529,14 @@ fn load(
   }
 }
 
-/// The effects as outbox lines and timer changes, in order, and after them
-/// the answer, if one is owed.
-fn written(
-  backend: Backend,
-  rules: Rules(state, command, answer, refusal),
-  directory: Directory,
-  partition: Partition,
-  id: Id,
-  effects: List(Effect(command)),
-  armed: List(#(String, command)),
-  owed: Option(LineId),
-  answer: String,
-) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
-  use #(lines, timers) <- result.try(effects_written(
-    backend,
-    rules,
-    directory,
-    partition,
-    id,
-    effects,
-    armed,
-  ))
-  case owed {
-    None -> Ok(#(lines, timers))
-    Some(ask) -> {
-      let line =
-        Line(
-          cause: id,
-          message: backend.Answer(ask:, came: contract.Answered(answer)),
-        )
-      Ok(#(list.append(lines, [line]), timers))
-    }
-  }
-}
-
+/// The effects as outbox lines and timer changes, in order.
 fn effects_written(
-  backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   directory: Directory,
-  partition: Partition,
   id: Id,
-  effects: List(Effect(command)),
-  armed: List(#(String, command)),
+  effects: List(Effect(signal)),
+  armed: List(#(String, signal)),
 ) -> Result(#(List(Line), List(TimerChange)), NotWritten) {
-  let now = backend.now()
   list.try_fold(effects, #([], []), fn(written, effect) {
     let #(lines, timers) = written
     let line = fn(message) {
@@ -511,26 +562,16 @@ fn effects_written(
           False -> Error(Crashed(call_without_hearing))
           True -> line(backend.Call(outside:, body:))
         }
-      // The timer of a command is every armed row whose command reads as
-      // an equal value: the rows an earlier format wrote are disarmed, and
-      // the command is armed or disarmed as written today.
-      effect.Disarm(command) -> {
-        use #(key, others) <- result.map(timer_keys(
-          rules,
-          partition,
-          armed,
-          command,
-        ))
+      // The timer of a signal is every armed row whose signal reads as an
+      // equal value: the rows an earlier format wrote are disarmed, and
+      // the signal is armed or disarmed as written today.
+      effect.Disarm(signal) -> {
+        use #(key, others) <- result.map(signal_keys(rules, armed, signal))
         #(lines, [backend.Disarm(key), ..disarmed(others, timers)])
       }
-      effect.Arm(after, command) -> {
-        use #(key, others) <- result.map(timer_keys(
-          rules,
-          partition,
-          armed,
-          command,
-        ))
-        let arm = backend.Arm(command: key, due: timestamp.add(now, after))
+      effect.Arm(at, signal) -> {
+        use #(key, others) <- result.map(signal_keys(rules, armed, signal))
+        let arm = backend.Arm(signal: key, due: at)
         #(lines, [arm, ..disarmed(others, timers)])
       }
     }
@@ -549,25 +590,21 @@ fn disarmed(
   list.fold(keys, timers, fn(timers, key) { [backend.Disarm(key), ..timers] })
 }
 
-/// A timer's command as its inbox's codec writes it today, the key of its
-/// row; and the keys of the other armed rows whose command is an equal
-/// value, written in an earlier format. It must belong to the turn's
-/// partition.
-fn timer_keys(
-  rules: Rules(state, command, answer, refusal),
-  partition: Partition,
-  armed: List(#(String, command)),
-  command: command,
+/// A timer's signal as the codec of signals writes it today, the key of
+/// its row; and the keys of the other armed rows whose signal is an equal
+/// value, written in an earlier format.
+fn signal_keys(
+  rules: Rules(state, command, signal, answer, refusal),
+  armed: List(#(String, signal)),
+  signal: signal,
 ) -> Result(#(String, List(String)), NotWritten) {
-  case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
+  case rescue(fn() { rules.signals.encode(signal) }) {
     Error(reason) -> Error(Crashed(reason))
-    Ok(#(its, _)) if its != partition ->
-      Error(Crashed(timer_of_another_partition))
-    Ok(#(_, key)) ->
+    Ok(key) ->
       Ok(#(
         key,
         list.filter_map(armed, fn(row) {
-          case row.1 == command && row.0 != key {
+          case row.1 == signal && row.0 != key {
             True -> Ok(row.0)
             False -> Error(Nil)
           }
@@ -576,15 +613,15 @@ fn timer_keys(
   }
 }
 
-/// The partition's armed timers, by key, each with its command read with
+/// The partition's armed timers, by key, each with its signal read with
 /// today's codec: read only when the effects arm or disarm a timer. A row
-/// the codec cannot read may be the timer of a command the effects name,
+/// the codec cannot read may be the timer of a signal the effects name,
 /// so the turn writes nothing.
-fn armed_commands(
-  rules: Rules(state, command, answer, refusal),
-  effects: List(Effect(command)),
+fn armed_signals(
+  rules: Rules(state, command, signal, answer, refusal),
+  effects: List(Effect(signal)),
   armed: fn() -> Result(List(Timer), Failure),
-) -> Result(List(#(String, command)), Answer(answer, refusal)) {
+) -> Result(List(#(String, signal)), Answer(a, r)) {
   let timed =
     list.any(effects, fn(effect) {
       case effect {
@@ -597,8 +634,8 @@ fn armed_commands(
     Error(failure) -> Error(failed(failure))
     Ok(rows) ->
       list.try_map(rows, fn(row) {
-        case rescue(fn() { rules.commands.decode(row.command) }) {
-          Ok(Ok(command)) -> Ok(#(row.command, command))
+        case rescue(fn() { rules.signals.decode(row.signal) }) {
+          Ok(Ok(signal)) -> Ok(#(row.signal, signal))
           Ok(Error(error)) -> Error(undecodable(error))
           Error(reason) -> Error(NotWritten(Crashed(reason)))
         }
@@ -609,7 +646,7 @@ fn armed_commands(
 /// A query: the partition's state as committed, outside any turn.
 pub fn read(
   backend: Backend,
-  rules: Rules(state, command, answer, refusal),
+  rules: Rules(state, command, signal, answer, refusal),
   partition: Partition,
 ) -> Result(state, LoadError) {
   let read =

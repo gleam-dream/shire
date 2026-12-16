@@ -5,12 +5,15 @@
 //// hears it. A person's retry takes the amount at once (held and used).
 //// Used credit is given back only by a restore.
 
-import canton.{type Decision, type Effect, Accept, Decider, Refuse}
+import canton.{
+  type Decision, type Effect, type Reaction, Accept, Decider, Reaction, Refuse,
+}
 import canton/contract.{type Inbox, type Name, type Topic}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 import support/rig
 
 pub type Status {
@@ -44,6 +47,9 @@ pub type Command {
   Release(customer: String, order: String)
   /// Give used credit back (never refused).
   Restore(customer: String, order: String)
+}
+
+pub type Signal {
   /// The hold's time is up (its timer).
   Expire(customer: String, order: String)
 }
@@ -110,9 +116,10 @@ pub fn hold_of(state: State, order: String) -> Result(Hold, Nil) {
 
 pub fn decider(
   hold_for: Duration,
-) -> canton.Decider(State, Command, Change, Refusal) {
+) -> canton.Decider(State, Command, Signal, Change, Refusal) {
   Decider(
-    decide: fn(state, command) { decide(hold_for, state, command) },
+    decide: fn(state, at, command) { decide(hold_for, state, at, command) },
+    react:,
     evolve:,
   )
 }
@@ -120,8 +127,9 @@ pub fn decider(
 fn decide(
   hold_for: Duration,
   state: State,
+  at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command {
     SetLimit(customer, limit) -> {
       let #(changes, effects) = take_back(state, customer, limit)
@@ -134,7 +142,10 @@ fn decide(
           case available(state) >= amount {
             True ->
               Accept([Placed(order, amount)], [
-                canton.arm(hold_for, Expire(customer, order)),
+                canton.arm(
+                  at: timestamp.add(at, hold_for),
+                  signal: Expire(customer, order),
+                ),
               ])
             False -> Refuse(NotEnough(available(state), amount))
           }
@@ -174,15 +185,22 @@ fn decide(
           ])
         _ -> Accept([], [])
       }
-    Expire(customer, order) ->
-      case hold_of(state, order) {
-        Ok(Hold(status: Held, ..)) ->
-          Accept([Became(order, Expired)], [
-            canton.announce(ended(), Ended(customer, order, "a hold expired")),
-          ])
-        // Fired late: changes nothing.
-        _ -> Accept([], [])
-      }
+  }
+}
+
+fn react(
+  state: State,
+  _at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  let Expire(customer, order) = signal
+  case hold_of(state, order) {
+    Ok(Hold(status: Held, ..)) ->
+      Reaction([Became(order, Expired)], [
+        canton.announce(ended(), Ended(customer, order, "a hold expired")),
+      ])
+    // Fired late: changes nothing.
+    _ -> Reaction([], [])
   }
 }
 
@@ -192,7 +210,7 @@ fn take_back(
   state: State,
   customer: String,
   limit: Int,
-) -> #(List(Change), List(Effect(Command))) {
+) -> #(List(Change), List(Effect(Signal))) {
   let why = "limit lowered to " <> int.to_string(limit)
   list.fold(state.holds, #([], [], used(state) + held(state)), fn(acc, hold) {
     let #(changes, effects, total) = acc
@@ -236,11 +254,12 @@ pub fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   hold_for: Duration,
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(hold_for),
     storage:,
     accepts: inbox(),
+    signals: rig.term(),
     answer: canton.no_answer,
     hears: [],
   )

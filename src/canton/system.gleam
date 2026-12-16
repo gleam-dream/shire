@@ -77,21 +77,20 @@ type Member {
     runs_on: String,
     /// The facts it hears, in the order its definition lists them.
     heard: List(Fact),
-    /// Run a fact it hears, of the body given, as its command under the
-    /// id given, as having come of the root given. The answer's refusal is
-    /// as its codec writes it.
+    /// Run a fact it hears, of the body given, as its signal under the id
+    /// given, as having come of the root given.
     hear: fn(On, Id, Fact, String, Root) -> turn.Run(Nil, String),
-    /// The partition a fact it hears, of the body given, is its command
+    /// The partition a fact it hears, of the body given, is its signal
     /// of, or `None` if it ignores the fact; `Error` if the fact cannot be
     /// read.
     heard_in: fn(Fact, String) -> Result(Option(Partition), Nil),
     /// Run a command told or asked of it, of the body given, under the id
     /// given, as it arrived.
     take: fn(On, Id, String, turn.Arrival) -> turn.Run(Nil, String),
-    /// Run the answer to an ask, or the result of a call, as the command
-    /// its hearing makes of it, under the id given: of the message asked
-    /// (the ask or the call), the partition that asked, and what came
-    /// back, as written; as having come of the root given.
+    /// Run the answer to an ask, or the result of a call, as the signal
+    /// its hearing makes of it, under the id given, in the partition that
+    /// asked: of the message asked (the ask or the call), that partition,
+    /// and what came back, as written; as having come of the root given.
     answered: fn(
       On,
       Id,
@@ -134,8 +133,12 @@ type Fact {
 }
 
 /// A handle on a context added to a plan, to get it once the system starts.
-pub opaque type Handle(state, command, answer, refusal) {
-  Handle(slot: Int, name: Name, rules: Rules(state, command, answer, refusal))
+pub opaque type Handle(state, command, signal, answer, refusal) {
+  Handle(
+    slot: Int,
+    name: Name,
+    rules: Rules(state, command, signal, answer, refusal),
+  )
 }
 
 /// A started system: its contexts on one backend, who performs the
@@ -230,9 +233,9 @@ pub fn performs(
 }
 
 /// A started context, sent commands with origins of the system's type.
-pub opaque type Context(state, command, answer, refusal, origin) {
+pub opaque type Context(state, command, signal, answer, refusal, origin) {
   Context(
-    rules: Rules(state, command, answer, refusal),
+    rules: Rules(state, command, signal, answer, refusal),
     backend: Backend,
     directory: turn.Directory,
     origins: Codec(origin),
@@ -242,8 +245,8 @@ pub opaque type Context(state, command, answer, refusal, origin) {
 /// How a started system treats work that did not settle.
 pub type Options {
   Options(
-    /// How many times work that fails the same way on every try (deferred,
-    /// crashed, or undecodable) is tried before it is parked. At least 1.
+    /// How many times work that fails the same way on every try (crashed,
+    /// or undecodable) is tried before it is parked. At least 1.
     max_attempts: Int,
     /// How long work waits, by the backend's clock, before it is tried
     /// again the first time. The pause doubles on each try after that.
@@ -354,8 +357,8 @@ pub fn plan(origins origins: Codec(origin)) -> Plan(origin) {
 /// started from this plan or from a plan grown from it.
 pub fn add(
   plan: Plan(origin),
-  definition: Definition(state, command, answer, refusal),
-) -> #(Plan(origin), Handle(state, command, answer, refusal)) {
+  definition: Definition(state, command, signal, answer, refusal),
+) -> #(Plan(origin), Handle(state, command, signal, answer, refusal)) {
   let slot = unique()
   let name = canton.definition_name(definition)
   let heard =
@@ -367,34 +370,38 @@ pub fn add(
     })
   let rules = canton.definition_rules(definition)
   let hearings = canton.definition_hears(definition)
-  // Run a command as decoded from a line, under `id`, as it arrived.
-  let run = fn(
+  let fact_hearing = fn(heard) {
+    list.find_map(hearings, fn(hearing) {
+      case hearing {
+        OnFact(of:, kind:, as_signal:) if Fact(of, kind) == heard ->
+          Ok(as_signal)
+        _ -> Error(Nil)
+      }
+    })
+  }
+  // Run a signal as read from a line, under `id`, in its partition.
+  let react = fn(
     on: On,
-    id,
-    decoded: fn() -> Result(command, contract.DecodeError),
-    arrival,
+    id: Id,
+    read: fn() -> Result(Option(#(Partition, signal)), contract.DecodeError),
+    root: Root,
   ) {
-    case rescue(decoded) {
+    case rescue(read) {
       Error(reason) -> unturned(NotWritten(Crashed(reason)))
       Ok(Error(error)) -> unturned(NotWritten(Undecodable(error.reason)))
-      Ok(Ok(command)) ->
-        case
-          turn.run(
-            on.backend,
-            rules,
-            on.directory,
-            id,
-            command,
-            arrival,
-            on.guard,
-          )
-        {
-          turn.Moot -> turn.Moot
-          turn.Ran(answer, passed) ->
-            turn.Ran(written_with(answer, rules.refusals), passed:)
-          turn.Unturned(answer) ->
-            turn.Unturned(written_with(answer, rules.refusals))
-        }
+      // Ignored: settled with no turn.
+      Ok(Ok(None)) -> unturned(Applied(Nil))
+      Ok(Ok(Some(#(partition, signal)))) ->
+        turn.react(
+          on.backend,
+          rules,
+          on.directory,
+          id,
+          signal,
+          partition,
+          root,
+          on.guard,
+        )
     }
   }
   let member =
@@ -404,40 +411,17 @@ pub fn add(
       runs_on: rules.runs_on,
       heard:,
       hear: fn(on, id, heard, body, root) {
-        let found =
-          list.find_map(hearings, fn(hearing) {
-            case hearing {
-              OnFact(of:, kind:, as_command:) if Fact(of, kind) == heard ->
-                Ok(as_command)
-              _ -> Error(Nil)
-            }
-          })
-        case found {
+        case fact_hearing(heard) {
           Error(Nil) -> unturned(NotWritten(Crashed(no_hearing)))
-          Ok(as_command) ->
-            case rescue(fn() { as_command(body) }) {
-              Error(reason) -> unturned(NotWritten(Crashed(reason)))
-              Ok(Error(error)) ->
-                unturned(NotWritten(Undecodable(error.reason)))
-              // Ignored: settled with no turn.
-              Ok(Ok(None)) -> unturned(Applied(Nil))
-              Ok(Ok(Some(command))) ->
-                run(on, id, fn() { Ok(command) }, turn.Delivered(root))
-            }
+          Ok(as_signal) -> react(on, id, fn() { as_signal(body) }, root)
         }
       },
       heard_in: fn(heard, body) {
-        list.find_map(hearings, fn(hearing) {
-          case hearing {
-            OnFact(of:, kind:, as_command:) if Fact(of, kind) == heard ->
-              Ok(as_command)
-            _ -> Error(Nil)
-          }
-        })
-        |> result.try(fn(as_command) {
+        fact_hearing(heard)
+        |> result.try(fn(as_signal) {
           case
             rescue(fn() {
-              as_command(body) |> result.map(option.map(_, rules.key))
+              as_signal(body) |> result.map(option.map(_, fn(one) { one.0 }))
             })
           {
             Ok(Ok(partition)) -> Ok(partition)
@@ -446,37 +430,57 @@ pub fn add(
         })
       },
       take: fn(on, id, body, arrival) {
-        run(on, id, fn() { rules.commands.decode(body) }, arrival)
+        case rescue(fn() { rules.commands.decode(body) }) {
+          Error(reason) -> unturned(NotWritten(Crashed(reason)))
+          Ok(Error(error)) -> unturned(NotWritten(Undecodable(error.reason)))
+          Ok(Ok(command)) ->
+            case
+              turn.run(
+                on.backend,
+                rules,
+                on.directory,
+                id,
+                command,
+                arrival,
+                on.guard,
+              )
+            {
+              turn.Moot -> turn.Moot
+              turn.Ran(answer, passed) ->
+                turn.Ran(written_with(answer, rules.refusals), passed:)
+              turn.Unturned(answer) ->
+                turn.Unturned(written_with(answer, rules.refusals))
+            }
+        }
       },
       answered: fn(on, id, asked, partition, came, root) {
         let found =
           list.find_map(hearings, fn(hearing) {
             case hearing, asked {
-              OnAnswer(to:, as_command:), backend.Ask(to: inbox, body:, ..)
+              OnAnswer(to:, as_signal:), backend.Ask(to: inbox, body:, ..)
                 if to == inbox
-              -> Ok(fn() { as_command(partition, body, came) })
-              OnResult(outside:, as_command:),
+              -> Ok(fn() { as_signal(partition, body, came) })
+              OnResult(outside:, as_signal:),
                 backend.Call(outside: called, body:)
                 if outside == called
-              -> Ok(fn() { as_command(partition, body, came) })
+              -> Ok(fn() { as_signal(partition, body, came) })
               _, _ -> Error(Nil)
+            }
+          })
+          |> result.map(fn(read) {
+            fn() {
+              read() |> result.map(fn(signal) { Some(#(partition, signal)) })
             }
           })
         case found {
           Error(Nil) -> unturned(NotWritten(Crashed(no_answer_hearing)))
-          Ok(decoded) -> run(on, id, decoded, turn.Back(partition, root))
+          Ok(read) -> react(on, id, read, root)
         }
       },
       answers: rules.asks,
       results: rules.calls,
       fire: fn(on, timer, id) {
-        case turn.fire(on.backend, rules, on.directory, timer, id) {
-          turn.Moot -> turn.Moot
-          turn.Ran(answer, passed) ->
-            turn.Ran(written_with(answer, rules.refusals), passed:)
-          turn.Unturned(answer) ->
-            turn.Unturned(written_with(answer, rules.refusals))
-        }
+        turn.fire(on.backend, rules, on.directory, timer, id)
       },
     )
   #(
@@ -851,8 +855,8 @@ fn nanoseconds(duration: Duration) -> Int {
 /// context it never checked.
 pub fn get(
   system: System(origin),
-  handle: Handle(state, command, answer, refusal),
-) -> Result(Context(state, command, answer, refusal, origin), GetError) {
+  handle: Handle(state, command, signal, answer, refusal),
+) -> Result(Context(state, command, signal, answer, refusal, origin), GetError) {
   case list.any(system.members, fn(member) { member.slot == handle.slot }) {
     True ->
       Ok(Context(
@@ -871,7 +875,7 @@ pub fn get(
 /// again answers from its record, whatever origin is sent with the
 /// repeat: the origin is not part of the command's content.
 pub fn send(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   id: Id,
   origin: origin,
   command: command,
@@ -899,33 +903,33 @@ pub fn send(
 
 /// A query: the partition's state as committed, outside any turn.
 pub fn read(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   partition: Partition,
 ) -> Result(state, LoadError) {
   turn.read(ctx.backend, ctx.rules, partition)
 }
 
-/// A timer a partition has armed: the command it will fire, and when it is
+/// A timer a partition has armed: the signal it will fire, and when it is
 /// due by the backend's clock.
-pub type Armed(command) {
-  Armed(command: command, due: Timestamp)
+pub type Armed(signal) {
+  Armed(signal: signal, due: Timestamp)
 }
 
 /// The timers a partition has armed, as committed, in the order of their
-/// commands as written: what a workflow run waits on, and until when. A
+/// signals as written: what a workflow run waits on, and until when. A
 /// timer disarmed, fired or skipped is not armed.
 pub fn armed(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   partition: Partition,
-) -> Result(List(Armed(command)), LoadError) {
+) -> Result(List(Armed(signal)), LoadError) {
   case ctx.backend.contents(ctx.rules.name, Some(partition)) {
     Error(failure) -> Error(storage.LoadFailed(describe(failure)))
     Ok(contents) ->
       list.flat_map(contents, fn(one) { one.timers })
       |> list.filter(fn(timer) { timer.status == backend.Armed })
       |> list.try_map(fn(timer) {
-        case rescue(fn() { ctx.rules.commands.decode(timer.command) }) {
-          Ok(Ok(command)) -> Ok(Armed(command:, due: timer.due))
+        case rescue(fn() { ctx.rules.signals.decode(timer.signal) }) {
+          Ok(Ok(signal)) -> Ok(Armed(signal:, due: timer.due))
           Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
           Error(reason) -> Error(storage.Unreadable(reason))
         }
@@ -991,7 +995,7 @@ pub fn root(
         Ok(contents) ->
           list.flat_map(contents, fn(one) { one.timers })
           |> list.find(fn(row) {
-            row.command == timer.command && row.generation == timer.generation
+            row.signal == timer.signal && row.generation == timer.generation
           })
           |> result.map(fn(row) { row.root })
           |> result.replace_error(NothingThere)
@@ -1054,8 +1058,8 @@ pub fn id_of(work: Work) -> Id {
         partition: line.partition,
         seq: line.seq,
       )
-    Fire(TimerId(of:, partition:, command:, generation:)) ->
-      contract.firing_id(of:, partition:, command:, generation:)
+    Fire(TimerId(of:, partition:, signal:, generation:)) ->
+      contract.firing_id(of:, partition:, signal:, generation:)
   }
 }
 
@@ -1267,7 +1271,7 @@ fn order_key(work: Work) -> String {
           "f",
           contract.name_text(timer.of),
           contract.partition_text(timer.partition),
-          timer.command,
+          timer.signal,
           padded(timer.generation),
         ],
         "\u{0}",
@@ -1657,7 +1661,6 @@ fn unstored(answer: Answer(Nil, String)) -> String {
     NotWritten(Busy) -> "the lock was not taken"
     NotWritten(Unavailable) -> "the store did not answer"
     NotWritten(Crashed(reason)) | NotWritten(Undecodable(reason)) -> reason
-    NotWritten(canton.Deferred(reason)) -> reason
     Unknown(canton.CommitUnanswered(detail)) -> detail
     Applied(_) | Refused(_) | Conflict -> "the result was not stored"
   }
@@ -1723,7 +1726,7 @@ type Disposition {
 /// | `Refused`, `Conflict`                       | yes   | settled: the answer carries it |
 /// | `Refused`, `Conflict`                       | no    | parked at once                |
 /// | `NotWritten(Busy)`, `NotWritten(Unavailable)`, `Unknown` | any | tried again later, never parked |
-/// | `NotWritten(Deferred)`, `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
+/// | `NotWritten(Crashed)`, `NotWritten(Undecodable)` | any | counted; parked when the counted tries reach `max_attempts`, else tried again later |
 ///
 /// An answer is owed exactly when the work delivers an ask: its receiver's
 /// turn recorded the refusal and wrote it as the answer, so the refusal is
@@ -1935,7 +1938,7 @@ fn set_aside(
 /// was parked, its refusal read as the context's own type: what a person
 /// sees on a screen.
 pub fn parked_in(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
 ) -> Result(List(ParkedWork(refusal)), LoadError) {
   use set_aside <- result.try(
     ctx.backend.set_aside()
@@ -2134,7 +2137,7 @@ const settle_batch = 100
 /// partition it belongs to, if its key does not crash.
 @internal
 pub fn address(
-  ctx: Context(state, command, answer, refusal, origin),
+  ctx: Context(state, command, signal, answer, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
   #(
@@ -2218,9 +2221,11 @@ pub type Unseen {
 /// looked at: `system.read` for their states, `system.armed` for their
 /// timers, or any read of the same shape.
 pub fn view(
-  of ctx: Context(state, command, answer, refusal, origin),
-  by read: fn(Context(state, command, answer, refusal, origin), Partition) ->
-    Result(a, LoadError),
+  of ctx: Context(state, command, signal, answer, refusal, origin),
+  by read: fn(
+    Context(state, command, signal, answer, refusal, origin),
+    Partition,
+  ) -> Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {
   View(look: fn() {
     use contents <- result.try(
@@ -2588,7 +2593,7 @@ fn timer_checks(
   list.flat_map(contents, fn(one) {
     list.map(one.timers, fn(timer) {
       #(
-        TimerId(member.name, one.partition, timer.command, timer.generation),
+        TimerId(member.name, one.partition, timer.signal, timer.generation),
         timer,
       )
     })

@@ -37,27 +37,44 @@ import support/rig.{type Rig}
 pub type Handles {
   Handles(
     orders: Handle(
-      Run(order.State, order.Command),
+      Run(order.State, order.Signal),
       order.Command,
+      order.Signal,
       Nil,
       order.Refusal,
     ),
     numbers: Handle(
       numbers.State,
       numbers.Command,
+      Nil,
       numbers.Answer,
       numbers.Refusal,
     ),
-    credit: Handle(credit.State, credit.Command, Nil, credit.Refusal),
-    payment: Handle(payment.State, payment.Command, Nil, payment.Refusal),
-    ledger: Handle(ledger.State, ledger.Command, Nil, ledger.Refusal),
+    credit: Handle(
+      credit.State,
+      credit.Command,
+      credit.Signal,
+      Nil,
+      credit.Refusal,
+    ),
+    payment: Handle(
+      payment.State,
+      payment.Command,
+      payment.Signal,
+      Nil,
+      payment.Refusal,
+    ),
+    ledger: Handle(ledger.State, ledger.Command, ledger.Signal, Nil, Nil),
     notifier: Handle(
-      Run(notifier.State, notifier.Command),
+      Run(notifier.State, notifier.Signal),
       notifier.Command,
+      notifier.Signal,
       Nil,
       notifier.Refusal,
     ),
-    points: Option(Handle(points.State, points.Command, Nil, points.Refusal)),
+    points: Option(
+      Handle(points.State, points.Command, points.Signal, Nil, Nil),
+    ),
   )
 }
 
@@ -75,28 +92,45 @@ pub type App {
     numbers: Context(
       numbers.State,
       numbers.Command,
+      Nil,
       numbers.Answer,
       numbers.Refusal,
       Origin,
     ),
-    credit: Context(credit.State, credit.Command, Nil, credit.Refusal, Origin),
+    credit: Context(
+      credit.State,
+      credit.Command,
+      credit.Signal,
+      Nil,
+      credit.Refusal,
+      Origin,
+    ),
     payment: Context(
       payment.State,
       payment.Command,
+      payment.Signal,
       Nil,
       payment.Refusal,
       Origin,
     ),
-    ledger: Context(ledger.State, ledger.Command, Nil, ledger.Refusal, Origin),
+    ledger: Context(
+      ledger.State,
+      ledger.Command,
+      ledger.Signal,
+      Nil,
+      Nil,
+      Origin,
+    ),
     notifier: Context(
-      Run(notifier.State, notifier.Command),
+      Run(notifier.State, notifier.Signal),
       notifier.Command,
+      notifier.Signal,
       Nil,
       notifier.Refusal,
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, Nil, points.Refusal, Origin),
+      Context(points.State, points.Command, points.Signal, Nil, Nil, Origin),
     ),
   )
 }
@@ -513,8 +547,8 @@ pub fn reconcile(app: App, scope: invariants.Scope) -> system.Report {
 
 fn get(
   started: System(Origin),
-  handle: Handle(s, c, answer, r),
-) -> Context(s, c, answer, r, Origin) {
+  handle: Handle(s, c, sg, answer, r),
+) -> Context(s, c, sg, answer, r, Origin) {
   let assert Ok(ctx) = system.get(started, handle)
   ctx
 }
@@ -659,6 +693,7 @@ pub fn inject(
               command: cause,
               outcome: backend.WasApplied(""),
               source: backend.Direct("a forger|it injects"),
+              at: app.backend.now(),
             ),
             lines: list.map(lines, backend.Line(id, _)),
             timers:,

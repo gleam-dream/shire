@@ -60,10 +60,18 @@ fn options() -> driver.Options {
 type World {
   World(
     system: System(Origin),
-    tabs: system.Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: system.Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: system.Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,

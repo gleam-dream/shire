@@ -7,10 +7,10 @@
 ////
 //// A command's identity is its value, not its text: a command sent again
 //// under its id, and a timer armed or disarmed, are matched by what the
-//// codec reads, so a format that writes an existing value anew changes
-//// neither.
+//// codec reads (of commands, or of signals), so a format that writes an
+//// existing value anew changes neither.
 
-import canton.{Accept, Decider, Undecodable}
+import canton.{Accept, Decider, Reaction, Undecodable}
 import canton/backend.{type Backend}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/memory
@@ -37,13 +37,17 @@ type Format {
   Both
 }
 
-/// What the receiver is told, or makes of a fact it hears; and the timers
-/// it arms (`Arm`), disarms (`Stop`) and that fire (`Ring`).
+/// What the receiver is told: to add, to arm a timer (`Arm`) and to disarm
+/// it (`Stop`).
 type Command {
   Add(n: Int)
-  Heard(n: Int)
   Arm(n: Int)
   Stop(n: Int)
+}
+
+/// The receiver's own: a fact it hears, and its timer firing (`Ring`).
+type Signal {
+  Heard(n: Int)
   Ring(n: Int)
 }
 
@@ -84,35 +88,48 @@ fn number(word: String, format: Format) -> Codec(Int) {
 }
 
 fn commands(format: Format) -> Codec(Command) {
-  let kinds = [
-    #("add", Add),
-    #("heard", Heard),
-    #("arm", Arm),
-    #("stop", Stop),
-    #("ring", Ring),
-  ]
+  words(format, [#("add", Add), #("arm", Arm), #("stop", Stop)], fn(command) {
+    case command {
+      Add(n) -> #("add", n)
+      Arm(n) -> #("arm", n)
+      Stop(n) -> #("stop", n)
+    }
+  })
+}
+
+fn signals(format: Format) -> Codec(Signal) {
+  words(format, [#("heard", Heard), #("ring", Ring)], fn(signal) {
+    case signal {
+      Heard(n) -> #("heard", n)
+      Ring(n) -> #("ring", n)
+    }
+  })
+}
+
+/// Values each written as a word and a number, in `format`.
+fn words(
+  format: Format,
+  kinds: List(#(String, fn(Int) -> a)),
+  word_of: fn(a) -> #(String, Int),
+) -> Codec(a) {
   Codec(
-    encode: fn(command) {
-      case command {
-        Add(n) -> number("add", format).encode(n)
-        Heard(n) -> number("heard", format).encode(n)
-        Arm(n) -> number("arm", format).encode(n)
-        Stop(n) -> number("stop", format).encode(n)
-        Ring(n) -> number("ring", format).encode(n)
-      }
+    encode: fn(value) {
+      let #(word, n) = word_of(value)
+      number(word, format).encode(n)
     },
     decode: fn(text) {
-      let read = fn(kind: #(String, fn(Int) -> Command)) {
+      let read = fn(kind: #(String, fn(Int) -> a)) {
         number(kind.0, format).decode(text) |> result.map(kind.1)
       }
       // Every word fails with the same reason: the first one's.
+      let assert [first, ..] = kinds
       case
         list.find_map(kinds, fn(kind) {
           option.from_result(read(kind)) |> option.to_result(Nil)
         })
       {
-        Ok(command) -> Ok(command)
-        Error(Nil) -> read(#("add", Add))
+        Ok(value) -> Ok(value)
+        Error(Nil) -> read(first)
       }
     },
   )
@@ -149,45 +166,57 @@ fn start(
   kept: Storage(List(String), Command, String),
 ) -> #(
   System(Origin),
-  Context(Int, Int, Nil, Nil, Origin),
-  Context(List(String), Command, Nil, Nil, Origin),
+  Context(Int, Int, Nil, Nil, Nil, Origin),
+  Context(List(String), Command, Signal, Nil, Nil, Origin),
 ) {
   let sender =
     canton.context(
       decider: Decider(
-        decide: fn(_, n) {
+        decide: fn(_, _, n) {
           Accept([n], [
             canton.tell(receiver_inbox(format), Add(n)),
             canton.announce(sent(format), n),
           ])
         },
+        react: canton.no_reaction,
         evolve: fn(_, n) { n },
       ),
       storage: rig.storage(rig, 0),
       accepts: sender_inbox(),
+      signals: contract.nothing(),
       answer: canton.no_answer,
       hears: [],
     )
+  let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
   let receiver =
     canton.context(
       decider: Decider(
-        decide: fn(_, command) {
-          let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
+        decide: fn(_, at, command) {
           case command {
             Add(n) -> Accept(said("add", n), [])
-            Heard(n) -> Accept(said("heard", n), [])
             Arm(n) ->
-              Accept(said("arm", n), [canton.arm(duration.minutes(1), Ring(n))])
+              Accept(said("arm", n), [
+                canton.arm(
+                  at: timestamp.add(at, duration.minutes(1)),
+                  signal: Ring(n),
+                ),
+              ])
             Stop(n) -> Accept(said("stop", n), [canton.disarm(Ring(n))])
-            Ring(n) -> Accept(said("ring", n), [])
+          }
+        },
+        react: fn(_, _, signal) {
+          case signal {
+            Heard(n) -> Reaction(said("heard", n), [])
+            Ring(n) -> Reaction(said("ring", n), [])
           }
         },
         evolve: fn(kept, entry) { list.append(kept, [entry]) },
       ),
       storage: kept,
       accepts: receiver_inbox(format),
+      signals: signals(format),
       answer: canton.no_answer,
-      hears: [canton.on_fact(sent(format), fn(n) { Some(Heard(n)) })],
+      hears: [canton.on_fact(sent(format), fn(n) { Some(#(r(), Heard(n))) })],
     )
   let #(plan, sender_handle) =
     system.plan(origins: origin.codec()) |> system.add(sender)
@@ -198,7 +227,7 @@ fn start(
   #(started, sender, receiver)
 }
 
-fn send(sender: Context(Int, Int, Nil, Nil, Origin), id: String, n: Int) {
+fn send(sender: Context(Int, Int, Nil, Nil, Nil, Origin), id: String, n: Int) {
   assert system.send(sender, contract.id(id), origin.a_test(), n)
     == canton.Applied(Nil)
 }
@@ -279,7 +308,7 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
 }
 
 fn tell(
-  receiver: Context(List(String), Command, Nil, Nil, Origin),
+  receiver: Context(List(String), Command, Signal, Nil, Nil, Origin),
   id: String,
   command: Command,
 ) -> canton.Answer(Nil, Nil) {
@@ -388,36 +417,33 @@ pub fn a_timer_the_codec_cannot_read_writes_nothing_test() {
   assert tell(old, "c3", Add(3)) == canton.Applied(Nil)
 }
 
-/// A workflow that waits on `Ring(n)` once told `Arm(n)`, and ends when
-/// told `Stop(n)`. After its end every command is refused, so a deadline
-/// that fired after it would park.
+/// A workflow that waits on `Ring(1)` once told `Arm(n)`, and rests when
+/// told anything else: resting, nothing of it is armed.
 fn waiting(
   backend: Backend,
   format: Format,
-  kept: Storage(
-    workflow.Run(Nil, Command),
-    Command,
-    workflow.Moved(Nil, Command),
-  ),
+  kept: Storage(workflow.Run(Nil, Signal), Command, workflow.Moved(Nil, Signal)),
 ) {
   let flow =
     workflow.Workflow(
       initial: Nil,
-      step: fn(_, command) {
+      decide: fn(_, at, command) {
         case command {
           Arm(_) ->
             Ok(
               workflow.Wait(
                 state: Nil,
-                within: duration.minutes(1),
-                timeout: Ring(1),
+                until: workflow.deadline(
+                  at: timestamp.add(at, duration.minutes(1)),
+                  fires: Ring(1),
+                ),
                 effects: [],
               ),
             )
-          _ -> Ok(workflow.End(state: Nil, effects: []))
+          _ -> Ok(workflow.Rest(state: Nil, effects: []))
         }
       },
-      after: fn(_, _) { Error(Nil) },
+      react: fn(_, _, _) { workflow.Stay([]) },
     )
   let definition =
     canton.context(
@@ -429,6 +455,7 @@ fn waiting(
         key: fn(_) { r() },
       )
         |> contract.refusing(rig.term()),
+      signals: signals(format),
       answer: canton.no_answer,
       hears: [],
     )
@@ -443,7 +470,7 @@ pub fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline_
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let kept = rig.storage(rig, workflow.Run(Nil, workflow.NotStarted))
+  let kept = rig.storage(rig, workflow.Run(Nil, workflow.Resting))
   let #(_, before) = waiting(backend, Old, kept)
   assert system.send(before, contract.id("c1"), origin.a_test(), Arm(1))
     == canton.Applied(Nil)

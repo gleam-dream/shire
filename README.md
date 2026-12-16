@@ -1,8 +1,8 @@
 # canton
 
 canton (working name) is a small Gleam library that turns a business area into
-an isolated context: pure decide/evolve rules per partition, one transaction
-per command under a partition lock, a transactional outbox with a relay, timers
+an isolated context: pure rules per partition that decide on its commands
+and react to its own signals, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
 as rows, workflows as state machines, and a reconciliation, on a Postgres
 backend or an in-memory twin used for deterministic simulation testing. It
 targets Erlang.
@@ -19,14 +19,14 @@ driver (`canton/driver`) runs a started system in each copy of a service.
 ## Using it
 
 Two contexts on the memory backend: `orders` takes a direct command, sent with
-its origin (who sent it and why), and announces a fact; `totals` hears the
-fact and adds it up. `system.settle` performs the pending work, here the one
+its origin (who sent it and why), and announces a fact; `totals` takes no
+command, hears the fact as a signal of its own, and adds it up. `system.settle` performs the pending work, here the one
 delivery; an application runs a `canton/driver` under its supervisor
 instead. This is `test/readme_example.gleam`, run by
 `test/readme_test.gleam`:
 
 ```gleam
-import canton.{Accept, Applied, Decider, Refuse}
+import canton.{Accept, Applied, Decider, Reaction, Refuse}
 import canton/contract.{Codec, DecodeError}
 import canton/memory
 import canton/system
@@ -61,7 +61,7 @@ pub fn placed() {
 pub fn orders() {
   let decider =
     Decider(
-      decide: fn(placed_already: Bool, command: Place) {
+      decide: fn(placed_already: Bool, _at, command: Place) {
         case command.amount > 0, placed_already {
           False, _ -> Refuse(TooSmall)
           True, True -> Accept([], [])
@@ -69,6 +69,7 @@ pub fn orders() {
             Accept([command.amount], [canton.announce(placed(), command.amount)])
         }
       },
+      react: canton.no_reaction,
       evolve: fn(_placed, _amount) { True },
     )
   let inbox =
@@ -98,28 +99,36 @@ pub fn orders() {
     decider:,
     storage: memory.storage(False),
     accepts: inbox,
+    signals: contract.nothing(),
     answer: canton.no_answer,
     hears: [],
   )
 }
 
-// Totals: hears every order placed, and adds it up in one partition.
+// Totals: hears every order placed, and adds it up in one partition. It
+// takes no command: what it hears is its own signal.
 pub fn totals() {
   let inbox =
     contract.inbox(
       of: contract.name("totals"),
-      commands: amounts(),
-      key: fn(_amount) { contract.partition("all") },
+      commands: contract.nothing(),
+      key: fn(_) { contract.partition("all") },
     )
   canton.context(
     decider: Decider(
-      decide: fn(_total, amount: Int) { Accept([amount], []) },
+      decide: fn(_total, _at, _nothing) { Accept([], []) },
+      react: fn(_total, _at, amount: Int) { Reaction([amount], []) },
       evolve: fn(total, amount) { total + amount },
     ),
     storage: memory.storage(0),
     accepts: inbox,
+    signals: amounts(),
     answer: canton.no_answer,
-    hears: [canton.on_fact(placed(), fn(amount) { Some(amount) })],
+    hears: [
+      canton.on_fact(placed(), fn(amount) {
+        Some(#(contract.partition("all"), amount))
+      }),
+    ],
   )
 }
 

@@ -58,8 +58,8 @@ pub opaque type Id {
   /// the context `reader`.
   Delivery(reader: Name, of: Name, partition: Partition, seq: Int)
   /// The id of the firing of an instance of a timer: the `generation`th
-  /// arming of the timer of `command` in `partition` of `of`.
-  Firing(of: Name, partition: Partition, command: String, generation: Int)
+  /// arming of the timer of `signal` in `partition` of `of`.
+  Firing(of: Name, partition: Partition, signal: String, generation: Int)
 }
 
 /// A caller's id, from its text.
@@ -79,11 +79,11 @@ pub fn id_key(id: Id) -> String {
       <> field(of.text)
       <> field(partition.key)
       <> int.to_string(seq)
-    Firing(of:, partition:, command:, generation:) ->
+    Firing(of:, partition:, signal:, generation:) ->
       "canton:firing:"
       <> field(of.text)
       <> field(partition.key)
-      <> field(command)
+      <> field(signal)
       <> int.to_string(generation)
   }
 }
@@ -104,9 +104,9 @@ pub fn id_from_key(key: String) -> Result(Id, Nil) {
     "canton:firing:" <> rest -> {
       use #(of, rest) <- result.try(take_field(rest))
       use #(partition, rest) <- result.try(take_field(rest))
-      use #(command, rest) <- result.try(take_field(rest))
+      use #(signal, rest) <- result.try(take_field(rest))
       use generation <- result.map(int.parse(rest))
-      Firing(Name(of), Partition(partition), command, generation)
+      Firing(Name(of), Partition(partition), signal, generation)
     }
     _ -> Error(Nil)
   }
@@ -156,17 +156,17 @@ pub fn delivery_id(
 pub fn firing_id(
   of of: Name,
   partition partition: Partition,
-  command command: String,
+  signal signal: String,
   generation generation: Int,
 ) -> Id {
-  Firing(of:, partition:, command:, generation:)
+  Firing(of:, partition:, signal:, generation:)
 }
 
 /// How a value is written as text and read back. `decode(encode(a))` must
 /// give `a` back. A codec reads every format its type was ever written in
 /// and writes the latest, which may write an existing value anew: the
-/// library matches a command sent again, and a timer, by the value it
-/// reads back, never by its text.
+/// library matches a command sent again, and a timer's signal, by the
+/// value it reads back, never by its text.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, DecodeError))
 }
@@ -225,8 +225,10 @@ pub fn refusing(
   Inbox(of:, commands:, key:, answers:, refusals:)
 }
 
-/// Nothing, written as nothing.
-fn nothing() -> Codec(Nil) {
+/// Nothing, written as nothing: the codec of a type with one value, as the
+/// answers and refusals of an inbox that has none, or the signals of a
+/// context that has none.
+pub fn nothing() -> Codec(Nil) {
   Codec(encode: fn(_) { "" }, decode: fn(text) {
     case text {
       "" -> Ok(Nil)

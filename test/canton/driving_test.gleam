@@ -283,7 +283,7 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
     system.plan(origins: origin.codec())
     |> ledger.joins(rig.storage(rig, []))
     |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  // The mirror defers every line of tabs it hears.
+  // The mirror crashes on every line of tabs it hears: no tab is open.
   let #(plan, _) =
     system.add(
       plan,

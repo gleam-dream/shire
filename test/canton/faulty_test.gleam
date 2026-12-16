@@ -31,10 +31,18 @@ type World {
     inner: Backend,
     clock: memory.Clock,
     faulty: simulation.Faulty,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
@@ -42,6 +50,7 @@ type World {
     notices: Context(
       notices.State,
       notices.Command,
+      notices.Signal,
       Nil,
       notices.Refusal,
       Origin,

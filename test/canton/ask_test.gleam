@@ -32,10 +32,17 @@ fn t0() {
 type Plan {
   Plan(
     plan: system.Plan(Origin),
-    orders: system.Handle(orders.State, orders.Command, Nil, orders.Refusal),
+    orders: system.Handle(
+      orders.State,
+      orders.Command,
+      orders.Signal,
+      Nil,
+      orders.Refusal,
+    ),
     holds: system.Handle(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
     ),
@@ -49,10 +56,18 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    orders: Context(orders.State, orders.Command, Nil, orders.Refusal, Origin),
+    orders: Context(
+      orders.State,
+      orders.Command,
+      orders.Signal,
+      Nil,
+      orders.Refusal,
+      Origin,
+    ),
     holds: Context(
       holds.State,
       holds.Command,
+      holds.Signal,
       holds.Answer,
       holds.Refusal,
       Origin,
@@ -472,6 +487,7 @@ fn forge(world: World, partition: String, message: backend.Message) -> Nil {
               "d",
               WasApplied(""),
               backend.Direct("a forger|it forges"),
+              world.backend.now(),
             ),
             lines: [Line(cause:, message:)],
             timers: [],
@@ -526,7 +542,7 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
     Fire(TimerId(
       contract.name("orders"),
       contract.partition("o3"),
-      "give-up|o3",
+      "give-up",
       1,
     ))
   assert listing.perform(world.system, deadline) == Settled
@@ -539,29 +555,4 @@ pub fn a_late_answer_after_the_deadline_changes_nothing_test() {
   let assert Ok(holds.State(holds: placed, ..)) =
     system.read(world.holds, contract.partition("a"))
   assert dict.get(placed, "o3") == Ok(holds.Held(30))
-}
-
-pub fn an_answer_made_a_command_of_another_partition_is_a_defect_test() {
-  use rig <- rig.each()
-  let clock = memory.clock(at: t0())
-  let backend = rig.backend(rig, clock)
-  let #(plan, orders_handle) =
-    system.plan(origins: origin.codec())
-    |> system.add(orders.misrouted(rig.storage(rig, orders.initial())))
-  let #(plan, holds_handle) =
-    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
-  let world = on(rig, Plan(plan, orders_handle, holds_handle), backend, clock)
-  assert system.send(
-      world.holds,
-      contract.id("limit"),
-      origin.a_test(),
-      holds.SetLimit("a", 100),
-    )
-    == Applied(holds.Done)
-  start(world, "o1", 30)
-  assert listing.perform(world.system, ask("o1")) == Settled
-  let assert system.Retrying(work.NotWritten(Crashed(_)), _) =
-    listing.perform(world.system, answer(1))
-  assert order(world, "o1") == orders.Waiting("a", 30)
-  assert order(world, "elsewhere") == orders.New
 }

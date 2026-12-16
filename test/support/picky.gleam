@@ -1,17 +1,24 @@
-//// Test support: a listener that refuses. It takes a tab's amounts up to
-//// 50 and refuses larger ones; nobody is owed its refusal.
+//// Test support: a picky listener. It takes a tab's amounts up to 50, and
+//// its rules crash on a larger one heard; sent one directly, it refuses
+//// it.
 
-import canton.{type Decision, Accept, Decider, Refuse}
+import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
 import support/tabs
 
 pub type Command {
   Take(tab: String, amount: Int)
+}
+
+/// An amount a tab added, heard.
+pub type Signal {
+  Heard(tab: String, amount: Int)
 }
 
 pub type Change {
@@ -71,17 +78,47 @@ pub fn initial() -> List(Int) {
   []
 }
 
-pub fn decider() -> canton.Decider(List(Int), Command, Change, Refusal) {
-  Decider(decide:, evolve:)
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal: Signal) {
+      "heard|" <> signal.tab <> "|" <> int.to_string(signal.amount)
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["heard", tab, n] ->
+          case int.parse(n) {
+            Ok(n) -> Ok(Heard(tab, n))
+            Error(Nil) -> Error(DecodeError("not a number: " <> n))
+          }
+        _ -> Error(DecodeError("not a signal: " <> text))
+      }
+    },
+  )
+}
+
+pub fn decider() -> canton.Decider(List(Int), Command, Signal, Change, Refusal) {
+  Decider(decide:, react:, evolve:)
 }
 
 pub fn decide(
   _taken: List(Int),
+  _at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command.amount > 50 {
     True -> Refuse(TooMuch(command.amount))
     False -> Accept([Took(command.amount)], [])
+  }
+}
+
+pub fn react(
+  _taken: List(Int),
+  _at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  case signal.amount > 50 {
+    True -> panic as "too much"
+    False -> Reaction([Took(signal.amount)], [])
   }
 }
 
@@ -96,13 +133,14 @@ pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
   storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Nil, Refusal) {
+) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
+    signals: signals(),
     answer: canton.no_answer,
-    hears: [canton.on_fact(topic, fn(fact) { Some(Take(fact.0, fact.1)) })],
+    hears: [canton.on_fact(topic, fn(fact) { Some(heard(fact)) })],
   )
 }
 
@@ -113,21 +151,26 @@ pub fn ignoring(
   topic: Topic(#(String, Int)),
   below below: Int,
   storage storage: Storage(List(Int), Command, Change),
-) -> canton.Definition(List(Int), Command, Nil, Refusal) {
+) -> canton.Definition(List(Int), Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(name),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
       canton.on_fact(topic, fn(fact) {
         case fact.1 < below {
           True -> None
-          False -> Some(Take(fact.0, fact.1))
+          False -> Some(heard(fact))
         }
       }),
     ],
   )
+}
+
+fn heard(fact: #(String, Int)) -> #(contract.Partition, Signal) {
+  #(contract.partition(fact.0), Heard(fact.0, fact.1))
 }
 
 /// The tabs' `added` topic of `source`, with a codec that reads no body:

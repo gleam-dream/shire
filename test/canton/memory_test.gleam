@@ -58,6 +58,7 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
       command: "d-c1",
       outcome: WasApplied(""),
       source: backend.Direct("a test|it commits"),
+      at: start(),
     )
   let assert Ok(_) =
     run(Commit(record:, lines: [Line(contract.id("c1"), fact)], timers: []))

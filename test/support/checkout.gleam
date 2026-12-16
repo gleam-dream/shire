@@ -1,28 +1,28 @@
 //// Test support: a checkout as a workflow, one partition per order. It
 //// asks the holds (`support/holds`) for a hold on an account, named after
 //// the order, and waits five minutes for the answer. Held, it waits the
-//// minutes its start gave for the payment, on the same timeout: paid, it
-//// confirms the hold; past its deadline it gives up; and if the hold
-//// expires first, the order ends expired. After the end, a late answer
-//// of the holds or a hold's end is taken with nothing to do (a hold
-//// granted late expires on its own); a start, a payment or a deadline is
-//// refused.
+//// minutes its start gave for the payment, on the same signal: paid, it
+//// confirms the hold and rests; past its deadline it gives up; and if the
+//// hold expires first, the order rests expired. Once it rests, a late
+//// answer of the holds or a hold's end changes nothing (a hold granted
+//// late expires on its own); a start or a payment is refused.
 
 import canton
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, End, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import gleam/int
 import gleam/option
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/holds
 
 pub type State {
   New
   /// Asked for the hold; once held, it waits `minutes` for the payment.
-  Holding(account: String, amount: Int, minutes: Int)
-  Held(account: String, amount: Int)
+  Holding(order: String, account: String, amount: Int, minutes: Int)
+  Held(order: String, account: String, amount: Int)
   Paid(amount: Int)
   Lost(refusal: holds.Refusal)
   GaveUp
@@ -31,13 +31,16 @@ pub type State {
 
 pub type Command {
   Start(order: String, account: String, amount: Int, minutes: Int)
-  /// What the holds answered.
-  Answered(order: String, came: contract.Reply(holds.Answer, holds.Refusal))
   Pay(order: String)
+}
+
+pub type Signal {
+  /// What the holds answered.
+  Answered(came: contract.Reply(holds.Answer, holds.Refusal))
   /// The deadline.
-  GiveUp(order: String)
+  GiveUp
   /// The hold named after the order ended before it was confirmed.
-  HoldEnded(order: String)
+  HoldEnded
 }
 
 pub type Refusal {
@@ -85,15 +88,7 @@ pub fn commands() -> Codec(Command) {
             ],
             "|",
           )
-        Answered(order, contract.Answered(answer)) ->
-          "answered|" <> order <> "|ok|" <> holds.answers().encode(answer)
-        Answered(order, contract.Refused(refusal)) ->
-          "answered|" <> order <> "|error|" <> holds.refusals().encode(refusal)
         Pay(order) -> "pay|" <> order
-        Answered(order, contract.PassedOver(by, because)) ->
-          string.join(["answered", order, "passed", by, because], "|")
-        GiveUp(order) -> "give-up|" <> order
-        HoldEnded(order) -> "hold-ended|" <> order
       }
     },
     decode: fn(text) {
@@ -104,22 +99,44 @@ pub fn commands() -> Codec(Command) {
               Ok(Start(order, account, amount, minutes))
             _, _ -> Error(DecodeError("not a start: " <> text))
           }
-        ["answered", order, "ok", ..rest] ->
-          case holds.answers().decode(string.join(rest, "|")) {
-            Ok(answer) -> Ok(Answered(order, contract.Answered(answer)))
-            Error(error) -> Error(error)
-          }
-        ["answered", order, "error", ..rest] ->
-          case holds.refusals().decode(string.join(rest, "|")) {
-            Ok(refusal) -> Ok(Answered(order, contract.Refused(refusal)))
-            Error(error) -> Error(error)
-          }
         ["pay", order] -> Ok(Pay(order))
-        ["answered", order, "passed", by, because] ->
-          Ok(Answered(order, contract.PassedOver(by, because)))
-        ["give-up", order] -> Ok(GiveUp(order))
-        ["hold-ended", order] -> Ok(HoldEnded(order))
         _ -> Error(DecodeError("not a command: " <> text))
+      }
+    },
+  )
+}
+
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal) {
+      case signal {
+        Answered(contract.Answered(answer)) ->
+          "answered|ok|" <> holds.answers().encode(answer)
+        Answered(contract.Refused(refusal)) ->
+          "answered|error|" <> holds.refusals().encode(refusal)
+        Answered(contract.PassedOver(by, because)) ->
+          string.join(["answered", "passed", by, because], "|")
+        GiveUp -> "give-up"
+        HoldEnded -> "hold-ended"
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["answered", "ok", ..rest] ->
+          case holds.answers().decode(string.join(rest, "|")) {
+            Ok(answer) -> Ok(Answered(contract.Answered(answer)))
+            Error(error) -> Error(error)
+          }
+        ["answered", "error", ..rest] ->
+          case holds.refusals().decode(string.join(rest, "|")) {
+            Ok(refusal) -> Ok(Answered(contract.Refused(refusal)))
+            Error(error) -> Error(error)
+          }
+        ["answered", "passed", by, because] ->
+          Ok(Answered(contract.PassedOver(by, because)))
+        ["give-up"] -> Ok(GiveUp)
+        ["hold-ended"] -> Ok(HoldEnded)
+        _ -> Error(DecodeError("not a signal: " <> text))
       }
     },
   )
@@ -127,78 +144,87 @@ pub fn commands() -> Codec(Command) {
 
 // The rules.
 
-pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:, after:)
+pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
+  Workflow(initial: New, decide:, react:)
 }
 
-pub fn step(
+/// Wait in `state` until `minutes` after `at`, when it gives up.
+fn wait(
   state: State,
+  at: Timestamp,
+  minutes: Int,
+  effects: List(canton.Effect(Signal)),
+) -> Next(State, Signal) {
+  Wait(
+    state,
+    until: workflow.deadline(
+      at: timestamp.add(at, duration.minutes(minutes)),
+      fires: GiveUp,
+    ),
+    effects:,
+  )
+}
+
+pub fn decide(
+  state: State,
+  at: Timestamp,
   command: Command,
-) -> Result(Next(State, Command), Refusal) {
+) -> Result(Next(State, Signal), Refusal) {
   case state, command {
     New, Start(order, account, amount, minutes) ->
       Ok(
-        Wait(
-          Holding(account, amount, minutes),
-          duration.minutes(5),
-          GiveUp(order),
-          [canton.ask(holds.inbox(), holds.Place(account, order, amount))],
-        ),
+        wait(Holding(order, account, amount, minutes), at, 5, [
+          canton.ask(holds.inbox(), holds.Place(account, order, amount)),
+        ]),
       )
     _, Start(..) -> Error(AlreadyStarted)
-    Holding(account, amount, minutes), Answered(order, contract.Answered(_)) ->
+    Held(order, account, amount), Pay(_) ->
       Ok(
-        Wait(
-          Held(account, amount),
-          duration.minutes(minutes),
-          GiveUp(order),
-          [],
-        ),
-      )
-    Holding(..), Answered(_, contract.Refused(refusal)) ->
-      Ok(End(Lost(refusal), []))
-    Holding(..), Answered(_, contract.PassedOver(..)) -> Ok(End(GaveUp, []))
-    Holding(..), GiveUp(_) | Held(..), GiveUp(_) -> Ok(End(GaveUp, []))
-    Held(account, amount), Pay(order) ->
-      Ok(
-        End(Paid(amount), [
+        Rest(Paid(amount), [
           canton.tell(holds.inbox(), holds.Confirm(account, order)),
         ]),
       )
-    Held(..), HoldEnded(_) -> Ok(End(Expired, []))
-    _, _ -> Error(Unexpected)
+    _, Pay(_) -> Error(Unexpected)
   }
 }
 
-pub fn after(
-  _state: State,
-  command: Command,
-) -> Result(List(canton.Effect(Command)), Refusal) {
-  case command {
-    Start(..) -> Error(AlreadyStarted)
-    Answered(..) | HoldEnded(_) -> Ok([])
-    Pay(_) | GiveUp(_) -> Error(Unexpected)
+pub fn react(
+  state: State,
+  at: Timestamp,
+  signal: Signal,
+) -> Next(State, Signal) {
+  case state, signal {
+    Holding(order, account, amount, minutes), Answered(contract.Answered(_)) ->
+      wait(Held(order, account, amount), at, minutes, [])
+    Holding(..), Answered(contract.Refused(refusal)) -> Rest(Lost(refusal), [])
+    Holding(..), Answered(contract.PassedOver(..)) -> Rest(GaveUp, [])
+    Holding(..), GiveUp | Held(..), GiveUp -> Rest(GaveUp, [])
+    Held(..), HoldEnded -> Rest(Expired, [])
+    // A late answer or a hold's end: nothing to do (a hold granted late
+    // expires on its own).
+    _, _ -> Stay([])
   }
 }
 
-pub fn initial() -> Run(State, Command) {
-  workflow.not_started(flow())
+pub fn initial() -> Run(State, Signal) {
+  workflow.initial_run(flow())
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
+  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
+) -> canton.Definition(Run(State, Signal), Command, Signal, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(holds.inbox(), fn(partition, _asked, came) {
-        Answered(contract.partition_text(partition), came)
+      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
+        Answered(came)
       }),
       canton.on_fact(holds.hold_ended(), fn(ended) {
-        option.Some(HoldEnded(ended))
+        option.Some(#(contract.partition(ended), HoldEnded))
       }),
     ],
   )

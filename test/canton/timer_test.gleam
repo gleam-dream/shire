@@ -24,10 +24,18 @@ type World {
     system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, Nil, tabs.Refusal, Origin),
+    tabs: Context(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Signal,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
     counter: Context(
       counter.State,
       counter.Command,
+      counter.Signal,
       Nil,
       counter.Refusal,
       Origin,
@@ -96,7 +104,7 @@ fn timers(
       context: contract.name(context),
       partition: contract.partition("t1"),
     )
-  list.map(snapshot.timers, fn(timer) { #(timer.command, timer.status) })
+  list.map(snapshot.timers, fn(timer) { #(timer.signal, timer.status) })
 }
 
 pub fn a_timer_fires_only_once_the_clock_passes_its_due_time_test() {
@@ -253,7 +261,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   assert snapshot.timers
     == [
       backend.Timer(
-        command: "expire|a|h1",
+        signal: "lapse|h1",
         due: timestamp.add(t0(), duration.minutes(30)),
         generation: 1,
         status: Armed,
@@ -264,7 +272,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
         ),
       ),
       backend.Timer(
-        command: "expire|a|h2",
+        signal: "lapse|h2",
         due: timestamp.add(t0(), duration.minutes(31)),
         generation: 1,
         status: Armed,
@@ -275,7 +283,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
         ),
       ),
     ]
-  // Confirming h1 disarms its expiry by the command it fires.
+  // Confirming h1 disarms its lapse by the signal it fires.
   send("c4", holds.Confirm("a", "h1"))
   memory.advance(clock, by: duration.hours(1))
   assert list.filter(listing.pending(started), fn(work) {
@@ -284,9 +292,9 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
         _ -> False
       }
     })
-    == [expires("expire|a|h2", 1)]
-  assert listing.perform(started, expires("expire|a|h1", 1)) == Stale
-  assert listing.perform(started, expires("expire|a|h2", 1)) == Settled
+    == [expires("lapse|h2", 1)]
+  assert listing.perform(started, expires("lapse|h1", 1)) == Stale
+  assert listing.perform(started, expires("lapse|h2", 1)) == Settled
   assert system.read(limits, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("h1", holds.Used(10))])))
 }

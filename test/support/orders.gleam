@@ -4,12 +4,13 @@
 //// the deadline gives up on it. An answer that comes after the order gave
 //// up changes nothing: that is the rules' business, not the library's.
 
-import canton.{type Decision, Accept, Decider, Refuse}
+import canton.{type Decision, type Reaction, Accept, Decider, Reaction, Refuse}
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import gleam/int
 import gleam/string
 import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 import support/holds
 
 pub type State {
@@ -25,10 +26,13 @@ pub type State {
 pub type Command {
   /// Ask for a hold of `amount` on `account`, named after the order.
   Start(order: String, account: String, amount: Int)
+}
+
+pub type Signal {
   /// What the holds answered.
-  Answered(order: String, came: contract.Reply(holds.Answer, holds.Refusal))
+  Answered(came: contract.Reply(holds.Answer, holds.Refusal))
   /// The deadline: stop waiting.
-  GiveUp(order: String)
+  GiveUp
 }
 
 pub type Change {
@@ -67,17 +71,8 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 pub fn commands() -> Codec(Command) {
   Codec(
     encode: fn(command) {
-      case command {
-        Start(order, account, amount) ->
-          string.join(["start", order, account, int.to_string(amount)], "|")
-        Answered(order, contract.Answered(answer)) ->
-          "answered|" <> order <> "|ok|" <> holds.answers().encode(answer)
-        Answered(order, contract.Refused(refusal)) ->
-          "answered|" <> order <> "|error|" <> holds.refusals().encode(refusal)
-        Answered(order, contract.PassedOver(by, because)) ->
-          string.join(["answered", order, "passed", by, because], "|")
-        GiveUp(order) -> "give-up|" <> order
-      }
+      let Start(order, account, amount) = command
+      string.join(["start", order, account, int.to_string(amount)], "|")
     },
     decode: fn(text) {
       case string.split(text, "|") {
@@ -86,50 +81,81 @@ pub fn commands() -> Codec(Command) {
             Ok(amount) -> Ok(Start(order, account, amount))
             Error(Nil) -> Error(DecodeError("not an amount: " <> amount))
           }
-        ["answered", order, "ok", ..rest] ->
-          case holds.answers().decode(string.join(rest, "|")) {
-            Ok(answer) -> Ok(Answered(order, contract.Answered(answer)))
-            Error(error) -> Error(error)
-          }
-        ["answered", order, "error", ..rest] ->
-          case holds.refusals().decode(string.join(rest, "|")) {
-            Ok(refusal) -> Ok(Answered(order, contract.Refused(refusal)))
-            Error(error) -> Error(error)
-          }
-        ["answered", order, "passed", by, because] ->
-          Ok(Answered(order, contract.PassedOver(by, because)))
-        ["give-up", order] -> Ok(GiveUp(order))
         _ -> Error(DecodeError("not a command: " <> text))
       }
     },
   )
 }
 
-pub fn decider() -> canton.Decider(State, Command, Change, Refusal) {
-  Decider(decide:, evolve:)
+pub fn signals() -> Codec(Signal) {
+  Codec(
+    encode: fn(signal) {
+      case signal {
+        Answered(contract.Answered(answer)) ->
+          "answered|ok|" <> holds.answers().encode(answer)
+        Answered(contract.Refused(refusal)) ->
+          "answered|error|" <> holds.refusals().encode(refusal)
+        Answered(contract.PassedOver(by, because)) ->
+          string.join(["answered", "passed", by, because], "|")
+        GiveUp -> "give-up"
+      }
+    },
+    decode: fn(text) {
+      case string.split(text, "|") {
+        ["answered", "ok", ..rest] ->
+          case holds.answers().decode(string.join(rest, "|")) {
+            Ok(answer) -> Ok(Answered(contract.Answered(answer)))
+            Error(error) -> Error(error)
+          }
+        ["answered", "error", ..rest] ->
+          case holds.refusals().decode(string.join(rest, "|")) {
+            Ok(refusal) -> Ok(Answered(contract.Refused(refusal)))
+            Error(error) -> Error(error)
+          }
+        ["answered", "passed", by, because] ->
+          Ok(Answered(contract.PassedOver(by, because)))
+        ["give-up"] -> Ok(GiveUp)
+        _ -> Error(DecodeError("not a signal: " <> text))
+      }
+    },
+  )
+}
+
+pub fn decider() -> canton.Decider(State, Command, Signal, Change, Refusal) {
+  Decider(decide:, react:, evolve:)
 }
 
 pub fn decide(
   state: State,
+  at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Signal, Change, Refusal) {
   case command, state {
     Start(order, account, amount), New ->
       Accept([Started(account, amount)], [
         canton.ask(holds.inbox(), holds.Place(account, order, amount)),
-        canton.arm(deadline(), GiveUp(order)),
+        canton.arm(at: timestamp.add(at, deadline()), signal: GiveUp),
       ])
     Start(..), _ -> Refuse(AlreadyStarted)
-    Answered(order, contract.Answered(_)), Waiting(amount:, ..) ->
-      Accept([Got(amount)], [canton.disarm(GiveUp(order))])
-    Answered(order, contract.Refused(refusal)), Waiting(..) ->
-      Accept([Refused(refusal)], [canton.disarm(GiveUp(order))])
-    Answered(order, contract.PassedOver(by, because)), Waiting(..) ->
-      Accept([WasPassedOver(by, because)], [canton.disarm(GiveUp(order))])
+  }
+}
+
+pub fn react(
+  state: State,
+  _at: Timestamp,
+  signal: Signal,
+) -> Reaction(Signal, Change) {
+  case signal, state {
+    Answered(contract.Answered(_)), Waiting(amount:, ..) ->
+      Reaction([Got(amount)], [canton.disarm(GiveUp)])
+    Answered(contract.Refused(refusal)), Waiting(..) ->
+      Reaction([Refused(refusal)], [canton.disarm(GiveUp)])
+    Answered(contract.PassedOver(by, because)), Waiting(..) ->
+      Reaction([WasPassedOver(by, because)], [canton.disarm(GiveUp)])
     // Too late, or not asked: nothing changes.
-    Answered(..), _ -> Accept([], [])
-    GiveUp(_), Waiting(..) -> Accept([TimedOut], [])
-    GiveUp(_), _ -> Accept([], [])
+    Answered(..), _ -> Reaction([], [])
+    GiveUp, Waiting(..) -> Reaction([TimedOut], [])
+    GiveUp, _ -> Reaction([], [])
   }
 }
 
@@ -150,15 +176,16 @@ pub fn initial() -> State {
 /// The orders, hearing what the holds answer.
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(holds.inbox(), fn(partition, _asked, came) {
-        Answered(contract.partition_text(partition), came)
+      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
+        Answered(came)
       }),
     ],
   )
@@ -168,30 +195,13 @@ pub fn definition(
 /// them is a defect.
 pub fn deaf(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
+) -> canton.Definition(State, Command, Signal, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: signals(),
     answer: canton.no_answer,
     hears: [],
-  )
-}
-
-/// The same rules, whose hearing makes every answer a command of the order
-/// "elsewhere": an answer must come back to the partition that asked.
-pub fn misrouted(
-  storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Nil, Refusal) {
-  canton.context(
-    decider: decider(),
-    storage:,
-    accepts: inbox(),
-    answer: canton.no_answer,
-    hears: [
-      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
-        Answered("elsewhere", came)
-      }),
-    ],
   )
 }

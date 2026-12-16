@@ -11,6 +11,7 @@ import canton/storage.{type Storage}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option
+import gleam/time/timestamp.{type Timestamp}
 import support/rig
 
 pub type Status {
@@ -70,8 +71,8 @@ pub fn initial() -> State {
   State(dict.new())
 }
 
-pub fn decider() -> canton.Decider(State, Command, Change, Refusal) {
-  Decider(decide:, evolve:)
+pub fn decider() -> canton.Decider(State, Command, Nil, Change, Refusal) {
+  Decider(decide:, react: canton.no_reaction, evolve:)
 }
 
 /// The number an order holds or used, if any.
@@ -94,8 +95,9 @@ fn lowest(taken: Dict(Int, Entry), n: Int) -> Int {
 
 pub fn decide(
   state: State,
+  _at: Timestamp,
   command: Command,
-) -> Decision(Command, Change, Refusal) {
+) -> Decision(Nil, Change, Refusal) {
   case command {
     Take(_, order) ->
       case of_order(state, order) {
@@ -154,11 +156,12 @@ pub fn answer(
 
 pub fn definition(
   storage: Storage(State, Command, Change),
-) -> canton.Definition(State, Command, Answer, Refusal) {
+) -> canton.Definition(State, Command, Nil, Answer, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox(),
+    signals: contract.nothing(),
     answer:,
     hears: [],
   )

@@ -40,14 +40,15 @@ pub fn inbox_named(name: String) -> Inbox(String, Nil, Refusal) {
   |> contract.refusing(with: refusals())
 }
 
-pub fn decider() -> canton.Decider(List(String), String, Change, Refusal) {
+pub fn decider() -> canton.Decider(List(String), String, Nil, Change, Refusal) {
   Decider(
-    decide: fn(entered, entry) {
+    decide: fn(entered, _at, entry) {
       case entry, list.contains(entered, "welcome bad") {
         "bad", False -> Refuse(Unwelcome)
         _, _ -> Accept([Entered(entry)], [])
       }
     },
+    react: canton.no_reaction,
     evolve: fn(entered, change) {
       let Entered(entry) = change
       list.append(entered, [entry])
@@ -58,7 +59,7 @@ pub fn decider() -> canton.Decider(List(String), String, Change, Refusal) {
 /// The ledger the tabs tell by default.
 pub fn definition(
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Nil, Refusal) {
+) -> canton.Definition(List(String), String, Nil, Nil, Refusal) {
   named("ledger", storage)
 }
 
@@ -66,11 +67,12 @@ pub fn definition(
 pub fn named(
   name: String,
   storage: Storage(List(String), String, Change),
-) -> canton.Definition(List(String), String, Nil, Refusal) {
+) -> canton.Definition(List(String), String, Nil, Nil, Refusal) {
   canton.context(
     decider: decider(),
     storage:,
     accepts: inbox_named(name),
+    signals: contract.nothing(),
     answer: canton.no_answer,
     hears: [],
   )

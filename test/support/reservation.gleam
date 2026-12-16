@@ -1,16 +1,18 @@
 //// Test support: a reservation as a workflow, one partition per
 //// reservation. It asks the holds (`support/holds`) for a hold on an
 //// account, named after the reservation, and waits five minutes for the
-//// answer: held, it ends kept; refused, it ends refused; past its deadline
-//// it gives up. After the end, a hold that comes late to a reservation
-//// that gave up is let go, by telling the holds to expire it; anything
-//// else that comes after the end is refused.
+//// answer: held, it rests kept; refused, it rests refused; past its
+//// deadline it rests given up. A hold that comes late to a reservation
+//// that gave up corrects it: the reservation rests let go, and tells the
+//// holds to expire the hold. A reservation that rests refused, given up or
+//// let go may be reserved again, and waits again.
 
 import canton
 import canton/contract.{type Inbox, type Reply}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, End, Wait, Workflow}
+import canton/workflow.{type Next, type Run, Rest, Stay, Wait, Workflow}
 import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import support/holds
 import support/rig
 
@@ -20,21 +22,24 @@ pub type State {
   Kept(account: String)
   Refused(account: String)
   GaveUp(account: String)
+  /// Gave up, then let go the hold that came late.
+  LetGo(account: String)
 }
 
 pub type Command {
   Reserve(reservation: String, account: String, amount: Int)
+}
+
+pub type Signal {
   /// What the holds answered.
-  Answered(reservation: String, came: Reply(holds.Answer, holds.Refusal))
+  Answered(came: Reply(holds.Answer, holds.Refusal))
   /// The deadline.
-  TooLate(reservation: String)
+  TooLate
 }
 
 pub type Refusal {
-  AlreadyReserved
-  /// The reservation ended, as it stands.
-  Over(state: State)
-  Unexpected
+  /// Asking, or kept: the reservation as it stands.
+  AlreadyReserved(state: State)
 }
 
 pub fn inbox() -> Inbox(Command, Nil, Refusal) {
@@ -48,56 +53,68 @@ pub fn inbox() -> Inbox(Command, Nil, Refusal) {
 
 // The rules.
 
-pub fn flow() -> workflow.Workflow(State, Command, Refusal) {
-  Workflow(initial: New, step:, after:)
+pub fn flow() -> workflow.Workflow(State, Command, Signal, Refusal) {
+  Workflow(initial: New, decide:, react:)
 }
 
-pub fn step(
+pub fn decide(
   state: State,
+  at: Timestamp,
   command: Command,
-) -> Result(Next(State, Command), Refusal) {
-  case state, command {
-    New, Reserve(reservation, account, amount) ->
+) -> Result(Next(State, Signal), Refusal) {
+  let Reserve(reservation, account, amount) = command
+  case state {
+    Asking(..) | Kept(..) -> Error(AlreadyReserved(state))
+    New | Refused(..) | GaveUp(..) | LetGo(..) ->
       Ok(
-        Wait(Asking(account), duration.minutes(5), TooLate(reservation), [
-          canton.ask(holds.inbox(), holds.Place(account, reservation, amount)),
-        ]),
+        Wait(
+          Asking(account),
+          until: workflow.deadline(
+            at: timestamp.add(at, duration.minutes(5)),
+            fires: TooLate,
+          ),
+          effects: [
+            canton.ask(holds.inbox(), holds.Place(account, reservation, amount)),
+          ],
+        ),
       )
-    _, Reserve(..) -> Error(AlreadyReserved)
-    Asking(account), Answered(_, contract.Answered(_)) ->
-      Ok(End(Kept(account), []))
-    Asking(account), Answered(_, _) -> Ok(End(Refused(account), []))
-    Asking(account), TooLate(_) -> Ok(End(GaveUp(account), []))
-    _, _ -> Error(Unexpected)
   }
 }
 
-pub fn after(
+pub fn react(
   state: State,
-  command: Command,
-) -> Result(List(canton.Effect(Command)), Refusal) {
-  case state, command {
-    GaveUp(account), Answered(_, contract.Answered(holds.HoldPlaced(hold, _)))
-    -> Ok([canton.tell(holds.inbox(), holds.Expire(account, hold))])
-    _, _ -> Error(Over(state))
+  _at: Timestamp,
+  signal: Signal,
+) -> Next(State, Signal) {
+  case state, signal {
+    Asking(account), Answered(contract.Answered(_)) -> Rest(Kept(account), [])
+    Asking(account), Answered(_) -> Rest(Refused(account), [])
+    Asking(account), TooLate -> Rest(GaveUp(account), [])
+    // A late hold corrects a reservation that gave up.
+    GaveUp(account), Answered(contract.Answered(holds.HoldPlaced(hold, _))) ->
+      Rest(LetGo(account), [
+        canton.tell(holds.inbox(), holds.Expire(account, hold)),
+      ])
+    _, _ -> Stay([])
   }
 }
 
-pub fn initial() -> Run(State, Command) {
-  workflow.not_started(flow())
+pub fn initial() -> Run(State, Signal) {
+  workflow.initial_run(flow())
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Command), Command, workflow.Moved(State, Command)),
-) -> canton.Definition(Run(State, Command), Command, Nil, Refusal) {
+  storage: Storage(Run(State, Signal), Command, workflow.Moved(State, Signal)),
+) -> canton.Definition(Run(State, Signal), Command, Signal, Nil, Refusal) {
   canton.context(
     decider: workflow.decider(flow()),
     storage:,
     accepts: inbox(),
+    signals: rig.term(),
     answer: canton.no_answer,
     hears: [
-      canton.on_answer(holds.inbox(), fn(partition, _asked, came) {
-        Answered(contract.partition_text(partition), came)
+      canton.on_answer(holds.inbox(), fn(_partition, _asked, came) {
+        Answered(came)
       }),
     ],
   )

@@ -95,7 +95,7 @@ pub fn an_id_is_read_back_from_its_key_test() {
     contract.firing_id(
       of: contract.name("tabs"),
       partition: contract.partition("t1"),
-      command: "remind|t1",
+      signal: "remind|t1",
       generation: 2,
     ),
   ]
