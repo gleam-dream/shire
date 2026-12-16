@@ -14,6 +14,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import gleam/time/timestamp
 import support/origin
 import support/rig
@@ -46,7 +47,7 @@ fn round_trips(pool) -> Nil {
   let assert Ok(Nil) = postgres.install(pool, schema)
   let #(port, proxy) = proxy_start(rig.port())
   let through = rig.pool_on(port, user: "canton", size: 1)
-  let count = counter(through, schema)
+  let count = counter(through, schema, False)
   send(count, contract.id("warm"), "p")
   let before = proxy_sent(proxy)
   numbers(100)
@@ -63,9 +64,22 @@ fn round_trips(pool) -> Nil {
     "round trips per repeated command (answered from its record): "
     <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
   )
+  let arming = counter(through, schema, True)
+  send(arming, contract.id("warm arming"), "q")
+  let before = proxy_sent(proxy)
+  numbers(100)
+  |> list.each(fn(i) {
+    send(arming, contract.id("arm " <> int.to_string(i)), "q")
+  })
+  io.println(
+    "round trips per turn that arms a timer: "
+    <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
+  )
 }
 
-fn counter(pool, schema) {
+/// A counter of turns per partition; `arms`: each turn also arms a timer
+/// that fires its own command a minute later.
+fn counter(pool, schema, arms: Bool) {
   let assert Ok(backend) =
     postgres.backend(
       [postgres.store(contract.name("count"), pool, schema)],
@@ -83,7 +97,15 @@ fn counter(pool, schema) {
       key: contract.partition,
     )
   let decider =
-    Decider(decide: fn(_, _) { Accept([1], []) }, evolve: fn(n, by) { n + by })
+    Decider(
+      decide: fn(_, p) {
+        Accept([1], case arms {
+          True -> [canton.arm(duration.minutes(1), p)]
+          False -> []
+        })
+      },
+      evolve: fn(n, by) { n + by },
+    )
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
@@ -103,7 +125,7 @@ fn counter(pool, schema) {
 fn run(pool, partitions: Int, processes: Int) -> Int {
   let schema = rig.fresh_schema("bench")
   let assert Ok(Nil) = postgres.install(pool, schema)
-  let count = counter(pool, schema)
+  let count = counter(pool, schema, False)
   let done = process.new_subject()
   let each = turns / processes
   let began = monotonic_ms()
