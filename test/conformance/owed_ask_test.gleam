@@ -47,9 +47,12 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: t0())
   let #(plan, desk_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(desk.definition(rig.storage(rig, desk.initial())))
+    |> system.add(desk.definition(rig.storage(rig, fn(_) { desk.initial() })))
   let #(plan, clerk_handle) =
-    system.add(plan, clerk.definition(rig.storage(rig, clerk.initial())))
+    system.add(
+      plan,
+      clerk.definition(rig.storage(rig, fn(_) { clerk.initial() })),
+    )
   let store = rig.backend(rig, clock)
   let assert Ok(started) = system.start(plan, on: store)
   let assert Ok(desk_ctx) = system.get(started, desk_handle)

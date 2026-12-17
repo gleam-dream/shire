@@ -1,0 +1,14 @@
+error: Type mismatch
+   ┌─ docs/negative/send_to_listener.gleam:23:48
+   │
+23 │   system.send(totals, contract.id("1"), "ana", 30)
+   │                                                ^^
+
+Expected type:
+
+    canton.NoCommand
+
+Found type:
+
+    Int
+

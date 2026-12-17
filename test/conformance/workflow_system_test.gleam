@@ -71,7 +71,10 @@ fn world(rig: Rig) -> World {
   let #(plan, checkout_handle) =
     system.add(plan, checkout.definition(rig.storage(rig, checkout.initial())))
   let #(plan, holds_handle) =
-    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
+    system.add(
+      plan,
+      holds.definition(rig.storage(rig, fn(_) { holds.initial() })),
+    )
   let plan = system.performs(plan, approval.model(), with: approval.model_says)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(approval) = system.get(started, approval_handle)

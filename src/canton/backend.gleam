@@ -108,6 +108,11 @@ pub type Backend {
     kind: String,
     /// The backend's clock.
     now: fn() -> Timestamp,
+    /// The document of the partition whose turn or query holds the
+    /// handle `native` (`Session.native`, or the handle a `query` gives):
+    /// what `storage.document` keeps, as text, in the turn's own
+    /// transaction. A query's document cannot be written.
+    document: fn(Dynamic) -> storage.Document,
     /// Whether the tables of `context` are installed as this backend
     /// expects them: checked once, when a system starts.
     installation: fn(Name) -> Result(Installation, Failure),
@@ -277,15 +282,14 @@ pub fn native_of(turn: storage.Turn) -> Dynamic {
   storage.native(turn)
 }
 
-/// The turn of `partition` that holds the backend's handle `native`, as
-/// the library opens one around every load and save: for a backend's own
-/// tests, which run a storage inside a turn of the port with no context
-/// above it.
+/// The turn of `partition` on `backend` that holds the backend's handle
+/// `native`, as the library opens one around every load and save.
 pub fn storage_turn(
+  on backend: Backend,
   partition partition: Partition,
   native native: Dynamic,
 ) -> storage.Turn {
-  storage.open(partition:, native:)
+  storage.open(partition:, native:, document: backend.document(native))
 }
 
 /// The id whose key is `key` (`contract.id_key`): how a backend that keeps

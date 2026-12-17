@@ -51,7 +51,10 @@ fn world(rig: Rig) -> World {
       reservation.definition(rig.storage(rig, reservation.initial())),
     )
   let #(plan, holds_handle) =
-    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
+    system.add(
+      plan,
+      holds.definition(rig.storage(rig, fn(_) { holds.initial() })),
+    )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(reservation) = system.get(started, reservation_handle)
   let assert Ok(holds) = system.get(started, holds_handle)

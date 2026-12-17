@@ -49,12 +49,19 @@ fn world(rig: Rig) -> World {
 fn world_on(rig: Rig, backend: backend.Backend, clock: memory.Clock) -> World {
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
@@ -231,7 +238,7 @@ pub fn two_commands_are_two_timers_each_disarmed_by_its_own_command_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, handle) =
     system.plan(origins: origin.codec())
-    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
+    |> system.add(holds.definition(rig.storage(rig, fn(_) { holds.initial() })))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(limits) = system.get(started, handle)
   let send = fn(id, command) {

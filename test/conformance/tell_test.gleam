@@ -49,12 +49,15 @@ fn start(rig: Rig, ledgers: List(String)) {
 fn start_on(rig: Rig, backend: Backend, ledgers: List(String)) {
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, handles) =
     list.fold(ledgers, #(plan, []), fn(acc, name) {
       let #(plan, handles) = #(acc.0, acc.1)
       let #(plan, handle) =
-        system.add(plan, ledger.named(name, rig.storage(rig, [])))
+        system.add(plan, ledger.named(name, rig.storage(rig, fn(_) { [] })))
       #(plan, [#(name, handle), ..handles])
     })
   let assert Ok(started) = system.start(plan, on: backend)
@@ -186,9 +189,12 @@ pub fn a_tell_refused_is_not_recorded_and_its_retry_decides_again_test() {
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, ledger_handle) =
-    system.add(plan, ledger.named("x", rig.storage(rig, [])))
+    system.add(plan, ledger.named("x", rig.storage(rig, fn(_) { [] })))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(x) = system.get(started, ledger_handle)
@@ -219,11 +225,14 @@ pub fn a_parked_refusal_reads_as_the_receivers_own_type_test() {
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, x_handle) =
-    system.add(plan, ledger.named("x", rig.storage(rig, [])))
+    system.add(plan, ledger.named("x", rig.storage(rig, fn(_) { [] })))
   let #(plan, y_handle) =
-    system.add(plan, ledger.named("y", rig.storage(rig, [])))
+    system.add(plan, ledger.named("y", rig.storage(rig, fn(_) { [] })))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(x) = system.get(started, x_handle)

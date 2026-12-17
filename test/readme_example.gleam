@@ -55,7 +55,7 @@ pub fn orders() {
     )
   canton.context(
     named: contract.name("orders"),
-    storage: memory.storage(False),
+    storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
   )
   |> canton.accepts(
@@ -76,7 +76,7 @@ pub fn orders() {
 pub fn totals() {
   canton.context(
     named: contract.name("totals"),
-    storage: memory.storage(0),
+    storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },
   )
   |> canton.hears(

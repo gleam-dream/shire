@@ -1,0 +1,17 @@
+error: Type mismatch
+   ┌─ docs/negative/timers_twice.gleam:16:6
+   │  
+16 │     |> canton.timers(codec: reminders, fire: fn(_, _, _) {
+   │ ╭──────^
+17 │ │     canton.Reaction([], [])
+18 │ │   })
+   │ ╰────^
+
+Expected type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Remind, Nil, account.Refusal, canton.Declared(account.Command, canton.NoTimer))
+
+Found type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Remind, Nil, account.Refusal, canton.Declared(account.Command, Remind))
+

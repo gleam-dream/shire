@@ -747,8 +747,8 @@ fn give_back_voided(order: Order) -> List(Effect(Timer)) {
   ]
 }
 
-pub fn initial() -> Run(State, Timer) {
-  workflow.resting(New)
+pub fn initial() -> fn(contract.Partition) -> Run(State, Timer) {
+  workflow.resting(fn(_) { New })
 }
 
 pub fn definition(

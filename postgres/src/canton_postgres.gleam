@@ -20,7 +20,7 @@
 //// | `canton_marks`       | how far this context has walked each source's lines        |
 //// | `canton_edges`       | where each of its edges from now starts                    |
 //// | `canton_tracks`      | what is recorded of the tries of this context's work       |
-//// | `canton_documents`   | the states a `document` storage keeps                      |
+//// | `canton_documents`   | the states a `storage.document` keeps                      |
 ////
 //// A reader's place in a source partition, its scan marks, and the tracks
 //// of its work, live in the READER's schema: the delivery's turn commits
@@ -43,7 +43,7 @@
 ////   `canton_timers`, `canton_places`, `canton_calls`, `canton_owed`,
 ////   `canton_marks` and `canton_tracks`,
 ////   and on `canton_documents` when the context keeps its states with
-////   `document`;
+////   `storage.document`;
 //// - `SELECT` and `INSERT` on `canton_edges`.
 ////
 //// Nothing is ever deleted. The process that runs a reader holds the
@@ -82,8 +82,8 @@ import canton/backend.{
   OutcomeUnknown, Rollback, Seen, Session, StoreDown, Stored, Timer, TurnCrashed,
   Unanswered, Walked,
 }
-import canton/contract.{type Codec, type Id, type Name, type Partition}
-import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
+import canton/contract.{type Id, type Name, type Partition}
+import canton/storage.{LoadFailed, SaveFailed}
 import canton/work.{
   type Chain, type LineId, type Root, type Track, type Why, type Work, Chain,
   Deliver, Fire, LineId, Root, TimerId, Track,
@@ -237,6 +237,7 @@ pub fn backend(
     native: to_dynamic(PostgresBackend(stores)),
     kind:,
     now: clock,
+    document:,
     installation: fn(context) {
       use <- guarded
       use store <- result.try(running(stores, context))
@@ -3593,20 +3594,14 @@ fn from_fields(text: String) -> Result(List(String), Nil) {
 /// The kind of the Postgres backend and of its storages.
 pub const kind = "postgres"
 
-/// A storage that keeps a partition's whole state as one row of the
-/// context's `canton_documents`, written with `codec`, in the turn's own
-/// transaction: `save` writes the state the turn's changes lead to. A
-/// partition with no row is in the state `initial`. Only a Postgres
-/// backend's turns can load or save it.
-pub fn document(
-  codec codec: Codec(state),
-  initial initial: state,
-) -> Storage(state, command, change) {
-  Storage(
-    runs_on: kind,
-    load: fn(turn, _need) {
+/// The document of the partition of a Postgres turn or query: its row of
+/// the context's `canton_documents`, read and written in the turn's own
+/// transaction. A query's cannot be written.
+fn document(native: Dynamic) -> storage.Document {
+  storage.Document(
+    read: fn() {
       use PostgresTurn(connection:, schema:, partition:, ..) <- result.try(
-        postgres_turn(backend.native_of(turn))
+        postgres_turn(native)
         |> result.replace_error(LoadFailed("not a Postgres backend's turn")),
       )
       let found =
@@ -3620,22 +3615,22 @@ pub fn document(
         |> pog.execute(connection)
       case found {
         Error(error) -> Error(LoadFailed(describe(error)))
-        Ok(pog.Returned(rows: [], ..)) -> Ok(initial)
-        Ok(pog.Returned(rows: [body, ..], ..)) ->
-          codec.decode(body)
-          |> result.map_error(fn(error) { Unreadable(error.reason) })
+        Ok(pog.Returned(rows: [], ..)) -> Ok(None)
+        Ok(pog.Returned(rows: [body, ..], ..)) -> Ok(Some(body))
       }
     },
-    save: fn(turn, changed: storage.Changed(state, change)) {
+    writable: case postgres_turn(native) {
+      Ok(PostgresTurn(writable:, ..)) -> writable
+      Error(Nil) -> False
+    },
+    write: fn(body) {
       use PostgresTurn(connection:, schema:, partition:, writable:) <- result.try(
-        postgres_turn(backend.native_of(turn))
+        postgres_turn(native)
         |> result.replace_error(SaveFailed("not a Postgres backend's turn")),
       )
-      case writable, changed.changes {
-        False, _ -> Error(SaveFailed("a query cannot save"))
-        // Nothing changed: nothing to write.
-        True, [] -> Ok(Nil)
-        True, _ -> {
+      case writable {
+        False -> Error(SaveFailed("a query cannot save"))
+        True ->
           pog.query(
             "INSERT INTO "
             <> table(schema, "canton_documents")
@@ -3643,11 +3638,10 @@ pub fn document(
 ON CONFLICT (partition) DO UPDATE SET body = excluded.body",
           )
           |> pog.parameter(pog.text(contract.partition_text(partition)))
-          |> pog.parameter(pog.text(codec.encode(changed.after)))
+          |> pog.parameter(pog.text(body))
           |> pog.execute(connection)
           |> result.replace(Nil)
           |> result.map_error(fn(error) { SaveFailed(describe(error)) })
-        }
       }
     },
   )

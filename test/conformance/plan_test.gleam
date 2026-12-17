@@ -31,11 +31,11 @@ fn backend(rig: Rig) {
 }
 
 fn tab_store(rig: Rig) {
-  rig.storage(rig, tabs.initial())
+  rig.storage(rig, fn(_) { tabs.initial() })
 }
 
 fn counter_store(rig: Rig, _name: String) {
-  rig.storage(rig, counter.initial())
+  rig.storage(rig, fn(_) { counter.initial() })
 }
 
 fn name(text: String) {
@@ -59,7 +59,7 @@ fn wired(rig: Rig) -> system.Plan(Origin) {
         "gate",
         "tabs",
         "counter",
-        rig.storage(rig, gate.initial()),
+        rig.storage(rig, fn(_) { gate.initial() }),
       ),
     )
   let #(plan, _) =
@@ -68,7 +68,7 @@ fn wired(rig: Rig) -> system.Plan(Origin) {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
   plan
@@ -220,7 +220,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
   let twice =
     canton.context(
       named: name("orders"),
-      storage: rig.storage(rig, orders.initial()),
+      storage: rig.storage(rig, fn(_) { orders.initial() }),
       evolve: orders.evolve,
     )
     |> canton.accepts(orders.inbox(), decide: orders.decide)
@@ -234,7 +234,7 @@ pub fn an_inbox_whose_answers_are_heard_twice_is_refused_test() {
     |> canton.timers(codec: orders.timers(), fire: orders.fire)
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
+    |> system.add(holds.definition(rig.storage(rig, fn(_) { holds.initial() })))
   let #(plan, _) = system.add(plan, twice)
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
@@ -248,7 +248,7 @@ pub fn an_inbox_heard_in_two_groups_of_hearings_is_refused_test() {
   let twice =
     canton.context(
       named: name("orders"),
-      storage: rig.storage(rig, orders.initial()),
+      storage: rig.storage(rig, fn(_) { orders.initial() }),
       evolve: orders.evolve,
     )
     |> canton.accepts(orders.inbox(), decide: orders.decide)
@@ -263,7 +263,7 @@ pub fn an_inbox_heard_in_two_groups_of_hearings_is_refused_test() {
     )
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(holds.definition(rig.storage(rig, holds.initial())))
+    |> system.add(holds.definition(rig.storage(rig, fn(_) { holds.initial() })))
   let #(plan, _) = system.add(plan, twice)
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
@@ -277,7 +277,7 @@ pub fn an_outside_whose_results_are_heard_twice_is_refused_test() {
   let twice =
     canton.context(
       named: name("notices"),
-      storage: rig.storage(rig, notices.initial()),
+      storage: rig.storage(rig, fn(_) { notices.initial() }),
       evolve: notices.evolve,
     )
     |> canton.accepts(notices.inbox(), decide: notices.decide)
@@ -395,8 +395,12 @@ pub fn a_storage_of_another_backend_does_not_start_test() {
   // backend's, or, on the memory backend, one of another kind.
   let started_on = backend(rig).kind
   let storage = case started_on == memory.kind {
-    True -> storage.Storage(..memory.storage(tabs.initial()), runs_on: "other")
-    False -> memory.storage(tabs.initial())
+    True ->
+      storage.Storage(
+        ..memory.storage(fn(_) { tabs.initial() }),
+        runs_on: "other",
+      )
+    False -> memory.storage(fn(_) { tabs.initial() })
   }
   let runs_on = storage.runs_on
   let #(plan, _) =
@@ -423,7 +427,7 @@ pub fn a_plan_built_again_reads_what_its_context_left_on_the_backend_test() {
     let #(plan, tabs) =
       system.plan(origins: origin.codec())
       |> system.add(tabs.definition("tabs", tab_store(rig)))
-    let plan = ledger.joins(plan, rig.storage(rig, []))
+    let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
     let assert Ok(started) = system.start(plan, on:)
     let assert Ok(tabs) = system.get(started, tabs)
     tabs

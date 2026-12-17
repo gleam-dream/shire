@@ -766,7 +766,7 @@ fn down(
 fn backend_problems(backend: Backend, members: List(Member)) -> List(Problem) {
   list.filter_map(members, fn(member) {
     use <- bool.guard(
-      member.runs_on != backend.kind,
+      member.runs_on != backend.kind && member.runs_on != storage.any_backend,
       Ok(StorageOfAnotherBackend(member.name, member.runs_on, backend.kind)),
     )
     case backend.installation(member.name) {

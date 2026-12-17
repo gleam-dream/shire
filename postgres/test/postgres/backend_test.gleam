@@ -48,7 +48,10 @@ fn on(pool: pog.Connection, stores: List(postgres.Store)) -> Backend {
 
 /// `plan` with the ledger the tabs tell.
 fn with_ledger(plan: system.Plan(Origin)) -> system.Plan(Origin) {
-  ledger.joins(plan, postgres.document(codec: codecs.term(), initial: []))
+  ledger.joins(
+    plan,
+    storage.document(codec: codecs.term(), initial: fn(_) { [] }),
+  )
 }
 
 fn installed(pool: pog.Connection, about: String) -> postgres.Schema {
@@ -64,7 +67,7 @@ fn exec(pool: pog.Connection, sql: String) -> Result(Int, pog.QueryError) {
 }
 
 fn document() -> Storage(Tab, Command, Change) {
-  postgres.document(codec: codecs.term(), initial: tabs.initial())
+  storage.document(codec: codecs.term(), initial: fn(_) { tabs.initial() })
 }
 
 fn tabs_on(
@@ -153,7 +156,8 @@ pub fn a_backend_takes_one_store_per_context_test() {
 }
 
 pub fn the_connection_is_only_a_postgres_turns_test() {
-  let turn = backend.storage_turn(partition: t1(), native: dynamic.nil())
+  let assert Ok(on) = postgres.backend([], fn() { t0() })
+  let turn = backend.storage_turn(on:, partition: t1(), native: dynamic.nil())
   assert postgres.connection(turn) == Error(postgres.NotPostgres)
   let assert Error(LoadFailed(_)) = document().load(turn, storage.Whole)
   let assert Error(SaveFailed(_)) =
@@ -979,7 +983,9 @@ fn through_roles(
         "picky",
         tabs.added("tabs"),
         canton.FromNow,
-        postgres.document(codec: codecs.term(), initial: picky.initial()),
+        storage.document(codec: codecs.term(), initial: fn(_) {
+          picky.initial()
+        }),
       ),
     )
   let check = fn(ok, step, then) {

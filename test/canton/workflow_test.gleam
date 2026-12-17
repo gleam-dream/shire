@@ -193,11 +193,24 @@ pub fn a_signal_the_run_cannot_take_is_set_aside_and_moves_nothing_test() {
 }
 
 pub fn a_run_starts_with_the_initial_state_resting_test() {
-  assert workflow.resting("new") == Run("new", Resting)
+  assert fresh() == Run("new", Resting)
+}
+
+pub fn a_run_is_born_knowing_its_partition_test() {
+  let born =
+    workflow.resting(fn(partition) {
+      "new in " <> contract.partition_text(partition)
+    })
+  assert born(contract.partition("p1")) == Run("new in p1", Resting)
+}
+
+/// A run of a partition no turn wrote.
+fn fresh() -> Run(String, Timer) {
+  workflow.resting(fn(_) { "new" })(contract.partition("p"))
 }
 
 pub fn entering_a_wait_arms_its_deadline_after_the_own_effects_test() {
-  assert decide(workflow.resting("new"), Open)
+  assert decide(fresh(), Open)
     == Owe([MovedToWait("open", late())], [
       own("opened"),
       canton.arm(at: due(), timer: Late),
@@ -333,10 +346,7 @@ pub fn the_deadline_wins_over_own_effects_on_the_wait_it_leaves_test() {
 pub fn evolve_gives_the_run_the_move_test() {
   assert workflow.evolve(open(), MovedToRest("closed"))
     == Run("closed", Resting)
-  assert workflow.evolve(
-      workflow.resting("new"),
-      MovedToWait("answered", late_answer()),
-    )
+  assert workflow.evolve(fresh(), MovedToWait("answered", late_answer()))
     == answered()
 }
 
@@ -347,7 +357,7 @@ pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
 }
 
 pub fn a_stay_before_the_first_move_stays_resting_test() {
-  assert decide(workflow.resting("new"), Nudge) == Accept([], [])
+  assert decide(fresh(), Nudge) == Accept([], [])
 }
 
 // The codec of a run.

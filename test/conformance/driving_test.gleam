@@ -31,16 +31,19 @@ pub fn t0() {
 pub fn plan(rig: Rig) {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> ledger.joins(rig.storage(rig, []))
-    |> ledger.joins_as("book", rig.storage(rig, []))
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> ledger.joins(rig.storage(rig, fn(_) { [] }))
+    |> ledger.joins_as("book", rig.storage(rig, fn(_) { [] }))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, _) =
     system.add(
       plan,
       picky.definition(
         "a",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
   #(plan, tabs)
@@ -198,13 +201,20 @@ pub fn watch_says_who_is_behind_and_what_is_tried_again_test() {
   let clock = memory.clock(at: t0())
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> ledger.joins(rig.storage(rig, []))
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> ledger.joins(rig.storage(rig, fn(_) { [] }))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   // The counter crashes on 13, on every try.
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(one) = system.start(plan, on: rig.backend(rig, clock))
   let assert Ok(tabs) = system.get(one, tabs)

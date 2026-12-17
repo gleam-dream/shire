@@ -77,6 +77,7 @@ pub fn backend(clock: Clock) -> Backend {
     native: to_dynamic(MemoryBackend(keeper)),
     kind:,
     now: fn() { now(clock) },
+    document:,
     // Nothing to install: the keeper holds everything.
     installation: fn(_) { Ok(backend.Installed) },
     turn: fn(context, partition, entry, work) {
@@ -211,7 +212,8 @@ pub fn snapshot(
 pub const kind = "memory"
 
 /// A storage holding each partition's state as a value in the memory
-/// backend, `initial` until a turn saves one: `save` keeps the state the
+/// backend, the state `initial` names for the partition until a turn
+/// saves one: `save` keeps the state the
 /// turn's changes lead to. Only a memory backend's turns can load or save
 /// it.
 ///
@@ -221,45 +223,67 @@ pub const kind = "memory"
 /// what a context of that name saved there. A context's state has one type:
 /// two contexts of one name on one backend with states of different types
 /// are a defect of the caller.
-pub fn storage(initial: state) -> Storage(state, command, change) {
+pub fn storage(
+  initial initial: fn(Partition) -> state,
+) -> Storage(state, command, change) {
   Storage(
     runs_on: kind,
     load: fn(turn, _need) {
-      use MemoryTurn(keeper, context, partition, tx, frozen) <- result.try(
-        memory_turn(storage.native(turn))
-        |> result.replace_error(LoadFailed("not a memory backend's turn")),
-      )
-      let value = case frozen {
-        Some(value) -> value
-        None ->
-          process.call_forever(keeper, Value(#(context, partition), tx, _))
-      }
+      use value <- result.map(value_of(storage.native(turn)))
       case value {
-        Some(value) -> Ok(from_dynamic(value))
-        None -> Ok(initial)
+        Some(value) -> from_dynamic(value)
+        None -> initial(storage.partition(turn))
       }
     },
     save: fn(turn, changed: storage.Changed(state, change)) {
-      use MemoryTurn(keeper, context, partition, tx, _) <- result.try(
-        memory_turn(storage.native(turn))
-        |> result.replace_error(SaveFailed("not a memory backend's turn")),
-      )
-      case tx {
-        None -> Error(SaveFailed("a query cannot save"))
-        Some(tx) -> {
-          process.call_forever(keeper, Stage(
-            #(context, partition),
-            tx,
-            to_dynamic(changed.after),
-            _,
-          ))
-          |> result.replace_error(SaveFailed(
-            "the turn no longer holds its partition",
-          ))
-        }
-      }
+      stage(storage.native(turn), to_dynamic(changed.after))
     },
   )
+}
+
+/// The document of the partition of a memory backend's turn or query: the
+/// text kept as the partition's value, staged in the turn as a state is.
+fn document(native: Dynamic) -> storage.Document {
+  storage.Document(
+    read: fn() {
+      use value <- result.map(value_of(native))
+      option.map(value, from_dynamic)
+    },
+    writable: case memory_turn(native) {
+      Ok(MemoryTurn(tx: Some(_), ..)) -> True
+      _ -> False
+    },
+    write: fn(text: String) { stage(native, to_dynamic(text)) },
+  )
+}
+
+/// The value a partition keeps, as the turn or query with the handle
+/// `native` sees it.
+fn value_of(native: Dynamic) -> Result(Option(Dynamic), storage.LoadError) {
+  use MemoryTurn(keeper, context, partition, tx, frozen) <- result.map(
+    memory_turn(native)
+    |> result.replace_error(LoadFailed("not a memory backend's turn")),
+  )
+  case frozen {
+    Some(value) -> value
+    None -> process.call_forever(keeper, Value(#(context, partition), tx, _))
+  }
+}
+
+/// Stage `value` as the partition's, in the turn with the handle `native`.
+fn stage(native: Dynamic, value: Dynamic) -> Result(Nil, storage.SaveError) {
+  use MemoryTurn(keeper, context, partition, tx, _) <- result.try(
+    memory_turn(native)
+    |> result.replace_error(SaveFailed("not a memory backend's turn")),
+  )
+  case tx {
+    None -> Error(SaveFailed("a query cannot save"))
+    Some(tx) ->
+      process.call_forever(keeper, Stage(#(context, partition), tx, value, _))
+      |> result.replace_error(SaveFailed(
+        "the turn no longer holds its partition",
+      ))
+  }
 }
 
 fn turn(

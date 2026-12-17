@@ -62,7 +62,7 @@ pub fn a_partition_never_reads_as_nothing_happened_test() {
   use rig <- rig.each()
   let #(plan, pushes) =
     system.plan(origins: origin.codec())
-    |> system.add(definition(rig.storage(rig, 0)))
+    |> system.add(definition(rig.storage(rig, fn(_) { 0 })))
   let assert Ok(started) =
     system.start(plan, on: rig.backend(rig, memory.clock(at: t0())))
   let assert Ok(pushes) = system.get(started, pushes)
@@ -81,7 +81,7 @@ pub fn the_one_read_agrees_with_itself_under_concurrent_turns_test() {
   use rig <- rig.each()
   let #(plan, pushes) =
     system.plan(origins: origin.codec())
-    |> system.add(definition(rig.storage(rig, 0)))
+    |> system.add(definition(rig.storage(rig, fn(_) { 0 })))
   let assert Ok(started) =
     system.start(plan, on: rig.backend(rig, memory.clock(at: t0())))
   let assert Ok(pushes) = system.get(started, pushes)

@@ -1,0 +1,14 @@
+error: Type mismatch
+  ┌─ docs/negative/accepts_twice.gleam:6:3
+  │
+6 │   account.accounts()
+  │   ^^^^^^^^^^^^^^^^^^
+
+Expected type:
+
+    canton.Definition(account.Account, account.Change, account.Command, a, Nil, Nil, canton.Declared(canton.NoCommand, b))
+
+Found type:
+
+    canton.Definition(account.Account, account.Change, account.Command, a, Nil, account.Refusal, canton.Declared(account.Command, canton.NoTimer))
+

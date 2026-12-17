@@ -1,0 +1,14 @@
+error: Type mismatch
+   ┌─ docs/negative/arm_without_timers.gleam:18:37
+   │
+18 │   system.add(system.plan(origins:), armed)
+   │                                     ^^^^^
+
+Expected type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Ping, Nil, account.Refusal, canton.Declared(account.Command, Ping))
+
+Found type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Ping, Nil, account.Refusal, canton.Declared(account.Command, canton.NoTimer))
+

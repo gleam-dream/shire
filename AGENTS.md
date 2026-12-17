@@ -50,6 +50,7 @@ The core never depends on an integration, nor on `postgres/`.
 - `postgres/scripts/test-db.sh start|stop|status`: a private PostgreSQL cluster for the Postgres package's tests, its data in `postgres/.test-db/` (git-ignored), on 127.0.0.1 port 54421 (`CANTON_TEST_PGPORT` overrides it). Each start recreates the `canton_test` database. With no test database running, the Postgres package's `gleam test` prints `*** Postgres tests SKIPPED ...` once and passes; set `CANTON_REQUIRE_POSTGRES=1` to make a missing database fail the run instead. The pre-commit hook works either way.
 - In `postgres/`, `gleam run -m canton_bench` and `gleam run -m flow_bench`, with the test database running, print rough Postgres numbers; `gleam run -m flow_chaos` runs the reference flow on Postgres under faults.
 - Each sweep has its own variable. `CANTON_SEEDS` (default 150) sets the seeds of the five scenarios in `test/canton/simulation_test.gleam` only: `CANTON_SEEDS=5000 gleam test` runs more and prints seeds per second. `CANTON_FLOW_SEEDS` (default 8) sets the flow's simulation in `test/acceptance/simulation_test.gleam`. The long flow sweep is `FIRST=1 SEEDS=2000 gleam run -m flow_simulate` (`test/flow_simulate.gleam`). A failure names its seed; `simulation.replay` reruns it from its trace.
+- `scripts/negative.sh` checks the negative proofs in `docs/negative/`: each is code the API must refuse to compile, built alone in a scratch project beside a copy of `test/readme_account.gleam`, and must fail with the error recorded beside it (`scripts/negative.sh record` writes them anew). It resolves the scratch project's dependencies from Hex.
 - Dependencies use Hex version requirements, and `manifest.toml` is the lock. Update one with `gleam deps update <package>`.
 
 ## Validation
@@ -68,7 +69,7 @@ nix develop --command sh -c 'cd postgres && gleam build --warnings-as-errors && 
 - Nothing under `src/` is there for tests: scenarios, fixtures and the reference flow live under `test/`.
 - The library is general-purpose: do not name any application that uses it, in code, docs, tests or commits.
 - Do not invent API or design claims in documentation ahead of the code that realizes them.
-- The README's usage example is `test/readme_example.gleam`, copied whole; `test/readme_test.gleam` runs it and fails when the two differ. Change both together.
+- The README's usage examples are `test/readme_account.gleam` and `test/readme_example.gleam`, copied whole; `test/readme_test.gleam` runs them and fails when a copy differs. Change both together.
 - When a change alters the public API, update `docs/design.md` in the same change: it states the accepted rules, not their history.
 
 ## Commit messages

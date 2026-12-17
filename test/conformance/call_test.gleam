@@ -131,7 +131,7 @@ fn on(
 fn world(rig: Rig) -> World {
   let calls = process.new_subject()
   let during = process.new_subject()
-  let storage = rig.storage(rig, notices.initial())
+  let storage = rig.storage(rig, fn(_) { notices.initial() })
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(notices.definition(storage))
@@ -662,7 +662,9 @@ pub fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem_test() {
   use rig <- rig.each()
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(notices.definition(rig.storage(rig, notices.initial())))
+    |> system.add(
+      notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
+    )
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let assert Error(problems) = system.start(plan, on: backend)
   assert problems
@@ -674,7 +676,9 @@ pub fn an_outside_performed_twice_is_a_start_problem_test() {
   let calls = process.new_subject()
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(notices.definition(rig.storage(rig, notices.initial())))
+    |> system.add(
+      notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
+    )
   let during = process.new_subject()
   let plan =
     plan
@@ -690,7 +694,7 @@ pub fn calling_an_outside_without_hearing_its_result_writes_nothing_test() {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.plan(origins: origin.codec())
-    |> system.add(notices.deaf(rig.storage(rig, notices.initial())))
+    |> system.add(notices.deaf(rig.storage(rig, fn(_) { notices.initial() })))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(deaf) = system.get(started, handle)
   let assert NotWritten(Crashed(_)) =

@@ -156,7 +156,7 @@ fn world(rig: Rig) -> World {
     |> system.add(
       canton.context(
         named: contract.name("shipments"),
-        storage: rig.storage(rig, workflow.resting(New)),
+        storage: rig.storage(rig, workflow.resting(fn(_) { New })),
         evolve: workflow.evolve,
       )
       |> canton.accepts(inbox, decide: workflow.deciding(decide))

@@ -128,11 +128,18 @@ fn world(rig: Rig) -> World {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let #(plan, gate) =
     system.add(
@@ -141,7 +148,7 @@ fn world(rig: Rig) -> World {
         "gate",
         "tabs",
         "counter",
-        rig.storage(rig, gate.initial()),
+        rig.storage(rig, fn(_) { gate.initial() }),
       ),
     )
   let #(plan, picky) =
@@ -150,17 +157,26 @@ fn world(rig: Rig) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
   let #(plan, ledger) =
-    system.add(plan, ledger.definition(rig.storage(rig, [])))
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, orders) =
-    system.add(plan, orders.definition(rig.storage(rig, orders.initial())))
+    system.add(
+      plan,
+      orders.definition(rig.storage(rig, fn(_) { orders.initial() })),
+    )
   let #(plan, holds) =
-    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
+    system.add(
+      plan,
+      holds.definition(rig.storage(rig, fn(_) { holds.initial() })),
+    )
   let #(plan, notices) =
-    system.add(plan, notices.definition(rig.storage(rig, notices.initial())))
+    system.add(
+      plan,
+      notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
+    )
   let plan = system.performs(plan, notices.mailer(), with: mailer)
   let options =
     system.Options(

@@ -193,7 +193,17 @@ pub fn fire(
           // The instance is spent first: the others are what stays
           // armed for the timer's own turn.
           #([row], others) ->
-            fire_armed(rules, directory, session, timer, id, row, others, now)
+            fire_armed(
+              backend,
+              rules,
+              directory,
+              session,
+              timer,
+              id,
+              row,
+              others,
+              now,
+            )
           // The guard read it armed under the lock.
           _ -> #(Rollback, unwritten(Crashed(timer_moved)))
         }
@@ -205,6 +215,7 @@ pub fn fire(
 const timer_moved = "the timer moved in its turn"
 
 fn fire_armed(
+  backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
   directory: Directory,
   session: Session,
@@ -220,6 +231,7 @@ fn fire_armed(
     Ok(Ok(fired)) -> {
       let #(ending, verdict) =
         reacted(
+          backend,
           rules,
           directory,
           session,
@@ -398,6 +410,7 @@ fn command_turn(
       Ok(
         turned(backend, rules.name, partition, id, guard, fn(session, now) {
           decided(
+            backend,
             rules,
             directory,
             session,
@@ -428,6 +441,7 @@ pub fn react(
 ) -> Run {
   turned(backend, rules.name, partition, id, guard, fn(session, now) {
     reacted(
+      backend,
       rules,
       directory,
       session,
@@ -445,6 +459,7 @@ pub fn react(
 /// A command's turn: answered from its record if its id was recorded
 /// before, otherwise decided at `now`.
 fn decided(
+  backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
   directory: Directory,
   session: Session,
@@ -477,7 +492,8 @@ fn decided(
     // Recorded by a turn that decided no command: another's.
     Ok(Some(Noted(..))) -> #(Rollback, Conflict)
     Ok(None) -> {
-      let turn = storage.open(partition:, native: session.native)
+      let turn =
+        backend.storage_turn(on: backend, partition:, native: session.native)
       let record = fn(outcome) {
         Decided(id:, command: body, outcome:, source:, at: now)
       }
@@ -612,6 +628,7 @@ fn decided(
 /// `now`. What is set aside is not taken, for its reason, and nothing is
 /// written.
 fn reacted(
+  backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
   directory: Directory,
   session: Session,
@@ -633,7 +650,8 @@ fn reacted(
     // Recorded by a turn of what it came of: this one's, taken.
     Ok(Some(_)) -> #(backend.Seen, Took)
     Ok(None) -> {
-      let turn = storage.open(partition:, native: session.native)
+      let turn =
+        backend.storage_turn(on: backend, partition:, native: session.native)
       let reaction = {
         use state <- result.try(load(rules, turn, Whole))
         rescue(fn() { taking(state, now) })
@@ -992,7 +1010,7 @@ pub fn read(
 ) -> Result(#(state, backend.Standing), LoadError) {
   let read =
     backend.query(rules.name, partition, fn(native) {
-      let turn = storage.open(partition:, native:)
+      let turn = backend.storage_turn(on: backend, partition:, native:)
       to_dynamic(case rescue(fn() { rules.load(turn, Whole) }) {
         Ok(loaded) -> loaded
         Error(reason) -> Error(LoadFailed("the load crashed: " <> reason))

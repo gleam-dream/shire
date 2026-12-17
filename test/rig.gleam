@@ -34,8 +34,12 @@ pub fn backend(_rig: Rig, clock: memory.Clock) -> Backend {
   memory.backend(clock)
 }
 
-/// A storage of the rig that keeps any state, from `initial`.
-pub fn storage(_rig: Rig, initial: state) -> Storage(state, command, change) {
+/// A storage of the rig that keeps any state, from the state `initial`
+/// names for each partition.
+pub fn storage(
+  _rig: Rig,
+  initial: fn(Partition) -> state,
+) -> Storage(state, command, change) {
   memory.storage(initial)
 }
 

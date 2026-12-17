@@ -173,7 +173,7 @@ fn start(
   let sender =
     canton.context(
       named: contract.name("sender"),
-      storage: rig.storage(rig, 0),
+      storage: rig.storage(rig, fn(_) { 0 }),
       evolve: fn(_, n) { n },
     )
     |> canton.accepts(sender_inbox(), decide: fn(_, _, n) {
@@ -258,7 +258,7 @@ fn t0() {
 pub fn lines_in_an_old_format_are_applied_by_a_codec_that_reads_it_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let #(_, before, _) = start(rig, backend, Old, rig.storage(rig, []))
+  let #(_, before, _) = start(rig, backend, Old, rig.storage(rig, fn(_) { [] }))
   send(before, "c1", 1)
   send(before, "c2", 2)
   // In flight, in the old format; nothing is drained.
@@ -266,7 +266,7 @@ pub fn lines_in_an_old_format_are_applied_by_a_codec_that_reads_it_test() {
   // The system starts again whose codecs read both formats and write the
   // new one.
   let #(after, sender, receiver) =
-    start(rig, backend, Both, rig.storage(rig, []))
+    start(rig, backend, Both, rig.storage(rig, fn(_) { [] }))
   send(sender, "c3", 3)
   assert bodies(rig, backend)
     == ["add 1", "sent 1", "add 2", "sent 2", "add:3;2", "sent:3;2"]
@@ -280,8 +280,10 @@ pub fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it_te
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let #(new, sender, can_read) = start(rig, backend, Both, rig.storage(rig, []))
-  let #(old, _, cannot_read) = start(rig, backend, Old, rig.storage(rig, []))
+  let #(new, sender, can_read) =
+    start(rig, backend, Both, rig.storage(rig, fn(_) { [] }))
+  let #(old, _, cannot_read) =
+    start(rig, backend, Old, rig.storage(rig, fn(_) { [] }))
   send(sender, "c1", 1)
   let tell =
     Deliver(
@@ -336,7 +338,7 @@ fn receiver_written(rig: Rig, backend: Backend) -> memory.Snapshot {
 pub fn a_command_sent_again_under_a_new_format_answers_from_its_record_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let kept = rig.storage(rig, [])
+  let kept = rig.storage(rig, fn(_) { [] })
   let #(_, _, before) = start(rig, backend, Old, kept)
   assert tell(before, "c1", Add(1)) == canton.Applied(Nil)
   let #(_, _, after) = start(rig, backend, Both, kept)
@@ -352,7 +354,7 @@ pub fn a_command_sent_again_under_a_new_format_answers_from_its_record_test() {
 pub fn a_record_the_codec_cannot_read_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let kept = rig.storage(rig, [])
+  let kept = rig.storage(rig, fn(_) { [] })
   let #(_, _, new) = start(rig, backend, Both, kept)
   assert tell(new, "c1", Add(1)) == canton.Applied(Nil)
   let written = receiver_written(rig, backend)
@@ -369,7 +371,7 @@ pub fn a_timer_armed_in_an_old_format_is_disarmed_by_its_value_test() {
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let kept = rig.storage(rig, [])
+  let kept = rig.storage(rig, fn(_) { [] })
   let #(_, _, before) = start(rig, backend, Old, kept)
   assert tell(before, "c1", Arm(1)) == canton.Applied(Nil)
   let #(after, _, receiver) = start(rig, backend, Both, kept)
@@ -385,7 +387,7 @@ pub fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer_test() {
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let kept = rig.storage(rig, [])
+  let kept = rig.storage(rig, fn(_) { [] })
   let #(_, _, before) = start(rig, backend, Old, kept)
   assert tell(before, "c1", Arm(1)) == canton.Applied(Nil)
   let #(after, _, receiver) = start(rig, backend, Both, kept)
@@ -405,7 +407,7 @@ pub fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer_test() {
 pub fn a_timer_the_codec_cannot_read_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: t0()))
-  let kept = rig.storage(rig, [])
+  let kept = rig.storage(rig, fn(_) { [] })
   let #(_, _, new) = start(rig, backend, Both, kept)
   assert tell(new, "c1", Arm(1)) == canton.Applied(Nil)
   let written = receiver_written(rig, backend)
@@ -471,7 +473,7 @@ pub fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline_
   use rig <- rig.each()
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let kept = rig.storage(rig, workflow.Run(Nil, workflow.Resting))
+  let kept = rig.storage(rig, fn(_) { workflow.Run(Nil, workflow.Resting) })
   let #(_, before) = waiting(backend, Old, kept)
   assert system.send(before, contract.id("c1"), origin.a_test(), Arm(1))
     == canton.Owed

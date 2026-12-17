@@ -60,15 +60,26 @@ fn world() -> World {
   let mailed = process.new_subject()
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", memory.storage(tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      memory.storage(fn(_) { tabs.initial() }),
+    ))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", memory.storage(counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        memory.storage(fn(_) { counter.initial() }),
+      ),
     )
-  let #(plan, _) = system.add(plan, ledger.definition(memory.storage([])))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(memory.storage(fn(_) { [] })))
   let #(plan, notices) =
-    system.add(plan, notices.definition(memory.storage(notices.initial())))
+    system.add(
+      plan,
+      notices.definition(memory.storage(fn(_) { notices.initial() })),
+    )
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       process.send(mailed, text)

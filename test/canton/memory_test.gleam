@@ -4,6 +4,7 @@
 import canton/backend.{Commit, Decided, Line, Rollback, WasApplied}
 import canton/contract
 import canton/memory
+import canton/storage
 import gleam/dynamic
 import gleam/option.{None}
 import gleam/time/duration
@@ -76,3 +77,18 @@ pub fn a_stopped_backend_is_a_store_that_is_down_test() {
   // Stopping it again does nothing more.
   assert memory.stop(backend) == Ok(Nil)
 }
+
+pub fn a_memory_storage_starts_each_partition_as_its_initial_names_it_test() {
+  let backend = memory.backend(memory.clock(at: start()))
+  let kept =
+    memory.storage(fn(partition) { contract.partition_text(partition) })
+  let assert Ok(#(loaded, _)) =
+    backend.query(tabs(), t1(), fn(native) {
+      let turn = backend.storage_turn(on: backend, partition: t1(), native:)
+      as_dynamic(kept.load(turn, storage.Whole))
+    })
+  assert loaded == as_dynamic(Ok("t1"))
+}
+
+@external(erlang, "gleam_stdlib", "identity")
+fn as_dynamic(value: a) -> dynamic.Dynamic

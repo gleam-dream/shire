@@ -98,10 +98,14 @@ pub fn world(
 ) -> World {
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, split_handle) =
-    system.add(plan, split(rig.storage(rig, []), from, crashing))
+    system.add(plan, split(rig.storage(rig, fn(_) { [] }), from, crashing))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, tabs_handle)
   let assert Ok(split) = system.get(started, split_handle)
@@ -171,14 +175,18 @@ pub fn a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing_
   use rig <- rig.each()
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, twice_handle) =
     system.add(
       plan,
       canton.context(
         named: contract.name("twice"),
-        storage: rig.storage(rig, 0),
+        storage: rig.storage(rig, fn(_) { 0 }),
         evolve: fn(sum, amount) { sum + amount },
       )
         |> canton.hears(
@@ -258,14 +266,18 @@ fn edge_world(
 ) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, handle) =
     system.add(
       plan,
       canton.context(
         named: contract.name(name),
-        storage: rig.storage(rig, []),
+        storage: rig.storage(rig, fn(_) { [] }),
         evolve: fn(kept, amount) { list.append(kept, [amount]) },
       )
         |> canton.hears(

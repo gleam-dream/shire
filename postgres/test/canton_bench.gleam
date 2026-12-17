@@ -8,6 +8,7 @@
 
 import canton.{Accept, Applied, Reaction}
 import canton/contract.{Codec, DecodeError}
+import canton/storage
 import canton/system
 import canton_postgres as postgres
 import conformance/support/clerk
@@ -101,10 +102,11 @@ fn call_trips(pool) -> Nil {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      notices.definition(postgres.document(
-        codec: codecs.term(),
-        initial: notices.initial(),
-      )),
+      notices.definition(
+        storage.document(codec: codecs.term(), initial: fn(_) {
+          notices.initial()
+        }),
+      ),
     )
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_id, text) {
@@ -159,18 +161,18 @@ fn owed_trips(pool) -> Nil {
   let #(plan, desk_handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      desk.definition(postgres.document(
-        codec: codecs.term(),
-        initial: desk.initial(),
-      )),
+      desk.definition(
+        storage.document(codec: codecs.term(), initial: fn(_) { desk.initial() }),
+      ),
     )
   let #(plan, clerk_handle) =
     system.add(
       plan,
-      clerk.definition(postgres.document(
-        codec: codecs.term(),
-        initial: clerk.initial(),
-      )),
+      clerk.definition(
+        storage.document(codec: codecs.term(), initial: fn(_) {
+          clerk.initial()
+        }),
+      ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(desks) = system.get(started, desk_handle)
@@ -250,7 +252,7 @@ fn counter(pool, schema, arms: Bool) {
   let definition =
     canton.context(
       named: contract.name("count"),
-      storage: postgres.document(codec: codecs.term(), initial: 0),
+      storage: storage.document(codec: codecs.term(), initial: fn(_) { 0 }),
       evolve: fn(n, by) { n + by },
     )
     |> canton.accepts(inbox, decide: fn(_, at, p) {

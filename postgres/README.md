@@ -24,7 +24,8 @@ let assert Ok(backend) =
 let assert Ok(running) = system.start(plan, on: backend)
 ```
 
-A context keeps its state with `postgres.document(codec:, initial:)`, or with
+A context keeps its state with `storage.document(codec:, initial:)`, on any
+backend, or with
 an author's own SQL storage through `postgres.connection(turn)`. An application
 with a migration tool applies `postgres.migrations(schema)` instead of
 `install`.

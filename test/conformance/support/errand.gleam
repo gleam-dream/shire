@@ -88,8 +88,8 @@ fn errand_fire(
   }
 }
 
-pub fn errand_initial() -> Run(Errand, ErrandTimer) {
-  workflow.resting(Idle)
+pub fn errand_initial() -> fn(contract.Partition) -> Run(Errand, ErrandTimer) {
+  workflow.resting(fn(_) { Idle })
 }
 
 /// An errand's answer: where it stands.
@@ -194,8 +194,8 @@ fn trip_fire(
   }
 }
 
-pub fn trip_initial() -> Run(Trip, TripTimer) {
-  workflow.resting(Home)
+pub fn trip_initial() -> fn(contract.Partition) -> Run(Trip, TripTimer) {
+  workflow.resting(fn(_) { Home })
 }
 
 /// A trip's answer: where it stands.

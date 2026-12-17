@@ -37,11 +37,18 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let #(plan, _) =
     system.add(
@@ -49,11 +56,11 @@ pub fn two_copies_see_the_same_work_and_each_line_applies_once_test() {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
   let #(plan, ledger_handle) =
-    system.add(plan, ledger.definition(rig.storage(rig, [])))
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(one, tabs_handle)
@@ -118,7 +125,7 @@ pub fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order_test() {
     rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(1_000_000)))
   let #(plan, handle) =
     system.plan(origins: origin.codec())
-    |> system.add(ledger.definition(rig.storage(rig, [])))
+    |> system.add(ledger.definition(rig.storage(rig, fn(_) { [] })))
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(ledger) = system.get(started, handle)
   let finished = process.new_subject()
@@ -267,12 +274,19 @@ pub fn two_copies_delivering_one_line_at_once_apply_it_once_test() {
     racing(rig.backend(rig, clock), "counter", turns, Some(reading), None)
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   let #(plan, counter_handle) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)
@@ -313,7 +327,9 @@ pub fn two_copies_performing_one_call_at_once_perform_it_once_test() {
   let performing = hold()
   let #(plan, notices_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(notices.definition(rig.storage(rig, notices.initial())))
+    |> system.add(
+      notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
+    )
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       let call = count_up(calls)
@@ -359,13 +375,20 @@ pub fn two_copies_trying_one_line_at_once_count_one_try_test() {
     )
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   // The counter's rules crash on 13, on every try.
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(one) = system.start(plan, on: backend)
   let assert Ok(two) = system.start(plan, on: backend)

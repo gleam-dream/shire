@@ -1,0 +1,14 @@
+error: Type mismatch
+   ┌─ docs/negative/storage_of_commands_not_accepted.gleam:20:37
+   │
+20 │   system.add(system.plan(origins:), accounts)
+   │                                     ^^^^^^^^
+
+Expected type:
+
+    canton.Definition(account.Account, account.Change, account.Command, a, Nil, Nil, canton.Declared(account.Command, a))
+
+Found type:
+
+    canton.Definition(account.Account, account.Change, account.Command, a, Nil, Nil, canton.Declared(canton.NoCommand, canton.NoTimer))
+

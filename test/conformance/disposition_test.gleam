@@ -70,11 +70,18 @@ type Plan {
 fn plan(rig: Rig) -> Plan {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let #(plan, gate) =
     system.add(
@@ -83,7 +90,7 @@ fn plan(rig: Rig) -> Plan {
         "gate",
         "tabs",
         "counter",
-        rig.storage(rig, gate.initial()),
+        rig.storage(rig, fn(_) { gate.initial() }),
       ),
     )
   let #(plan, picky) =
@@ -92,10 +99,11 @@ fn plan(rig: Rig) -> Plan {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   Plan(plan, tabs, counter, gate, picky)
 }
 

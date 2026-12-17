@@ -51,7 +51,9 @@ fn world_with(
   let clock = memory.clock(at: t0())
   let #(plan, handle) =
     system.plan(origins: origin.codec())
-    |> system.add(desk.definition(storage(rig.storage(rig, desk.initial()))))
+    |> system.add(
+      desk.definition(storage(rig.storage(rig, fn(_) { desk.initial() }))),
+    )
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
   let assert Ok(ctx) = system.get(started, handle)
   World(started, clock, ctx)
@@ -198,9 +200,12 @@ pub fn a_told_command_owed_is_applied_and_owes_nobody_test() {
   let clock = memory.clock(at: t0())
   let #(plan, desk_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(desk.definition(rig.storage(rig, desk.initial())))
+    |> system.add(desk.definition(rig.storage(rig, fn(_) { desk.initial() })))
   let #(plan, clerk_handle) =
-    system.add(plan, clerk.definition(rig.storage(rig, clerk.initial())))
+    system.add(
+      plan,
+      clerk.definition(rig.storage(rig, fn(_) { clerk.initial() })),
+    )
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
   let assert Ok(desk_ctx) = system.get(started, desk_handle)
   let assert Ok(clerk_ctx) = system.get(started, clerk_handle)

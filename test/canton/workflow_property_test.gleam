@@ -7,6 +7,7 @@
 //// the rules moved to.
 
 import canton.{type Effect, Accept, Reaction, Refuse}
+import canton/contract
 import canton/internal/effect
 import canton/workflow.{type Next, type Run, Rest, Resting, Wait, Waiting}
 import conformance/support/random.{type Random, Random, next}
@@ -259,9 +260,8 @@ fn after(run: Run(State, Timer), next: Next(State, Timer)) {
 
 pub fn the_timers_armed_are_always_the_runs_deadlines_test() {
   list.each(random.numbers(1, seeds), fn(seed) {
-    check(Random(seed), length, workflow.resting(State(0, [])), #(
-      dict.new(),
-      set.new(),
-    ))
+    let fresh =
+      workflow.resting(fn(_) { State(0, []) })(contract.partition("p"))
+    check(Random(seed), length, fresh, #(dict.new(), set.new()))
   })
 }

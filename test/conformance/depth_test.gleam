@@ -49,7 +49,7 @@ fn player(
 ) -> canton.Defined(List(Int), Int, Stroke, Int, Nil, Nil) {
   canton.context(
     named: contract.name(name),
-    storage: rig.storage(rig, []),
+    storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(taken, stroke) { list.append(taken, [stroke]) },
   )
   |> canton.accepts(court(name), decide: fn(_, at, stroke) {
@@ -179,11 +179,12 @@ pub fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begi
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      tabs.hearing("tabs", rig.storage(rig, tabs.initial()), [
+      tabs.hearing("tabs", rig.storage(rig, fn(_) { tabs.initial() }), [
         "tabs",
       ]),
     )
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let options = Options(..system.defaults(), deepest: 3)
   let assert Ok(started) =
     system.start_with(plan, on: rig.backend(rig, clock), options:)
@@ -240,7 +241,7 @@ fn oracle(
 ) -> canton.Defined(List(Int), Int, Int, canton.NoTimer, Int, Nil) {
   canton.context(
     named: contract.name("oracle"),
-    storage: rig.storage(rig, []),
+    storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(asked, n) { list.append(asked, [n]) },
   )
   |> canton.accepts_answering(
@@ -274,7 +275,7 @@ fn courier(
 ) -> canton.Defined(List(Int), Int, Errand, canton.NoTimer, Nil, Nil) {
   canton.context(
     named: contract.name("courier"),
-    storage: rig.storage(rig, []),
+    storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(kept, n) { list.append(kept, [n]) },
   )
   |> canton.accepts(courier_inbox(), decide: fn(_, _, errand) {

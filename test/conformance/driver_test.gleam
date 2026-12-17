@@ -85,12 +85,19 @@ fn world(rig: Rig, change: fn(Backend) -> Backend) -> World {
   let clock = memory.clock(at: t0())
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(started) =
     system.start(plan, on: change(rig.backend(rig, clock)))
@@ -252,12 +259,19 @@ pub fn a_named_driver_is_nudged_by_whoever_sends_test() {
   let clock = memory.clock(at: t0())
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   let #(plan, counter) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
   let world =
@@ -303,12 +317,19 @@ fn world_plan(
 ) {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   #(plan, tabs)
 }

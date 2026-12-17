@@ -1,10 +1,14 @@
-//// Storage: how a context keeps a partition's state, in the backend's
-//// own store (in tables of its own, on a database) or as values
-//// (`canton/memory.storage`). The library opens
-//// a `Turn` around every load and save; storage never opens one itself.
+//// Storage: how a context keeps a partition's state: as one document of
+//// text on any backend (`document`), in the backend's own store (in
+//// tables of its own, on a database) or as values
+//// (`canton/memory.storage`); or, for a context that keeps no state, by
+//// writing each turn's changes (`writes`). The library opens a `Turn`
+//// around every load and save; storage never opens one itself.
 
-import canton/contract.{type Partition}
+import canton/contract.{type Codec, type Partition}
 import gleam/dynamic.{type Dynamic}
+import gleam/option.{type Option, None, Some}
+import gleam/result
 
 /// A context's load and save.
 ///
@@ -36,11 +40,71 @@ pub type Need(command) {
   Whole
 }
 
-/// One turn of one partition: its partition and the backend's handle on
-/// it (on a database, its transaction). Opaque; only the library opens one,
-/// always under the partition's lock when it may write.
+/// The `runs_on` of a storage that runs on any backend: a `document`, or
+/// a `writes` that needs nothing of a backend of its own.
+pub const any_backend = "any"
+
+/// One turn of one partition: its partition, the backend's handle on it
+/// (on a database, its transaction) and the partition's document there.
+/// Opaque; only the library opens one, always under the partition's lock
+/// when it may write.
 pub opaque type Turn {
-  Turn(partition: Partition, native: Dynamic)
+  Turn(partition: Partition, native: Dynamic, document: Document)
+}
+
+/// A partition's one document, as a backend keeps it for a turn or a
+/// query: the text last written, if any; whether it may be written (a
+/// query's may not); and the writing of a new one, which commits with the
+/// turn. What a backend gives for each turn (`backend.Backend.document`).
+pub type Document {
+  Document(
+    read: fn() -> Result(Option(String), LoadError),
+    writable: Bool,
+    write: fn(String) -> Result(Nil, SaveError),
+  )
+}
+
+/// A storage that keeps a partition's whole state as one document, the
+/// text `codec` writes, on whichever backend the system starts on: `save`
+/// writes the state the turn's changes lead to, and a turn that changes
+/// nothing writes nothing. A partition with no document is in the state
+/// `initial` names for it.
+pub fn document(
+  codec codec: Codec(state),
+  initial initial: fn(Partition) -> state,
+) -> Storage(state, command, change) {
+  Storage(
+    runs_on: any_backend,
+    load: fn(turn, _need) {
+      use found <- result.try(turn.document.read())
+      case found {
+        None -> Ok(initial(turn.partition))
+        Some(text) ->
+          codec.decode(text)
+          |> result.map_error(fn(error) { Unreadable(error.reason) })
+      }
+    },
+    save: fn(turn, changed: Changed(state, change)) {
+      case turn.document.writable, changed.changes {
+        False, _ -> Error(SaveFailed("a query cannot save"))
+        True, [] -> Ok(Nil)
+        True, _ -> turn.document.write(codec.encode(changed.after))
+      }
+    },
+  )
+}
+
+/// The storage of a context that keeps no state (with `canton.keeps_nothing`
+/// for its `evolve`): nothing is loaded, and each turn's changes are
+/// written by `write`, in the turn. It runs on the kind of backend
+/// `runs_on` names, whose turns `write` can write in.
+pub fn writes(
+  runs_on runs_on: String,
+  write write: fn(Turn, List(change)) -> Result(Nil, SaveError),
+) -> Storage(Nil, command, change) {
+  Storage(runs_on:, load: fn(_turn, _need) { Ok(Nil) }, save: fn(turn, changed) {
+    write(turn, changed.changes)
+  })
 }
 
 /// The partition this turn is of: every load and save of the turn reads
@@ -51,10 +115,14 @@ pub fn partition(turn: Turn) -> Partition {
 
 /// Internal: a turn of `partition`, holding the backend's own handle
 /// `native`, which says whether it may write: a save in a query's must
-/// fail.
+/// fail; and the partition's `document` there.
 @internal
-pub fn open(partition partition: Partition, native native: Dynamic) -> Turn {
-  Turn(partition:, native:)
+pub fn open(
+  partition partition: Partition,
+  native native: Dynamic,
+  document document: Document,
+) -> Turn {
+  Turn(partition:, native:, document:)
 }
 
 /// Internal: the backend's own handle on this turn.

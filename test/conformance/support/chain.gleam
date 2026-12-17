@@ -122,5 +122,5 @@ pub fn c(storage: Storage(State, Link, Change)) {
 
 /// A memory storage for any of the three: only its `evolve` is used.
 pub fn storage(rig: Rig) -> Storage(State, Link, Change) {
-  rig.storage(rig, initial())
+  rig.storage(rig, fn(_) { initial() })
 }

@@ -77,14 +77,14 @@ fn loads_too_little(
 pub fn the_rigs_own_storage_conforms_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, clock())
-  let storage = rig.storage(rig, tabs.initial())
+  let storage = rig.storage(rig, fn(_) { tabs.initial() })
   assert conforms(storage, backend, "tabs") == Ok(Nil)
 }
 
 pub fn a_storage_that_forgets_a_change_is_caught_where_it_forgets_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, clock())
-  let storage = forgets_closing(rig.storage(rig, tabs.initial()))
+  let storage = forgets_closing(rig.storage(rig, fn(_) { tabs.initial() }))
   assert conforms(storage, backend, "tabs")
     == Error(StateDiffers(
       after: 4,
@@ -96,7 +96,7 @@ pub fn a_storage_that_forgets_a_change_is_caught_where_it_forgets_test() {
 pub fn a_storage_that_loads_too_little_for_a_command_is_caught_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, clock())
-  let storage = loads_too_little(rig.storage(rig, tabs.initial()))
+  let storage = loads_too_little(rig.storage(rig, fn(_) { tabs.initial() }))
   let assert Error(DecidesOtherwise(
     at: 2,
     command: tabs.Add("t1", 5),

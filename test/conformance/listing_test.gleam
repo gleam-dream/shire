@@ -27,11 +27,18 @@ fn down(rig: Rig) -> system.System(Origin) {
 fn start(rig: Rig, backend: Backend) -> system.System(Origin) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
   let #(plan, _) =
     system.add(
       plan,
-      counter.definition("counter", "tabs", rig.storage(rig, counter.initial())),
+      counter.definition(
+        "counter",
+        "tabs",
+        rig.storage(rig, fn(_) { counter.initial() }),
+      ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
   started

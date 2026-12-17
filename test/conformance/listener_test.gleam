@@ -45,9 +45,13 @@ pub fn a_listener_hears_and_is_read_test() {
   use rig <- rig.each()
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
-  let #(plan, sums) = system.add(plan, summing(rig.storage(rig, 0)))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
+  let #(plan, sums) = system.add(plan, summing(rig.storage(rig, fn(_) { 0 })))
   assert system.edges(plan)
     == [
       Edge(
@@ -78,8 +82,11 @@ pub fn a_tell_of_an_inbox_with_a_listeners_name_is_of_no_inbox_test() {
   use rig <- rig.each()
   let #(plan, tabs_handle) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, summing(rig.storage(rig, 0)))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) = system.add(plan, summing(rig.storage(rig, fn(_) { 0 })))
   let assert Ok(started) =
     system.start(
       plan,

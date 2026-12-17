@@ -32,15 +32,19 @@ fn run(
 ) -> #(List(canton.Answer(Nil, tabs.Refusal)), List(Int)) {
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, picky) =
     system.add(
       plan,
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
   let assert Ok(started) =

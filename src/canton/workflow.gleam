@@ -10,8 +10,12 @@
 //// storage starts each partition `resting`:
 ////
 //// ```gleam
-//// canton.context(named:, storage: memory.storage(workflow.resting(New)),
-////   evolve: workflow.evolve)
+//// canton.context(
+////   named:,
+////   storage: storage.document(codec: workflow.run_codec(states(), timers()),
+////     initial: workflow.resting(fn(_partition) { New })),
+////   evolve: workflow.evolve,
+//// )
 //// |> canton.accepts(inbox(), decide: workflow.deciding(decide))
 //// |> canton.hears([...], react: workflow.reacting(react))
 //// |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
@@ -67,7 +71,9 @@ import canton.{
   type Decision, type Effect, type Reaction, Accept, Owe, Reaction, Refuse,
   SetAside,
 }
-import canton/contract.{type Codec, type DecodeError, Codec, DecodeError}
+import canton/contract.{
+  type Codec, type DecodeError, type Partition, Codec, DecodeError,
+}
 import canton/internal/effect
 import canton/system.{type Context, type Invariant}
 import gleam/bit_array
@@ -162,10 +168,12 @@ pub type Defined(state, command, timer, answer, refusal) =
     refusal,
   )
 
-/// The run of a partition that holds nothing: `initial`, resting. What a
-/// workflow's storage is given.
-pub fn resting(initial: state) -> Run(state, timer) {
-  Run(initial, Resting)
+/// The run of a partition that holds nothing: the state `initial` names
+/// for the partition, resting. What a workflow's storage is given.
+pub fn resting(
+  initial: fn(Partition) -> state,
+) -> fn(Partition) -> Run(state, timer) {
+  fn(partition) { Run(initial(partition), Resting) }
 }
 
 /// A workflow's `decide`, for `canton.accepts`: from a state, the time and

@@ -4,7 +4,7 @@
 import canton/backend.{
   type Ending, type Reading, type Session, Arm, Armed, Commit, Decided, Disarm,
   Disarmed, Fired, Line, Reading, Rollback, Spend, Tell, Timer, TurnCrashed,
-  WasApplied, WasRefused,
+  WasApplied, WasRefused, storage_turn,
 }
 import canton/contract
 import canton/internal/turn
@@ -325,10 +325,11 @@ pub fn arming_a_signal_again_replaces_it_and_disarming_marks_it_test() {
 pub fn a_rolled_back_turn_writes_nothing_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial())
+  let store = rig.storage(rig, fn(_) { holds.initial() })
   let assert Ok(_) =
     run(backend, fn(session) {
-      let turn = backend.storage_turn(t1(), session.native)
+      let turn =
+        storage_turn(on: backend, partition: t1(), native: session.native)
       let assert Ok(Nil) =
         store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       Rollback
@@ -342,10 +343,11 @@ pub fn a_rolled_back_turn_writes_nothing_test() {
 pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial())
+  let store = rig.storage(rig, fn(_) { holds.initial() })
   let assert Error(TurnCrashed(_)) =
     run(backend, fn(session) {
-      let turn = backend.storage_turn(t1(), session.native)
+      let turn =
+        storage_turn(on: backend, partition: t1(), native: session.native)
       let assert Ok(Nil) =
         store.save(turn, changed(holds.initial(), [holds.LimitSet(50)]))
       panic as "a defect"
@@ -367,10 +369,11 @@ pub fn a_turn_that_crashes_writes_nothing_and_lets_the_partition_go_test() {
 pub fn the_memory_storage_keeps_states_as_values_test() {
   use rig <- rig.each()
   let backend = rig.backend(rig, memory.clock(at: start()))
-  let store = rig.storage(rig, holds.initial())
+  let store = rig.storage(rig, fn(_) { holds.initial() })
   let assert Ok(_) =
     run(backend, fn(session) {
-      let turn = backend.storage_turn(t1(), session.native)
+      let turn =
+        storage_turn(on: backend, partition: t1(), native: session.native)
       let assert Ok(loaded) = store.load(turn, For(holds.SetLimit("t1", 70)))
       assert loaded == holds.initial()
       let assert Ok(Nil) =
@@ -408,7 +411,7 @@ fn querying(
 ) -> a {
   let assert Ok(done) =
     backend.query(tabs(), partition, fn(native) {
-      dynamic_of(read(backend.storage_turn(partition, native)))
+      dynamic_of(read(storage_turn(on: backend, partition:, native:)))
     })
   as_is(done.0)
 }

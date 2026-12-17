@@ -25,6 +25,7 @@ import canton/backend
 import canton/contract.{type Name}
 import canton/driver
 import canton/memory
+import canton/storage
 import canton/system.{type System}
 import canton/work
 import canton_postgres as postgres
@@ -495,7 +496,7 @@ fn listener(name: String, store) {
 }
 
 fn document() {
-  postgres.document(codec: codecs.term(), initial: 0)
+  storage.document(codec: codecs.term(), initial: fn(_) { 0 })
 }
 
 /// A system of the source and `listeners` listeners, each context in a

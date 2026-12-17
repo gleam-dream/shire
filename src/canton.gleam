@@ -432,6 +432,26 @@ pub fn timers(
   )
 }
 
+/// The `decide` of rules that need neither the time nor any effect: the
+/// changes a command makes, or its refusal. Accepted, it is answered in
+/// its turn.
+pub fn plain(
+  decide: fn(state, command) -> Result(List(change), refusal),
+) -> fn(state, Timestamp, command) -> Decision(change, timer, refusal) {
+  fn(state, _at, command) {
+    case decide(state, command) {
+      Ok(changes) -> Accept(changes, [])
+      Error(refusal) -> Refuse(refusal)
+    }
+  }
+}
+
+/// The `evolve` of a context that keeps no state: its storage
+/// (`storage.writes`) writes each turn's changes as they come.
+pub fn keeps_nothing(_state: Nil, _change: change) -> Nil {
+  Nil
+}
+
 /// Internal: a definition's name.
 @internal
 pub fn definition_name(

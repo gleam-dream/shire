@@ -68,12 +68,15 @@ pub fn backend(rig: Rig, clock: memory.Clock) -> Backend {
   }
 }
 
-/// A storage of the rig that keeps any state, from `initial`: values on
-/// memory, a document on Postgres.
-pub fn storage(rig: Rig, initial: state) -> Storage(state, command, change) {
+/// A storage of the rig that keeps any state, from the state `initial`
+/// names for each partition: values on memory, a document on Postgres.
+pub fn storage(
+  rig: Rig,
+  initial: fn(Partition) -> state,
+) -> Storage(state, command, change) {
   case rig {
     Memory -> memory.storage(initial)
-    Postgres -> postgres.document(codec: codecs.term(), initial:)
+    Postgres -> storage.document(codec: codecs.term(), initial:)
   }
 }
 
@@ -259,6 +262,7 @@ pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
     native: identity(Lazy(table, clock)),
     kind: postgres.kind,
     now: clock,
+    document: fn(native) { now().document(native) },
     installation: fn(name) {
       ensure(name)
       now().installation(name)

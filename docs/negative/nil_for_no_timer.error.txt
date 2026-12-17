@@ -1,0 +1,14 @@
+error: Type mismatch
+   ┌─ docs/negative/nil_for_no_timer.gleam:28:37
+   │
+28 │   system.add(system.plan(origins:), accounts)
+   │                                     ^^^^^^^^
+
+Expected type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, canton.Declared(account.Command, Nil))
+
+Found type:
+
+    canton.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, canton.Declared(account.Command, canton.NoTimer))
+

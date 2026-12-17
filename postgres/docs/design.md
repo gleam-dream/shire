@@ -24,8 +24,9 @@ promises; this one says how this backend keeps it.
 - `migrations(schema)` and `install(pool, schema)`: the tables as migration
   text an application applies with its own tool, and their install for
   tests. A start refuses tables that are missing or at another version.
-- `document(codec:, initial:)`: a storage that keeps a partition's whole
-  state as one row, written with the codec in the turn's own transaction.
+- The port's `document`: a partition's one document of canton's
+  `storage.document`, as one row of `canton_documents`, read and written
+  in the turn's own transaction; a query's cannot be written.
 - `connection(turn)`: the connection an author's own SQL storage loads and
   saves with: in a turn, the turn's transaction; in a query, the context's
   pool, read only.
@@ -38,7 +39,7 @@ context lives in that schema, in tables named `canton_*`: its version, one
 row per partition (its lock, and how many lines and turns it wrote), each
 turn's record, each line, the timers, its places in what it reads, its
 outside calls, the answers it owes, its scan marks, its edges' starts, the
-tracks of its work, and the states a `document` storage keeps.
+tracks of its work, and the states a `storage.document` keeps.
 
 A reader's place in a source partition, its scan marks, and the tracks of
 its work live in the reader's schema: a delivery's turn commits in the
@@ -144,7 +145,7 @@ another context's:
 - `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`, `canton_timers`,
   `canton_places`, `canton_calls`, `canton_owed`, `canton_marks` and
   `canton_tracks`, and on `canton_documents` when the context keeps its
-  states with `document`;
+  states with `storage.document`;
 - `SELECT` and `INSERT` on `canton_edges`.
 
 The process that runs a reader holds the source's store too, with the

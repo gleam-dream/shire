@@ -192,7 +192,7 @@ pub fn plan_issuing(
     system.add(
       plan,
       numbers.definition(switch.wrap(
-        rig.storage(rig, numbers.initial()),
+        rig.storage(rig, fn(_) { numbers.initial() }),
         tag,
         "numbers",
       )),
@@ -202,7 +202,7 @@ pub fn plan_issuing(
       plan,
       credit.definition(
         hold_for,
-        switch.wrap(rig.storage(rig, credit.initial()), tag, "credit"),
+        switch.wrap(rig.storage(rig, fn(_) { credit.initial() }), tag, "credit"),
       ),
     )
   let #(plan, payment) =
@@ -210,14 +210,18 @@ pub fn plan_issuing(
       plan,
       payment.definition(
         hold_for,
-        switch.wrap(rig.storage(rig, payment.initial()), tag, "payment"),
+        switch.wrap(
+          rig.storage(rig, fn(_) { payment.initial() }),
+          tag,
+          "payment",
+        ),
       ),
     )
   let #(plan, ledger) =
     system.add(
       plan,
       ledger.definition(switch.wrap(
-        rig.storage(rig, ledger.initial()),
+        rig.storage(rig, fn(_) { ledger.initial() }),
         tag,
         "ledger",
       )),
@@ -263,7 +267,7 @@ pub fn add_points(
     system.add(
       plan,
       points.definition(switch.wrap(
-        rig.storage(rig, points.initial()),
+        rig.storage(rig, fn(_) { points.initial() }),
         tag,
         "points",
       )),

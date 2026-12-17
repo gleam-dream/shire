@@ -85,8 +85,11 @@ fn world(rig: Rig) -> World {
   let backend = rig.backend(rig, clock)
   let #(plan, tabs) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let counted = rig.storage(rig, counter.initial())
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let counted = rig.storage(rig, fn(_) { counter.initial() })
   let unreadable_bad =
     storage.Storage(..counted, load: fn(turn, need) {
       case contract.partition_text(storage.partition(turn)) {
@@ -102,16 +105,26 @@ fn world(rig: Rig) -> World {
       picky.definition(
         "picky",
         tabs.added("tabs"),
-        rig.storage(rig, picky.initial()),
+        rig.storage(rig, fn(_) { picky.initial() }),
       ),
     )
-  let #(plan, _) = system.add(plan, ledger.definition(rig.storage(rig, [])))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
   let #(plan, orders) =
-    system.add(plan, orders.definition(rig.storage(rig, orders.initial())))
+    system.add(
+      plan,
+      orders.definition(rig.storage(rig, fn(_) { orders.initial() })),
+    )
   let #(plan, holds) =
-    system.add(plan, holds.definition(rig.storage(rig, holds.initial())))
+    system.add(
+      plan,
+      holds.definition(rig.storage(rig, fn(_) { holds.initial() })),
+    )
   let #(plan, notices) =
-    system.add(plan, notices.definition(rig.storage(rig, notices.initial())))
+    system.add(
+      plan,
+      notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
+    )
   let plan =
     system.performs(plan, notices.mailer(), with: fn(_, text) {
       system.Finished(Ok("receipt:" <> text))
@@ -489,9 +502,12 @@ pub fn a_line_nobody_reads_is_found_test() {
   // without it.
   let #(plan, with_nowhere) =
     system.plan(origins: origin.codec())
-    |> system.add(tabs.definition("tabs", rig.storage(rig, tabs.initial())))
-  let plan = ledger.joins(plan, rig.storage(rig, []))
-  let plan = ledger.joins_as(plan, "nowhere", rig.storage(rig, []))
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
+  let plan = ledger.joins_as(plan, "nowhere", rig.storage(rig, fn(_) { [] }))
   let assert Ok(before) = system.start(plan, on: world.backend)
   let assert Ok(told) = system.get(before, with_nowhere)
   send(told, "c1", tabs.Copy("t1", "nowhere", "e"))

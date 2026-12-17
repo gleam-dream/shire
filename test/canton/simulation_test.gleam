@@ -96,13 +96,19 @@ pub fn check(name: String, build: fn(Backend) -> Scenario(Origin)) -> Nil {
 pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let #(plan, east) =
     system.plan(origins: origin.codec())
-    |> system.add(meter.definition("east", memory.storage(meter.initial())))
+    |> system.add(meter.definition(
+      "east",
+      memory.storage(fn(_) { meter.initial() }),
+    ))
   let #(plan, west) =
-    system.add(plan, meter.definition("west", memory.storage(meter.initial())))
+    system.add(
+      plan,
+      meter.definition("west", memory.storage(fn(_) { meter.initial() })),
+    )
   let #(plan, seen) =
     system.add(
       plan,
-      projection.definition(memory.storage(projection.initial())),
+      projection.definition(memory.storage(fn(_) { projection.initial() })),
     )
   let #(plan, fussy) =
     system.add(
@@ -110,10 +116,11 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
       picky.definition(
         "picky",
         meter.moved("east"),
-        memory.storage(picky.initial()),
+        memory.storage(fn(_) { picky.initial() }),
       ),
     )
-  let #(plan, book) = system.add(plan, ledger.definition(memory.storage([])))
+  let #(plan, book) =
+    system.add(plan, ledger.definition(memory.storage(fn(_) { [] })))
   let started = start(plan, store)
   let east = get(started, east)
   let west = get(started, west)
@@ -280,7 +287,10 @@ pub fn checkout_scenario(backend: Backend) {
     system.plan(origins: origin.codec())
     |> system.add(checkout.definition(memory.storage(checkout.initial())))
   let #(plan, held) =
-    system.add(plan, holds.definition(memory.storage(holds.initial())))
+    system.add(
+      plan,
+      holds.definition(memory.storage(fn(_) { holds.initial() })),
+    )
   let started = start(plan, backend)
   let out = get(started, out)
   let held = get(started, held)
@@ -531,10 +541,17 @@ pub fn a_chain_telling_back_a_bounded_number_of_times_test() {
 pub fn hot_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, north) =
     system.plan(origins: origin.codec())
-    |> system.add(meter.definition("north", memory.storage(meter.initial())))
+    |> system.add(meter.definition(
+      "north",
+      memory.storage(fn(_) { meter.initial() }),
+    ))
   let #(plan, south) =
-    system.add(plan, meter.definition("south", memory.storage(meter.initial())))
-  let #(plan, book) = system.add(plan, ledger.definition(memory.storage([])))
+    system.add(
+      plan,
+      meter.definition("south", memory.storage(fn(_) { meter.initial() })),
+    )
+  let #(plan, book) =
+    system.add(plan, ledger.definition(memory.storage(fn(_) { [] })))
   let started = start(plan, backend)
   let north = get(started, north)
   let south = get(started, south)
@@ -660,9 +677,12 @@ fn monotonic_microseconds() -> Int
 pub fn desk_build(backend: Backend) -> Scenario(Origin) {
   let #(plan, front) =
     system.plan(origins: origin.codec())
-    |> system.add(desk.definition(memory.storage(desk.initial())))
+    |> system.add(desk.definition(memory.storage(fn(_) { desk.initial() })))
   let #(plan, filer) =
-    system.add(plan, clerk.definition(memory.storage(clerk.initial())))
+    system.add(
+      plan,
+      clerk.definition(memory.storage(fn(_) { clerk.initial() })),
+    )
   let started = start(plan, backend)
   let front = get(started, front)
   let filer = get(started, filer)

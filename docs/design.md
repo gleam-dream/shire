@@ -276,21 +276,46 @@ pub type Storage(state, command, change) {
 pub type Changed(state, change) { Changed(before: state, changes: List(change), after: state) }
 pub type Need(command) { For(command)  Whole }
 pub opaque type Turn
+pub fn partition(turn: Turn) -> Partition
+
+/// A partition's whole state as one document, the text `codec` writes, on
+/// any backend; a partition with no document is in the state `initial`
+/// names for it.
+pub fn document(codec: Codec(state), initial: fn(Partition) -> state)
+  -> Storage(state, command, change)
+/// The storage of a context that keeps no state: each turn's changes
+/// written by `write`, nothing loaded.
+pub fn writes(runs_on: String, write: fn(Turn, List(change)) -> Result(Nil, SaveError))
+  -> Storage(Nil, command, change)
+/// The `runs_on` of a storage that runs on any backend.
+pub const any_backend = "any"
 ```
 
 A command's turn loads `For(command)`; a turn of something heard or of a
 timer, like a query, loads the whole partition (`Whole`).
 
 `load` of a partition that holds nothing returns the initial state: the
-storage owns it, and nothing else is given one. A storage holds no rules:
+storage owns it, and nothing else is given one. A state is born knowing
+its partition: every storage's initial state is a function of the
+partition (`fn(Partition) -> state`), so a state that names its own
+partition needs no command to learn it. A storage holds no rules:
 `save` is given the state the changes lead to, folded once with the
 context's own `evolve`, so no second set of rules can disagree with it.
-`canton/memory.storage(initial)` holds states as values in the memory
-backend, under the context's name and the partition; a database
-backend's storage keeps it in the context's tables (the Postgres package's
-`document(codec:, initial:)` as one row per partition). Either way the state is the backend's: a plan built again, with
-its storage made anew, reads what its contexts left there. A storage runs on one kind of backend (`runs_on`); a system on
-another kind does not start.
+`storage.document(codec:, initial:)` keeps a partition's whole state as
+one document of text, written with its codec, on whichever backend the
+system starts on: every backend keeps one document per partition through
+its port (`backend.Backend.document`), in the turn's own transaction, so
+the state always passes through its codec, on memory as on a database.
+A turn that changes nothing writes no document. `canton/memory.storage(initial)`
+holds states as values in the memory backend, under the context's name
+and the partition; a database backend's storages keep them in the
+context's tables, the author's own through the backend's connection.
+Either way the state is the backend's: a plan built again, with its
+storage made anew, reads what its contexts left there. A storage runs on
+one kind of backend (`runs_on`), or on any (`any_backend`); a system on
+another kind does not start. `storage.writes` is the storage of a context
+that keeps no state of its own, a projection that writes each turn's
+changes where they belong, with `canton.keeps_nothing` for its `evolve`.
 
 `canton/testing.storage_conforms(storage:, decide:, evolve:, initial:,
 commands:, on:, context:, partition:) -> Result(Nil, Mismatch)` checks an
@@ -335,6 +360,9 @@ pub fn hears(Definition(.., declared), hearings: List(Hearing(heard)),
 pub fn timers(Definition(.., Declared(c, NoTimer)), codec: Codec(timer),
   fire: fn(state, Timestamp, timer) -> Reaction(change, timer))
   -> Definition(.., Declared(c, timer))
+pub fn plain(decide: fn(state, command) -> Result(List(change), refusal))
+  -> fn(state, Timestamp, command) -> Decision(change, timer, refusal)
+pub fn keeps_nothing(state: Nil, change: change) -> Nil
 
 /// Where an edge starts reading its topic: from its first fact, or from
 /// the moment the edge is first started.
@@ -381,6 +409,12 @@ pub fn on_result(
 - **The name and the inbox.** A context is named once, by `context`. The
   inbox it accepts carries a name too; a system whose context's inbox
   carries another name does not start (`InboxOfAnotherName`).
+- **Helpers on the builder.** `canton.plain(decide)` lifts rules that
+  need neither the time nor any effect, `fn(state, command) ->
+Result(List(change), refusal)`, to a `decide`: accepted, a command is
+  answered in its turn. `canton.keeps_nothing` is the `evolve` of a
+  context that keeps no state (`storage.writes`). There is no second
+  entry point: a helper fills one argument of the builder.
 - **Several groups of hearings.** `hears` may be given several times,
   each group with its own type of what is heard and its own `react`. The
   groups together are one context's hearings: a topic, an inbox or an
@@ -937,8 +971,9 @@ pub type Moved(state, timer) { MovedToWait(state: state, until: Deadlines(timer)
 pub type Defined(state, command, timer, answer, refusal) =
   canton.Defined(Run(state, timer), Moved(state, timer), command, timer, answer, refusal)
 
-/// A run's state as its storage starts it: resting.
-pub fn resting(initial: state) -> Run(state, timer)
+/// A run as its storage starts it: the state `initial` names for the
+/// partition, resting.
+pub fn resting(initial: fn(Partition) -> state) -> fn(Partition) -> Run(state, timer)
 /// The builder's `evolve` of a workflow.
 pub fn evolve(run: Run(state, timer), moved: Moved(state, timer)) -> Run(state, timer)
 /// Lift a workflow's rule for commands to the builder's `decide`.
@@ -954,7 +989,12 @@ pub fn awake(of: Context(Run(state, timer), c, timer, a, r, o)) -> Invariant
 ```
 
 ```gleam
-canton.context(named:, storage: memory.storage(workflow.resting(new)), evolve: workflow.evolve)
+canton.context(
+  named:,
+  storage: storage.document(codec: workflow.run_codec(states(), timers()),
+    initial: workflow.resting(fn(_partition) { New })),
+  evolve: workflow.evolve,
+)
 |> canton.accepts(inbox, decide: workflow.deciding(decide))
 |> canton.hears(hearings, react: workflow.reacting(react))
 |> canton.timers(codec: timers(), fire: workflow.reacting(fire))
@@ -1016,6 +1056,17 @@ canton.context(named:, storage: memory.storage(workflow.resting(new)), evolve: w
 
 - `canton/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`,
   `stop`.
+- What the types refuse is kept as proofs: each file of
+  [negative/](negative/) is code that must not compile (a command sent to
+  a context that accepts nothing, a timer armed where none was declared
+  or of another type, an inbox or timers declared twice, a hearing
+  without its `react`, ...), beside the error the compiler gave for it.
+  `scripts/negative.sh` builds each alone against this package and fails
+  when one compiles or is refused otherwise.
+- The port's `document` gives, for the handle of a turn or a query, the
+  partition's one document: its text, if any, whether it may be written,
+  and its writing, in the turn's own transaction. Every backend implements
+  it, so `storage.document` runs on any.
 - Other backends are packages of their own, built on the public API alone:
   the port (`canton/backend`), a storage's turn (`backend.native_of`,
   `backend.storage_turn`) and ids kept by their keys
