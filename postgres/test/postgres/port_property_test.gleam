@@ -458,7 +458,7 @@ fn deliveries(run: Run) -> Run {
   run
 }
 
-/// The context's own timers and calls, surveyed and claimed, and some
+/// The machine's own timers and calls, surveyed and claimed, and some
 /// named outright.
 fn claim_own(run: Run) -> Run {
   let #(at_most, random) = next(run.random, 3)

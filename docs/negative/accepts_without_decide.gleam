@@ -1,11 +1,11 @@
-// A context that accepts commands without a decide.
+// A machine that accepts commands without a decide.
 import account
 import shire
 import shire/contract
 import shire/memory
 
 pub fn proof() {
-  shire.context(
+  shire.machine(
     named: contract.name("accounts"),
     storage: memory.storage(fn(_) { account.Account(0) }),
     evolve: account.evolve,

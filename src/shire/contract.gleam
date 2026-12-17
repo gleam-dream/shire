@@ -1,8 +1,8 @@
-//// A context's contract: the handles others use to talk to it. A contract
-//// lives in a package of its own per context, depended on by whoever talks
-//// to that context: the commands it accepts, what it answers and what it
+//// A machine's contract: the handles others use to talk to it. A contract
+//// lives in a package of its own per machine, depended on by whoever talks
+//// to that machine: the commands it accepts, what it answers and what it
 //// refuses with (`Inbox`), the facts it announces (`Topic`), and the
-//// outside systems a context calls (`Outside`). Each handle carries the
+//// outside systems a machine calls (`Outside`). Each handle carries the
 //// `Codec` its messages are written with.
 ////
 //// Functions marked internal read a handle for the library and its
@@ -15,17 +15,17 @@ import gleam/string
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 
-/// A context's name. Two handles of one context carry the same name.
+/// A machine's name. Two handles of one machine carry the same name.
 pub opaque type Name {
   Name(text: String)
 }
 
-/// A context's name, from its text.
+/// A machine's name, from its text.
 pub fn name(text: String) -> Name {
   Name(text)
 }
 
-/// The text of a context's name.
+/// The text of a machine's name.
 pub fn name_text(name: Name) -> String {
   name.text
 }
@@ -56,7 +56,7 @@ pub opaque type Id {
   /// A caller's id.
   Given(text: String)
   /// The id of the delivery of the `seq`th line of `partition` of `of` to
-  /// the context `reader`, in a turn of its partition `into`.
+  /// the machine `reader`, in a turn of its partition `into`.
   Delivery(
     reader: Name,
     of: Name,
@@ -194,7 +194,7 @@ pub fn call_id(
 }
 
 /// Internal: the call an id names, if it is the id of one: the line of
-/// the context that made it, `#(of, partition, seq)`.
+/// the machine that made it, `#(of, partition, seq)`.
 @internal
 pub fn call_of(id: Id) -> Result(#(Name, Partition, Int), Nil) {
   case id {
@@ -228,7 +228,7 @@ pub type DecodeError {
   DecodeError(reason: String)
 }
 
-/// What a context accepts, what it answers an accepted command with when it
+/// What a machine accepts, what it answers an accepted command with when it
 /// was asked, and what it refuses with. A command names its own partition
 /// through its inbox, so a caller cannot send it to the wrong partition;
 /// and an asker reads the answer and the refusal with the codecs the inbox
@@ -243,12 +243,12 @@ pub opaque type Inbox(command, answer, refusal) {
   )
 }
 
-/// The inbox of the context `of`: its commands are written with
+/// The inbox of the machine `of`: its commands are written with
 /// `commands` and belong to the partition `key` names. An inbox has one
 /// command type; its codec owns every format a command was ever written
 /// in, reading them all and writing the latest. It answers and refuses
 /// with nothing (`Nil`) until `answering` and `refusing` say how its
-/// answers and refusals are written: a context that only takes what it is
+/// answers and refusals are written: a machine that only takes what it is
 /// told writes no codec it never uses.
 pub fn inbox(
   of of: Name,
@@ -288,7 +288,7 @@ pub fn nothing() -> Codec(Nil) {
   })
 }
 
-/// Internal: the context an inbox belongs to.
+/// Internal: the machine an inbox belongs to.
 @internal
 pub fn inbox_name(inbox: Inbox(command, answer, refusal)) -> Name {
   inbox.of
@@ -338,8 +338,8 @@ pub type Reply(answer, refusal) {
   PassedOver(by: String, because: String)
 }
 
-/// A place in the order a context's lines were committed: where a read of
-/// one of its topics resumes. Positions of one context are ordered as its
+/// A place in the order a machine's lines were committed: where a read of
+/// one of its topics resumes. Positions of one machine are ordered as its
 /// lines were committed, the order every reader reads them in. Written as
 /// text to be kept (`position_text`).
 pub opaque type Position {
@@ -391,17 +391,17 @@ pub fn position_parts(position: Position) -> #(Int, String, Int) {
 
 /// A fact and its envelope: the partition whose turn announced it, the
 /// time of that turn by the backend's clock, and its position in its
-/// context's lines.
+/// machine's lines.
 pub type Envelope(fact) {
   Envelope(fact: fact, from: Partition, at: Timestamp, position: Position)
 }
 
-/// A kind of fact a context announces.
+/// A kind of fact a machine announces.
 pub opaque type Topic(fact) {
   Topic(of: Name, kind: String, codec: Codec(fact))
 }
 
-/// The facts of `kind` the context `of` announces, written with `codec`. A
+/// The facts of `kind` the machine `of` announces, written with `codec`. A
 /// topic has one fact type; its codec owns every format a fact was ever
 /// written in, reading them all and writing the latest. A fact's line is
 /// in the outbox of the partition whose turn announced it: that is the
@@ -414,7 +414,7 @@ pub fn topic(
   Topic(of:, kind:, codec:)
 }
 
-/// Internal: the context that announces a topic.
+/// Internal: the machine that announces a topic.
 @internal
 pub fn topic_name(topic: Topic(fact)) -> Name {
   topic.of
@@ -431,7 +431,7 @@ pub fn topic_codec(topic: Topic(fact)) -> Codec(fact) {
   topic.codec
 }
 
-/// A system outside the library that a context calls with an `input` and
+/// A system outside the library that a machine calls with an `input` and
 /// that gives back an `output`, or fails, certainly not having performed
 /// the call, for a reason of type `failure`; and how long one call of it
 /// may take.

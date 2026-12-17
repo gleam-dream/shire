@@ -1,4 +1,4 @@
-// A storage of a command type the context does not accept: a context that
+// A storage of a command type the machine does not accept: a machine that
 // accepts nothing has `NoCommand` for its commands.
 import account
 import shire
@@ -11,7 +11,7 @@ pub fn proof() {
   let kept: Storage(account.Account, account.Command, account.Change) =
     memory.storage(fn(_) { account.Account(0) })
   let accounts =
-    shire.context(
+    shire.machine(
       named: contract.name("accounts"),
       storage: kept,
       evolve: account.evolve,

@@ -3,7 +3,7 @@ version = "0.0.0"
 target = "erlang"
 gleam = ">= 1.18.0"
 licenses = ["Apache-2.0"]
-description = "The Postgres backend of shire: one transaction per turn under the partition row's lock, each context in a schema of its own."
+description = "The Postgres backend of shire: one transaction per turn under the partition row's lock, each machine in a schema of its own."
 repository = { type = "github", user = "gleam-dream", repo = "shire", path = "postgres" }
 
 [dependencies]

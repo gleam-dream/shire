@@ -1,4 +1,4 @@
-//// Delivering tells to the contexts they address: each context reads the
+//// Delivering tells to the machines they address: each machine reads the
 //// lines addressed to it, in each source partition's order, from its own
 //// place.
 
@@ -23,10 +23,10 @@ import shire_conformance/support/tabs
 /// The scenarios of this module, each a promise every backend keeps.
 pub fn scenarios() -> List(scenario.Scenario) {
   [
-    scenario.of(a_tell_reaches_the_context_it_addresses_once),
+    scenario.of(a_tell_reaches_the_machine_it_addresses_once),
     scenario.of(a_parked_tell_holds_back_only_its_own_reader),
     scenario.of(
-      a_tell_to_a_context_not_in_the_system_is_refused_in_the_senders_turn,
+      a_tell_to_a_machine_not_in_the_system_is_refused_in_the_senders_turn,
     ),
     scenario.of(a_tell_whose_reader_left_the_plan_is_unrouted_and_holds_nothing),
     scenario.of(a_tell_refused_is_not_recorded_and_its_retry_decides_again),
@@ -90,7 +90,7 @@ fn start_on(rig: Rig, backend: Backend, ledgers: List(String)) {
   #(started, tabs, entries)
 }
 
-fn a_tell_reaches_the_context_it_addresses_once(rig: Rig) {
+fn a_tell_reaches_the_machine_it_addresses_once(rig: Rig) {
   let #(started, tabs, entries) = start(rig, ["ledger"])
   assert system.send(tabs, contract.id("c1"), origin.a_test(), tabs.Open("t1"))
     == Applied(Nil)
@@ -144,7 +144,7 @@ fn a_parked_tell_holds_back_only_its_own_reader(rig: Rig) {
   assert read_by(started, "x") == []
 }
 
-fn a_tell_to_a_context_not_in_the_system_is_refused_in_the_senders_turn(
+fn a_tell_to_a_machine_not_in_the_system_is_refused_in_the_senders_turn(
   rig: Rig,
 ) {
   let #(started, tabs, entries) = start(rig, ["y"])
@@ -261,6 +261,6 @@ fn a_parked_refusal_reads_as_the_receivers_own_type(rig: Rig) {
   assert parked.work == to("x", "t1", 1)
   assert parked.why == work.Refused(ledger.Unwelcome)
   assert parked.tries == 1
-  // Only the work of the context given: y has none.
+  // Only the work of the machine given: y has none.
   assert system.parked_in(y) == Ok([])
 }

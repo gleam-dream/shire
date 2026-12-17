@@ -15,7 +15,7 @@ import gleam/time/timestamp
 import shire
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type System}
+import shire/system.{type Machine, type System}
 import shire/work.{type Work}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -59,8 +59,8 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Context(
+    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
+    counter: Machine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -68,7 +68,7 @@ type World {
       counter.Refusal,
       Origin,
     ),
-    gate: Context(
+    gate: Machine(
       gate.State,
       gate.Command,
       shire.NoTimer,
@@ -76,7 +76,7 @@ type World {
       gate.Refusal,
       Origin,
     ),
-    picky: Context(
+    picky: Machine(
       List(Int),
       picky.Command,
       shire.NoTimer,
@@ -84,7 +84,7 @@ type World {
       picky.Refusal,
       Origin,
     ),
-    ledger: Context(
+    ledger: Machine(
       List(String),
       String,
       shire.NoTimer,
@@ -92,7 +92,7 @@ type World {
       ledger.Refusal,
       Origin,
     ),
-    orders: Context(
+    orders: Machine(
       orders.State,
       orders.Command,
       orders.Timer,
@@ -100,7 +100,7 @@ type World {
       orders.Refusal,
       Origin,
     ),
-    holds: Context(
+    holds: Machine(
       holds.State,
       holds.Command,
       holds.Timer,
@@ -108,7 +108,7 @@ type World {
       holds.Refusal,
       Origin,
     ),
-    notices: Context(
+    notices: Machine(
       notices.State,
       notices.Command,
       shire.NoTimer,
@@ -345,7 +345,7 @@ fn drain(
   }
 }
 
-/// What every context holds at the end, the ledger's entries sorted, and
+/// What every machine holds at the end, the ledger's entries sorted, and
 /// what is parked.
 fn states(world: World) {
   let per_tab =

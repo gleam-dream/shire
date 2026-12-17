@@ -96,9 +96,9 @@ fn each_turn_delivery_and_parking_is_observed_as_it_happens(rig: Rig) {
   let sent =
     list.filter_map(seen, fn(event) {
       case event {
-        Sent(context:, partition:, answer:, ..) ->
+        Sent(machine:, partition:, answer:, ..) ->
           Ok(#(
-            contract.name_text(context),
+            contract.name_text(machine),
             contract.partition_text(partition),
             answer,
           ))

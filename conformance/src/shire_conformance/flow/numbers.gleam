@@ -153,6 +153,6 @@ pub fn answer(
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Answer, Refusal) {
-  shire.context(named: name(), storage:, evolve:)
+  shire.machine(named: name(), storage:, evolve:)
   |> shire.accepts_answering(inbox(), decide:, answer:)
 }

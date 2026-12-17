@@ -80,16 +80,16 @@ pub fn backend(clock: Clock) -> Backend {
     document:,
     // Nothing to install: the keeper holds everything.
     installation: fn(_) { Ok(backend.Installed) },
-    turn: fn(context, partition, entry, work) {
-      turn(keeper, context, partition, entry, work)
+    turn: fn(machine, partition, entry, work) {
+      turn(keeper, machine, partition, entry, work)
     },
     // The partition as committed, all of one moment: its state, its
     // count of turns and its armed timers, taken from the keeper at once.
-    query: fn(context, partition, read) {
-      use kept <- result.map(ask(keeper, Get(#(context, partition), _)))
+    query: fn(machine, partition, read) {
+      use kept <- result.map(ask(keeper, Get(#(machine, partition), _)))
       let kept = option.unwrap(kept, empty())
       let frozen =
-        MemoryTurn(keeper, context, partition, None, Some(kept.value))
+        MemoryTurn(keeper, machine, partition, None, Some(kept.value))
       #(
         read(to_dynamic(frozen)),
         backend.Standing(
@@ -101,8 +101,8 @@ pub fn backend(clock: Clock) -> Backend {
         ),
       )
     },
-    recorded: fn(context, partition, id) {
-      ask(keeper, Recorded(#(context, partition), id, _))
+    recorded: fn(machine, partition, id) {
+      ask(keeper, Recorded(#(machine, partition), id, _))
     },
     survey: fn(reader, sources, at_most, claim) {
       ask(keeper, SurveyOf(reader, sources, at_most, claim, _))
@@ -127,7 +127,7 @@ pub fn backend(clock: Clock) -> Backend {
     release: fn(reader, holder) { ask(keeper, Release(reader, holder, _)) },
     places: fn(reader, source) { ask(keeper, PlacesOf(reader, source, _)) },
     line: fn(id) { ask(keeper, LineOf(id, _)) },
-    next_wake: fn(contexts, claim) { ask(keeper, NextWake(contexts, claim, _)) },
+    next_wake: fn(machines, claim) { ask(keeper, NextWake(machines, claim, _)) },
     watched: fn(reader) { ask(keeper, WatchedOf(reader, _)) },
     first_after: fn(source, marks) { ask(keeper, FirstAfter(source, marks, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
@@ -137,10 +137,10 @@ pub fn backend(clock: Clock) -> Backend {
     },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
-    contents: fn(context, partition) {
-      ask(keeper, ContentsOf(context, partition, _))
+    contents: fn(machine, partition) {
+      ask(keeper, ContentsOf(machine, partition, _))
     },
-    owed: fn(context) { ask(keeper, OwedOf(context, _)) },
+    owed: fn(machine) { ask(keeper, OwedOf(machine, _)) },
   )
 }
 
@@ -165,7 +165,7 @@ pub fn stop(backend: Backend) -> Result(Nil, NotMemory) {
   Nil
 }
 
-/// What one partition of one context holds outside its storage: what is
+/// What one partition of one machine holds outside its storage: what is
 /// needed to check what its turns wrote.
 pub type Snapshot {
   Snapshot(
@@ -184,17 +184,17 @@ pub type NotMemory {
   NotMemory
 }
 
-/// What `partition` of `context` holds in a memory backend.
+/// What `partition` of `machine` holds in a memory backend.
 pub fn snapshot(
   of backend: Backend,
-  context context: Name,
+  machine machine: Name,
   partition partition: Partition,
 ) -> Result(Snapshot, NotMemory) {
   use MemoryBackend(keeper) <- result.map(
     memory_backend(backend.native) |> result.replace_error(NotMemory),
   )
   let kept =
-    process.call_forever(keeper, Get(#(context, partition), _))
+    process.call_forever(keeper, Get(#(machine, partition), _))
     |> option.unwrap(empty())
   Snapshot(
     recorded: dict.values(kept.recorded)
@@ -217,11 +217,11 @@ pub const kind = "memory"
 /// turn's changes lead to. Only a memory backend's turns can load or save
 /// it.
 ///
-/// The state is the backend's, kept under the context's name and the
-/// partition, as a database's storage keeps it in the context's tables: every
+/// The state is the backend's, kept under the machine's name and the
+/// partition, as a database's storage keeps it in the machine's tables: every
 /// system on one backend, from one plan or from a plan built again, reads
-/// what a context of that name saved there. A context's state has one type:
-/// two contexts of one name on one backend with states of different types
+/// what a machine of that name saved there. A machine's state has one type:
+/// two machines of one name on one backend with states of different types
 /// are a defect of the caller.
 pub fn storage(
   initial initial: fn(Partition) -> state,
@@ -260,26 +260,26 @@ fn document(native: Dynamic) -> storage.Document {
 /// The value a partition keeps, as the turn or query with the handle
 /// `native` sees it.
 fn value_of(native: Dynamic) -> Result(Option(Dynamic), storage.LoadError) {
-  use MemoryTurn(keeper, context, partition, tx, frozen) <- result.map(
+  use MemoryTurn(keeper, machine, partition, tx, frozen) <- result.map(
     memory_turn(native)
     |> result.replace_error(LoadFailed("not a memory backend's turn")),
   )
   case frozen {
     Some(value) -> value
-    None -> process.call_forever(keeper, Value(#(context, partition), tx, _))
+    None -> process.call_forever(keeper, Value(#(machine, partition), tx, _))
   }
 }
 
 /// Stage `value` as the partition's, in the turn with the handle `native`.
 fn stage(native: Dynamic, value: Dynamic) -> Result(Nil, storage.SaveError) {
-  use MemoryTurn(keeper, context, partition, tx, _) <- result.try(
+  use MemoryTurn(keeper, machine, partition, tx, _) <- result.try(
     memory_turn(native)
     |> result.replace_error(SaveFailed("not a memory backend's turn")),
   )
   case tx {
     None -> Error(SaveFailed("a query cannot save"))
     Some(tx) ->
-      process.call_forever(keeper, Stage(#(context, partition), tx, value, _))
+      process.call_forever(keeper, Stage(#(machine, partition), tx, value, _))
       |> result.replace_error(SaveFailed(
         "the turn no longer holds its partition",
       ))
@@ -288,12 +288,12 @@ fn stage(native: Dynamic, value: Dynamic) -> Result(Nil, storage.SaveError) {
 
 fn turn(
   keeper: Subject(Message),
-  context: Name,
+  machine: Name,
   partition: Partition,
   entry: Entry,
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, backend.TurnFailure) {
-  let key = #(context, partition)
+  let key = #(machine, partition)
   case
     rescue(fn() {
       process.call_forever(keeper, Begin(key, entry.guard, process.self(), _))
@@ -306,7 +306,7 @@ fn turn(
         Session(
           native: to_dynamic(MemoryTurn(
             keeper,
-            context,
+            machine,
             partition,
             Some(tx),
             None,
@@ -365,7 +365,7 @@ type MemoryBackend {
 type MemoryTurn {
   MemoryTurn(
     keeper: Subject(Message),
-    context: Name,
+    machine: Name,
     partition: Partition,
     tx: Option(Int),
     frozen: Option(Option(Dynamic)),
@@ -440,17 +440,17 @@ type State {
     next_tx: Int,
     /// How many commits wrote lines: the order lines are scanned in.
     stamp: Int,
-    /// Each reading context's scan mark in each source.
+    /// Each reading machine's scan mark in each source.
     marks: Dict(#(Name, Name), Mark),
-    /// Where each edge of each reading context starts: by reader, source
+    /// Where each edge of each reading machine starts: by reader, source
     /// and kind.
     edges: Dict(#(Name, Name, String), Mark),
-    /// Each reading context's place, per source partition: by reader,
-    /// source context and partition.
+    /// Each reading machine's place, per source partition: by reader,
+    /// source machine and partition.
     places: Dict(#(Name, Name, Partition), Place),
-    /// How each timer is scheduled: by context, partition and signal.
+    /// How each timer is scheduled: by machine, partition and signal.
     schedules: Dict(#(Name, Partition, String), Schedule),
-    /// Each outside call's row: by context, partition and the call's line.
+    /// Each outside call's row: by machine, partition and the call's line.
     calls: Dict(#(Name, Partition, Int), Calling),
     /// What is recorded of each piece of work, with when it was recorded.
     tracks: Dict(Work, #(Int, Track)),
@@ -527,7 +527,7 @@ type Message {
   PlacesOf(reader: Name, source: Name, reply: Subject(List(#(Partition, Int))))
   LineOf(id: LineId, reply: Subject(Option(Stored)))
   NextWake(
-    contexts: List(Name),
+    machines: List(Name),
     claim: Claim,
     reply: Subject(Option(Timestamp)),
   )
@@ -542,11 +542,11 @@ type Message {
   SetAside(reply: Subject(List(#(Work, Track))))
   Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
   ContentsOf(
-    context: Name,
+    machine: Name,
     partition: Option(Partition),
     reply: Subject(List(backend.Contents)),
   )
-  OwedOf(context: Name, reply: Subject(List(#(Partition, backend.Owing))))
+  OwedOf(machine: Name, reply: Subject(List(#(Partition, backend.Owing))))
   Stop(reply: Subject(Nil))
   Down(process.Down)
 }
@@ -823,7 +823,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             { one.1 }.behind_since,
           )
         })
-        // A call not done is behind in its own context.
+        // A call not done is behind in its own machine.
         |> list.append(
           calls_of(state, reader)
           |> list.map(fn(one) { #(reader, 1, Some({ one.1 }.at)) }),
@@ -1085,10 +1085,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    NextWake(contexts, claim, reply) -> {
+    NextWake(machines, claim, reply) -> {
       let timers =
-        list.flat_map(contexts, fn(context) {
-          armed_of(state, context)
+        list.flat_map(machines, fn(machine) {
+          armed_of(state, machine)
           |> list.flat_map(fn(one) {
             let #(_, timer, schedule) = one
             case schedule {
@@ -1101,14 +1101,14 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         dict.to_list(state.places)
         |> list.flat_map(fn(one) {
           let #(#(reader, _, _), place) = one
-          case list.contains(contexts, reader) {
+          case list.contains(machines, reader) {
             True -> backend.wakes(place.schedule, claim)
             False -> []
           }
         })
       let calls =
-        list.flat_map(contexts, fn(context) {
-          calls_of(state, context)
+        list.flat_map(machines, fn(machine) {
+          calls_of(state, machine)
           |> list.flat_map(fn(one) {
             backend.call_wakes({ one.1 }.state, claim)
           })
@@ -1175,8 +1175,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    ContentsOf(context, partition, reply) -> {
-      partitions_of(state, context, partition)
+    ContentsOf(machine, partition, reply) -> {
+      partitions_of(state, machine, partition)
       |> list.map(fn(one) {
         let #(partition, kept) = one
         backend.Contents(
@@ -1187,7 +1187,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           calls: dict.to_list(state.calls)
             |> list.filter_map(fn(one) {
               let #(#(of, p, seq), row) = one
-              case of == context && p == partition {
+              case of == machine && p == partition {
                 True -> Ok(backend.CallRow(seq:, state: row.state))
                 False -> Error(Nil)
               }
@@ -1198,8 +1198,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(state)
     }
-    OwedOf(context, reply) -> {
-      partitions_of(state, context, None)
+    OwedOf(machine, reply) -> {
+      partitions_of(state, machine, None)
       |> list.flat_map(fn(one) {
         list.map({ one.1 }.owed, fn(owing) { #(one.0, owing) })
       })
@@ -1352,18 +1352,18 @@ fn guarded(state: State, key: Key, guard: Guard) -> Bool {
   }
 }
 
-/// The armed timers of a context, with how each is scheduled.
-fn armed_of(state: State, context: Name) -> List(#(TimerId, Timer, Schedule)) {
-  partitions_of(state, context, None)
+/// The armed timers of a machine, with how each is scheduled.
+fn armed_of(state: State, machine: Name) -> List(#(TimerId, Timer, Schedule)) {
+  partitions_of(state, machine, None)
   |> list.flat_map(fn(one) {
     let #(partition, kept) = one
     dict.values(kept.timers)
     |> list.filter(fn(timer) { timer.status == Armed })
     |> list.map(fn(timer) {
       #(
-        TimerId(context, partition, timer.signal, timer.generation),
+        TimerId(machine, partition, timer.signal, timer.generation),
         timer,
-        dict.get(state.schedules, #(context, partition, timer.signal))
+        dict.get(state.schedules, #(machine, partition, timer.signal))
           |> result.unwrap(Free),
       )
     })
@@ -1478,12 +1478,12 @@ fn done(state: State, call: Option(LineId)) -> State {
   }
 }
 
-/// The calls of a context not done, with their rows.
-fn calls_of(state: State, context: Name) -> List(#(LineId, Calling)) {
+/// The calls of a machine not done, with their rows.
+fn calls_of(state: State, machine: Name) -> List(#(LineId, Calling)) {
   dict.to_list(state.calls)
   |> list.filter_map(fn(one) {
     let #(#(of, partition, seq), row) = one
-    case of == context && row.state != Done {
+    case of == machine && row.state != Done {
       True -> Ok(#(LineId(of:, partition:, seq:), row))
       False -> Error(Nil)
     }
@@ -1630,17 +1630,17 @@ fn kept(state: State, key: Key) -> Kept {
   dict.get(state.kept, key) |> result.unwrap(empty())
 }
 
-/// The partitions of `context` that hold anything (or only `only`), in the
+/// The partitions of `machine` that hold anything (or only `only`), in the
 /// order of their keys.
 fn partitions_of(
   state: State,
-  context: Name,
+  machine: Name,
   only: Option(Partition),
 ) -> List(#(Partition, Kept)) {
   dict.to_list(state.kept)
   |> list.filter_map(fn(one) {
     let #(#(of, partition), kept) = one
-    case of == context, only {
+    case of == machine, only {
       True, None -> Ok(#(partition, kept))
       True, Some(only) if only == partition -> Ok(#(partition, kept))
       _, _ -> Error(Nil)
@@ -1762,7 +1762,7 @@ fn grant(
 @external(erlang, "shire_ffi", "identity")
 fn to_dynamic(value: a) -> Dynamic
 
-/// Read back a state this module stored for a context: a context's state
+/// Read back a state this module stored for a machine: a machine's state
 /// has one type, so the type is the one it was stored as.
 @external(erlang, "shire_ffi", "identity")
 fn from_dynamic(value: Dynamic) -> a

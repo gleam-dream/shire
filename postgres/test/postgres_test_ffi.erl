@@ -270,7 +270,7 @@ free_port() ->
     Port.
 
 %% A count any process may add to, without a process of its own.
-%% The machine's load averages, as `uptime` says them.
+%% The host's load averages, as `uptime` says them.
 load() ->
     Line = unicode:characters_to_binary(os:cmd("uptime")),
     case binary:split(Line, <<"load average">>) of

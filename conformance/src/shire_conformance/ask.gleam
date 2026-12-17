@@ -1,4 +1,4 @@
-//// Asks and their answers: the asked context reads an ask like any line
+//// Asks and their answers: the asked machine reads an ask like any line
 //// addressed to it, and in the same turn writes its answer, or its
 //// refusal, back to the partition that asked.
 
@@ -15,7 +15,7 @@ import shire/backend.{
 }
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type System, Parked, Retrying, Settled, Stale}
+import shire/system.{type Machine, type System, Parked, Retrying, Settled, Stale}
 import shire/work.{type Work, Deliver, Fire, LineId, TimerId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -29,7 +29,7 @@ import shire_conformance/support/reads
 /// The scenarios of this module, each a promise every backend keeps.
 pub fn scenarios() -> List(scenario.Scenario) {
   [
-    scenario.of(an_ask_reaches_the_context_it_asks_which_answers_in_its_turn),
+    scenario.of(an_ask_reaches_the_machine_it_asks_which_answers_in_its_turn),
     scenario.of(a_refused_ask_is_recorded_and_its_refusal_answered),
     scenario.of(an_ask_delivered_twice_writes_one_answer),
     scenario.of(the_same_command_sent_directly_writes_no_answer),
@@ -39,7 +39,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     ),
     scenario.of(an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over),
     scenario.of(
-      an_ask_of_a_context_not_in_the_system_is_refused_in_the_askers_turn,
+      an_ask_of_a_machine_not_in_the_system_is_refused_in_the_askers_turn,
     ),
     scenario.of(an_ask_whose_receiver_left_the_plan_is_unrouted),
     scenario.of(an_answer_reaches_the_asker_as_its_own_command),
@@ -81,7 +81,7 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    orders: Context(
+    orders: Machine(
       orders.State,
       orders.Command,
       orders.Timer,
@@ -89,7 +89,7 @@ type World {
       orders.Refusal,
       Origin,
     ),
-    holds: Context(
+    holds: Machine(
       holds.State,
       holds.Command,
       holds.Timer,
@@ -169,7 +169,7 @@ fn holds_lines(world: World) -> List(#(backend.Line, Int)) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: holds.name(),
+      machine: holds.name(),
       partition: contract.partition("a"),
     )
   list.map(snapshot.lines, fn(one) { #(one.0, { one.1 }.depth) })
@@ -180,7 +180,7 @@ fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: holds.name(),
+      machine: holds.name(),
       partition: contract.partition("a"),
     )
   // The commands' records: a signal's records no outcome.
@@ -192,7 +192,7 @@ fn recorded(world: World) -> List(#(contract.Id, backend.Outcome)) {
   })
 }
 
-/// The same world's contexts, on a backend that changes as `change` says.
+/// The same world's machines, on a backend that changes as `change` says.
 fn with(world: World, change: fn(Backend) -> Backend) -> World {
   on(world.rig, world.plan, change(world.backend), world.clock)
 }
@@ -207,14 +207,14 @@ fn replies_lost(backend: Backend) -> Backend {
   })
 }
 
-fn an_ask_reaches_the_context_it_asks_which_answers_in_its_turn(rig: Rig) {
+fn an_ask_reaches_the_machine_it_asks_which_answers_in_its_turn(rig: Rig) {
   let world = world(rig)
   start(world, "o1", 30)
   assert list.contains(listing.pending(world.system), ask("o1"))
   assert listing.perform(world.system, ask("o1")) == Settled
   assert reads.state(world.holds, contract.partition("a"))
     == Ok(holds.State(100, dict.from_list([#("o1", holds.Held(30))])))
-  // The answer is the context's own, written with the inbox's codec, in
+  // The answer is the machine's own, written with the inbox's codec, in
   // the turn that placed the hold, addressed back to the ask.
   assert holds_lines(world)
     == [
@@ -319,7 +319,7 @@ fn asking_an_inbox_without_hearing_its_answer_writes_nothing(rig: Rig) {
   assert rig.snapshot(
       rig,
       of: backend,
-      context: contract.name("orders"),
+      machine: contract.name("orders"),
       partition: contract.partition("o1"),
     )
     == Ok(memory.Snapshot([], [], []))
@@ -395,7 +395,7 @@ fn an_ask_a_person_skips_answers_its_asker_that_it_was_passed_over(rig: Rig) {
   assert report.violations == []
 }
 
-fn an_ask_of_a_context_not_in_the_system_is_refused_in_the_askers_turn(
+fn an_ask_of_a_machine_not_in_the_system_is_refused_in_the_askers_turn(
   rig: Rig,
 ) {
   let backend = rig.backend(rig, memory.clock(at: t0()))
@@ -468,7 +468,7 @@ fn order_snapshot(world: World, order: String) -> memory.Snapshot {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name("orders"),
+      machine: contract.name("orders"),
       partition: contract.partition(order),
     )
   snapshot

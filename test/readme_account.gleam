@@ -52,7 +52,7 @@ pub fn accounts() {
       encode: fn(account: Account) { int.to_string(account.balance) },
       decode: fn(text) { amount_of(text, Account) },
     )
-  shire.context(
+  shire.machine(
     named: contract.name("accounts"),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,

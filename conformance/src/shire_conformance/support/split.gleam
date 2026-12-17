@@ -8,7 +8,7 @@ import shire.{Reaction}
 import shire/backend.{type Backend}
 import shire/contract
 import shire/storage.{type Storage}
-import shire/system.{type Context, type System}
+import shire/system.{type Machine, type System}
 import shire/work.{Deliver, LineId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/support/ledger
@@ -40,7 +40,7 @@ pub fn split(
   Nil,
   Nil,
 ) {
-  shire.context(
+  shire.machine(
     named: contract.name("split"),
     storage: storage,
     evolve: fn(heard, one) { list.append(heard, [one]) },
@@ -68,8 +68,8 @@ pub fn split(
 pub type World {
   World(
     system: System(Origin),
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    split: Context(Heard, shire.NoCommand, shire.NoTimer, Nil, Nil, Origin),
+    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
+    split: Machine(Heard, shire.NoCommand, shire.NoTimer, Nil, Nil, Origin),
   )
 }
 

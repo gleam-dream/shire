@@ -1,5 +1,5 @@
-// Rules written with `Nil` for the timer type, as a context with no
-// timers once wrote them: `Nil` has a value, so a context that declared
+// Rules written with `Nil` for the timer type, as a machine with no
+// timers once wrote them: `Nil` has a value, so a machine that declared
 // no timers (`NoTimer`) cannot take them.
 import account
 import gleam/time/timestamp.{type Timestamp}
@@ -18,7 +18,7 @@ fn decide(
 
 pub fn proof() {
   let accounts =
-    shire.context(
+    shire.machine(
       named: contract.name("accounts"),
       storage: memory.storage(fn(_) { account.Account(0) }),
       evolve: account.evolve,

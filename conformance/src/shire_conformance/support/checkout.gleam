@@ -200,7 +200,7 @@ pub fn initial() -> fn(contract.Partition) -> State {
 pub fn definition(
   storage: Storage(State, Command, State),
 ) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
-  shire.context(
+  shire.machine(
     named: contract.name("checkout"),
     storage:,
     evolve: workflow.evolve,

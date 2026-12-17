@@ -1,5 +1,5 @@
 //// The helpers of the builder: `plain` lifts a rule with no time and no
-//// effects, and `keeps_nothing` is the `evolve` of a context with no state.
+//// effects, and `keeps_nothing` is the `evolve` of a machine with no state.
 
 import gleam/time/timestamp
 import shire.{Accept, Refuse}

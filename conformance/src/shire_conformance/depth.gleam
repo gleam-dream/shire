@@ -12,7 +12,7 @@ import gleam/time/timestamp.{type Timestamp}
 import shire.{Accept, Reaction}
 import shire/contract.{type Inbox}
 import shire/memory
-import shire/system.{type Context, type System, Options}
+import shire/system.{type Machine, type System, Options}
 import shire/work.{Deliver, Fire, LineId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -26,7 +26,7 @@ import shire_conformance/support/tabs
 /// The scenarios of this module, each a promise every backend keeps.
 pub fn scenarios() -> List(scenario.Scenario) {
   [
-    scenario.of(two_contexts_converse_to_the_deepest_and_no_further),
+    scenario.of(two_machines_converse_to_the_deepest_and_no_further),
     scenario.of(
       a_chain_past_the_deepest_parks_with_its_depth_and_runs_on_when_retried_under_a_greater_one,
     ),
@@ -35,7 +35,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
       a_timer_due_at_once_continues_its_chain_and_parks_past_the_deepest,
     ),
     scenario.of(
-      a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_new_chains,
+      a_machine_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_new_chains,
     ),
     scenario.of(
       a_call_s_result_begins_a_new_chain_so_sequential_calls_run_past_the_deepest,
@@ -44,7 +44,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(
       a_call_whose_patience_lapses_begins_a_new_chain_with_its_uncertain_result,
     ),
-    scenario.of(two_contexts_that_ask_each_other_for_ever_park_past_the_deepest),
+    scenario.of(two_machines_that_ask_each_other_for_ever_park_past_the_deepest),
   ]
 }
 
@@ -73,7 +73,7 @@ fn player(
   name: String,
   other: String,
 ) -> shire.Defined(List(Int), Int, Stroke, Int, Nil, Nil) {
-  shire.context(
+  shire.machine(
     named: contract.name(name),
     storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(taken, stroke) { list.append(taken, [stroke]) },
@@ -93,8 +93,8 @@ fn player(
 type Players {
   Players(
     system: System(Origin),
-    ping: Context(List(Int), Stroke, Int, Nil, Nil, Origin),
-    pong: Context(List(Int), Stroke, Int, Nil, Nil, Origin),
+    ping: Machine(List(Int), Stroke, Int, Nil, Nil, Origin),
+    pong: Machine(List(Int), Stroke, Int, Nil, Nil, Origin),
   )
 }
 
@@ -115,8 +115,8 @@ fn serve(players: Players, id: String, stroke: Stroke) -> Nil {
     == shire.Applied(Nil)
 }
 
-fn taken(context: Context(List(Int), Stroke, Int, Nil, Nil, Origin)) {
-  let assert Ok(taken) = reads.state(context, contract.partition("court"))
+fn taken(machine: Machine(List(Int), Stroke, Int, Nil, Nil, Origin)) {
+  let assert Ok(taken) = reads.state(machine, contract.partition("court"))
   taken
 }
 
@@ -125,7 +125,7 @@ fn parked_why(system: System(Origin)) -> List(#(work.Work, work.Why(String))) {
   |> list.map(fn(one: system.ParkedWork(String)) { #(one.work, one.why) })
 }
 
-fn two_contexts_converse_to_the_deepest_and_no_further(rig: Rig) {
+fn two_machines_converse_to_the_deepest_and_no_further(rig: Rig) {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   // A serve of four is returned at depths 1 to 4: every stroke is taken.
   let players = start(rig, backend, 4)
@@ -197,7 +197,7 @@ fn a_timer_due_at_once_continues_its_chain_and_parks_past_the_deepest(
     ]
 }
 
-fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_new_chains(
+fn a_machine_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_new_chains(
   rig: Rig,
 ) {
   let clock = memory.clock(at: t0())
@@ -215,9 +215,9 @@ fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_ne
   let options = Options(..system.defaults(), deepest: 3)
   let assert Ok(started) =
     system.start_with(plan, on: rig.backend(rig, clock), options:)
-  let assert Ok(tabs_context) = system.get(started, tabs_handle)
+  let assert Ok(tabs_machine) = system.get(started, tabs_handle)
   let send = fn(id, command) {
-    assert system.send(tabs_context, contract.id(id), origin.a_test(), command)
+    assert system.send(tabs_machine, contract.id(id), origin.a_test(), command)
       == shire.Applied(Nil)
   }
   send("c1", tabs.Open("t1"))
@@ -225,7 +225,7 @@ fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_ne
   let _ = listing.settle(started)
   // Heard at depths 1, 2 and 3; the addition made at depth 3 is announced
   // and told at depth 4, and parks for both of its readers.
-  let assert Ok(tab) = reads.state(tabs_context, contract.partition("t1"))
+  let assert Ok(tab) = reads.state(tabs_machine, contract.partition("t1"))
   assert tab.total == 20
   let parked = parked_why(started)
   assert list.map(parked, fn(one) { one.1 })
@@ -235,7 +235,7 @@ fn a_context_that_hears_itself_runs_until_the_deepest_and_its_reminders_begin_ne
   memory.advance(clock, by: duration.hours(2))
   let _ = listing.settle(started)
   assert parked_why(started) == parked
-  assert reads.armed(tabs_context, contract.partition("t1")) == Ok([])
+  assert reads.armed(tabs_machine, contract.partition("t1")) == Ok([])
 }
 
 // A courier makes outside calls in sequence, each after asking an oracle.
@@ -266,7 +266,7 @@ fn oracle_inbox() -> Inbox(Int, Int, Nil) {
 fn oracle(
   rig: Rig,
 ) -> shire.Defined(List(Int), Int, Int, shire.NoTimer, Int, Nil) {
-  shire.context(
+  shire.machine(
     named: contract.name("oracle"),
     storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(asked, n) { list.append(asked, [n]) },
@@ -300,7 +300,7 @@ fn courier_inbox() -> Inbox(Errand, Nil, Nil) {
 fn courier(
   rig: Rig,
 ) -> shire.Defined(List(Int), Int, Errand, shire.NoTimer, Nil, Nil) {
-  shire.context(
+  shire.machine(
     named: contract.name("courier"),
     storage: rig.storage(rig, fn(_) { [] }),
     evolve: fn(kept, n) { list.append(kept, [n]) },
@@ -335,7 +335,7 @@ fn courier(
 type Couriers {
   Couriers(
     system: System(Origin),
-    courier: Context(List(Int), Errand, shire.NoTimer, Nil, Nil, Origin),
+    courier: Machine(List(Int), Errand, shire.NoTimer, Nil, Nil, Origin),
   )
 }
 
@@ -454,7 +454,7 @@ fn lapse_each(
   }
 }
 
-fn two_contexts_that_ask_each_other_for_ever_park_past_the_deepest(rig: Rig) {
+fn two_machines_that_ask_each_other_for_ever_park_past_the_deepest(rig: Rig) {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let couriers = couriers(rig, backend, 6, fn(_, n) { system.Finished(Ok(n)) })
   dispatch(couriers, Endless)

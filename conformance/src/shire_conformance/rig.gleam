@@ -38,8 +38,8 @@ pub fn memory() -> Rig {
     kind: memory.kind,
     make: memory.backend,
     keeps: Values,
-    inspect: fn(backend, context, partition) {
-      memory.snapshot(of: backend, context:, partition:)
+    inspect: fn(backend, machine, partition) {
+      memory.snapshot(of: backend, machine:, partition:)
       |> result.replace_error("not a memory backend")
     },
   )
@@ -47,7 +47,7 @@ pub fn memory() -> Rig {
 
 /// A backend of another package: `backend` makes a fresh one on the
 /// manual clock given, sharing nothing with any made before, and
-/// `snapshot` reads, as committed, what a partition of a context holds
+/// `snapshot` reads, as committed, what a partition of a machine holds
 /// outside its storage. The rig's name is its backends' kind, and its
 /// storage keeps each partition's state as a document
 /// (`storage.document`).
@@ -82,12 +82,12 @@ pub fn storage(
   }
 }
 
-/// What a partition of a context holds outside its storage, as committed.
+/// What a partition of a machine holds outside its storage, as committed.
 pub fn snapshot(
   rig: Rig,
   of backend: Backend,
-  context context: Name,
+  machine machine: Name,
   partition partition: Partition,
 ) -> Result(memory.Snapshot, String) {
-  rig.inspect(backend, context, partition)
+  rig.inspect(backend, machine, partition)
 }

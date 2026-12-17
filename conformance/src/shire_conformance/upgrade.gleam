@@ -22,7 +22,7 @@ import shire/backend.{type Backend}
 import shire/contract.{type Codec, type Inbox, type Topic, Codec, DecodeError}
 import shire/memory
 import shire/storage.{type Storage}
-import shire/system.{type Context, type System, Retrying, Settled}
+import shire/system.{type Machine, type System, Retrying, Settled}
 import shire/work.{Deliver, LineId}
 import shire/workflow
 import shire_conformance/rig.{type Rig}
@@ -186,11 +186,11 @@ fn start(
   kept: Storage(List(String), Command, String),
 ) -> #(
   System(Origin),
-  Context(Int, Int, shire.NoTimer, Nil, Nil, Origin),
-  Context(List(String), Command, Timer, Nil, Nil, Origin),
+  Machine(Int, Int, shire.NoTimer, Nil, Nil, Origin),
+  Machine(List(String), Command, Timer, Nil, Nil, Origin),
 ) {
   let sender =
-    shire.context(
+    shire.machine(
       named: contract.name("sender"),
       storage: rig.storage(rig, fn(_) { 0 }),
       evolve: fn(_, n) { n },
@@ -203,7 +203,7 @@ fn start(
     })
   let said = fn(word, n) { [word <> " " <> int.to_string(n)] }
   let receiver =
-    shire.context(
+    shire.machine(
       named: contract.name("receiver"),
       storage: kept,
       evolve: fn(kept, entry) { list.append(kept, [entry]) },
@@ -245,7 +245,7 @@ fn start(
 }
 
 fn send(
-  sender: Context(Int, Int, shire.NoTimer, Nil, Nil, Origin),
+  sender: Machine(Int, Int, shire.NoTimer, Nil, Nil, Origin),
   id: String,
   n: Int,
 ) {
@@ -259,7 +259,7 @@ fn bodies(rig: Rig, backend: Backend) -> List(String) {
     rig.snapshot(
       rig,
       of: backend,
-      context: contract.name("sender"),
+      machine: contract.name("sender"),
       partition: contract.partition("s"),
     )
   list.map(snapshot.lines, fn(one) {
@@ -317,7 +317,7 @@ fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it(
     rig.snapshot(
       rig,
       of: backend,
-      context: contract.name("receiver"),
+      machine: contract.name("receiver"),
       partition: contract.partition("r"),
     )
   assert written.recorded == []
@@ -331,7 +331,7 @@ fn a_reader_that_cannot_read_a_body_writes_nothing_and_another_applies_it(
 }
 
 fn tell(
-  receiver: Context(List(String), Command, Timer, Nil, Nil, Origin),
+  receiver: Machine(List(String), Command, Timer, Nil, Nil, Origin),
   id: String,
   command: Command,
 ) -> shire.Answer(Nil, Nil) {
@@ -348,7 +348,7 @@ fn receiver_written(rig: Rig, backend: Backend) -> memory.Snapshot {
     rig.snapshot(
       rig,
       of: backend,
-      context: contract.name("receiver"),
+      machine: contract.name("receiver"),
       partition: r(),
     )
   written
@@ -439,7 +439,7 @@ fn a_timer_the_codec_cannot_read_writes_nothing(rig: Rig) {
 /// told anything else: resting, nothing of it is armed.
 fn waiting(backend: Backend, format: Format, kept: Storage(Nil, Command, Nil)) {
   let definition =
-    shire.context(
+    shire.machine(
       named: contract.name("flow"),
       storage: kept,
       evolve: workflow.evolve,

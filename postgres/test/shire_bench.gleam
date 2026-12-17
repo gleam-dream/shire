@@ -194,7 +194,7 @@ fn waiter(pool, schema) {
     )
   }
   let definition =
-    shire.context(
+    shire.machine(
       named: contract.name("waiter"),
       storage: storage.document(codec: codecs.term(), initial: fn(_) { 0 }),
       evolve: workflow.evolve,
@@ -372,7 +372,7 @@ fn counter(pool, schema, arms: Bool) {
       key: contract.partition,
     )
   let definition =
-    shire.context(
+    shire.machine(
       named: contract.name("count"),
       storage: storage.document(codec: codecs.term(), initial: fn(_) { 0 }),
       evolve: fn(n, by) { n + by },

@@ -3,9 +3,9 @@
 ////
 //// ## Where things live
 ////
-//// Each context has a schema of its own, and may have a database and a
+//// Each machine has a schema of its own, and may have a database and a
 //// pool of its own: a `Store` says which. Everything the library keeps for
-//// a context lives in that context's schema, in tables named `shire_*`:
+//// a machine lives in that machine's schema, in tables named `shire_*`:
 ////
 //// | Table                | Holds                                                      |
 //// | -------------------- | ---------------------------------------------------------- |
@@ -17,9 +17,9 @@
 //// | `shire_places`      | its place in each partition it reads                       |
 //// | `shire_calls`       | each outside call it made: begun, claimed, done            |
 //// | `shire_owed`        | each answer it owed: to whom, since when, and if settled   |
-//// | `shire_marks`       | how far this context has walked each source's lines        |
+//// | `shire_marks`       | how far this machine has walked each source's lines        |
 //// | `shire_edges`       | where each of its edges from now starts                    |
-//// | `shire_tracks`      | what is recorded of the tries of this context's work       |
+//// | `shire_tracks`      | what is recorded of the tries of this machine's work       |
 //// | `shire_documents`   | the states a `storage.document` keeps                      |
 ////
 //// A reader's place in a source partition, its scan marks, and the tracks
@@ -27,10 +27,10 @@
 //// in the reader's database, and moves the reader's place in that same
 //// commit. A source's lines are read
 //// from the source's `shire_outbox` through the SOURCE's own store. So
-//// every statement on a context's tables runs through that context's own
-//// pool, and a context's role needs exactly these grants on its own
-//// schema, and none at all on another context's schema, whether it reads
-//// that context or not:
+//// every statement on a machine's tables runs through that machine's own
+//// pool, and a machine's role needs exactly these grants on its own
+//// schema, and none at all on another machine's schema, whether it reads
+//// that machine or not:
 ////
 //// - `USAGE` on the schema, and on its `shire_track_order` and
 ////   `shire_owed_order` sequences;
@@ -42,7 +42,7 @@
 //// - `SELECT`, `INSERT` and `UPDATE` on `shire_partitions`,
 ////   `shire_timers`, `shire_places`, `shire_calls`, `shire_owed`,
 ////   `shire_marks` and `shire_tracks`,
-////   and on `shire_documents` when the context keeps its states with
+////   and on `shire_documents` when the machine keeps its states with
 ////   `storage.document`;
 //// - `SELECT` and `INSERT` on `shire_edges`.
 ////
@@ -51,7 +51,7 @@
 ////
 //// ## A turn
 ////
-//// One transaction on the context's pool. Its first statement takes the
+//// One transaction on the machine's pool. Its first statement takes the
 //// partition's row lock, with `lock_timeout` set inside that same
 //// statement, and reads how many lines the partition wrote: a lock not
 //// taken in time is `LockNotTaken`, and nothing was written. Then the
@@ -115,7 +115,7 @@ pub fn wall_clock() -> Timestamp {
 
 // Schemas.
 
-/// The name of a context's schema, checked to be a plain lowercase SQL
+/// The name of a machine's schema, checked to be a plain lowercase SQL
 /// identifier, and always quoted where it is written into SQL.
 pub opaque type Schema {
   Schema(name: String)
@@ -169,25 +169,25 @@ fn table(schema: Schema, name: String) -> String {
 
 // Stores.
 
-/// Where one context's tables are, and how this backend reaches them.
+/// Where one machine's tables are, and how this backend reaches them.
 pub opaque type Store {
   Store(
-    context: Name,
+    machine: Name,
     connection: pog.Connection,
     schema: Schema,
     lock_budget: Int,
   )
 }
 
-/// The store of a context: its turns, its timers, its reading of others
+/// The store of a machine: its turns, its timers, its reading of others
 /// and what others read of it, all in `schema`, through `connection`. The
 /// partition lock is waited for at most 1 second (see `lock_budget`).
 pub fn store(
-  context context: Name,
+  machine machine: Name,
   connection connection: pog.Connection,
   schema schema: Schema,
 ) -> Store {
-  Store(context:, connection:, schema:, lock_budget: 1000)
+  Store(machine:, connection:, schema:, lock_budget: 1000)
 }
 
 /// Why a lock budget was not taken.
@@ -215,11 +215,11 @@ pub fn lock_budget(
 
 /// Why a backend was not made.
 pub type BackendError {
-  /// More than one store was given for this context.
-  StoreGivenTwice(context: Name)
+  /// More than one store was given for this machine.
+  StoreGivenTwice(machine: Name)
 }
 
-/// A Postgres backend over `stores`, one per context it runs or reads, on
+/// A Postgres backend over `stores`, one per machine it runs or reads, on
 /// `clock` (`wall_clock` in production).
 pub fn backend(
   stores stores: List(Store),
@@ -227,9 +227,9 @@ pub fn backend(
 ) -> Result(Backend, BackendError) {
   use stores <- result.map(
     list.try_fold(stores, dict.new(), fn(found, store) {
-      case dict.has_key(found, store.context) {
-        True -> Error(StoreGivenTwice(store.context))
-        False -> Ok(dict.insert(found, store.context, store))
+      case dict.has_key(found, store.machine) {
+        True -> Error(StoreGivenTwice(store.machine))
+        False -> Ok(dict.insert(found, store.machine, store))
       }
     }),
   )
@@ -238,26 +238,26 @@ pub fn backend(
     kind:,
     now: clock,
     document:,
-    installation: fn(context) {
+    installation: fn(machine) {
       use <- guarded
-      use store <- result.try(running(stores, context))
+      use store <- result.try(running(stores, machine))
       installation(store)
     },
-    turn: fn(context, partition, entry, work) {
+    turn: fn(machine, partition, entry, work) {
       use store <- result.try(
-        running(stores, context)
+        running(stores, machine)
         |> result.map_error(fn(failure) { Unanswered(failure.reason) }),
       )
       turn(store, partition, entry, work)
     },
-    query: fn(context, partition, read) {
+    query: fn(machine, partition, read) {
       use <- guarded
-      use store <- result.try(running(stores, context))
+      use store <- result.try(running(stores, machine))
       query(store, partition, read)
     },
-    recorded: fn(context, partition, id) {
+    recorded: fn(machine, partition, id) {
       use <- guarded
-      use store <- result.try(running(stores, context))
+      use store <- result.try(running(stores, machine))
       recorded_query(store.schema, partition, id)
       |> execute(store)
       |> recorded
@@ -327,9 +327,9 @@ pub fn backend(
       use store <- result.try(running(stores, id.of))
       line(store, id)
     },
-    next_wake: fn(contexts, claim) {
+    next_wake: fn(machines, claim) {
       use <- guarded
-      use stores <- result.try(list.try_map(contexts, running(stores, _)))
+      use stores <- result.try(list.try_map(machines, running(stores, _)))
       next_wake(stores, claim)
     },
     watched: fn(reader) {
@@ -366,14 +366,14 @@ pub fn backend(
       use store <- result.try(running(stores, source))
       unread(store, readers)
     },
-    contents: fn(context, partition) {
+    contents: fn(machine, partition) {
       use <- guarded
-      use store <- result.try(running(stores, context))
+      use store <- result.try(running(stores, machine))
       contents(store, partition)
     },
-    owed: fn(context) {
+    owed: fn(machine) {
       use <- guarded
-      use store <- result.try(running(stores, context))
+      use store <- result.try(running(stores, machine))
       owed_query(store.schema, None)
       |> execute(store)
       |> result.map(fn(returned) { returned.rows })
@@ -393,15 +393,15 @@ fn guarded(operation: fn() -> Result(a, Failure)) -> Result(a, Failure) {
   }
 }
 
-/// The store of a context.
-fn running(stores: Dict(Name, Store), context: Name) -> Result(Store, Failure) {
-  dict.get(stores, context)
+/// The store of a machine.
+fn running(stores: Dict(Name, Store), machine: Name) -> Result(Store, Failure) {
+  dict.get(stores, machine)
   |> result.replace_error(StoreDown(
-    "the backend has no store for the context " <> contract.name_text(context),
+    "the backend has no store for the machine " <> contract.name_text(machine),
   ))
 }
 
-/// The context whose schema keeps a piece of work's place, timer and
+/// The machine whose schema keeps a piece of work's place, timer and
 /// track: the reader's (of a call, the caller's), the timer's.
 fn owner(work: Work) -> Name {
   case work {
@@ -429,7 +429,7 @@ type PostgresTurn {
 
 // Installing.
 
-/// One step of installing a context's tables, to apply in order with an
+/// One step of installing a machine's tables, to apply in order with an
 /// application's own migration tool: `sql` is one or more statements
 /// separated by `;` and line breaks, for the schema given to `migrations`,
 /// and ends by recording `version`.
@@ -1088,7 +1088,7 @@ fn in_transaction(
       use _ <- result.try(write_record(
         conn,
         store.schema,
-        store.context,
+        store.machine,
         partition,
         record,
         written,
@@ -1100,7 +1100,7 @@ fn in_transaction(
       use _ <- result.try(
         list.try_each(timers, fn(change) {
           change_timer(conn, store.schema, partition, change, fn(due) {
-            backend.arming_chain(store.context, partition, record, due)
+            backend.arming_chain(store.machine, partition, record, due)
           })
         }),
       )
@@ -1189,7 +1189,7 @@ RETURNING written",
 fn write_record(
   conn: pog.Connection,
   schema: Schema,
-  context: Name,
+  machine: Name,
   partition: Partition,
   record: Record,
   written: Int,
@@ -1227,7 +1227,7 @@ fn write_record(
     pog.timestamp(backend.recorded_at(record)),
     pog.nullable(pog.int, option.map(chain, fn(chain) { chain.depth })),
   ]
-  let chain = backend.lines_chain(context, partition, record)
+  let chain = backend.lines_chain(machine, partition, record)
   // The answer lines of what the turn settles come after its own, each in
   // its ask's chain.
   let lines =
@@ -2205,7 +2205,7 @@ UNION ALL
           "t" ->
             Ok(backend.Ready(
               Fire(TimerId(
-                store.context,
+                store.machine,
                 contract.partition(row.a),
                 row.b,
                 row.m,
@@ -2214,7 +2214,7 @@ UNION ALL
             ))
           "c" ->
             Ok(backend.Ready(
-              work.Call(LineId(store.context, contract.partition(row.a), row.m)),
+              work.Call(LineId(store.machine, contract.partition(row.a), row.m)),
               since,
             ))
           _ -> Error(Nil)
@@ -2247,7 +2247,7 @@ ORDER BY r.i, tx, partition, seq")
     |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.seq })))
     |> pog.parameter(pog.int(limit))
     |> pog.returning({
-      use line <- decode.then(line_decoder(store.context))
+      use line <- decode.then(line_decoder(store.machine))
       use i <- decode.field(16, decode.int)
       decode.success(#(i, line))
     })
@@ -2478,7 +2478,7 @@ CROSS JOIN LATERAL (
         let #(reading, place) = one
         #(
           reading.reader,
-          LineId(of: store.context, partition: place.partition, seq: row.1),
+          LineId(of: store.machine, partition: place.partition, seq: row.1),
         )
       })
     })
@@ -2493,21 +2493,21 @@ fn claim_work(
   let places =
     list.filter_map(works, fn(work) {
       case work {
-        Deliver(reader, line) if reader == store.context -> Ok(line)
+        Deliver(reader, line) if reader == store.machine -> Ok(line)
         _ -> Error(Nil)
       }
     })
   let timers =
     list.filter_map(works, fn(work) {
       case work {
-        Fire(timer) if timer.of == store.context -> Ok(timer)
+        Fire(timer) if timer.of == store.machine -> Ok(timer)
         _ -> Error(Nil)
       }
     })
   let calls =
     list.filter_map(works, fn(work) {
       case work {
-        work.Call(call) if call.of == store.context -> Ok(call)
+        work.Call(call) if call.of == store.machine -> Ok(call)
         _ -> Error(Nil)
       }
     })
@@ -2602,7 +2602,7 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
         case row.tag {
           "p" ->
             Ok(Deliver(
-              store.context,
+              store.machine,
               LineId(
                 of: contract.name(row.a),
                 partition: contract.partition(row.b),
@@ -2612,7 +2612,7 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
           "t" ->
             Ok(
               Fire(TimerId(
-                store.context,
+                store.machine,
                 contract.partition(row.a),
                 row.b,
                 row.m,
@@ -2620,7 +2620,7 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
             )
           "c" ->
             Ok(
-              work.Call(LineId(store.context, contract.partition(row.a), row.m)),
+              work.Call(LineId(store.machine, contract.partition(row.a), row.m)),
             )
           _ -> Error(Nil)
         }
@@ -2691,7 +2691,7 @@ SELECT 1 FROM "
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
   |> pog.parameter(pog.timestamp(at))
-  |> pog.parameter(pog.text(contract.name_text(store.context)))
+  |> pog.parameter(pog.text(contract.name_text(store.machine)))
   |> execute(store)
   |> result.map(fn(returned) { returned.count >= 1 })
   |> result.map_error(query_failed)
@@ -2722,7 +2722,7 @@ WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND "
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.timestamp(claim.until))
   |> pog.parameter(pog.timestamp(claim.now))
-  |> pog.parameter(pog.text(contract.name_text(store.context)))
+  |> pog.parameter(pog.text(contract.name_text(store.machine)))
   |> pog.returning(decode.field(0, decode.bool, decode.success))
   |> execute(store)
   |> result.map(fn(returned) {
@@ -2820,7 +2820,7 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
     <> " WHERE schedule = 'parked'), NULL::bigint, NULL::bigint
 ",
   )
-  |> pog.parameter(pog.text(contract.name_text(store.context)))
+  |> pog.parameter(pog.text(contract.name_text(store.machine)))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)
@@ -2981,7 +2981,7 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
     <> " WHERE kind IN ('tell', 'ask', 'answer') AND NOT (addressee = ANY($1::text[]))",
   )
   |> pog.parameter(pog.array(pog.text, list.map(readers, contract.name_text)))
-  |> pog.returning(line_decoder(store.context))
+  |> pog.returning(line_decoder(store.machine))
   |> execute(store)
   |> result.map(fn(returned) { by_partition(returned.rows) })
   |> result.map_error(query_failed)
@@ -2989,7 +2989,7 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
 
 // Contents.
 
-/// Every partition of the store's context that a committed turn wrote, or
+/// Every partition of the store's machine that a committed turn wrote, or
 /// only `only`: its lines in order and its timer rows by signal, all read
 /// in one read-only transaction, so lines and timers are of one moment.
 fn contents(
@@ -3034,7 +3034,7 @@ fn contents(
           <> " WHERE $1::text IS NULL OR partition = $1",
         )
         |> pog.parameter(only)
-        |> pog.returning(line_decoder(store.context)),
+        |> pog.returning(line_decoder(store.machine)),
       ))
       use calls <- result.try(run(
         pog.query(
@@ -3657,7 +3657,7 @@ fn from_fields(text: String) -> Result(List(String), Nil) {
 pub const kind = "postgres"
 
 /// The document of the partition of a Postgres turn or query: its row of
-/// the context's `shire_documents`, read and written in the turn's own
+/// the machine's `shire_documents`, read and written in the turn's own
 /// transaction. A query's cannot be written.
 fn document(native: Dynamic) -> storage.Document {
   storage.Document(
@@ -3716,7 +3716,7 @@ pub type NotPostgres {
 
 /// The connection an author's own SQL storage loads and saves with: in a
 /// turn, the turn's transaction, so what it writes commits with the turn
-/// or not at all; in a query (`system.read`), the context's pool, which
+/// or not at all; in a query (`system.read`), the machine's pool, which
 /// must only be read with. Never open a transaction on it, and never
 /// swallow an error of a statement run on it: return it as `LoadFailed`
 /// or `SaveFailed`. A swallowed error still aborts the turn, which then
@@ -3735,14 +3735,14 @@ pub fn connection(turn: storage.Turn) -> Result(pog.Connection, NotPostgres) {
 @internal
 pub fn snapshot(
   of backend: Backend,
-  context context: Name,
+  machine machine: Name,
   partition partition: Partition,
 ) -> Result(#(List(Record), List(#(Line, Chain)), List(Timer)), Failure) {
   use PostgresBackend(stores) <- result.try(
     postgres_backend(backend.native)
     |> result.replace_error(StoreDown("not a Postgres backend")),
   )
-  use store <- result.try(running(stores, context))
+  use store <- result.try(running(stores, machine))
   let p = pog.text(contract.partition_text(partition))
   let fail = fn(error) { StoreDown(describe(error)) }
   use records <- result.try(
@@ -3786,7 +3786,7 @@ pub fn snapshot(
       <> " WHERE partition = $1 ORDER BY seq",
     )
     |> pog.parameter(p)
-    |> pog.returning(line_decoder(context))
+    |> pog.returning(line_decoder(machine))
     |> execute(store)
     |> result.map(fn(returned) {
       list.map(returned.rows, fn(stored) {

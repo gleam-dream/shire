@@ -98,7 +98,7 @@ pub fn errand_initial() -> fn(contract.Partition) -> Errand {
 pub fn errand(
   storage: Storage(Errand, ErrandCommand, Errand),
 ) -> workflow.Defined(Errand, ErrandCommand, ErrandTimer, Errand, ErrandRefusal) {
-  shire.context(
+  shire.machine(
     named: contract.name("errand"),
     storage:,
     evolve: workflow.evolve,
@@ -202,7 +202,7 @@ pub fn trip_initial() -> fn(contract.Partition) -> Trip {
 pub fn trip(
   storage: Storage(Trip, TripCommand, Trip),
 ) -> workflow.Defined(Trip, TripCommand, TripTimer, Trip, TripRefusal) {
-  shire.context(named: contract.name("trip"), storage:, evolve: workflow.evolve)
+  shire.machine(named: contract.name("trip"), storage:, evolve: workflow.evolve)
   |> shire.accepts_answering(
     trips(),
     decide: workflow.deciding(trip_decide),

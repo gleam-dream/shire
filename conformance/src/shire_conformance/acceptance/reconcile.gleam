@@ -1,4 +1,4 @@
-//// The reconciliation catches each violation written into a context's
+//// The reconciliation catches each violation written into a machine's
 //// state, its lines or timers, or the outside issuer, as a bug or a lost
 //// message would leave it.
 
@@ -33,7 +33,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_second_authorization_outside_is_caught),
     scenario.of(an_order_waiting_with_no_deadline_is_caught),
     scenario.of(an_order_issued_by_no_order_is_caught),
-    scenario.of(a_line_to_a_context_nobody_runs_is_caught),
+    scenario.of(a_line_to_a_machine_nobody_runs_is_caught),
     scenario.of(a_fact_of_an_undeclared_kind_is_caught),
     scenario.of(an_order_within_its_grace_is_not_judged),
   ]
@@ -154,8 +154,8 @@ fn an_order_issued_by_no_order_is_caught(rig: Rig) {
   assert catches(s, "posted is charged is credit used", "cu2: posted is not")
 }
 
-/// A line addressed to a context no system runs.
-fn a_line_to_a_context_nobody_runs_is_caught(rig: Rig) {
+/// A line addressed to a machine no system runs.
+fn a_line_to_a_machine_nobody_runs_is_caught(rig: Rig) {
   let s = app.new(rig)
   let tell =
     backend.Tell(
@@ -169,8 +169,8 @@ fn a_line_to_a_context_nobody_runs_is_caught(rig: Rig) {
     broken(s, duration.seconds(0))
 }
 
-/// A fact of a kind its context never declared it announces. Shire has
-/// no declaration of what a context announces, only of what it hears: a
+/// A fact of a kind its machine never declared it announces. Shire has
+/// no declaration of what a machine announces, only of what it hears: a
 /// fact nobody hears is no violation. Cannot be expressed: pending.
 fn a_fact_of_an_undeclared_kind_is_caught(rig: Rig) {
   let s = app.new(rig)
@@ -182,7 +182,7 @@ fn a_fact_of_an_undeclared_kind_is_caught(rig: Rig) {
 }
 
 fn expect_pending_violation(s: App) -> Nil {
-  expect.pending("shire has no declaration of the facts a context says", fn() {
+  expect.pending("shire has no declaration of the facts a machine says", fn() {
     let assert [_] = broken(s, duration.seconds(0))
   })
 }

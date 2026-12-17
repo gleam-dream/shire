@@ -25,15 +25,22 @@ Design rules that follow:
 
 | Part       | What it is                                                                                | Module            |
 | ---------- | ----------------------------------------------------------------------------------------- | ----------------- |
-| definition | one builder: a context's name, storage and `evolve`, then what it accepts, hears and arms | `shire`           |
-| contract   | what a context accepts, answers and announces, with codecs                                | `shire/contract`  |
+| definition | one builder: a machine's name, storage and `evolve`, then what it accepts, hears and arms | `shire`           |
+| contract   | what a machine accepts, answers and announces, with codecs                                | `shire/contract`  |
 | `Storage`  | `load` and `save` on the author's own tables, or a document                               | `shire/storage`   |
-| system     | contexts started on a backend, stepped, and their parked work                             | `shire/system`    |
+| system     | machines started on a backend, stepped, and their parked work                             | `shire/system`    |
 | backend    | where turns, the outbox and timers live: memory, or a package                             | `shire/memory`, … |
 | workflow   | rules whose runs wait on deadlines or rest, lifted onto the builder                       | `shire/workflow`  |
 
-`shire` holds only what contexts are defined with and imports nothing
+`shire` holds only what machines are defined with and imports nothing
 that runs. `shire/system` holds running.
+
+A **machine** is one state type and one partition key, defined with
+`shire.machine` and run in a system; the word means that and nothing
+else. The owner of a business area, a context, may hold several machines,
+each with its own state and key (orders keyed by order, invoices keyed by
+invoice). The library builds and runs machines and has no notion of the
+context that owns them.
 
 ## 1. The rules
 
@@ -49,7 +56,7 @@ pub type Decision(change, timer, refusal) {
 pub type Reaction(change, timer) {
   /// Taken: applied and performed in one commit.
   Reaction(changes: List(change), effects: List(Effect(timer)))
-  /// Not taken: set aside for a person, because the context cannot take it.
+  /// Not taken: set aside for a person, because the machine cannot take it.
   SetAside(because: String)
 }
 
@@ -63,34 +70,34 @@ pub fn call(outside: Outside(input, output, failure), input: input) -> Effect(ti
 pub fn arm(at: Timestamp, timer: timer) -> Effect(timer)
 pub fn disarm(timer: timer) -> Effect(timer)
 /// Answer, now, the earliest answer this partition owes to a command
-/// equal to `command`, with what the context answers (section 4).
+/// equal to `command`, with what the machine answers (section 4).
 pub fn settle(own: Inbox(command, answer, refusal), command: command) -> Effect(timer)
 /// Answer, now, every answer this partition owes.
 pub fn settle_all() -> Effect(timer)
 ```
 
-A context's rules are three kinds of pure function, one per kind of
+A machine's rules are three kinds of pure function, one per kind of
 input, and `evolve`, which applies one change to a state: `decide` takes
-a command, `react` takes what the context heard, and `fire` takes one of
+a command, `react` takes what the machine heard, and `fire` takes one of
 its timers come due. Each is given the state and the time of its turn.
 
 - **Three kinds of input, each its own type.** A **command** is public:
   it is what an inbox carries, it has a codec, it comes from a caller, a
-  tell or an ask, and `decide` may refuse it. What a context **hears**
+  tell or an ask, and `decide` may refuse it. What a machine **hears**
   (a fact announced, the answer to an ask it made, the result of a call
   it made) and its **timers** are its own. Nobody is owed a refusal of
-  either, so `react` and `fire` cannot refuse; but a context may be
+  either, so `react` and `fire` cannot refuse; but a machine may be
   unable to take one, a fact that contradicts its state, and then it is
   set aside for a person (`SetAside`, with the reason). No inbox carries
-  what a context hears or its timers, so there is no way to write a send,
+  what a machine hears or its timers, so there is no way to write a send,
   a tell or an ask of one: `send`, `tell` and `ask` take the inbox's
   command type only.
 - **Only a timer is written.** What is heard is made, on delivery, from
   the line it arrives on, and taken in that turn: it is never stored, so
   it has no codec. A timer waits in a row until it comes due, so its type
-  has the one codec a context declares for it (section 4). `Effect(timer)`
+  has the one codec a machine declares for it (section 4). `Effect(timer)`
   carries the timer type, so a decision can arm only a timer of the type
-  its context declared, and a context that declared none (`NoTimer`, a
+  its machine declared, and a machine that declared none (`NoTimer`, a
   type with no value) cannot arm one.
 - **The time of the turn** is an input of every decision. It is read once
   per turn from the backend's clock and recorded with the turn, so a
@@ -103,7 +110,7 @@ its timers come due. Each is given the state and the time of its turn.
   one, a `decide`, a `react` or a `fire` of the same partition whose
   effects settle it. Nothing is handed to the decision for it: the
   command it decides is the name of the answer it owes, as a timer's
-  value is its name. The state keeps whatever the context needs to settle it later,
+  value is its name. The state keeps whatever the machine needs to settle it later,
   usually the command or what rebuilds it, with its own storage; the
   library keeps the asker.
 - `settle(own, command)` answers the earliest answer the partition owes
@@ -112,12 +119,12 @@ its timers come due. Each is given the state and the time of its turn.
   askers are two answers owed, settled one at a time in the order they
   were owed, as each was decided on its own. A settle with nothing owed
   to settle does nothing: a decision cannot know whether its command was
-  owed to anyone (below), so the context that owes cannot know it either.
+  owed to anyone (below), so the machine that owes cannot know it either.
   Within a turn, the answer its own decision owes is owed before its
   effects settle, so `Owe` with a `settle` of its own command answers
   at once, unless an earlier equal command was owed first.
 - There is no answer value in any effect. An answer is declared once per
-  context (section 4), a pure function of the command, the state and the
+  machine (section 4), a pure function of the command, the state and the
   changes of the turn that writes it, whether that is the command's own
   turn or a later one. So `decide` behaves the same however its command
   arrived, and an answer settled later cannot have the wrong type.
@@ -134,7 +141,7 @@ its timers come due. Each is given the state and the time of its turn.
 - A timer is a wake-up, not a rule: a decision sees the time, so a rule
   that refuses a late command compares instants, whether or not a timer
   has fired.
-- A context that must wait for something records that in its state; no
+- A machine that must wait for something records that in its state; no
   decision puts its input off.
 - Two equal effects compare equal with `==`, so rules are tested by
   comparing `Decision` and `Reaction` values, with no backend. A decision
@@ -148,7 +155,7 @@ pub opaque type Partition
 pub opaque type Id                              // a caller's id for one command
 pub type Codec(a) { Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, DecodeError)) }
 
-/// What a context accepts, what it answers an accepted command with, and
+/// What a machine accepts, what it answers an accepted command with, and
 /// what it refuses with.
 pub opaque type Inbox(command, answer, refusal)
 pub fn inbox(of: Name, commands: Codec(command), key: fn(command) -> Partition)
@@ -164,7 +171,7 @@ pub type Reply(answer, refusal) {
 pub opaque type Topic(fact)
 pub fn topic(of: Name, kind: String, codec: Codec(fact)) -> Topic(fact)
 
-/// A place in the order a context's lines were committed: where a read
+/// A place in the order a machine's lines were committed: where a read
 /// of one of its topics resumes. Written as text to be kept.
 pub opaque type Position
 pub fn beginning() -> Position
@@ -203,19 +210,19 @@ pub fn outside_failures(outside) -> Codec(failure)
 ```
 
 - A command names its own partition through its inbox: it cannot be sent
-  to the wrong one. What a context hears and its timers name none: each
+  to the wrong one. What a machine hears and its timers name none: each
   runs in the partition that armed it, asked or called, or that its
   hearing of a fact names.
-- What a context hears and its timers are not part of any contract: no
+- What a machine hears and its timers are not part of any contract: no
   inbox carries one. Only a timer is ever written as text, with the codec
-  of timers its context declares (section 4).
+  of timers its machine declares (section 4).
 - A contract has no version. An inbox has one command type and a topic
-  one fact type; an inbox is addressed by its context's name, a topic by
+  one fact type; an inbox is addressed by its machine's name, a topic by
   its owner and kind, and that is all a line, an edge or a hearing names
   of them.
 - The inbox carries the answer and refusal codecs, so an asker cannot pair
   an inbox with the wrong answer type. An inbox answers and refuses with
-  `Nil` until `answering` and `refusing` give it codecs: a context nobody
+  `Nil` until `answering` and `refusing` give it codecs: a machine nobody
   asks writes no codec it never uses.
 - A fact's line is in the outbox of the partition that announced it; that
   is the partition it comes from. A fact travels in its envelope: that
@@ -223,7 +230,7 @@ pub fn outside_failures(outside) -> Codec(failure)
   fact names no reader: whoever hears it reads the envelope, so a fact
   carries no subscriber's routing key, and a projection knows how old
   what it heard is.
-- A position orders the lines of one context as they were committed. It
+- A position orders the lines of one machine as they were committed. It
   is the same order the relay reads them in: a position read once is
   never overtaken by a line committed later.
 - An id a caller gives and an id the library derives for a delivery, a
@@ -283,7 +290,7 @@ pub fn partition(turn: Turn) -> Partition
 /// names for it.
 pub fn document(codec: Codec(state), initial: fn(Partition) -> state)
   -> Storage(state, command, change)
-/// The storage of a context that keeps no state: each turn's changes
+/// The storage of a machine that keeps no state: each turn's changes
 /// written by `write`, nothing loaded.
 pub fn writes(runs_on: String, write: fn(Turn, List(change)) -> Result(Nil, SaveError))
   -> Storage(Nil, command, change)
@@ -300,46 +307,46 @@ its partition: every storage's initial state is a function of the
 partition (`fn(Partition) -> state`), so a state that names its own
 partition needs no command to learn it. A storage holds no rules:
 `save` is given the state the changes lead to, folded once with the
-context's own `evolve`, so no second set of rules can disagree with it.
+machine's own `evolve`, so no second set of rules can disagree with it.
 `storage.document(codec:, initial:)` keeps a partition's whole state as
 one document of text, written with its codec, on whichever backend the
 system starts on: every backend keeps one document per partition through
 its port (`backend.Backend.document`), in the turn's own transaction, so
 the state always passes through its codec, on memory as on a database.
 A turn that changes nothing writes no document. `shire/memory.storage(initial)`
-holds states as values in the memory backend, under the context's name
+holds states as values in the memory backend, under the machine's name
 and the partition; a database backend's storages keep them in the
-context's tables, the author's own through the backend's connection.
+machine's tables, the author's own through the backend's connection.
 Either way the state is the backend's: a plan built again, with its
-storage made anew, reads what its contexts left there. A storage runs on
+storage made anew, reads what its machines left there. A storage runs on
 one kind of backend (`runs_on`), or on any (`any_backend`); a system on
-another kind does not start. `storage.writes` is the storage of a context
+another kind does not start. `storage.writes` is the storage of a machine
 that keeps no state of its own, a projection that writes each turn's
 changes where they belong, with `shire.keeps_nothing` for its `evolve`.
 
 `shire/testing.storage_conforms(storage:, decide:, evolve:, initial:,
-commands:, on:, context:, partition:) -> Result(Nil, Mismatch)` checks an
+commands:, on:, machine:, partition:) -> Result(Nil, Mismatch)` checks an
 author's storage against its rules on a real backend, at the backend's time. After each command, a
 `Whole` load must equal the fold of `evolve`. A `For(command)` load may
 hold less than the whole state, so it is checked by what it makes the
 rules decide: the decision must be the one the whole state gives.
 
-## 4. A context
+## 4. A machine
 
 ```gleam
-/// A context as it is being defined. `declared` is what it declared:
+/// A machine as it is being defined. `declared` is what it declared:
 /// `Declared(command, timer)`, `NoCommand` and `NoTimer` until it does.
 pub opaque type Definition(state, change, command, timer, answer, refusal, declared)
 /// A complete definition: what `system.add` takes.
 pub type Defined(state, change, command, timer, answer, refusal) =
   Definition(state, change, command, timer, answer, refusal, Declared(command, timer))
 pub type Declared(command, timer)
-/// The command type of a context that accepts nothing: a type with no value.
+/// The command type of a machine that accepts nothing: a type with no value.
 pub type NoCommand
-/// The timer type of a context that arms nothing: a type with no value.
+/// The timer type of a machine that arms nothing: a type with no value.
 pub type NoTimer
 
-pub fn context(named: Name, storage: Storage(state, command, change),
+pub fn machine(named: Name, storage: Storage(state, command, change),
   evolve: fn(state, change) -> state)
   -> Definition(state, change, command, timer, Nil, Nil, Declared(NoCommand, NoTimer))
 /// At most once, and before declaring timers or not: one inbox.
@@ -372,7 +379,7 @@ pub type Start { FromBeginning  FromNow }
 /// most one per partition.
 pub fn on_fact(topic: Topic(fact), from: Start,
   as_heard: fn(Envelope(fact)) -> List(#(Partition, heard))) -> Hearing(heard)
-/// The answer to something this context asked: what it asked, and what
+/// The answer to something this machine asked: what it asked, and what
 /// came back. It runs in the partition that asked.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
@@ -385,7 +392,7 @@ pub fn on_result(
 ) -> Hearing(heard)
 ```
 
-- **One builder, capabilities added when used.** `context` starts a
+- **One builder, capabilities added when used.** `machine` starts a
   definition that accepts nothing, hears nothing and arms nothing; each
   capability is added by the function that declares it, with the one
   function it needs, in any order. Nothing is declared that is not used:
@@ -393,35 +400,35 @@ pub fn on_result(
 - **What was declared is in the type.** A definition's last type
   parameter records the command type it accepts and the timer type it
   arms. `system.add` takes only a `Defined`, whose declared types are the
-  ones its rules use: a context whose rules arm a timer but that declared
+  ones its rules use: a machine whose rules arm a timer but that declared
   no timers, or whose storage names a command it does not accept, does
   not compile. `accepts` and `timers` each take a definition that has
   not declared them yet, so neither can be declared twice.
-- **A context that accepts nothing** (it only listens) has the command type
+- **A machine that accepts nothing** (it only listens) has the command type
   `NoCommand`, which has no value, and no `Inbox` names it: `tell` and
   `ask` take an inbox, so neither can be written to it, and `send` takes
   a command, of which it has none. A tell or an ask of an inbox built
   with its name is addressed to an inbox the system does not have
   (section 5).
-- **A context that arms nothing** has the timer type `NoTimer`, which has
+- **A machine that arms nothing** has the timer type `NoTimer`, which has
   no value: it writes no codec of timers, and `arm` cannot be written in
   its rules.
-- **The name and the inbox.** A context is named once, by `context`. The
-  inbox it accepts carries a name too; a system whose context's inbox
+- **The name and the inbox.** A machine is named once, by `machine`. The
+  inbox it accepts carries a name too; a system whose machine's inbox
   carries another name does not start (`InboxOfAnotherName`).
 - **Helpers on the builder.** `shire.plain(decide)` lifts rules that
   need neither the time nor any effect, `fn(state, command) ->
 Result(List(change), refusal)`, to a `decide`: accepted, a command is
   answered in its turn. `shire.keeps_nothing` is the `evolve` of a
-  context that keeps no state (`storage.writes`). There is no second
+  machine that keeps no state (`storage.writes`). There is no second
   entry point: a helper fills one argument of the builder.
 - **Several groups of hearings.** `hears` may be given several times,
   each group with its own type of what is heard and its own `react`. The
-  groups together are one context's hearings: a topic, an inbox or an
+  groups together are one machine's hearings: a topic, an inbox or an
   outside heard in two of them is heard twice, which does not start
   (`HeardTwice`).
-- `timers` gives the one codec of the context's timers. Only a timer is
-  written with it; the library writes nothing else a context hears as
+- `timers` gives the one codec of the machine's timers. Only a timer is
+  written with it; the library writes nothing else a machine hears as
   text.
 - `answer` is a pure function of an accepted command, and of the state
   and the changes of the turn that answers it: the command's own turn
@@ -456,7 +463,7 @@ Result(List(change), refusal)`, to a `decide`: accepted, a command is
   command it answers at rest while it waits, so an owed answer alone is
   normal; the check that means
   something is age: an answer owed past every deadline and patience the
-  owing context declares is stuck, since a waiting run always has a
+  owing machine declares is stuck, since a waiting run always has a
   deadline armed and settles when it next rests. The snapshot read of a
   partition shows what it owes beside its armed timers.
 - An `on_fact` function sees the fact in its envelope and makes a list of
@@ -473,17 +480,17 @@ Result(List(change), refusal)`, to a `decide`: accepted, a command is
 - Every hearing of a topic declares where it starts: `FromBeginning`
   reads every fact the topic has, `FromNow` only those committed after
   the edge was first started. There is no default. The start of an edge
-  from now is fixed, in the hearing context's store, by the first start that
+  from now is fixed, in the hearing machine's store, by the first start that
   meets it; a later start, of any copy, keeps it. It is the point of the
   topic's order before which every line is already safe to read: no fact
   committed after that start is missed, and a fact whose commit was in
   flight as it started may be read.
-- A turn that asks an inbox, or calls an outside, for which the context
+- A turn that asks an inbox, or calls an outside, for which the machine
   declared no hearing is a defect of the rules: nothing is written.
 - Fact edges are derived from `on_fact` hearings. There is no second
   declaration to disagree with them; `system.edges` returns the graph.
-- **Deadlines are their owner's.** A context never times out on another
-  context's silence: the context that owns a deadline arms it, and
+- **Deadlines are their owner's.** A machine never times out on another
+  machine's silence: the machine that owns a deadline arms it, and
   announces its lapse as a fact; whoever waits on it hears that fact.
 
 ```gleam
@@ -560,14 +567,14 @@ pub type Completion {
 pub fn edges(plan: Plan(o)) -> List(Edge)
 pub fn start(plan: Plan(o), on: Backend) -> Result(System(o), List(Problem))
 pub fn start_with(plan: Plan(o), on: Backend, options: Options) -> Result(System(o), List(Problem))
-pub fn get(system: System(o), handle: Handle(s, c, t, a, r)) -> Result(Context(s, c, t, a, r, o), GetError)
+pub fn get(system: System(o), handle: Handle(s, c, t, a, r)) -> Result(Machine(s, c, t, a, r, o), GetError)
 
 /// A command, never what is heard or a timer: no function sends one.
-pub fn send(ctx: Context(s, command, t, answer, refusal, origin), id: Id, origin: origin,
+pub fn send(machine: Machine(s, command, t, answer, refusal, origin), id: Id, origin: origin,
   command: command) -> Answer(answer, refusal)
 /// A partition as committed, all of one moment: its state, the timers that
 /// will fire in it, how many turns committed in it, and what it owes.
-pub fn read(ctx: Context(state, c, timer, a, r, o), partition: Partition)
+pub fn read(machine: Machine(state, c, timer, a, r, o), partition: Partition)
   -> Result(Snapshot(state, timer), LoadError)
 pub type Snapshot(state, timer) {
   Snapshot(state: state, armed: List(Armed(timer)), turns: Int, owed: List(OwedAnswer))
@@ -604,19 +611,19 @@ pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
 /// Every answer owed, with who is owed it and since when: read from an
 /// index, never a scan of the store.
 pub fn owed(system: System(o)) -> Result(List(OwedAnswer), StoreError)
-/// The work parked in one context, its refusal as the context's own type.
-pub fn parked_in(ctx: Context(s, c, sg, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
+/// The work parked in one machine, its refusal as the machine's own type.
+pub fn parked_in(machine: Machine(s, c, sg, a, refusal, o)) -> Result(List(ParkedWork(refusal)), LoadError)
 pub fn skipped(system: System(o)) -> Result(List(SkippedWork), StoreError)
 pub fn unrouted(system: System(o)) -> Result(List(Unrouted), StoreError)
 pub fn retry(system: System(o), work: Work) -> Result(Nil, AsideError)
 pub fn skip(system: System(o), work: Work, by: String, because: String) -> Result(Nil, AsideError)
 
-pub fn view(of: Context(state, c, sg, a, r, o), by: fn(Context(..), Partition) -> Result(x, LoadError))
+pub fn view(of: Machine(state, c, sg, a, r, o), by: fn(Machine(..), Partition) -> Result(x, LoadError))
   -> View(List(#(Partition, x)))
 pub fn reconcile(system: System(o), grace: Duration, invariants: List(Invariant)) -> Result(Report, StoreError)
 
 pub type OwedAnswer {
-  OwedAnswer(context: Name, partition: Partition, id: Id,
+  OwedAnswer(machine: Name, partition: Partition, id: Id,
     /// The ask owed the answer; `None`: a direct caller, under `id`.
     asked: Option(LineId), since: Timestamp, age: Duration)
 }
@@ -624,7 +631,7 @@ pub type OwedAnswer {
 
 `work.Work` has three kinds: `Deliver` a line to its reader, `Fire` a
 timer, and `Call(line: LineId)`, perform the call written as `line`, by
-the context that made it. Of `Done`, `CallTaken` says the performer took
+the machine that made it. Of `Done`, `CallTaken` says the performer took
 the call and will not give its result now, and `Dropped` carries the
 performance's `Result(String, NotDone(String))`. (`Taken` and `Dropped`
 name the performer's and the performance's outcomes, so the completion's
@@ -639,7 +646,7 @@ happens:
 ```gleam
 pub type Event {
   /// A direct command's turn: how long it took, and its answer.
-  Sent(context: Name, partition: Partition, took: Duration, answer: Answer(Nil, String))
+  Sent(machine: Name, partition: Partition, took: Duration, answer: Answer(Nil, String))
   /// A piece of work performed: how long it took, and what became of it,
   /// parked included.
   Performed(work: Work, took: Duration, done: Done)
@@ -653,8 +660,8 @@ durations are read on the backend's clock. What must be observed
 reliably is announced as a fact and read by position (`facts`); there is
 no notice of a commit and no publish and subscribe of the library's own.
 A start reports
-every `Problem` at once: two contexts with one name, a
-hearing for a context that is not there, one thing heard twice, an outside
+every `Problem` at once: two machines with one name, a
+hearing for a machine that is not there, one thing heard twice, an outside
 nobody performs or performed twice, an outside whose patience is not
 longer than zero, a storage built for another kind of
 backend, tables not installed, a store that does not answer (also while
@@ -682,7 +689,7 @@ known), never a crash of the caller or of its driver.
   runs nothing, so it is never decided at another time.
 - **Addressing.** A turn tells or asks only an inbox the system has:
   otherwise the sender's turn is `Crashed`, naming the target, and writes
-  nothing. A context that accepts nothing has no inbox. A line is unrouted only when the
+  nothing. A machine that accepts nothing has no inbox. A line is unrouted only when the
   system starts again without its reader.
 - **Reading.** `read` reads a partition's state, its armed timers, its
   count of turns and the answers it owes in one transaction of one moment,
@@ -718,7 +725,7 @@ known), never a crash of the caller or of its driver.
   person skips it, which ends the chain; a retry checks it again against
   the `deepest` of the system that retries it, so a chain that is long by
   design is let through by declaring a greater depth. Conversation
-  between contexts, an ask and its answer, a tell back, is ordinary: it
+  between machines, an ask and its answer, a tell back, is ordinary: it
   is bounded by its length, not by its shape, so no graph of the plan is
   checked.
 - **A timer starts a new chain** when it is due later than the turn that
@@ -730,22 +737,22 @@ known), never a crash of the caller or of its driver.
   through messages.
 - **A call's result starts a new chain**, so a workflow that makes
   outside calls in sequence runs as long as it needs, however many calls
-  it makes. A loop between contexts that passes through an outside call
+  it makes. A loop between machines that passes through an outside call
   is therefore not bounded by depth: each round costs a real call,
   performed at most once and paced by its outside's patience, and only
   the rules end it. A loop of asks, answers and tells alone stays bounded
   by depth.
 
-- A context reads each source partition's lines in order: the facts it
+- A machine reads each source partition's lines in order: the facts it
   hears and the lines addressed to it (tells, asks, answers). Each
-  reading context keeps its own place per source partition, so parked
+  reading machine keeps its own place per source partition, so parked
   work holds back only the later lines of that partition for that
   reader. A hearing reads a topic from where its edge starts. Order is kept among
-  messages to one context, not among calls to the world: a context's own
+  messages to one machine, not among calls to the world: a machine's own
   calls are not read through a place (below), so a slow, taken or parked
   call holds back nothing. A run that needs one call's result before
   the next call waits for the result.
-- Finding work costs what is found. A context's calls are found as its
+- Finding work costs what is found. A machine's calls are found as its
   timers are, by an index of its call rows that are offered, and add
   nothing to the walk. Each reader keeps, per source, a mark
   in the source's commit order; `pending` walks only the lines past it,
@@ -758,7 +765,7 @@ known), never a crash of the caller or of its driver.
   forward, and a copy that finds it held by another copy skips writing it:
   no copy waits on a mark.
 - `pending` takes at most what it is asked for, fairly: every reader's
-  and source's first place, and every context's first timer and first
+  and source's first place, and every machine's first timer and first
   call, before any one's second, then the longest waiting first. Its
   list comes in one order whatever the backend.
 - A delivery's turn commits in the receiver's partition under an id derived
@@ -775,9 +782,9 @@ known), never a crash of the caller or of its driver.
   parked at once. A person's skip of a parked ask answers its asker that
   it was passed over (by whom, why), in the same transaction as the
   skip; the asker hears `PassedOver`. An answer owed is not work: it is
-  not parked and has no skip; it is the owing context's to settle, and
+  not parked and has no skip; it is the owing machine's to settle, and
   the reconciliation lists it (below).
-- Settling is checked in the turn: `settle` given another context's
+- Settling is checked in the turn: `settle` given another machine's
   inbox, or a command whose key is another partition, is a defect of the
   rules, and the turn writes nothing. A settled answer is written once:
   a settle finds only answers still owed, under the partition's lock.
@@ -787,7 +794,7 @@ known), never a crash of the caller or of its driver.
   row, offered at once. It is not read through any place, so each call
   is a piece of work of its own (`Call(line)`), claimed, tried, parked
   and skipped by its row, and a call does not wait behind another. The
-  calling context reads the call's input first: a copy that cannot read
+  calling machine reads the call's input first: a copy that cannot read
   it begins nothing, and the call goes by the rule below as any
   unreadable work does, parked on its own row. Then it **begins** the
   call: one write, its own transaction, on the call's row, that marks it
@@ -823,7 +830,7 @@ known), never a crash of the caller or of its driver.
   uncertain by the copy that takes it then. A crash after the call was
   begun and before the performer was invoked reports uncertain though
   nothing was sent; that is the price of never sending twice. The
-  context's rules decide what uncertain and failed mean; rules whose
+  machine's rules decide what uncertain and failed mean; rules whose
   call is safe to repeat issue a new `call`, a new call with its own id.
   The library never repeats a call.
 - **The first result stored stands.** A performer, or a `complete`, that
@@ -836,13 +843,13 @@ known), never a crash of the caller or of its driver.
   failed, its commit lost) is lost: the call is uncertain once its
   patience lapses, unless the commit did write it.
 - **A result always arrives.** Once a call's effect committed, the
-  calling context hears the call's result, its output, its failure or
+  calling machine hears the call's result, its output, its failure or
   uncertain, within the outside's patience after the call was begun,
   plus the time a copy takes to look for work (a driver's
   `longest_sleep`, or less: `next_wake` names the lapse), as long as any
   copy runs. A copy that dies holding a call it has not begun holds it
   for at most one claim first, as for any work.
-- A call not done counts as behind in its own context's lag, from when
+- A call not done counts as behind in its own machine's lag, from when
   it was written: a watcher that waits for quiet waits for calls too.
 - A person's skip of a parked call writes its result as `PassedOver`, in
   one transaction, as for an ask. A call parks only before it is begun
@@ -873,7 +880,7 @@ known), never a crash of the caller or of its driver.
   | not taken: `NotWritten(Crashed \| Undecodable)`         | counted; parked at `max_attempts`          |
 
   `Owed` settles the work like `Applied`: the line is delivered, and its
-  answer is the owing context's to write. The rule applies to a call's
+  answer is the owing machine's to write. The rule applies to a call's
   row as to a line: a call begun is settled by its result, never parked.
   A command may be refused to whoever sent it: owed to a caller or an
   asker, parked for a person when told. What is heard and a timer are
@@ -945,7 +952,7 @@ answer owed (`owed`), to an asker or a direct caller, with its age: an
 answer never settled is the one failure a decision that owes can make,
 and it is not hidden. An
 `Invariant` is a named check over a `View`: a read of every partition of
-a context a committed turn wrote, as it is when looked at.
+a machine a committed turn wrote, as it is when looked at.
 
 ## 6. A workflow
 
@@ -973,7 +980,7 @@ pub fn deadline(at: Timestamp, fires: timer) -> Deadlines(timer)
 pub fn also(deadlines: Deadlines(timer), at: Timestamp, fires: timer) -> Deadlines(timer)
 pub fn deadlines(of: Deadlines(timer)) -> List(Deadline(timer))
 
-/// A workflow's definition, on the context builder: its states are also
+/// A workflow's definition, on the machine builder: its states are also
 /// its changes.
 pub type Defined(state, command, timer, answer, refusal) =
   shire.Defined(state, state, command, timer, answer, refusal)
@@ -990,7 +997,7 @@ pub fn reacting(react: fn(state, Timestamp, input) -> Result(Next(state, timer),
 ```
 
 ```gleam
-shire.context(
+shire.machine(
   named:,
   storage: storage.document(codec: states(),
     initial: fn(_partition) { New }),
@@ -1001,7 +1008,7 @@ shire.context(
 |> shire.timers(codec: timers(), fire: workflow.reacting(fire))
 ```
 
-- A workflow is a context on the same builder; there is no second
+- A workflow is a machine on the same builder; there is no second
   runtime and no second entry point. Its rules are written on its own
   state and lifted: `deciding` may refuse a command (`Error(refusal)`);
   `reacting` takes what is heard or a timer come due, or sets it aside
@@ -1011,7 +1018,7 @@ shire.context(
   wait. There is no end and no frozen state. A run's stored state is its
   own state, nothing else.
 - **Its deadlines are its timers, and only there.** A deadline fires a
-  value of the context's timer type, the one `timers` declared with its
+  value of the machine's timer type, the one `timers` declared with its
   codec; it is the partition's timer row of that value, at its instant.
   The run's record holds no copy of them: the `armed` of `system.read`
   is what a screen shows the run waits on.
@@ -1050,7 +1057,7 @@ shire.context(
   armed, by `decide`, `react` or `fire`, settles every answer the
   partition owes (`settle_all`), after the move's own effects: the
   firing of the last deadline that keeps its timers rests, and settles.
-  Each answer, given now or settled, is the context's `answer` of the
+  Each answer, given now or settled, is the machine's `answer` of the
   command asked, the run after the move that answers it and the move's
   changes. An answer given in its turn is never owed, so a later rest
   never settles it again, nor disturbs what was owed before it; the same
@@ -1068,7 +1075,7 @@ shire.context(
   `stop`.
 - What the types refuse is kept as proofs: each file of
   [negative/](negative/) is code that must not compile (a command sent to
-  a context that accepts nothing, a timer armed where none was declared
+  a machine that accepts nothing, a timer armed where none was declared
   or of another type, an inbox or timers declared twice, a hearing
   without its `react`, ...), beside the error the compiler gave for it.
   `scripts/negative.sh` builds each alone against this package and fails
@@ -1153,38 +1160,38 @@ shire.context(
   `Applied`, and an `Applied` never changes after. A run that comes to
   rest with an answer still owed fails, as work still parked does,
   unless the scenario expects it: once the clock passed every deadline
-  and every patience, a context that settles what it owes owes nothing.
+  and every patience, a machine that settles what it owes owes nothing.
 
 ## 8. What is refused by design
 
-- A command over two partitions of one context: use a message.
+- A command over two partitions of one machine: use a message.
 - A recurring timer primitive: `fire` arms the next one.
-- Sending what a context hears or one of its timers, or refusing one:
-  they are the context's own, taken or set aside for a person.
-- A codec of what a context hears: it is never written. Only a timer has
+- Sending what a machine hears or one of its timers, or refusing one:
+  they are the machine's own, taken or set aside for a person.
+- A codec of what a machine hears: it is never written. Only a timer has
   a codec.
-- A placeholder for a capability a context does not use: what it does
+- A placeholder for a capability a machine does not use: what it does
   not accept, hear or arm, it does not declare.
-- Putting a decision off: a context that must wait records it in its
+- Putting a decision off: a machine that must wait records it in its
   state. Owing an answer does not put a decision off: the command is
   decided and applied in its turn; only its answer is written later.
 - A refusal written after the command's turn: a later "no" is a value of
   the answer type.
 - An answer value in an effect, or a token for an answer owed handed to
-  a decision: the command names the answer owed, and the context's one
+  a decision: the command names the answer owed, and the machine's one
   `answer` writes it.
-- A person's skip of an answer owed: it is the owing context's to settle,
+- A person's skip of an answer owed: it is the owing machine's to settle,
   through a command a person sends it.
 - Order among a partition's calls to the world.
 - An end of a workflow's run that nothing may correct: a run rests.
 - Ordering across partitions.
-- Read-your-writes across contexts. Within a context, `read` after
+- Read-your-writes across machines. Within a machine, `read` after
   `Applied` sees it.
 - A cycle check of the plan: rules are functions, so the graph of what
   they send cannot be read from a plan; depth bounds a chain instead.
-- A context that times out on another context's silence: the owner of a
+- A machine that times out on another machine's silence: the owner of a
   deadline announces its lapse.
-- Event sourcing, replayed workflows, transactions across contexts, a
+- Event sourcing, replayed workflows, transactions across machines, a
   process per partition.
 - What the core does not own. The core has no codec combinators: a
   `Codec` is a pair of functions, and the library gives codecs only for
@@ -1195,7 +1202,7 @@ shire.context(
 ## 9. Open
 
 1. Relay throughput and backpressure: the benchmarks decide.
-2. A system reads every member's store itself: contexts split across
+2. A system reads every member's store itself: machines split across
    services are not supported.
 3. The pool library (pgo 0.20, the latest) keeps a dead connection after
    the server closes one, for good. Every operation, a turn or a read,
@@ -1208,9 +1215,9 @@ shire.context(
    by a person; a call's result is stored within its patience), and
    `react` hears it in any state, so nothing is lost; but nothing in the
    types says that a rest wants nothing.
-5. A context's place in a source is one per source partition, whatever
+5. A machine's place in a source is one per source partition, whatever
    it reads there, so that a fact and a tell of one partition keep their
-   order. So a hearing from the beginning added to a context that already
+   order. So a hearing from the beginning added to a machine that already
    reads that source reads only what its places have not passed; and a
    hearing removed passes its topic's unread lines without a word. Lag is
    counted per source, not per topic, for the same reason.

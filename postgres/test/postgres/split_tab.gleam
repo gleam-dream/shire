@@ -1,5 +1,5 @@
 //// Test support: an author's own SQL storage for the tabs, over two
-//// tables of its own in the context's schema, that loads only what a
+//// tables of its own in the machine's schema, that loads only what a
 //// command needs: whether the tab is open, from one table, for a command;
 //// the total too, summed from the other, for the whole partition.
 

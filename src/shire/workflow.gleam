@@ -1,5 +1,5 @@
-//// A workflow: a context whose runs wait on deadlines or rest, defined on
-//// the same builder as any context (`shire.context`), through the
+//// A workflow: a machine whose runs wait on deadlines or rest, defined on
+//// the same builder as any machine (`shire.machine`), through the
 //// functions here. An author writes `decide`, from a state, the time and
 //// a command to what comes `Next` and when the command is answered
 //// (`Answering`), or a refusal; and a reaction, from a
@@ -7,11 +7,11 @@
 //// fired, to what comes next, or the reason the run cannot take it, which
 //// sets it aside for a person (`shire.SetAside`). `deciding` lifts the
 //// first for `shire.accepts`, `reacting` the second for `shire.hears`
-//// and `shire.timers`; `evolve` is the context's `evolve`. A run's
+//// and `shire.timers`; `evolve` is the machine's `evolve`. A run's
 //// storage keeps its state, and nothing else:
 ////
 //// ```gleam
-//// shire.context(
+//// shire.machine(
 ////   named:,
 ////   storage: storage.document(codec: states(), initial: fn(_) { New }),
 ////   evolve: workflow.evolve,
@@ -72,7 +72,7 @@
 //// run that waits answers it and keeps waiting, its deadlines as the move
 //// says. One answered at rest (`AnswerAtRest`) is answered in its turn if
 //// the run then rests, and is owed (`shire.Owe`) until the run next rests
-//// if it waits. Either way the answer is the context's `answer` of the
+//// if it waits. Either way the answer is the machine's `answer` of the
 //// state after the move, and the move and its effects are the same.
 //// Every move that leaves the run with nothing armed, by `decide` or by a
 //// reaction, a deadline's firing among them, settles every answer the

@@ -315,7 +315,7 @@ fn a_store_call_that_crashes_is_a_store_failure(rig: Rig) {
   let assert Ok(one) = system.start(plan, on: crashing)
   let assert Error(system.StoreError(_)) = system.pending(one, at_most: 10)
   let assert Error(system.StoreError(_)) = system.next_wake(one)
-  // Starting checks every context's tables: a crash there is a context
+  // Starting checks every machine's tables: a crash there is a machine
   // whose store does not answer.
   let assert Error(_) =
     system.start(

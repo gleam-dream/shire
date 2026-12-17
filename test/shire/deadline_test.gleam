@@ -1,14 +1,14 @@
-//// What the types of the deadlines' contexts rule out.
+//// What the types of the deadlines' machines rule out.
 
 import shire
 import shire/contract
-import shire/system.{type Context}
+import shire/system.{type Machine}
 
 pub fn a_signal_cannot_be_sent_test() {
-  // `send` takes the context's commands, and no inbox carries a signal:
+  // `send` takes the machine's commands, and no inbox carries a signal:
   // these annotations hold only while no signal can be sent.
   let _send: fn(
-    Context(state, command, signal, answer, refusal, origin),
+    Machine(state, command, signal, answer, refusal, origin),
     contract.Id,
     origin,
     command,

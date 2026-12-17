@@ -32,22 +32,22 @@ import shire/work.{type Chain, type LineId, type TimerId, type Why}
 
 /// Why the rules ask for something a turn cannot do. Each is a defect of
 /// the rules, and the same input does it again.
-const topic_of_another_context =
-  "a fact was announced on a topic another context owns"
+const topic_of_another_machine =
+  "a fact was announced on a topic another machine owns"
 
 const ask_without_hearing =
-  "an inbox was asked whose answers the context declared no hearing for"
+  "an inbox was asked whose answers the machine declared no hearing for"
 
 const call_without_hearing =
-  "an outside was called whose results the context declared no hearing for"
+  "an outside was called whose results the machine declared no hearing for"
 
-const settle_of_another_context =
-  "an answer owed was settled through another context's inbox"
+const settle_of_another_machine =
+  "an answer owed was settled through another machine's inbox"
 
 const settle_of_another_partition =
   "an answer owed was settled for a command of another partition"
 
-/// The inboxes of a system's contexts: the only ones a turn may tell or
+/// The inboxes of a system's machines: the only ones a turn may tell or
 /// ask.
 pub type Directory =
   List(Name)
@@ -125,7 +125,7 @@ fn time_of(backend: Backend, guard: backend.Guard) -> Timestamp {
 /// whether its commit passed the delivering reader's place.
 fn turned(
   backend: Backend,
-  context: Name,
+  machine: Name,
   partition: Partition,
   id: Id,
   guard: backend.Guard,
@@ -136,7 +136,7 @@ fn turned(
     backend.Delivering(..) -> True
     _ -> False
   }
-  backend.turn(context, partition, backend.Entry(id:, guard:), fn(session) {
+  backend.turn(machine, partition, backend.Entry(id:, guard:), fn(session) {
     let #(ending, carried) = work(session, now)
     let passed = case ending {
       Commit(..) | backend.Seen -> delivering
@@ -778,7 +778,7 @@ fn applied(
 }
 
 /// What the effects settle, in their order: a command, by its value, or
-/// everything owed (`None`). A settle through another context's inbox, or
+/// everything owed (`None`). A settle through another machine's inbox, or
 /// of a command of another partition, is a defect of the rules.
 fn settles(
   rules: Rules(state, command, timer, answer, refusal),
@@ -788,7 +788,7 @@ fn settles(
   list.try_fold(effects, [], fn(settles, effect) {
     case effect {
       effect.Settle(of:, ..) if of != rules.name ->
-        Error(Crashed(settle_of_another_context))
+        Error(Crashed(settle_of_another_machine))
       effect.Settle(partition: other, ..) if other != partition ->
         Error(Crashed(settle_of_another_partition))
       effect.Settle(body:, ..) ->
@@ -900,7 +900,7 @@ fn effects_written(
     }
     case effect {
       effect.Announce(of, _, _) if of != rules.name ->
-        Error(Crashed(topic_of_another_context))
+        Error(Crashed(topic_of_another_machine))
       effect.Announce(of, kind, body) -> line(backend.Fact(of:, kind:, body:))
       effect.Tell(to, partition, body) ->
         case list.contains(directory, to) {

@@ -1,5 +1,5 @@
-//// What an author defines a context with: one builder, its capabilities
-//// added as they are used. `context` names it and says where its states
+//// What an author defines a machine with: one builder, its capabilities
+//// added as they are used. `machine` names it and says where its states
 //// are kept and how a change moves one; `accepts` (or
 //// `accepts_answering`) gives it an inbox and the `decide` of its
 //// commands; `hears` gives it what it hears of others and the `react`
@@ -9,23 +9,23 @@
 //// `Decision` or a `Reaction`, whose `Effect`s the library performs once
 //// the turn commits. Every outcome of a command is an `Answer`.
 ////
-//// A context has three kinds of input, each with its own type. A
+//// A machine has three kinds of input, each with its own type. A
 //// **command** is public: an inbox carries it, a caller sends it, another
-//// context tells or asks it, and `decide` may refuse it. What it
+//// machine tells or asks it, and `decide` may refuse it. What it
 //// **hears** (a fact announced, the answer to an ask it made, the result
 //// of a call it made) and its **timers** are its own: no inbox carries
 //// them, so nothing can send one, and nobody is owed a refusal of one:
 //// `react` and `fire` take it, or set it aside for a person when the
-//// context cannot take it, which parks it at once. Only a timer is ever
-//// written, with the codec its context declared.
+//// machine cannot take it, which parks it at once. Only a timer is ever
+//// written, with the codec its machine declared.
 ////
-//// What a definition declared is in its type (`Declared`): a context that
+//// What a definition declared is in its type (`Declared`): a machine that
 //// accepts nothing has the command type `NoCommand`, so nothing can be
 //// sent to it; one that declared no timers has the timer type `NoTimer`,
 //// so its rules cannot arm one. `system.add` takes only a complete
 //// definition (`Defined`).
 ////
-//// Running contexts is `shire/system`'s: a plan of definitions, started
+//// Running machines is `shire/system`'s: a plan of definitions, started
 //// on a backend, sent commands, and stepped through its deliveries and
 //// timers.
 
@@ -49,7 +49,7 @@ pub type Decision(change, timer, refusal) {
   /// The changes to apply and the effects to perform, in one commit, and
   /// the command's answer owed: a later turn of the same partition, a
   /// `decide` or a `react`, settles it (`settle`, `settle_all`). The command
-  /// is the name of the answer owed; the state keeps what the context needs
+  /// is the name of the answer owed; the state keeps what the machine needs
   /// to settle it. Owed to nobody when the command was told: it is applied,
   /// and nothing is owed.
   Owe(changes: List(change), effects: List(Effect(timer)))
@@ -63,9 +63,9 @@ pub type Decision(change, timer, refusal) {
 pub type Reaction(change, timer) {
   /// Taken: the changes to apply and the effects to perform, in one commit.
   Reaction(changes: List(change), effects: List(Effect(timer)))
-  /// Not taken: the context cannot take it, `because`. Nothing is written,
+  /// Not taken: the machine cannot take it, `because`. Nothing is written,
   /// and it is parked at once for a person, with no tries and no pauses;
-  /// the later lines of its partition wait behind it, for this context.
+  /// the later lines of its partition wait behind it, for this machine.
   SetAside(because: String)
 }
 
@@ -97,7 +97,7 @@ pub fn announce(topic: Topic(fact), fact: fact) -> Effect(timer) {
   ))
 }
 
-/// Tell another context to do something; no answer comes back.
+/// Tell another machine to do something; no answer comes back.
 pub fn tell(
   to: Inbox(other, answer, refusal),
   command: other,
@@ -106,8 +106,8 @@ pub fn tell(
   Effect(effect.Tell(to: name, partition:, body:))
 }
 
-/// Ask another context. Its answer, or its refusal, comes back as what
-/// this context declared it hears of that inbox (`on_answer`): a turn that
+/// Ask another machine. Its answer, or its refusal, comes back as what
+/// this machine declared it hears of that inbox (`on_answer`): a turn that
 /// asks an inbox it declared no hearing for is a defect of the rules, and
 /// writes nothing.
 pub fn ask(to: Inbox(other, answer, refusal), command: other) -> Effect(timer) {
@@ -130,7 +130,7 @@ fn addressed(
 /// backend's clock. A timer is its value: arming an equal timer again
 /// replaces its instant, and two different values are two timers. An
 /// instant already past fires as soon as the timer is taken. Only a
-/// context that declared timers of this type (`timers`) can be completed
+/// machine that declared timers of this type (`timers`) can be completed
 /// with this effect.
 pub fn arm(at at: Timestamp, timer timer: timer) -> Effect(timer) {
   Effect(effect.Arm(at:, timer:))
@@ -141,7 +141,7 @@ pub fn disarm(timer: timer) -> Effect(timer) {
   Effect(effect.Disarm(timer:))
 }
 
-/// Call the outside. Its result comes back as what this context declared
+/// Call the outside. Its result comes back as what this machine declared
 /// it hears of that outside (`on_result`): a turn that calls an outside it
 /// declared no hearing for is a defect of the rules, and writes nothing.
 pub fn call(
@@ -156,10 +156,10 @@ pub fn call(
 
 /// Answer, in this turn, the earliest answer this partition owes to a
 /// command equal to `command` (compared as values, with `==`, as timers
-/// are), with what the context answers it (`context`'s `answer`), of the
+/// are), with what the machine answers it (`machine`'s `answer`), of the
 /// state as loaded for that command once this turn's changes are saved, and
 /// of this turn's changes. Settling with nothing owed to an equal command
-/// does nothing. `own` must be the context's own inbox, and `command` one
+/// does nothing. `own` must be the machine's own inbox, and `command` one
 /// of the turn's partition: otherwise the turn is a defect of the rules,
 /// and writes nothing.
 pub fn settle(
@@ -176,7 +176,7 @@ pub fn settle_all() -> Effect(timer) {
   Effect(effect.SettleAll)
 }
 
-/// What a context answers for one command sent to it.
+/// What a machine answers for one command sent to it.
 pub type Answer(answer, refusal) {
   /// Applied: its changes, its effects and its record are written, with
   /// its answer, so the same id answers the same again. Whoever sent it
@@ -221,13 +221,13 @@ pub type NotWritten {
   Undecodable(reason: String)
 }
 
-// A context.
+// A machine.
 
-/// The command type of a context that accepts nothing: it has no value,
+/// The command type of a machine that accepts nothing: it has no value,
 /// so no command can be written for it, nor sent to it.
 pub type NoCommand
 
-/// The timer type of a context that declared no timers: it has no value,
+/// The timer type of a machine that declared no timers: it has no value,
 /// so nothing can arm one.
 pub type NoTimer
 
@@ -236,7 +236,7 @@ pub type NoTimer
 /// until it declares timers). It has no value.
 pub type Declared(command, timer)
 
-/// A context as it is being defined: where its states are kept, how a
+/// A machine as it is being defined: where its states are kept, how a
 /// change moves one, and the capabilities it declared, each with the
 /// function it needs. `command` and `timer` are the types its storage and
 /// its rules use; `declared` is what it declared (`Declared`).
@@ -288,11 +288,11 @@ type Timing(state, change, timer) {
   )
 }
 
-/// Start defining a context: its name, where its states are kept, and how
+/// Start defining a machine: its name, where its states are kept, and how
 /// a change moves a state. It accepts nothing, hears nothing and arms
 /// nothing until a capability says so: `accepts` (or `accepts_answering`),
 /// `hears` and `timers`, in any order.
-pub fn context(
+pub fn machine(
   named name: Name,
   storage storage: Storage(state, command, change),
   evolve evolve: fn(state, change) -> state,
@@ -309,7 +309,7 @@ pub fn context(
 }
 
 /// It accepts the commands of `inbox`, which answers nothing, and decides
-/// each with `decide`. At most once: a context accepts one inbox, which
+/// each with `decide`. At most once: a machine accepts one inbox, which
 /// must carry its name.
 pub fn accepts(
   definition: Definition(
@@ -377,7 +377,7 @@ pub fn accepts_answering(
 }
 
 /// It hears `hearings`, each making a value of `heard`'s type, and takes
-/// each with `react`, which may set it aside for a person when the context
+/// each with `react`, which may set it aside for a person when the machine
 /// cannot take it. Any number of times, each with its own type of what is
 /// heard; one topic, inbox or outside heard twice does not start
 /// (`system.HeardTwice`).
@@ -452,7 +452,7 @@ pub fn plain(
   }
 }
 
-/// The `evolve` of a context that keeps no state: its storage
+/// The `evolve` of a machine that keeps no state: its storage
 /// (`storage.writes`) writes each turn's changes as they come.
 pub fn keeps_nothing(_state: Nil, _change: change) -> Nil {
   Nil
@@ -572,9 +572,9 @@ pub fn definition_rules(
   )
 }
 
-const accepts_nothing = "the context accepts no command"
+const accepts_nothing = "the machine accepts no command"
 
-/// The codec of what a context that accepts nothing never writes nor
+/// The codec of what a machine that accepts nothing never writes nor
 /// reads.
 fn never() -> Codec(a) {
   contract.Codec(encode: fn(_) { panic as accepts_nothing }, decode: fn(_) {
@@ -582,7 +582,7 @@ fn never() -> Codec(a) {
   })
 }
 
-const arms_nothing = "the context declared no timers"
+const arms_nothing = "the machine declared no timers"
 
 /// The state `changes` lead to, evolved in the turn's decision so that a
 /// crash in `evolve` writes nothing, and its save.
@@ -637,7 +637,7 @@ fn reacted(
   }
 }
 
-/// Something a context hears from others, as a value of its own type of
+/// Something a machine hears from others, as a value of its own type of
 /// what it hears (`heard`).
 pub opaque type Hearing(heard) {
   Hearing(data: rules.Hearing(heard))
@@ -652,9 +652,9 @@ pub type Start {
   FromNow
 }
 
-/// What a context hears of a topic: each fact, in its envelope, makes a
+/// What a machine hears of a topic: each fact, in its envelope, makes a
 /// list of values heard, each with the partition it runs in.
-/// Hearing a topic makes the context a listener of the topic's owner: the
+/// Hearing a topic makes the machine a listener of the topic's owner: the
 /// system's edges are the union of these hearings, and each starts where
 /// `from` says. A fact that makes none is ignored: its line settles
 /// with no turn and nothing recorded. Each runs in a turn of its
@@ -687,12 +687,12 @@ pub fn on_fact(
   )
 }
 
-/// The answer to something this context asked of the inbox `to`, as its
+/// The answer to something this machine asked of the inbox `to`, as its
 /// own value heard: what it asked, and what came back: the answer, the asked
-/// context's own typed refusal, or that a person passed the ask over where
+/// machine's own typed refusal, or that a person passed the ask over where
 /// it was parked, who and why. It runs in the partition that
 /// asked, under an id derived from the answer's line. Declaring it is what
-/// lets this context ask `to`.
+/// lets this machine ask `to`.
 pub fn on_answer(
   to: Inbox(other, answer, refusal),
   as_heard: fn(other, Reply(answer, refusal)) -> heard,
@@ -706,7 +706,7 @@ pub fn on_answer(
   )
 }
 
-/// The result of a call of `outside`, as this context's own value heard,
+/// The result of a call of `outside`, as this machine's own value heard,
 /// as the answer to an ask is: what it called with, and what came back:
 /// the output (`Answered`); or that it did not come to its output
 /// (`Refused`): the outside's own typed failure, when it certainly did not
@@ -714,7 +714,7 @@ pub fn on_answer(
 /// meaning of; or that a person passed the call over (`PassedOver`). The
 /// result is stored before it is delivered, so a retry delivers the same
 /// result without calling again. It runs in the partition that
-/// called. Declaring it is what lets this context call `outside`, and a
+/// called. Declaring it is what lets this machine call `outside`, and a
 /// system starts only if someone performs it (`system.performs`).
 pub fn on_result(
   outside: Outside(input, output, failure),
@@ -737,7 +737,7 @@ pub fn on_result(
   )
 }
 
-/// The reply of `from` to a line this context wrote with `carried`, read
+/// The reply of `from` to a line this machine wrote with `carried`, read
 /// with the codecs of what may come back.
 fn on_reply(
   from: rules.Replier,

@@ -46,7 +46,7 @@ import shire.{type Answer, Applied, Crashed, NotWritten, Owed, Refused}
 import shire/backend.{type Backend}
 import shire/contract.{type Codec, Codec, DecodeError}
 import shire/memory
-import shire/system.{type Context, type System, Retrying, Settled, Stale}
+import shire/system.{type Machine, type System, Retrying, Settled, Stale}
 import shire/work.{type Work, Deliver, Fire}
 import shire/workflow.{
   type Answering, type Next, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
@@ -258,8 +258,8 @@ type World {
     /// The systems started before this one on the same backend, the
     /// latest first.
     former: List(System(Origin)),
-    run: Context(State, Command, Timer, State, Nil, Origin),
-    bell: Context(Nil, Nil, shire.NoTimer, Nil, Nil, Origin),
+    run: Machine(State, Command, Timer, State, Nil, Origin),
+    bell: Machine(Nil, Nil, shire.NoTimer, Nil, Nil, Origin),
   )
 }
 
@@ -277,7 +277,7 @@ fn started(
   former: List(System(Origin)),
 ) -> World {
   let run =
-    shire.context(
+    shire.machine(
       named: contract.name("run"),
       storage: rig.storage(rig, fn(_) { State(0, []) }),
       evolve: workflow.evolve,
@@ -314,7 +314,7 @@ fn started(
       }),
     )
   let bell =
-    shire.context(
+    shire.machine(
       named: contract.name("bell"),
       storage: rig.storage(rig, fn(_) { Nil }),
       evolve: shire.keeps_nothing,

@@ -4,20 +4,20 @@
 import gleam/result
 import shire/contract.{type Partition}
 import shire/storage.{type LoadError}
-import shire/system.{type Armed, type Context}
+import shire/system.{type Armed, type Machine}
 
 /// A partition's state, as one read finds it.
 pub fn state(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  machine: Machine(state, command, signal, answer, refusal, origin),
   partition: Partition,
 ) -> Result(state, LoadError) {
-  system.read(ctx, partition) |> result.map(fn(read) { read.state })
+  system.read(machine, partition) |> result.map(fn(read) { read.state })
 }
 
 /// A partition's armed timers, as one read finds them.
 pub fn armed(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  machine: Machine(state, command, signal, answer, refusal, origin),
   partition: Partition,
 ) -> Result(List(Armed(signal)), LoadError) {
-  system.read(ctx, partition) |> result.map(fn(read) { read.armed })
+  system.read(machine, partition) |> result.map(fn(read) { read.armed })
 }

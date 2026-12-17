@@ -17,7 +17,7 @@
 //// copies (1, 2 and 4); RUNS sets the runs per number (3). Each run
 //// closes its pools and its proxy, and says what the server's busy
 //// connections were doing (sampled every 20 ms), the time per round trip
-//// and the machine's load. Run one at a time, and not beside the chaos
+//// and the host's load. Run one at a time, and not beside the chaos
 //// run, which terminates connections.
 
 import gleam/dict
@@ -386,7 +386,7 @@ fn sample(
 }
 
 /// Say what the busy server connections did, how long a round trip took,
-/// what the drivers found, and the machine's load.
+/// what the drivers found, and the host's load.
 fn say_samples(
   sampler: process.Subject(process.Subject(dict.Dict(String, Int))),
   statuses: List(driver.Status),
@@ -431,7 +431,7 @@ fn decode_int() {
   decode.success(n)
 }
 
-// Shared: a counter context and a listener of its facts.
+// Shared: a counter machine and a listener of its facts.
 
 fn counter_inbox(name: Name) {
   contract.inbox(of: name, commands: codecs.term(), key: fn(c: #(String, Int)) {
@@ -450,7 +450,7 @@ fn counted() {
 /// A counter on `name` that, when `announces`, announces each count, and
 /// when `arms` > 0, arms a timer that many seconds on.
 fn source(store, announces: Bool) {
-  shire.context(
+  shire.machine(
     named: contract.name("src"),
     storage: store(),
     evolve: fn(n, by) { n + by },
@@ -476,7 +476,7 @@ fn source(store, announces: Bool) {
 }
 
 fn listener(name: String, store) {
-  shire.context(named: contract.name(name), storage: store(), evolve: fn(n, by) {
+  shire.machine(named: contract.name(name), storage: store(), evolve: fn(n, by) {
     n + by
   })
   |> shire.accepts(counter_inbox(contract.name(name)), decide: fn(_, _, _) {
@@ -497,7 +497,7 @@ fn document() {
   storage.document(codec: codecs.term(), initial: fn(_) { 0 })
 }
 
-/// A system of the source and `listeners` listeners, each context in a
+/// A system of the source and `listeners` listeners, each machine in a
 /// fresh schema: the system, the source, the backend.
 fn counters(pool, listeners: Int, clock: memory.Clock) {
   let names = [

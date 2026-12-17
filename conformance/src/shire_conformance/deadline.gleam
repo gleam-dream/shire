@@ -20,7 +20,7 @@ import shire.{Applied, Refused}
 import shire/backend.{type Backend}
 import shire/contract.{type Codec, Codec, DecodeError}
 import shire/memory
-import shire/system.{type Context, type System, Parked, Settled}
+import shire/system.{type Machine, type System, Parked, Settled}
 import shire/work.{Fire, TimerId}
 import shire/workflow.{type Answering, type Next, AnswerAtRest, Keep, Rest, Wait}
 import shire_conformance/rig.{type Rig}
@@ -158,7 +158,7 @@ type World {
     backend: Backend,
     system: System(Origin),
     clock: memory.Clock,
-    shipments: Context(State, Command, Timer, Nil, Refusal, Origin),
+    shipments: Machine(State, Command, Timer, Nil, Refusal, Origin),
   )
 }
 
@@ -174,7 +174,7 @@ fn world(rig: Rig) -> World {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(
-      shire.context(
+      shire.machine(
         named: contract.name("shipments"),
         storage: rig.storage(rig, fn(_) { New }),
         evolve: workflow.evolve,
@@ -210,7 +210,7 @@ fn generations(world: World) -> List(#(String, Int)) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name("shipments"),
+      machine: contract.name("shipments"),
       partition: contract.partition("s1"),
     )
   list.map(snapshot.timers, fn(timer) { #(timer.signal, timer.generation) })
@@ -352,7 +352,7 @@ fn a_resend_answers_from_the_record_at_the_recorded_time(rig: Rig) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name("shipments"),
+      machine: contract.name("shipments"),
       partition: contract.partition("s1"),
     )
   let assert Ok(record) =

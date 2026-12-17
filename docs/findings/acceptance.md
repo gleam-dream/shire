@@ -27,7 +27,7 @@ that retries and then waits on a person, and points.
 | `test/flow/notifier.gleam`   | workflow                                                        | an order   |
 | `test/flow/points.gleam`     | decider (facts)                                                 | a customer |
 | `test/flow/outside.gleam`    | the outside systems' contracts and fakes                        |            |
-| `test/flow/switch.gleam`     | a storage wrapper: a context down, broken, stalled, or tampered |            |
+| `test/flow/switch.gleam`     | a storage wrapper: a machine down, broken, stalled, or tampered |            |
 | `test/flow/invariants.gleam` | the business invariants as reconciliation checks                |            |
 | `test/flow/app.gleam`        | the plan, the verbs a test drives it by                         |            |
 
@@ -91,7 +91,7 @@ in part with its remainder pending.
 | 35  | skipping an ask answers its sender         | `skipping_an_ask_answers_its_sender_with_a_refusal_test`                                         | passes (closed by the revision: a skip answers the asker `PassedOver`)                                                                                                                         |
 | 36  | a reply nobody asked for                   | `a_reply_nobody_asked_for_is_parked_test`                                                        | passes (closed by the revision: a skipped answer counts as having its ask)                                                                                                                     |
 | 37  | a receiver that is down                    | `a_receiver_that_is_down_is_waited_for_never_parked_test`                                        | passes; differs: listed as work being tried again, not a violation past a grace                                                                                                                |
-| 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: shire has no deliverer; the application's loop is killed mid-turn twelve times in turn in every context                                                                                |
+| 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: shire has no deliverer; the application's loop is killed mid-turn twelve times in turn in every machine                                                                                |
 | 39  | the pools die                              | `the_flow_recovers_after_its_pool_dies_test` (Postgres)                                          | passes when the application supervises its pool under a name; shire holds no pool                                                                                                              |
 | 40  | two copies                                 | `two_copies_lose_no_update_test`                                                                 | passes                                                                                                                                                                                         |
 | 41  | a new listener catches up                  | `listener_test.a_new_listener_catches_up_test`                                                   | passes                                                                                                                                                                                         |
@@ -102,8 +102,8 @@ in part with its remainder pending.
 | 46  | a second authorization outside             | `a_second_authorization_outside_is_caught_test`                                                  | passes                                                                                                                                                                                         |
 | 47  | waiting with no deadline                   | `an_order_waiting_with_no_deadline_is_caught_test`                                               | passes (the deadline disarmed by an injected turn)                                                                                                                                             |
 | 48  | issued by no order                         | `an_order_issued_by_no_order_is_caught_test`                                                     | passes                                                                                                                                                                                         |
-| 49  | a line to nobody                           | `a_line_to_a_context_nobody_runs_is_caught_test`                                                 | passes                                                                                                                                                                                         |
-| 50  | a fact of an undeclared kind               | `a_fact_of_an_undeclared_kind_is_caught_test`                                                    | **pending, cannot be expressed**: a context declares what it hears, never what it announces                                                                                                    |
+| 49  | a line to nobody                           | `a_line_to_a_machine_nobody_runs_is_caught_test`                                                 | passes                                                                                                                                                                                         |
+| 50  | a fact of an undeclared kind               | `a_fact_of_an_undeclared_kind_is_caught_test`                                                    | **pending, cannot be expressed**: a machine declares what it hears, never what it announces                                                                                                    |
 | 51  | within its grace, not judged               | `an_order_within_its_grace_is_not_judged_test`                                                   | **pending, cannot be expressed**: the grace covers the library's lines and timers; an application invariant is judged at once                                                                  |
 | 52  | a timer fired twice                        | `timer_test.a_timer_fired_twice_applies_once_test`                                               | passes; the second firing is `Stale`. The person's wait is a quarter hour, inside the holds' half hour, as the reference's milliseconds are                                                    |
 | 53  | a timer fired late                         | `a_timer_fired_late_changes_nothing_test`                                                        | passes                                                                                                                                                                                         |
@@ -196,9 +196,9 @@ says so. The ten that cost the most come first.
 11. **`system.armed` hides the generation.** To check that a firing that
     comes twice arms the deadline once, I had to read `backend.contents`
     for the timer rows.
-12. **An invariant over an outside system needs a context to hang on.**
-    `system.view` takes a context; the issuer's record is not one, so the
-    view is over the orders' context with a read that ignores it.
+12. **An invariant over an outside system needs a machine to hang on.**
+    `system.view` takes a machine; the issuer's record is not one, so the
+    view is over the orders' machine with a read that ignores it.
 13. **The deadlines-armed invariant is test support.** Every workflow
     needs "a run that waits has its deadline armed"; it lives in
     `test/support/flows.gleam`. It belongs in `shire/workflow`.
@@ -213,8 +213,8 @@ says so. The ten that cost the most come first.
 16. **`NotWritten(Unavailable)` carries no reason.** A store that does not
     answer says nothing about why; `Crashed` and `Undecodable` do.
 17. **Starting on a dead pool takes the pool's checkout timeout per
-    context.** `system.start` checks each context's installation through
-    the pool: with seven contexts on a dead pool it waits well past five
+    machine.** `system.start` checks each machine's installation through
+    the pool: with seven machines on a dead pool it waits well past five
     seconds before it answers.
 18. **pog exits on a pool whose name is not registered.** Shire rescues
     it; an application querying the same pool must too.
@@ -223,7 +223,7 @@ says so. The ten that cost the most come first.
 
 1. **Reading a Postgres store's contents was quadratic** (fixed). Every
    partition re-sorted and filtered every line of the store, so
-   `backend.contents`, which reconciliation reads for every context, took
+   `backend.contents`, which reconciliation reads for every machine, took
    49 s at 10,000 partitions and would have taken over an hour at 100,000.
    Failing test first: `postgres_test.contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test`
    (2,000 partitions: 1.7 s, over its 1 s bound); fix: group the lines and
@@ -366,7 +366,7 @@ two seconds, the copies are stopped, and the audit reads straight from the
 database: reconciliation with every business invariant (settled), each
 caller's answer against what is visible, and each `Unknown` asked again
 with the same content. The order of faults is the seed's; their timing
-against the copies' turns is the machine's, so a seed is a plan, not a
+against the copies' turns is the host's, so a seed is a plan, not a
 replay.
 
 | Seed | Faults (kill copy / kill all / terminate / drop all / stall / lose reply / lose commit) | Applied | Not written | Unknown | Violations | Parked | Applied but not visible | Not written but visible |
@@ -393,7 +393,7 @@ applied, 41 not written, 4 unknown, and was as clean. Seed 1 (40 orders, 15 s, a
   failure and resets on success. 71 failure streaks over five seeds lasted
   2 to 9 ms (p50 2 ms, p99 9 ms), 2.5 failures on average: a busy copy
   sees each dead connection once.
-- _Starting._ `system.start` checks every context's tables through the
+- _Starting._ `system.start` checks every machine's tables through the
   pool and fails when the database is dropping connections; a copy must
   retry its own start. It is the only call whose failure is a crash of the
   driver rather than a value.
@@ -405,7 +405,7 @@ applied, 41 not written, 4 unknown, and was as clean. Seed 1 (40 orders, 15 s, a
   the backend's clock, so a copy on the wall clock needs no clock of its
   own, but it finds out only by polling. `system.wakes` says when the next
   timer or retry comes due, so a copy could sleep until then, but it reads
-  every context's whole contents and every reader's heads: 10.8 s with
+  every machine's whole contents and every reader's heads: 10.8 s with
   100,000 armed timers (benchmark 6). The copies poll instead.
 - _Sharing the work._ Every copy gets the same list from `pending` and
   performs all of it. See the flow benchmark: copies duplicate each
@@ -627,7 +627,7 @@ highest number minus the reader's mark, one row read).
 with why, tries and since: 0.6–0.8 ms at 10,000 and 100,000 partitions,
 flat, as it reads only the parked rows. Cheap enough; no dedicated count
 is needed while parked work is rare. The count of work _being retried_
-(`trying`) comes only from `reconcile`, which reads every context's
+(`trying`) comes only from `reconcile`, which reads every machine's
 contents: seconds at 100,000 lines.
 
 ### Two versions side by side
@@ -640,11 +640,11 @@ Not built; judged against what exists.
   1 and version 2 of one topic through two hearings during an upgrade,
   and the announcer may announce either. The memory backend can test it:
   announce both, assert the listener applied each once.
-- **An inbox.** Not expressible. A context has one inbox at one version
+- **An inbox.** Not expressible. A machine has one inbox at one version
   (`definition_version`); a tell or an ask written at another version is
   taken as `NotWritten(Undecodable("a line at version 1 for an inbox at
 version 2"))` and so parks after its tries. An upgrade must drain the
-  inbox first, or run the new version as another context. The answers
+  inbox first, or run the new version as another machine. The answers
   side is versioned (`on_answer` keys by inbox and version), so an asker
   can hear answers of both versions; the inbox itself cannot take both.
   A test can show the parking; it cannot show both versions taken.
@@ -701,13 +701,13 @@ clock moved 60 s, so 1,019 are due:
 | `system.wakes` (when the next is due; one call) |           **10.8 s** |
 
 `due` is indexed and cheap. **Bottleneck: `wakes`.** It reads every
-context's whole contents (every line and every timer) and every reader's
+machine's whole contents (every line and every timer) and every reader's
 heads to find one timestamp. A driver that wants to sleep until the next
 timer cannot afford it, and the simulation's quiescence calls it every
 round. Smallest change: a backend read `next_wake(name)` = the least `due`
 of the armed timers (an index on `(status, due)` makes it one probe) and
 the least `retry_at` of the open tracks; `wakes` takes the least of those
-over the contexts.
+over the machines.
 
 ### 7. Growth past 1,000,000 lines
 
@@ -813,7 +813,7 @@ with two copies, 9,720 with four. Two things share the blame.
   per order rise fivefold. The hot partition is not an application's:
   it is the reader's place and mark for a busy source, which every copy
   writes to discover work.
-- The machine: the copies, the proxy and the server share 12 cores that
+- The host: the copies, the proxy and the server share 12 cores that
   other work already loaded past their count. Only 0.5 to 0.9 server
   connections were on a CPU on average; the rest of a copy's round trip
   is spent in its own BEAM. The best run of four (67 orders/s in an
@@ -830,7 +830,7 @@ writing would remove the queue.
 ### Chaos with the driver
 
 The chaos run with each copy a `shire/driver` (seeds 2 to 6, the same
-plans as above; timing is the machine's):
+plans as above; timing is the host's):
 
 | Seed | Faults injected | Applied | Not written | Unknown | Came to rest | Violations | Applied but not visible | Not written but visible |
 | ---- | --------------: | ------: | ----------: | ------: | ------------ | ---------: | ----------------------: | ----------------------: |
@@ -930,7 +930,7 @@ range.
 |      4 | 44.8 (17.9–67.0) | 35.4 (33.3–38.0)   | 36.7 (16.3–58.1)       | 33.9 (16.2–58.8)           |
 
 Orders per second. One copy, whose path the change does not touch, moved
-from 36 to 23 between sets: the machine, not the code. No cell differs
+from 36 to 23 between sets: the host, not the code. No cell differs
 from its neighbour by more than the runs of one cell differ from each
 other, so the numbers show no gain and no loss. Turns per order stay at
 18.0 to 18.1 and stale performs at 0 to 0.2 throughout.
@@ -1007,7 +1007,7 @@ call id is performed at most once, and every outside declares its
 patience.
 
 A copy reads a call's input, then begins the call: one write on the
-reading context's place, which claims the call until the patience lapses
+reading machine's place, which claims the call until the patience lapses
 and marks it begun. Only once that write is known committed is the
 performer invoked. Mark and claim are one column on the place (`begun`,
 tables version 4) and one statement, which replaced the `offered` read

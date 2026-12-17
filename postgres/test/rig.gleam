@@ -23,13 +23,13 @@ import shire_conformance/rig.{type Rig}
 import shire_postgres as postgres
 
 /// The Postgres backend on the test database, as the scenarios run on it:
-/// each backend it makes gives each context a fresh schema of its own the
-/// first time it meets the context, so no two backends share anything.
+/// each backend it makes gives each machine a fresh schema of its own the
+/// first time it meets the machine, so no two backends share anything.
 pub fn postgres() -> Rig {
   rig.new(
     backend: fn(clock) { postgres_backend(fn() { memory.now(clock) }) },
-    snapshot: fn(backend, context, partition) {
-      postgres.snapshot(of: current(backend), context:, partition:)
+    snapshot: fn(backend, machine, partition) {
+      postgres.snapshot(of: current(backend), machine:, partition:)
       |> result.map(fn(found) {
         let #(recorded, lines, timers) = found
         memory.Snapshot(recorded:, lines:, timers:)
@@ -177,8 +177,8 @@ fn clean(text: String) -> String {
   |> string.concat
 }
 
-/// A Postgres backend on the test database that gives each context a fresh
-/// schema, installed the first time the backend meets the context.
+/// A Postgres backend on the test database that gives each machine a fresh
+/// schema, installed the first time the backend meets the machine.
 pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
   let assert Ok(pool) = database()
   let table = new_table()

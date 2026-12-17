@@ -76,7 +76,7 @@ fn options() -> driver.Options {
 type World {
   World(
     system: System(Origin),
-    tabs: system.Context(
+    tabs: system.Machine(
       tabs.Tab,
       tabs.Command,
       tabs.Timer,
@@ -84,7 +84,7 @@ type World {
       tabs.Refusal,
       Origin,
     ),
-    counter: system.Context(
+    counter: system.Machine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -354,10 +354,10 @@ fn a_stopped_driver_gives_back_the_work_it_took_and_did_not_do(rig: Rig) {
   let backend =
     Backend(
       ..inner,
-      turn: fn(context, partition, entry, work) {
+      turn: fn(machine, partition, entry, work) {
         case failing() {
           True -> Error(backend.Unanswered("away"))
-          False -> inner.turn(context, partition, entry, work)
+          False -> inner.turn(machine, partition, entry, work)
         }
       },
       track: fn(work) {

@@ -13,7 +13,7 @@ import shire/backend.{type Backend}
 import shire/contract.{type Envelope}
 import shire/memory
 import shire/system.{
-  type Context, type System, FactUndecodable, OwnerNotInSystem, Page, Retrying,
+  type Machine, type System, FactUndecodable, OwnerNotInSystem, Page, Retrying,
   Settled, Stale,
 }
 import shire/work.{Deliver, LineId}
@@ -108,7 +108,7 @@ fn a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing(
   let #(plan, twice_handle) =
     system.add(
       plan,
-      shire.context(
+      shire.machine(
         named: contract.name("twice"),
         storage: rig.storage(rig, fn(_) { 0 }),
         evolve: fn(sum, amount) { sum + amount },
@@ -187,7 +187,7 @@ fn edge_world(
   from: shire.Start,
 ) -> #(
   System(Origin),
-  Context(List(Int), shire.NoCommand, shire.NoTimer, Nil, Nil, Origin),
+  Machine(List(Int), shire.NoCommand, shire.NoTimer, Nil, Nil, Origin),
 ) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
@@ -200,7 +200,7 @@ fn edge_world(
   let #(plan, handle) =
     system.add(
       plan,
-      shire.context(
+      shire.machine(
         named: contract.name(name),
         storage: rig.storage(rig, fn(_) { [] }),
         evolve: fn(kept, amount) { list.append(kept, [amount]) },
@@ -215,8 +215,8 @@ fn edge_world(
         ),
     )
   let assert Ok(started) = system.start(plan, on: backend)
-  let assert Ok(ctx) = system.get(started, handle)
-  #(started, ctx)
+  let assert Ok(machine) = system.get(started, handle)
+  #(started, machine)
 }
 
 fn a_topic_is_read_by_position_page_by_page_in_envelopes(rig: Rig) {

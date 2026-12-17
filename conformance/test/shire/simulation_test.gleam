@@ -2,7 +2,7 @@
 //// invariants, through many seeds with every fault on: a projection
 //// hearing two sources; a checkout asking the holds, waiting, and giving
 //// up on a deadline; an approval calling an outside model and handing to
-//// a person; a chain of three contexts telling each other a bounded
+//// a person; a chain of three machines telling each other a bounded
 //// number of times; one hot partition many sources tell; and a desk that
 //// owes its answers to direct callers and to a clerk who asks it; and
 //// trips asking errands, workflows answered when their runs rest.
@@ -141,9 +141,9 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
   let script =
     list.flatten([
       list.index_map(adds, fn(add, index) {
-        let #(ctx, tab, amount) = add
+        let #(machine, tab, amount) = add
         simulation.send(
-          ctx,
+          machine,
           "add-" <> int.to_string(index),
           origin.a_test(),
           meter.Read(tab, amount),
@@ -180,16 +180,16 @@ pub fn projection_build(store: Backend) -> Scenario(Origin) {
       })
     }
   }
-  let sorted = fn(ctx, partition) {
-    reads.state(ctx, partition) |> result.map(list.sort(_, string.compare))
+  let sorted = fn(machine, partition) {
+    reads.state(machine, partition) |> result.map(list.sort(_, string.compare))
   }
   // The picky listener is not insensitive to order: a reading it sets
   // aside holds back the readings after it in its partition. What it took
   // is the east readings of each meter, in the order east wrote them, up
   // to the first it set aside: all of them, at the end.
   let east = contract.name("east")
-  let taken_and_written = fn(ctx, partition) {
-    use taken <- result.try(reads.state(ctx, partition))
+  let taken_and_written = fn(machine, partition) {
+    use taken <- result.try(reads.state(machine, partition))
     use contents <- result.map(
       store.contents(east, Some(partition))
       |> result.map_error(fn(failure) {
@@ -280,7 +280,7 @@ pub fn checkout_build(backend: Backend) -> Scenario(Origin) {
   checkout_scenario(backend).0
 }
 
-/// The checkout scenario, and its checkout context.
+/// The checkout scenario, and its checkout machine.
 pub fn checkout_scenario(backend: Backend) {
   let #(plan, out) =
     system.plan(origins: origin.codec())
@@ -454,13 +454,13 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
     |> system.add(approval.definition(memory.storage(approval.initial())))
   let plan = system.performs(plan, approval.model(), with: model)
   let started = start(plan, backend)
-  let ctx = get(started, handle)
+  let machine = get(started, handle)
   let subjects = ["fine", "unsure", "never", "maybe", "fine", "never"]
   let script =
     list.flatten([
       list.map(list.zip(approvals, subjects), fn(one) {
         simulation.send(
-          ctx,
+          machine,
           "open-" <> one.0,
           origin.a_test(),
           approval.Open(one.0, one.1),
@@ -472,7 +472,7 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
       list.repeat(simulation.advance(by: duration.hours(49)), 5),
       list.index_map(approvals, fn(one, index) {
         simulation.insist(
-          ctx,
+          machine,
           "verdict-" <> one,
           origin.a_test(),
           approval.Verdict(one, "ana", index % 2 == 0),
@@ -480,9 +480,9 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
       }),
       [simulation.skip_parked(by: "ana", because: "the model is down")],
     ])
-  let runs = flows.runs(ctx)
+  let runs = flows.runs(machine)
   simulation.scenario(started, script)
-  |> simulation.always(flows.owes_only_while_waiting(ctx))
+  |> simulation.always(flows.owes_only_while_waiting(machine))
   |> simulation.between_steps(
     named: "an approval approved or rejected stays so",
     over: runs,
@@ -511,7 +511,7 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
     }),
   )
   |> simulation.expect_parked(fn(parked) {
-    // A call of the model, or its result: a line its own context reads.
+    // A call of the model, or its result: a line its own machine reads.
     case parked.work {
       work.Deliver(reader, line) -> reader == line.of
       _ -> False
@@ -597,8 +597,8 @@ pub fn hot_build(backend: Backend) -> Scenario(Origin) {
   let all =
     system.both(
       system.both(states(north), states(south)),
-      system.view(of: book, by: fn(ctx, p) {
-        reads.state(ctx, p) |> result.map(list.sort(_, string.compare))
+      system.view(of: book, by: fn(machine, p) {
+        reads.state(machine, p) |> result.map(list.sort(_, string.compare))
       }),
     )
   let entries = fn(exact: Bool) {
@@ -718,8 +718,8 @@ pub fn desk_build(backend: Backend) -> Scenario(Origin) {
     file("f3", "d2", "t7"),
     simulation.send(front, "c2", origin.a_test(), desk.Close("d2")),
   ]
-  let answered = fn(ctx, partition) {
-    reads.state(ctx, partition)
+  let answered = fn(machine, partition) {
+    reads.state(machine, partition)
     |> result.map(fn(state: clerk.State) { state.heard })
   }
   simulation.scenario(started, script)

@@ -1,7 +1,7 @@
-//// The reference flow put together: its contexts in one plan, started on
+//// The reference flow put together: its machines in one plan, started on
 //// a backend of the rig with a manual clock, with the fakes of the
 //// outside, and the verbs a test drives it by. Every storage goes through
-//// `flow/switch`, so a test can take a context down or break its state.
+//// `flow/switch`, so a test can take a machine down or break its state.
 
 import gleam/dynamic
 import gleam/erlang/process
@@ -15,7 +15,7 @@ import shire.{type Answer}
 import shire/backend.{type Backend}
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type Handle, type Plan, type System}
+import shire/system.{type Handle, type Machine, type Plan, type System}
 import shire/work
 import shire_conformance/flow/credit
 import shire_conformance/flow/invariants.{Scope}
@@ -81,7 +81,7 @@ pub type App {
     handles: Handles,
     system: System(Origin),
     orders: invariants.Orders,
-    numbers: Context(
+    numbers: Machine(
       numbers.State,
       numbers.Command,
       shire.NoTimer,
@@ -89,7 +89,7 @@ pub type App {
       numbers.Refusal,
       Origin,
     ),
-    credit: Context(
+    credit: Machine(
       credit.State,
       credit.Command,
       credit.Timer,
@@ -97,7 +97,7 @@ pub type App {
       credit.Refusal,
       Origin,
     ),
-    payment: Context(
+    payment: Machine(
       payment.State,
       payment.Command,
       payment.Timer,
@@ -105,7 +105,7 @@ pub type App {
       payment.Refusal,
       Origin,
     ),
-    ledger: Context(
+    ledger: Machine(
       ledger.State,
       ledger.Command,
       shire.NoTimer,
@@ -113,7 +113,7 @@ pub type App {
       Nil,
       Origin,
     ),
-    notifier: Context(
+    notifier: Machine(
       notifier.State,
       notifier.Command,
       notifier.Timer,
@@ -122,7 +122,7 @@ pub type App {
       Origin,
     ),
     points: Option(
-      Context(points.State, points.Command, shire.NoTimer, Nil, Nil, Origin),
+      Machine(points.State, points.Command, shire.NoTimer, Nil, Nil, Origin),
     ),
   )
 }
@@ -506,8 +506,9 @@ pub fn books_of(app: App, customer: String) -> ledger.State {
 }
 
 pub fn points_of(app: App, customer: String) -> Int {
-  let assert Some(points_ctx) = app.points
-  let assert Ok(points) = reads.state(points_ctx, contract.partition(customer))
+  let assert Some(points_machine) = app.points
+  let assert Ok(points) =
+    reads.state(points_machine, contract.partition(customer))
   points.total(points)
 }
 
@@ -516,7 +517,7 @@ pub fn notice_of(app: App, id: String) -> notifier.State {
   state
 }
 
-/// The invariants' scope: every partition of the flow's contexts.
+/// The invariants' scope: every partition of the flow's machines.
 pub fn scope(app: App) -> invariants.Scope {
   Scope(
     authorizations: fn() { outside.authorizations(app.tag) },
@@ -544,9 +545,9 @@ pub fn reconcile(app: App, scope: invariants.Scope) -> system.Report {
 fn get(
   started: System(Origin),
   handle: Handle(s, c, sg, answer, r),
-) -> Context(s, c, sg, answer, r, Origin) {
-  let assert Ok(ctx) = system.get(started, handle)
-  ctx
+) -> Machine(s, c, sg, answer, r, Origin) {
+  let assert Ok(machine) = system.get(started, handle)
+  machine
 }
 
 // What a test reads, in the reference's words.
@@ -647,8 +648,8 @@ pub fn authorizations(app: App, id: String) -> Int {
   outside.authorized(app.tag, id)
 }
 
-/// The work parked for a person, of the context named `at` (every
-/// context: "").
+/// The work parked for a person, of the machine named `at` (every
+/// machine: "").
 pub fn parked(app: App, at: String) -> List(system.ParkedWork(String)) {
   let assert Ok(parked) = system.parked(app.system)
   list.filter(parked, fn(one) {
@@ -656,7 +657,7 @@ pub fn parked(app: App, at: String) -> List(system.ParkedWork(String)) {
   })
 }
 
-/// The context a piece of work runs in.
+/// The machine a piece of work runs in.
 pub fn reader(work: work.Work) -> contract.Name {
   case work {
     work.Deliver(reader, _) -> reader
@@ -665,12 +666,12 @@ pub fn reader(work: work.Work) -> contract.Name {
   }
 }
 
-/// Write lines and timer changes straight into a partition of a context,
+/// Write lines and timer changes straight into a partition of a machine,
 /// in a turn of their own under `cause`: what a bug, an old build or a
 /// forger would leave.
 pub fn inject(
   app: App,
-  context: contract.Name,
+  machine: contract.Name,
   partition: String,
   cause: String,
   lines: List(backend.Message),
@@ -679,7 +680,7 @@ pub fn inject(
   let id = contract.id(cause)
   let assert Ok(_) =
     app.backend.turn(
-      context,
+      machine,
       contract.partition(partition),
       backend.Entry(id:, guard: backend.Unguarded),
       fn(_session) {
@@ -719,7 +720,7 @@ pub fn issued_line(fact: order.IssuedFact) -> backend.Message {
   )
 }
 
-/// The names of every context of the flow.
+/// The names of every machine of the flow.
 pub fn names() -> List(contract.Name) {
   [
     order.name(),

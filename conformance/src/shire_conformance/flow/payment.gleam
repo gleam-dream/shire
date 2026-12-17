@@ -210,7 +210,7 @@ pub fn definition(
   hold_for: Duration,
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Nil, Refusal) {
-  shire.context(named: name(), storage:, evolve:)
+  shire.machine(named: name(), storage:, evolve:)
   |> shire.accepts(inbox(), decide: fn(state, at, command) {
     decide(hold_for, state, at, command)
   })

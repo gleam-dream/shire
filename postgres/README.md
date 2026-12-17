@@ -1,7 +1,7 @@
 # shire_postgres
 
 The Postgres backend of [shire](../README.md) (working names): every promise
-of shire's backend port kept on PostgreSQL, through `pog`. Each context lives
+of shire's backend port kept on PostgreSQL, through `pog`. Each machine lives
 in a schema of its own, reached through its own pool; a turn is one
 transaction under its partition row's lock. It is built on shire's public API
 alone, and its test suite runs on it every scenario of
@@ -21,13 +21,13 @@ let assert Ok(schema) = postgres.schema("orders")
 let assert Ok(Nil) = postgres.install(pool, schema)
 let assert Ok(backend) =
   postgres.backend(
-    stores: [postgres.store(context: contract.name("orders"), connection: pool, schema:)],
+    stores: [postgres.store(machine: contract.name("orders"), connection: pool, schema:)],
     clock: postgres.wall_clock,
   )
 let assert Ok(running) = system.start(plan, on: backend)
 ```
 
-A context keeps its state with `storage.document(codec:, initial:)`, on any
+A machine keeps its state with `storage.document(codec:, initial:)`, on any
 backend, or with
 an author's own SQL storage through `postgres.connection(turn)`. An application
 with a migration tool applies `postgres.migrations(schema)` instead of

@@ -1,7 +1,7 @@
-//// Storage: how a context keeps a partition's state: as one document of
+//// Storage: how a machine keeps a partition's state: as one document of
 //// text on any backend (`document`), in the backend's own store (in
 //// tables of its own, on a database) or as values
-//// (`shire/memory.storage`); or, for a context that keeps no state, by
+//// (`shire/memory.storage`); or, for a machine that keeps no state, by
 //// writing each turn's changes (`writes`). The library opens a `Turn`
 //// around every load and save; storage never opens one itself.
 
@@ -10,13 +10,13 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import shire/contract.{type Codec, type Partition}
 
-/// A context's load and save.
+/// A machine's load and save.
 ///
 /// `load` reads what the turn needs of its partition. `save` receives what
 /// the turn decided and writes it; it runs inside the turn's transaction,
 /// so what it writes commits with the turn's record, outbox lines and
 /// timers, or not at all. A storage holds no rules of its own: the state
-/// the changes lead to comes from the context's one `evolve`. It runs on
+/// the changes lead to comes from the machine's one `evolve`. It runs on
 /// the kind of backend `runs_on` names, whose turns it can load and save
 /// in: a system on another kind does not start.
 pub type Storage(state, command, change) {
@@ -29,7 +29,7 @@ pub type Storage(state, command, change) {
 
 /// What a turn decided, for its storage to write: the state as `load`
 /// gave it, the changes, in order, and the state they lead to, the
-/// context's `evolve` folded over them.
+/// machine's `evolve` folded over them.
 pub type Changed(state, change) {
   Changed(before: state, changes: List(change), after: state)
 }
@@ -94,7 +94,7 @@ pub fn document(
   )
 }
 
-/// The storage of a context that keeps no state (with `shire.keeps_nothing`
+/// The storage of a machine that keeps no state (with `shire.keeps_nothing`
 /// for its `evolve`): nothing is loaded, and each turn's changes are
 /// written by `write`, in the turn. It runs on the kind of backend
 /// `runs_on` names, whose turns `write` can write in.

@@ -1,4 +1,4 @@
-// A command sent to a context that accepts nothing.
+// A command sent to a machine that accepts nothing.
 import gleam/time/timestamp
 import shire
 import shire/contract
@@ -7,7 +7,7 @@ import shire/system
 
 pub fn proof() {
   let totals =
-    shire.context(
+    shire.machine(
       named: contract.name("totals"),
       storage: memory.storage(fn(_) { 0 }),
       evolve: fn(total, amount) { total + amount },

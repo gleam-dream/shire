@@ -10,7 +10,7 @@ import shire_conformance/flow/app.{type App, names, plan, start, t0}
 import shire_conformance/flow/state
 import shire_postgres as postgres
 
-/// The stores of the flow's contexts on `pool`, each in a fresh schema,
+/// The stores of the flow's machines on `pool`, each in a fresh schema,
 /// installed.
 pub fn stores(pool: pog.Connection) -> List(postgres.Store) {
   stores_on(pool, pool)

@@ -1,4 +1,4 @@
-//// The backend port, with no context above it: the same tests on every
+//// The backend port, with no machine above it: the same tests on every
 //// backend.
 
 import gleam/dict
@@ -116,7 +116,7 @@ fn run(
 
 fn snapshot(rig: Rig, backend) -> memory.Snapshot {
   let assert Ok(snapshot) =
-    rig.snapshot(rig, of: backend, context: tabs(), partition: t1())
+    rig.snapshot(rig, of: backend, machine: tabs(), partition: t1())
   snapshot
 }
 
@@ -613,7 +613,7 @@ fn a_reader_reads_the_lines_addressed_to_it_and_no_others(rig: Rig) {
   assert heads(backend, reading("w", ["a"])) == [line_id("t1", 2)]
   let assert Ok(True) = backend.advance(contract.name("x"), line_id("t1", 1))
   assert heads(backend, reading("x", [])) == [line_id("t1", 4)]
-  // Lines addressed to a context none of those given: nobody of them
+  // Lines addressed to a machine none of those given: nobody of them
   // reads it.
   let assert Ok(unread) =
     backend.unread(tabs(), [contract.name("x"), contract.name("y")])

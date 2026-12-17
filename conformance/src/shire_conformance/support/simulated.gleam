@@ -7,7 +7,7 @@ import gleam/time/duration
 import shire/backend.{type Backend}
 import shire/contract.{type Partition}
 import shire/simulation.{type Scenario}
-import shire/system.{type Context}
+import shire/system.{type Machine}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/support/chain
 import shire_conformance/support/joined
@@ -30,8 +30,8 @@ pub fn options() -> system.Options {
 }
 
 pub fn get(started: system.System(Origin), handle) {
-  let assert Ok(ctx) = system.get(started, handle)
-  ctx
+  let assert Ok(machine) = system.get(started, handle)
+  machine
 }
 
 pub fn start(
@@ -43,11 +43,11 @@ pub fn start(
   started
 }
 
-/// The states of every partition of a context.
+/// The states of every partition of a machine.
 pub fn states(
-  ctx: Context(state, command, signal, answer, refusal, origin),
+  machine: Machine(state, command, signal, answer, refusal, origin),
 ) -> system.View(List(#(Partition, state))) {
-  system.view(of: ctx, by: reads.state)
+  system.view(of: machine, by: reads.state)
 }
 
 /// The chain, its states kept by the rig's storage.

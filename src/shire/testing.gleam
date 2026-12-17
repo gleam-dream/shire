@@ -40,7 +40,7 @@ pub type Mismatch(state, command, timer, change, refusal) {
 }
 
 /// Whether `storage` keeps what `decide` decides and `evolve` folds: on `backend`, in
-/// `partition` of `context`, which must hold nothing yet, each command of
+/// `partition` of `machine`, which must hold nothing yet, each command of
 /// `commands` runs in a turn of its own, as the library runs it: `load`
 /// for the command, `decide` at the backend's time, and `save` of the
 /// accepted changes, which commit. Before the first command and after each, `load` of the whole
@@ -57,12 +57,12 @@ pub fn storage_conforms(
   initial initial: state,
   commands commands: List(command),
   on backend: Backend,
-  context context: Name,
+  machine machine: Name,
   partition partition: Partition,
 ) -> Result(Nil, Mismatch(state, command, timer, change, refusal)) {
   let whole = fn(after, expected) {
     let loaded =
-      backend.query(context, partition, fn(native) {
+      backend.query(machine, partition, fn(native) {
         let turn = backend.storage_turn(on: backend, partition:, native:)
         to_dynamic(storage.load(turn, storage.Whole))
       })
@@ -86,7 +86,7 @@ pub fn storage_conforms(
       decide,
       evolve,
       backend,
-      context,
+      machine,
       partition,
       at,
       command,
@@ -104,7 +104,7 @@ fn one(
   decide: fn(state, Timestamp, command) -> Decision(change, timer, refusal),
   evolve: fn(state, change) -> state,
   backend: Backend,
-  context: Name,
+  machine: Name,
   partition: Partition,
   at: Int,
   command: command,
@@ -114,7 +114,7 @@ fn one(
   let id = contract.id("shire/testing " <> int.to_string(at))
   let entry = backend.Entry(id:, guard: backend.Unguarded)
   let ran =
-    backend.turn(context, partition, entry, fn(session) {
+    backend.turn(machine, partition, entry, fn(session) {
       let turn =
         backend.storage_turn(on: backend, partition:, native: session.native)
       let #(ending, outcome) = case storage.load(turn, storage.For(command)) {
@@ -149,7 +149,7 @@ fn one(
                     // A turn of its own: its chain begins at itself.
                     record: Noted(
                       id:,
-                      chain: work.Chain(work.Root(context, partition, id), 0),
+                      chain: work.Chain(work.Root(machine, partition, id), 0),
                       at: now,
                     ),
                     lines: [],

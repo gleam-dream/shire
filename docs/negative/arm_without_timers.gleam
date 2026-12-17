@@ -1,4 +1,4 @@
-// Arming in a context that declared no timers.
+// Arming in a machine that declared no timers.
 import account
 import shire
 import shire/contract

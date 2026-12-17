@@ -1,7 +1,7 @@
 //// What only the Postgres backend can show: schema names, installing the
 //// tables, the partition's lock and its budget, statement errors and lost
 //// connections inside a turn, a commit whose reply is lost, and that one
-//// context's role cannot touch another context's tables. Each test that
+//// machine's role cannot touch another machine's tables. Each test that
 //// needs the database runs only when the test database runs.
 
 import gleam/dynamic
@@ -21,7 +21,7 @@ import shire/backend.{type Backend}
 import shire/contract
 import shire/memory
 import shire/storage.{type Storage, LoadFailed, SaveFailed, Storage}
-import shire/system.{type Context}
+import shire/system.{type Machine}
 import shire/work
 import shire_conformance/support/codecs
 import shire_conformance/support/ledger
@@ -73,7 +73,7 @@ fn document() -> Storage(Tab, Command, Change) {
 fn tabs_on(
   backend: Backend,
   storage: Storage(Tab, Command, Change),
-) -> Context(Tab, Command, Timer, Nil, Refusal, Origin) {
+) -> Machine(Tab, Command, Timer, Nil, Refusal, Origin) {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> with_ledger
@@ -91,7 +91,7 @@ fn snapshot(backend: Backend, partition: String) {
   let assert Ok(snapshot) =
     postgres.snapshot(
       of: backend,
-      context: contract.name("tabs"),
+      machine: contract.name("tabs"),
       partition: contract.partition(partition),
     )
   snapshot
@@ -146,7 +146,7 @@ pub fn a_lock_budget_stays_below_the_pools_checkout_limit_test() {
   )
 }
 
-pub fn a_backend_takes_one_store_per_context_test() {
+pub fn a_backend_takes_one_store_per_machine_test() {
   let pool = pog.named_connection(process.new_name("nowhere"))
   let assert Ok(a) = postgres.schema("a")
   let assert Ok(b) = postgres.schema("b")
@@ -169,7 +169,7 @@ pub fn the_connection_is_only_a_postgres_turns_test() {
 
 // Installing.
 
-pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
+pub fn a_machine_whose_tables_are_not_installed_does_not_start_test() {
   use pool <- rig.on_postgres()
   let schema = rig.fresh_schema("tabs")
   let #(plan, handle) =
@@ -344,7 +344,7 @@ fn tabs_and_ledger(
   pool: pog.Connection,
 ) -> #(
   system.System(Origin),
-  Context(Tab, Command, Timer, Nil, Refusal, Origin),
+  Machine(Tab, Command, Timer, Nil, Refusal, Origin),
   postgres.Schema,
 ) {
   let ledger_schema = installed(pool, "ledger")
@@ -543,11 +543,11 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
   let backend = on(pool, [store(rig.dead_pool(), schema)])
-  // The context's tables cannot even be checked.
+  // The machine's tables cannot even be checked.
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", document()))
-  let assert Error([system.StoreUnavailable(context: _, reason: _)]) =
+  let assert Error([system.StoreUnavailable(machine: _, reason: _)]) =
     system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
   // A turn cannot begin: certainly not written.
@@ -726,7 +726,7 @@ fn pog_int() {
 }
 
 // Reading a store's contents grows with its lines, not with its lines
-// times its partitions: reconciliation reads every context's contents.
+// times its partitions: reconciliation reads every machine's contents.
 
 pub fn contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test() {
   use pool <- rig.on_postgres()
@@ -806,9 +806,9 @@ pub fn a_system_starting_while_connections_drop_says_so_test() {
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", document()))
-  let assert Error([system.StoreUnavailable(context:, reason: _)]) =
+  let assert Error([system.StoreUnavailable(machine:, reason: _)]) =
     system.start(plan, on: on(pool, [store(dropping, schema)]))
-  assert context == contract.name("tabs")
+  assert machine == contract.name("tabs")
   // Let the pool connect again, so that it stops retrying.
   proxy_arm(arm, Passing)
 }
@@ -886,15 +886,15 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
 
 // Isolation and grants.
 
-/// One privilege a context's role is granted on one object of its own
+/// One privilege a machine's role is granted on one object of its own
 /// schema.
 type Grant {
   Grant(privileges: String, object: String)
 }
 
-/// What a context's role is granted on its own schema, one privilege at a
+/// What a machine's role is granted on its own schema, one privilege at a
 /// time, as the module documentation lists it: and nothing on any other
-/// context's schema, whether it reads that context or not.
+/// machine's schema, whether it reads that machine or not.
 fn documented() -> List(Grant) {
   let all = ["SELECT", "INSERT", "UPDATE"]
   let written_once = ["SELECT", "INSERT"]
@@ -946,7 +946,7 @@ fn grant_all(
 
 /// Tabs, announcing, and picky, reading what tabs announced, each through
 /// its own role, which holds `grants` on its own schema and nothing on the
-/// other's. Everything a context does with its tables is done once: start,
+/// other's. Everything a machine does with its tables is done once: start,
 /// send and send again, read, announce and hear, park, retry and skip,
 /// arm, disarm and fire, list, and reconcile. Says which step went wrong,
 /// if one did.
@@ -1136,7 +1136,7 @@ fn through_roles(
   Ok(#(a, b))
 }
 
-pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
+pub fn a_machines_role_needs_exactly_its_documented_grants_test() {
   use pool <- rig.on_postgres()
   let as_a = rig.pool(user: "shire_a", size: 2)
   let as_b = rig.pool(user: "shire_b", size: 2)
@@ -1154,7 +1154,7 @@ pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
     }
   })
   // Nothing more: neither role can read or write the other's tables, nor
-  // change or remove what its own context wrote.
+  // change or remove what its own machine wrote.
   let refused = fn(pool, sql) {
     let assert Error(pog.PostgresqlError(code: "42501", ..)) = exec(pool, sql)
     Nil

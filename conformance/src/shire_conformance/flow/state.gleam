@@ -1,4 +1,4 @@
-//// The reference flow's test state that lives outside any context: the
+//// The reference flow's test state that lives outside any machine: the
 //// switches a test flips and the fakes of the outside, kept in one table
 //// any process can read, under keys scoped by the app's tag.
 

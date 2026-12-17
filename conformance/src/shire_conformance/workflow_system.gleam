@@ -1,4 +1,4 @@
-//// Workflows run as contexts on each backend, stepped by hand with
+//// Workflows run as machines on each backend, stepped by hand with
 //// the manual clock: an approval that calls an outside model and then
 //// waits on a person, reminding them up to three times
 //// (`support/approval`), and a checkout that asks the holds for a hold and
@@ -13,7 +13,7 @@ import shire.{Applied}
 import shire/backend.{type Timer, Armed, Disarmed}
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type System, Settled, Stale}
+import shire/system.{type Machine, type System, Settled, Stale}
 import shire/work.{type Work, Deliver, Fire}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -50,7 +50,7 @@ type World {
     system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
-    approval: Context(
+    approval: Machine(
       approval.State,
       approval.Command,
       approval.Timer,
@@ -58,7 +58,7 @@ type World {
       approval.Refusal,
       Origin,
     ),
-    checkout: Context(
+    checkout: Machine(
       checkout.State,
       checkout.Command,
       checkout.Timer,
@@ -66,7 +66,7 @@ type World {
       checkout.Refusal,
       Origin,
     ),
-    holds: Context(
+    holds: Machine(
       holds.State,
       holds.Command,
       holds.Timer,
@@ -188,13 +188,13 @@ fn an_account(world: World, account: String) -> holds.State {
   state
 }
 
-/// The timer rows of a partition of a context.
-fn timers(world: World, context: String, partition: String) -> List(Timer) {
+/// The timer rows of a partition of a machine.
+fn timers(world: World, machine: String, partition: String) -> List(Timer) {
   let assert Ok(snapshot) =
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name(context),
+      machine: contract.name(machine),
       partition: contract.partition(partition),
     )
   snapshot.timers
@@ -203,12 +203,12 @@ fn timers(world: World, context: String, partition: String) -> List(Timer) {
 /// The timer row of a signal, as its codec writes it.
 fn timer(
   world: World,
-  context: String,
+  machine: String,
   partition: String,
   signal: String,
 ) -> Timer {
   let assert Ok(row) =
-    list.find(timers(world, context, partition), fn(row) {
+    list.find(timers(world, machine, partition), fn(row) {
       row.signal == signal
     })
   row
@@ -220,7 +220,7 @@ fn overdue(world: World, id: String) -> Int {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name("approval"),
+      machine: contract.name("approval"),
       partition: contract.partition(id),
     )
   list.count(snapshot.lines, fn(one) {
@@ -238,7 +238,7 @@ fn is_fire(work: Work) -> Bool {
   }
 }
 
-/// A call, or its result: a line its own context reads.
+/// A call, or its result: a line its own machine reads.
 fn is_call(work: Work) -> Bool {
   case work {
     work.Call(_) -> True

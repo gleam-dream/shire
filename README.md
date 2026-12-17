@@ -2,16 +2,23 @@
 
 [![CI](https://github.com/gleam-dream/shire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/shire/actions/workflows/ci.yml)
 
-shire is a small Gleam library that turns a business area into
-an isolated context: pure rules per partition that decide on its commands,
-react to what it hears and fire its own timers, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
-as rows, workflows as state machines, and a reconciliation, on a backend
-behind one port, with an in-memory backend used for deterministic simulation
-testing. It targets Erlang. The Postgres backend is a package of its own,
-`shire_postgres` in [postgres/](postgres/), built on this library's public
-API alone.
+shire is a small Gleam library for the isolated state machines a business
+area is built of: each machine's pure rules decide, per partition, on its
+commands, react to what it hears and fire its own timers, one transaction
+per turn under a partition lock, with a transactional outbox and a relay,
+timers as rows, workflows whose runs wait on deadlines, and a
+reconciliation, on a backend behind one port, with an in-memory backend
+used for deterministic simulation testing. It targets Erlang. The Postgres
+backend is a package of its own, `shire_postgres` in
+[postgres/](postgres/), built on this library's public API alone.
 
-**Status:** under design. Contexts, their turns, and the stepping of their
+One word, one meaning: a **machine** is what `shire.machine` builds, one
+state type and one partition key, and the running instance of it. The
+owner of a business area, often called a context, may hold several
+machines (orders keyed by order, invoices keyed by invoice); shire builds
+and runs the machines, and has no notion of the context that owns them.
+
+**Status:** under design. Machines, their turns, and the stepping of their
 facts, tells, asks and answers, answers owed and settled later, outside calls,
 and timers run on the in-memory backend, as do workflows, the timers a
 partition has armed, and the reconciliation. Every backend runs the same
@@ -25,14 +32,14 @@ runs a started system in each copy of a service.
 
 ## Using it
 
-A context is defined with one builder: `shire.context` names it, says
+A machine is defined with one builder: `shire.machine` names it, says
 where its states are kept and how a change moves one, and each capability
 it uses is added when used: `accepts` an inbox and the `decide` of its
 commands, `hears` what others announce or answer with the `react` that
 takes it, `timers` with their codec and the `fire` that takes one come
-due. What a context does not use, it does not declare.
+due. What a machine does not use, it does not declare.
 
-The smallest context: bank accounts, one per partition, each kept as one
+The smallest machine: bank accounts, one per partition, each kept as one
 document (`storage.document`, on any backend) and decided by rules that
 need neither the time nor any effect (`shire.plain`). This is
 `test/readme_account.gleam`, run by `test/readme_test.gleam`:
@@ -92,7 +99,7 @@ pub fn accounts() {
       encode: fn(account: Account) { int.to_string(account.balance) },
       decode: fn(text) { amount_of(text, Account) },
     )
-  shire.context(
+  shire.machine(
     named: contract.name("accounts"),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
@@ -158,7 +165,7 @@ pub fn run() -> #(shire.Answer(Nil, Refusal), Int) {
 }
 ```
 
-Two contexts on the memory backend: `orders` takes a direct command, sent with
+Two machines on the memory backend: `orders` takes a direct command, sent with
 its origin (who sent it and why), and announces a fact; `totals` accepts no
 command (sending it one does not compile), hears the fact, and adds it up. `system.settle` performs the pending work, here the one
 delivery; an application runs a `shire/driver` under its supervisor
@@ -221,7 +228,7 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  shire.context(
+  shire.machine(
     named: contract.name("orders"),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
@@ -239,7 +246,7 @@ pub fn orders() {
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  shire.context(
+  shire.machine(
     named: contract.name("totals"),
     storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },

@@ -1,4 +1,4 @@
-//// Delivering facts to the contexts that hear them, step by step.
+//// Delivering facts to the machines that hear them, step by step.
 
 import gleam/list
 import gleam/time/duration
@@ -7,7 +7,7 @@ import shire.{Applied}
 import shire/backend.{type Backend}
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type System, Retrying, Settled, Stale}
+import shire/system.{type Machine, type System, Retrying, Settled, Stale}
 import shire/work.{type Work, Deliver, LineId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -37,8 +37,8 @@ pub type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Context(
+    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
+    counter: Machine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -46,7 +46,7 @@ pub type World {
       counter.Refusal,
       Origin,
     ),
-    picky: Context(
+    picky: Machine(
       List(Int),
       picky.Command,
       shire.NoTimer,
@@ -340,7 +340,7 @@ fn a_fact_a_listener_ignores_settles_with_no_turn(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      context: contract.name("big"),
+      machine: contract.name("big"),
       partition: contract.partition("t1"),
     )
   assert snapshot.recorded == []

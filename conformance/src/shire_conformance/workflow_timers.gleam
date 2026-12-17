@@ -17,7 +17,7 @@ import shire.{Applied, Owed}
 import shire/contract.{type Codec, Codec, DecodeError}
 import shire/memory
 import shire/simulation
-import shire/system.{type Context, type System, Settled, Stale}
+import shire/system.{type Machine, type System, Settled, Stale}
 import shire/work.{type Work, Fire}
 import shire/workflow.{
   type Answering, type Next, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
@@ -183,12 +183,12 @@ type World {
     system: System(Origin),
     clock: memory.Clock,
     faulty: simulation.Faulty,
-    watch: Context(State, Command, Timer, String, Nil, Origin),
+    watch: Machine(State, Command, Timer, String, Nil, Origin),
   )
 }
 
 fn definition(storage) -> workflow.Defined(State, Command, Timer, String, Nil) {
-  shire.context(
+  shire.machine(
     named: contract.name("watch"),
     storage:,
     evolve: workflow.evolve,

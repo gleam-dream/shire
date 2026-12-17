@@ -8,7 +8,7 @@ import gleam/time/timestamp.{type Timestamp}
 import shire
 import shire/contract.{type Id, type Name, type Partition}
 
-/// Where a direct command is recorded: in `partition` of the context `of`,
+/// Where a direct command is recorded: in `partition` of the machine `of`,
 /// under the caller's id `id`. A direct command is the root of everything
 /// that comes of it: every record, line and timer names the direct
 /// command at its root, and the record of the root holds its origin.
@@ -32,13 +32,13 @@ pub fn next(chain: Chain) -> Chain {
 
 /// One piece of work.
 pub type Work {
-  /// Deliver the outbox line `line` to the context `reader`, which reads
-  /// it: a fact it hears, or a line addressed to it. Each context keeps its
+  /// Deliver the outbox line `line` to the machine `reader`, which reads
+  /// it: a fact it hears, or a line addressed to it. Each machine keeps its
   /// own place in each source partition, and reads its lines in order.
   Deliver(reader: Name, line: LineId)
   /// Fire the timer `timer` in its partition.
   Fire(timer: TimerId)
-  /// Perform the outside call written as the line `call`, for the context
+  /// Perform the outside call written as the line `call`, for the machine
   /// and partition that made it, and store its result as the call's
   /// answer, a line the calling partition then reads. Each call is its own
   /// piece of work: a call begun never holds back another, of its
@@ -53,9 +53,9 @@ pub type LineId {
 }
 
 /// A timer as armed once. A timer of `partition` of `of` is a value of its
-/// context's timer type: two are the same timer exactly when they are
+/// machine's timer type: two are the same timer exactly when they are
 /// equal values. Its row is kept under `signal`, the timer as its
-/// context's codec wrote it when the row was armed; arming the timer after
+/// machine's codec wrote it when the row was armed; arming the timer after
 /// its codec writes it anew arms it under the new text and disarms the old
 /// row. Each
 /// arming of a row is its next instance, counted from 1: arming it again,
@@ -81,7 +81,7 @@ pub type Why(refusal) {
   /// The receiver may or may not have written it.
   Unknown(why: shire.Unknown)
   /// The line answers the ask `ask`, which its reader never made: no line
-  /// of the reader is that ask, or it asked another context or another
+  /// of the reader is that ask, or it asked another machine or another
   /// partition than the one that answered.
   NoSuchAsk(ask: LineId)
   /// The message is `depth` turns down its chain, past the system's

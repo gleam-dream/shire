@@ -8,7 +8,7 @@ import shire.{Applied}
 import shire/backend.{Armed, Disarmed, Fired}
 import shire/contract
 import shire/memory
-import shire/system.{type Context, type System, Settled, Stale}
+import shire/system.{type Machine, type System, Settled, Stale}
 import shire/work.{type Work, Fire, TimerId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -41,8 +41,8 @@ type World {
     system: System(Origin),
     backend: backend.Backend,
     clock: memory.Clock,
-    tabs: Context(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Context(
+    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
+    counter: Machine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -112,13 +112,13 @@ fn reminder(generation: Int) -> Work {
 
 fn timers(
   world: World,
-  context: String,
+  machine: String,
 ) -> List(#(String, backend.TimerStatus)) {
   let assert Ok(snapshot) =
     rig.snapshot(
       world.rig,
       of: world.backend,
-      context: contract.name(context),
+      machine: contract.name(machine),
       partition: contract.partition("t1"),
     )
   list.map(snapshot.timers, fn(timer) { #(timer.signal, timer.status) })
@@ -264,7 +264,7 @@ fn two_commands_are_two_timers_each_disarmed_by_its_own_command(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      context: holds.name(),
+      machine: holds.name(),
       partition: contract.partition("a"),
     )
   assert snapshot.timers
