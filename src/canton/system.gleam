@@ -2534,8 +2534,10 @@ pub fn unrouted(system: System(origin)) -> Result(List(Unrouted), StoreError) {
 /// once the work the rules cause is finite: a chain that does not wait for
 /// the clock parks at the system's `deepest`.
 ///
-/// If the store does not answer which work is pending, `settle` stops and
-/// says so; the work performed before stays performed.
+/// If the store does not answer, for which work is pending or for a piece
+/// being performed (`StoreFailed`), `settle` stops and says so; the work
+/// performed before stays performed, and the piece is as it was, pending
+/// for a later call.
 pub fn settle(system: System(origin)) -> Result(Int, StoreError) {
   settle_from(system, set.new(), 0)
 }
@@ -2549,7 +2551,14 @@ fn settle_from(
   case list.filter(pending, fn(work) { !set.contains(performed, work) }) {
     [] -> Ok(count)
     fresh -> {
-      list.each(fresh, fn(work) { perform(system, work) })
+      use _ <- result.try(
+        list.try_each(fresh, fn(work) {
+          case perform(system, work) {
+            StoreFailed(error) -> Error(error)
+            _ -> Ok(Nil)
+          }
+        }),
+      )
       settle_from(
         system,
         list.fold(fresh, performed, set.insert),

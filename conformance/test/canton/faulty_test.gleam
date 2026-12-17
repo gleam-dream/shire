@@ -7,8 +7,9 @@ import canton/backend.{type Backend}
 import canton/contract
 import canton/memory
 import canton/simulation.{
-  Advance, AnswerUncertain, CrashAfterPerforming, Fail, LockBusy, LoseAnswer,
-  LoseCommit, LoseReply, NoAnswer, Note, RefuseTurn, Survey, TakeLong,
+  Advance, AnswerUncertain, CrashAfterPerforming, Fail, Line, LockBusy,
+  LoseAnswer, LoseCommit, LoseReply, NoAnswer, Note, RefuseTurn, Survey,
+  TakeLong,
 }
 import canton/system.{type Context, type System, Settled}
 import canton/work.{Deliver, LineId}
@@ -331,4 +332,32 @@ pub fn a_fault_not_injected_is_dropped_test() {
     == Applied(Nil)
   listing.settle(world.system)
   assert simulation.injected(world.faulty) == []
+}
+
+pub fn settle_says_so_when_the_store_does_not_answer_for_a_piece_test() {
+  let world = world()
+  assert system.send(
+      world.tabs,
+      contract.id("o1"),
+      origin.a_test(),
+      tabs.Open("t1"),
+    )
+    == Applied(Nil)
+  assert system.send(
+      world.tabs,
+      contract.id("a1"),
+      origin.a_test(),
+      tabs.Add("t1", 5),
+    )
+    == Applied(Nil)
+  // The store does not answer for the first piece: settle stops and says
+  // so, and the piece is as it was.
+  simulation.inject(world.faulty, [Fail(Line)])
+  let assert Error(_) = system.settle(world.system)
+  assert simulation.injected(world.faulty) == [Fail(Line)]
+  let assert Ok([_, ..]) = system.pending(world.system, at_most: 1000)
+  // Called again, it performs what was left.
+  let assert Ok(performed) = system.settle(world.system)
+  assert performed > 0
+  assert system.pending(world.system, at_most: 1000) == Ok([])
 }
