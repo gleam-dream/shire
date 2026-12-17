@@ -6,7 +6,7 @@ error: Type mismatch
 
 Expected type:
 
-    canton.NoCommand
+    shire.NoCommand
 
 Found type:
 

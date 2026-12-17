@@ -3,15 +3,15 @@
 //// command needs: whether the tab is open, from one table, for a command;
 //// the total too, summed from the other, for the whole partition.
 
-import canton/contract
-import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
-import canton_conformance/support/tabs.{type Change, type Command, type Tab, Tab}
-import canton_postgres as postgres
 import gleam/dynamic/decode
 import gleam/list
 import gleam/result
 import gleam/string
 import pog
+import shire/contract
+import shire/storage.{type Storage, LoadFailed, SaveFailed, Storage}
+import shire_conformance/support/tabs.{type Change, type Command, type Tab, Tab}
+import shire_postgres as postgres
 
 fn in(schema: postgres.Schema, table: String) -> String {
   "\"" <> postgres.schema_name(schema) <> "\"." <> table

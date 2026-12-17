@@ -1,7 +1,7 @@
 // Timers declared twice.
 import account
-import canton
-import canton/contract
+import shire
+import shire/contract
 
 pub type Remind {
   Remind
@@ -13,10 +13,6 @@ pub fn proof() {
       Ok(Remind)
     })
   account.accounts()
-  |> canton.timers(codec: reminders, fire: fn(_, _, _) {
-    canton.Reaction([], [])
-  })
-  |> canton.timers(codec: reminders, fire: fn(_, _, _) {
-    canton.Reaction([], [])
-  })
+  |> shire.timers(codec: reminders, fire: fn(_, _, _) { shire.Reaction([], []) })
+  |> shire.timers(codec: reminders, fire: fn(_, _, _) { shire.Reaction([], []) })
 }

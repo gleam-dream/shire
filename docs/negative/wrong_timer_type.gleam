@@ -1,8 +1,8 @@
 // A timer of another type than the one the context declared.
 import account
-import canton
-import canton/contract
 import gleam/time/timestamp
+import shire
+import shire/contract
 
 pub type Ping {
   Ping
@@ -14,15 +14,15 @@ pub type Remind {
 
 pub fn proof() {
   account.accounts()
-  |> canton.timers(
+  |> shire.timers(
     codec: contract.Codec(encode: fn(_: Remind) { "remind" }, decode: fn(_) {
       Ok(Remind)
     }),
-    fire: fn(_, _, _) { canton.Reaction([], []) },
+    fire: fn(_, _, _) { shire.Reaction([], []) },
   )
-  |> canton.hears([], react: fn(_, _, _: Int) {
-    canton.Reaction([], [
-      canton.arm(at: timestamp.from_unix_seconds(0), timer: Ping),
+  |> shire.hears([], react: fn(_, _, _: Int) {
+    shire.Reaction([], [
+      shire.arm(at: timestamp.from_unix_seconds(0), timer: Ping),
     ])
   })
 }

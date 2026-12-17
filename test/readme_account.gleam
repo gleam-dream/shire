@@ -1,11 +1,11 @@
-import canton
-import canton/contract.{type DecodeError, Codec, DecodeError}
-import canton/memory
-import canton/storage
-import canton/system
 import gleam/int
 import gleam/string
 import gleam/time/timestamp
+import shire
+import shire/contract.{type DecodeError, Codec, DecodeError}
+import shire/memory
+import shire/storage
+import shire/system
 
 pub type Account {
   Account(balance: Int)
@@ -52,12 +52,12 @@ pub fn accounts() {
       encode: fn(account: Account) { int.to_string(account.balance) },
       decode: fn(text) { amount_of(text, Account) },
     )
-  canton.context(
+  shire.context(
     named: contract.name("accounts"),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
   )
-  |> canton.accepts(inbox(), decide: canton.plain(decide))
+  |> shire.accepts(inbox(), decide: shire.plain(decide))
 }
 
 // The commands as text, each to the partition of its account; a refusal
@@ -100,7 +100,7 @@ fn amount_of(text: String, make: fn(Int) -> a) -> Result(a, DecodeError) {
   }
 }
 
-pub fn run() -> #(canton.Answer(Nil, Refusal), Int) {
+pub fn run() -> #(shire.Answer(Nil, Refusal), Int) {
   let origins = Codec(encode: fn(by: String) { by }, decode: Ok)
   let #(plan, handle) = system.plan(origins:) |> system.add(accounts())
   let clock = memory.clock(at: timestamp.from_unix_seconds(0))
@@ -110,8 +110,8 @@ pub fn run() -> #(canton.Answer(Nil, Refusal), Int) {
   let send = fn(id, command) {
     system.send(accounts, contract.id(id), "ana", command)
   }
-  let assert canton.Applied(Nil) = send("d1", Deposit("a1", 50))
-  let assert canton.Applied(Nil) = send("w1", Withdraw("a1", 20))
+  let assert shire.Applied(Nil) = send("d1", Deposit("a1", 50))
+  let assert shire.Applied(Nil) = send("w1", Withdraw("a1", 20))
   let short = send("w2", Withdraw("a1", 40))
   let assert Ok(read) = system.read(accounts, contract.partition("a1"))
   #(short, read.state.balance)

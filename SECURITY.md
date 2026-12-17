@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-`canton` has no release yet. Once it is released, security fixes are released
+`shire` has no release yet. Once it is released, security fixes are released
 for its latest minor version only; older versions do not receive patches. Fixes
 land first on the default branch, `main`.
 

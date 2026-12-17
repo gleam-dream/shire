@@ -1,17 +1,11 @@
 //// The backend under test: the Postgres backend on the private test
-//// database (`scripts/test-db.sh start`), as the rig canton's scenarios
+//// database (`scripts/test-db.sh start`), as the rig shire's scenarios
 //// run on (`conformance_test`) and for this package's own tests, with the
 //// pools and schemas those tests make. Without a test database, the
 //// Postgres runs are skipped and the run says so once; with
-//// `CANTON_REQUIRE_POSTGRES` set, a missing database fails the run
+//// `SHIRE_REQUIRE_POSTGRES` set, a missing database fails the run
 //// instead.
 
-import canton/backend.{type Backend, Backend}
-import canton/contract.{type Name}
-import canton/memory
-import canton/work.{type Work, Deliver, Fire}
-import canton_conformance/rig.{type Rig}
-import canton_postgres as postgres
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
 import gleam/int
@@ -21,6 +15,12 @@ import gleam/result
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import pog
+import shire/backend.{type Backend, Backend}
+import shire/contract.{type Name}
+import shire/memory
+import shire/work.{type Work, Deliver, Fire}
+import shire_conformance/rig.{type Rig}
+import shire_postgres as postgres
 
 /// The Postgres backend on the test database, as the scenarios run on it:
 /// each backend it makes gives each context a fresh schema of its own the
@@ -55,7 +55,7 @@ pub fn on_postgres(body: fn(pog.Connection) -> a) -> Nil {
 
 /// The port of the test database.
 pub fn port() -> Int {
-  getenv("CANTON_TEST_PGPORT")
+  getenv("SHIRE_TEST_PGPORT")
   |> result.try(int.parse)
   |> result.unwrap(54_421)
 }
@@ -66,13 +66,13 @@ pub fn database() -> Result(pog.Connection, Nil) {
     Ok(found) -> found
     Error(Nil) -> {
       let found = case port_open(port(), 500) {
-        True -> Ok(pool(user: "canton", size: 10))
+        True -> Ok(pool(user: "shire", size: 10))
         False -> {
           let notice =
             "\n*** Postgres tests SKIPPED: no test database on 127.0.0.1:"
             <> int.to_string(port())
             <> " (start one with scripts/test-db.sh start) ***"
-          case getenv("CANTON_REQUIRE_POSTGRES") {
+          case getenv("SHIRE_REQUIRE_POSTGRES") {
             Ok(_) -> panic as notice
             Error(Nil) -> say(notice)
           }
@@ -94,11 +94,11 @@ pub fn pool(user user: String, size size: Int) -> pog.Connection {
 /// A pool to a port nothing listens on: every checkout fails.
 pub fn dead_pool() -> pog.Connection {
   let config =
-    pog.default_config(pool_name: process.new_name("canton_test_pool"))
+    pog.default_config(pool_name: process.new_name("shire_test_pool"))
     |> pog.host("127.0.0.1")
     |> pog.port(free_port())
-    |> pog.database("canton_test")
-    |> pog.user("canton")
+    |> pog.database("shire_test")
+    |> pog.user("shire")
     |> pog.pool_size(1)
   let assert Ok(actor.Started(data: connection, ..)) =
     spawn_holder(fn() { pog.start(config) })
@@ -120,12 +120,12 @@ pub fn closable_pool_on(
   user user: String,
   size size: Int,
 ) -> #(pog.Connection, fn() -> Nil) {
-  let name = process.new_name("canton_test_pool")
+  let name = process.new_name("shire_test_pool")
   let config =
     pog.default_config(pool_name: name)
     |> pog.host("127.0.0.1")
     |> pog.port(port)
-    |> pog.database("canton_test")
+    |> pog.database("shire_test")
     |> pog.user(user)
     |> pog.pool_size(size)
   let #(started, close) = spawn_closable(fn() { pog.start(config) })

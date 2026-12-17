@@ -1,16 +1,16 @@
 //// The reference flow under the simulation, with every fault on. The
-//// default run takes a few seeds; `CANTON_FLOW_SEEDS=5000 gleam test`
+//// default run takes a few seeds; `SHIRE_FLOW_SEEDS=5000 gleam test`
 //// runs more, and says how fast.
 
-import canton/simulation
-import canton_conformance/flow/scenario
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
+import shire/simulation
+import shire_conformance/flow/scenario
 
 fn seeds() -> Int {
-  getenv("CANTON_FLOW_SEEDS") |> result.try(int.parse) |> result.unwrap(8)
+  getenv("SHIRE_FLOW_SEEDS") |> result.try(int.parse) |> result.unwrap(8)
 }
 
 pub fn the_flow_holds_under_every_fault_test() {
@@ -18,7 +18,7 @@ pub fn the_flow_holds_under_every_fault_test() {
   let began = monotonic_us()
   let failed = scenario.run(1, seeds)
   let took = int.max(monotonic_us() - began, 1)
-  case getenv("CANTON_FLOW_SEEDS") {
+  case getenv("SHIRE_FLOW_SEEDS") {
     Ok(_) ->
       io.println(
         "\nflow: "

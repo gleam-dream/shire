@@ -1,16 +1,16 @@
-# canton_postgres: design
+# shire_postgres: design
 
-The Postgres backend of canton: every promise of canton's backend port
-(`canton/backend`) kept on PostgreSQL, through `pog`. It is built on
-canton's public API alone: the port, a storage's turn (`backend.native_of`,
+The Postgres backend of shire: every promise of shire's backend port
+(`shire/backend`) kept on PostgreSQL, through `pog`. It is built on
+shire's public API alone: the port, a storage's turn (`backend.native_of`,
 `backend.storage_turn`), stored ids (`contract.id_key`,
 `backend.id_from_key`); its test suite runs on it the scenarios every
-backend of canton must pass (the package `canton_conformance`). canton's own design says what a backend
+backend of shire must pass (the package `shire_conformance`). shire's own design says what a backend
 promises; this one says how this backend keeps it.
 
 ## The module
 
-`canton_postgres`:
+`shire_postgres`:
 
 - `schema(name)`: a schema name, checked to be a plain lowercase SQL
   identifier, and always quoted where it is written into SQL.
@@ -24,8 +24,8 @@ promises; this one says how this backend keeps it.
 - `migrations(schema)` and `install(pool, schema)`: the tables as migration
   text an application applies with its own tool, and their install for
   tests. A start refuses tables that are missing or at another version.
-- The port's `document`: a partition's one document of canton's
-  `storage.document`, as one row of `canton_documents`, read and written
+- The port's `document`: a partition's one document of shire's
+  `storage.document`, as one row of `shire_documents`, read and written
   in the turn's own transaction; a query's cannot be written.
 - `connection(turn)`: the connection an author's own SQL storage loads and
   saves with: in a turn, the turn's transaction; in a query, the context's
@@ -35,7 +35,7 @@ promises; this one says how this backend keeps it.
 ## Where things live
 
 Each context has a schema of its own. Everything the backend keeps for a
-context lives in that schema, in tables named `canton_*`: its version, one
+context lives in that schema, in tables named `shire_*`: its version, one
 row per partition (its lock, and how many lines and turns it wrote), each
 turn's record, each line, the timers, its places in what it reads, its
 outside calls, the answers it owes, its scan marks, its edges' starts, the
@@ -136,17 +136,17 @@ one probe each.
 A context's role needs exactly these, on its own schema, and none on
 another context's:
 
-- `USAGE` on the schema, and on its `canton_track_order` and
-  `canton_owed_order` sequences;
-- `SELECT` on `canton_version`;
-- `SELECT` and `INSERT` on `canton_records` and `canton_outbox`, which are
+- `USAGE` on the schema, and on its `shire_track_order` and
+  `shire_owed_order` sequences;
+- `SELECT` on `shire_version`;
+- `SELECT` and `INSERT` on `shire_records` and `shire_outbox`, which are
   written once and never changed, and `UPDATE` of the `answer` column of
-  `canton_records` only;
-- `SELECT`, `INSERT` and `UPDATE` on `canton_partitions`, `canton_timers`,
-  `canton_places`, `canton_calls`, `canton_owed`, `canton_marks` and
-  `canton_tracks`, and on `canton_documents` when the context keeps its
+  `shire_records` only;
+- `SELECT`, `INSERT` and `UPDATE` on `shire_partitions`, `shire_timers`,
+  `shire_places`, `shire_calls`, `shire_owed`, `shire_marks` and
+  `shire_tracks`, and on `shire_documents` when the context keeps its
   states with `storage.document`;
-- `SELECT` and `INSERT` on `canton_edges`.
+- `SELECT` and `INSERT` on `shire_edges`.
 
 The process that runs a reader holds the source's store too, with the
 source's own role.
@@ -173,10 +173,10 @@ source's own role.
 ## Tests
 
 - `test/conformance_test.gleam` runs every scenario of
-  `canton_conformance` (a dev-dependency, by path) on this backend's rig,
+  `shire_conformance` (a dev-dependency, by path) on this backend's rig,
   `rig.postgres()` in `test/rig.gleam`: each backend it makes gives each
   context a fresh schema the first time it meets the context. Without a test database the scenarios
-  are skipped and the run says so once; `CANTON_REQUIRE_POSTGRES=1` makes
+  are skipped and the run says so once; `SHIRE_REQUIRE_POSTGRES=1` makes
   that a failure.
 - The other tests under `test/postgres/` show what only this backend can:
   schema names, installing and migrating the tables, the lock and its
@@ -186,8 +186,8 @@ source's own role.
   sequences of port operations compared with the memory backend.
 - `scripts/test-db.sh start|stop|status` keeps a private cluster for
   these tests in `.test-db/` of this package, on 127.0.0.1, port
-  `CANTON_TEST_PGPORT` (54421 by default), with a fresh `canton_test`
+  `SHIRE_TEST_PGPORT` (54421 by default), with a fresh `shire_test`
   database at each start.
-- `flow_chaos` runs copies of canton's reference flow as OS processes
+- `flow_chaos` runs copies of shire's reference flow as OS processes
   under a seeded plan of faults, then audits; `flow_bench` and
-  `canton_bench` print rough numbers. None of them is a test.
+  `shire_bench` print rough numbers. None of them is a test.

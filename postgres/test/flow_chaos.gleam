@@ -1,5 +1,5 @@
 //// Chaos on real Postgres: copies of the reference flow, each its own OS
-//// process running a `canton/driver`, while a seeded, logged
+//// process running a `shire/driver`, while a seeded, logged
 //// fault plan kills copies mid-turn, terminates backends, stalls the
 //// database, drops every connection, loses commit replies (through the
 //// test proxy) and restarts everything; then an audit. Not a test: start
@@ -11,17 +11,6 @@
 //// run. It works in schemas of its own and drops them at the end; it
 //// stops every copy and proxy it started.
 
-import canton.{Applied, NotWritten, Owed, Unknown}
-import canton/contract
-import canton/driver
-import canton/memory
-import canton/system
-import canton_conformance/flow/app
-import canton_conformance/flow/invariants
-import canton_conformance/flow/order
-import canton_conformance/flow/outside
-import canton_conformance/support/random
-import canton_postgres as postgres
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -35,6 +24,17 @@ import gleam/string
 import gleam/time/duration
 import pog
 import rig
+import shire.{Applied, NotWritten, Owed, Unknown}
+import shire/contract
+import shire/driver
+import shire/memory
+import shire/system
+import shire_conformance/flow/app
+import shire_conformance/flow/invariants
+import shire_conformance/flow/order
+import shire_conformance/flow/outside
+import shire_conformance/support/random
+import shire_postgres as postgres
 
 pub fn main() -> Nil {
   quiet_logger()
@@ -147,7 +147,7 @@ fn schemas_of(text: String) -> List(#(String, String)) {
   })
 }
 
-// A copy: its own OS process, running a `canton/driver`.
+// A copy: its own OS process, running a `shire/driver`.
 
 fn copy() -> Nil {
   let assert Ok(port) = getenv("CHAOS_PORT") |> result.try(int.parse)
@@ -165,7 +165,7 @@ fn copy() -> Nil {
 /// a first probe can fail, or crash in the client; a copy tries again,
 /// as a service restarted by its host would.
 fn boot_pool(port: Int, name: String, tries: Int) -> pog.Connection {
-  case rescue(fn() { rig.pool_on(port, user: "canton", size: 4) }) {
+  case rescue(fn() { rig.pool_on(port, user: "shire", size: 4) }) {
     Ok(pool) -> pool
     Error(why) -> {
       say(
@@ -248,9 +248,9 @@ fn watch_driver(
 
 fn probe() -> Nil {
   let assert Ok(_) = rig.database()
-  let admin = rig.pool(user: "canton", size: 1)
+  let admin = rig.pool(user: "shire", size: 1)
   list.each([1, 4], fn(size) {
-    let pool = rig.pool(user: "canton", size:)
+    let pool = rig.pool(user: "shire", size:)
     // Touch every connection, so each has run a query.
     list.each(upto(size * 2), fn(_) {
       let _ = pog.query("SELECT 'probe_me'") |> pog.execute(pool)
@@ -312,7 +312,7 @@ fn coordinate() -> Nil {
   let orders = env_int("CHAOS_ORDERS", 120)
   let seconds = env_int("CHAOS_SECONDS", 40)
   let assert Ok(_) = rig.database()
-  let admin = rig.pool(user: "canton", size: 3)
+  let admin = rig.pool(user: "shire", size: 3)
   let assert Ok(_) =
     pog.query(
       "CREATE TABLE IF NOT EXISTS "
@@ -348,7 +348,7 @@ fn coordinate() -> Nil {
   let running = list.map(upto(copies), start_copy)
   // The caller: its own pool through the proxy, so lost commit replies
   // reach its answers too.
-  let caller_pool = rig.pool_on(port, user: "canton", size: 4)
+  let caller_pool = rig.pool_on(port, user: "shire", size: 4)
   let caller = flow_on(caller_pool, schemas, "caller")
   let customers = list.map(upto(6), fn(i) { "cu" <> int.to_string(i) })
   list.each(customers, fn(c) {
@@ -387,7 +387,7 @@ fn coordinate() -> Nil {
   list.each(running, fn(c) { stop_copy(c) })
   let running = list.map(upto(copies), start_copy)
   // The audit reads straight from the database, not through the proxy.
-  let auditor = flow_on(rig.pool(user: "canton", size: 4), schemas, "audit")
+  let auditor = flow_on(rig.pool(user: "shire", size: 4), schemas, "audit")
   // A call begun by a copy that was killed is answered uncertain only
   // once its patience lapses, so quiet may take that long besides.
   let longest =
@@ -499,7 +499,7 @@ fn faults(
           let _ =
             pog.query(
               "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-               WHERE datname = 'canton_test' AND pid <> pg_backend_pid()
+               WHERE datname = 'shire_test' AND pid <> pg_backend_pid()
                  AND query LIKE '%chaos\\_%' AND random() < 0.3",
             )
             |> pog.execute(admin)
@@ -509,7 +509,7 @@ fn faults(
           let _ =
             pog.query(
               "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-               WHERE datname = 'canton_test' AND pid <> pg_backend_pid()
+               WHERE datname = 'shire_test' AND pid <> pg_backend_pid()
                  AND query LIKE '%chaos\\_%'",
             )
             |> pog.execute(admin)
@@ -521,7 +521,7 @@ fn faults(
           let tables =
             list.filter_map(schemas, fn(one: #(String, String)) {
               case one.0 {
-                "orders" | "credit" -> Ok(one.1 <> ".canton_records")
+                "orders" | "credit" -> Ok(one.1 <> ".shire_records")
                 _ -> Error(Nil)
               }
             })

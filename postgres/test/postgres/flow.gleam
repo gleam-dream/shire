@@ -1,14 +1,14 @@
 //// The reference flow on Postgres, on pools the test makes.
 
-import canton/contract
-import canton/memory
-import canton_conformance/flow/app.{type App, names, plan, start, t0}
-import canton_conformance/flow/state
-import canton_postgres as postgres
 import gleam/int
 import gleam/list
 import pog
 import rig
+import shire/contract
+import shire/memory
+import shire_conformance/flow/app.{type App, names, plan, start, t0}
+import shire_conformance/flow/state
+import shire_postgres as postgres
 
 /// The stores of the flow's contexts on `pool`, each in a fresh schema,
 /// installed.

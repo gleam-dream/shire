@@ -48,7 +48,7 @@ through the rig unless marked Postgres, driven by `settle`, `pending` and
 about real processes (a copy killed mid-turn, a pool killed, two copies at
 once). A case the library cannot pass is a `pending` test
 (`test/flow/expect.gleam`): it passes while its body fails, and fails the
-day the body passes. 49 pass (eight of them where canton deliberately
+day the body passes. 49 pass (eight of them where shire deliberately
 answers otherwise than the reference, noted), 4 are pending, and one passes
 in part with its remainder pending.
 
@@ -91,8 +91,8 @@ in part with its remainder pending.
 | 35  | skipping an ask answers its sender         | `skipping_an_ask_answers_its_sender_with_a_refusal_test`                                         | passes (closed by the revision: a skip answers the asker `PassedOver`)                                                                                                                         |
 | 36  | a reply nobody asked for                   | `a_reply_nobody_asked_for_is_parked_test`                                                        | passes (closed by the revision: a skipped answer counts as having its ask)                                                                                                                     |
 | 37  | a receiver that is down                    | `a_receiver_that_is_down_is_waited_for_never_parked_test`                                        | passes; differs: listed as work being tried again, not a violation past a grace                                                                                                                |
-| 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: canton has no deliverer; the application's loop is killed mid-turn twelve times in turn in every context                                                                               |
-| 39  | the pools die                              | `the_flow_recovers_after_its_pool_dies_test` (Postgres)                                          | passes when the application supervises its pool under a name; canton holds no pool                                                                                                             |
+| 38  | whatever delivers is killed                | `whatever_delivers_comes_back_however_often_it_is_killed_test`                                   | passes: shire has no deliverer; the application's loop is killed mid-turn twelve times in turn in every context                                                                                |
+| 39  | the pools die                              | `the_flow_recovers_after_its_pool_dies_test` (Postgres)                                          | passes when the application supervises its pool under a name; shire holds no pool                                                                                                              |
 | 40  | two copies                                 | `two_copies_lose_no_update_test`                                                                 | passes                                                                                                                                                                                         |
 | 41  | a new listener catches up                  | `listener_test.a_new_listener_catches_up_test`                                                   | passes                                                                                                                                                                                         |
 | 42  | books off                                  | `reconcile_test.books_other_than_the_charge_are_caught_test`                                     | passes                                                                                                                                                                                         |
@@ -201,7 +201,7 @@ says so. The ten that cost the most come first.
     view is over the orders' context with a read that ignores it.
 13. **The deadlines-armed invariant is test support.** Every workflow
     needs "a run that waits has its deadline armed"; it lives in
-    `test/support/flows.gleam`. It belongs in `canton/workflow`.
+    `test/support/flows.gleam`. It belongs in `shire/workflow`.
 14. **No hook to stop a turn mid-way.** To kill a copy mid-turn I wrapped
     each storage (`flow/switch.gleam`) so a load can hang and tell the
     test. The simulation's faults act on the backend's operations only.
@@ -216,7 +216,7 @@ says so. The ten that cost the most come first.
     context.** `system.start` checks each context's installation through
     the pool: with seven contexts on a dead pool it waits well past five
     seconds before it answers.
-18. **pog exits on a pool whose name is not registered.** Canton rescues
+18. **pog exits on a pool whose name is not registered.** Shire rescues
     it; an application querying the same pool must too.
 
 ## Bugs found
@@ -227,7 +227,7 @@ says so. The ten that cost the most come first.
    49 s at 10,000 partitions and would have taken over an hour at 100,000.
    Failing test first: `postgres_test.contents_of_many_partitions_is_read_in_time_linear_in_its_lines_test`
    (2,000 partitions: 1.7 s, over its 1 s bound); fix: group the lines and
-   timers once per read (`src/canton/postgres.gleam`, `contents`). Now
+   timers once per read (`src/shire/postgres.gleam`, `contents`). Now
    76 ms at 10,000 and 1 s at 100,000.
 2. **Skipping an ask leaves its asker waiting for ever** (closed by the
    revision; was pending:
@@ -269,10 +269,10 @@ says so. The ten that cost the most come first.
    copy whose every turn failed, kept the work from the other copies.
    Chaos seeds 2 and 6 stalled on it; see below.
 
-## Where canton answers otherwise, by design
+## Where shire answers otherwise, by design
 
-The reference and canton disagree on these, and canton's answer follows
-its own design (`docs/design.md`); the tests assert canton's:
+The reference and shire disagree on these, and shire's answer follows
+its own design (`docs/design.md`); the tests assert shire's:
 
 - the same command id with other content is `Conflict`, not a refusal;
 - the database down is `NotWritten(Unavailable)`, certain, not unknown;
@@ -288,7 +288,7 @@ its own design (`docs/design.md`); the tests assert canton's:
 
 ## The flow under simulation
 
-`test/flow/scenario.gleam` is the flow as a `canton/simulation` scenario:
+`test/flow/scenario.gleam` is the flow as a `shire/simulation` scenario:
 seven orders from two customers racing for credit and for numbers of one
 series, a limit lowered while they run, a payment method declined and
 honoured again a minute later, and a person who comes by three times, five
@@ -309,7 +309,7 @@ applied each order once, and the library's own reconciliation clean.
 
 The default `gleam test` runs eight seeds
 (`simulation_test.the_flow_holds_under_every_fault_test`;
-`CANTON_FLOW_SEEDS=n` for more). The long run is
+`SHIRE_FLOW_SEEDS=n` for more). The long run is
 `FIRST=1 SEEDS=1250 gleam run -m flow_simulate`, four batches side by side:
 
 | Seeds                                                           | Faults          | Failed | Orders |
@@ -422,10 +422,10 @@ pool's idle connections (`CHAOS_ROLE=probe gleam run -m flow_chaos`), pgo
 
 This is why, in seed 5, the caller's mostly idle pool answered 38 of 120
 sends `NotWritten(Unavailable)` scattered over the whole run, while the
-busy copies' streaks lasted milliseconds. Canton answers it correctly (a
+busy copies' streaks lasted milliseconds. Shire answers it correctly (a
 certain "not written"), but an application must retry a send, and a pool
 that saw the server close its connections must be replaced, not trusted
-to heal. The cheapest cure is outside canton: a pgo that reconnects on
+to heal. The cheapest cure is outside shire: a pgo that reconnects on
 `tcp_closed` in every state, or a pool restarted by the application on the
 first `ConnectionUnavailable`.
 
@@ -475,10 +475,10 @@ earlier runs in the same process, which it does not close, so it is not
 reported.)
 
 **Against the reference's ~75 acts/s.** Reading an act as one order run
-end to end, canton does about a third of it with one copy, and half with
+end to end, shire does about a third of it with one copy, and half with
 four sharded copies. The difference is
 round trips. One copy settles 18 turns per order at about 290–296 round
-trips. A trivial turn is seven round trips (`gleam run -m canton_bench`:
+trips. A trivial turn is seven round trips (`gleam run -m shire_bench`:
 7.0; 4.0 for a repeated command answered from its record), so the turns
 themselves are about 126. The rest is driving. `perform` reads the head of
 its partition again before it acts (one `heads` per piece of work). It
@@ -550,11 +550,11 @@ joined in the database instead of shipped (at 100,000, caught up):
 ```
 Unique (actual time=43.687..43.689 rows=0)
   -> Sort  Sort Key: o.partition, o.seq
-    -> Hash Left Join  Hash Cond: (o.partition = canton_places.partition)
-         Filter: (o.seq >= COALESCE(canton_places.next, 1))
+    -> Hash Left Join  Hash Cond: (o.partition = shire_places.partition)
+         Filter: (o.seq >= COALESCE(shire_places.next, 1))
          Rows Removed by Filter: 100000
-       -> Seq Scan on canton_outbox o (rows=100000)
-       -> Hash -> Seq Scan on canton_places (rows=100000)
+       -> Seq Scan on shire_outbox o (rows=100000)
+       -> Hash -> Seq Scan on shire_places (rows=100000)
 Execution Time: 43.731 ms
 ```
 
@@ -654,7 +654,7 @@ and a topic one fact type; the codec reads every format ever written and
 writes the latest, and copies are upgraded readers first, so two formats
 in flight need no second hearing and no drain. `definition_version`, the
 version check on a line and the version in hearings, edges and lines are
-gone. `test/canton/upgrade_test.gleam` shows old-format lines in flight
+gone. `test/shire/upgrade_test.gleam` shows old-format lines in flight
 applied by a system restarted with a codec that reads both, and a reader
 that cannot read a body answering `Undecodable` until one that can takes
 the same line.
@@ -753,7 +753,7 @@ with history.
 ## After the driving slice
 
 The same benchmarks after `pending` claims what it offers, a caught-up
-reader costs one probe, `canton/driver` runs each copy, and a delivery's
+reader costs one probe, `shire/driver` runs each copy, and a delivery's
 place moves in its record's statement. Three runs each, mean and spread.
 The laptop was shared with other work throughout (load average 6 to 20),
 so throughput moves by a third between runs; round trips and turns do
@@ -829,7 +829,7 @@ writing would remove the queue.
 
 ### Chaos with the driver
 
-The chaos run with each copy a `canton/driver` (seeds 2 to 6, the same
+The chaos run with each copy a `shire/driver` (seeds 2 to 6, the same
 plans as above; timing is the machine's):
 
 | Seed | Faults injected | Applied | Not written | Unknown | Came to rest | Violations | Applied but not visible | Not written but visible |
@@ -873,9 +873,9 @@ system, a copy that dies with what it took and a copy whose every write
 fails and which keeps taking work; a run that leaves work in that copy's
 hands for two of its leases fails. With claims renewed as before, the
 first failing seeds of the five scenarios are 4, 1, 3, 1 and 2; with
-the rule, 2,000 seeds of each pass (`CANTON_SEEDS=2000 gleam test`). That
-variable sets only the five scenarios of `test/canton/simulation_test.gleam`:
-the flow's simulation in the tests reads `CANTON_FLOW_SEEDS` (8 by default),
+the rule, 2,000 seeds of each pass (`SHIRE_SEEDS=2000 gleam test`). That
+variable sets only the five scenarios of `test/shire/simulation_test.gleam`:
+the flow's simulation in the tests reads `SHIRE_FLOW_SEEDS` (8 by default),
 and its long sweep `FIRST` and `SEEDS` (`gleam run -m flow_simulate`), so
 the flow did not run 2,000 seeds then; when it did, four failed (below). A store
 call that crashes is now a store failure, never a crash of the caller or

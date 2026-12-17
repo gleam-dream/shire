@@ -1,8 +1,8 @@
 error: Incorrect arity
    ┌─ docs/negative/accepts_without_decide.gleam:13:6
    │
-13 │   |> canton.accepts(account.inbox())
-   │      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Expected 3 arguments, got 2
+13 │   |> shire.accepts(account.inbox())
+   │      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Expected 3 arguments, got 2
 
 This call accepts these additional labelled arguments:
 

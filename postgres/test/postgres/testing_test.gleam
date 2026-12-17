@@ -1,12 +1,12 @@
 //// The storage check on an author's own SQL storage, of two tables.
 
-import canton/contract
-import canton/testing.{StateDiffers}
-import canton_conformance/support/tabs.{Tab}
-import canton_postgres as postgres
 import gleam/time/timestamp
 import postgres/split_tab
 import rig
+import shire/contract
+import shire/testing.{StateDiffers}
+import shire_conformance/support/tabs.{Tab}
+import shire_postgres as postgres
 
 pub fn an_authors_two_table_storage_conforms_and_its_flaw_is_caught_test() {
   use pool <- rig.on_postgres()

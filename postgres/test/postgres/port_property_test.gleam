@@ -4,16 +4,8 @@
 //// answers and their settling; between them a reader walks, notes, reads
 //// heads and claims, copies keep tracks, advance, let go and begin calls,
 //// and each asks when it wakes. Runs only with a test database, a few
-//// seeds by default: `CANTON_PORT_SEEDS` runs more.
+//// seeds by default: `SHIRE_PORT_SEEDS` runs more.
 
-import canton/backend.{
-  type Backend, type Claim, type Contents, type Mark, type Reading, type Stored,
-  Claim, Commit, Decided, Line, Mark, Reading, WasApplied,
-}
-import canton/contract
-import canton/memory
-import canton/work.{type Track, type Work, Deliver, Fire, TimerId, Track}
-import canton_conformance/support/random.{type Random, Random, next, pick}
 import gleam/dynamic
 import gleam/int
 import gleam/list
@@ -23,11 +15,19 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import rig
+import shire/backend.{
+  type Backend, type Claim, type Contents, type Mark, type Reading, type Stored,
+  Claim, Commit, Decided, Line, Mark, Reading, WasApplied,
+}
+import shire/contract
+import shire/memory
+import shire/work.{type Track, type Work, Deliver, Fire, TimerId, Track}
+import shire_conformance/support/random.{type Random, Random, next, pick}
 
 const steps = 60
 
 fn seeds() -> Int {
-  getenv("CANTON_PORT_SEEDS") |> result.try(int.parse) |> result.unwrap(6)
+  getenv("SHIRE_PORT_SEEDS") |> result.try(int.parse) |> result.unwrap(6)
 }
 
 fn start() -> Timestamp {

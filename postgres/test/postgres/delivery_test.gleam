@@ -1,11 +1,6 @@
 //// Delivery on Postgres: a line changed in its table after it was written,
 //// and a flow whose pool dies under it.
 
-import canton
-import canton_conformance/flow/app.{Issued, limited}
-import canton_conformance/flow/expect
-import canton_conformance/flow/numbers
-import canton_conformance/support/codecs
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -13,22 +8,27 @@ import gleam/otp/static_supervisor as supervisor
 import pog
 import postgres/flow
 import rig
+import shire
+import shire_conformance/flow/app.{Issued, limited}
+import shire_conformance/flow/expect
+import shire_conformance/flow/numbers
+import shire_conformance/support/codecs
 
 /// A line whose content no longer matches its id is parked for a person,
-/// never delivered. Canton keeps no digest of a line's content, so a line
+/// never delivered. Shire keeps no digest of a line's content, so a line
 /// changed in the table is delivered as it now reads: pending.
 pub fn a_line_whose_content_does_not_match_its_id_is_parked_test() {
   use pool <- rig.on_postgres
   let s = flow.on_pool(pool)
   let key = "tamper" <> int.to_string(expect.unique())
-  assert app.open(s, key, "cu", 10) == canton.Owed
+  assert app.open(s, key, "cu", 10) == shire.Owed
   // The ask for a number of series A now asks for one of series B.
   let changed = codecs.term().encode(numbers.Take("B", key))
   let assert Ok(_) =
     pog.query(
       "DO $$ DECLARE s text; BEGIN FOR s IN SELECT nspname FROM pg_namespace
        WHERE nspname LIKE 't%\\_orders' LOOP EXECUTE format(
-       'UPDATE %I.canton_outbox SET body = %L WHERE partition = %L
+       'UPDATE %I.shire_outbox SET body = %L WHERE partition = %L
         AND kind = ''ask'' AND addressee = ''numbers''', s, '" <> changed <> "', '" <> key <> "'); END LOOP; END $$",
     )
     |> pog.execute(pool)
@@ -45,7 +45,7 @@ pub fn a_line_whose_content_does_not_match_its_id_is_parked_test() {
 
 /// The store's pool dies, three times: when the application supervises
 /// its pool, the pool is started again under its name, and an order
-/// reaches its end. Canton holds no pool of its own: what it needs is
+/// reaches its end. Shire holds no pool of its own: what it needs is
 /// that the pool's name outlives the pool.
 pub fn the_flow_recovers_after_its_pool_dies_test() {
   use _ <- rig.on_postgres
@@ -54,8 +54,8 @@ pub fn the_flow_recovers_after_its_pool_dies_test() {
     pog.default_config(pool_name: name)
     |> pog.host("127.0.0.1")
     |> pog.port(rig.port())
-    |> pog.database("canton_test")
-    |> pog.user("canton")
+    |> pog.database("shire_test")
+    |> pog.user("shire")
     |> pog.pool_size(2)
   let assert Ok(sup) =
     app.in_process(
@@ -79,7 +79,7 @@ pub fn the_flow_recovers_after_its_pool_dies_test() {
     let _ = wait_ready(pool, 100)
     Nil
   })
-  assert eventually(fn() { app.open(s, "i1", "cu", 10) == canton.Owed }, 50)
+  assert eventually(fn() { app.open(s, "i1", "cu", 10) == shire.Owed }, 50)
   app.settle(s)
   assert app.act(s, "i1") == Issued(1)
   assert app.posted(s, "cu") == 10

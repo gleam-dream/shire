@@ -1,19 +1,19 @@
 error: Type mismatch
-   ┌─ docs/negative/wrong_timer_type.gleam:23:30
+   ┌─ docs/negative/wrong_timer_type.gleam:23:29
    │  
-23 │     |> canton.hears([], react: fn(_, _, _: Int) {
-   │ ╭──────────────────────────────^
-24 │ │     canton.Reaction([], [
-25 │ │       canton.arm(at: timestamp.from_unix_seconds(0), timer: Ping),
+23 │     |> shire.hears([], react: fn(_, _, _: Int) {
+   │ ╭─────────────────────────────^
+24 │ │     shire.Reaction([], [
+25 │ │       shire.arm(at: timestamp.from_unix_seconds(0), timer: Ping),
 26 │ │     ])
 27 │ │   })
    │ ╰───^
 
 Expected type:
 
-    fn(account.Account, timestamp.Timestamp, Int) -> canton.Reaction(account.Change, Remind)
+    fn(account.Account, timestamp.Timestamp, Int) -> shire.Reaction(account.Change, Remind)
 
 Found type:
 
-    fn(account.Account, timestamp.Timestamp, Int) -> canton.Reaction(account.Change, Ping)
+    fn(account.Account, timestamp.Timestamp, Int) -> shire.Reaction(account.Change, Ping)
 

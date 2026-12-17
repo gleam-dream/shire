@@ -1,7 +1,7 @@
 // Hearing without a react.
 import account
-import canton
-import canton/contract
+import shire
+import shire/contract
 
 pub fn proof() {
   let placed =
@@ -11,8 +11,8 @@ pub fn proof() {
       codec: contract.Codec(encode: fn(_: Nil) { "" }, decode: fn(_) { Ok(Nil) }),
     )
   account.accounts()
-  |> canton.hears([
-    canton.on_fact(placed, from: canton.FromBeginning, as_heard: fn(envelope) {
+  |> shire.hears([
+    shire.on_fact(placed, from: shire.FromBeginning, as_heard: fn(envelope) {
       [#(envelope.from, envelope.fact)]
     }),
   ])

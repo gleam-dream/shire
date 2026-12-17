@@ -6,9 +6,9 @@ error: Type mismatch
 
 Expected type:
 
-    canton.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, canton.Declared(account.Command, Nil))
+    shire.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, shire.Declared(account.Command, Nil))
 
 Found type:
 
-    canton.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, canton.Declared(account.Command, canton.NoTimer))
+    shire.Definition(account.Account, account.Change, account.Command, Nil, Nil, account.Refusal, shire.Declared(account.Command, shire.NoTimer))
 

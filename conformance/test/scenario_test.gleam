@@ -2,9 +2,9 @@
 //// function, and as an EUnit test named after the scenario and the
 //// backend, so a failure says which promise broke on which backend.
 
-import canton_conformance/rig.{type Rig}
-import canton_conformance/scenario
 import gleam/string
+import shire_conformance/rig.{type Rig}
+import shire_conformance/scenario
 
 fn fails(_rig: Rig) -> Nil {
   panic as "the promise is broken"

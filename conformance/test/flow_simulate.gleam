@@ -6,13 +6,13 @@
 ////
 //// Batches with different FIRST run side by side in separate shells.
 
-import canton/simulation
-import canton_conformance/flow/scenario
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import shire/simulation
+import shire_conformance/flow/scenario
 
 pub fn main() {
   let first = getenv("FIRST") |> result.try(int.parse) |> result.unwrap(1)

@@ -1,29 +1,31 @@
-# canton
+# shire
 
-canton (working name) is a small Gleam library that turns a business area into
+[![CI](https://github.com/gleam-dream/shire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/shire/actions/workflows/ci.yml)
+
+shire is a small Gleam library that turns a business area into
 an isolated context: pure rules per partition that decide on its commands,
 react to what it hears and fire its own timers, one transaction per turn under a partition lock, a transactional outbox with a relay, timers
 as rows, workflows as state machines, and a reconciliation, on a backend
 behind one port, with an in-memory backend used for deterministic simulation
 testing. It targets Erlang. The Postgres backend is a package of its own,
-`canton_postgres` in [postgres/](postgres/), built on this library's public
+`shire_postgres` in [postgres/](postgres/), built on this library's public
 API alone.
 
 **Status:** under design. Contexts, their turns, and the stepping of their
 facts, tells, asks and answers, answers owed and settled later, outside calls,
 and timers run on the in-memory backend, as do workflows, the timers a
 partition has armed, and the reconciliation. Every backend runs the same
-scenarios, the package `canton_conformance` in
+scenarios, the package `shire_conformance` in
 [conformance/](conformance/): on memory in that package's own tests, on
 Postgres in the Postgres package's. The deterministic simulation runs on the in-memory backend, or on
-any backend given (`simulation.run_on`). A supervised driver (`canton/driver`)
+any backend given (`simulation.run_on`). A supervised driver (`shire/driver`)
 runs a started system in each copy of a service.
 [docs/design.md](docs/design.md) is the accepted design;
 [docs/operating.md](docs/operating.md) says how to run it.
 
 ## Using it
 
-A context is defined with one builder: `canton.context` names it, says
+A context is defined with one builder: `shire.context` names it, says
 where its states are kept and how a change moves one, and each capability
 it uses is added when used: `accepts` an inbox and the `decide` of its
 commands, `hears` what others announce or answer with the `react` that
@@ -32,18 +34,18 @@ due. What a context does not use, it does not declare.
 
 The smallest context: bank accounts, one per partition, each kept as one
 document (`storage.document`, on any backend) and decided by rules that
-need neither the time nor any effect (`canton.plain`). This is
+need neither the time nor any effect (`shire.plain`). This is
 `test/readme_account.gleam`, run by `test/readme_test.gleam`:
 
 ```gleam
-import canton
-import canton/contract.{type DecodeError, Codec, DecodeError}
-import canton/memory
-import canton/storage
-import canton/system
 import gleam/int
 import gleam/string
 import gleam/time/timestamp
+import shire
+import shire/contract.{type DecodeError, Codec, DecodeError}
+import shire/memory
+import shire/storage
+import shire/system
 
 pub type Account {
   Account(balance: Int)
@@ -90,12 +92,12 @@ pub fn accounts() {
       encode: fn(account: Account) { int.to_string(account.balance) },
       decode: fn(text) { amount_of(text, Account) },
     )
-  canton.context(
+  shire.context(
     named: contract.name("accounts"),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
   )
-  |> canton.accepts(inbox(), decide: canton.plain(decide))
+  |> shire.accepts(inbox(), decide: shire.plain(decide))
 }
 
 // The commands as text, each to the partition of its account; a refusal
@@ -138,7 +140,7 @@ fn amount_of(text: String, make: fn(Int) -> a) -> Result(a, DecodeError) {
   }
 }
 
-pub fn run() -> #(canton.Answer(Nil, Refusal), Int) {
+pub fn run() -> #(shire.Answer(Nil, Refusal), Int) {
   let origins = Codec(encode: fn(by: String) { by }, decode: Ok)
   let #(plan, handle) = system.plan(origins:) |> system.add(accounts())
   let clock = memory.clock(at: timestamp.from_unix_seconds(0))
@@ -148,8 +150,8 @@ pub fn run() -> #(canton.Answer(Nil, Refusal), Int) {
   let send = fn(id, command) {
     system.send(accounts, contract.id(id), "ana", command)
   }
-  let assert canton.Applied(Nil) = send("d1", Deposit("a1", 50))
-  let assert canton.Applied(Nil) = send("w1", Withdraw("a1", 20))
+  let assert shire.Applied(Nil) = send("d1", Deposit("a1", 50))
+  let assert shire.Applied(Nil) = send("w1", Withdraw("a1", 20))
   let short = send("w2", Withdraw("a1", 40))
   let assert Ok(read) = system.read(accounts, contract.partition("a1"))
   #(short, read.state.balance)
@@ -159,18 +161,18 @@ pub fn run() -> #(canton.Answer(Nil, Refusal), Int) {
 Two contexts on the memory backend: `orders` takes a direct command, sent with
 its origin (who sent it and why), and announces a fact; `totals` accepts no
 command (sending it one does not compile), hears the fact, and adds it up. `system.settle` performs the pending work, here the one
-delivery; an application runs a `canton/driver` under its supervisor
+delivery; an application runs a `shire/driver` under its supervisor
 instead. This is `test/readme_example.gleam`, run by
 `test/readme_test.gleam`:
 
 ```gleam
-import canton.{Accept, Applied, Reaction, Refuse}
-import canton/contract.{Codec, DecodeError}
-import canton/memory
-import canton/system
 import gleam/int
 import gleam/string
 import gleam/time/timestamp
+import shire.{Accept, Applied, Reaction, Refuse}
+import shire/contract.{Codec, DecodeError}
+import shire/memory
+import shire/system
 
 // An amount written as text.
 fn amounts() {
@@ -219,35 +221,32 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  canton.context(
+  shire.context(
     named: contract.name("orders"),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
   )
-  |> canton.accepts(
-    inbox,
-    decide: fn(placed_already: Bool, _at, command: Place) {
-      case command.amount > 0, placed_already {
-        False, _ -> Refuse(TooSmall)
-        True, True -> Accept([], [])
-        True, False ->
-          Accept([command.amount], [canton.announce(placed(), command.amount)])
-      }
-    },
-  )
+  |> shire.accepts(inbox, decide: fn(placed_already: Bool, _at, command: Place) {
+    case command.amount > 0, placed_already {
+      False, _ -> Refuse(TooSmall)
+      True, True -> Accept([], [])
+      True, False ->
+        Accept([command.amount], [shire.announce(placed(), command.amount)])
+    }
+  })
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  canton.context(
+  shire.context(
     named: contract.name("totals"),
     storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },
   )
-  |> canton.hears(
+  |> shire.hears(
     [
-      canton.on_fact(placed(), from: canton.FromBeginning, as_heard: fn(heard) {
+      shire.on_fact(placed(), from: shire.FromBeginning, as_heard: fn(heard) {
         let amount = heard.fact
         [#(contract.partition("all"), amount)]
       }),
@@ -296,7 +295,7 @@ nix develop --command gleam test
 ```
 
 That runs this library's own tests. The scenarios every backend runs are
-the package `canton_conformance` in `conformance/`; its tests run every
+the package `shire_conformance` in `conformance/`; its tests run every
 scenario on the in-memory backend, beside the tests on memory that use the
 same fixtures:
 
@@ -305,18 +304,18 @@ nix develop --command sh -c 'cd conformance && gleam test'
 ```
 
 A backend of its own package proves itself with one test module that
-gives its rig to the runner, `canton_conformance.tests(on: rig)`, as the
+gives its rig to the runner, `shire_conformance.tests(on: rig)`, as the
 Postgres package's `postgres/test/conformance_test.gleam` does. Each
 scenario is a test of its own, and a failure names the scenario and the
 backend. The Postgres package runs them on Postgres, beside its own
 tests; start its private test cluster first, and stop it after:
 
 ```sh
-nix develop --command sh -c 'cd postgres && scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
+nix develop --command sh -c 'cd postgres && scripts/test-db.sh start && SHIRE_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
 ```
 
 Without a test cluster, its run says the Postgres tests were skipped;
-`CANTON_REQUIRE_POSTGRES=1` makes a missing test database fail the run
+`SHIRE_REQUIRE_POSTGRES=1` makes a missing test database fail the run
 instead.
 
 ## The long simulation
@@ -325,11 +324,11 @@ The simulation runs each of its seven scenarios over 150 seeds with every fault
 on. To run more, and to print how many seeds a second each scenario runs:
 
 ```sh
-CANTON_SEEDS=5000 nix develop --command sh -c 'cd conformance && gleam test'
+SHIRE_SEEDS=5000 nix develop --command sh -c 'cd conformance && gleam test'
 ```
 
-`CANTON_SEEDS` reaches those seven scenarios only. The reference flow's
-simulation in the tests runs 8 seeds, set by `CANTON_FLOW_SEEDS`; its long
+`SHIRE_SEEDS` reaches those seven scenarios only. The reference flow's
+simulation in the tests runs 8 seeds, set by `SHIRE_FLOW_SEEDS`; its long
 sweep runs on its own, with `FIRST` and `SEEDS`:
 
 ```sh

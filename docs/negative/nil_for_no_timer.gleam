@@ -2,11 +2,11 @@
 // timers once wrote them: `Nil` has a value, so a context that declared
 // no timers (`NoTimer`) cannot take them.
 import account
-import canton.{type Decision, Accept}
-import canton/contract
-import canton/memory
-import canton/system
 import gleam/time/timestamp.{type Timestamp}
+import shire.{type Decision, Accept}
+import shire/contract
+import shire/memory
+import shire/system
 
 fn decide(
   _account: account.Account,
@@ -18,12 +18,12 @@ fn decide(
 
 pub fn proof() {
   let accounts =
-    canton.context(
+    shire.context(
       named: contract.name("accounts"),
       storage: memory.storage(fn(_) { account.Account(0) }),
       evolve: account.evolve,
     )
-    |> canton.accepts(account.inbox(), decide:)
+    |> shire.accepts(account.inbox(), decide:)
   let origins = contract.Codec(encode: fn(by: String) { by }, decode: Ok)
   system.add(system.plan(origins:), accounts)
 }

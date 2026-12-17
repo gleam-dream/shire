@@ -13,7 +13,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-check}
-scratch=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/canton-negative.XXXXXX")" && pwd -P)
+scratch=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/shire-negative.XXXXXX")" && pwd -P)
 trap 'rm -rf "$scratch"' EXIT
 cat >"$scratch/gleam.toml" <<TOML
 name = "negative"
@@ -21,7 +21,7 @@ version = "0.0.0"
 target = "erlang"
 
 [dependencies]
-canton = { path = "$root" }
+shire = { path = "$root" }
 gleam_stdlib = ">= 0.70.0 and < 2.0.0"
 gleam_time = ">= 1.12.0 and < 2.0.0"
 TOML

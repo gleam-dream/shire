@@ -2,18 +2,18 @@
 //// whatever the size of the store, and a delivery costs a known number of
 //// round trips.
 
-import canton.{Applied}
-import canton/contract
-import canton/system.{Settled}
-import canton/work.{Deliver, LineId}
-import canton_conformance/support/driving.{add, pending, started, t0}
-import canton_conformance/support/origin
-import canton_conformance/support/tabs
-import canton_postgres as postgres
 import gleam/int
 import gleam/list
 import pog
 import rig
+import shire.{Applied}
+import shire/contract
+import shire/system.{Settled}
+import shire/work.{Deliver, LineId}
+import shire_conformance/support/driving.{add, pending, started, t0}
+import shire_conformance/support/origin
+import shire_conformance/support/tabs
+import shire_postgres as postgres
 
 /// What a `pending` of a system whose readers are all caught up costs,
 /// over a source holding `lines` lines that none of them reads besides
@@ -22,7 +22,7 @@ import rig
 fn caught_up(lines: Int) -> #(Int, Int) {
   let assert Ok(admin) = rig.database()
   let #(port, proxy) = proxy_start(rig.port())
-  let pool = rig.pool_on(port, user: "canton", size: 2)
+  let pool = rig.pool_on(port, user: "shire", size: 2)
   let schemas =
     list.map(["ledger", "book", "tabs", "a"], fn(name) {
       let schema = rig.fresh_schema("caught_" <> name)
@@ -58,7 +58,7 @@ fn caught_up(lines: Int) -> #(Int, Int) {
 fn bulk(admin, schema: String, lines: Int) -> Nil {
   let assert Ok(_) =
     pog.query(
-      "INSERT INTO " <> schema <> ".canton_partitions (partition, written)
+      "INSERT INTO " <> schema <> ".shire_partitions (partition, written)
        SELECT 'b' || g, 0 FROM generate_series(0, 999) g",
     )
     |> pog.execute(admin)
@@ -66,11 +66,11 @@ fn bulk(admin, schema: String, lines: Int) -> Nil {
     pog.query(
       "INSERT INTO "
       <> schema
-      <> ".canton_outbox (partition, seq, cause, kind, name, topic, body, at, depth, root)
+      <> ".shire_outbox (partition, seq, cause, kind, name, topic, body, at, depth, root)
        SELECT 'b' || (g % 1000), g / 1000 + 1, 'id:bulk', 'fact', 'tabs', 'unheard', 'x', now(), 0,
               (SELECT root FROM "
       <> schema
-      <> ".canton_outbox LIMIT 1)
+      <> ".shire_outbox LIMIT 1)
        FROM generate_series(0, $1 - 1) g",
     )
     |> pog.parameter(pog.int(lines))
@@ -97,7 +97,7 @@ pub fn a_delivery_costs_eight_round_trips_test() {
   use _ <- rig.on_postgres()
   let assert Ok(admin) = rig.database()
   let #(port, proxy) = proxy_start(rig.port())
-  let pool = rig.pool_on(port, user: "canton", size: 2)
+  let pool = rig.pool_on(port, user: "shire", size: 2)
   let stores =
     list.map(["ledger", "book", "tabs", "a"], fn(name) {
       let schema = rig.fresh_schema("trips_" <> name)

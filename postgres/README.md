@@ -1,21 +1,21 @@
-# canton_postgres
+# shire_postgres
 
-The Postgres backend of [canton](../README.md) (working names): every promise
-of canton's backend port kept on PostgreSQL, through `pog`. Each context lives
+The Postgres backend of [shire](../README.md) (working names): every promise
+of shire's backend port kept on PostgreSQL, through `pog`. Each context lives
 in a schema of its own, reached through its own pool; a turn is one
-transaction under its partition row's lock. It is built on canton's public API
+transaction under its partition row's lock. It is built on shire's public API
 alone, and its test suite runs on it every scenario of
-[canton_conformance](../conformance/), the scenarios every backend of
-canton must pass (`test/conformance_test.gleam`, with its rig in
+[shire_conformance](../conformance/), the scenarios every backend of
+shire must pass (`test/conformance_test.gleam`, with its rig in
 `test/rig.gleam`).
 [docs/design.md](docs/design.md) is its design.
 
 ## Using it
 
 ```gleam
-import canton/contract
-import canton/system
-import canton_postgres as postgres
+import shire/contract
+import shire/system
+import shire_postgres as postgres
 
 let assert Ok(schema) = postgres.schema("orders")
 let assert Ok(Nil) = postgres.install(pool, schema)
@@ -39,11 +39,11 @@ From this directory, inside the repository's dev shell. The tests need the
 private test cluster; start it first and stop it after:
 
 ```sh
-nix develop --command sh -c 'scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
+nix develop --command sh -c 'scripts/test-db.sh start && SHIRE_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
 ```
 
 Without a running test database, `gleam test` skips the Postgres tests and says
-so; `CANTON_REQUIRE_POSTGRES=1` makes that a failure. `CANTON_TEST_PGPORT`
+so; `SHIRE_REQUIRE_POSTGRES=1` makes that a failure. `SHIRE_TEST_PGPORT`
 sets the port (54421 by default), for the script and the tests alike.
 
 With the cluster running, the chaos run and the benches:
@@ -51,5 +51,5 @@ With the cluster running, the chaos run and the benches:
 ```sh
 CHAOS_SEED=1 nix develop --command gleam run -m flow_chaos
 nix develop --command gleam run -m flow_bench
-nix develop --command gleam run -m canton_bench
+nix develop --command gleam run -m shire_bench
 ```

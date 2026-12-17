@@ -4,22 +4,6 @@
 //// context's role cannot touch another context's tables. Each test that
 //// needs the database runs only when the test database runs.
 
-import canton.{Applied, Busy, CommitUnanswered, NotWritten, Unavailable, Unknown}
-import canton/backend.{type Backend}
-import canton/contract
-import canton/memory
-import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
-import canton/system.{type Context}
-import canton/work
-import canton_conformance/support/codecs
-import canton_conformance/support/ledger
-import canton_conformance/support/origin.{type Origin}
-import canton_conformance/support/picky
-import canton_conformance/support/reads
-import canton_conformance/support/tabs.{
-  type Change, type Command, type Refusal, type Tab, type Timer, Tab,
-}
-import canton_postgres as postgres
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -32,6 +16,22 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import rig
+import shire.{Applied, Busy, CommitUnanswered, NotWritten, Unavailable, Unknown}
+import shire/backend.{type Backend}
+import shire/contract
+import shire/memory
+import shire/storage.{type Storage, LoadFailed, SaveFailed, Storage}
+import shire/system.{type Context}
+import shire/work
+import shire_conformance/support/codecs
+import shire_conformance/support/ledger
+import shire_conformance/support/origin.{type Origin}
+import shire_conformance/support/picky
+import shire_conformance/support/reads
+import shire_conformance/support/tabs.{
+  type Change, type Command, type Refusal, type Tab, type Timer, Tab,
+}
+import shire_postgres as postgres
 
 fn t0() {
   timestamp.from_unix_seconds(1_000_000)
@@ -194,7 +194,7 @@ pub fn a_context_whose_tables_are_not_installed_does_not_start_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 99",
+        <> "\".shire_version SET version = 99",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
@@ -218,7 +218,7 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
       pool,
       "UPDATE \""
         <> postgres.schema_name(schema)
-        <> "\".canton_version SET version = 5",
+        <> "\".shire_version SET version = 5",
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
@@ -250,7 +250,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(11, "canton tables")]
+    == [#(11, "shire tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -290,7 +290,7 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
             conn,
             "SELECT 1 FROM \""
               <> postgres.schema_name(schema)
-              <> "\".canton_partitions WHERE partition = 't1' FOR UPDATE",
+              <> "\".shire_partitions WHERE partition = 't1' FOR UPDATE",
           )
         process.send(held, release)
         let _ = process.receive(release, 4000)
@@ -325,7 +325,7 @@ fn mark_of(
     pog.query(
       "SELECT tx, partition, seq FROM \""
       <> postgres.schema_name(schema)
-      <> "\".canton_marks WHERE source = $1",
+      <> "\".shire_marks WHERE source = $1",
     )
     |> pog.parameter(pog.text(source))
     |> pog.returning({
@@ -414,7 +414,7 @@ pub fn a_mark_another_copy_holds_is_skipped_and_never_waited_for_test() {
       [
         "SELECT 1 FROM \""
         <> postgres.schema_name(ledger_schema)
-        <> "\".canton_marks WHERE source = 'tabs' FOR UPDATE",
+        <> "\".shire_marks WHERE source = 'tabs' FOR UPDATE",
       ],
       done,
     )
@@ -444,7 +444,7 @@ pub fn a_first_mark_another_copy_is_writing_is_never_waited_for_test() {
     == Applied(Nil)
   assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 1))
     == Applied(Nil)
-  let marks = "\"" <> postgres.schema_name(ledger_schema) <> "\".canton_marks"
+  let marks = "\"" <> postgres.schema_name(ledger_schema) <> "\".shire_marks"
   let done = process.new_subject()
   let release =
     holding(
@@ -521,7 +521,7 @@ pub fn a_connection_killed_in_a_turn_writes_nothing_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
   // A pool of its own: the killed connection stays in it (see below).
-  let doomed = rig.pool(user: "canton", size: 1)
+  let doomed = rig.pool(user: "shire", size: 1)
   let backend = on(pool, [store(doomed, schema)])
   let tabs =
     tabs_on(
@@ -579,7 +579,7 @@ pub fn a_store_that_cannot_be_reached_writes_nothing_and_says_so_test() {
 /// query fails; if it starts failing, pgo was fixed.
 pub fn pgo_keeps_a_connection_the_server_closed_test() {
   use pool <- rig.on_postgres()
-  let lonely = rig.pool(user: "canton", size: 1)
+  let lonely = rig.pool(user: "shire", size: 1)
   let assert Ok(pog.Returned(rows: [pid], ..)) =
     pog.query("SELECT pg_backend_pid()")
     |> pog.returning(pog_int())
@@ -612,7 +612,7 @@ pub fn pgo_keeps_a_connection_the_server_closed_test() {
 /// send applies.
 pub fn a_store_whose_idle_connection_the_server_closed_heals_test() {
   use pool <- rig.on_postgres()
-  let lonely = rig.pool(user: "canton", size: 1)
+  let lonely = rig.pool(user: "shire", size: 1)
   let schema = installed(pool, "healing")
   let ledger =
     postgres.store(contract.name("ledger"), lonely, installed(pool, "ledger"))
@@ -659,7 +659,7 @@ pub fn a_store_whose_idle_connection_the_server_closed_heals_test() {
 /// while idle, every read answers, back to back.
 pub fn reads_on_a_connection_the_server_closed_heal_test() {
   use pool <- rig.on_postgres()
-  let lonely = rig.pool(user: "canton", size: 1)
+  let lonely = rig.pool(user: "shire", size: 1)
   let assert Ok(backend) =
     postgres.backend(
       [
@@ -801,7 +801,7 @@ pub fn a_system_starting_while_connections_drop_says_so_test() {
   use pool <- rig.on_postgres()
   let schema = installed(pool, "tabs")
   let #(port, arm) = proxy_start(rig.port())
-  let dropping = rig.pool_on(port, user: "canton", size: 1)
+  let dropping = rig.pool_on(port, user: "shire", size: 1)
   proxy_arm(arm, Dropping)
   let #(plan, _) =
     system.plan(origins: origin.codec())
@@ -826,7 +826,7 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "shire", size: 1), schema)]),
       document(),
     )
   proxy_arm(arm, ReplyLost)
@@ -842,7 +842,7 @@ pub fn a_lost_commit_reply_answers_unknown_and_asking_again_the_truth_test() {
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "shire", size: 1), schema)]),
       document(),
     )
   proxy_arm(arm, CommitLost)
@@ -867,7 +867,7 @@ pub fn a_crash_before_the_commit_writes_nothing_and_says_so_test() {
   let #(port, arm) = proxy_start(rig.port())
   let proxied =
     tabs_on(
-      on(pool, [store(rig.pool_on(port, user: "canton", size: 1), schema)]),
+      on(pool, [store(rig.pool_on(port, user: "shire", size: 1), schema)]),
       document(),
     )
   // The driver crashes reading the reply to the turn's first statement,
@@ -899,28 +899,28 @@ fn documented() -> List(Grant) {
   let all = ["SELECT", "INSERT", "UPDATE"]
   let written_once = ["SELECT", "INSERT"]
   list.flatten([
-    [Grant("USAGE", "SCHEMA"), Grant("SELECT", "canton_version")],
+    [Grant("USAGE", "SCHEMA"), Grant("SELECT", "shire_version")],
     list.flat_map(
       [
-        #("canton_partitions", all),
-        #("canton_records", written_once),
-        #("canton_outbox", written_once),
-        #("canton_timers", all),
-        #("canton_places", all),
-        #("canton_calls", all),
-        #("canton_owed", all),
-        #("canton_marks", all),
-        #("canton_edges", written_once),
-        #("canton_tracks", all),
-        #("canton_documents", all),
+        #("shire_partitions", all),
+        #("shire_records", written_once),
+        #("shire_outbox", written_once),
+        #("shire_timers", all),
+        #("shire_places", all),
+        #("shire_calls", all),
+        #("shire_owed", all),
+        #("shire_marks", all),
+        #("shire_edges", written_once),
+        #("shire_tracks", all),
+        #("shire_documents", all),
       ],
       fn(one) { list.map(one.1, Grant(_, one.0)) },
     ),
     [
       // A record is written once, but for its answer, when it was owed.
-      Grant("UPDATE (answer)", "canton_records"),
-      Grant("USAGE", "SEQUENCE canton_track_order"),
-      Grant("USAGE", "SEQUENCE canton_owed_order"),
+      Grant("UPDATE (answer)", "shire_records"),
+      Grant("USAGE", "SEQUENCE shire_track_order"),
+      Grant("USAGE", "SEQUENCE shire_owed_order"),
     ],
   ])
 }
@@ -958,8 +958,8 @@ fn through_roles(
 ) -> Result(#(postgres.Schema, postgres.Schema), String) {
   let a = installed(pool, "tabs")
   let b = installed(pool, "picky")
-  grant_all(pool, a, "canton_a", grants)
-  grant_all(pool, b, "canton_b", grants)
+  grant_all(pool, a, "shire_a", grants)
+  grant_all(pool, b, "shire_b", grants)
   let clock = memory.clock(at: t0())
   let backend =
     postgres.backend(
@@ -982,7 +982,7 @@ fn through_roles(
       picky.listening(
         "picky",
         tabs.added("tabs"),
-        canton.FromNow,
+        shire.FromNow,
         storage.document(codec: codecs.term(), initial: fn(_) {
           picky.initial()
         }),
@@ -1138,8 +1138,8 @@ fn through_roles(
 
 pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
   use pool <- rig.on_postgres()
-  let as_a = rig.pool(user: "canton_a", size: 2)
-  let as_b = rig.pool(user: "canton_b", size: 2)
+  let as_a = rig.pool(user: "shire_a", size: 2)
+  let as_b = rig.pool(user: "shire_b", size: 2)
   // With the grants documented, everything works.
   let assert Ok(#(a, b)) = through_roles(pool, as_a, as_b, documented())
   // Without any one of them, something does not.
@@ -1164,28 +1164,26 @@ pub fn a_contexts_role_needs_exactly_its_documented_grants_test() {
   }
   refused(
     as_b,
-    "INSERT INTO "
-      <> in(a, "canton_records")
-      <> " VALUES ('t1', 'x', 'd', NULL)",
+    "INSERT INTO " <> in(a, "shire_records") <> " VALUES ('t1', 'x', 'd', NULL)",
   )
-  refused(as_b, "SELECT * FROM " <> in(a, "canton_outbox"))
-  refused(as_a, "UPDATE " <> in(b, "canton_places") <> " SET next = 1")
-  refused(as_a, "SELECT * FROM " <> in(b, "canton_documents"))
+  refused(as_b, "SELECT * FROM " <> in(a, "shire_outbox"))
+  refused(as_a, "UPDATE " <> in(b, "shire_places") <> " SET next = 1")
+  refused(as_a, "SELECT * FROM " <> in(b, "shire_documents"))
   list.each([#(as_a, a), #(as_b, b)], fn(one) {
     let #(role, schema) = one
-    refused(role, "UPDATE " <> in(schema, "canton_outbox") <> " SET body = ''")
-    refused(role, "DELETE FROM " <> in(schema, "canton_outbox"))
+    refused(role, "UPDATE " <> in(schema, "shire_outbox") <> " SET body = ''")
+    refused(role, "DELETE FROM " <> in(schema, "shire_outbox"))
     refused(
       role,
-      "UPDATE " <> in(schema, "canton_records") <> " SET command = ''",
+      "UPDATE " <> in(schema, "shire_records") <> " SET command = ''",
     )
-    refused(role, "DELETE FROM " <> in(schema, "canton_records"))
+    refused(role, "DELETE FROM " <> in(schema, "shire_records"))
     refused(
       role,
-      "UPDATE " <> in(schema, "canton_version") <> " SET version = 2",
+      "UPDATE " <> in(schema, "shire_version") <> " SET version = 2",
     )
-    refused(role, "DELETE FROM " <> in(schema, "canton_tracks"))
-    refused(role, "TRUNCATE " <> in(schema, "canton_places"))
+    refused(role, "DELETE FROM " <> in(schema, "shire_tracks"))
+    refused(role, "TRUNCATE " <> in(schema, "shire_places"))
   })
 }
 

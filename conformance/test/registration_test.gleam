@@ -5,11 +5,11 @@
 //// scenarios exports its list and nothing else (so no scenario hides as
 //// a public function outside it), and every such list is in the run.
 
-import canton_conformance
-import canton_conformance/scenario
 import gleam/list
 import gleam/set
 import gleam/string
+import shire_conformance
+import shire_conformance/scenario
 
 /// The modules of this package that hold scenarios: all but the runner,
 /// the rig, the scenario, the fixtures (`support/`) and the reference
@@ -17,17 +17,17 @@ import gleam/string
 fn scenario_modules() -> List(String) {
   modules()
   |> list.filter(fn(module) {
-    string.starts_with(module, "canton_conformance/")
-    && module != "canton_conformance/rig"
-    && module != "canton_conformance/scenario"
-    && !string.starts_with(module, "canton_conformance/support/")
-    && !string.starts_with(module, "canton_conformance/flow/")
+    string.starts_with(module, "shire_conformance/")
+    && module != "shire_conformance/rig"
+    && module != "shire_conformance/scenario"
+    && !string.starts_with(module, "shire_conformance/support/")
+    && !string.starts_with(module, "shire_conformance/flow/")
   })
 }
 
 pub fn every_module_of_scenarios_is_in_the_run_test() {
   let run =
-    canton_conformance.scenarios()
+    shire_conformance.scenarios()
     |> list.map(scenario.module)
     |> set.from_list
   assert set.from_list(scenario_modules()) == run
@@ -42,7 +42,7 @@ pub fn a_module_of_scenarios_exports_its_list_alone_test() {
 
 pub fn no_scenario_is_in_the_run_twice_test() {
   let names =
-    canton_conformance.scenarios()
+    shire_conformance.scenarios()
     |> list.map(fn(scenario) {
       scenario.module(scenario) <> "." <> scenario.name(scenario)
     })

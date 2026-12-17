@@ -1,10 +1,10 @@
-import canton.{Accept, Applied, Reaction, Refuse}
-import canton/contract.{Codec, DecodeError}
-import canton/memory
-import canton/system
 import gleam/int
 import gleam/string
 import gleam/time/timestamp
+import shire.{Accept, Applied, Reaction, Refuse}
+import shire/contract.{Codec, DecodeError}
+import shire/memory
+import shire/system
 
 // An amount written as text.
 fn amounts() {
@@ -53,35 +53,32 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  canton.context(
+  shire.context(
     named: contract.name("orders"),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
   )
-  |> canton.accepts(
-    inbox,
-    decide: fn(placed_already: Bool, _at, command: Place) {
-      case command.amount > 0, placed_already {
-        False, _ -> Refuse(TooSmall)
-        True, True -> Accept([], [])
-        True, False ->
-          Accept([command.amount], [canton.announce(placed(), command.amount)])
-      }
-    },
-  )
+  |> shire.accepts(inbox, decide: fn(placed_already: Bool, _at, command: Place) {
+    case command.amount > 0, placed_already {
+      False, _ -> Refuse(TooSmall)
+      True, True -> Accept([], [])
+      True, False ->
+        Accept([command.amount], [shire.announce(placed(), command.amount)])
+    }
+  })
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  canton.context(
+  shire.context(
     named: contract.name("totals"),
     storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },
   )
-  |> canton.hears(
+  |> shire.hears(
     [
-      canton.on_fact(placed(), from: canton.FromBeginning, as_heard: fn(heard) {
+      shire.on_fact(placed(), from: shire.FromBeginning, as_heard: fn(heard) {
         let amount = heard.fact
         [#(contract.partition("all"), amount)]
       }),

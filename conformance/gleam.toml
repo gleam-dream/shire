@@ -1,13 +1,13 @@
-name = "canton_conformance"
+name = "shire_conformance"
 version = "0.0.0"
 target = "erlang"
 gleam = ">= 1.18.0"
 licenses = ["Apache-2.0"]
-description = "The scenarios every backend of canton must pass, with their fixtures and the runner a backend's test suite gives its rig."
-repository = { type = "github", user = "gleam-dream", repo = "canton", path = "conformance" }
+description = "The scenarios every backend of shire must pass, with their fixtures and the runner a backend's test suite gives its rig."
+repository = { type = "github", user = "gleam-dream", repo = "shire", path = "conformance" }
 
 [dependencies]
-canton = { path = ".." }
+shire = { path = ".." }
 gleam_stdlib = ">= 0.70.0 and < 2.0.0"
 gleam_time = ">= 1.12.0 and < 2.0.0"
 gleam_erlang = ">= 1.3.0 and < 2.0.0"

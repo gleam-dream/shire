@@ -1,8 +1,8 @@
 // A second inbox.
 import account
-import canton
+import shire
 
 pub fn proof() {
   account.accounts()
-  |> canton.accepts(account.inbox(), decide: canton.plain(account.decide))
+  |> shire.accepts(account.inbox(), decide: shire.plain(account.decide))
 }

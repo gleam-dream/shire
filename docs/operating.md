@@ -1,4 +1,4 @@
-# Operating canton
+# Operating shire
 
 How to run a system in production: copies, what to watch, what a person
 does with parked work, how to upgrade, and what is kept. The rules behind each answer
@@ -6,7 +6,7 @@ are in [design.md](design.md).
 
 ## Running copies
 
-- Run a `canton/driver` under your supervisor in every copy of the
+- Run a `shire/driver` under your supervisor in every copy of the
   service: `driver.supervised(system, driver.defaults(), driver.real_time())`.
   A copy without a driver only sends commands; nothing it writes moves on
   until some copy's driver takes it.

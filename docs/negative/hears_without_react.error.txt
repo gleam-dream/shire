@@ -1,9 +1,9 @@
 error: Incorrect arity
    ┌─ docs/negative/hears_without_react.gleam:14:6
    │  
-14 │     |> canton.hears([
+14 │     |> shire.hears([
    │ ╭──────^
-15 │ │     canton.on_fact(placed, from: canton.FromBeginning, as_heard: fn(envelope) {
+15 │ │     shire.on_fact(placed, from: shire.FromBeginning, as_heard: fn(envelope) {
 16 │ │       [#(envelope.from, envelope.fact)]
 17 │ │     }),
 18 │ │   ])

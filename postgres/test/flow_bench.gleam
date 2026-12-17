@@ -12,7 +12,7 @@
 //// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
-//// `canton/driver`, taking BATCH pieces of work at a time (100) and
+//// `shire/driver`, taking BATCH pieces of work at a time (100) and
 //// sleeping at most SLEEP milliseconds (5); COPIES runs one number of
 //// copies (1, 2 and 4); RUNS sets the runs per number (3). Each run
 //// closes its pools and its proxy, and says what the server's busy
@@ -20,20 +20,6 @@
 //// and the machine's load. Run one at a time, and not beside the chaos
 //// run, which terminates connections.
 
-import canton.{Accept, Applied, Reaction}
-import canton/backend
-import canton/contract.{type Name}
-import canton/driver
-import canton/memory
-import canton/storage
-import canton/system.{type System}
-import canton/work
-import canton_conformance/flow/app
-import canton_conformance/flow/state
-import canton_conformance/support/codecs
-import canton_conformance/support/origin.{type Origin}
-import canton_conformance/support/reads
-import canton_postgres as postgres
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -49,6 +35,20 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import rig
+import shire.{Accept, Applied, Reaction}
+import shire/backend
+import shire/contract.{type Name}
+import shire/driver
+import shire/memory
+import shire/storage
+import shire/system.{type System}
+import shire/work
+import shire_conformance/flow/app
+import shire_conformance/flow/state
+import shire_conformance/support/codecs
+import shire_conformance/support/origin.{type Origin}
+import shire_conformance/support/reads
+import shire_postgres as postgres
 
 pub fn main() -> Nil {
   let assert Ok(_) = rig.database()
@@ -181,7 +181,7 @@ fn flow_run(orders: Int, copies: Int) {
   // Every pool and the proxy close at the end of the run: runs repeated
   // in one process would otherwise run out of sockets.
   let #(setup, close_setup) =
-    rig.closable_pool_on(rig.port(), user: "canton", size: 2)
+    rig.closable_pool_on(rig.port(), user: "shire", size: 2)
   let schemas =
     list.map(app.names(), fn(name) {
       let schema = rig.fresh_schema("bench_" <> contract.name_text(name))
@@ -194,7 +194,7 @@ fn flow_run(orders: Int, copies: Int) {
   let #(plan, handles) = app.plan(rig.postgres(), tag, True)
   let pools =
     list.map(list.repeat(Nil, copies), fn(_) {
-      rig.closable_pool_on(port, user: "canton", size: 5)
+      rig.closable_pool_on(port, user: "shire", size: 5)
     })
   let apps =
     list.map(pools, fn(one) {
@@ -246,7 +246,7 @@ fn flow_run(orders: Int, copies: Int) {
           app.open_with(first, id, customer, customer, 10 + i % 90, 60)
         })
       // An order opens owing its answer until its approval settles it.
-      let assert True = answer == Applied(Nil) || answer == canton.Owed
+      let assert True = answer == Applied(Nil) || answer == shire.Owed
       #(id, customer, monotonic_us(), took)
     })
   let open_stats = stats(list.map(opened, fn(o) { o.3 }))
@@ -324,7 +324,7 @@ fn watch(s: app.App, customers, orders: Int, seen) {
 fn server_connections(pool: pog.Connection) -> Int {
   let assert Ok(returned) =
     pog.query(
-      "SELECT count(*)::int FROM pg_stat_activity WHERE datname = 'canton_test'",
+      "SELECT count(*)::int FROM pg_stat_activity WHERE datname = 'shire_test'",
     )
     |> pog.returning(decode_int())
     |> pog.execute(pool)
@@ -363,7 +363,7 @@ fn sample(
                || left(regexp_replace(query, '\\s+', ' ', 'g'), 40)
              ELSE coalesce(wait_event_type, 'on CPU') END
            FROM pg_stat_activity
-           WHERE datname = 'canton_test' AND state = 'active'
+           WHERE datname = 'shire_test' AND state = 'active'
              AND pid <> pg_backend_pid()",
         )
         |> pog.returning({
@@ -450,43 +450,41 @@ fn counted() {
 /// A counter on `name` that, when `announces`, announces each count, and
 /// when `arms` > 0, arms a timer that many seconds on.
 fn source(store, announces: Bool) {
-  canton.context(
+  shire.context(
     named: contract.name("src"),
     storage: store(),
     evolve: fn(n, by) { n + by },
   )
-  |> canton.accepts(
+  |> shire.accepts(
     counter_inbox(contract.name("src")),
     decide: fn(_, at, c: #(String, Int)) {
       Accept([1], case announces, c.1 {
         _, n if n < 0 -> [
-          canton.arm(at: timestamp.add(at, duration.seconds(-n)), timer: #(
+          shire.arm(at: timestamp.add(at, duration.seconds(-n)), timer: #(
             c.0,
             0,
           )),
         ]
-        True, _ -> [canton.announce(counted(), c)]
+        True, _ -> [shire.announce(counted(), c)]
         False, _ -> []
       })
     },
   )
-  |> canton.timers(codec: codecs.term(), fire: fn(_, _, _: #(String, Int)) {
+  |> shire.timers(codec: codecs.term(), fire: fn(_, _, _: #(String, Int)) {
     Reaction([1], [])
   })
 }
 
 fn listener(name: String, store) {
-  canton.context(
-    named: contract.name(name),
-    storage: store(),
-    evolve: fn(n, by) { n + by },
-  )
-  |> canton.accepts(counter_inbox(contract.name(name)), decide: fn(_, _, _) {
+  shire.context(named: contract.name(name), storage: store(), evolve: fn(n, by) {
+    n + by
+  })
+  |> shire.accepts(counter_inbox(contract.name(name)), decide: fn(_, _, _) {
     Accept([1], [])
   })
-  |> canton.hears(
+  |> shire.hears(
     [
-      canton.on_fact(counted(), from: canton.FromBeginning, as_heard: fn(heard) {
+      shire.on_fact(counted(), from: shire.FromBeginning, as_heard: fn(heard) {
         let c: #(String, Int) = heard.fact
         [#(contract.partition(c.0), c)]
       }),
@@ -597,7 +595,7 @@ fn hot_bench() -> Nil {
 }
 
 fn hot_run(budget_ms: Int) {
-  let pool = rig.pool(user: "canton", size: 20)
+  let pool = rig.pool(user: "shire", size: 20)
   let schema = rig.fresh_schema("bench_hot")
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(store) =
@@ -634,8 +632,7 @@ fn hot_run(budget_ms: Int) {
       a
     })
   let took = monotonic_us() - began
-  let busy =
-    list.count(answers, fn(a) { a.0 == canton.NotWritten(canton.Busy) })
+  let busy = list.count(answers, fn(a) { a.0 == shire.NotWritten(shire.Busy) })
   let applied = list.count(answers, fn(a) { a.0 == Applied(Nil) })
   #(
     int.to_float(busy) *. 100.0 /. int.to_float(list.length(answers)),
@@ -648,7 +645,7 @@ fn hot_run(budget_ms: Int) {
 // far behind.
 
 fn grow_bench() -> Nil {
-  let pool = rig.pool(user: "canton", size: 20)
+  let pool = rig.pool(user: "shire", size: 20)
   list.each([10_000, 100_000], fn(partitions) {
     io.println(
       "grow: "
@@ -782,7 +779,7 @@ fn explain_heads(pool: pog.Connection, stores) -> Nil {
 // 5. Fan-out.
 
 fn fanout_bench() -> Nil {
-  let pool = rig.pool(user: "canton", size: 10)
+  let pool = rig.pool(user: "shire", size: 10)
   list.each([1, 5, 20], fn(listeners) {
     io.println(
       "fanout: 200 facts to "
@@ -817,7 +814,7 @@ fn fanout_bench() -> Nil {
 // 6. Armed timers.
 
 fn timers_bench() -> Nil {
-  let pool = rig.pool(user: "canton", size: 20)
+  let pool = rig.pool(user: "shire", size: 20)
   io.println("timers: 100,000 armed over 100 minutes, the clock at 1% due")
   let clock = memory.clock(at: app.t0())
   let #(started, src, backend, _) = counters(pool, 0, clock)
@@ -882,7 +879,7 @@ fn timers_bench() -> Nil {
 // 7. A partition past a million lines.
 
 fn million_bench() -> Nil {
-  let pool = rig.pool(user: "canton", size: 20)
+  let pool = rig.pool(user: "shire", size: 20)
   let clock = memory.clock(at: app.t0())
   let #(started, src, backend, _) = counters(pool, 1, clock)
   let probe = fn(label: String) {
@@ -955,25 +952,25 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
   let assert [src] = rows.rows
   let body = codecs.term().encode(#("x", 0))
   let assert Ok(_) =
-    pog.query("INSERT INTO " <> src <> ".canton_partitions (partition, written)
+    pog.query("INSERT INTO " <> src <> ".shire_partitions (partition, written)
        SELECT 'b' || g, 0 FROM generate_series(0, 999) g ON CONFLICT DO NOTHING")
     |> pog.execute(pool)
   let assert Ok(_) =
-    pog.query("INSERT INTO " <> src <> ".canton_outbox
+    pog.query("INSERT INTO " <> src <> ".shire_outbox
          (partition, seq, cause, kind, name, topic, body, root)
        SELECT p.partition, p.written + g / 1000 + 1,
               'bulk', 'fact', 'src', 'other', $1,
-              (SELECT root FROM " <> src <> ".canton_outbox LIMIT 1)
+              (SELECT root FROM " <> src <> ".shire_outbox LIMIT 1)
        FROM generate_series(0, $2 - 1) g
-       JOIN " <> src <> ".canton_partitions p ON p.partition = 'b' || (g % 1000)")
+       JOIN " <> src <> ".shire_partitions p ON p.partition = 'b' || (g % 1000)")
     |> pog.parameter(pog.text(body))
     |> pog.parameter(pog.int(count))
     |> pog.timeout(600_000)
     |> pog.execute(pool)
   // Each partition counts the lines it wrote, as a turn would have.
   let assert Ok(_) =
-    pog.query("UPDATE " <> src <> ".canton_partitions p
-       SET written = (SELECT max(seq) FROM " <> src <> ".canton_outbox o
+    pog.query("UPDATE " <> src <> ".shire_partitions p
+       SET written = (SELECT max(seq) FROM " <> src <> ".shire_outbox o
                       WHERE o.partition = p.partition)
        WHERE p.partition LIKE 'b%'")
     |> pog.timeout(600_000)
@@ -985,7 +982,7 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
 
 /// Drop every schema the benchmarks made in this run.
 fn drop_schemas() -> Nil {
-  let pool = rig.pool(user: "canton", size: 1)
+  let pool = rig.pool(user: "shire", size: 1)
   let assert Ok(rows) =
     pog.query(
       "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_%'",
@@ -1028,9 +1025,9 @@ fn survey_due(backend: backend.Backend, clock: memory.Clock) {
 /// stores: the survey of the places behind, and the walk past the mark.
 fn heads_sql(src: String, reader: String) -> String {
   "SELECT c.* FROM unnest(ARRAY['src']) AS s(source)
-CROSS JOIN LATERAL (SELECT p.source, p.partition, p.next, p.upto FROM " <> reader <> ".canton_places p WHERE p.source = s.source AND p.next <= p.upto
+CROSS JOIN LATERAL (SELECT p.source, p.partition, p.next, p.upto FROM " <> reader <> ".shire_places p WHERE p.source = s.source AND p.next <= p.upto
   AND NOT p.parked ORDER BY p.since, p.partition LIMIT 100) c;
-SELECT o.partition, o.seq FROM " <> src <> ".canton_outbox o, (SELECT tx, partition, seq FROM " <> reader <> ".canton_marks WHERE source = 'src') m
+SELECT o.partition, o.seq FROM " <> src <> ".shire_outbox o, (SELECT tx, partition, seq FROM " <> reader <> ".shire_marks WHERE source = 'src') m
 WHERE (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
   AND o.tx < pg_snapshot_xmin(pg_current_snapshot())::text::bigint
 ORDER BY o.tx, o.partition, o.seq LIMIT 512"

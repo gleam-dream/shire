@@ -1,4 +1,4 @@
-# canton: design
+# shire: design
 
 The accepted design of the public API. Where the code and this document
 disagree, one of them is wrong: say so, do not patch around it.
@@ -23,17 +23,17 @@ Design rules that follow:
 
 ## The parts an author meets
 
-| Part       | What it is                                                                                | Module             |
-| ---------- | ----------------------------------------------------------------------------------------- | ------------------ |
-| definition | one builder: a context's name, storage and `evolve`, then what it accepts, hears and arms | `canton`           |
-| contract   | what a context accepts, answers and announces, with codecs                                | `canton/contract`  |
-| `Storage`  | `load` and `save` on the author's own tables, or a document                               | `canton/storage`   |
-| system     | contexts started on a backend, stepped, and their parked work                             | `canton/system`    |
-| backend    | where turns, the outbox and timers live: memory, or a package                             | `canton/memory`, … |
-| workflow   | rules whose runs wait on deadlines or rest, lifted onto the builder                       | `canton/workflow`  |
+| Part       | What it is                                                                                | Module            |
+| ---------- | ----------------------------------------------------------------------------------------- | ----------------- |
+| definition | one builder: a context's name, storage and `evolve`, then what it accepts, hears and arms | `shire`           |
+| contract   | what a context accepts, answers and announces, with codecs                                | `shire/contract`  |
+| `Storage`  | `load` and `save` on the author's own tables, or a document                               | `shire/storage`   |
+| system     | contexts started on a backend, stepped, and their parked work                             | `shire/system`    |
+| backend    | where turns, the outbox and timers live: memory, or a package                             | `shire/memory`, … |
+| workflow   | rules whose runs wait on deadlines or rest, lifted onto the builder                       | `shire/workflow`  |
 
-`canton` holds only what contexts are defined with and imports nothing
-that runs. `canton/system` holds running.
+`shire` holds only what contexts are defined with and imports nothing
+that runs. `shire/system` holds running.
 
 ## 1. The rules
 
@@ -306,7 +306,7 @@ one document of text, written with its codec, on whichever backend the
 system starts on: every backend keeps one document per partition through
 its port (`backend.Backend.document`), in the turn's own transaction, so
 the state always passes through its codec, on memory as on a database.
-A turn that changes nothing writes no document. `canton/memory.storage(initial)`
+A turn that changes nothing writes no document. `shire/memory.storage(initial)`
 holds states as values in the memory backend, under the context's name
 and the partition; a database backend's storages keep them in the
 context's tables, the author's own through the backend's connection.
@@ -315,9 +315,9 @@ storage made anew, reads what its contexts left there. A storage runs on
 one kind of backend (`runs_on`), or on any (`any_backend`); a system on
 another kind does not start. `storage.writes` is the storage of a context
 that keeps no state of its own, a projection that writes each turn's
-changes where they belong, with `canton.keeps_nothing` for its `evolve`.
+changes where they belong, with `shire.keeps_nothing` for its `evolve`.
 
-`canton/testing.storage_conforms(storage:, decide:, evolve:, initial:,
+`shire/testing.storage_conforms(storage:, decide:, evolve:, initial:,
 commands:, on:, context:, partition:) -> Result(Nil, Mismatch)` checks an
 author's storage against its rules on a real backend, at the backend's time. After each command, a
 `Whole` load must equal the fold of `evolve`. A `For(command)` load may
@@ -409,10 +409,10 @@ pub fn on_result(
 - **The name and the inbox.** A context is named once, by `context`. The
   inbox it accepts carries a name too; a system whose context's inbox
   carries another name does not start (`InboxOfAnotherName`).
-- **Helpers on the builder.** `canton.plain(decide)` lifts rules that
+- **Helpers on the builder.** `shire.plain(decide)` lifts rules that
   need neither the time nor any effect, `fn(state, command) ->
 Result(List(change), refusal)`, to a `decide`: accepted, a command is
-  answered in its turn. `canton.keeps_nothing` is the `evolve` of a
+  answered in its turn. `shire.keeps_nothing` is the `evolve` of a
   context that keeps no state (`storage.writes`). There is no second
   entry point: a helper fills one argument of the builder.
 - **Several groups of hearings.** `hears` may be given several times,
@@ -527,7 +527,7 @@ performs the call again.
 ## 5. A system
 
 ```gleam
-// canton/system
+// shire/system
 /// A plan whose direct commands are sent with an origin written with `origins`.
 pub fn plan(origins: Codec(origin)) -> Plan(origin)
 pub fn add(plan: Plan(o), definition: Definition(s, c, sg, a, r)) -> #(Plan(o), Handle(s, c, sg, a, r))
@@ -976,7 +976,7 @@ pub fn deadlines(of: Deadlines(timer)) -> List(Deadline(timer))
 /// A workflow's definition, on the context builder: its states are also
 /// its changes.
 pub type Defined(state, command, timer, answer, refusal) =
-  canton.Defined(state, state, command, timer, answer, refusal)
+  shire.Defined(state, state, command, timer, answer, refusal)
 
 /// The builder's `evolve` of a workflow: the state it moved to.
 pub fn evolve(state: state, moved: state) -> state
@@ -990,15 +990,15 @@ pub fn reacting(react: fn(state, Timestamp, input) -> Result(Next(state, timer),
 ```
 
 ```gleam
-canton.context(
+shire.context(
   named:,
   storage: storage.document(codec: states(),
     initial: fn(_partition) { New }),
   evolve: workflow.evolve,
 )
-|> canton.accepts(inbox, decide: workflow.deciding(decide))
-|> canton.hears(hearings, react: workflow.reacting(react))
-|> canton.timers(codec: timers(), fire: workflow.reacting(fire))
+|> shire.accepts(inbox, decide: workflow.deciding(decide))
+|> shire.hears(hearings, react: workflow.reacting(react))
+|> shire.timers(codec: timers(), fire: workflow.reacting(fire))
 ```
 
 - A workflow is a context on the same builder; there is no second
@@ -1064,7 +1064,7 @@ canton.context(
 
 ## 7. Backends and testing
 
-- `canton/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`,
+- `shire/memory`: `backend(clock)`, a manual clock, `storage`, `snapshot`,
   `stop`.
 - What the types refuse is kept as proofs: each file of
   [negative/](negative/) is code that must not compile (a command sent to
@@ -1078,13 +1078,13 @@ canton.context(
   and its writing, in the turn's own transaction. Every backend implements
   it, so `storage.document` runs on any.
 - Other backends are packages of their own, built on the public API alone:
-  the port (`canton/backend`), a storage's turn (`backend.native_of`,
+  the port (`shire/backend`), a storage's turn (`backend.native_of`,
   `backend.storage_turn`) and ids kept by their keys
   (`backend.id_from_key`). Each proves itself on the scenarios every
   backend must pass, which name no backend: the package
-  `canton_conformance` in `conformance/`, apart from this one, which
-  never depends on it. A backend gives its rig (`canton_conformance/rig`)
-  to the runner, `canton_conformance.tests(on: rig)`, in one test module:
+  `shire_conformance` in `conformance/`, apart from this one, which
+  never depends on it. A backend gives its rig (`shire_conformance/rig`)
+  to the runner, `shire_conformance.tests(on: rig)`, in one test module:
   how to make a fresh backend on a manual clock, sharing nothing with any
   made before, and how to read what a partition holds outside its
   storage, as committed; a rig's storage keeps any state, as values on
@@ -1094,10 +1094,10 @@ canton.context(
   `scenarios()`, so one left out is a function the build reports as
   unused; the package's own tests check that every module of scenarios
   is in the run, and run them all on memory. The Postgres backend is
-  one, `canton_postgres` in `postgres/`, whose own design
+  one, `shire_postgres` in `postgres/`, whose own design
   ([postgres/docs/design.md](../postgres/docs/design.md)) says how it
   keeps each promise of the port.
-- `canton/driver`: the one process the library owns. It runs a started
+- `shire/driver`: the one process the library owns. It runs a started
   system: it takes at most a batch from `pending`, performs it, backs off
   while the store fails (doubling, within bounds), sleeps until
   `next_wake` and at most a longest sleep (other copies' work wakes
@@ -1124,7 +1124,7 @@ canton.context(
   nothing. Whoever sends a command and wants it relayed at once nudges
   the driver; nothing else wakes it but its own sleep.
 
-- `canton/simulation`: a seeded scheduler over `pending` and `perform`, on
+- `shire/simulation`: a seeded scheduler over `pending` and `perform`, on
   the memory backend and its manual clock by default (`run_on` takes
   another backend). It chooses the order, repeats work, performs stale
   work, resends commands, advances the clock, and injects the failures a

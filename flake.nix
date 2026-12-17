@@ -1,5 +1,5 @@
 {
-  description = "Development environment for canton and its Postgres package";
+  description = "Development environment for shire and its Postgres package";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

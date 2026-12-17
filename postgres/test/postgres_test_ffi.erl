@@ -21,9 +21,9 @@ port_open(Port, Timeout) ->
     end.
 
 %% A value kept for the rest of the run, by key.
-remember(Key, Value) -> persistent_term:put({canton_test, Key}, Value), nil.
+remember(Key, Value) -> persistent_term:put({shire_test, Key}, Value), nil.
 recall(Key) ->
-    try {ok, persistent_term:get({canton_test, Key})}
+    try {ok, persistent_term:get({shire_test, Key})}
     catch error:badarg -> {error, nil}
     end.
 
@@ -31,7 +31,7 @@ recall(Key) ->
 new_table() ->
     Self = self(),
     Holder = spawn(fun() ->
-        Table = ets:new(canton_test_table, [set, public]),
+        Table = ets:new(shire_test_table, [set, public]),
         Self ! {table, Table},
         receive stop -> ok end
     end),
@@ -301,7 +301,7 @@ spawn_copy(Name, ProxyPort, Schemas, DbPort) ->
            {"CHAOS_NAME", binary_to_list(Name)},
            {"CHAOS_PORT", integer_to_list(ProxyPort)},
            {"CHAOS_SCHEMAS", binary_to_list(Schemas)},
-           {"CANTON_TEST_PGPORT", integer_to_list(DbPort)}],
+           {"SHIRE_TEST_PGPORT", integer_to_list(DbPort)}],
     Self = self(),
     Relay = spawn(fun() ->
         Port = open_port({spawn_executable, Erl},

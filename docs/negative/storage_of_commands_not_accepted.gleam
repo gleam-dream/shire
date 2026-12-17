@@ -1,17 +1,17 @@
 // A storage of a command type the context does not accept: a context that
 // accepts nothing has `NoCommand` for its commands.
 import account
-import canton
-import canton/contract
-import canton/memory
-import canton/storage.{type Storage}
-import canton/system
+import shire
+import shire/contract
+import shire/memory
+import shire/storage.{type Storage}
+import shire/system
 
 pub fn proof() {
   let kept: Storage(account.Account, account.Command, account.Change) =
     memory.storage(fn(_) { account.Account(0) })
   let accounts =
-    canton.context(
+    shire.context(
       named: contract.name("accounts"),
       storage: kept,
       evolve: account.evolve,
