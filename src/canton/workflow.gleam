@@ -1,7 +1,8 @@
 //// A workflow: a context whose runs wait on deadlines or rest, defined on
 //// the same builder as any context (`canton.context`), through the
 //// functions here. An author writes `decide`, from a state, the time and
-//// a command to what comes `Next`, or a refusal; and a reaction, from a
+//// a command to what comes `Next` and when the command is answered
+//// (`Answering`), or a refusal; and a reaction, from a
 //// state, the time and what was heard, or the timer of a deadline that
 //// fired, to what comes next, or the reason the run cannot take it, which
 //// sets it aside for a person (`canton.SetAside`). `deciding` lifts the
@@ -59,13 +60,19 @@
 ////
 //// ## Answers
 ////
-//// A workflow answers when its run rests. A command after which the run
-//// rests is answered in its turn; one after which it waits is owed
-//// (`canton.Owe`) until the run next rests. Every move that takes a
-//// waiting run to a rest, by `decide` or by a reaction, settles every
-//// answer the partition owes (`canton.settle_all`), after the move's own
-//// effects and the deadlines'. A refused command is answered in its turn;
-//// a tell owes nobody.
+//// The rules say when each command is answered. One answered now
+//// (`AnswerNow`) is answered in its turn, wherever the run then stands: a
+//// run that waits answers it and keeps waiting, its deadlines as the move
+//// says. One answered at rest (`AnswerAtRest`) is answered in its turn if
+//// the run then rests, and is owed (`canton.Owe`) until the run next rests
+//// if it waits. Either way the answer is the context's `answer` of the
+//// state after the move, and the move and its effects are the same.
+//// Every move that takes a waiting run to a rest, by `decide` or by a
+//// reaction, settles every answer the partition owes
+//// (`canton.settle_all`), after the move's own effects and the
+//// deadlines'; an answer given in its turn is never owed, so no rest
+//// settles it again. A refused command is answered in its turn; a tell
+//// owes nobody.
 
 import canton.{
   type Decision, type Effect, type Reaction, Accept, Owe, Reaction, Refuse,
@@ -95,6 +102,15 @@ pub type Next(state, timer) {
   Rest(state: state, effects: List(Effect(timer)))
   /// Nothing changes: the run stands as it is, its deadlines with it.
   Stay(effects: List(Effect(timer)))
+}
+
+/// What a decision moves a run to, and when its command is answered.
+pub type Answering(state, timer) {
+  /// In this turn, wherever the run then stands.
+  AnswerNow(next: Next(state, timer))
+  /// When the run next rests: in this turn if it rests now, owed until
+  /// then if it waits.
+  AnswerAtRest(next: Next(state, timer))
 }
 
 /// One deadline: the instant `at`, by the backend's clock, and the timer
@@ -177,21 +193,24 @@ pub fn resting(
 }
 
 /// A workflow's `decide`, for `canton.accepts`: from a state, the time and
-/// a command to what comes `Next`, or a refusal. A command after which the
-/// run rests is answered in its turn; one after which it waits is owed
-/// until the run next rests.
+/// a command to what comes `Next` and when the command is answered, or a
+/// refusal. A command answered now, or answered at rest after which the
+/// run rests, is answered in its turn (`canton.Accept`); one answered at
+/// rest after which the run waits is owed until the run next rests
+/// (`canton.Owe`).
 pub fn deciding(
-  decide: fn(state, Timestamp, command) -> Result(Next(state, timer), refusal),
+  decide: fn(state, Timestamp, command) ->
+    Result(Answering(state, timer), refusal),
 ) -> fn(Run(state, timer), Timestamp, command) ->
   Decision(Moved(state, timer), timer, refusal) {
   fn(run: Run(state, timer), at, command) {
     case decide(run.state, at, command) {
       Error(refusal) -> Refuse(refusal)
-      Ok(next) -> {
-        let #(changes, effects, to) = moved(run, next)
-        case to {
-          Waiting(_) -> Owe(changes, effects)
-          Resting -> Accept(changes, effects)
+      Ok(answering) -> {
+        let #(changes, effects, to) = moved(run, answering.next)
+        case answering, to {
+          AnswerAtRest(_), Waiting(_) -> Owe(changes, effects)
+          AnswerAtRest(_), Resting | AnswerNow(_), _ -> Accept(changes, effects)
         }
       }
     }

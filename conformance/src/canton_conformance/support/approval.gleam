@@ -15,7 +15,9 @@ import canton/contract.{
 }
 import canton/storage.{type Storage}
 import canton/system
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/support/codecs
 import gleam/int
 import gleam/string
@@ -186,22 +188,26 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Timer), Refusal) {
+) -> Result(Answering(State, Timer), Refusal) {
   case state, command {
     New, Open(approval, subject) ->
       Ok(
-        Wait(
-          Modelling(approval, subject),
-          until: workflow.deadline(
-            at: timestamp.add(at, model_time()),
-            fires: ModelLate,
+        AnswerAtRest(
+          Wait(
+            Modelling(approval, subject),
+            until: workflow.deadline(
+              at: timestamp.add(at, model_time()),
+              fires: ModelLate,
+            ),
+            effects: [canton.call(model(), subject)],
           ),
-          effects: [canton.call(model(), subject)],
         ),
       )
     _, Open(..) -> Error(AlreadyOpen)
-    WithPerson(..), Verdict(_, by, True) -> Ok(Rest(Approved(by), []))
-    WithPerson(..), Verdict(_, by, False) -> Ok(Rest(Rejected(by), []))
+    WithPerson(..), Verdict(_, by, True) ->
+      Ok(AnswerAtRest(Rest(Approved(by), [])))
+    WithPerson(..), Verdict(_, by, False) ->
+      Ok(AnswerAtRest(Rest(Rejected(by), [])))
     _, Verdict(..) -> Error(Unexpected)
   }
 }

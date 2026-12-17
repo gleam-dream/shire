@@ -3,17 +3,22 @@
 //// and meddles with its own deadlines' timers: the timers armed are always
 //// the run's deadlines, each at its instant, but for one that fired and
 //// was declared again unchanged, which stays spent; a run that rests has
-//// nothing armed; and `evolve` over a decision's changes gives the state
-//// the rules moved to.
+//// nothing armed; `evolve` over a decision's changes gives the state the
+//// rules moved to; and a command is owed exactly when the rules answer it
+//// at rest and the run then waits, its answering changing nothing else.
 
-import canton.{type Effect, Accept, Reaction, Refuse}
+import canton.{type Decision, type Effect, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/internal/effect
-import canton/workflow.{type Next, type Run, Rest, Resting, Wait, Waiting}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Rest, Resting,
+  Wait, Waiting,
+}
 import canton_conformance/support/random.{type Random, Random, next}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/result
 import gleam/set.{type Set}
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -78,7 +83,21 @@ fn restated(state: State) -> Next(State, Timer) {
   }
 }
 
+/// A command is answered now after an even number of moves, and when the
+/// run next rests after an odd one.
 fn decide(
+  state: State,
+  at: Timestamp,
+  command: Command,
+) -> Result(Answering(State, Timer), String) {
+  use next <- result.map(rules(state, at, command))
+  case int.is_even(state.moves) {
+    True -> AnswerNow(next)
+    False -> AnswerAtRest(next)
+  }
+}
+
+fn rules(
   state: State,
   _at: Timestamp,
   command: Command,
@@ -187,14 +206,32 @@ fn check(
       let now = minute(0)
       let #(run, timers) = case input {
         Send(command) ->
-          case workflow.deciding(decide)(run, now, command) {
-            Accept(changes, effects) | canton.Owe(changes, effects) -> {
+          case applied(workflow.deciding(decide)(run, now, command)) {
+            Ok(#(changes, effects, owed)) -> {
               let moved = list.fold(changes, run, workflow.evolve)
-              let assert Ok(next) = decide(run.state, now, command)
-              assert moved == after(run, next)
+              let assert Ok(answering) = decide(run.state, now, command)
+              assert moved == after(run, answering.next)
+              // Owed only when answered at rest and the run then waits.
+              assert owed
+                == case answering, moved.standing {
+                  AnswerAtRest(_), Waiting(_) -> True
+                  _, _ -> False
+                }
+              // The other answering moves the same, with the same effects.
+              let other = case answering {
+                AnswerNow(next) -> AnswerAtRest(next)
+                AnswerAtRest(next) -> AnswerNow(next)
+              }
+              let assert Ok(#(other_changes, other_effects, _)) =
+                applied(workflow.deciding(fn(_, _, _) { Ok(other) })(
+                  run,
+                  now,
+                  command,
+                ))
+              assert #(other_changes, other_effects) == #(changes, effects)
               #(moved, armed(timers, effects))
             }
-            Refuse(_) -> #(run, timers)
+            Error(Nil) -> #(run, timers)
           }
         // Only a timer armed fires, and firing spends it.
         Fire(wait) -> {
@@ -231,6 +268,18 @@ fn check(
       }
       check(random, left - 1, run, timers)
     }
+  }
+}
+
+/// A decision's changes and effects, and whether its answer is owed;
+/// nothing for a refusal.
+fn applied(
+  decision: Decision(change, timer, refusal),
+) -> Result(#(List(change), List(Effect(timer)), Bool), Nil) {
+  case decision {
+    Accept(changes, effects) -> Ok(#(changes, effects, False))
+    Owe(changes, effects) -> Ok(#(changes, effects, True))
+    Refuse(_) -> Error(Nil)
   }
 }
 

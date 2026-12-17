@@ -12,7 +12,8 @@ import canton/memory
 import canton/system.{type Context, type System, Parked, Settled}
 import canton/work.{Fire, TimerId}
 import canton/workflow.{
-  type Next, type Run, Deadline, Rest, Resting, Run, Stay, Wait, Waiting,
+  type Answering, type Next, type Run, AnswerAtRest, Deadline, Rest, Resting,
+  Run, Stay, Wait, Waiting,
 }
 import canton_conformance/rig.{type Rig}
 import canton_conformance/scenario
@@ -109,22 +110,24 @@ fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Timer), Refusal) {
+) -> Result(Answering(State, Timer), Refusal) {
   case state, command {
     New, Order(_, stubborn) | Expired, Order(_, stubborn) ->
       Ok(
-        waiting(Ordered(
-          due: timestamp.add(at, duration.hours(8)),
-          notes: 0,
-          stubborn:,
-        )),
+        AnswerAtRest(
+          waiting(Ordered(
+            due: timestamp.add(at, duration.hours(8)),
+            notes: 0,
+            stubborn:,
+          )),
+        ),
       )
     Ordered(due:, notes:, stubborn:), Note(_) ->
-      Ok(waiting(Ordered(due:, notes: notes + 1, stubborn:)))
+      Ok(AnswerAtRest(waiting(Ordered(due:, notes: notes + 1, stubborn:))))
     Ordered(due:, ..), Ship(_) ->
       case timestamp.compare(at, due) {
         order.Gt -> Error(TooLate(due))
-        _ -> Ok(Rest(Shipped(at), []))
+        _ -> Ok(AnswerAtRest(Rest(Shipped(at), [])))
       }
     _, _ -> Error(NotOrdered)
   }

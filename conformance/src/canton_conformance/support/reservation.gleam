@@ -10,7 +10,9 @@
 import canton
 import canton/contract.{type Inbox, type Reply}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/support/codecs
 import canton_conformance/support/holds
 import gleam/time/duration
@@ -60,21 +62,26 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Timer), Refusal) {
+) -> Result(Answering(State, Timer), Refusal) {
   let Reserve(reservation, account, amount) = command
   case state {
     Asking(..) | Kept(..) -> Error(AlreadyReserved(state))
     New | Refused(..) | GaveUp(..) | LetGo(..) ->
       Ok(
-        Wait(
-          Asking(account),
-          until: workflow.deadline(
-            at: timestamp.add(at, duration.minutes(5)),
-            fires: TooLate,
+        AnswerAtRest(
+          Wait(
+            Asking(account),
+            until: workflow.deadline(
+              at: timestamp.add(at, duration.minutes(5)),
+              fires: TooLate,
+            ),
+            effects: [
+              canton.ask(
+                holds.inbox(),
+                holds.Place(account, reservation, amount),
+              ),
+            ],
           ),
-          effects: [
-            canton.ask(holds.inbox(), holds.Place(account, reservation, amount)),
-          ],
         ),
       )
   }

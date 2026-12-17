@@ -1,16 +1,25 @@
-//// A workflow answers when its run rests: a command after which the run
-//// rests is answered in its turn, one after which it waits is owed until
-//// the run next rests, and a refusal is answered at once. A trip asks an
-//// errand and is answered by the errand's rest: done in time, lapsed on
-//// its own deadline, or, once lapsed, never again by a late finish.
+//// A workflow answers each command when its rules say: a command answered
+//// at rest after which the run rests is answered in its turn, one after
+//// which it waits is owed until the run next rests, and a refusal is
+//// answered at once. A trip asks an errand and is answered by the errand's
+//// rest: done in time, lapsed on its own deadline, or, once lapsed, never
+//// again by a late finish. A command answered now is answered in its turn
+//// while the run keeps waiting, its deadline untouched; the next rest
+//// settles what was owed before it, and never it.
 
 import canton.{Applied, Owed, Refused}
+import canton/backend
 import canton/contract
 import canton/memory
 import canton/system.{type Context, type System}
-import canton/workflow.{type Run}
+import canton/work.{Fire}
+import canton/workflow.{type Run, Resting, Run, Waiting}
 import canton_conformance/rig.{type Rig}
 import canton_conformance/scenario
+import canton_conformance/support/attempt.{
+  type Attempt, type AttemptCommand, type AttemptRefusal, type AttemptTimer,
+  Expired, Guess, Pending, SignedIn, Start, Window,
+}
 import canton_conformance/support/errand.{
   type Errand, type ErrandCommand, type ErrandRefusal, type ErrandTimer,
   type Trip, type TripCommand, type TripRefusal, type TripTimer, Away, Back,
@@ -34,6 +43,8 @@ pub fn scenarios() -> List(scenario.Scenario) {
       a_late_finish_after_the_errand_rested_answers_the_trip_nothing_more,
     ),
     scenario.of(an_errand_waiting_owes_its_asker),
+    scenario.of(a_waiting_run_answers_a_command_now_and_keeps_its_deadline),
+    scenario.of(a_rest_settles_what_was_owed_and_not_what_was_answered_now),
   ]
 }
 
@@ -170,4 +181,145 @@ fn an_errand_waiting_owes_its_asker(rig: Rig) {
       string.compare(contract.name_text(a.0), contract.name_text(b.0))
     })
     == [#(contract.name("errand"), False), #(contract.name("trip"), True)]
+}
+
+// Answered now.
+
+type Attempts {
+  Attempts(
+    rig: Rig,
+    backend: backend.Backend,
+    system: System(Origin),
+    clock: memory.Clock,
+    attempt: Context(
+      Run(Attempt, AttemptTimer),
+      AttemptCommand,
+      AttemptTimer,
+      Attempt,
+      AttemptRefusal,
+      Origin,
+    ),
+  )
+}
+
+fn t0() -> timestamp.Timestamp {
+  timestamp.from_unix_seconds(1_000_000)
+}
+
+fn minute(n: Int) -> timestamp.Timestamp {
+  timestamp.add(t0(), duration.minutes(n))
+}
+
+fn attempts(rig: Rig) -> Attempts {
+  let clock = memory.clock(at: t0())
+  let #(plan, handle) =
+    system.plan(origins: origin.codec())
+    |> system.add(attempt.attempt(rig.storage(rig, attempt.initial())))
+  let backend = rig.backend(rig, clock)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(ctx) = system.get(started, handle)
+  Attempts(rig, backend, started, clock, ctx)
+}
+
+fn to_attempt(world: Attempts, id: String, command: AttemptCommand) {
+  system.send(world.attempt, contract.id(id), origin.a_test(), command)
+}
+
+fn attempt_run(world: Attempts) -> Run(Attempt, AttemptTimer) {
+  let assert Ok(read) = system.read(world.attempt, contract.partition("a"))
+  read.state
+}
+
+/// The window's timer as armed, with how many times it was armed.
+fn window(world: Attempts) -> List(#(AttemptTimer, timestamp.Timestamp, Int)) {
+  let assert Ok(read) = system.read(world.attempt, contract.partition("a"))
+  let assert Ok(snapshot) =
+    rig.snapshot(
+      world.rig,
+      of: world.backend,
+      context: contract.name("attempt"),
+      partition: contract.partition("a"),
+    )
+  list.map(read.armed, fn(one) {
+    let assert [row] = snapshot.timers
+    #(one.timer, one.due, row.generation)
+  })
+}
+
+fn owed_ids(world: Attempts) -> List(contract.Id) {
+  let assert Ok(owed) = system.owed(world.system)
+  list.map(owed, fn(one) { one.id })
+}
+
+fn a_waiting_run_answers_a_command_now_and_keeps_its_deadline(rig: Rig) {
+  let world = attempts(rig)
+  assert to_attempt(world, "s", Start("a", 10, 3)) == Owed
+  assert window(world) == [#(Window, minute(10), 1)]
+  // A wrong code at minute nine: answered in its turn, from the state
+  // after the move, while the attempt keeps waiting on the same window.
+  memory.set(world.clock, to: minute(9))
+  assert to_attempt(world, "g1", Guess("a", "0000"))
+    == Applied(Pending(until: minute(10), left: 2))
+  let assert Run(Pending(until: _, left: 2), Waiting(until:)) =
+    attempt_run(world)
+  assert until == workflow.deadline(at: minute(10), fires: Window)
+  // Not armed again: the timer is the one the start armed.
+  assert window(world) == [#(Window, minute(10), 1)]
+  // The start is still owed, and only the start.
+  assert owed_ids(world) == [contract.id("s")]
+  assert to_attempt(world, "s", Start("a", 10, 3)) == Owed
+  // The same id again answers the same, and is not decided again.
+  assert to_attempt(world, "g1", Guess("a", "0000"))
+    == Applied(Pending(until: minute(10), left: 2))
+  assert attempt_run(world).state == Pending(until: minute(10), left: 2)
+  // The window closes at its instant, and not before.
+  memory.set(world.clock, to: timestamp.add(minute(10), duration.seconds(-1)))
+  assert listing.pending(world.system) == []
+  memory.set(world.clock, to: minute(10))
+  let assert [Fire(_) as fired] = listing.pending(world.system)
+  assert listing.perform(world.system, fired) == system.Settled
+  assert attempt_run(world) == Run(Expired, Resting)
+  // The rest settled the start; the code answered now answers as it did.
+  assert to_attempt(world, "s", Start("a", 10, 3)) == Applied(Expired)
+  assert to_attempt(world, "g1", Guess("a", "0000"))
+    == Applied(Pending(until: minute(10), left: 2))
+  assert owed_ids(world) == []
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(1), [
+      workflow.awake(of: world.attempt),
+    ])
+  assert report.violations == []
+  assert report.owed == []
+}
+
+fn a_rest_settles_what_was_owed_and_not_what_was_answered_now(rig: Rig) {
+  let world = attempts(rig)
+  assert to_attempt(world, "s", Start("a", 10, 3)) == Owed
+  memory.set(world.clock, to: minute(2))
+  assert to_attempt(world, "g1", Guess("a", "0000"))
+    == Applied(Pending(until: minute(10), left: 2))
+  memory.set(world.clock, to: minute(4))
+  assert to_attempt(world, "g2", Guess("a", "9999"))
+    == Applied(Pending(until: minute(10), left: 1))
+  assert owed_ids(world) == [contract.id("s")]
+  // The right code rests the attempt: answered in its turn, and the start
+  // owed before it with it.
+  assert to_attempt(world, "r", Guess("a", attempt.code)) == Applied(SignedIn)
+  assert to_attempt(world, "s", Start("a", 10, 3)) == Applied(SignedIn)
+  // Each code answered now keeps its own answer: the rest settled none.
+  assert to_attempt(world, "g1", Guess("a", "0000"))
+    == Applied(Pending(until: minute(10), left: 2))
+  assert to_attempt(world, "g2", Guess("a", "9999"))
+    == Applied(Pending(until: minute(10), left: 1))
+  assert window(world) == []
+  assert owed_ids(world) == []
+  // The window's deadline was disarmed: nothing fires at its instant.
+  memory.set(world.clock, to: minute(10))
+  assert listing.pending(world.system) == []
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(1), [
+      workflow.awake(of: world.attempt),
+    ])
+  assert report.violations == []
+  assert report.owed == []
 }

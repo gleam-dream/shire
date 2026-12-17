@@ -453,7 +453,8 @@ Result(List(change), refusal)`, to a `decide`: accepted, a command is
   answer must not deepen it, nor make it look shallower than it is.
 - What a partition owes is listed with how long it has been owed
   (`system.owed`, and the report's `owed`). A workflow owes for every
-  wait, so an owed answer alone is normal; the check that means
+  command it answers at rest while it waits, so an owed answer alone is
+  normal; the check that means
   something is age: an answer owed past every deadline and patience the
   owing context declares is stuck, since a waiting run always has a
   deadline armed and settles when it next rests. The snapshot read of a
@@ -957,6 +958,14 @@ pub type Next(state, timer) {
   /// Nothing changes: the run stands as it is, its deadlines with it.
   Stay(effects: List(Effect(timer)))
 }
+/// What a decision moves a run to, and when its command is answered.
+pub type Answering(state, timer) {
+  /// In this turn, wherever the run then stands.
+  AnswerNow(next: Next(state, timer))
+  /// When the run next rests: in this turn if it rests now, owed until
+  /// then if it waits.
+  AnswerAtRest(next: Next(state, timer))
+}
 pub type Deadline(timer) { Deadline(at: Timestamp, fires: timer) }
 /// A set of deadlines that is never empty, one per timer.
 pub opaque type Deadlines(timer)
@@ -977,7 +986,7 @@ pub fn resting(initial: fn(Partition) -> state) -> fn(Partition) -> Run(state, t
 /// The builder's `evolve` of a workflow.
 pub fn evolve(run: Run(state, timer), moved: Moved(state, timer)) -> Run(state, timer)
 /// Lift a workflow's rule for commands to the builder's `decide`.
-pub fn deciding(decide: fn(state, Timestamp, command) -> Result(Next(state, timer), refusal))
+pub fn deciding(decide: fn(state, Timestamp, command) -> Result(Answering(state, timer), refusal))
   -> fn(Run(state, timer), Timestamp, command) -> Decision(Moved(state, timer), timer, refusal)
 /// Lift a workflow's rule for what it hears, or for its timers, to the
 /// builder's `react` or `fire`.
@@ -1038,19 +1047,30 @@ canton.context(
   a timer fires only if its instance is still the armed one.
 - A late command is refused by its time: `decide` compares the turn's
   instant with the run's deadlines. A timer is only a wake-up.
-- **A workflow answers when its run rests.** A command the run accepts
-  and after which it rests is answered in its turn (`Accept`); one after
-  which it waits is owed (`Owe`) until the run next rests. Every move
-  that takes a waiting run to a rest, by `decide`, `react` or `fire`, settles
+- **The rules say when each command is answered.** A command answered
+  now (`AnswerNow`) is answered in its turn (`Accept`) wherever the run
+  then stands: a run that waits answers it and keeps waiting, its
+  deadlines kept by difference as for any move, so a wait declared again
+  unchanged leaves its deadlines untouched. A command answered at rest
+  (`AnswerAtRest`) is answered in its turn if the run then rests, and is
+  owed (`Owe`) until the run next rests if it waits. The answering
+  changes nothing else: the move, its changes and its effects are the
+  same either way, and every combination means something (a rest
+  answered now is answered as one answered at rest). Every move that
+  takes a waiting run to a rest, by `decide`, `react` or `fire`, settles
   every answer the partition owes (`settle_all`), after the move's own
-  effects. Each answer is the context's `answer` of the command asked,
-  the run as it rests and the move's changes. There is no notion of the
-  command that started a run: the ask that took a resting run to a wait
-  and an ask a waiting run accepted later are both answered at its next
-  rest; a refused command is answered in its turn, as anywhere; a tell
-  owes nobody. A run that rests and is moved back to a wait by something
-  heard late owes nothing for it. The workflow never names what it owes,
-  and `Next` and `Run` say nothing of it.
+  effects. Each answer, given now or settled, is the context's `answer`
+  of the command asked, the run after the move that answers it and the
+  move's changes. An answer given in its turn is never owed, so a later
+  rest never settles it again, nor disturbs what was owed before it; the
+  same id sent again answers it from its record. There is no notion of
+  the command that started a run: the ask that took a resting run to a
+  wait and an ask answered at rest that a waiting run accepted later are
+  both answered at its next rest; a refused command is answered in its
+  turn, as anywhere; a tell owes nobody. A run that rests and is moved
+  back to a wait by something heard late owes nothing for it. The
+  workflow never names what it owes, and `Next` and `Run` say nothing of
+  it.
 
 ## 7. Backends and testing
 

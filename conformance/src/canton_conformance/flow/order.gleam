@@ -30,7 +30,9 @@ import canton/contract.{
   type Inbox, type Name, type Reply, type Topic, Answered, PassedOver, Refused,
 }
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/flow/credit
 import canton_conformance/flow/numbers
 import canton_conformance/flow/outside.{
@@ -40,6 +42,7 @@ import canton_conformance/flow/payment
 import canton_conformance/support/codecs
 import gleam/int
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 
@@ -253,7 +256,16 @@ fn done(outcome: Outcome, effects: List(Effect(Timer))) -> Next(State, Timer) {
   Rest(Done(outcome), effects)
 }
 
+/// Every command an order takes is answered when the order next rests.
 pub fn decide(
+  state: State,
+  at: Timestamp,
+  command: Command,
+) -> Result(Answering(State, Timer), Refusal) {
+  rules(state, at, command) |> result.map(AnswerAtRest)
+}
+
+fn rules(
   state: State,
   at: Timestamp,
   command: Command,

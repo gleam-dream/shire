@@ -459,16 +459,18 @@ fn waiting(
         case command {
           Arm(_) ->
             Ok(
-              workflow.Wait(
-                state: Nil,
-                until: workflow.deadline(
-                  at: timestamp.add(at, duration.minutes(1)),
-                  fires: Ring(1),
+              workflow.AnswerAtRest(
+                workflow.Wait(
+                  state: Nil,
+                  until: workflow.deadline(
+                    at: timestamp.add(at, duration.minutes(1)),
+                    fires: Ring(1),
+                  ),
+                  effects: [],
                 ),
-                effects: [],
               ),
             )
-          _ -> Ok(workflow.Rest(state: Nil, effects: []))
+          _ -> Ok(workflow.AnswerAtRest(workflow.Rest(state: Nil, effects: [])))
         }
       }),
     )

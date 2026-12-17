@@ -9,7 +9,9 @@
 import canton
 import canton/contract.{type Inbox, type Name}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/flow/order
 import canton_conformance/flow/outside.{type Delivered, Notice}
 import canton_conformance/support/codecs
@@ -111,11 +113,11 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Timer), Refusal) {
+) -> Result(Answering(State, Timer), Refusal) {
   let Resend(wait: seen, ..) = command
   case state {
     WithPerson(order, customer, try, wait, _) if seen == wait ->
-      Ok(telling(order, customer, try + 1, at))
+      Ok(AnswerAtRest(telling(order, customer, try + 1, at)))
     WithPerson(wait:, ..) -> Error(StaleWait(wait))
     _ -> Error(NotNow)
   }

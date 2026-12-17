@@ -4,18 +4,20 @@
 //// again unchanged moves nothing (so a change of state never moves a
 //// deadline, and a fired one is not armed again), one the move's own
 //// effects touch is armed again after them, and the workflow's own
-//// effects pass through before the deadlines'. A command after which the
-//// run waits owes its answer; a move from a wait to a rest settles every
-//// answer owed, last.
+//// effects pass through before the deadlines'. A command answered at rest
+//// after which the run waits owes its answer; one answered now is answered
+//// in its turn, wherever the run then stands, its move and effects the
+//// same; a move from a wait to a rest settles every answer owed, last.
 
 import canton.{type Decision, type Reaction, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/workflow.{
-  type Moved, type Run, MovedToRest, MovedToWait, Rest, Resting, Run, Stay, Wait,
-  Waiting,
+  type Answering, type Moved, type Run, AnswerAtRest, AnswerNow, MovedToRest,
+  MovedToWait, Rest, Resting, Run, Stay, Wait, Waiting,
 }
 import gleam/list
 import gleam/order
+import gleam/result
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -42,6 +44,16 @@ type Command {
   Bad
   /// Stays as the run stands, with an effect of its own.
   Nudge
+  /// Answered now: the same wait again, with an effect of its own.
+  Miss
+  /// Answered now: another state, on the same deadline.
+  Peek
+  /// Answered now: the deadline moved earlier.
+  Hurry
+  /// Answered now: stays as the run stands.
+  Glance
+  /// Answered now: closes, as `Close` does.
+  CloseNow
 }
 
 type Timer {
@@ -80,6 +92,32 @@ fn late_answer() -> workflow.Deadlines(Timer) {
 }
 
 fn decide_open(
+  state: String,
+  now: Timestamp,
+  command: Command,
+) -> Result(Answering(String, Timer), String) {
+  case state, command {
+    "open", Miss ->
+      Ok(AnswerNow(Wait("open", until: late(), effects: [own("missed")])))
+    "open", Peek -> Ok(AnswerNow(Wait("peeked", until: late(), effects: [])))
+    "open", Hurry ->
+      Ok(
+        AnswerNow(
+          Wait(
+            "open",
+            until: workflow.deadline(at: at(30), fires: Late),
+            effects: [],
+          ),
+        ),
+      )
+    "open", Glance -> Ok(AnswerNow(Stay([])))
+    "open", CloseNow -> Ok(AnswerNow(Rest("closed", [own("closed")])))
+    _, _ -> rules(state, now, command) |> result.map(AnswerAtRest)
+  }
+}
+
+/// The rules of the commands answered when the run next rests.
+fn rules(
   state: String,
   now: Timestamp,
   command: Command,
@@ -358,6 +396,40 @@ pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
 
 pub fn a_stay_before_the_first_move_stays_resting_test() {
   assert decide(fresh(), Nudge) == Accept([], [])
+}
+
+// Answering now.
+
+pub fn a_command_answered_now_keeps_the_wait_and_its_deadline_test() {
+  assert decide(open(), Miss) == Accept([], [own("missed")])
+}
+
+pub fn a_command_answered_now_may_change_the_state_on_the_same_deadline_test() {
+  assert decide(open(), Peek) == Accept([MovedToWait("peeked", late())], [])
+}
+
+pub fn a_command_answered_now_may_move_the_deadline_test() {
+  assert decide(open(), Hurry)
+    == Accept(
+      [MovedToWait("open", workflow.deadline(at: at(30), fires: Late))],
+      [
+        canton.arm(at: at(30), timer: Late),
+      ],
+    )
+}
+
+pub fn a_stay_answered_now_is_answered_and_moves_nothing_test() {
+  assert decide(open(), Glance) == Accept([], [])
+}
+
+pub fn a_command_answered_now_that_rests_settles_as_one_answered_at_rest_test() {
+  assert decide(open(), CloseNow) == decide(open(), Close)
+  assert decide(open(), CloseNow)
+    == Accept([MovedToRest("closed")], [
+      own("closed"),
+      canton.disarm(Late),
+      canton.settle_all(),
+    ])
 }
 
 // The codec of a run.

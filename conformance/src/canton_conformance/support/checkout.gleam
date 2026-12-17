@@ -10,7 +10,9 @@
 import canton
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/support/holds
 import gleam/int
 import gleam/string
@@ -141,20 +143,24 @@ pub fn decide(
   state: State,
   at: Timestamp,
   command: Command,
-) -> Result(Next(State, Timer), Refusal) {
+) -> Result(Answering(State, Timer), Refusal) {
   case state, command {
     New, Start(order, account, amount, minutes) ->
       Ok(
-        wait(Holding(order, account, amount, minutes), at, 5, [
-          canton.ask(holds.inbox(), holds.Place(account, order, amount)),
-        ]),
+        AnswerAtRest(
+          wait(Holding(order, account, amount, minutes), at, 5, [
+            canton.ask(holds.inbox(), holds.Place(account, order, amount)),
+          ]),
+        ),
       )
     _, Start(..) -> Error(AlreadyStarted)
     Held(order, account, amount), Pay(_) ->
       Ok(
-        Rest(Paid(amount), [
-          canton.tell(holds.inbox(), holds.Confirm(account, order)),
-        ]),
+        AnswerAtRest(
+          Rest(Paid(amount), [
+            canton.tell(holds.inbox(), holds.Confirm(account, order)),
+          ]),
+        ),
       )
     _, Pay(_) -> Error(Unexpected)
   }

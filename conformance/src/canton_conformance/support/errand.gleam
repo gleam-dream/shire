@@ -11,7 +11,9 @@
 import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
-import canton/workflow.{type Next, type Run, Rest, Stay, Wait}
+import canton/workflow.{
+  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+}
 import canton_conformance/support/codecs
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -56,23 +58,25 @@ fn errand_decide(
   state: Errand,
   at: Timestamp,
   command: ErrandCommand,
-) -> Result(Next(Errand, ErrandTimer), ErrandRefusal) {
+) -> Result(Answering(Errand, ErrandTimer), ErrandRefusal) {
   case state, command {
     Idle, Begin(minutes:, ..) ->
       Ok(
-        Wait(
-          Working,
-          until: workflow.deadline(
-            at: timestamp.add(at, duration.minutes(minutes)),
-            fires: Due,
+        AnswerAtRest(
+          Wait(
+            Working,
+            until: workflow.deadline(
+              at: timestamp.add(at, duration.minutes(minutes)),
+              fires: Due,
+            ),
+            effects: [],
           ),
-          effects: [],
         ),
       )
     _, Begin(..) -> Error(AlreadyBegun)
-    Working, Finish(_) -> Ok(Rest(Done, []))
-    Lapsed, Finish(_) -> Ok(Rest(DoneLate, []))
-    Done, Finish(_) | DoneLate, Finish(_) -> Ok(Stay([]))
+    Working, Finish(_) -> Ok(AnswerAtRest(Rest(Done, [])))
+    Lapsed, Finish(_) -> Ok(AnswerAtRest(Rest(DoneLate, [])))
+    Done, Finish(_) | DoneLate, Finish(_) -> Ok(AnswerAtRest(Stay([])))
     Idle, Finish(_) -> Error(NotBegun)
   }
 }
@@ -154,17 +158,19 @@ fn trip_decide(
   state: Trip,
   at: Timestamp,
   command: TripCommand,
-) -> Result(Next(Trip, TripTimer), TripRefusal) {
+) -> Result(Answering(Trip, TripTimer), TripRefusal) {
   case state, command {
     Home, Go(errand:, minutes:, ..) ->
       Ok(
-        Wait(
-          Away,
-          until: workflow.deadline(
-            at: timestamp.add(at, duration.hours(24)),
-            fires: GiveUp,
+        AnswerAtRest(
+          Wait(
+            Away,
+            until: workflow.deadline(
+              at: timestamp.add(at, duration.hours(24)),
+              fires: GiveUp,
+            ),
+            effects: [canton.ask(errands(), Begin(errand, minutes))],
           ),
-          effects: [canton.ask(errands(), Begin(errand, minutes))],
         ),
       )
     _, Go(..) -> Error(Gone)
