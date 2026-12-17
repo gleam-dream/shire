@@ -4,8 +4,8 @@ The Postgres backend of canton: every promise of canton's backend port
 (`canton/backend`) kept on PostgreSQL, through `pog`. It is built on
 canton's public API alone: the port, a storage's turn (`backend.native_of`,
 `backend.storage_turn`), stored ids (`contract.id_key`,
-`backend.id_from_key`); its test suite runs canton's own scenarios
-(`test/conformance/`) on it. canton's own design says what a backend
+`backend.id_from_key`); its test suite runs on it the scenarios every
+backend of canton must pass (the package `canton_conformance`). canton's own design says what a backend
 promises; this one says how this backend keeps it.
 
 ## The module
@@ -172,11 +172,10 @@ source's own role.
 
 ## Tests
 
-- `test/conformance` is a symbolic link to canton's `test/conformance`:
-  every scenario canton runs on memory runs here on this backend, through
-  `test/rig.gleam`, the backend under test, which the scenarios import by
-  that name. Each backend it makes gives each context a fresh schema the
-  first time it meets the context. Without a test database the scenarios
+- `test/conformance_test.gleam` runs every scenario of
+  `canton_conformance` (a dev-dependency, by path) on this backend's rig,
+  `rig.postgres()` in `test/rig.gleam`: each backend it makes gives each
+  context a fresh schema the first time it meets the context. Without a test database the scenarios
   are skipped and the run says so once; `CANTON_REQUIRE_POSTGRES=1` makes
   that a failure.
 - The other tests under `test/postgres/` show what only this backend can:

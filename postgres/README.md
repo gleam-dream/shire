@@ -4,7 +4,10 @@ The Postgres backend of [canton](../README.md) (working names): every promise
 of canton's backend port kept on PostgreSQL, through `pog`. Each context lives
 in a schema of its own, reached through its own pool; a turn is one
 transaction under its partition row's lock. It is built on canton's public API
-alone, and its test suite runs every scenario canton runs on memory on it.
+alone, and its test suite runs on it every scenario of
+[canton_conformance](../conformance/), the scenarios every backend of
+canton must pass (`test/conformance_test.gleam`, with its rig in
+`test/rig.gleam`).
 [docs/design.md](docs/design.md) is its design.
 
 ## Using it

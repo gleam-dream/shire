@@ -35,21 +35,23 @@ Only `canton/driver` owns a process; nothing else in the core does.
 | --------------- | ------------------------------------------------------------------------------------------------- |
 | `src/`          | The core package `canton`.                                                                        |
 | `integrations/` | Planned, not yet created: optional packages, each its own Gleam package that depends on the core. |
-| `test/`         | The core's gleeunit tests.                                                                        |
+| `test/`         | The core's gleeunit tests: what is about canton alone and uses no shared fixture.                 |
+| `conformance/`  | The package `canton_conformance`: the scenarios every backend must pass, and their runner.        |
 | `postgres/`     | The Postgres backend, the package `canton_postgres`: its own `gleam.toml`, `src/`, `test/`.       |
 
-The core never depends on an integration, nor on `postgres/`.
+The core never depends on an integration, nor on `conformance/` or `postgres/`.
 
 ## Tooling
 
-- `nix develop` (or direnv): dev shell with `gleam`, Erlang/OTP 29, `rebar3`, `lefthook` and PostgreSQL 17, for both packages.
+- `nix develop` (or direnv): dev shell with `gleam`, Erlang/OTP 29, `rebar3`, `lefthook` and PostgreSQL 17, for every package.
 - `nix fmt`: formats the repository via treefmt (`gleam format`, `nixfmt`, `prettier`).
 - `nix flake check`: fails iff the tree is not formatted.
-- `lefthook install`: the pre-commit hook formats staged files and re-stages them, then runs `gleam build --warnings-as-errors` and `gleam test` in the core, then in `postgres/`. Commit from inside the dev shell.
-- The scenarios every backend runs live in `test/conformance/`, with the fixtures (`support/`) and the reference flow (`flow/`) they use: plain `*_test` functions that begin `use rig <- rig.each()` and name no backend. They import one module from outside that directory, `rig`, the backend under test: the core's `test/rig.gleam` runs each on the memory backend. `postgres/test/conformance` is a symbolic link to `test/conformance`, and `postgres/test/rig.gleam` runs the same scenarios on Postgres. A change to a scenario is a change to what every backend must pass. The rest of `test/` runs on memory only; what only Postgres can show is under `postgres/test/postgres/`.
+- `lefthook install`: the pre-commit hook formats staged files and re-stages them, then runs `gleam build --warnings-as-errors` and `gleam test` in the core, then in `conformance/`, then in `postgres/`. Commit from inside the dev shell.
+- The scenarios every backend runs are the package `canton_conformance` in `conformance/`, which depends on the core by path: under `conformance/src/canton_conformance/`, the modules of scenarios, with the fixtures (`support/`) and the reference flow (`flow/`) they use. A scenario is a private function of a rig (`canton_conformance/rig`, the backend under test) that names no backend, listed in its module's `scenarios()` with `scenario.of`; `canton_conformance.scenarios()` lists every module's. A scenario left out of its list is an unused function, which the build refuses; `conformance/test/registration_test.gleam` checks that each module of scenarios exports its list alone and that every list is in the run. A backend proves itself with one test module: `canton_conformance.tests(on: its_rig)`, each scenario an EUnit test named after the scenario and the backend. The memory backend's run is `conformance/test/memory_test.gleam`; the Postgres package's is `postgres/test/conformance_test.gleam`, with its rig in `postgres/test/rig.gleam`. A change to a scenario is a change to what every backend must pass.
+- `conformance/test/` also holds the tests on memory only that use the shared fixtures (`canton/`, `acceptance/`, `flow_simulate`), since the core cannot depend on the package that holds them. What only Postgres can show is under `postgres/test/postgres/`.
 - `postgres/scripts/test-db.sh start|stop|status`: a private PostgreSQL cluster for the Postgres package's tests, its data in `postgres/.test-db/` (git-ignored), on 127.0.0.1 port 54421 (`CANTON_TEST_PGPORT` overrides it). Each start recreates the `canton_test` database. With no test database running, the Postgres package's `gleam test` prints `*** Postgres tests SKIPPED ...` once and passes; set `CANTON_REQUIRE_POSTGRES=1` to make a missing database fail the run instead. The pre-commit hook works either way.
 - In `postgres/`, `gleam run -m canton_bench` and `gleam run -m flow_bench`, with the test database running, print rough Postgres numbers; `gleam run -m flow_chaos` runs the reference flow on Postgres under faults.
-- Each sweep has its own variable. `CANTON_SEEDS` (default 150) sets the seeds of the five scenarios in `test/canton/simulation_test.gleam` only: `CANTON_SEEDS=5000 gleam test` runs more and prints seeds per second. `CANTON_FLOW_SEEDS` (default 8) sets the flow's simulation in `test/acceptance/simulation_test.gleam`. The long flow sweep is `FIRST=1 SEEDS=2000 gleam run -m flow_simulate` (`test/flow_simulate.gleam`). A failure names its seed; `simulation.replay` reruns it from its trace.
+- Each sweep has its own variable. `CANTON_SEEDS` (default 150) sets the seeds of the seven scenarios in `conformance/test/canton/simulation_test.gleam` only: `CANTON_SEEDS=5000 gleam test`, in `conformance/`, runs more and prints seeds per second. `CANTON_FLOW_SEEDS` (default 8) sets the flow's simulation in `conformance/test/acceptance/simulation_test.gleam`. The long flow sweep is `FIRST=1 SEEDS=2000 gleam run -m flow_simulate` in `conformance/` (`conformance/test/flow_simulate.gleam`). A failure names its seed; `simulation.replay` reruns it from its trace.
 - `scripts/negative.sh` checks the negative proofs in `docs/negative/`: each is code the API must refuse to compile, built alone in a scratch project beside a copy of `test/readme_account.gleam`, and must fail with the error recorded beside it (`scripts/negative.sh record` writes them anew). It resolves the scratch project's dependencies from Hex.
 - Dependencies use Hex version requirements, and `manifest.toml` is the lock. Update one with `gleam deps update <package>`.
 
@@ -59,6 +61,7 @@ The core never depends on an integration, nor on `postgres/`.
 nix flake check
 nix develop --command gleam build --warnings-as-errors
 nix develop --command gleam test
+nix develop --command sh -c 'cd conformance && gleam build --warnings-as-errors && gleam test'
 nix develop --command sh -c 'cd postgres && gleam build --warnings-as-errors && scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
 ```
 
@@ -66,7 +69,7 @@ nix develop --command sh -c 'cd postgres && gleam build --warnings-as-errors && 
 
 - Build test first: write a failing test, see it fail for the right reason, then write the code.
 - `postgres/` uses the core's public API only: nothing marked internal, nothing under `canton/internal`, none of the core's foreign modules. What it misses belongs in the core's port, not in a workaround there.
-- Nothing under `src/` is there for tests: scenarios, fixtures and the reference flow live under `test/`.
+- Nothing under the core's `src/` is there for tests: scenarios, fixtures and the reference flow live in `conformance/`, and the core's `src/` does not mention that package.
 - The library is general-purpose: do not name any application that uses it, in code, docs, tests or commits.
 - Do not invent API or design claims in documentation ahead of the code that realizes them.
 - The README's usage examples are `test/readme_account.gleam` and `test/readme_example.gleam`, copied whole; `test/readme_test.gleam` runs them and fails when a copy differs. Change both together.

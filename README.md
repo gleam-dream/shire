@@ -13,8 +13,9 @@ API alone.
 facts, tells, asks and answers, answers owed and settled later, outside calls,
 and timers run on the in-memory backend, as do workflows, the timers a
 partition has armed, and the reconciliation. Every backend runs the same
-scenarios (`test/conformance/`): this library on memory, the Postgres
-package on Postgres. The deterministic simulation runs on the in-memory backend, or on
+scenarios, the package `canton_conformance` in
+[conformance/](conformance/): on memory in that package's own tests, on
+Postgres in the Postgres package's. The deterministic simulation runs on the in-memory backend, or on
 any backend given (`simulation.run_on`). A supervised driver (`canton/driver`)
 runs a started system in each copy of a service.
 [docs/design.md](docs/design.md) is the accepted design;
@@ -294,10 +295,21 @@ pub fn run() -> Int {
 nix develop --command gleam test
 ```
 
-That runs every test on the in-memory backend, the scenarios every backend
-runs (`test/conformance/`) among them. The Postgres package runs the same
-scenarios on Postgres, beside its own tests; start its private test cluster
-first, and stop it after:
+That runs this library's own tests. The scenarios every backend runs are
+the package `canton_conformance` in `conformance/`; its tests run every
+scenario on the in-memory backend, beside the tests on memory that use the
+same fixtures:
+
+```sh
+nix develop --command sh -c 'cd conformance && gleam test'
+```
+
+A backend of its own package proves itself with one test module that
+gives its rig to the runner, `canton_conformance.tests(on: rig)`, as the
+Postgres package's `postgres/test/conformance_test.gleam` does. Each
+scenario is a test of its own, and a failure names the scenario and the
+backend. The Postgres package runs them on Postgres, beside its own
+tests; start its private test cluster first, and stop it after:
 
 ```sh
 nix develop --command sh -c 'cd postgres && scripts/test-db.sh start && CANTON_REQUIRE_POSTGRES=1 gleam test; s=$?; scripts/test-db.sh stop; exit $s'
@@ -313,7 +325,7 @@ The simulation runs each of its seven scenarios over 150 seeds with every fault
 on. To run more, and to print how many seeds a second each scenario runs:
 
 ```sh
-CANTON_SEEDS=5000 nix develop --command gleam test
+CANTON_SEEDS=5000 nix develop --command sh -c 'cd conformance && gleam test'
 ```
 
 `CANTON_SEEDS` reaches those seven scenarios only. The reference flow's
@@ -321,7 +333,7 @@ simulation in the tests runs 8 seeds, set by `CANTON_FLOW_SEEDS`; its long
 sweep runs on its own, with `FIRST` and `SEEDS`:
 
 ```sh
-FIRST=1 SEEDS=2000 nix develop --command gleam run -m flow_simulate
+FIRST=1 SEEDS=2000 nix develop --command sh -c 'cd conformance && gleam run -m flow_simulate'
 ```
 
 A failing seed prints one line that names the seed and how to run it again;

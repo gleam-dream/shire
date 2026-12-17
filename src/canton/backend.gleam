@@ -80,9 +80,7 @@
 //// A backend is built on this module and the public API alone: it fills
 //// a `Backend`; its storages reach its own handle on a turn with
 //// `native_of`; it keeps ids by their keys (`contract.id_key`) and reads
-//// them back with `id_from_key`; and its test suite runs the scenarios
-//// the library runs on memory (its `test/conformance/`) on it, beside the
-//// tests only it can pass.
+//// them back with `id_from_key`.
 
 import canton
 import canton/contract.{type Id, type Name, type Partition, type Reply}

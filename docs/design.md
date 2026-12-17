@@ -1070,12 +1070,20 @@ canton.context(
 - Other backends are packages of their own, built on the public API alone:
   the port (`canton/backend`), a storage's turn (`backend.native_of`,
   `backend.storage_turn`) and ids kept by their keys
-  (`backend.id_from_key`). Each runs the library's own scenarios on
-  itself (`test/conformance/`, which name no backend), with a `rig`
-  module of its own for the backend under test: a fresh backend on a
-  manual clock, sharing nothing with any made before; a storage on that
-  kind of backend that keeps any state; and what a partition holds
-  outside its storage, as committed. The Postgres backend is
+  (`backend.id_from_key`). Each proves itself on the scenarios every
+  backend must pass, which name no backend: the package
+  `canton_conformance` in `conformance/`, apart from this one, which
+  never depends on it. A backend gives its rig (`canton_conformance/rig`)
+  to the runner, `canton_conformance.tests(on: rig)`, in one test module:
+  how to make a fresh backend on a manual clock, sharing nothing with any
+  made before, and how to read what a partition holds outside its
+  storage, as committed; a rig's storage keeps any state, as values on
+  memory and as a document (`storage.document`) on any other backend.
+  Each scenario runs as a test of its own, named after the scenario and
+  the backend. A scenario is a private function listed in its module's
+  `scenarios()`, so one left out is a function the build reports as
+  unused; the package's own tests check that every module of scenarios
+  is in the run, and run them all on memory. The Postgres backend is
   one, `canton_postgres` in `postgres/`, whose own design
   ([postgres/docs/design.md](../postgres/docs/design.md)) says how it
   keeps each promise of the port.
