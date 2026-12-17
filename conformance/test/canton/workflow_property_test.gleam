@@ -2,7 +2,9 @@
 //// support/timer_model`) over many seeds on the memory backend: random
 //// sequences of waits, the identical wait declared again, keeps, moves
 //// that touch their own timers, rests, refusals, firings, facts heard and
-//// the clock moving on, each step checked against the reference model.
+//// the clock moving on, among faults (answers lost, rules crashing once
+//// in a turn, spent work performed again, restarts), each step checked
+//// against the reference model.
 //// `CANTON_MODEL_SEEDS` sets how many seeds; 300 by default.
 
 import canton_conformance/rig
