@@ -80,6 +80,16 @@
 //// the deadlines'; an answer given in its turn is never owed, so no rest
 //// settles it again. A refused command is answered in its turn; a tell
 //// owes nobody.
+////
+//// ## Composing
+////
+//// Workflows compose by asking. A parent run asks a child in a move's
+//// effects (`shire.ask`) and hears its answer (`shire.on_answer`); a child
+//// that answers at rest owes the ask while it waits, and the move that
+//// rests it answers. The parent hears the answer in a turn of its own, in
+//// the partition that asked. Fan-out is several asks in one move; the
+//// join is the parent's rules keeping the run waiting (`Keep`) until the
+//// last answer arrives, and resting it then.
 
 import gleam/dict.{type Dict}
 import gleam/list

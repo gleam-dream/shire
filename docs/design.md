@@ -1068,6 +1068,14 @@ shire.machine(
   as anywhere; a tell owes nobody. A run that rests and is moved back to
   a wait by something heard late owes nothing for it. The workflow never
   names what it owes, and `Next` says nothing of it.
+- **Workflows compose by asking.** A parent run asks a child in a move's
+  effects and hears its answer (`on_answer`) in a turn of its own, in the
+  partition that asked. A child that answers at rest owes the ask while it
+  waits; the move that rests it, by a command or its own deadline,
+  answers. Fan-out is several asks in one move; the join is the parent's
+  rules: each answer but the last keeps the run waiting, and the last
+  rests it, which answers the parent's own caller if it answers at rest.
+  There is no join primitive.
 
 ## 7. Backends and testing
 

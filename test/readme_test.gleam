@@ -1,10 +1,12 @@
-//// The usage examples in the README are `test/readme_account.gleam` and
-//// `test/readme_example.gleam`, word for word, and they run.
+//// The usage examples in the README are `test/readme_account.gleam`,
+//// `test/readme_example.gleam` and `test/readme_compose.gleam`, word for
+//// word, and they run.
 
 import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 import gleam/string
 import readme_account
+import readme_compose
 import readme_example
 import shire
 
@@ -32,5 +34,14 @@ pub fn the_readme_account_runs_test() {
 
 pub fn the_readme_shows_the_account_as_it_is_test() {
   let example = read("test/readme_account.gleam")
+  assert string.contains(read("README.md"), "```gleam\n" <> example <> "```\n")
+}
+
+pub fn the_readme_composition_runs_test() {
+  assert readme_compose.run() == [shire.Owed, shire.Owed, shire.Applied(2)]
+}
+
+pub fn the_readme_shows_the_composition_as_it_is_test() {
+  let example = read("test/readme_compose.gleam")
   assert string.contains(read("README.md"), "```gleam\n" <> example <> "```\n")
 }
