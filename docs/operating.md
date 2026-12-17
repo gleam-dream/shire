@@ -132,10 +132,7 @@ calls).
 - That holds for every codec whose text another copy reads: commands,
   answers and refusals, facts, an outside's input and output, origins,
   the timers a context arms, and the codecs of stored states, a
-  workflow's among them. A workflow's state read with `workflow.reading`
-  also reads a run an earlier version stored, its deadlines beside it;
-  that version cannot read a state written alone, so every copy moves to
-  a version that writes it at once.
+  workflow's among them.
 - Roll back only to a release whose codecs read every format already
   written.
 - A copy that meets a body it cannot read writes nothing and answers

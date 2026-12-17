@@ -80,26 +80,14 @@
 //// the deadlines'; an answer given in its turn is never owed, so no rest
 //// settles it again. A refused command is answered in its turn; a tell
 //// owes nobody.
-////
-//// ## Runs stored before
-////
-//// A run was once stored with its deadlines beside its state. `reading`
-//// reads that text as its state, so a run stored so carries on: its
-//// deadlines are its timers, which were armed as it said.
 
 import canton.{
   type Decision, type Effect, type Reaction, Accept, Owe, Reaction, Refuse,
   SetAside,
 }
-import canton/contract.{type Codec, Codec}
 import canton/internal/effect
-import gleam/bit_array
-import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/int
 import gleam/list
-import gleam/result
-import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 
 /// What a decision moves a run to, with its own effects.
@@ -254,72 +242,4 @@ fn moved(
       }
     })
   #(changes, list.append(own, [canton.effect_of(effect.Stand(standing))]))
-}
-
-/// The codec of a workflow's state, given the codec `state` it writes
-/// with: it reads that, and a run as an earlier version of the library
-/// stored it, its state beside its deadlines, as its state alone.
-pub fn reading(state state: Codec(state)) -> Codec(state) {
-  Codec(encode: state.encode, decode: fn(text) {
-    case stored_run(text) {
-      Ok(written) -> state.decode(written)
-      Error(Nil) -> state.decode(text)
-    }
-  })
-}
-
-/// The text of the state of a run as an earlier version of the library
-/// stored it, if `text` is one, read to its end: `resting|` and the
-/// state's field, or `waiting|`, the count of deadlines, the state's field
-/// and each deadline: its seconds, its nanoseconds and its timer's field.
-fn stored_run(text: String) -> Result(String, Nil) {
-  case text {
-    "resting|" <> rest -> {
-      use #(state, rest) <- result.try(read_field(rest))
-      use <- bool.guard(rest != "", Error(Nil))
-      Ok(state)
-    }
-    "waiting|" <> rest -> {
-      use #(count, rest) <- result.try(read_int(rest))
-      use <- bool.guard(count < 1, Error(Nil))
-      use #(state, rest) <- result.try(read_field(rest))
-      use rest <- result.try(
-        list.repeat(Nil, count)
-        |> list.try_fold(rest, fn(rest, _) {
-          use #(_, rest) <- result.try(read_int(rest))
-          use #(_, rest) <- result.try(read_int(rest))
-          use #(_, rest) <- result.map(read_field(rest))
-          rest
-        }),
-      )
-      use <- bool.guard(rest != "", Error(Nil))
-      Ok(state)
-    }
-    _ -> Error(Nil)
-  }
-}
-
-/// A field written with its length in bytes before it, and the text after
-/// it.
-fn read_field(text: String) -> Result(#(String, String), Nil) {
-  use #(size, rest) <- result.try(string.split_once(text, ":"))
-  use size <- result.try(int.parse(size))
-  let bytes = bit_array.from_string(rest)
-  let total = bit_array.byte_size(bytes)
-  use <- bool.guard(size < 0 || size > total, Error(Nil))
-  use one <- result.try(
-    bit_array.slice(bytes, 0, size) |> result.try(bit_array.to_string),
-  )
-  use after <- result.map(
-    bit_array.slice(bytes, size, total - size)
-    |> result.try(bit_array.to_string),
-  )
-  #(one, after)
-}
-
-/// An integer and the `|` after it, and the text after that.
-fn read_int(text: String) -> Result(#(Int, String), Nil) {
-  use #(number, rest) <- result.try(string.split_once(text, "|"))
-  use number <- result.map(int.parse(number))
-  #(number, rest)
 }

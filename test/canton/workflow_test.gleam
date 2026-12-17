@@ -13,12 +13,8 @@ import canton.{Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/internal/effect
 import canton/workflow.{AnswerAtRest, AnswerNow, Keep, Rest, Wait}
-import gleam/bit_array
-import gleam/int
-import gleam/list
 import gleam/order
 import gleam/result
-import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 
@@ -268,78 +264,6 @@ pub fn answering_now_changes_neither_the_move_nor_its_effects_test() {
   assert now_effects == rest_effects
 }
 
-// The runs stored before.
-
 fn texts() -> contract.Codec(String) {
   contract.Codec(encode: fn(text) { text }, decode: Ok)
-}
-
-/// A run as the library stored it before: the state beside where it
-/// stood, each field written with its length.
-fn stored_before(
-  state: String,
-  deadlines: List(#(Int, Int, String)),
-) -> String {
-  let field = fn(text) {
-    int.to_string(bit_array.byte_size(bit_array.from_string(text)))
-    <> ":"
-    <> text
-  }
-  case deadlines {
-    [] -> "resting|" <> field(state)
-    _ ->
-      "waiting|"
-      <> int.to_string(list.length(deadlines))
-      <> "|"
-      <> field(state)
-      <> string.concat(
-        list.map(deadlines, fn(one) {
-          int.to_string(one.0)
-          <> "|"
-          <> int.to_string(one.1)
-          <> "|"
-          <> field(one.2)
-        }),
-      )
-  }
-}
-
-pub fn a_state_codec_reads_the_runs_stored_before_as_their_state_test() {
-  let codec = workflow.reading(state: texts())
-  list.each(
-    [
-      #("new", []),
-      #("open", [#(3600, 0, "late")]),
-      #("both", [#(3600, 0, "late"), #(7200, 500, "late-answer")]),
-      // Text that looks like the codec's own separators.
-      #("a:b|3:c", [#(7, 1_500_000_000, "x|1:y")]),
-      #("", []),
-      #("ação", [#(1, 0, "é")]),
-    ],
-    fn(one) {
-      assert codec.decode(stored_before(one.0, one.1)) == Ok(one.0)
-    },
-  )
-}
-
-pub fn a_state_codec_writes_and_reads_the_state_alone_test() {
-  let codec = workflow.reading(state: texts())
-  list.each(["new", "open", "resting|", "waiting|0|4:open", ""], fn(state) {
-    assert codec.encode(state) == state
-    assert codec.decode(codec.encode(state)) == Ok(state)
-  })
-}
-
-pub fn a_state_codec_refuses_what_its_state_codec_refuses_test() {
-  let numbers =
-    contract.Codec(encode: int.to_string, decode: fn(text) {
-      int.parse(text)
-      |> result.replace_error(contract.DecodeError("not a number: " <> text))
-    })
-  let codec = workflow.reading(state: numbers)
-  assert codec.decode("12") == Ok(12)
-  assert codec.decode(stored_before("12", [#(1, 0, "late")])) == Ok(12)
-  let assert Error(_) = codec.decode(stored_before("twelve", []))
-  let assert Error(_) = codec.decode("waiting|nonsense")
-  Nil
 }

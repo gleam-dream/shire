@@ -11,11 +11,9 @@
 //// stored as the library once stored it carries on.
 
 import canton.{Applied, Owed}
-import canton/backend.{type Backend}
 import canton/contract.{type Codec, Codec, DecodeError}
 import canton/memory
 import canton/simulation
-import canton/storage
 import canton/system.{type Context, type System, Settled, Stale}
 import canton/work.{type Work, Fire}
 import canton/workflow.{
@@ -26,10 +24,7 @@ import canton_conformance/scenario
 import canton_conformance/support/codecs
 import canton_conformance/support/listing
 import canton_conformance/support/origin.{type Origin}
-import gleam/bit_array
-import gleam/int
 import gleam/list
-import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 
@@ -48,7 +43,6 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_command_answered_at_rest_on_spent_deadlines_is_answered),
     scenario.of(answered_now_is_never_owed_and_never_settled_again),
     scenario.of(a_firing_that_declares_its_wait_again_fires_once_across_faults),
-    scenario.of(a_run_stored_before_carries_on),
   ]
 }
 
@@ -534,171 +528,4 @@ fn a_firing_that_declares_its_wait_again_fires_once_across_faults(rig: Rig) {
   assert drain(world) == 0
   assert turns(world) == before + 1
   assert owed(world) == []
-}
-
-// Runs stored before.
-
-/// A run's state as a document, in the format `reading` is given.
-fn labels() -> Codec(String) {
-  Codec(encode: fn(label) { "label:" <> label }, decode: fn(text) {
-    case text {
-      "label:" <> label -> Ok(label)
-      _ -> Error(DecodeError("not a label: " <> text))
-    }
-  })
-}
-
-/// The text the library once stored a run as, its state beside where it
-/// stood, as its codec of runs wrote it.
-fn stored_before(
-  state: String,
-  deadlines: List(#(Timestamp, String)),
-) -> String {
-  let field = fn(text) {
-    int.to_string(bit_array.byte_size(bit_array.from_string(text)))
-    <> ":"
-    <> text
-  }
-  case deadlines {
-    [] -> "resting|" <> field(state)
-    _ ->
-      "waiting|"
-      <> int.to_string(list.length(deadlines))
-      <> "|"
-      <> field(state)
-      <> string.concat(
-        list.map(deadlines, fn(one) {
-          let #(seconds, nanoseconds) =
-            timestamp.to_unix_seconds_and_nanoseconds(one.0)
-          int.to_string(seconds)
-          <> "|"
-          <> int.to_string(nanoseconds)
-          <> "|"
-          <> field(one.1)
-        }),
-      )
-  }
-}
-
-/// The context as the library once ran it, writing what it wrote: the
-/// run's text, its deadline's timer armed, and the command owed.
-fn before(backend: Backend) {
-  let definition =
-    canton.context(
-      named: contract.name("watch"),
-      storage: storage.document(
-        codec: Codec(fn(text) { text }, Ok),
-        initial: fn(_) { stored_before("label:new", []) },
-      ),
-      evolve: fn(_, text) { text },
-    )
-    |> canton.accepts_answering(
-      contract.inbox(
-        of: contract.name("watch"),
-        commands: codecs.term(),
-        key: fn(command: #(String, Bool)) { contract.partition(command.0) },
-      )
-        |> contract.answering(with: codecs.term()),
-      decide: fn(_, _, command: #(String, Bool)) {
-        case command.1 {
-          True ->
-            canton.Owe(
-              [
-                stored_before("label:open", [
-                  #(at(10), timers().encode(T("a"))),
-                ]),
-              ],
-              [canton.arm(at: at(10), timer: T("a"))],
-            )
-          False -> canton.Accept([stored_before("label:closed", [])], [])
-        }
-      },
-      answer: fn(_, _, _) { "" },
-    )
-    |> canton.timers(codec: timers(), fire: fn(_, _, _) {
-      canton.Reaction([], [])
-    })
-  let #(plan, handle) =
-    system.plan(origins: origin.codec()) |> system.add(definition)
-  let assert Ok(started) = system.start(plan, on: backend)
-  let assert Ok(ctx) = system.get(started, handle)
-  ctx
-}
-
-/// The same context as a workflow, whose state is a label, read with
-/// `reading`; firing, it declares its wait again.
-fn after(backend: Backend) {
-  let definition =
-    canton.context(
-      named: contract.name("watch"),
-      storage: storage.document(
-        codec: workflow.reading(state: labels()),
-        initial: fn(_) { "new" },
-      ),
-      evolve: workflow.evolve,
-    )
-    |> canton.accepts_answering(
-      contract.inbox(
-        of: contract.name("watch"),
-        commands: codecs.term(),
-        key: fn(command: #(String, Bool)) { contract.partition(command.0) },
-      )
-        |> contract.answering(with: codecs.term()),
-      decide: workflow.deciding(fn(state, _, _command: #(String, Bool)) {
-        Ok(AnswerNow(Keep(state <> " seen", [])))
-      }),
-      answer: fn(_, state, _) { state },
-    )
-    |> canton.timers(
-      codec: timers(),
-      fire: workflow.reacting(fn(state, _, _) {
-        Ok(
-          Wait(
-            state,
-            until: workflow.deadline(at: at(10), fires: T("a")),
-            effects: [],
-          ),
-        )
-      }),
-    )
-  let #(plan, handle) =
-    system.plan(origins: origin.codec()) |> system.add(definition)
-  let assert Ok(started) = system.start(plan, on: backend)
-  let assert Ok(ctx) = system.get(started, handle)
-  #(started, ctx)
-}
-
-fn a_run_stored_before_carries_on(rig: Rig) {
-  let clock = memory.clock(at: t0())
-  let backend = rig.backend(rig, clock)
-  let old = before(backend)
-  let send = fn(ctx, id, command) {
-    system.send(ctx, contract.id(id), origin.a_test(), command)
-  }
-  // Stored as the library once stored them: one run waiting on a
-  // deadline, its command owed, and one resting.
-  assert send(old, "w", #("w", True)) == Owed
-  assert send(old, "r", #("r", False)) == Applied("")
-  let #(new, ctx) = after(backend)
-  let assert Ok(waiting) = system.read(ctx, contract.partition("w"))
-  assert waiting.state == "open"
-  assert waiting.armed == [system.Armed(T("a"), at(10))]
-  let assert Ok(resting) = system.read(ctx, contract.partition("r"))
-  assert resting.state == "closed"
-  assert resting.armed == []
-  // A move keeps the wait as it stands, and writes the state alone.
-  assert send(ctx, "k", #("w", True)) == Applied("open seen")
-  let assert Ok(kept) = system.read(ctx, contract.partition("w"))
-  assert kept.armed == [system.Armed(T("a"), at(10))]
-  // It fires at its instant, once, and declares its wait again: spent, it
-  // rests, and answers what was owed before.
-  memory.set(clock, to: at(10))
-  assert listing.settle(new) == 1
-  memory.set(clock, to: at(10_000))
-  assert listing.settle(new) == 0
-  let assert Ok(rested) = system.read(ctx, contract.partition("w"))
-  assert rested.armed == []
-  assert rested.owed == []
-  assert send(ctx, "w", #("w", True)) == Applied("open seen")
-  assert send(ctx, "k2", #("r", False)) == Applied("closed seen")
 }

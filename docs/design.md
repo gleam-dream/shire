@@ -987,15 +987,12 @@ pub fn deciding(decide: fn(state, Timestamp, command) -> Result(Answering(state,
 /// builder's `react` or `fire`.
 pub fn reacting(react: fn(state, Timestamp, input) -> Result(Next(state, timer), String))
   -> fn(state, Timestamp, input) -> Reaction(state, timer)
-/// The codec of a workflow's state that also reads a run an earlier
-/// version stored, its state beside its deadlines, as its state alone.
-pub fn reading(state: Codec(state)) -> Codec(state)
 ```
 
 ```gleam
 canton.context(
   named:,
-  storage: storage.document(codec: workflow.reading(states()),
+  storage: storage.document(codec: states(),
     initial: fn(_partition) { New }),
   evolve: workflow.evolve,
 )
@@ -1191,7 +1188,7 @@ canton.context(
   process per partition.
 - What the core does not own. The core has no codec combinators: a
   `Codec` is a pair of functions, and the library gives codecs only for
-  its own types (`workflow.reading`, `contract.nothing`). Codec helpers
+  its own types (`contract.nothing`). Codec helpers
   over a JSON library, decision points and job-queue integration are
   companion packages, shaped by a first real use, not by the core.
 
