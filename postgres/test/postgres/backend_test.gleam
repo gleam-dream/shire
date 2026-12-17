@@ -11,15 +11,15 @@ import canton/memory
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import canton/system.{type Context}
 import canton/work
-import canton_postgres as postgres
-import conformance/support/codecs
-import conformance/support/ledger
-import conformance/support/origin.{type Origin}
-import conformance/support/picky
-import conformance/support/reads
-import conformance/support/tabs.{
+import canton_conformance/support/codecs
+import canton_conformance/support/ledger
+import canton_conformance/support/origin.{type Origin}
+import canton_conformance/support/picky
+import canton_conformance/support/reads
+import canton_conformance/support/tabs.{
   type Change, type Command, type Refusal, type Tab, type Timer, Tab,
 }
+import canton_postgres as postgres
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process

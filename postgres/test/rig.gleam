@@ -1,18 +1,17 @@
 //// The backend under test: the Postgres backend on the private test
-//// database (`scripts/test-db.sh start`), for the scenarios under
-//// `conformance/` (canton's own, linked) and this package's own tests,
-//// with the pools and schemas those tests make. Without a test database,
-//// the Postgres runs are skipped and the run says so once; with
+//// database (`scripts/test-db.sh start`), as the rig canton's scenarios
+//// run on (`conformance_test`) and for this package's own tests, with the
+//// pools and schemas those tests make. Without a test database, the
+//// Postgres runs are skipped and the run says so once; with
 //// `CANTON_REQUIRE_POSTGRES` set, a missing database fails the run
 //// instead.
 
 import canton/backend.{type Backend, Backend}
-import canton/contract.{type Name, type Partition}
+import canton/contract.{type Name}
 import canton/memory
-import canton/storage.{type Storage}
 import canton/work.{type Work, Deliver, Fire}
+import canton_conformance/rig.{type Rig}
 import canton_postgres as postgres
-import conformance/support/codecs
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
 import gleam/int
@@ -23,82 +22,21 @@ import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import pog
 
-/// A backend a scenario runs on.
-pub opaque type Rig {
-  Memory
-  Postgres
-}
-
-/// Run `body` on Postgres, when a test database runs.
-pub fn each(body: fn(Rig) -> a) -> Nil {
-  case database() {
-    Ok(_) -> {
-      labelled("postgres", fn() { body(Postgres) })
-      Nil
-    }
-    Error(Nil) -> Nil
-  }
-}
-
-/// The memory backend, for a run to compare with.
-pub fn memory() -> Rig {
-  Memory
-}
-
-/// The Postgres backend on the test database: each backend it makes gives
-/// each context a fresh schema of its own the first time it meets the
-/// context, so no two backends share anything.
+/// The Postgres backend on the test database, as the scenarios run on it:
+/// each backend it makes gives each context a fresh schema of its own the
+/// first time it meets the context, so no two backends share anything.
 pub fn postgres() -> Rig {
-  Postgres
-}
-
-/// The rig's name: its backend's kind.
-pub fn name(rig: Rig) -> String {
-  case rig {
-    Memory -> memory.kind
-    Postgres -> postgres.kind
-  }
-}
-
-/// A fresh backend of the rig, on the manual clock `clock`.
-pub fn backend(rig: Rig, clock: memory.Clock) -> Backend {
-  case rig {
-    Memory -> memory.backend(clock)
-    Postgres -> postgres_backend(fn() { memory.now(clock) })
-  }
-}
-
-/// A storage of the rig that keeps any state, from the state `initial`
-/// names for each partition: values on memory, a document on Postgres.
-pub fn storage(
-  rig: Rig,
-  initial: fn(Partition) -> state,
-) -> Storage(state, command, change) {
-  case rig {
-    Memory -> memory.storage(initial)
-    Postgres -> storage.document(codec: codecs.term(), initial:)
-  }
-}
-
-/// What a partition of a context holds outside its storage, as committed.
-pub fn snapshot(
-  rig: Rig,
-  of backend: Backend,
-  context context: Name,
-  partition partition: Partition,
-) -> Result(memory.Snapshot, String) {
-  case rig {
-    Memory ->
-      memory.snapshot(of: backend, context:, partition:)
-      |> result.replace_error("not a memory backend")
-    Postgres ->
+  rig.new(
+    backend: fn(clock) { postgres_backend(fn() { memory.now(clock) }) },
+    snapshot: fn(backend, context, partition) {
       postgres.snapshot(of: current(backend), context:, partition:)
       |> result.map(fn(found) {
         let #(recorded, lines, timers) = found
         memory.Snapshot(recorded:, lines:, timers:)
       })
       |> result.map_error(fn(failure) { failure.reason })
-  }
+    },
+  )
 }
 
 /// Run `body` with the test database's pool, only when a test database

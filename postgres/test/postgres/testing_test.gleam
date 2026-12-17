@@ -2,9 +2,8 @@
 
 import canton/contract
 import canton/testing.{StateDiffers}
+import canton_conformance/support/tabs.{Tab}
 import canton_postgres as postgres
-import conformance/support/tabs.{Tab}
-import conformance/testing_test as conformance_testing
 import gleam/time/timestamp
 import postgres/split_tab
 import rig
@@ -19,7 +18,7 @@ pub fn an_authors_two_table_storage_conforms_and_its_flaw_is_caught_test() {
       [postgres.store(contract.name("tabs"), pool, schema)],
       fn() { timestamp.from_unix_seconds(0) },
     )
-  assert conformance_testing.conforms(
+  assert tabs.conforms(
       split_tab.storage(schema, forgets_closing: False),
       backend,
       "tabs",
@@ -34,7 +33,7 @@ pub fn an_authors_two_table_storage_conforms_and_its_flaw_is_caught_test() {
       [postgres.store(contract.name("tabs"), pool, schema)],
       fn() { timestamp.from_unix_seconds(0) },
     )
-  assert conformance_testing.conforms(
+  assert tabs.conforms(
       split_tab.storage(schema, forgets_closing: True),
       backend,
       "tabs",

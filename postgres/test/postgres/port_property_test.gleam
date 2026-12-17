@@ -13,7 +13,7 @@ import canton/backend.{
 import canton/contract
 import canton/memory
 import canton/work.{type Track, type Work, Deliver, Fire, TimerId, Track}
-import conformance/support/random.{type Random, Random, next, pick}
+import canton_conformance/support/random.{type Random, Random, next, pick}
 import gleam/dynamic
 import gleam/int
 import gleam/list
@@ -73,8 +73,11 @@ pub fn the_backends_agree_on_random_port_operations_test() {
     let run =
       Run(
         clock:,
-        memory: Side(rig.backend(rig.memory(), clock), backend.start),
-        postgres: Side(rig.backend(rig.postgres(), clock), backend.start),
+        memory: Side(memory.backend(clock), backend.start),
+        postgres: Side(
+          rig.postgres_backend(fn() { memory.now(clock) }),
+          backend.start,
+        ),
         random: Random(seed * 7919),
         seed:,
         step: 0,

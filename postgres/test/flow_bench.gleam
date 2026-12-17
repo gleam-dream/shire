@@ -28,12 +28,12 @@ import canton/memory
 import canton/storage
 import canton/system.{type System}
 import canton/work
+import canton_conformance/flow/app
+import canton_conformance/flow/state
+import canton_conformance/support/codecs
+import canton_conformance/support/origin.{type Origin}
+import canton_conformance/support/reads
 import canton_postgres as postgres
-import conformance/flow/app
-import conformance/flow/state
-import conformance/support/codecs
-import conformance/support/origin.{type Origin}
-import conformance/support/reads
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode

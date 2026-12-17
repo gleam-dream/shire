@@ -2,9 +2,9 @@
 
 import canton/contract
 import canton/memory
+import canton_conformance/flow/app.{type App, names, plan, start, t0}
+import canton_conformance/flow/state
 import canton_postgres as postgres
-import conformance/flow/app.{type App, names, plan, start, t0}
-import conformance/flow/state
 import gleam/int
 import gleam/list
 import pog

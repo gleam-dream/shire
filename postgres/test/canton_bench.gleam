@@ -10,12 +10,12 @@ import canton.{Accept, Applied, Reaction}
 import canton/contract.{Codec, DecodeError}
 import canton/storage
 import canton/system
+import canton_conformance/support/clerk
+import canton_conformance/support/codecs
+import canton_conformance/support/desk
+import canton_conformance/support/notices
+import canton_conformance/support/origin
 import canton_postgres as postgres
-import conformance/support/clerk
-import conformance/support/codecs
-import conformance/support/desk
-import conformance/support/notices
-import conformance/support/origin
 import gleam/erlang/process
 import gleam/float
 import gleam/int

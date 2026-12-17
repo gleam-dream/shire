@@ -2,11 +2,10 @@
 //// and a flow whose pool dies under it.
 
 import canton
-import conformance/acceptance/delivery_test.{limited}
-import conformance/flow/app.{Issued}
-import conformance/flow/expect
-import conformance/flow/numbers
-import conformance/support/codecs
+import canton_conformance/flow/app.{Issued, limited}
+import canton_conformance/flow/expect
+import canton_conformance/flow/numbers
+import canton_conformance/support/codecs
 import gleam/erlang/process
 import gleam/int
 import gleam/list

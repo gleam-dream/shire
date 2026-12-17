@@ -8,11 +8,10 @@
 //// it (`canton_conformance.tests`).
 
 import canton/backend.{type Backend}
-import canton/contract.{
-  type Codec, type Name, type Partition, Codec, DecodeError,
-}
+import canton/contract.{type Name, type Partition}
 import canton/memory
 import canton/storage.{type Storage}
+import canton_conformance/support/codecs
 import gleam/result
 import gleam/time/timestamp
 
@@ -79,7 +78,7 @@ pub fn storage(
 ) -> Storage(state, command, change) {
   case rig.keeps {
     Values -> memory.storage(initial)
-    Documents -> storage.document(codec: term(), initial:)
+    Documents -> storage.document(codec: codecs.term(), initial:)
   }
 }
 
@@ -92,15 +91,3 @@ pub fn snapshot(
 ) -> Result(memory.Snapshot, String) {
   rig.inspect(backend, context, partition)
 }
-
-fn term() -> Codec(a) {
-  Codec(encode: encode_term, decode: fn(text) {
-    decode_term(text) |> result.replace_error(DecodeError("not a term"))
-  })
-}
-
-@external(erlang, "canton_conformance_ffi", "encode_term")
-fn encode_term(value: a) -> String
-
-@external(erlang, "canton_conformance_ffi", "decode_term")
-fn decode_term(text: String) -> Result(a, Nil)

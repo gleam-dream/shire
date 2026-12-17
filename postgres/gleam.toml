@@ -21,4 +21,5 @@ pog = ">= 4.1.0 and < 4.2.0"
 pgo = ">= 0.20.0 and < 0.21.0"
 
 [dev-dependencies]
+canton_conformance = { path = "../conformance" }
 gleeunit = ">= 1.0.0 and < 2.0.0"

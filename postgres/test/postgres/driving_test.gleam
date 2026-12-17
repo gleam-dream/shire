@@ -6,10 +6,10 @@ import canton.{Applied}
 import canton/contract
 import canton/system.{Settled}
 import canton/work.{Deliver, LineId}
+import canton_conformance/support/driving.{add, pending, started, t0}
+import canton_conformance/support/origin
+import canton_conformance/support/tabs
 import canton_postgres as postgres
-import conformance/driving_test.{add, pending, started, t0}
-import conformance/support/origin
-import conformance/support/tabs
 import gleam/int
 import gleam/list
 import pog

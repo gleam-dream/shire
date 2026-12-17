@@ -5,8 +5,8 @@
 
 import canton/contract
 import canton/storage.{type Storage, LoadFailed, SaveFailed, Storage}
+import canton_conformance/support/tabs.{type Change, type Command, type Tab, Tab}
 import canton_postgres as postgres
-import conformance/support/tabs.{type Change, type Command, type Tab, Tab}
 import gleam/dynamic/decode
 import gleam/list
 import gleam/result

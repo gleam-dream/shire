@@ -16,12 +16,12 @@ import canton/contract
 import canton/driver
 import canton/memory
 import canton/system
+import canton_conformance/flow/app
+import canton_conformance/flow/invariants
+import canton_conformance/flow/order
+import canton_conformance/flow/outside
+import canton_conformance/support/random
 import canton_postgres as postgres
-import conformance/flow/app
-import conformance/flow/invariants
-import conformance/flow/order
-import conformance/flow/outside
-import conformance/support/random
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process
