@@ -4,10 +4,11 @@
 # The pre-commit hook formats only STAGED files via `nix fmt` and re-stages
 # the results (stage_fixed: true), so a commit is always formatted; unstaged
 # hunks of a partially-staged file are left untouched. It then builds with
-# warnings as errors and runs the tests, of the core and then of the
-# Postgres package in `postgres/`. The Postgres package's tests run on its
-# test database when one runs (`postgres/scripts/test-db.sh start`), and
-# are skipped otherwise, unless `CANTON_REQUIRE_POSTGRES` is set. The
+# warnings as errors and runs the tests of each package in turn: the core,
+# then the conformance package in `conformance/` (the scenarios on memory),
+# then the Postgres package in `postgres/`. The Postgres package's tests run
+# on its test database when one runs (`postgres/scripts/test-db.sh start`),
+# and are skipped otherwise, unless `CANTON_REQUIRE_POSTGRES` is set. The
 # commands run in order.
 pre-commit:
   piped: true
@@ -21,7 +22,11 @@ pre-commit:
       run: gleam build --warnings-as-errors
     3_test:
       run: gleam test
-    4_postgres_build:
+    4_conformance_build:
+      run: cd conformance && gleam build --warnings-as-errors
+    5_conformance_test:
+      run: cd conformance && gleam test
+    6_postgres_build:
       run: cd postgres && gleam build --warnings-as-errors
-    5_postgres_test:
+    7_postgres_test:
       run: cd postgres && gleam test
