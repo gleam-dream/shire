@@ -1,36 +1,57 @@
 //// Test support: what holds of every workflow run, as checks.
 
 import canton/contract.{type Partition}
-import canton/system.{type Context, type Invariant}
-import canton/workflow.{type Run, Resting}
-import canton_conformance/support/reads
+import canton/storage.{type LoadError}
+import canton/system.{type Armed, type Context, type Invariant, type View}
 import gleam/list
 import gleam/result
 import gleam/string
 
-/// Every run that rests has nothing armed: moving to rest disarms each
-/// deadline the run waited on. Holds of a workflow whose moves arm no
-/// timer of their own.
-pub fn rests_unarmed(
-  ctx: Context(Run(state, signal), command, signal, answer, refusal, origin),
+/// A run as a screen sees it, of one moment: its state, and its timers
+/// armed, in the order of their keys, which are what it waits on. It
+/// rests when nothing is armed.
+pub type Seen(state, signal) {
+  Seen(state: state, armed: List(Armed(signal)))
+}
+
+/// A run as a screen sees it.
+pub fn seen(
+  ctx: Context(state, command, signal, answer, refusal, origin),
+  partition: Partition,
+) -> Result(Seen(state, signal), LoadError) {
+  use read <- result.map(system.read(ctx, partition))
+  Seen(read.state, read.armed)
+}
+
+/// Every run of a context as a screen sees it (`seen`).
+pub fn runs(
+  ctx: Context(state, command, signal, answer, refusal, origin),
+) -> View(List(#(Partition, Seen(state, signal)))) {
+  system.view(of: ctx, by: seen)
+}
+
+/// A run that owes an answer waits: it has a deadline armed, whose firing
+/// or an earlier move will rest it and settle what it owes. A run that
+/// owes with nothing armed has nothing to settle it.
+pub fn owes_only_while_waiting(
+  ctx: Context(state, command, signal, answer, refusal, origin),
 ) -> Invariant {
   system.invariant(
-    named: "a run that rests has nothing armed",
+    named: "a run that owes an answer has a deadline armed",
     over: system.view(of: ctx, by: fn(ctx, partition) {
-      use run <- result.try(reads.state(ctx, partition))
-      use armed <- result.map(reads.armed(ctx, partition))
-      #(run, armed)
+      use read <- result.map(system.read(ctx, partition))
+      #(read.armed, read.owed)
     }),
     check: fn(runs) {
       list.filter_map(runs, fn(one) {
-        let #(partition, #(run, armed)) = one
-        case run.standing, armed {
-          Resting, [_, ..] ->
+        let #(partition, #(armed, owed)) = one
+        case armed, owed {
+          [], [_, ..] ->
             Ok(
               contract.partition_text(partition)
-              <> " rests with "
-              <> string.inspect(armed)
-              <> " armed",
+              <> " owes "
+              <> string.inspect(owed)
+              <> " with nothing armed",
             )
           _, _ -> Error(Nil)
         }
@@ -39,17 +60,18 @@ pub fn rests_unarmed(
   )
 }
 
-/// A run whose state is `final` never changes after: what the rules of a
-/// workflow promise of the states nothing may correct.
+/// A run whose state is `final` never changes after, nor do its timers:
+/// what the rules of a workflow promise of the states nothing may
+/// correct. Over the runs as a screen sees them (`runs`).
 pub fn final_once(
   final: fn(state) -> Bool,
 ) -> fn(
-  List(#(Partition, Run(state, signal))),
-  List(#(Partition, Run(state, signal))),
+  List(#(Partition, Seen(state, signal))),
+  List(#(Partition, Seen(state, signal))),
 ) -> List(String) {
   fn(
-    before: List(#(Partition, Run(state, signal))),
-    after: List(#(Partition, Run(state, signal))),
+    before: List(#(Partition, Seen(state, signal))),
+    after: List(#(Partition, Seen(state, signal))),
   ) {
     list.filter_map(before, fn(one) {
       let #(partition, before) = one
@@ -59,7 +81,7 @@ pub fn final_once(
           Ok(
             contract.partition_text(partition)
             <> " was final as "
-            <> string.inspect(before.state)
+            <> string.inspect(before)
             <> " and then became "
             <> string.inspect(after),
           )

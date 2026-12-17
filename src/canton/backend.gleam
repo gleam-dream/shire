@@ -532,9 +532,9 @@ pub type Session {
     native: Dynamic,
     /// What this partition recorded before under this id.
     recorded: fn(Id) -> Result(Option(Record), Failure),
-    /// This partition's armed timer rows, in the order of their keys, read
-    /// in the turn.
-    armed: fn() -> Result(List(Timer), Failure),
+    /// This partition's timer rows, armed, disarmed or fired, in the
+    /// order of their keys, read in the turn.
+    timers: fn() -> Result(List(Timer), Failure),
     /// The answers this partition owes, in the order owed, read in the
     /// turn.
     owed: fn() -> Result(List(Owing), Failure),
@@ -893,7 +893,7 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 /// A change a turn makes to its partition's timers. A timer row is keyed
 /// by its timer, as its context's codec of timers wrote it when the row
 /// was first armed (the field `signal` holds that key). A turn finds the
-/// rows of a timer by its value, among the armed rows (`Session.armed`),
+/// rows of a timer by its value, among its rows (`Session.timers`),
 /// and names them here by their keys.
 pub type TimerChange {
   /// Arm the timer of the key `signal` to fire at `due`: its next

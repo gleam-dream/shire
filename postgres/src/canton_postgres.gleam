@@ -1038,15 +1038,29 @@ fn in_transaction(
       _ -> Ok(Nil)
     }
   }
+  // The timer rows the statement that reads a record read beside it,
+  // under the lock: the turn's read of them, if it makes one, then makes
+  // no statement of its own.
+  let read = process.new_subject()
   let session =
     Session(
       native: to_dynamic(PostgresTurn(conn, store.schema, partition, True)),
       recorded: fn(id) {
-        recorded_query(store.schema, partition, id)
+        recorded_with_timers(store.schema, partition, id)
         |> pog.execute(conn)
+        |> result.map(fn(returned) {
+          let #(records, timers) = list.unzip(returned.rows)
+          process.send(read, option.values(timers))
+          pog.Returned(..returned, rows: option.values(records) |> list.take(1))
+        })
         |> recorded
       },
-      armed: fn() { armed_rows(conn, store.schema, partition) },
+      timers: fn() {
+        case process.receive(read, 0) {
+          Ok(rows) -> Ok(rows)
+          Error(Nil) -> timer_rows(conn, store.schema, partition)
+        }
+      },
       owed: fn() {
         owed_query(store.schema, Some(partition))
         |> pog.execute(conn)
@@ -1056,7 +1070,9 @@ fn in_transaction(
         |> result.map_error(query_failed)
       },
     )
-  case rescue(fn() { work(session) }) {
+  let done = rescue(fn() { work(session) })
+  forget(read)
+  case done {
     Error(reason) -> Error(Failed(TurnCrashed(reason)))
     Ok(#(Rollback, carried)) -> Error(RolledBack(carried))
     Ok(#(Seen, carried)) -> {
@@ -1564,6 +1580,51 @@ fn recorded_query(
   |> pog.returning(record_decoder(id))
 }
 
+/// The statement that reads what a partition recorded under an id, as
+/// `recorded_query`, and its timer rows, as `timer_rows`: a row for each
+/// timer row, or one if there is none, each with the record, if any.
+fn recorded_with_timers(
+  schema: Schema,
+  partition: Partition,
+  id: Id,
+) -> pog.Query(#(Option(Record), Option(Timer))) {
+  pog.query(
+    "SELECT r.*, t.* FROM (SELECT 1) AS one LEFT JOIN (SELECT id, "
+    <> record_columns
+    <> " FROM "
+    <> table(schema, "canton_records")
+    <> " WHERE partition = $1 AND id = $2) AS r ON true LEFT JOIN (SELECT "
+    <> timer_columns
+    <> " FROM "
+    <> table(schema, "canton_timers")
+    <> " WHERE partition = $1) AS t ON true ORDER BY t.signal",
+  )
+  |> pog.parameter(pog.text(contract.partition_text(partition)))
+  |> pog.parameter(pog.text(contract.id_key(id)))
+  |> pog.returning({
+    use record <- decode.then(present(0, record_decoder(id)))
+    use timer <- decode.map(present(8, timer_decoder_from(8)))
+    #(record, timer)
+  })
+}
+
+/// What `decoder` reads of a row, if the column at `at` is not null.
+fn present(at: Int, decoder: Decoder(a)) -> Decoder(Option(a)) {
+  use there <- decode.then(decode.at([at], decode.optional(decode.dynamic)))
+  case there {
+    None -> decode.success(None)
+    Some(_) -> decode.map(decoder, Some)
+  }
+}
+
+/// Drop what a subject holds: a turn's timer rows read and not taken.
+fn forget(subject: process.Subject(a)) -> Nil {
+  case process.receive(subject, 0) {
+    Ok(_) -> forget(subject)
+    Error(Nil) -> Nil
+  }
+}
+
 /// What `recorded_query` found.
 fn recorded(
   found: Result(pog.Returned(Record), pog.QueryError),
@@ -1726,8 +1787,9 @@ fn asked_key(owing: backend.Owing) -> Option(String) {
   }
 }
 
-/// A partition's armed timer rows, in the order of their keys.
-fn armed_rows(
+/// A partition's timer rows, whatever their status, in the order of their
+/// keys.
+fn timer_rows(
   conn: pog.Connection,
   schema: Schema,
   partition: Partition,
@@ -1737,7 +1799,7 @@ fn armed_rows(
     <> timer_columns
     <> " FROM "
     <> table(schema, "canton_timers")
-    <> " WHERE partition = $1 AND status = 'armed' ORDER BY signal",
+    <> " WHERE partition = $1 ORDER BY signal",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
   |> pog.returning(timer_decoder())

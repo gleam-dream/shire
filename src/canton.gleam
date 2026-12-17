@@ -82,6 +82,12 @@ pub fn effect_data(effect: Effect(timer)) -> effect.Effect(timer) {
   effect.data
 }
 
+/// Internal: an effect from the library's own reading of one.
+@internal
+pub fn effect_of(data: effect.Effect(timer)) -> Effect(timer) {
+  Effect(data)
+}
+
 /// Announce a fact to whoever listens.
 pub fn announce(topic: Topic(fact), fact: fact) -> Effect(timer) {
   Effect(effect.Announce(

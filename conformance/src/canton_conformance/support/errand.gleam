@@ -12,7 +12,7 @@ import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
+  type Answering, type Next, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import gleam/time/duration
@@ -92,17 +92,13 @@ fn errand_fire(
   }
 }
 
-pub fn errand_initial() -> fn(contract.Partition) -> Run(Errand, ErrandTimer) {
-  workflow.resting(fn(_) { Idle })
+pub fn errand_initial() -> fn(contract.Partition) -> Errand {
+  fn(_) { Idle }
 }
 
 /// An errand's answer: where it stands.
 pub fn errand(
-  storage: Storage(
-    Run(Errand, ErrandTimer),
-    ErrandCommand,
-    workflow.Moved(Errand, ErrandTimer),
-  ),
+  storage: Storage(Errand, ErrandCommand, Errand),
 ) -> workflow.Defined(Errand, ErrandCommand, ErrandTimer, Errand, ErrandRefusal) {
   canton.context(
     named: contract.name("errand"),
@@ -112,7 +108,7 @@ pub fn errand(
   |> canton.accepts_answering(
     errands(),
     decide: workflow.deciding(errand_decide),
-    answer: fn(_command, run: Run(Errand, ErrandTimer), _changes) { run.state },
+    answer: fn(_command, state: Errand, _changes) { state },
   )
   |> canton.timers(codec: codecs.term(), fire: workflow.reacting(errand_fire))
 }
@@ -200,17 +196,13 @@ fn trip_fire(
   }
 }
 
-pub fn trip_initial() -> fn(contract.Partition) -> Run(Trip, TripTimer) {
-  workflow.resting(fn(_) { Home })
+pub fn trip_initial() -> fn(contract.Partition) -> Trip {
+  fn(_) { Home }
 }
 
 /// A trip's answer: where it stands.
 pub fn trip(
-  storage: Storage(
-    Run(Trip, TripTimer),
-    TripCommand,
-    workflow.Moved(Trip, TripTimer),
-  ),
+  storage: Storage(Trip, TripCommand, Trip),
 ) -> workflow.Defined(Trip, TripCommand, TripTimer, Trip, TripRefusal) {
   canton.context(
     named: contract.name("trip"),
@@ -220,7 +212,7 @@ pub fn trip(
   |> canton.accepts_answering(
     trips(),
     decide: workflow.deciding(trip_decide),
-    answer: fn(_command, run: Run(Trip, TripTimer), _changes) { run.state },
+    answer: fn(_command, state: Trip, _changes) { state },
   )
   |> canton.hears(
     [canton.on_answer(errands(), fn(_asked, came) { Heard(came) })],

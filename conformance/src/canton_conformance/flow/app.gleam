@@ -9,7 +9,6 @@ import canton/contract
 import canton/memory
 import canton/system.{type Context, type Handle, type Plan, type System}
 import canton/work
-import canton/workflow.{type Run}
 import canton_conformance/flow/credit
 import canton_conformance/flow/invariants.{Scope}
 import canton_conformance/flow/ledger
@@ -35,13 +34,7 @@ import gleam/time/timestamp
 
 pub type Handles {
   Handles(
-    orders: Handle(
-      Run(order.State, order.Timer),
-      order.Command,
-      order.Timer,
-      Nil,
-      order.Refusal,
-    ),
+    orders: Handle(order.State, order.Command, order.Timer, Nil, order.Refusal),
     numbers: Handle(
       numbers.State,
       numbers.Command,
@@ -65,7 +58,7 @@ pub type Handles {
     ),
     ledger: Handle(ledger.State, ledger.Command, canton.NoTimer, Nil, Nil),
     notifier: Handle(
-      Run(notifier.State, notifier.Timer),
+      notifier.State,
       notifier.Command,
       notifier.Timer,
       Nil,
@@ -121,7 +114,7 @@ pub type App {
       Origin,
     ),
     notifier: Context(
-      Run(notifier.State, notifier.Timer),
+      notifier.State,
       notifier.Command,
       notifier.Timer,
       Nil,
@@ -488,8 +481,8 @@ pub fn wait(app: App, by: Duration) -> Int {
 
 /// Where order `id` stands.
 pub fn order(app: App, id: String) -> order.State {
-  let assert Ok(run) = reads.state(app.orders, contract.partition(id))
-  run.state
+  let assert Ok(state) = reads.state(app.orders, contract.partition(id))
+  state
 }
 
 pub fn credit_of(app: App, customer: String) -> credit.State {
@@ -519,8 +512,8 @@ pub fn points_of(app: App, customer: String) -> Int {
 }
 
 pub fn notice_of(app: App, id: String) -> notifier.State {
-  let assert Ok(run) = reads.state(app.notifier, contract.partition(id))
-  run.state
+  let assert Ok(state) = reads.state(app.notifier, contract.partition(id))
+  state
 }
 
 /// The invariants' scope: every partition of the flow's contexts.

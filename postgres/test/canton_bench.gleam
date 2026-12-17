@@ -10,6 +10,7 @@ import canton.{Accept, Applied, Reaction}
 import canton/contract.{Codec, DecodeError}
 import canton/storage
 import canton/system
+import canton/workflow
 import canton_conformance/support/clerk
 import canton_conformance/support/codecs
 import canton_conformance/support/desk
@@ -32,6 +33,7 @@ pub fn main() -> Nil {
   let assert Ok(_) = rig.database()
   let pool = rig.pool(user: "canton", size: 10)
   round_trips(pool)
+  workflow_trips(pool)
   call_trips(pool)
   owed_trips(pool)
   list.each([#(1, 10), #(50, 10), #(50, 50)], fn(shape) {
@@ -84,6 +86,126 @@ fn round_trips(pool) -> Nil {
     "round trips per turn that arms a timer: "
     <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
   )
+}
+
+/// Round trips per workflow turn, counted by a proxy in front of a pool of
+/// one, each kind on a run that waits on one deadline an hour away: a
+/// change of state on the same deadline (`Keep` in a new state), the same
+/// wait declared again in the same state, the deadline moved, a rest and
+/// a wait again, and a firing that declares its wait again.
+fn workflow_trips(pool) -> Nil {
+  let schema = rig.fresh_schema("bench")
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let #(port, proxy) = proxy_start(rig.port())
+  let through = rig.pool_on(port, user: "canton", size: 1)
+  let #(started, runs) = waiter(through, schema)
+  let run = fn(i) { "w" <> int.to_string(i) }
+  let to = fn(id, i, move) {
+    case system.send(runs, contract.id(id), origin.a_test(), #(run(i), move)) {
+      Applied(Nil) | canton.Owed -> Nil
+      other -> panic as { "the bench's turn answered " <> string.inspect(other) }
+    }
+  }
+  list.each(numbers(100), fn(i) { to("first " <> run(i), i, "open") })
+  let measure = fn(label, move) {
+    let before = proxy_sent(proxy)
+    list.each(numbers(100), fn(i) { to(move <> " " <> run(i), i, move) })
+    io.println(
+      "round trips per workflow turn, "
+      <> label
+      <> ": "
+      <> float.to_string(int.to_float(proxy_sent(proxy) - before) /. 100.0),
+    )
+  }
+  measure("change of state, same deadline", "touch")
+  measure("the same wait again", "poke")
+  measure("deadline moved", "postpone")
+  measure("rest", "rest")
+  measure("wait again", "open")
+  // Due at once: the clock stands at the epoch, the deadline before it.
+  list.each(numbers(100), fn(i) { to("past " <> run(i), i, "past") })
+  let assert Ok(due) = system.pending(started, at_most: 1000)
+  let before = proxy_sent(proxy)
+  list.each(due, fn(work) {
+    let assert system.Settled = system.perform(started, work)
+  })
+  io.println(
+    "round trips per workflow firing that declares its wait again: "
+    <> float.to_string(
+      int.to_float(proxy_sent(proxy) - before) /. int.to_float(list.length(due)),
+    ),
+  )
+}
+
+/// A workflow of runs that each wait on one deadline, moved by commands
+/// `#(run, move)`.
+fn waiter(pool, schema) {
+  let assert Ok(backend) =
+    postgres.backend(
+      [postgres.store(contract.name("waiter"), pool, schema)],
+      fn() { timestamp.from_unix_seconds(0) },
+    )
+  let inbox =
+    contract.inbox(
+      of: contract.name("waiter"),
+      commands: codecs.term(),
+      key: fn(command: #(String, String)) { contract.partition(command.0) },
+    )
+  let hour = fn(at, n) { timestamp.add(at, duration.hours(n)) }
+  let decide = fn(state: Int, at, command: #(String, String)) {
+    Ok(
+      workflow.AnswerNow(case command.1 {
+        "open" ->
+          workflow.Wait(
+            state,
+            until: workflow.deadline(at: hour(at, 1), fires: Nil),
+            effects: [],
+          )
+        "touch" -> workflow.Keep(state + 1, [])
+        "poke" ->
+          workflow.Wait(
+            state,
+            until: workflow.deadline(at: hour(at, 1), fires: Nil),
+            effects: [],
+          )
+        "postpone" ->
+          workflow.Wait(
+            state,
+            until: workflow.deadline(at: hour(at, 2), fires: Nil),
+            effects: [],
+          )
+        "past" ->
+          workflow.Wait(
+            state,
+            until: workflow.deadline(at: hour(at, -1), fires: Nil),
+            effects: [],
+          )
+        _ -> workflow.Rest(state, [])
+      }),
+    )
+  }
+  let fire = fn(state: Int, at, _timer: Nil) {
+    Ok(
+      workflow.Wait(
+        state,
+        until: workflow.deadline(at: hour(at, -1), fires: Nil),
+        effects: [],
+      ),
+    )
+  }
+  let definition =
+    canton.context(
+      named: contract.name("waiter"),
+      storage: storage.document(codec: codecs.term(), initial: fn(_) { 0 }),
+      evolve: workflow.evolve,
+    )
+    |> canton.accepts(inbox, decide: workflow.deciding(decide))
+    |> canton.timers(codec: codecs.term(), fire: workflow.reacting(fire))
+  let #(plan, handle) =
+    system.plan(origins: origin.codec()) |> system.add(definition)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(runs) = system.get(started, handle)
+  #(started, runs)
 }
 
 /// Round trips per outside call performed, counted by a proxy in front of

@@ -13,7 +13,6 @@ import canton/contract
 import canton/memory
 import canton/system.{type Context, type System}
 import canton/work.{Fire}
-import canton/workflow.{type Run, Resting, Run, Waiting}
 import canton_conformance/rig.{type Rig}
 import canton_conformance/scenario
 import canton_conformance/support/attempt.{
@@ -25,6 +24,7 @@ import canton_conformance/support/errand.{
   type Trip, type TripCommand, type TripRefusal, type TripTimer, Away, Back,
   Begin, Done, DoneLate, Finish, Go, Lapsed, Working,
 }
+import canton_conformance/support/flows.{type Seen, Seen}
 import canton_conformance/support/listing
 import canton_conformance/support/origin.{type Origin}
 import gleam/list
@@ -53,21 +53,14 @@ type World {
     system: System(Origin),
     clock: memory.Clock,
     errand: Context(
-      Run(Errand, ErrandTimer),
+      Errand,
       ErrandCommand,
       ErrandTimer,
       Errand,
       ErrandRefusal,
       Origin,
     ),
-    trip: Context(
-      Run(Trip, TripTimer),
-      TripCommand,
-      TripTimer,
-      Trip,
-      TripRefusal,
-      Origin,
-    ),
+    trip: Context(Trip, TripCommand, TripTimer, Trip, TripRefusal, Origin),
   )
 }
 
@@ -99,7 +92,7 @@ fn go(world: World, minutes: Int) {
 
 fn trip_state(world: World) -> Trip {
   let assert Ok(read) = system.read(world.trip, contract.partition("t"))
-  read.state.state
+  read.state
 }
 
 fn clean(world: World) -> Nil {
@@ -164,7 +157,7 @@ fn a_late_finish_after_the_errand_rested_answers_the_trip_nothing_more(
   assert listing.settle(world.system) == 0
   assert trip_state(world) == Back(Lapsed)
   let assert Ok(read) = system.read(world.errand, contract.partition("e"))
-  assert read.state.state == DoneLate
+  assert read.state == DoneLate
   clean(world)
 }
 
@@ -173,7 +166,7 @@ fn an_errand_waiting_owes_its_asker(rig: Rig) {
   assert go(world, 10) == Owed
   assert listing.settle(world.system) == 1
   let assert Ok(read) = system.read(world.errand, contract.partition("e"))
-  assert read.state.state == Working
+  assert read.state == Working
   // Both owe: the errand the trip's ask, the trip its direct caller.
   let assert Ok(owed) = system.owed(world.system)
   assert list.map(owed, fn(one) { #(one.context, one.asked == None) })
@@ -192,7 +185,7 @@ type Attempts {
     system: System(Origin),
     clock: memory.Clock,
     attempt: Context(
-      Run(Attempt, AttemptTimer),
+      Attempt,
       AttemptCommand,
       AttemptTimer,
       Attempt,
@@ -225,9 +218,9 @@ fn to_attempt(world: Attempts, id: String, command: AttemptCommand) {
   system.send(world.attempt, contract.id(id), origin.a_test(), command)
 }
 
-fn attempt_run(world: Attempts) -> Run(Attempt, AttemptTimer) {
-  let assert Ok(read) = system.read(world.attempt, contract.partition("a"))
-  read.state
+fn attempt_run(world: Attempts) -> Seen(Attempt, AttemptTimer) {
+  let assert Ok(run) = flows.seen(world.attempt, contract.partition("a"))
+  run
 }
 
 /// The window's timer as armed, with how many times it was armed.
@@ -260,9 +253,10 @@ fn a_waiting_run_answers_a_command_now_and_keeps_its_deadline(rig: Rig) {
   memory.set(world.clock, to: minute(9))
   assert to_attempt(world, "g1", Guess("a", "0000"))
     == Applied(Pending(until: minute(10), left: 2))
-  let assert Run(Pending(until: _, left: 2), Waiting(until:)) =
-    attempt_run(world)
-  assert until == workflow.deadline(at: minute(10), fires: Window)
+  assert attempt_run(world)
+    == Seen(Pending(until: minute(10), left: 2), [
+      system.Armed(Window, minute(10)),
+    ])
   // Not armed again: the timer is the one the start armed.
   assert window(world) == [#(Window, minute(10), 1)]
   // The start is still owed, and only the start.
@@ -278,7 +272,7 @@ fn a_waiting_run_answers_a_command_now_and_keeps_its_deadline(rig: Rig) {
   memory.set(world.clock, to: minute(10))
   let assert [Fire(_) as fired] = listing.pending(world.system)
   assert listing.perform(world.system, fired) == system.Settled
-  assert attempt_run(world) == Run(Expired, Resting)
+  assert attempt_run(world) == Seen(Expired, [])
   // The rest settled the start; the code answered now answers as it did.
   assert to_attempt(world, "s", Start("a", 10, 3)) == Applied(Expired)
   assert to_attempt(world, "g1", Guess("a", "0000"))
@@ -286,7 +280,7 @@ fn a_waiting_run_answers_a_command_now_and_keeps_its_deadline(rig: Rig) {
   assert owed_ids(world) == []
   let assert Ok(report) =
     system.reconcile(world.system, duration.minutes(1), [
-      workflow.awake(of: world.attempt),
+      flows.owes_only_while_waiting(world.attempt),
     ])
   assert report.violations == []
   assert report.owed == []
@@ -318,7 +312,7 @@ fn a_rest_settles_what_was_owed_and_not_what_was_answered_now(rig: Rig) {
   assert listing.pending(world.system) == []
   let assert Ok(report) =
     system.reconcile(world.system, duration.minutes(1), [
-      workflow.awake(of: world.attempt),
+      flows.owes_only_while_waiting(world.attempt),
     ])
   assert report.violations == []
   assert report.owed == []

@@ -50,8 +50,10 @@ import canton_conformance/timer
 import canton_conformance/turn
 import canton_conformance/upgrade
 import canton_conformance/workflow_answer
+import canton_conformance/workflow_model
 import canton_conformance/workflow_rest
 import canton_conformance/workflow_system
+import canton_conformance/workflow_timers
 import gleam/list
 
 /// Every scenario, module by module.
@@ -92,8 +94,10 @@ pub fn scenarios() -> List(Scenario) {
     turn.scenarios(),
     upgrade.scenarios(),
     workflow_answer.scenarios(),
+    workflow_model.scenarios(),
     workflow_rest.scenarios(),
     workflow_system.scenarios(),
+    workflow_timers.scenarios(),
   ])
 }
 

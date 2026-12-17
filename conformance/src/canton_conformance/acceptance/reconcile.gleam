@@ -127,7 +127,8 @@ fn a_second_authorization_outside_is_caught(rig: Rig) {
   )
 }
 
-/// A run that waits with its deadline disarmed behind the rules' back.
+/// A run that owes an answer with its deadline disarmed behind the rules'
+/// back: with nothing armed it rests, and nothing answers what it owes.
 fn an_order_waiting_with_no_deadline_is_caught(rig: Rig) {
   let s = app.new(rig)
   assert app.set_limit(s, "cu", 500) == Applied(Nil)
@@ -137,8 +138,8 @@ fn an_order_waiting_with_no_deadline_is_caught(rig: Rig) {
   app.inject(s, order.name(), "i1", "lost", [], [backend.Disarm(late)])
   assert list.any(broken(s, duration.minutes(1)), fn(violation) {
     case violation {
-      system.Broken("a run that waits has a deadline armed", detail) ->
-        string.starts_with(detail, "i1 waits on")
+      system.Broken("a run that owes an answer has a deadline armed", detail) ->
+        string.starts_with(detail, "i1 owes")
       _ -> False
     }
   })

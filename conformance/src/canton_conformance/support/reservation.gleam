@@ -11,7 +11,7 @@ import canton
 import canton/contract.{type Inbox, type Reply}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
+  type Answering, type Next, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import canton_conformance/support/holds
@@ -116,12 +116,12 @@ pub fn fire(
   })
 }
 
-pub fn initial() -> fn(contract.Partition) -> Run(State, Timer) {
-  workflow.resting(fn(_) { New })
+pub fn initial() -> fn(contract.Partition) -> State {
+  fn(_) { New }
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+  storage: Storage(State, Command, State),
 ) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
   canton.context(
     named: contract.name("reservation"),

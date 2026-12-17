@@ -182,7 +182,7 @@ pub fn fire(
 ) -> Run {
   let guard = backend.Firing(timer:, now: backend.now())
   turned(backend, rules.name, timer.partition, id, guard, fn(session, now) {
-    case session.armed() {
+    case session.timers() {
       Error(_) -> #(Rollback, unwritten(Unavailable))
       Ok(rows) ->
         case list.partition(rows, fn(row) { row.signal == timer.signal }) {
@@ -190,8 +190,8 @@ pub fn fire(
             Rollback,
             NotTaken(work.TooDeep(row.chain.depth)),
           )
-          // The instance is spent first: the others are what stays
-          // armed for the timer's own turn.
+          // The instance is spent first: for the timer's own turn its row
+          // is fired, and the others stand as they are.
           #([row], others) ->
             fire_armed(
               backend,
@@ -240,7 +240,7 @@ fn fire_armed(
           fn(state, now) { rules.fire(state, now, fired) },
           row.chain,
           now,
-          fn() { Ok(others) },
+          fn() { Ok([backend.Timer(..row, status: backend.Fired), ..others]) },
         )
       // A firing that commits spends its instance in the same commit,
       // first, so that the timer it arms again is a new instance.
@@ -450,7 +450,7 @@ pub fn react(
       taking,
       chain,
       now,
-      session.armed,
+      session.timers,
     )
   })
   |> ran
@@ -637,7 +637,7 @@ fn reacted(
   taking: Taking(state, command, timer, answer),
   chain: Chain,
   now: Timestamp,
-  armed: fn() -> Result(List(Timer), Failure),
+  timers: fn() -> Result(List(Timer), Failure),
 ) -> #(Ending, Verdict) {
   case session.recorded(id) {
     Error(_) -> #(Rollback, unwritten(Unavailable))
@@ -666,7 +666,7 @@ fn reacted(
             applied(
               rules,
               directory,
-              backend.Session(..session, armed:),
+              backend.Session(..session, timers:),
               turn,
               partition,
               id,
@@ -722,7 +722,7 @@ fn applied(
   settling: Settling(state, command, answer),
   own: Option(#(Owing, command)),
 ) -> Result(Written(answer), NotWritten) {
-  use armed <- result.try(armed_timers(rules, effects, session.armed))
+  use #(effects, armed) <- result.try(timed(rules, effects, session.timers))
   use #(lines, timers) <- result.try(effects_written(
     rules,
     directory,
@@ -920,6 +920,8 @@ fn effects_written(
         }
       // Settled after the save (`applied`): no line of its own.
       effect.Settle(..) | effect.SettleAll -> Ok(written)
+      // Made into its timers' changes before (`timed`).
+      effect.Stand(..) -> Ok(written)
       // A timer is every armed row whose key reads as an equal value: the
       // rows an earlier format wrote are disarmed, and the timer is armed
       // or disarmed as written today.
@@ -971,33 +973,115 @@ fn timer_keys(
   }
 }
 
-/// The partition's armed timers, by key, each read with today's codec:
-/// read only when the effects arm or disarm a timer. A row the codec
-/// cannot read may be a timer the effects name, so the turn writes
+/// The effects as the turn writes them, and the partition's timer rows
+/// they need, by key, each read with today's codec: read only when the
+/// effects arm or disarm a timer, or say where a workflow stands. A row the
+/// codec cannot read may be a timer the effects name, so the turn writes
 /// nothing.
-fn armed_timers(
+///
+/// Where a workflow stands (`effect.Stand`) becomes the disarming and the
+/// arming that leave the partition's timers as it says, read against its
+/// rows: a deadline is its timer's row at its instant, so one declared at
+/// the instant its row holds, armed or fired, is no change, and one that
+/// fired is never armed again by being declared again; a timer not
+/// declared is disarmed, armed or fired, and forgotten. A move that leaves
+/// nothing of the partition armed rests, and settles every answer it owes,
+/// after everything else.
+fn timed(
   rules: Rules(state, command, timer, answer, refusal),
   effects: List(Effect(timer)),
-  armed: fn() -> Result(List(Timer), Failure),
-) -> Result(List(#(String, timer)), NotWritten) {
-  let timed =
+  timers: fn() -> Result(List(Timer), Failure),
+) -> Result(#(List(Effect(timer)), List(#(String, timer))), NotWritten) {
+  let stands =
     list.any(effects, fn(effect) {
+      case effect {
+        effect.Stand(..) -> True
+        _ -> False
+      }
+    })
+  let timed =
+    stands
+    || list.any(effects, fn(effect) {
       case effect {
         effect.Arm(..) | effect.Disarm(..) -> True
         _ -> False
       }
     })
-  use <- bool.guard(!timed, Ok([]))
-  case armed() {
-    Error(_) -> Error(Unavailable)
-    Ok(rows) ->
-      list.try_map(rows, fn(row) {
-        case rescue(fn() { rules.timers.decode(row.signal) }) {
-          Ok(Ok(timer)) -> Ok(#(row.signal, timer))
-          Ok(Error(error)) -> Error(Undecodable(error.reason))
-          Error(reason) -> Error(Crashed(reason))
+  use <- bool.guard(!timed, Ok(#(effects, [])))
+  use rows <- result.try(timers() |> result.replace_error(Unavailable))
+  // Armed rows always; the fired ones, which remember a spent deadline,
+  // only where a workflow stands.
+  use read <- result.map(
+    list.filter(rows, fn(row) {
+      row.status == backend.Armed || stands && row.status == backend.Fired
+    })
+    |> list.try_map(fn(row) {
+      case rescue(fn() { rules.timers.decode(row.signal) }) {
+        Ok(Ok(timer)) -> Ok(#(row, timer))
+        Ok(Error(error)) -> Error(Undecodable(error.reason))
+        Error(reason) -> Error(Crashed(reason))
+      }
+    }),
+  )
+  let #(effects, rests) =
+    list.fold(effects, #([], False), fn(acc, effect) {
+      case effect {
+        effect.Stand(standing) -> {
+          let #(changes, armed) = stood(standing, read)
+          #(list.append(list.reverse(changes), acc.0), !armed)
         }
-      })
+        other -> #([other, ..acc.0], acc.1)
+      }
+    })
+  let effects = case rests {
+    True -> [effect.SettleAll, ..effects]
+    False -> effects
+  }
+  #(
+    list.reverse(effects),
+    list.map(read, fn(one) { #({ one.0 }.signal, one.1) }),
+  )
+}
+
+/// The disarming and arming that leave the partition's timers, as `read`,
+/// where a workflow stands, and whether anything of it is armed after
+/// them.
+fn stood(
+  standing: effect.Standing(timer),
+  read: List(#(Timer, timer)),
+) -> #(List(Effect(timer)), Bool) {
+  // The instant a timer's row holds, and whether it is armed there (or
+  // fired); an armed row of the value first.
+  let held = fn(timer) {
+    let rows = list.filter(read, fn(one) { one.1 == timer })
+    case list.find(rows, fn(one) { { one.0 }.status == backend.Armed }), rows {
+      Ok(#(row, _)), _ -> Ok(#(row.due, True))
+      Error(Nil), [#(row, _), ..] -> Ok(#(row.due, False))
+      Error(Nil), [] -> Error(Nil)
+    }
+  }
+  let held_timers = list.unique(list.map(read, fn(one) { one.1 }))
+  case standing {
+    effect.Keeps -> #(
+      [],
+      list.any(read, fn(one) { { one.0 }.status == backend.Armed }),
+    )
+    effect.Rests -> #(list.map(held_timers, effect.Disarm), False)
+    effect.WaitsOn(deadlines) -> {
+      let left =
+        list.filter(held_timers, fn(timer) {
+          !list.any(deadlines, fn(one) { one.0 == timer })
+        })
+        |> list.map(effect.Disarm)
+      let entered =
+        list.filter(deadlines, fn(one) {
+          result.map(held(one.0), fn(held) { held.0 }) != Ok(one.1)
+        })
+        |> list.map(fn(one) { effect.Arm(at: one.1, timer: one.0) })
+      let armed =
+        list.any(deadlines, fn(one) { held(one.0) != Ok(#(one.1, False)) })
+      #(list.append(left, entered), armed)
+    }
   }
 }
 

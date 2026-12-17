@@ -312,7 +312,7 @@ fn turn(
             None,
           )),
           recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
-          armed: fn() { ask(keeper, ArmedRows(key, _)) },
+          timers: fn() { ask(keeper, TimerRows(key, _)) },
           owed: fn() {
             ask(keeper, Get(key, _))
             |> result.map(fn(kept) {
@@ -478,7 +478,7 @@ type Message {
     edges: List(#(Name, String, Mark)),
     reply: Subject(List(#(Name, String, Mark))),
   )
-  ArmedRows(key: Key, reply: Subject(List(Timer)))
+  TimerRows(key: Key, reply: Subject(List(Timer)))
   SurveyOf(
     reader: Name,
     sources: List(Name),
@@ -757,11 +757,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(State(..state, edges: kept))
     }
-    ArmedRows(key, reply) -> {
+    TimerRows(key, reply) -> {
       process.send(
         reply,
         dict.values(kept(state, key).timers)
-          |> list.filter(fn(timer) { timer.status == Armed })
           |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
       )
       actor.continue(state)

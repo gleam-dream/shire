@@ -25,4 +25,17 @@ pub type Effect(timer) {
   Settle(of: Name, partition: Partition, body: String)
   /// Answer every answer the turn's partition owes.
   SettleAll
+  /// Leave the partition's timers as a workflow's move says
+  /// (`canton/workflow`), read against its timer rows in the turn.
+  Stand(standing: Standing(timer))
+}
+
+/// Where a workflow's move leaves its partition's timers.
+pub type Standing(timer) {
+  /// Waiting on these deadlines, one per timer: each instant and its timer.
+  WaitsOn(deadlines: List(#(timer, Timestamp)))
+  /// Resting: nothing armed.
+  Rests
+  /// As the timers stand.
+  Keeps
 }

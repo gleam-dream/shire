@@ -10,7 +10,7 @@ import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
+  type Answering, type Next, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import gleam/order
@@ -100,17 +100,13 @@ fn fire(
   }
 }
 
-pub fn initial() -> fn(contract.Partition) -> Run(Attempt, AttemptTimer) {
-  workflow.resting(fn(_) { Idle })
+pub fn initial() -> fn(contract.Partition) -> Attempt {
+  fn(_) { Idle }
 }
 
 /// An attempt's answer: where it stands.
 pub fn attempt(
-  storage: Storage(
-    Run(Attempt, AttemptTimer),
-    AttemptCommand,
-    workflow.Moved(Attempt, AttemptTimer),
-  ),
+  storage: Storage(Attempt, AttemptCommand, Attempt),
 ) -> workflow.Defined(
   Attempt,
   AttemptCommand,
@@ -126,9 +122,7 @@ pub fn attempt(
   |> canton.accepts_answering(
     attempts(),
     decide: workflow.deciding(decide),
-    answer: fn(_command, run: Run(Attempt, AttemptTimer), _changes) {
-      run.state
-    },
+    answer: fn(_command, state: Attempt, _changes) { state },
   )
   |> canton.timers(codec: codecs.term(), fire: workflow.reacting(fire))
 }

@@ -7,10 +7,9 @@ import canton/memory
 import canton/simulation.{type Scenario}
 import canton/simulation_test
 import canton/system
-import canton/workflow.{Resting}
 import canton_conformance/support/checkout
+import canton_conformance/support/flows
 import canton_conformance/support/origin.{type Origin}
-import canton_conformance/support/reads
 import gleam/erlang/process
 import gleam/list
 import gleam/string
@@ -73,11 +72,11 @@ fn never_paid(backend: Backend) -> Scenario(Origin) {
     scenario,
     system.invariant(
       named: "no order is ever paid",
-      over: system.view(of: out, by: reads.state),
+      over: flows.runs(out),
       check: fn(runs) {
         list.filter_map(runs, fn(one) {
           case one.1 {
-            workflow.Run(checkout.Paid(_), Resting) -> Ok("paid")
+            flows.Seen(checkout.Paid(_), []) -> Ok("paid")
             _ -> Error(Nil)
           }
         })

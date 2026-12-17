@@ -955,7 +955,7 @@ pub type Next(state, timer) {
   Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
   /// Rest in `state`: want nothing, with nothing armed.
   Rest(state: state, effects: List(Effect(timer)))
-  /// Keep in `state` the standing the run has: the same deadlines, or rest.
+  /// Keep in `state` the timers the run has armed, as they stand.
   Keep(state: state, effects: List(Effect(timer)))
 }
 /// What a decision moves a run to, and when its command is answered.
@@ -973,35 +973,30 @@ pub fn deadline(at: Timestamp, fires: timer) -> Deadlines(timer)
 pub fn also(deadlines: Deadlines(timer), at: Timestamp, fires: timer) -> Deadlines(timer)
 pub fn deadlines(of: Deadlines(timer)) -> List(Deadline(timer))
 
-pub type Run(state, timer) { Run(state: state, standing: Standing(timer)) }
-pub type Standing(timer) { Waiting(until: Deadlines(timer))  Resting }
-pub type Moved(state, timer) { MovedToWait(state: state, until: Deadlines(timer))  MovedToRest(state: state) }
-/// A workflow's definition, on the context builder.
+/// A workflow's definition, on the context builder: its states are also
+/// its changes.
 pub type Defined(state, command, timer, answer, refusal) =
-  canton.Defined(Run(state, timer), Moved(state, timer), command, timer, answer, refusal)
+  canton.Defined(state, state, command, timer, answer, refusal)
 
-/// A run as its storage starts it: the state `initial` names for the
-/// partition, resting.
-pub fn resting(initial: fn(Partition) -> state) -> fn(Partition) -> Run(state, timer)
-/// The builder's `evolve` of a workflow.
-pub fn evolve(run: Run(state, timer), moved: Moved(state, timer)) -> Run(state, timer)
+/// The builder's `evolve` of a workflow: the state it moved to.
+pub fn evolve(state: state, moved: state) -> state
 /// Lift a workflow's rule for commands to the builder's `decide`.
 pub fn deciding(decide: fn(state, Timestamp, command) -> Result(Answering(state, timer), refusal))
-  -> fn(Run(state, timer), Timestamp, command) -> Decision(Moved(state, timer), timer, refusal)
+  -> fn(state, Timestamp, command) -> Decision(state, timer, refusal)
 /// Lift a workflow's rule for what it hears, or for its timers, to the
 /// builder's `react` or `fire`.
 pub fn reacting(react: fn(state, Timestamp, input) -> Result(Next(state, timer), String))
-  -> fn(Run(state, timer), Timestamp, input) -> Reaction(Moved(state, timer), timer)
-pub fn run_codec(state: Codec(state), timer: Codec(timer)) -> Codec(Run(state, timer))
-/// The reconciliation's check that every waiting run has a deadline armed.
-pub fn awake(of: Context(Run(state, timer), c, timer, a, r, o)) -> Invariant
+  -> fn(state, Timestamp, input) -> Reaction(state, timer)
+/// The codec of a workflow's state that also reads a run an earlier
+/// version stored, its state beside its deadlines, as its state alone.
+pub fn reading(state: Codec(state)) -> Codec(state)
 ```
 
 ```gleam
 canton.context(
   named:,
-  storage: storage.document(codec: workflow.run_codec(states(), timers()),
-    initial: workflow.resting(fn(_partition) { New })),
+  storage: storage.document(codec: workflow.reading(states()),
+    initial: fn(_partition) { New }),
   evolve: workflow.evolve,
 )
 |> canton.accepts(inbox, decide: workflow.deciding(decide))
@@ -1016,38 +1011,32 @@ canton.context(
   for a person with the reason (`Error(because)`, lifted to `SetAside`),
   moving nothing. Each sees every input in every state: a run that rests
   still hears a late answer, and may correct its record or go back to a
-  wait. There is no end and no frozen state. The storage of a workflow's
-  context starts each run `resting`.
-- **Its deadlines are its timers.** A deadline fires a value of the
-  context's timer type, the one `timers` declared with its codec; the
-  run's record names its deadlines with the same codec (`run_codec`).
+  wait. There is no end and no frozen state. A run's stored state is its
+  own state, nothing else.
+- **Its deadlines are its timers, and only there.** A deadline fires a
+  value of the context's timer type, the one `timers` declared with its
+  codec; it is the partition's timer row of that value, at its instant.
+  The run's record holds no copy of them: the `armed` of `system.read`
+  is what a screen shows the run waits on.
 - A run **waits** or **rests**. A wait names a non-empty set of deadlines,
   each an instant and the timer it fires; a wait without a deadline
   cannot be built. One timer is one deadline: naming a timer again in a
-  set replaces its instant. A run that rests has nothing armed.
-- A run records its deadlines (`Waiting(until:)`), so a screen shows them
-  from the run alone, and the `armed` of `system.read`, of the same
-  moment, says which of them are still to fire.
-- **The library keeps the difference.** After a move's own effects, in
-  their order, it disarms each timer the run no longer waits on, then
-  arms each deadline that is new or whose instant changed. A deadline
-  declared again unchanged moves nothing: a change of state never moves a
-  deadline. A deadline whose timer the move's own effects arm or disarm
-  is armed again after them, at its instant, so the run's timers end as
-  the run says.
-- Every move names the state it leaves the run in, and its constructor
-  the standing: `Wait` on these deadlines, `Rest`, or `Keep` the standing
-  as it stood. A `Keep` on a run that waits is the same wait declared
-  again unchanged in its new state, and on a run that rests a rest; it
-  records the move as either (`MovedToWait` with the same deadlines, or
-  `MovedToRest`), so nothing new is stored. A move that leaves state and
-  standing as they were, a `Keep` in the run's own state among them,
-  writes no change and arms nothing.
-- **A deadline fires once.** A deadline that fired is spent. Declared
-  again unchanged, it is not armed again, so it can never fire in a loop;
-  a run that waits with every deadline spent has nothing armed, and
-  `awake`, given to the reconciliation, reports it. To wait again on the
-  same timer, a run names a new instant.
+  set replaces its instant. A run rests exactly when nothing of it is
+  armed. An instant is kept to the microsecond, as a store keeps it.
+- **The library keeps the difference, from the rows.** A move's turn
+  reads the partition's timer rows, armed and fired, and leaves them as
+  the move says. A `Wait` disarms each timer it does not name (forgetting
+  it, fired or not), and arms each deadline whose row holds another
+  instant or none; a deadline whose row holds its instant, armed or
+  fired, moves nothing. A `Rest` disarms them all. A `Keep` changes
+  nothing. The move's own effects never touch its timers: an arming or
+  disarming among them is dropped, so the timers end as the move says.
+- **A deadline fires once.** A deadline that fired is spent: its row
+  keeps its instant, fired. Declared again unchanged, by the firing's own
+  turn or a later one, by a `Wait` or a `Keep`, it is not armed again, so
+  it can never fire in a loop. To wait again on the same timer, a run
+  names a new instant, or drops the timer in one move and names it in a
+  later one.
 - An earlier instance of a deadline never reaches `fire`: a moved or
   dropped deadline is disarmed or armed anew in the move's own commit, and
   a timer fires only if its instance is still the armed one.
@@ -1057,28 +1046,24 @@ canton.context(
   with. A timer is only a wake-up.
 - **The rules say when each command is answered.** A command answered
   now (`AnswerNow`) is answered in its turn (`Accept`) wherever the run
-  then stands: a run that waits answers it and keeps waiting, its
-  deadlines kept by difference as for any move, so a wait declared again
-  unchanged leaves its deadlines untouched. A command answered at rest
-  (`AnswerAtRest`) is answered in its turn if the run then rests, and is
-  owed (`Owe`) until the run next rests if it waits. The answering
-  changes nothing else: the move, its changes and its effects are the
-  same either way, and every combination means something (a rest
-  answered now is answered as one answered at rest). Every move that
-  takes a waiting run to a rest, by `decide`, `react` or `fire`, settles
-  every answer the partition owes (`settle_all`), after the move's own
-  effects. Each answer, given now or settled, is the context's `answer`
-  of the command asked, the run after the move that answers it and the
-  move's changes. An answer given in its turn is never owed, so a later
-  rest never settles it again, nor disturbs what was owed before it; the
-  same id sent again answers it from its record. There is no notion of
-  the command that started a run: the ask that took a resting run to a
-  wait and an ask answered at rest that a waiting run accepted later are
-  both answered at its next rest; a refused command is answered in its
-  turn, as anywhere; a tell owes nobody. A run that rests and is moved
-  back to a wait by something heard late owes nothing for it. The
-  workflow never names what it owes, and `Next` and `Run` say nothing of
-  it.
+  then stands. A command answered at rest (`AnswerAtRest`) is owed
+  (`Owe`) until the run next rests, which may be its own turn. The
+  answering changes nothing else: the move, its changes and its effects
+  are the same either way. Every move after which nothing of the run is
+  armed, by `decide`, `react` or `fire`, settles every answer the
+  partition owes (`settle_all`), after the move's own effects: the
+  firing of the last deadline that keeps its timers rests, and settles.
+  Each answer, given now or settled, is the context's `answer` of the
+  command asked, the run after the move that answers it and the move's
+  changes. An answer given in its turn is never owed, so a later rest
+  never settles it again, nor disturbs what was owed before it; the same
+  id sent again answers it from its record. There is no notion of the
+  command that started a run: the ask that took a resting run to a wait
+  and an ask answered at rest that a waiting run accepted later are both
+  answered at its next rest; a refused command is answered in its turn,
+  as anywhere; a tell owes nobody. A run that rests and is moved back to
+  a wait by something heard late owes nothing for it. The workflow never
+  names what it owes, and `Next` says nothing of it.
 
 ## 7. Backends and testing
 
@@ -1206,7 +1191,7 @@ canton.context(
   process per partition.
 - What the core does not own. The core has no codec combinators: a
   `Codec` is a pair of functions, and the library gives codecs only for
-  its own types (`workflow.run_codec`, `contract.nothing`). Codec helpers
+  its own types (`workflow.reading`, `contract.nothing`). Codec helpers
   over a JSON library, decision points and job-queue integration are
   companion packages, shaped by a first real use, not by the core.
 

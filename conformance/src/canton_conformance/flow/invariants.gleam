@@ -5,7 +5,6 @@
 import canton
 import canton/contract.{type Partition}
 import canton/system.{type Context, type Invariant}
-import canton/workflow.{type Run}
 import canton_conformance/flow/credit
 import canton_conformance/flow/ledger
 import canton_conformance/flow/notifier
@@ -25,14 +24,7 @@ import gleam/result
 import gleam/string
 
 pub type Orders =
-  Context(
-    Run(order.State, order.Timer),
-    order.Command,
-    order.Timer,
-    Nil,
-    order.Refusal,
-    Origin,
-  )
+  Context(order.State, order.Command, order.Timer, Nil, order.Refusal, Origin)
 
 /// What the invariants read: the contexts, and the partitions of each.
 pub type Scope {
@@ -73,7 +65,7 @@ pub type Scope {
       Origin,
     ),
     notifier: Context(
-      Run(notifier.State, notifier.Timer),
+      notifier.State,
       notifier.Command,
       notifier.Timer,
       Nil,
@@ -95,17 +87,20 @@ fn states(ctx) {
   system.view(of: ctx, by: reads.state)
 }
 
-/// Where each order stands, by its key.
+/// Where each order stands, by its key: its state and its timers armed.
 pub fn runs(
   scope: Scope,
-) -> system.View(List(#(Partition, Run(order.State, order.Timer)))) {
-  states(scope.orders)
+) -> system.View(List(#(Partition, flows.Seen(order.State, order.Timer)))) {
+  flows.runs(scope.orders)
 }
 
 /// The order an order key ended as, if it ended.
-fn ended(runs: Dict(String, Run(order.State, order.Timer)), key: String) {
+fn ended(
+  runs: Dict(String, flows.Seen(order.State, order.Timer)),
+  key: String,
+) {
   case dict.get(runs, key) {
-    Ok(workflow.Run(state: order.Done(outcome), ..)) -> Some(outcome)
+    Ok(flows.Seen(order.Done(outcome), _)) -> Some(outcome)
     _ -> None
   }
 }
@@ -120,10 +115,8 @@ pub fn all(scope: Scope, settled settled: Bool) -> List(Invariant) {
       issued_number_is_its_hold(scope),
       confirmed_never_undone(scope),
       issued_once_outside(scope),
-      workflow.awake(of: scope.orders),
-      workflow.awake(of: scope.notifier),
-      flows.rests_unarmed(scope.orders),
-      flows.rests_unarmed(scope.notifier),
+      flows.owes_only_while_waiting(scope.orders),
+      flows.owes_only_while_waiting(scope.notifier),
     ],
     case settled {
       True -> [
@@ -390,7 +383,7 @@ fn settled_order(key, outcome, lines, methods, books, points, notices) {
     _ -> True
   }
   let told = case dict.get(notices, key) {
-    Ok(workflow.Run(state: notifier.New, ..)) | Error(Nil) -> False
+    Ok(notifier.New) | Error(Nil) -> False
     Ok(_) -> True
   }
   case outcome {
@@ -456,7 +449,7 @@ pub fn customers_add_up(scope: Scope) -> Invariant {
       let runs = by_key(runs)
       let settled = fn(order: String) {
         case dict.get(runs, order) {
-          Ok(workflow.Run(state: order.Done(_), ..)) | Error(Nil) -> True
+          Ok(flows.Seen(order.Done(_), _)) | Error(Nil) -> True
           _ -> False
         }
       }
@@ -562,7 +555,7 @@ pub fn listeners_apply_once(scope: Scope) -> Invariant {
         })
       let told =
         list.filter_map(notices, fn(one) {
-          case { one.1 }.state {
+          case one.1 {
             notifier.New -> Error(Nil)
             _ -> Ok(contract.partition_text(one.0))
           }

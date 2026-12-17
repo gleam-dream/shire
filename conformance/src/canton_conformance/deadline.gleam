@@ -2,9 +2,12 @@
 //// ship within eight hours of its order, and is reminded after one. A
 //// note keeps the run as it stands in a new state, and never moves a
 //// deadline; the reminder fires once and is spent, and a note after it
-//// leaves it spent while the expiry still fires at its instant; shipping after the eight hours is refused by the
-//// time of the turn, whether or not the deadline has fired; a shipment
-//// that expired rests, and an order placed again makes it wait again.
+//// leaves it spent while the expiry still fires at its instant; shipping
+//// after the eight hours is refused by the time of the turn, whether or
+//// not the deadline has fired; a shipment that expired rests, and an
+//// order placed again makes it wait again. A stubborn shipment keeps its
+//// state when its last deadline fires: with nothing armed it rests, and
+//// answers the order it owed.
 
 import canton.{Applied, Refused}
 import canton/backend.{type Backend}
@@ -13,8 +16,7 @@ import canton/memory
 import canton/system.{type Context, type System, Parked, Settled}
 import canton/work.{Fire, TimerId}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Deadline, Keep, Rest,
-  Resting, Run, Wait, Waiting,
+  type Answering, type Next, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/rig.{type Rig}
 import canton_conformance/scenario
@@ -39,7 +41,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_late_command_is_refused_by_its_time_before_the_deadline_fires),
     scenario.of(a_command_on_time_is_taken_and_the_run_rests_unarmed),
     scenario.of(a_resting_run_waits_again),
-    scenario.of(a_run_left_waiting_on_spent_deadlines_is_reported),
+    scenario.of(a_run_whose_last_deadline_fired_and_kept_rests_and_answers),
     scenario.of(a_resend_answers_from_the_record_at_the_recorded_time),
     scenario.of(a_signal_the_run_cannot_take_is_set_aside_at_once),
   ]
@@ -158,7 +160,7 @@ type World {
     backend: Backend,
     system: System(Origin),
     clock: memory.Clock,
-    shipments: Context(Run(State, Timer), Command, Timer, Nil, Refusal, Origin),
+    shipments: Context(State, Command, Timer, Nil, Refusal, Origin),
   )
 }
 
@@ -176,7 +178,7 @@ fn world(rig: Rig) -> World {
     |> system.add(
       canton.context(
         named: contract.name("shipments"),
-        storage: rig.storage(rig, workflow.resting(fn(_) { New })),
+        storage: rig.storage(rig, fn(_) { New }),
         evolve: workflow.evolve,
       )
       |> canton.accepts(inbox, decide: workflow.deciding(decide))
@@ -192,9 +194,9 @@ fn send(world: World, id: String, command: Command) {
   system.send(world.shipments, contract.id(id), origin.a_test(), command)
 }
 
-fn run(world: World) -> Run(State, Timer) {
-  let assert Ok(run) = reads.state(world.shipments, contract.partition("s1"))
-  run
+fn run(world: World) -> State {
+  let assert Ok(state) = reads.state(world.shipments, contract.partition("s1"))
+  state
 }
 
 fn armed(world: World) -> List(#(Timer, Timestamp)) {
@@ -229,7 +231,7 @@ fn a_change_of_state_never_moves_a_deadline(rig: Rig) {
   // its deadlines stand where they were.
   memory.set(world.clock, to: timestamp.add(t0(), duration.minutes(30)))
   assert send(world, "n", Note("s1")) == canton.Owed
-  assert run(world).state == Ordered(due: hours(8), notes: 1, stubborn: False)
+  assert run(world) == Ordered(due: hours(8), notes: 1, stubborn: False)
   assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
   // Not armed again either: each timer is the one the order armed.
   assert generations(world) == [#("expire", 1), #("remind", 1)]
@@ -247,14 +249,7 @@ fn a_note_after_the_reminder_fired_leaves_it_spent(rig: Rig) {
   // the note is owed until the run rests.
   at(world, 2)
   assert send(world, "n", Note("s1")) == canton.Owed
-  assert run(world)
-    == Run(
-      Ordered(due: hours(8), notes: 1, stubborn: False),
-      Waiting(
-        workflow.deadline(at: hours(8), fires: Expire)
-        |> workflow.also(at: hours(1), fires: Remind),
-      ),
-    )
+  assert run(world) == Ordered(due: hours(8), notes: 1, stubborn: False)
   assert armed(world) == [#(Expire, hours(8))]
   assert generations(world) == [#("expire", 1), #("remind", 1)]
   // The expiry fires at its instant, and not before; the rest answers the
@@ -264,7 +259,7 @@ fn a_note_after_the_reminder_fired_leaves_it_spent(rig: Rig) {
   at(world, 8)
   let assert [Fire(expiry)] = listing.pending(world.system)
   assert listing.perform(world.system, Fire(expiry)) == Settled
-  assert run(world) == Run(Expired, Resting)
+  assert run(world) == Expired
   assert armed(world) == []
   assert send(world, "n", Note("s1")) == Applied(Nil)
 }
@@ -272,9 +267,7 @@ fn a_note_after_the_reminder_fired_leaves_it_spent(rig: Rig) {
 fn a_run_waits_on_several_deadlines_and_each_fires_once(rig: Rig) {
   let world = world(rig)
   assert send(world, "o", Order("s1", False)) == canton.Owed
-  let assert Waiting(until:) = run(world).standing
-  assert workflow.deadlines(until)
-    == [Deadline(hours(1), Remind), Deadline(hours(8), Expire)]
+  assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
   at(world, 1)
   let assert [Fire(reminder)] = listing.pending(world.system)
   assert listing.perform(world.system, Fire(reminder)) == Settled
@@ -285,7 +278,7 @@ fn a_run_waits_on_several_deadlines_and_each_fires_once(rig: Rig) {
   at(world, 8)
   let assert [Fire(expiry)] = listing.pending(world.system)
   assert listing.perform(world.system, Fire(expiry)) == Settled
-  assert run(world) == Run(Expired, Resting)
+  assert run(world) == Expired
   assert armed(world) == []
 }
 
@@ -302,7 +295,7 @@ fn a_command_on_time_is_taken_and_the_run_rests_unarmed(rig: Rig) {
   assert send(world, "o", Order("s1", False)) == canton.Owed
   at(world, 7)
   assert send(world, "ship", Ship("s1")) == Applied(Nil)
-  assert run(world) == Run(Shipped(hours(7)), Resting)
+  assert run(world) == Shipped(hours(7))
   assert armed(world) == []
 }
 
@@ -311,29 +304,39 @@ fn a_resting_run_waits_again(rig: Rig) {
   assert send(world, "o1", Order("s1", False)) == canton.Owed
   at(world, 8)
   let _ = listing.settle(world.system)
-  assert run(world) == Run(Expired, Resting)
+  assert run(world) == Expired
+  assert armed(world) == []
   // Ordered again an hour later: it waits on new deadlines.
   at(world, 9)
   assert send(world, "o2", Order("s1", False)) == canton.Owed
   assert armed(world) == [#(Remind, hours(10)), #(Expire, hours(17))]
 }
 
-fn a_run_left_waiting_on_spent_deadlines_is_reported(rig: Rig) {
+fn a_run_whose_last_deadline_fired_and_kept_rests_and_answers(rig: Rig) {
   let world = world(rig)
   assert send(world, "o", Order("s1", True)) == canton.Owed
+  at(world, 1)
+  let assert [Fire(reminder)] = listing.pending(world.system)
+  assert listing.perform(world.system, Fire(reminder)) == Settled
+  // One deadline still armed: the order is still owed.
+  assert send(world, "o", Order("s1", True)) == canton.Owed
   at(world, 8)
-  let _ = listing.settle(world.system)
-  // Its rules kept it waiting on deadlines that all fired: nothing will
-  // wake it, and the reconciliation says so.
-  let assert Waiting(_) = run(world).standing
+  let assert [Fire(expiry)] = listing.pending(world.system)
+  assert listing.perform(world.system, Fire(expiry)) == Settled
+  // Its rules kept it as it stood when its last deadline fired: nothing
+  // of it is armed, so it rests, and the order it owed is answered.
+  assert run(world) == Ordered(due: hours(8), notes: 0, stubborn: True)
   assert armed(world) == []
+  assert send(world, "o", Order("s1", True)) == Applied(Nil)
+  let assert Ok(read) = system.read(world.shipments, contract.partition("s1"))
+  assert read.owed == []
+  // Nothing fires again, and nothing is left to report.
+  memory.set(world.clock, to: hours(100))
+  assert listing.pending(world.system) == []
   let assert Ok(report) =
-    system.reconcile(world.system, duration.minutes(1), [
-      workflow.awake(of: world.shipments),
-    ])
-  let assert [
-    system.Broken(invariant: "a run that waits has a deadline armed", ..),
-  ] = report.violations
+    system.reconcile(world.system, duration.minutes(1), [])
+  assert report.violations == []
+  assert report.owed == []
 }
 
 fn a_resend_answers_from_the_record_at_the_recorded_time(rig: Rig) {
@@ -345,7 +348,7 @@ fn a_resend_answers_from_the_record_at_the_recorded_time(rig: Rig) {
   // decided at seven, and nothing is decided again.
   at(world, 9)
   assert send(world, "ship", Ship("s1")) == Applied(Nil)
-  assert run(world) == Run(Shipped(hours(7)), Resting)
+  assert run(world) == Shipped(hours(7))
   // The record keeps the time it was decided at.
   let assert Ok(snapshot) =
     rig.snapshot(
@@ -397,5 +400,5 @@ fn a_signal_the_run_cannot_take_is_set_aside_at_once(rig: Rig) {
   // Parked at its first try, with the run's reason, and the run unchanged.
   assert listing.perform(world.system, fire)
     == Parked(work.SetAside("a deadline of a shipment never ordered"))
-  assert run(world) == Run(New, Resting)
+  assert run(world) == New
 }

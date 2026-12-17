@@ -22,7 +22,6 @@ import canton/simulation.{type Scenario}
 import canton/storage
 import canton/system
 import canton/work
-import canton/workflow.{type Run, Resting}
 import canton_conformance/rig
 import canton_conformance/support/approval
 import canton_conformance/support/checkout
@@ -347,7 +346,7 @@ pub fn checkout_scenario(backend: Backend) {
         simulation.skip_parked(by: "ana", because: "the account is frozen"),
       ],
     ])
-  let runs = states(out)
+  let runs = flows.runs(out)
   let accounts_view = states(held)
   let where =
     dict.from_list(list.map(started_orders, fn(one) { #(one.0, one.1) }))
@@ -369,8 +368,7 @@ pub fn checkout_scenario(backend: Backend) {
         },
       ),
     )
-    |> simulation.always(workflow.awake(of: out))
-    |> simulation.always(flows.rests_unarmed(out))
+    |> simulation.always(flows.owes_only_while_waiting(out))
     |> simulation.between_steps(
       named: "an order paid, lost, given up or expired stays so",
       over: runs,
@@ -399,15 +397,14 @@ pub fn checkout_scenario(backend: Backend) {
               list.key_find(accounts, contract.partition(account))
               |> result.unwrap(holds.initial())
             let hold = dict.get(state.holds, order)
-            let fine = case run.standing, run.state, hold {
-              Resting, checkout.Paid(amount), Ok(holds.Used(used)) ->
-                used == amount
+            let fine = case run.armed, run.state, hold {
+              [], checkout.Paid(amount), Ok(holds.Used(used)) -> used == amount
               // The hold expired before the payment's confirmation reached
               // it: the confirmation is refused and parked.
-              Resting, checkout.Paid(_), Error(Nil) -> True
-              Resting, checkout.Lost(_), Error(Nil) -> True
-              Resting, checkout.GaveUp, Error(Nil) -> True
-              Resting, checkout.Expired, Error(Nil) -> True
+              [], checkout.Paid(_), Error(Nil) -> True
+              [], checkout.Lost(_), Error(Nil) -> True
+              [], checkout.GaveUp, Error(Nil) -> True
+              [], checkout.Expired, Error(Nil) -> True
               _, _, _ -> False
             }
             case fine {
@@ -485,10 +482,9 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
       }),
       [simulation.skip_parked(by: "ana", because: "the model is down")],
     ])
-  let runs = states(ctx)
+  let runs = flows.runs(ctx)
   simulation.scenario(started, script)
-  |> simulation.always(workflow.awake(of: ctx))
-  |> simulation.always(flows.rests_unarmed(ctx))
+  |> simulation.always(flows.owes_only_while_waiting(ctx))
   |> simulation.between_steps(
     named: "an approval approved or rejected stays so",
     over: runs,
@@ -502,11 +498,12 @@ pub fn approval_build(backend: Backend) -> Scenario(Origin) {
   |> simulation.finally(
     system.invariant(named: "every approval ends", over: runs, check: fn(runs) {
       list.filter_map(runs, fn(one) {
-        let #(partition, run): #(Partition, Run(approval.State, approval.Timer)) =
-          one
-        case run.standing, run.state {
-          Resting, approval.Approved(_) | Resting, approval.Rejected(_) ->
-            Error(Nil)
+        let #(partition, run): #(
+          Partition,
+          flows.Seen(approval.State, approval.Timer),
+        ) = one
+        case run.armed, run.state {
+          [], approval.Approved(_) | [], approval.Rejected(_) -> Error(Nil)
           _, _ ->
             Ok(
               contract.partition_text(partition) <> ": " <> string.inspect(run),
@@ -784,7 +781,7 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
     simulation.advance(by: duration.minutes(10)),
     finish("f-late", "late"),
   ]
-  let trip_states = system.view(of: trips, by: reads.state)
+  let trip_states = flows.runs(trips)
   simulation.scenario(started, script)
   |> simulation.finally(
     system.invariant(
@@ -793,10 +790,10 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
       check: fn(read) {
         list.filter_map(read, fn(one) {
           let #(partition, run) = one
-          let run: Run(errand.Trip, errand.TripTimer) = run
-          case run.standing, run.state {
+          let run: flows.Seen(errand.Trip, errand.TripTimer) = run
+          case run.armed, run.state {
             // The clock may pass the trip's day before its errand answers.
-            Resting, errand.Back(_) | Resting, errand.GaveUp -> Error(Nil)
+            [], errand.Back(_) | [], errand.GaveUp -> Error(Nil)
             _, state ->
               Ok(
                 contract.partition_text(partition)
@@ -815,7 +812,7 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
       check: fn(read) {
         list.filter_map(read, fn(one) {
           let #(partition, run) = one
-          let run: Run(errand.Trip, errand.TripTimer) = run
+          let run: flows.Seen(errand.Trip, errand.TripTimer) = run
           case run.state {
             errand.Back(errand.Working) | errand.Back(errand.Idle) ->
               Ok(
@@ -828,8 +825,8 @@ pub fn trips_build(backend: Backend) -> Scenario(Origin) {
       },
     ),
   )
-  |> simulation.always(workflow.awake(of: trips))
-  |> simulation.always(workflow.awake(of: errands))
+  |> simulation.always(flows.owes_only_while_waiting(trips))
+  |> simulation.always(flows.owes_only_while_waiting(errands))
 }
 
 pub fn trips_asking_errands_answered_at_their_rest_test() {

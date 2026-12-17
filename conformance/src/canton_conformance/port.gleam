@@ -779,7 +779,7 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
   let later = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(session) {
-      assert session.armed() == Ok([])
+      assert session.timers() == Ok([])
       Commit(
         record: record("c1", WasApplied("")),
         lines: [],
@@ -811,11 +811,12 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
     == Ok(Some(timestamp.add(soon, duration.minutes(1))))
   let assert Ok(_) =
     run(backend, fn(session) {
-      // Only the armed rows, in the order of their keys.
+      // Every row, whatever its status, in the order of their keys.
       let assert Ok([
         Timer(signal: "j", status: Armed, ..),
         Timer(signal: "k", status: Armed, ..),
-      ]) = session.armed()
+        Timer(signal: "off", status: Disarmed, ..),
+      ]) = session.timers()
       Rollback
     })
   // Spent as another instance: nothing. As its own: it no longer fires.
@@ -843,6 +844,16 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
   assert snapshot(rig, backend).timers
     |> list.map(fn(timer) { #(timer.signal, timer.status) })
     == [#("j", Armed), #("k", Fired), #("off", Disarmed)]
+  // A fired row keeps the instant it was due at, read in a turn: what a
+  // workflow's spent deadline is.
+  let assert Ok(_) =
+    run(backend, fn(session) {
+      let assert Ok([_, Timer(signal: "k", status: Fired, due:, ..), _]) =
+        session.timers()
+      assert due == soon
+      Rollback
+    })
+  Nil
 }
 
 fn tracks_are_kept_and_those_set_aside_listed(rig: Rig) {

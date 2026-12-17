@@ -31,7 +31,7 @@ import canton/contract.{
 }
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
+  type Answering, type Next, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/flow/credit
 import canton_conformance/flow/numbers
@@ -763,12 +763,12 @@ fn give_back_voided(order: Order) -> List(Effect(Timer)) {
   ]
 }
 
-pub fn initial() -> fn(contract.Partition) -> Run(State, Timer) {
-  workflow.resting(fn(_) { New })
+pub fn initial() -> fn(contract.Partition) -> State {
+  fn(_) { New }
 }
 
 pub fn definition(
-  storage: Storage(Run(State, Timer), Command, workflow.Moved(State, Timer)),
+  storage: Storage(State, Command, State),
 ) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
   canton.context(named: name(), storage:, evolve: workflow.evolve)
   |> canton.accepts(inbox(), decide: workflow.deciding(decide))

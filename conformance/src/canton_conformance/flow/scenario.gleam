@@ -9,7 +9,6 @@ import canton/contract
 import canton/memory
 import canton/simulation.{type Scenario}
 import canton/system
-import canton/workflow
 import canton_conformance/flow/app
 import canton_conformance/flow/credit
 import canton_conformance/flow/invariants
@@ -154,8 +153,7 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
   |> simulation.always(invariants.issued_number_is_its_hold(scope))
   |> simulation.always(invariants.confirmed_never_undone(scope))
   |> simulation.always(invariants.issued_once_outside(scope))
-  |> simulation.always(workflow.awake(of: s.orders))
-  |> simulation.always(flows.rests_unarmed(s.orders))
+  |> simulation.always(flows.owes_only_while_waiting(s.orders))
   |> simulation.between_steps(
     named: "an order done stays as it is done",
     over: runs,
@@ -173,20 +171,20 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
   // once every deadline passed is stuck, and fails the run.
   |> simulation.expect_owed(fn(owed) {
     owed.context == contract.name("orders")
-    && case system.read(s.orders, owed.partition) {
-      Ok(read) -> with_a_person(read.state)
+    && case flows.seen(s.orders, owed.partition) {
+      Ok(run) -> with_a_person(run)
       Error(_) -> False
     }
   })
 }
 
 /// Whether a run waits on a person's word.
-fn with_a_person(run: workflow.Run(order.State, order.Timer)) -> Bool {
-  case run.standing, run.state {
-    workflow.Waiting(_), order.Approving(..)
-    | workflow.Waiting(_), order.Resolving(..)
-    | workflow.Waiting(_), order.Unsure(..)
-    | workflow.Waiting(_), order.IssueRefusedWait(..)
+fn with_a_person(run: flows.Seen(order.State, order.Timer)) -> Bool {
+  case run.armed, run.state {
+    [_, ..], order.Approving(..)
+    | [_, ..], order.Resolving(..)
+    | [_, ..], order.Unsure(..)
+    | [_, ..], order.IssueRefusedWait(..)
     -> True
     _, _ -> False
   }
@@ -198,7 +196,7 @@ fn tally(runs) {
   system.invariant(named: "tally", over: runs, check: fn(runs) {
     list.each(
       runs,
-      fn(one: #(contract.Partition, workflow.Run(order.State, order.Timer))) {
+      fn(one: #(contract.Partition, flows.Seen(order.State, order.Timer))) {
         let outcome = case { one.1 }.state {
           order.Done(order.Issued(_)) -> "issued"
           order.Done(order.RefusedBy(part, _)) -> "refused by " <> part

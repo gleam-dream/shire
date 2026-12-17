@@ -437,11 +437,7 @@ fn a_timer_the_codec_cannot_read_writes_nothing(rig: Rig) {
 
 /// A workflow that waits on `Ring(1)` once told `Arm(n)`, and rests when
 /// told anything else: resting, nothing of it is armed.
-fn waiting(
-  backend: Backend,
-  format: Format,
-  kept: Storage(workflow.Run(Nil, Timer), Command, workflow.Moved(Nil, Timer)),
-) {
+fn waiting(backend: Backend, format: Format, kept: Storage(Nil, Command, Nil)) {
   let definition =
     canton.context(
       named: contract.name("flow"),
@@ -490,7 +486,7 @@ fn a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline(
 ) {
   let clock = memory.clock(at: t0())
   let backend = rig.backend(rig, clock)
-  let kept = rig.storage(rig, fn(_) { workflow.Run(Nil, workflow.Resting) })
+  let kept = rig.storage(rig, fn(_) { Nil })
   let #(_, before) = waiting(backend, Old, kept)
   assert system.send(before, contract.id("c1"), origin.a_test(), Arm(1))
     == canton.Owed
