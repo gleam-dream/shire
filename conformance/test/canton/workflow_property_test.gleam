@@ -1,6 +1,7 @@
 //// For random sequences of commands and firings, from a seeded generator,
 //// over a small workflow that waits on several deadlines at once, rests,
-//// and meddles with its own deadlines' timers: the timers armed are always
+//// keeps its standing in the same state or a new one, and meddles with its
+//// own deadlines' timers: the timers armed are always
 //// the run's deadlines, each at its instant, but for one that fired and
 //// was declared again unchanged, which stays spent; a run that rests has
 //// nothing armed; `evolve` over a decision's changes gives the state the
@@ -11,8 +12,8 @@ import canton.{type Decision, type Effect, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/internal/effect
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Rest, Resting,
-  Wait, Waiting,
+  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Keep, Rest,
+  Resting, Wait, Waiting,
 }
 import canton_conformance/support/random.{type Random, Random, next}
 import gleam/dict.{type Dict}
@@ -41,11 +42,13 @@ type Command {
   Go(waits: List(#(Int, Int)))
   /// Declare the same wait again, in a new state.
   Again
-  /// Stay where it is.
+  /// Keep where it stands, in the same state.
   Hold
-  /// Stay, disarming the timer of a deadline on its own.
+  /// Keep where it stands, in a new state.
+  Mark
+  /// Keep, disarming the timer of a deadline on its own.
   Disarm(wait: Int)
-  /// Stay, arming the timer of a deadline on its own, at another instant.
+  /// Keep, arming the timer of a deadline on its own, at another instant.
   Rearm(wait: Int)
   Finish
   Reject
@@ -106,30 +109,34 @@ fn rules(
   case command {
     Go(waits) -> Ok(restated(State(state.moves + 1, waits)))
     Again -> Ok(restated(moved))
-    Hold -> Ok(workflow.Stay([]))
+    Hold -> Ok(Keep(state, []))
+    Mark -> Ok(Keep(moved, []))
     // Only the timer of a deadline it names is its own to meddle with.
     Disarm(wait) | Rearm(wait) ->
       case list.key_find(state.waits, wait), command {
-        Error(Nil), _ -> Ok(workflow.Stay([]))
-        Ok(_), Disarm(_) -> Ok(workflow.Stay([canton.disarm(Timeout(wait))]))
+        Error(Nil), _ -> Ok(Keep(state, []))
+        Ok(_), Disarm(_) -> Ok(Keep(state, [canton.disarm(Timeout(wait))]))
         Ok(_), _ ->
-          Ok(workflow.Stay([canton.arm(at: minute(99), timer: Timeout(wait))]))
+          Ok(Keep(moved, [canton.arm(at: minute(99), timer: Timeout(wait))]))
       }
     Finish -> Ok(Rest(State(..moved, waits: []), []))
     Reject -> Error("rejected")
   }
 }
 
-/// A deadline that fires is declared again unchanged after an odd number
-/// of moves, and stays after an even one.
+/// A deadline that fires is declared again unchanged after a number of
+/// moves one more than a multiple of three, is kept in a new state after
+/// one two more, and is kept in the same state after a multiple of three.
 fn fire(
   state: State,
   _at: Timestamp,
   _timer: Timer,
 ) -> Result(Next(State, Timer), String) {
-  Ok(case int.is_odd(state.moves) {
-    True -> restated(State(..state, moves: state.moves + 1))
-    False -> workflow.Stay([])
+  let moved = State(..state, moves: state.moves + 1)
+  Ok(case state.moves % 3 {
+    1 -> restated(moved)
+    2 -> Keep(moved, [])
+    _ -> Keep(state, [])
   })
 }
 
@@ -150,7 +157,7 @@ type Input {
 }
 
 fn generate(random: Random) -> #(Input, Random) {
-  let #(kind, random) = next(random, 10)
+  let #(kind, random) = next(random, 11)
   let #(wait, random) = next(random, waits)
   let #(at, random) = next(random, 3)
   case kind {
@@ -170,6 +177,7 @@ fn generate(random: Random) -> #(Input, Random) {
     6 -> #(Send(Finish), random)
     7 -> #(Send(Reject), random)
     8 -> #(Fire(wait), random)
+    9 -> #(Send(Mark), random)
     _ -> #(Hear, random)
   }
 }
@@ -303,7 +311,7 @@ fn after(run: Run(State, Timer), next: Next(State, Timer)) {
   case next {
     Wait(state:, until:, ..) -> workflow.Run(state, Waiting(until))
     Rest(state:, ..) -> workflow.Run(state, Resting)
-    workflow.Stay(_) -> run
+    Keep(state:, ..) -> workflow.Run(state, run.standing)
   }
 }
 

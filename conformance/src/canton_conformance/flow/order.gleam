@@ -31,7 +31,7 @@ import canton/contract.{
 }
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/flow/credit
 import canton_conformance/flow/numbers
@@ -487,7 +487,7 @@ pub fn react(
     Issuing(order, number, attempt, try, waits), IssueCame(issue:, came:) ->
       case issue.key == key(order, attempt), came, issue.try == try {
         // The answer to another request: a refused one, done with.
-        False, _, _ -> Stay([])
+        False, _, _ -> Keep(state, [])
         True, Ok(outside.Authorized), _ -> issued_now(order, number)
         True, Ok(outside.IssueRefused(reason)), _ ->
           wait(
@@ -504,7 +504,7 @@ pub fn react(
         True, Error(reason), True ->
           uncertain(order, number, attempt, try, waits, reason, at)
         // An uncertain answer of an earlier try: the current one answers.
-        True, Error(_), False -> Stay([])
+        True, Error(_), False -> Keep(state, [])
       }
     Sleeping(order:, number:, attempt:, ..),
       IssueCame(issue:, came: Ok(outside.Authorized))
@@ -513,22 +513,26 @@ pub fn react(
     ->
       case issue.key == key(order, attempt) {
         True -> issued_now(order, number)
-        False -> Stay([])
+        False -> Keep(state, [])
       }
 
     // Done: a number or a hold granted after the end is let go.
     Done(_), NumberCame(asked: numbers.Take(series, order), came: Answered(_))
-    -> Stay([canton.tell(numbers.inbox(), numbers.Free(series, order))])
+    -> Keep(state, [canton.tell(numbers.inbox(), numbers.Free(series, order))])
     Done(_),
       CreditCame(asked: credit.Place(customer, order, _), came: Answered(_))
-    -> Stay([canton.tell(credit.inbox(), credit.Release(customer, order))])
+    ->
+      Keep(state, [canton.tell(credit.inbox(), credit.Release(customer, order))])
     Done(_),
       PaymentCame(asked: payment.Place(customer, order, _), came: Answered(_))
-    -> Stay([canton.tell(payment.inbox(), payment.Release(customer, order))])
+    ->
+      Keep(state, [
+        canton.tell(payment.inbox(), payment.Release(customer, order)),
+      ])
 
     // Anything else that arrives (a late answer, a hold ending after the
     // verdict) changes nothing.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -569,7 +573,7 @@ pub fn fire(
     | IssueRefusedWait(..), Late(..)
     -> wait(state, at, [])
     // A timer of a stage left behind: nothing to do.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -589,14 +593,14 @@ fn refused(order: Order, part: String, reason: String) -> Next(State, Timer) {
   done(RefusedBy(part, reason), release(order))
 }
 
-/// All three granted: on to the decision; until then, it waits on.
+/// All three granted: on to the decision; until then, it keeps its wait.
 fn gathered(holding: State, at: Timestamp) -> Next(State, Timer) {
   case holding {
     Holding(order, Some(n), True, True, _) ->
       wait(Deciding(order, n), at, [
         canton.call(outside.model(), outside.Asked(order.id, order.amount)),
       ])
-    _ -> wait(holding, at, [])
+    _ -> Keep(holding, [])
   }
 }
 

@@ -955,8 +955,8 @@ pub type Next(state, timer) {
   Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
   /// Rest in `state`: want nothing, with nothing armed.
   Rest(state: state, effects: List(Effect(timer)))
-  /// Nothing changes: the run stands as it is, its deadlines with it.
-  Stay(effects: List(Effect(timer)))
+  /// Keep in `state` the standing the run has: the same deadlines, or rest.
+  Keep(state: state, effects: List(Effect(timer)))
 }
 /// What a decision moves a run to, and when its command is answered.
 pub type Answering(state, timer) {
@@ -1035,8 +1035,14 @@ canton.context(
   deadline. A deadline whose timer the move's own effects arm or disarm
   is armed again after them, at its instant, so the run's timers end as
   the run says.
-- A `Stay`, or a move that leaves state and deadlines as they were, writes
-  no change and arms nothing.
+- Every move names the state it leaves the run in, and its constructor
+  the standing: `Wait` on these deadlines, `Rest`, or `Keep` the standing
+  as it stood. A `Keep` on a run that waits is the same wait declared
+  again unchanged in its new state, and on a run that rests a rest; it
+  records the move as either (`MovedToWait` with the same deadlines, or
+  `MovedToRest`), so nothing new is stored. A move that leaves state and
+  standing as they were, a `Keep` in the run's own state among them,
+  writes no change and arms nothing.
 - **A deadline fires once.** A deadline that fired is spent. Declared
   again unchanged, it is not armed again, so it can never fire in a loop;
   a run that waits with every deadline spent has nothing armed, and
@@ -1045,8 +1051,10 @@ canton.context(
 - An earlier instance of a deadline never reaches `fire`: a moved or
   dropped deadline is disarmed or armed anew in the move's own commit, and
   a timer fires only if its instance is still the armed one.
-- A late command is refused by its time: `decide` compares the turn's
-  instant with the run's deadlines. A timer is only a wake-up.
+- A late command is refused by its time: `decide` is given the turn's
+  instant and the run's state, never its deadlines, so a state that must
+  refuse late commands carries the instant its rules compare the turn's
+  with. A timer is only a wake-up.
 - **The rules say when each command is answered.** A command answered
   now (`AnswerNow`) is answered in its turn (`Accept`) wherever the run
   then stands: a run that waits answers it and keeps waiting, its

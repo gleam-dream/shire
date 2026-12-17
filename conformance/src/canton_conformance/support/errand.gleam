@@ -12,7 +12,7 @@ import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import gleam/time/duration
@@ -76,7 +76,7 @@ fn errand_decide(
     _, Begin(..) -> Error(AlreadyBegun)
     Working, Finish(_) -> Ok(AnswerAtRest(Rest(Done, [])))
     Lapsed, Finish(_) -> Ok(AnswerAtRest(Rest(DoneLate, [])))
-    Done, Finish(_) | DoneLate, Finish(_) -> Ok(AnswerAtRest(Stay([])))
+    Done, Finish(_) | DoneLate, Finish(_) -> Ok(AnswerAtRest(Keep(state, [])))
     Idle, Finish(_) -> Error(NotBegun)
   }
 }
@@ -88,7 +88,7 @@ fn errand_fire(
 ) -> Result(Next(Errand, ErrandTimer), String) {
   case state, timer {
     Working, Due -> Ok(Rest(Lapsed, []))
-    _, Due -> Ok(Stay([]))
+    _, Due -> Ok(Keep(state, []))
   }
 }
 
@@ -185,7 +185,7 @@ fn trip_react(
   case state, heard {
     Away, Heard(contract.Answered(errand)) -> Ok(Rest(Back(errand), []))
     Away, Heard(_) -> Ok(Rest(GaveUp, []))
-    _, _ -> Ok(Stay([]))
+    _, _ -> Ok(Keep(state, []))
   }
 }
 
@@ -196,7 +196,7 @@ fn trip_fire(
 ) -> Result(Next(Trip, TripTimer), String) {
   case state, timer {
     Away, GiveUp -> Ok(Rest(GaveUp, []))
-    _, _ -> Ok(Stay([]))
+    _, _ -> Ok(Keep(state, []))
   }
 }
 

@@ -10,7 +10,7 @@ import canton
 import canton/contract.{type Inbox}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import gleam/order
@@ -83,7 +83,7 @@ fn decide(
         order.Gt, _, _ -> Error(Closed(until))
         _, True, _ -> Ok(AnswerAtRest(Rest(SignedIn, [])))
         _, False, 1 -> Ok(AnswerAtRest(Rest(Locked, [])))
-        _, False, _ -> Ok(AnswerNow(pending(until, left - 1)))
+        _, False, _ -> Ok(AnswerNow(Keep(Pending(until:, left: left - 1), [])))
       }
     _, Guess(..) -> Error(NotPending)
   }
@@ -96,7 +96,7 @@ fn fire(
 ) -> Result(Next(Attempt, AttemptTimer), String) {
   case state, timer {
     Pending(..), Window -> Ok(Rest(Expired, []))
-    _, Window -> Ok(Stay([]))
+    _, Window -> Ok(Keep(state, []))
   }
 }
 

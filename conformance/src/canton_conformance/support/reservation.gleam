@@ -11,7 +11,7 @@ import canton
 import canton/contract.{type Inbox, type Reply}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import canton_conformance/support/holds
@@ -100,7 +100,7 @@ pub fn react(
       Rest(LetGo(account), [
         canton.tell(holds.inbox(), holds.Expire(account, hold)),
       ])
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -112,7 +112,7 @@ pub fn fire(
 ) -> Result(Next(State, Timer), String) {
   Ok(case state, timer {
     Asking(account), TooLate -> Rest(GaveUp(account), [])
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 

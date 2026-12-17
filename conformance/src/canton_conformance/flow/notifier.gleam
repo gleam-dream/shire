@@ -10,7 +10,7 @@ import canton
 import canton/contract.{type Inbox, type Name}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/flow/order
 import canton_conformance/flow/outside.{type Delivered, Notice}
@@ -137,7 +137,7 @@ pub fn react(
       }
     // The same order heard again, a late answer, or anything once told:
     // nothing to do.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -155,7 +155,7 @@ pub fn fire(
     WithPerson(order, customer, try, wait, _), Late ->
       with_person(order, customer, try, wait, at)
     // A deadline of a move since dropped: nothing to do.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 

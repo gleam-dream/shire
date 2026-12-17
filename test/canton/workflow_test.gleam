@@ -12,8 +12,8 @@
 import canton.{type Decision, type Reaction, Accept, Owe, Reaction, Refuse}
 import canton/contract
 import canton/workflow.{
-  type Answering, type Moved, type Run, AnswerAtRest, AnswerNow, MovedToRest,
-  MovedToWait, Rest, Resting, Run, Stay, Wait, Waiting,
+  type Answering, type Moved, type Run, AnswerAtRest, AnswerNow, Keep,
+  MovedToRest, MovedToWait, Rest, Resting, Run, Wait, Waiting,
 }
 import gleam/list
 import gleam/order
@@ -42,16 +42,24 @@ type Command {
   /// Refused after the deadline.
   Ship
   Bad
-  /// Stays as the run stands, with an effect of its own.
+  /// Keeps the run as it stands, in the same state, with an effect of its
+  /// own.
   Nudge
+  /// Keeps the run as it stands, in a new state.
+  Mark
+  /// Keeps the run as it stands, in a new state, disarming its deadline
+  /// itself.
+  Fiddle
   /// Answered now: the same wait again, with an effect of its own.
   Miss
   /// Answered now: another state, on the same deadline.
   Peek
   /// Answered now: the deadline moved earlier.
   Hurry
-  /// Answered now: stays as the run stands.
+  /// Answered now: keeps the run as it stands, in the same state.
   Glance
+  /// Answered now: keeps the run as it stands, in a new state.
+  Note
   /// Answered now: closes, as `Close` does.
   CloseNow
 }
@@ -110,7 +118,8 @@ fn decide_open(
           ),
         ),
       )
-    "open", Glance -> Ok(AnswerNow(Stay([])))
+    "open", Glance -> Ok(AnswerNow(Keep("open", [])))
+    _, Note -> Ok(AnswerNow(Keep(state <> " noted", [])))
     "open", CloseNow -> Ok(AnswerNow(Rest("closed", [own("closed")])))
     _, _ -> rules(state, now, command) |> result.map(AnswerAtRest)
   }
@@ -124,8 +133,10 @@ fn rules(
 ) -> Result(workflow.Next(String, Timer), String) {
   case state, command {
     "new", Open -> Ok(Wait("open", until: late(), effects: [own("opened")]))
-    "new", Nudge -> Ok(Stay([]))
-    "open", Nudge -> Ok(Stay([own("nudged")]))
+    "new", Nudge -> Ok(Keep("new", []))
+    "open", Nudge -> Ok(Keep("open", [own("nudged")]))
+    "open", Fiddle -> Ok(Keep("fiddled", [canton.disarm(Late)]))
+    _, Mark -> Ok(Keep(state <> " marked", []))
     "open", Poke -> Ok(Wait("open", until: late(), effects: []))
     "open", Touch -> Ok(Wait("touched", until: late(), effects: []))
     "open", Postpone ->
@@ -191,7 +202,9 @@ fn fire(
       Ok(Wait("open", until: late(), effects: [own("again")]))
     // What the run cannot take: set aside for a person.
     "closed", Remind(text) -> Error("a reminder once closed: " <> text)
-    _, _ -> Ok(Stay([]))
+    // The deadline fired, and the run keeps it in a new state.
+    "open marked", Late -> Ok(Keep("open marked, late", []))
+    _, _ -> Ok(Keep(state, []))
   }
 }
 
@@ -388,14 +401,52 @@ pub fn evolve_gives_the_run_the_move_test() {
     == answered()
 }
 
-// Staying.
+// Keeping.
 
-pub fn a_stay_keeps_the_wait_and_lets_its_deadline_run_on_test() {
+pub fn a_keep_in_the_same_state_records_no_change_test() {
   assert decide(open(), Nudge) == Owe([], [own("nudged")])
 }
 
-pub fn a_stay_before_the_first_move_stays_resting_test() {
+pub fn a_keep_before_the_first_move_stays_resting_test() {
   assert decide(fresh(), Nudge) == Accept([], [])
+}
+
+pub fn a_keep_in_a_new_state_waits_on_the_same_deadlines_test() {
+  assert decide(open(), Mark) == Owe([MovedToWait("open marked", late())], [])
+}
+
+pub fn a_keep_moves_as_the_same_wait_declared_again_in_its_state_test() {
+  let kept = fn(_, _, _) { Ok(AnswerAtRest(Keep("touched", []))) }
+  let declared = fn(_, _, _) {
+    Ok(AnswerAtRest(Wait("touched", until: late(), effects: [])))
+  }
+  assert workflow.deciding(kept)(open(), now(), Open)
+    == workflow.deciding(declared)(open(), now(), Open)
+  assert workflow.deciding(kept)(open(), now(), Open) == decide(open(), Touch)
+}
+
+pub fn a_keep_on_several_deadlines_arms_none_of_them_test() {
+  let both = workflow.also(late(), at: at(120), fires: LateAnswer)
+  assert decide(Run("both", Waiting(both)), Mark)
+    == Owe([MovedToWait("both marked", both)], [])
+}
+
+pub fn a_keep_on_a_resting_run_stays_resting_and_settles_nothing_test() {
+  assert decide(Run("closed", Resting), Mark)
+    == Accept([MovedToRest("closed marked")], [])
+}
+
+pub fn a_keep_after_its_deadline_fired_leaves_it_spent_test() {
+  assert react(Run("open marked", Waiting(late())), Late)
+    == Reaction([MovedToWait("open marked, late", late())], [])
+}
+
+pub fn a_keep_whose_own_effects_touch_a_deadline_is_followed_by_it_test() {
+  assert decide(open(), Fiddle)
+    == Owe([MovedToWait("fiddled", late())], [
+      canton.disarm(Late),
+      canton.arm(at: due(), timer: Late),
+    ])
 }
 
 // Answering now.
@@ -418,8 +469,17 @@ pub fn a_command_answered_now_may_move_the_deadline_test() {
     )
 }
 
-pub fn a_stay_answered_now_is_answered_and_moves_nothing_test() {
+pub fn a_keep_answered_now_in_the_same_state_moves_nothing_test() {
   assert decide(open(), Glance) == Accept([], [])
+}
+
+pub fn a_keep_answered_now_in_a_new_state_is_answered_and_still_waits_test() {
+  assert decide(open(), Note) == Accept([MovedToWait("open noted", late())], [])
+}
+
+pub fn a_keep_answered_now_on_a_resting_run_stays_resting_test() {
+  assert decide(Run("closed", Resting), Note)
+    == Accept([MovedToRest("closed noted")], [])
 }
 
 pub fn a_command_answered_now_that_rests_settles_as_one_answered_at_rest_test() {

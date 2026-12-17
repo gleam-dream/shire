@@ -16,7 +16,7 @@ import canton/contract.{
 import canton/storage.{type Storage}
 import canton/system
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/codecs
 import gleam/int
@@ -222,7 +222,7 @@ pub fn react(
     Modelling(approval, subject), Modelled(_) ->
       with_person(approval, subject, 0, at, [])
     // Too late, or nothing to do: nothing moves.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -243,7 +243,7 @@ pub fn fire(
         canton.announce(overdue(), approval),
       ])
     // Too late, or nothing to do: nothing moves.
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 

@@ -11,7 +11,7 @@ import canton
 import canton/contract.{type Codec, type Inbox, Codec, DecodeError}
 import canton/storage.{type Storage}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Rest, Stay, Wait,
+  type Answering, type Next, type Run, AnswerAtRest, Keep, Rest, Wait,
 }
 import canton_conformance/support/holds
 import gleam/int
@@ -179,7 +179,7 @@ pub fn react(
     Held(..), HoldEnded -> Rest(Expired, [])
     // A late answer or a hold's end: nothing to do (a hold granted late
     // expires on its own).
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 
@@ -191,7 +191,7 @@ pub fn fire(
 ) -> Result(Next(State, Timer), String) {
   Ok(case state, timer {
     Holding(..), GiveUp | Held(..), GiveUp -> Rest(GaveUp, [])
-    _, _ -> Stay([])
+    _, _ -> Keep(state, [])
   })
 }
 

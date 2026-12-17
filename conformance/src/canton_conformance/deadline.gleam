@@ -1,7 +1,8 @@
 //// A workflow's deadlines as instants, on each backend: a shipment must
 //// ship within eight hours of its order, and is reminded after one. A
-//// note changes its state and never moves a deadline; the reminder fires
-//// once and is spent; shipping after the eight hours is refused by the
+//// note keeps the run as it stands in a new state, and never moves a
+//// deadline; the reminder fires once and is spent, and a note after it
+//// leaves it spent while the expiry still fires at its instant; shipping after the eight hours is refused by the
 //// time of the turn, whether or not the deadline has fired; a shipment
 //// that expired rests, and an order placed again makes it wait again.
 
@@ -12,8 +13,8 @@ import canton/memory
 import canton/system.{type Context, type System, Parked, Settled}
 import canton/work.{Fire, TimerId}
 import canton/workflow.{
-  type Answering, type Next, type Run, AnswerAtRest, Deadline, Rest, Resting,
-  Run, Stay, Wait, Waiting,
+  type Answering, type Next, type Run, AnswerAtRest, Deadline, Keep, Rest,
+  Resting, Run, Wait, Waiting,
 }
 import canton_conformance/rig.{type Rig}
 import canton_conformance/scenario
@@ -33,6 +34,7 @@ import gleam/time/timestamp.{type Timestamp}
 pub fn scenarios() -> List(scenario.Scenario) {
   [
     scenario.of(a_change_of_state_never_moves_a_deadline),
+    scenario.of(a_note_after_the_reminder_fired_leaves_it_spent),
     scenario.of(a_run_waits_on_several_deadlines_and_each_fires_once),
     scenario.of(a_late_command_is_refused_by_its_time_before_the_deadline_fires),
     scenario.of(a_command_on_time_is_taken_and_the_run_rests_unarmed),
@@ -123,7 +125,7 @@ fn decide(
         ),
       )
     Ordered(due:, notes:, stubborn:), Note(_) ->
-      Ok(AnswerAtRest(waiting(Ordered(due:, notes: notes + 1, stubborn:))))
+      Ok(AnswerAtRest(Keep(Ordered(due:, notes: notes + 1, stubborn:), [])))
     Ordered(due:, ..), Ship(_) ->
       case timestamp.compare(at, due) {
         order.Gt -> Error(TooLate(due))
@@ -142,11 +144,11 @@ fn fire(
     // The reminder is spent: declaring the same deadlines again arms
     // nothing.
     Ordered(..), Remind -> Ok(waiting(state))
-    Ordered(stubborn: True, ..), Expire -> Ok(Stay([]))
+    Ordered(stubborn: True, ..), Expire -> Ok(Keep(state, []))
     Ordered(..), Expire -> Ok(Rest(Expired, []))
     // A deadline of a shipment never ordered: a person must look.
     New, _ -> Error("a deadline of a shipment never ordered")
-    _, _ -> Ok(Stay([]))
+    _, _ -> Ok(Keep(state, []))
   }
 }
 
@@ -223,14 +225,48 @@ fn a_change_of_state_never_moves_a_deadline(rig: Rig) {
   let world = world(rig)
   assert send(world, "o", Order("s1", False)) == canton.Owed
   assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
-  // A note half an hour later changes the state and declares the same
-  // deadlines: they stand where they were.
+  // A note half an hour later keeps the run as it stands, in a new state:
+  // its deadlines stand where they were.
   memory.set(world.clock, to: timestamp.add(t0(), duration.minutes(30)))
   assert send(world, "n", Note("s1")) == canton.Owed
   assert run(world).state == Ordered(due: hours(8), notes: 1, stubborn: False)
   assert armed(world) == [#(Remind, hours(1)), #(Expire, hours(8))]
   // Not armed again either: each timer is the one the order armed.
   assert generations(world) == [#("expire", 1), #("remind", 1)]
+}
+
+fn a_note_after_the_reminder_fired_leaves_it_spent(rig: Rig) {
+  let world = world(rig)
+  assert send(world, "o", Order("s1", False)) == canton.Owed
+  at(world, 1)
+  let assert [Fire(reminder)] = listing.pending(world.system)
+  assert listing.perform(world.system, Fire(reminder)) == Settled
+  assert armed(world) == [#(Expire, hours(8))]
+  // A note at two keeps the run waiting on both deadlines, in a new state:
+  // the spent reminder is not armed again, the expiry not armed anew, and
+  // the note is owed until the run rests.
+  at(world, 2)
+  assert send(world, "n", Note("s1")) == canton.Owed
+  assert run(world)
+    == Run(
+      Ordered(due: hours(8), notes: 1, stubborn: False),
+      Waiting(
+        workflow.deadline(at: hours(8), fires: Expire)
+        |> workflow.also(at: hours(1), fires: Remind),
+      ),
+    )
+  assert armed(world) == [#(Expire, hours(8))]
+  assert generations(world) == [#("expire", 1), #("remind", 1)]
+  // The expiry fires at its instant, and not before; the rest answers the
+  // note owed.
+  memory.set(world.clock, to: timestamp.add(hours(8), duration.seconds(-1)))
+  assert listing.pending(world.system) == []
+  at(world, 8)
+  let assert [Fire(expiry)] = listing.pending(world.system)
+  assert listing.perform(world.system, Fire(expiry)) == Settled
+  assert run(world) == Run(Expired, Resting)
+  assert armed(world) == []
+  assert send(world, "n", Note("s1")) == Applied(Nil)
 }
 
 fn a_run_waits_on_several_deadlines_and_each_fires_once(rig: Rig) {

@@ -476,7 +476,7 @@ fn waiting(
     )
     |> canton.timers(
       codec: timers(format),
-      fire: workflow.reacting(fn(_, _, _) { Ok(workflow.Stay([])) }),
+      fire: workflow.reacting(fn(state, _, _) { Ok(workflow.Keep(state, [])) }),
     )
   let #(plan, handle) =
     system.plan(origins: origin.codec()) |> system.add(definition)

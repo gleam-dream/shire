@@ -32,8 +32,11 @@
 //// instant and the timer it fires, or **rests** (`Rest`): it wants
 //// nothing, and nothing of it is armed. A wait cannot be built without a
 //// deadline. One timer is one deadline: naming a timer again in a set
-//// replaces its instant. A `Stay` leaves the run as it stands, its
-//// deadlines with it.
+//// replaces its instant. A `Keep` keeps the run's standing as it stood,
+//// in the state it names: a run that waits waits on the same deadlines,
+//// as if they were declared again unchanged, and a run that rests rests.
+//// Every move names the state it leaves the run in; a `Keep` in the
+//// state the run was in changes nothing.
 ////
 //// ## The deadlines
 ////
@@ -56,7 +59,9 @@
 ////   timer fires only if its instance is still the armed one.
 ////
 //// A late command is refused by its time, not by a timer: `decide` is
-//// given the turn's instant, and compares it with the run's deadlines.
+//// given the turn's instant and the run's state, never its deadlines, so
+//// a state that must refuse late commands carries the instant its rules
+//// compare the turn's with.
 ////
 //// ## Answers
 ////
@@ -88,7 +93,6 @@ import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
@@ -100,8 +104,9 @@ pub type Next(state, timer) {
   Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
   /// Rest in `state`: want nothing, with nothing armed.
   Rest(state: state, effects: List(Effect(timer)))
-  /// Nothing changes: the run stands as it is, its deadlines with it.
-  Stay(effects: List(Effect(timer)))
+  /// Keep in `state` the standing the run has: waiting on the same
+  /// deadlines, or resting. In the state it was in, nothing changes.
+  Keep(state: state, effects: List(Effect(timer)))
 }
 
 /// What a decision moves a run to, and when its command is answered.
@@ -257,20 +262,18 @@ fn moved(
   next: Next(state, timer),
 ) -> #(List(Moved(state, timer)), List(Effect(timer)), Standing(timer)) {
   let #(change, effects) = case next {
-    Wait(state:, until:, effects:) -> #(
-      Some(MovedToWait(state:, until:)),
-      effects,
-    )
-    Rest(state:, effects:) -> #(Some(MovedToRest(state:)), effects)
-    Stay(effects:) -> #(None, effects)
+    Wait(state:, until:, effects:) -> #(MovedToWait(state:, until:), effects)
+    Rest(state:, effects:) -> #(MovedToRest(state:), effects)
+    Keep(state:, effects:) ->
+      case run.standing {
+        Waiting(until:) -> #(MovedToWait(state:, until:), effects)
+        Resting -> #(MovedToRest(state:), effects)
+      }
   }
-  let to = case change {
-    Some(change) -> evolve(run, change)
-    None -> run
-  }
-  let changes = case to == run, change {
-    False, Some(change) -> [change]
-    _, _ -> []
+  let to = evolve(run, change)
+  let changes = case to == run {
+    False -> [change]
+    True -> []
   }
   let settles = case run.standing, to.standing {
     Waiting(_), Resting -> [canton.settle_all()]
