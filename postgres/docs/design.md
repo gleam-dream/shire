@@ -139,7 +139,8 @@ over those columns.
 | `line`         | the outbox row of the line                                                                                                                                                                      |
 | `track`        | the track of the work                                                                                                                                                                           |
 | `keep_track`   | the place or the timer row rescheduled, and the track written only if that update found the row, in one statement                                                                               |
-| `pass_over`    | one transaction: the place moved, the timer spent, or the call's row deleted; with an answer owed, the partition's lock as a turn takes it and the answer's line; the track                     |
+| `unpark`       | one transaction, as for a person's act below: the work's row rescheduled and its track written, as `keep_track` does                                                                            |
+| `pass_over`    | one transaction, as for a person's act below: the place moved, the timer spent, or the call's row deleted; the answer's line, if one is owed; the track                                         |
 | `set_aside`    | the tracks not open, in the order recorded                                                                                                                                                      |
 | `unread`       | the lines addressed to a state machine none of the readers is                                                                                                                                   |
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
@@ -158,7 +159,34 @@ owes nothing and calls nothing pays one probe each. A call with a line and
 no row is done: its result's record, or its skip's track, says how. The
 commit that passes a piece of work (its delivery, its firing, its result
 stored) deletes the open track of its tries in the same statement; the
-track of work a person parked or skipped stays.
+statement of a turn that disarms a timer, or arms it anew, deletes the
+track of the instance it replaces, open or parked, after it wrote the
+timer's row: that instance can never fire. The track of work a person
+skipped stays.
+
+A person's act (`unpark`, `pass_over`) writes only while the work still
+waits, parked, where the person saw it. It takes its locks in the order a
+turn takes them, and decides under them:
+
+1. with an answer owed (a skip of an ask or a call), the lock of the
+   partition that owes it, by the statement a turn takes it with;
+2. the row the work waits at, `FOR UPDATE`, only if it still waits there:
+   the reader's place whose head is the line, the timer row armed as the
+   instance, or the call's row;
+3. the work's track, `FOR UPDATE`, only if it is parked.
+
+If either row is not found, the transaction rolls back, nothing is
+written, and the act says so (`False`; `system` answers `NotParked`).
+Each read after a wait sees what the writer before it committed, so of
+two acts on one piece of work, or an act and the turn of the partition
+that answers it, the second finds the work gone and writes nothing: an
+ask is answered once. A turn locks the partition, then the place or the
+timer row, then the track (a timer's statement writes the row before it
+deletes the track); `keep_track` updates the row before it writes the
+track; so no two of them wait on each other in a cycle. A retry and a
+skip of a firing take no partition lock: no answer is owed for one, and a
+turn of its partition that holds the lock has not yet written the timer
+row, or the act waits for it.
 
 `watched` counts a state machine's rows of each table in the same
 statement as its backlog: exactly up to 1,000 rows, through the key's

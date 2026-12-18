@@ -119,6 +119,21 @@ own partition, for its own reader.
    recorded with who and why; a skipped ask answers its asker, and a
    skipped call its caller, that it was passed over.
 
+Both answer `Ok(Nil)` only when they did what they say: the work was
+still parked where it waits, and the retry offered it again, or the skip
+passed it over, answered whoever waited and recorded who and why. They
+answer `NotParked(work)`, and write nothing, when the work is not parked
+there any more: it was never parked, it passed, another person retried or
+skipped it first, or (a firing) its run dropped the deadline or declared
+it at another instant since. Read `parked` again before acting further.
+Two people acting on the same work at once get one `Ok(Nil)` between
+them; whoever was asked or called hears one answer. `Unrecorded` means
+the store did not answer, and nothing was written: act again.
+
+A parked firing whose deadline the run drops or moves leaves the parked
+list in the turn that drops or moves it: nothing is left for a person, and
+the deadline moved fires at its new instant.
+
 A call's result is stored before the calling state machine hears it, so
 retrying a result the rules set aside, or crashed on, never calls the outside again. Neither does
 anything else: a begun call is never performed again (see Outside
@@ -163,7 +178,9 @@ History is kept: records, lines, timers, and the tracks of work a person
 parked or skipped, so an id answers the same for ever. What the library
 needed only while work was open is deleted when the work closes: an
 answer owed once settled, an outside call's row once its result is stored
-or skipped, and the count of a piece of work's tries once it passes.
+or skipped, and the count of a piece of work's tries once it passes (a
+firing's, also once its run disarms its timer or arms it anew, parked or
+not).
 Nothing else is deleted, by age or otherwise; [design.md](design.md) says
 why counters, timers, states and reading positions never may be. Your
 states are never deleted, whether your storage keeps them or the library's

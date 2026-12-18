@@ -407,6 +407,10 @@ pub fn postgres_backend_in(
       ensure(owner(work))
       now().keep_track(work, track)
     },
+    unpark: fn(work, track) {
+      ensure(owner(work))
+      now().unpark(work, track)
+    },
     pass_over: fn(work, track, owed) {
       ensure(owner(work))
       now().pass_over(work, track, owed)

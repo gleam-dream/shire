@@ -372,6 +372,11 @@ pub fn backend(
       use store <- result.try(running(stores, owner(work)))
       keep_track(store, work, track)
     },
+    unpark: fn(work, track) {
+      use <- guarded
+      use store <- result.try(running(stores, owner(work)))
+      unpark(store, work, track)
+    },
     pass_over: fn(work, track, owed) {
       use <- guarded
       use store <- result.try(running(stores, owner(work)))
@@ -1648,18 +1653,50 @@ fn change_timer(
 ) -> Result(Nil, Stop) {
   let schema = store.schema
   let machine = pog.text(contract.name_text(store.state_machine))
+  // The instance a change disarms or replaces can never fire: the track
+  // of its firing, open or parked, goes in the same statement, after the
+  // timer's row is written (the order `act` locks them in). A track a
+  // person skipped stays. `$key` is the firing's work key but for its
+  // instance's number.
+  let forget = fn(changed: String, generation: String, machine: String, key) {
+    " DELETE FROM "
+    <> table(schema, "shire_tracks")
+    <> " AS k USING "
+    <> changed
+    <> " WHERE k.state_machine = "
+    <> machine
+    <> " AND k.status <> 'skipped' AND k.work = "
+    <> key
+    <> " || length(("
+    <> generation
+    <> ")::text) || ':' || ("
+    <> generation
+    <> ")::text"
+  }
+  let fire_key = fn(signal) {
+    pog.text(
+      fields([
+        "fire",
+        contract.name_text(store.state_machine),
+        contract.partition_text(partition),
+        signal,
+      ]),
+    )
+  }
   let query = case change {
     backend.Arm(signal:, due:) -> {
       let chain = chain(due)
       pog.query(
-        "INSERT INTO "
+        "WITH armed AS (INSERT INTO "
         <> table(schema, "shire_timers")
         <> " AS t (state_machine, partition, signal, due, generation, status, root, depth)
 VALUES ($6, $1, $2, $3, 1, 'armed', $4, $5)
 ON CONFLICT (state_machine, partition, signal) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
   root = excluded.root, depth = excluded.depth, "
-        <> free_sql,
+        <> free_sql
+        <> " RETURNING generation)"
+        <> forget("armed", "armed.generation - 1", "$6", "$7"),
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
@@ -1667,18 +1704,22 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       |> pog.parameter(pog.text(root_key(chain.root)))
       |> pog.parameter(pog.int(chain.depth))
       |> pog.parameter(machine)
+      |> pog.parameter(fire_key(signal))
     }
     backend.Disarm(signal:) ->
       pog.query(
-        "UPDATE "
+        "WITH disarmed AS (UPDATE "
         <> table(schema, "shire_timers")
         <> " SET status = 'disarmed', "
         <> free_sql
-        <> " WHERE state_machine = $3 AND partition = $1 AND signal = $2",
+        <> " WHERE state_machine = $3 AND partition = $1 AND signal = $2
+RETURNING generation)"
+        <> forget("disarmed", "disarmed.generation", "$3", "$4"),
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
       |> pog.parameter(machine)
+      |> pog.parameter(fire_key(signal))
     backend.Spend(signal:, generation:) ->
       spend_timer(partition, signal, generation) |> query_in(store)
   }
@@ -3472,7 +3513,20 @@ ON CONFLICT (state_machine, work) DO UPDATE SET
 }
 
 fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
-  let schema = store.schema
+  keeping_track(store.schema, work, track)
+  |> query_in(store)
+  |> execute(store)
+  |> result.replace(Nil)
+  |> result.map_error(query_failed)
+}
+
+/// The statement that records the track of `work` and schedules it so,
+/// only while the work still waits at its place (`keep_track`).
+fn keeping_track(
+  schema: Schema,
+  work: Work,
+  track: Track,
+) -> #(String, List(pog.Value)) {
   let #(state, ends) = case backend.scheduled(track) {
     backend.Paused(until) -> #("paused", Some(until))
     backend.Parked -> #("parked", None)
@@ -3546,10 +3600,6 @@ WHERE state_machine = {machine} AND partition = "
       more,
     ]),
   )
-  |> query_in(store)
-  |> execute(store)
-  |> result.replace(Nil)
-  |> result.map_error(query_failed)
 }
 
 fn with_order(
@@ -3567,52 +3617,111 @@ fn with_order(
   )
 }
 
+/// A person's retry: the work's track replaced and scheduled as
+/// `keep_track` does, only while it waits at its place, parked (`act`).
+fn unpark(store: Store, work: Work, track: Track) -> Result(Bool, Failure) {
+  use conn, _ <- act(store, work, None)
+  keeping_track(store.schema, work, track)
+  |> query_in(store)
+  |> pog.execute(conn)
+  |> result.replace(Nil)
+  |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
+}
+
+/// A person's skip: the work passed over, the answer owed written and its
+/// track recorded, only while it waits at its place, parked (`act`).
 fn pass_over(
   store: Store,
   work: Work,
   track: Track,
   owed: Option(backend.Owed),
-) -> Result(Nil, Failure) {
+) -> Result(Bool, Failure) {
   let passing = case work {
-    Deliver(_, line) -> skip_place(line)
+    Deliver(_, line) -> pass_place(line)
     work.Call(call) -> #(
       "DELETE FROM {calls} WHERE state_machine = {machine} AND partition = $1 AND seq = $2",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
   }
+  let owing = option.map(owed, fn(owed) { owed.partition })
+  use conn, written <- act(store, work, owing)
+  let failed = fn(error) { Failed(Unanswered(describe(error))) }
+  use _ <- result.try(
+    passing
+    |> query_in(store)
+    |> pog.execute(conn)
+    |> result.map_error(failed),
+  )
+  use _ <- result.try(case owed, written {
+    Some(owed), Some(written) -> write_owed(store, conn, owed, written)
+    _, _ -> Ok(Nil)
+  })
+  record_track(work, track, when: "")
+  |> with_order(store.schema)
+  |> query_in(store)
+  |> pog.execute(conn)
+  |> result.replace(Nil)
+  |> result.map_error(failed)
+}
+
+/// A person's act on `work`, in one transaction, only while the work still
+/// waits at its place and its track is parked: `writes` writes it, given,
+/// with an answer owed by the partition `owing`, how many lines that
+/// partition wrote. Whether it wrote: if the work no longer waits there,
+/// or is not parked, nothing is written. The locks are taken in the order
+/// a turn and `keep_track` take them: the partition that owes the answer
+/// first, as a turn of it locks it; then the work's own row, its place, its
+/// timer or its call; then its track.
+fn act(
+  store: Store,
+  work: Work,
+  owing: Option(Partition),
+  writes: fn(pog.Connection, Option(Int)) -> Result(Nil, Stop),
+) -> Result(Bool, Failure) {
   let done =
     transacted(store, fn(conn) {
       let failed = fn(error) { Failed(Unanswered(describe(error))) }
-      use _ <- result.try(
-        passing
+      use written <- result.try(case owing {
+        None -> Ok(None)
+        Some(partition) ->
+          lock(store, conn, partition, backend.Unguarded)
+          |> result.map(Some)
+      })
+      use waits <- result.try(
+        waiting_row(work)
         |> query_in(store)
         |> pog.execute(conn)
         |> result.map_error(fn(error) {
-          case error {
-            // The skip's first statement: nothing of it reached the
+          case error, owing {
+            // The act's first statement: nothing of it reached the
             // database.
-            pog.QueryTimeout -> Closed
-            error -> failed(error)
+            pog.QueryTimeout, None -> Closed
+            error, _ -> failed(error)
           }
         }),
       )
-      use _ <- result.try(case owed {
-        None -> Ok(Nil)
-        Some(owed) -> write_owed(store, conn, owed)
-      })
-      record_track(work, track, when: "")
-      |> with_order(store.schema)
-      |> query_in(store)
-      |> pog.execute(conn)
-      |> result.map_error(failed)
+      use parked <- result.try(
+        #(
+          "SELECT 1 FROM {tracks} WHERE state_machine = {machine} AND work = $1
+  AND status = 'parked' FOR UPDATE",
+          [pog.text(work_key(work))],
+        )
+        |> query_in(store)
+        |> pog.execute(conn)
+        |> result.map_error(failed),
+      )
+      case waits.count, parked.count {
+        1, 1 -> writes(conn, written) |> result.replace(True)
+        // Nothing waits, parked, any more: nothing is written.
+        _, _ -> Error(RolledBack(dynamic.nil()))
+      }
     })
   case done {
-    Ok(Ok(_)) -> Ok(Nil)
+    Ok(Ok(done)) -> Ok(done)
+    Ok(Error(pog.TransactionRolledBack(RolledBack(_)))) -> Ok(False)
     Ok(Error(pog.TransactionRolledBack(Failed(failure)))) ->
       Error(StoreDown(turn_failure_reason(failure)))
-    Ok(Error(pog.TransactionRolledBack(RolledBack(_)))) ->
-      Error(StoreDown("the skip rolled back"))
     Ok(Error(pog.TransactionRolledBack(Closed))) ->
       Error(StoreDown(describe(pog.QueryTimeout)))
     Ok(Error(pog.TransactionQueryError(error))) ->
@@ -3621,38 +3730,48 @@ fn pass_over(
   }
 }
 
-/// Move a reader's place past `line`, a person's skip: never back. The
-/// table is named `{places}`, and its state machine `{machine}`.
-fn skip_place(line: LineId) -> #(String, List(pog.Value)) {
-  #("INSERT INTO {places} AS p (state_machine, source, partition, next, upto,
-  since)
-VALUES ({machine}, $1, $2, $3 + 1, $3, now())
-ON CONFLICT (state_machine, source, partition) DO UPDATE
-SET next = greatest(p.next, excluded.next),
-  head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END, " <> free_sql, [
-    pog.text(contract.name_text(line.of)),
-    pog.text(contract.partition_text(line.partition)),
-    pog.int(line.seq),
-  ])
+/// The statement that locks the row `work` waits at, if it still waits
+/// there: its reader's place, at its line; its timer, armed as its
+/// instance; or its call's row. The tables are named as `query_in` reads
+/// them.
+fn waiting_row(work: Work) -> #(String, List(pog.Value)) {
+  case work {
+    Deliver(_, line) -> #(
+      "SELECT 1 FROM {places} WHERE state_machine = {machine} AND source = $1
+  AND partition = $2 AND head = $3 FOR UPDATE",
+      [
+        pog.text(contract.name_text(line.of)),
+        pog.text(contract.partition_text(line.partition)),
+        pog.int(line.seq),
+      ],
+    )
+    work.Call(call) -> #(
+      "SELECT 1 FROM {calls} WHERE state_machine = {machine} AND partition = $1
+  AND seq = $2 FOR UPDATE",
+      [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
+    )
+    Fire(timer) -> #(
+      "SELECT 1 FROM {timers} WHERE state_machine = {machine} AND partition = $1
+  AND signal = $2 AND generation = $3 AND status = 'armed' FOR UPDATE",
+      [
+        pog.text(contract.partition_text(timer.partition)),
+        pog.text(timer.signal),
+        pog.int(timer.generation),
+      ],
+    )
+  }
 }
 
-/// Write the answer owed to an ask passed over, as the next line of its
-/// partition's outbox, under the partition's lock.
+/// Write the answer owed to an ask or a call passed over, as the next
+/// line of its partition's outbox, under the partition's lock, which the
+/// skip took first: `written`, the lines the partition wrote before.
 fn write_owed(
   store: Store,
   conn: pog.Connection,
   owed: backend.Owed,
+  written: Int,
 ) -> Result(Nil, Stop) {
   let partition = contract.partition_text(owed.partition)
-  use written <- result.try(
-    lock(store, conn, owed.partition, backend.Unguarded)
-    |> result.map_error(fn(stop) {
-      case stop {
-        Closed -> Failed(Unanswered(describe(pog.QueryTimeout)))
-        stop -> stop
-      }
-    }),
-  )
   let seq = written + 1
   let values = line_values(seq, owed.line, owed.chain)
   let placeholders =

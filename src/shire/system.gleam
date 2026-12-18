@@ -748,6 +748,7 @@ fn rescued(inner: Backend) -> Backend {
     first_after: fn(a, b) { down(fn() { inner.first_after(a, b) }) },
     track: fn(a) { down(fn() { inner.track(a) }) },
     keep_track: fn(a, b) { down(fn() { inner.keep_track(a, b) }) },
+    unpark: fn(a, b) { down(fn() { inner.unpark(a, b) }) },
     pass_over: fn(a, b, c) { down(fn() { inner.pass_over(a, b, c) }) },
     set_aside: fn() { down(fn() { inner.set_aside() }) },
     unread: fn(a, b) { down(fn() { inner.unread(a, b) }) },
@@ -2355,7 +2356,10 @@ pub type SkippedWork {
 
 /// Why a person's retry or skip did nothing.
 pub type AsideError {
-  /// The work is not parked, or not of this system's state machines.
+  /// The work is not parked, or not of this system's state machines: it
+  /// was never parked, or no longer waits where it was parked (it passed,
+  /// a person retried or skipped it first, or its timer's instance was
+  /// disarmed or replaced). Nothing was recorded.
   NotParked(work: Work)
   /// The store did not answer; nothing was recorded.
   Unrecorded(error: StoreError)
@@ -2461,11 +2465,22 @@ fn is_of(system: System(origin), work: Work) -> Bool {
 }
 
 /// A person's retry of parked work: its tries are counted afresh and it is
-/// offered again at once.
+/// offered again at once. Only while it is still parked where it waits:
+/// otherwise nothing is recorded and the answer is `NotParked`.
 pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
   use track <- parked_track(system, work)
-  system.backend.keep_track(work, Track(..work.untried, last: track.last))
-  |> result.map_error(fn(failure) { Unrecorded(store_error(failure)) })
+  system.backend.unpark(work, Track(..work.untried, last: track.last))
+  |> acted(work)
+}
+
+/// What a person's act came to: done, or `NotParked` if the work no
+/// longer waited, parked, where it was.
+fn acted(done: Result(Bool, Failure), work: Work) -> Result(Nil, AsideError) {
+  case done {
+    Ok(True) -> Ok(Nil)
+    Ok(False) -> Error(NotParked(work))
+    Error(failure) -> Error(Unrecorded(store_error(failure)))
+  }
 }
 
 /// A person's skip of parked work, with who skipped it and why: a line is
@@ -2473,7 +2488,11 @@ pub fn retry(system: System(origin), work: Work) -> Result(Nil, AsideError) {
 /// and never fires. An ask or a call passed over is answered, so whoever
 /// asked or called does not wait for ever: it hears `PassedOver(by,
 /// because)`. The skip, the answer and the record of the skip (`skipped`)
-/// are written in one operation: all happen or none.
+/// are written in one operation: all happen or none, and only while the
+/// work is still parked where it waits. Otherwise (it passed, another
+/// person retried or skipped it first, or its timer's instance was
+/// disarmed or replaced) nothing is written and the answer is
+/// `NotParked`.
 pub fn skip(
   system: System(origin),
   work: Work,
@@ -2514,7 +2533,7 @@ pub fn skip(
     Track(..track, retry_at: None, status: work.Skipped(by:, because:, at:)),
     owed,
   )
-  |> result.map_error(unrecorded)
+  |> acted(work)
 }
 
 fn parked_track(

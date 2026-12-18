@@ -55,14 +55,18 @@
 //// listed parked, in the order parked; it is not offered; performed by a
 //// driver that holds it, it is `Stale`. A retry offers it again at once,
 //// and it fires, or is heard, once. A skip spends a firing without its
-//// rules (the state stays where it was), or passes a fact unheard. Two
-//// behaviours are pinned as the library has them today, so that changing
-//// either is a conscious choice: a skip of the run's last armed deadline
-//// leaves the answers it owes owed with nothing armed, until its next
-//// move, and the reconciliation lists each owed, by the run's partition
-//// and its id, and finds no violation; and a retry of a parked firing
-//// whose deadline was dropped or declared at another instant since answers
-//// `Ok` and leaves it parked, until a person skips it.
+//// rules (the state stays where it was), or passes a fact unheard. A
+//// parked firing whose deadline a move drops or declares at another
+//// instant leaves the parked list in that move: its instance never fires.
+//// A person's retry or skip of work that is not parked where they saw it
+//// (a firing whose deadline was dropped or moved since, work already
+//// fired, heard, retried or skipped) answers `NotParked` and changes
+//// nothing: nothing fires, is heard or is spent for it, no skip is
+//// recorded, and nothing is listed parked. One behaviour is pinned as the
+//// library has it today, so that changing it is a conscious choice: a
+//// skip of the run's last armed deadline leaves the answers it owes owed
+//// with nothing armed, until its next move, and the reconciliation lists
+//// each owed, by the run's partition and its id, and finds no violation.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -499,6 +503,9 @@ type Model {
     /// Each firing parked, its wait and the arming of its deadline, in the
     /// order parked.
     parked: List(#(Int, Int)),
+    /// Each firing parked whose deadline a move dropped or declared at
+    /// another instant since, which a person has not yet tried to act on.
+    gone: List(#(Int, Int)),
     /// Whether a person's skip of the last deadline armed left answers
     /// owed with nothing armed, until the run next moves.
     stranded: Bool,
@@ -519,6 +526,7 @@ fn start() -> Model {
     unheard: 0,
     hearing: fresh,
     parked: [],
+    gone: [],
     stranded: False,
     sent: dict.new(),
     ids: [],
@@ -587,13 +595,29 @@ fn compare(a: #(Int, Int), b: #(Int, Int)) {
   int.compare(a.0, b.0) |> order.break_tie(int.compare(a.1, b.1))
 }
 
-/// The model after a move: the state, the deadlines, and, if nothing is
-/// armed after it, nothing owed, each answer owed answered with the state
-/// it rests in.
+/// The model after a move: the state, the deadlines, the firings parked
+/// whose deadline it dropped or moved gone from the parked, and, if nothing
+/// is armed after it, nothing owed, each answer owed answered with the
+/// state it rests in.
 fn after(model: Model, next: Next(State, Timer)) -> Model {
   let #(deadlines, armings) = moved(model.deadlines, model.armings, next)
+  let #(parked, gone) =
+    list.partition(model.parked, fn(one) {
+      case dict.get(deadlines, one.0) {
+        Ok(kept) -> kept.instance == one.1 && kept.armed
+        Error(Nil) -> False
+      }
+    })
   let model =
-    Model(..model, state: next.state, deadlines:, armings:, stranded: False)
+    Model(
+      ..model,
+      state: next.state,
+      deadlines:,
+      armings:,
+      stranded: False,
+      parked:,
+      gone: list.append(model.gone, gone),
+    )
   case armed_in(model) {
     [] -> {
       let sent =
@@ -641,7 +665,7 @@ type Input {
 }
 
 fn generate(random: Random, model: Model, mode: Mode) -> #(Input, Random) {
-  let aside = model.parked != [] || model.hearing.parked
+  let aside = model.parked != [] || model.hearing.parked || model.gone != []
   let retrying =
     list.any(dict.values(model.deadlines), fn(kept) {
       kept.armed && keeps_crashing(mode, kept.offer) && !kept.offer.parked
@@ -1162,14 +1186,82 @@ fn restarted(world: World, model: Model) -> #(World, Model) {
   #(world, Model(..model, deadlines:, hearing: lapsing(model.hearing)))
 }
 
-/// The work parked at `index` of those listed, if any is.
-fn parked_at(world: World, index: Int) -> Result(Work, Nil) {
-  case listing.parked(world.system) {
-    [] -> Error(Nil)
-    parked ->
-      list.drop(parked, index % list.length(parked))
-      |> list.first
-      |> result.map(fn(one) { one.work })
+/// The work a person acts on, chosen by `index`: most often work listed
+/// parked, if any is; otherwise work they saw before that is not parked
+/// (`Unlisted`): a firing parked whose deadline was dropped or moved since,
+/// or any firing offered or delivery settled before.
+type Acted {
+  Listed(Work)
+  Unlisted(Work)
+}
+
+fn acted_on(
+  world: World,
+  model: Model,
+  index: Int,
+  trail: Trail,
+) -> Result(Acted, Nil) {
+  let parked = list.map(listing.parked(world.system), fn(one) { one.work })
+  let gone = list.filter_map(model.gone, fn(one) { work_of(trail, one) })
+  let seen =
+    list.append(
+      dict.keys(trail.firings) |> list.sort(compare_works),
+      trail.deliveries,
+    )
+    |> list.filter(fn(work) {
+      !list.contains(parked, work) && !list.contains(gone, work)
+    })
+  let stale = list.append(gone, seen)
+  case parked, stale, index % 4 {
+    [], [], _ -> Error(Nil)
+    [_, ..], _, 1 | [_, ..], _, 2 | [_, ..], _, 3 | [_, ..], [], _ ->
+      Ok(Listed(nth(parked, index / 4)))
+    _, _, _ ->
+      // The firings gone first, so that each is acted on soon.
+      case gone {
+        [first, ..] -> Ok(Unlisted(first))
+        [] -> Ok(Unlisted(nth(stale, index / 4)))
+      }
+  }
+}
+
+fn nth(works: List(Work), index: Int) -> Work {
+  let assert Ok(work) =
+    list.drop(works, index % list.length(works)) |> list.first
+  work
+}
+
+fn compare_works(a: Work, b: Work) -> order.Order {
+  string.compare(string.inspect(a), string.inspect(b))
+}
+
+/// The firing the trail saw for a deadline's arming.
+fn work_of(trail: Trail, arming: #(Int, Int)) -> Result(Work, Nil) {
+  dict.to_list(trail.firings)
+  |> list.find(fn(one) { one.1 == arming })
+  |> result.map(fn(one) { one.0 })
+}
+
+/// A person's act on work that is not parked: it answers `NotParked`, and
+/// changes nothing; a firing gone is no longer waiting for an act.
+fn not_parked(
+  model: Model,
+  work: Work,
+  done: Result(Nil, system.AsideError),
+  trail: Trail,
+  where,
+) -> Model {
+  assert done == Error(system.NotParked(work))
+    as where(
+      "an act on "
+      <> string.inspect(work)
+      <> " came to "
+      <> string.inspect(done),
+    )
+  case dict.get(trail.firings, work) {
+    Ok(arming) ->
+      Model(..model, gone: list.filter(model.gone, fn(one) { one != arming }))
+    Error(Nil) -> model
   }
 }
 
@@ -1182,32 +1274,28 @@ fn retried(
   trail: Trail,
   where,
 ) -> Model {
-  case parked_at(world, index) {
+  case acted_on(world, model, index, trail) {
     Error(Nil) -> model
-    Ok(work) -> {
+    Ok(Unlisted(work)) ->
+      not_parked(model, work, system.retry(world.system, work), trail, where)
+    Ok(Listed(work)) -> {
       assert system.retry(world.system, work) == Ok(Nil)
         as where("not retried: " <> string.inspect(work))
       case work {
         Fire(_) -> {
           let assert Ok(#(wait, instance)) = dict.get(trail.firings, work)
-          case dict.get(model.deadlines, wait) {
-            Ok(kept) if kept.instance == instance && kept.armed ->
-              Model(
-                ..model,
-                parked: list.filter(model.parked, fn(one) { one.1 != instance }),
-                deadlines: dict.insert(
-                  model.deadlines,
-                  wait,
-                  Kept(..kept, offer: fresh),
-                ),
-              )
-            // As the library is today, not as it should be: the deadline
-            // parked was dropped or declared at another instant since, and
-            // the retry answers `Ok` and leaves it parked, listed until a
-            // person skips it, as a track is written only while its work
-            // waits at its timer.
-            _ -> model
-          }
+          let assert Ok(kept) = dict.get(model.deadlines, wait)
+          assert kept.instance == instance && kept.armed
+            as where("a firing listed parked is not the deadline armed")
+          Model(
+            ..model,
+            parked: list.filter(model.parked, fn(one) { one.1 != instance }),
+            deadlines: dict.insert(
+              model.deadlines,
+              wait,
+              Kept(..kept, offer: fresh),
+            ),
+          )
         }
         _ -> Model(..model, hearing: fresh)
       }
@@ -1224,38 +1312,40 @@ fn passed_over(
   trail: Trail,
   where,
 ) -> Model {
-  case parked_at(world, index) {
+  case acted_on(world, model, index, trail) {
     Error(Nil) -> model
-    Ok(work) -> {
+    Ok(Unlisted(work)) ->
+      not_parked(
+        model,
+        work,
+        system.skip(world.system, work, by: "a person", because: "late"),
+        trail,
+        where,
+      )
+    Ok(Listed(work)) -> {
       assert system.skip(world.system, work, by: "a person", because: "crashes")
         == Ok(Nil)
         as where("not skipped: " <> string.inspect(work))
       case work {
         Fire(_) -> {
           let assert Ok(#(wait, instance)) = dict.get(trail.firings, work)
+          let assert Ok(kept) = dict.get(model.deadlines, wait)
+          assert kept.instance == instance && kept.armed
+            as where("a firing listed parked is not the deadline armed")
           let model =
             Model(
               ..model,
               parked: list.filter(model.parked, fn(one) { one.1 != instance }),
+              deadlines: dict.insert(
+                model.deadlines,
+                wait,
+                Kept(..kept, armed: False, offer: fresh),
+              ),
             )
-          case dict.get(model.deadlines, wait) {
-            Ok(kept) if kept.instance == instance && kept.armed -> {
-              let model =
-                Model(
-                  ..model,
-                  deadlines: dict.insert(
-                    model.deadlines,
-                    wait,
-                    Kept(..kept, armed: False, offer: fresh),
-                  ),
-                )
-              case armed_in(model), model.owed {
-                [], [_, ..] ->
-                  reported(world, Model(..model, stranded: True), work, where)
-                _, _ -> model
-              }
-            }
-            _ -> model
+          case armed_in(model), model.owed {
+            [], [_, ..] ->
+              reported(world, Model(..model, stranded: True), work, where)
+            _, _ -> model
           }
         }
         _ -> Model(..model, unheard: model.unheard - 1, hearing: fresh)

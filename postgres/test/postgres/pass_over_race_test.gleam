@@ -1,6 +1,7 @@
 //// A person's skip of a parked firing against a turn of the same partition
-//// that runs at the same time. The skip spends the timer's instance in a
-//// transaction that never takes the partition's lock, so a turn that holds
+//// that runs at the same time. The skip spends the timer's instance, if it
+//// is still parked and armed, in a transaction that never takes the
+//// partition's lock (no answer is owed for a firing), so a turn that holds
 //// the lock may have read the timer's row as armed before the skip, and
 //// commit its own changes after it. Each test holds a turn open after it
 //// read the partition's timer rows (its storage's save waits to be let go),
@@ -482,9 +483,11 @@ pub fn a_skip_while_a_turn_rests_leaves_nothing_armed_test() {
 
 /// On Postgres, the turn that moves the deadline wrote its new instance
 /// first, and waits (on a row another session holds) before its commit;
-/// the skip's spend waits for the turn's row lock, and once the turn
-/// commits it finds the instance it was asked to spend no longer armed,
-/// and spends nothing: the moved deadline stands, and fires once.
+/// the skip waits for the turn's row lock, and once the turn commits it
+/// finds the instance it was asked to skip no longer armed: it writes
+/// nothing and answers that the firing is not parked. The moved deadline
+/// stands, and fires once; the parked instance left the parked list in the
+/// turn that moved it.
 pub fn a_skip_that_waits_for_a_turns_timer_row_spends_nothing_test() {
   use pool <- rig.on_postgres()
   let world = on_postgres(pool)
@@ -537,9 +540,10 @@ pub fn a_skip_that_waits_for_a_turns_timer_row_spends_nothing_test() {
   let assert Ok(answer) = process.receive(turned, 5000)
   assert answer == Applied(State(2, [#(1, 9), #(2, 31)]))
   let assert Ok(skipped) = process.receive(skip, 5000)
-  // The skip answers that it skipped, and records it, but spent nothing.
-  assert skipped == Ok(Nil)
-  assert skips(world) == [work]
+  // The skip answers that the firing is not parked, and records nothing.
+  assert skipped == Error(system.NotParked(work))
+  assert skips(world) == []
+  assert listing.parked(world.system) == []
   let moved = row(world, "w1")
   assert moved.status == backend.Armed && moved.generation == 2
   assert armed(world) == [#(1, minute(9)), #(2, minute(31))]
@@ -581,11 +585,10 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'",
 // The firing itself.
 
 /// A person's skip that found the firing parked reaches the store only
-/// after another person's retry, and the firing retried runs meanwhile: it
-/// read its instance armed under the partition's lock, the skip spent the
-/// instance, and the firing's own spend then matches nothing. The firing
-/// still commits: its rules ran, and the skip is recorded too, which is
-/// what the firing and then the skip would leave.
+/// after another person's retry, and the firing retried runs meanwhile:
+/// the firing is no longer parked, so the skip writes nothing (the backend
+/// says so), and the firing commits: its rules ran, and no skip is
+/// recorded.
 pub fn a_skip_while_the_retried_firing_runs_test() {
   use world <- both
   assert send(world, "go", Go([#(1, 5)], now: True))
@@ -597,8 +600,7 @@ pub fn a_skip_while_the_retried_firing_runs_test() {
   let #(release, done) =
     held(world, fn() { listing.perform(world.system, work) })
   // The rest of the skip: what `system.skip` asks of the backend.
-  let assert Ok(Nil) =
-    world.backend.pass_over(
+  assert world.backend.pass_over(
       work,
       work.Track(
         ..track,
@@ -611,14 +613,15 @@ pub fn a_skip_while_the_retried_firing_runs_test() {
       ),
       None,
     )
+    == Ok(False)
   process.send(release, Nil)
   let assert Ok(performed) = process.receive(done, 5000)
   // The firing settled: its rules ran and rested the run.
   assert performed == Settled
   assert state(world) == State(2, [])
   assert armed(world) == []
-  // And the skip stands recorded beside it.
-  assert skips(world) == [work]
+  // And no skip is recorded.
+  assert skips(world) == []
   let _ = clean(world)
   Nil
 }

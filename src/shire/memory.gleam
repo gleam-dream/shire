@@ -3,6 +3,7 @@
 //// For tests and the simulation. Time comes from a manual `Clock`; nothing
 //// here reads the wall clock, sleeps, or starts a timer.
 
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{type Monitor, type Pid, type Subject}
@@ -134,8 +135,17 @@ pub fn backend(clock: Clock) -> Backend {
     first_after: fn(source, marks) { ask(keeper, FirstAfter(source, marks, _)) },
     track: fn(work) { ask(keeper, TrackOf(work, _)) },
     keep_track: fn(work, track) { ask(keeper, KeepTrack(work, track, _)) },
+    unpark: fn(work, track) { ask(keeper, Unpark(work, track, _)) },
     pass_over: fn(work, track, owed) {
-      ask(keeper, PassOver(work, track, owed, _))
+      case owed {
+        None -> ask(keeper, PassOver(work, track, owed, _))
+        // The partition that owes the answer is held first, as a turn of
+        // it holds it.
+        Some(backend.Owed(partition:, ..)) ->
+          holding(keeper, #(owner(work), partition), fn() {
+            ask(keeper, PassOver(work, track, owed, _))
+          })
+      }
     },
     set_aside: fn() { ask(keeper, SetAside) },
     unread: fn(source, readers) { ask(keeper, Unread(source, readers, _)) },
@@ -144,6 +154,52 @@ pub fn backend(clock: Clock) -> Backend {
     },
     owed: fn(state_machine) { ask(keeper, OwedOf(state_machine, _)) },
   )
+}
+
+/// `act`, run while the caller holds the partition `key`, as a turn holds
+/// it: begun once every turn before it ended, ended without writing
+/// anything of its own.
+fn holding(
+  keeper: Subject(Message),
+  key: Key,
+  act: fn() -> Result(a, Failure),
+) -> Result(a, Failure) {
+  case
+    rescue(fn() {
+      process.call_forever(keeper, Begin(
+        key,
+        backend.Unguarded,
+        process.self(),
+        _,
+      ))
+    })
+  {
+    Error(reason) -> Error(StoreDown(reason))
+    Ok(Error(Nil)) -> Error(StoreDown("the partition was not held"))
+    Ok(Ok(tx)) -> {
+      let done = act()
+      let _ =
+        rescue(fn() {
+          process.call_forever(keeper, End(
+            key,
+            tx,
+            Rollback,
+            backend.Unguarded,
+            _,
+          ))
+        })
+      done
+    }
+  }
+}
+
+/// The state machine whose store keeps a piece of work.
+fn owner(work: Work) -> Name {
+  case work {
+    Deliver(reader, _) -> reader
+    work.Call(call) -> call.of
+    Fire(timer) -> timer.of
+  }
 }
 
 /// Ask the keeper; a keeper that is gone is a store that is down.
@@ -542,11 +598,12 @@ type Message {
   )
   TrackOf(work: Work, reply: Subject(Option(Track)))
   KeepTrack(work: Work, track: Track, reply: Subject(Nil))
+  Unpark(work: Work, track: Track, reply: Subject(Bool))
   PassOver(
     work: Work,
     track: Track,
     owed: Option(backend.Owed),
-    reply: Subject(Nil),
+    reply: Subject(Bool),
   )
   SetAside(reply: Subject(List(#(Work, Track))))
   Unread(source: Name, readers: List(Name), reply: Subject(List(Stored)))
@@ -733,6 +790,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
               )
               |> pass(key.0, passing)
               |> done(storing)
+              |> drop_tracks(key, before.timers, timers)
             }
           }
           let state = case fired {
@@ -1152,9 +1210,27 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         Error(Nil) -> state
       })
     }
-    // One message to the one process: both or neither.
+    // Only while the work waits, parked, where it was parked.
+    Unpark(work, track, reply) ->
+      case set_aside_waiting(state, work) {
+        False -> {
+          process.send(reply, False)
+          actor.continue(state)
+        }
+        True -> {
+          process.send(reply, True)
+          let assert Ok(state) = waiting(state, work, backend.scheduled(track))
+          actor.continue(record_track(state, work, track))
+        }
+      }
+    // One message to the one process: all or nothing, and only while the
+    // work waits, parked, where it was parked.
     PassOver(work, track, owed, reply) -> {
-      process.send(reply, Nil)
+      use <- bool.lazy_guard(!set_aside_waiting(state, work), fn() {
+        process.send(reply, False)
+        actor.continue(state)
+      })
+      process.send(reply, True)
       let state = case work {
         Deliver(reader, line) -> move_place(state, reader, line)
         Fire(timer) -> spend_timer(state, timer)
@@ -1451,6 +1527,34 @@ fn forget_track(state: State, work: Work) -> State {
   }
 }
 
+/// The tracks of the instances that a turn's timer changes disarm or
+/// replace, deleted: their firings can never run, so nothing tries them
+/// again and a person can do nothing with them. A track a person skipped
+/// stays.
+fn drop_tracks(
+  state: State,
+  key: Key,
+  timers: Dict(String, Timer),
+  changes: List(TimerChange),
+) -> State {
+  list.fold(changes, state, fn(state, change) {
+    let signal = case change {
+      backend.Arm(signal:, ..) | backend.Disarm(signal:) -> Ok(signal)
+      backend.Spend(..) -> Error(Nil)
+    }
+    case result.try(signal, dict.get(timers, _)) {
+      Error(Nil) -> state
+      Ok(timer) -> {
+        let work = Fire(TimerId(key.0, key.1, timer.signal, timer.generation))
+        case dict.get(state.tracks, work) {
+          Ok(#(_, Track(status: work.Skipped(..), ..))) | Error(Nil) -> state
+          Ok(_) -> State(..state, tracks: dict.delete(state.tracks, work))
+        }
+      }
+    }
+  })
+}
+
 fn move_place(state: State, reader: Name, line: LineId) -> State {
   let key = #(reader, line.of, line.partition)
   let places =
@@ -1476,6 +1580,16 @@ fn move_place(state: State, reader: Name, line: LineId) -> State {
       }
     })
   State(..state, places:)
+}
+
+/// Whether `work` is parked and still waits at its place: its line the
+/// place's head, its timer's instance armed, or its call's row there.
+fn set_aside_waiting(state: State, work: Work) -> Bool {
+  case track_of(state, work) {
+    Some(Track(status: work.Parked(..), ..)) ->
+      result.is_ok(waiting(state, work, Free))
+    _ -> False
+  }
 }
 
 /// The state with the schedule of `work` set to `schedule`, if the work

@@ -79,12 +79,16 @@
 //// ## What is deleted
 ////
 //// History is kept: records, lines, timer rows and the tracks of work a
-//// person parked or skipped. A row only open work needs is deleted when the
-//// work closes, in the commit that closes it: an answer owed, by the turn
-//// that settles it; a call's row, by the commit that stores its result or
-//// a person's skip; and the track of work tried again, by the commit that
-//// passes the work (its delivery, its firing, its result stored, or
-//// `advance`). Nothing reads such a row after its work closed.
+//// person skipped. A row only open work needs is deleted when the work
+//// closes, in the commit that closes it: an answer owed, by the turn that
+//// settles it; a call's row, by the commit that stores its result or a
+//// person's skip; the track of work tried again, by the commit that passes
+//// the work (its delivery, its firing, its result stored, or `advance`);
+//// and the track of a firing tried again or parked, by the commit that
+//// disarms its timer or arms it anew, as its instance can never fire
+//// then. Nothing reads such a row after its work closed: a parked track
+//// of work that can never run again would be listed for a person who can
+//// do nothing with it.
 ////
 //// ## A backend of its own package
 ////
@@ -260,12 +264,24 @@ pub type Backend {
     /// its call's row there): work passed over, delivered, fired or stored
     /// meanwhile gets no track.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
-    /// A person's skip, in one transaction: pass the work over (move the
-    /// reader's place past the line, as `advance` does, spend the timer's
-    /// instance, as a `Spend` change does, or delete the call's row), write
-    /// the answer owed, if the line is an ask or a call, and record its
-    /// track, which says who skipped it and why. All are written or none.
-    pass_over: fn(Work, Track, Option(Owed)) -> Result(Nil, Failure),
+    /// A person's retry, in one transaction, only while the work still
+    /// waits at its place and its track is parked: replace its track with
+    /// `track`, and schedule it so, as `keep_track` does. Whether it did:
+    /// work that no longer waits (passed over, delivered, fired, stored,
+    /// its timer's instance disarmed or replaced) or is not parked (another
+    /// person retried or skipped it) is left as it is.
+    unpark: fn(Work, Track) -> Result(Bool, Failure),
+    /// A person's skip, in one transaction, only while the work still
+    /// waits at its place and its track is parked: pass the work over (move
+    /// the reader's place past the line, as `advance` does, spend the
+    /// timer's instance, as a `Spend` change does, or delete the call's
+    /// row), write the answer owed, if the line is an ask or a call, and
+    /// record its track, which says who skipped it and why. All are written
+    /// or none. Whether it did: work that no longer waits or is not parked
+    /// is left as it is, and no answer is written. With an answer owed, the
+    /// partition that owes it is locked first, as a turn of it locks it,
+    /// so a skip and a turn of that partition never both write.
+    pass_over: fn(Work, Track, Option(Owed)) -> Result(Bool, Failure),
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
     set_aside: fn() -> Result(List(#(Work, Track)), Failure),
@@ -924,9 +940,11 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 pub type TimerChange {
   /// Arm the timer of the key `signal` to fire at `due`: its next
   /// instance, whether or not it was armed, fired or disarmed before, in
-  /// the chain `arming_chain` gives it.
+  /// the chain `arming_chain` gives it. The track of the instance it
+  /// replaces goes, unless a person skipped it.
   Arm(signal: String, due: Timestamp)
-  /// Disarm the timer of the key `signal`. Disarming a key that has no
+  /// Disarm the timer of the key `signal`, and delete the track of its
+  /// instance, unless a person skipped it. Disarming a key that has no
   /// row does nothing.
   Disarm(signal: String)
   /// Spend the instance `generation` of the timer of `signal`: mark it

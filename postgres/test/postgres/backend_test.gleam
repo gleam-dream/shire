@@ -1333,13 +1333,18 @@ fn through_roles(
     )
   use <- check(result.is_ok(made), "call")
   let call = work.Call(work.LineId(contract.name("tabs"), t9, 1))
+  let parked = work.Parked(work.Conflict, t0())
+  use <- check(
+    backend.keep_track(call, work.Track(1, 1, None, None, parked)) == Ok(Nil),
+    "park the call",
+  )
   use <- check(
     backend.pass_over(
       call,
-      work.Track(0, 0, None, None, work.Skipped("ana", "no mailer", t0())),
+      work.Track(1, 1, None, None, work.Skipped("ana", "no mailer", t0())),
       None,
     )
-      == Ok(Nil),
+      == Ok(True),
     "pass the call over",
   )
   Ok(#(a, b))

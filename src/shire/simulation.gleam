@@ -80,6 +80,7 @@ pub type Operation {
   Line
   Track
   KeepTrack
+  Unpark
   PassOver
   SetAside
   Recorded
@@ -104,7 +105,7 @@ pub type Fault {
   /// store that does not answer, though what it writes was written, as a
   /// single statement does whose reply never came. Of an operation that
   /// writes (`Note`, `Claim`, `Advance`, `BeginCall`, `KeepTrack`,
-  /// `PassOver`); of a read, it is `Fail`.
+  /// `Unpark`, `PassOver`); of a read, it is `Fail`.
   LoseAnswer(operation: Operation)
   /// The next outside call is performed, and its answer lost: it answers
   /// uncertain.
@@ -232,6 +233,9 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
       track: fn(work) { fails(faulty, Track, fn() { backend.track(work) }) },
       keep_track: fn(work, track) {
         fails(faulty, KeepTrack, fn() { backend.keep_track(work, track) })
+      },
+      unpark: fn(work, track) {
+        fails(faulty, Unpark, fn() { backend.unpark(work, track) })
       },
       pass_over: fn(work, track, owed) {
         fails(faulty, PassOver, fn() { backend.pass_over(work, track, owed) })
@@ -1311,6 +1315,7 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
       Fail(Note),
       LoseAnswer(Advance),
       LoseAnswer(KeepTrack),
+      LoseAnswer(Unpark),
       LoseAnswer(PassOver),
       LoseAnswer(Note),
       LoseAnswer(Claim),
@@ -1326,6 +1331,7 @@ fn arm(faults: Faults, random: Random) -> #(List(Fault), Random) {
       Fail(Track),
       Fail(Recorded),
       Fail(SetAside),
+      Fail(Unpark),
       Fail(PassOver),
     ]),
     #(faults.outside, [
@@ -1595,6 +1601,7 @@ fn cannot_write(inner: Backend) -> Backend {
     advance: fn(_, _) { Error(down()) },
     begin_call: fn(_, _, _) { Error(down()) },
     release: fn(_, _) { Error(down()) },
+    unpark: fn(_, _) { Error(down()) },
     pass_over: fn(_, _, _) { Error(down()) },
   )
 }

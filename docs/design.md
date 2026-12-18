@@ -895,6 +895,14 @@ known), never a crash of the caller or of its driver.
   call's row stored), writes the answer
   owed to an asker or the result owed to a caller, and records who and
   why, in one transaction.
+- A person's act writes only while the work still waits, parked, where
+  the person saw it: its line at its reader's place, its timer's instance
+  armed, its call's row there. A retry or a skip of work that passed,
+  that another person retried or skipped first, or whose timer's instance
+  a run disarmed or replaced, writes nothing (no skip recorded, no answer,
+  nothing spent or passed) and answers `NotParked`. Two acts on one piece
+  of work at once, or an act and a turn of the partition that owes its
+  answer, so write at most once: the asker hears one answer.
 - A track is written only while its work waits at its place, timer or
   row: a copy whose
   turn failed never undoes a skip, a delivery or a firing that another
@@ -933,7 +941,11 @@ known), never a crash of the caller or of its driver.
   a person passes it over (a call with no such bookkeeping is done, and
   its result's record or its skip says how, so a late completion is
   refused as before); and what was counted of the tries of work tried
-  again, once the work passes. An operator sees how much each state
+  again, once the work passes. A firing tried again or parked passes too
+  when its run disarms its timer or arms it anew: that instance can never
+  fire, so its track goes in that commit, and a firing parked leaves the
+  parked list when its run drops or moves its deadline. A skip's track
+  stays. An operator sees how much each state
   machine holds of each kind (`watch`). Nothing else is ever deleted,
   and some of it never may be, by age or otherwise:
   - a partition's count of lines and a timer's count of instances: the

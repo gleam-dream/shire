@@ -55,7 +55,9 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(tracks_are_kept_and_those_set_aside_listed),
     scenario.of(a_track_is_kept_only_while_its_work_waits_at_its_place),
     scenario.of(a_begun_call_is_tried_again_only_once_its_patience_lapses),
-    scenario.of(passing_over_a_timer_never_armed_writes_no_partition),
+    scenario.of(passing_over_a_timer_never_armed_writes_nothing),
+    scenario.of(a_persons_act_writes_only_while_the_work_waits_parked),
+    scenario.of(a_timer_disarmed_or_armed_anew_loses_the_track_of_its_instance),
     scenario.of(contents_are_every_partitions_lines_and_timers),
     scenario.of(
       a_holder_that_lets_go_of_its_claims_offers_them_to_another_copy_at_once,
@@ -894,10 +896,13 @@ fn a_track_is_kept_only_while_its_work_waits_at_its_place(rig: Rig) {
   let x = reading("x", ["a"])
   assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 1)]
   let work = Deliver(contract.name("x"), line_id("t1", 1))
-  // A person passes it over while a copy's turn on it fails: the copy's
-  // track, written after, does not undo the skip.
-  let skipped = Track(1, 1, None, None, work.Skipped("ana", "why", start()))
-  let assert Ok(Nil) = backend.pass_over(work, skipped, None)
+  // Parked, a person passes it over while a copy's turn on it fails: the
+  // copy's track, written after, does not undo the skip.
+  let parked =
+    Track(1, 1, None, Some(work.Conflict), Parked(work.Conflict, start()))
+  let assert Ok(Nil) = backend.keep_track(work, parked)
+  let skipped = Track(..parked, status: work.Skipped("ana", "why", start()))
+  assert backend.pass_over(work, skipped, None) == Ok(True)
   let assert Ok(Nil) =
     backend.keep_track(work, Track(2, 2, None, Some(work.Conflict), Open))
   assert backend.track(work) == Ok(Some(skipped))
@@ -973,13 +978,115 @@ fn a_begun_call_is_tried_again_only_once_its_patience_lapses(rig: Rig) {
   assert calls_offered(backend, claim_at("one", lapsed)) == []
 }
 
-fn passing_over_a_timer_never_armed_writes_no_partition(rig: Rig) {
+fn passing_over_a_timer_never_armed_writes_nothing(rig: Rig) {
   let backend = rig.backend(rig, memory.clock(at: start()))
   let k = Fire(TimerId(tabs(), contract.partition("t9"), "k", 1))
   let skipped = Track(1, 1, None, None, work.Skipped("ana", "why", start()))
-  let assert Ok(Nil) = backend.pass_over(k, skipped, None)
-  assert backend.track(k) == Ok(Some(skipped))
+  assert backend.pass_over(k, skipped, None) == Ok(False)
+  assert backend.track(k) == Ok(None)
   assert backend.contents(tabs(), None) == Ok([])
+}
+
+/// A person's acts on work: a retry (`unpark`) or a skip (`pass_over`)
+/// writes only while the work waits at its place, parked. Work never
+/// parked, work passed, and work another act took first are left as they
+/// are, and the act says it did nothing; a skip writes no answer then.
+fn a_persons_act_writes_only_while_the_work_waits_parked(rig: Rig) {
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  commit_lines(backend, t1(), "c1", [fact("a", "1"), fact("a", "2")])
+  let x = reading("x", ["a"])
+  assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 1)]
+  let work = Deliver(contract.name("x"), line_id("t1", 1))
+  let parked =
+    Track(2, 2, None, Some(work.Conflict), Parked(work.Conflict, start()))
+  let retried = Track(..work.untried, last: Some(work.Conflict))
+  let skipped = Track(..parked, status: work.Skipped("ana", "why", start()))
+  let owed =
+    backend.Owed(
+      partition: contract.partition("p"),
+      line: backend.answer_line(
+        contract.id("asked"),
+        line_id("t1", 1),
+        contract.PassedOver("ana", "why"),
+      ),
+      chain: work.Chain(root("t1", "c1"), 0),
+      at: start(),
+    )
+  // Not parked: neither act writes.
+  assert backend.unpark(work, retried) == Ok(False)
+  assert backend.pass_over(work, skipped, Some(owed)) == Ok(False)
+  assert backend.track(work) == Ok(None)
+  assert backend.owed(contract.name("x")) == Ok([])
+  assert backend.contents(contract.name("x"), None) == Ok([])
+  // Parked: a retry writes, once.
+  let assert Ok(Nil) = backend.keep_track(work, parked)
+  assert backend.unpark(work, retried) == Ok(True)
+  assert backend.track(work) == Ok(Some(retried))
+  assert backend.unpark(work, retried) == Ok(False)
+  assert backend.pass_over(work, skipped, Some(owed)) == Ok(False)
+  assert backend.contents(contract.name("x"), None) == Ok([])
+  // Parked again: a skip writes, once, with its answer; after it, nothing.
+  let assert Ok(Nil) = backend.keep_track(work, parked)
+  assert backend.pass_over(work, skipped, Some(owed)) == Ok(True)
+  assert backend.pass_over(work, skipped, Some(owed)) == Ok(False)
+  assert backend.unpark(work, retried) == Ok(False)
+  assert backend.track(work) == Ok(Some(skipped))
+  let assert Ok([backend.Contents(lines: [answer], ..)]) =
+    backend.contents(contract.name("x"), None)
+  assert answer.message == owed.line.message
+  // The place moved past the line: the next is offered.
+  assert offer_to(backend, x, claim_at("one", start())) == [line_id("t1", 2)]
+}
+
+/// A turn that disarms a timer, or arms it anew, deletes the track of the
+/// instance it replaces, open or parked: that instance can never fire. A
+/// track a person skipped stays.
+fn a_timer_disarmed_or_armed_anew_loses_the_track_of_its_instance(rig: Rig) {
+  let backend = rig.backend(rig, memory.clock(at: start()))
+  let arm = fn(id, signals) {
+    let assert Ok(_) =
+      run(backend, fn(_) {
+        Commit(
+          record: record(id, WasApplied("")),
+          lines: [],
+          timers: list.map(signals, fn(signal) { Arm(signal:, due: start()) }),
+          owes: option.None,
+          settled: [],
+        )
+      })
+    Nil
+  }
+  arm("c1", ["k", "m", "n"])
+  let k = fn(generation) { Fire(TimerId(tabs(), t1(), "k", generation)) }
+  let m = Fire(TimerId(tabs(), t1(), "m", 1))
+  let n = Fire(TimerId(tabs(), t1(), "n", 1))
+  let parked =
+    Track(1, 1, None, Some(work.Conflict), Parked(work.Conflict, start()))
+  let open = Track(1, 1, Some(start()), Some(work.Conflict), Open)
+  let assert Ok(Nil) = backend.keep_track(k(1), parked)
+  let assert Ok(Nil) = backend.keep_track(m, open)
+  let assert Ok(Nil) = backend.keep_track(n, parked)
+  let skipped = Track(..parked, status: work.Skipped("ana", "why", start()))
+  assert backend.pass_over(n, skipped, None) == Ok(True)
+  // `k` armed anew, `m` and `n` disarmed.
+  arm("c2", ["k"])
+  let assert Ok(_) =
+    run(backend, fn(_) {
+      Commit(
+        record: record("c3", WasApplied("")),
+        lines: [],
+        timers: [backend.Disarm("m"), backend.Disarm("n")],
+        owes: option.None,
+        settled: [],
+      )
+    })
+  assert backend.track(k(1)) == Ok(None)
+  assert backend.track(m) == Ok(None)
+  assert backend.track(n) == Ok(Some(skipped))
+  assert backend.set_aside() == Ok([#(n, skipped)])
+  // The new instance is tracked as any.
+  let assert Ok(Nil) = backend.keep_track(k(2), parked)
+  assert backend.set_aside() == Ok([#(n, skipped), #(k(2), parked)])
 }
 
 fn contents_are_every_partitions_lines_and_timers(rig: Rig) {
