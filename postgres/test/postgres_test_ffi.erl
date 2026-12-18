@@ -6,7 +6,8 @@
          proxy_start/1, proxy_stop/1, proxy_sent/1, proxy_arm/2,
          free_port/0, load/0, unique/0, rescue/1, monotonic_us/0,
          spawn_copy/4, kill_copy/1, stop_copy/1, quiet_logger/0,
-         run_eunit/0, exit_with_parent/0]).
+         run_eunit/0, exit_with_parent/0,
+         read_file/1, write_file/2, list_dir/1]).
 
 %% An environment variable, if set.
 getenv(Name) ->
@@ -368,3 +369,20 @@ wait_eof() ->
         {error, _} -> erlang:halt(1);
         _ -> wait_eof()
     end.
+
+%% A file's text, if it can be read.
+read_file(Path) ->
+    case file:read_file(Path) of
+        {ok, Text} -> {ok, Text};
+        {error, _} -> {error, nil}
+    end.
+
+%% Write Text to a new file at Path; never over an existing one.
+write_file(Path, Text) ->
+    ok = file:write_file(Path, Text, [exclusive]),
+    nil.
+
+%% The names of a directory's files.
+list_dir(Path) ->
+    {ok, Names} = file:list_dir(Path),
+    [unicode:characters_to_binary(Name) || Name <- Names].

@@ -181,9 +181,26 @@ calls).
   timer a turn needs answers `NotWritten(Undecodable)` for that turn and
   writes nothing, as for any body.
 - A backend's tables carry a version. A start refuses tables at another
-  version (`NotInstalled`); apply that backend's migrations of the new
-  release with your migration tool before the new copies start, as its
-  package says.
+  version (`NotInstalled`, with the version expected and the one found,
+  `None` when there are none). On Postgres a release whose tables changed
+  is deployed in three moves: stop the copies of the previous release;
+  run `shire_postgres.install(pool, schema)` for each schema (or apply
+  `shire_postgres.migrations(schema)` with your migration tool), as the
+  role that owns the tables; start the new copies, whose role needs no
+  right to change tables. `install` is safe to run from several places
+  at once, and to run again. What a refusal means:
+  - `NotInstalled` with `found` below `expected`: the tables were not
+    upgraded yet; run `install`.
+  - `NotInstalled` with `found` above `expected`, or `install` answering
+    `NewerThanKnown`: the store was upgraded by a later release. Never
+    roll back past it: deploy that release or a later one.
+  - `OlderThanKnown`: the tables predate the first version a deployed
+    store can hold; no step exists from them.
+  - `HalfInstalled`, or `NotInstalled` with `found` `None` on a schema
+    that holds the library's tables: an install applied in part, or the
+    version removed by hand. Nothing was changed; a person decides.
+  - `InstallFailed`: the database refused or did not answer; the tables
+    stay at the last version recorded, and `install` may be run again.
 
 ## What is kept
 

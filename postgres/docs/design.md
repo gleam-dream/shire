@@ -22,11 +22,12 @@ promises; this one says how this backend keeps it.
 - `backend(stores:, clock:)`: a backend over one store per state machine it runs
   or reads, on `clock` (`wall_clock` in production; a manual clock in
   tests).
-- `migrations(schema)` and `install(pool, schema)`: the tables as migration
-  text an application applies with its own tool, and their install for
-  tests, once per schema whatever the state machines it holds; installing
-  again changes nothing. A start refuses tables that are missing or at
-  another version.
+- `migrations(schema)` and `install(pool, schema)`: the versions of the
+  tables, as migration text an application applies with its own tool,
+  and their install or upgrade by the library, once per schema whatever
+  the state machines it holds; installing again changes nothing. A start
+  refuses tables that are missing or at another version (below,
+  Versions and steps).
 - The port's `document`: a partition's one document of shire's
   `storage.document`, as one row of `shire_documents`, read and written
   in the turn's own transaction; a query's cannot be written.
@@ -212,6 +213,46 @@ state machine counted, 1,001 past that), with the turn of the oldest, and
 `system.watch` reports them as `held_back`. A read-only transaction, or
 one that has not written yet, holds nothing back.
 
+## Versions and steps
+
+The tables carry one version per schema, in `shire_version`. Version 13
+is the first a deployed store can hold: `migrations` lists it first, as
+the statements that create the tables, then one step per later version,
+each upgrading the tables of the version before it in place and keeping
+what they hold. The current version is the last of that list, so it
+cannot be raised without a step. A store holds work that must survive
+every later release, so every change of the tables from now on is a new
+step, never an edit of a version published, and carries its proof that
+an upgraded store equals a fresh one (Tests, below).
+
+- A step is one transaction: it takes the schema's install lock (an
+  advisory lock on the schema's name), refuses tables at any version but
+  the one it upgrades, applies its statements, and records its version
+  last. A step that fails, or whose connection is cut, leaves the tables
+  and their version as they were; one that ran is never run again, by
+  `install` or by a migration tool. The first version records itself
+  last too, so tables created in part have no version.
+- `install` applies, one transaction each, the versions above the one
+  installed; any number of copies may run it at once. It refuses tables
+  newer than it knows (`NewerThanKnown`), tables older than version 13
+  (`OlderThanKnown`: no step exists, the store is drained and installed
+  afresh), and tables of the library with no version recorded
+  (`HalfInstalled`), and changes nothing then.
+- Who runs steps: the deploy, before the copies of the new release start,
+  by `install` (or a migration tool applying `migrations`), as a role that
+  owns the schema's tables. The copies' role has only the grants below:
+  a start reads the version and refuses any other (`NotInstalled`, with
+  the version expected and found); it never installs.
+- A rolling deploy: the mechanism assumes the copies of the previous
+  release are stopped before a step is applied, then the new copies start
+  on the upgraded tables. A copy of the previous release that starts
+  after the step refuses the newer tables; a new copy that starts before
+  it refuses the older ones. A copy of the previous release still running
+  when the step applies is not stopped by it: it reads the version only
+  at its start. A step that the previous release's code reads and writes
+  correctly (a nullable column, a new index or table) may be applied with
+  its copies running; its release says so.
+
 ## Grants
 
 A schema is the unit of grants: the role of the state machines a schema
@@ -272,11 +313,11 @@ that order.
   checkout limit, so shire's connections hold deliveries back only that
   long, except a copy frozen in the middle of a turn: it holds them until
   it resumes or its connection is closed.
-- The tables carry a version. A start refuses tables at another version;
-  apply the migrations of the new release (`migrations`) with your
-  migration tool before the new copies start. A version with no step from
-  the one installed (the current one has none from any earlier version) is
-  installed in a drained store.
+- The tables carry a version. A start refuses tables at another version:
+  stop the copies of the previous release, run `install` (or apply
+  `migrations` with your migration tool) as the role that owns the
+  tables, then start the new copies (Versions and steps, above). Never
+  start a release older than the store's version.
 - `pog` and `pgo` are pinned to the versions this backend's behaviour was
   measured on (the transaction lease, how a commit is reported, a
   connection the server closed); widening either needs the tests that
@@ -292,6 +333,16 @@ that order.
   own.
   Without a test database the scenarios are skipped and the run says so once;
   `SHIRE_REQUIRE_POSTGRES=1` makes that a failure.
+- `test/postgres/upgrade_test.gleam` keeps the versions honest: every
+  published version is recorded under `test/postgres/versions/` and fails
+  the run when it differs from its record (a version not yet recorded is
+  written by `SHIRE_RECORD_VERSIONS=1 gleam test`); a store made from each
+  recorded version is upgraded by `install` to a catalog (tables, columns,
+  types, defaults, indexes, constraints, sequences, grants) equal to a
+  fresh install's. With a step of its own, it shows a step that fails or
+  is cut off changing nothing, copies upgrading at once applying it once,
+  newer, older and half-installed tables refused, and the reference
+  flow's work in flight finished exactly once after an upgrade.
 - The other tests under `test/postgres/` show what only this backend can:
   schema names, installing and migrating the tables, state machines that
   share a schema kept apart (`shared_schema_test`), the lock and its

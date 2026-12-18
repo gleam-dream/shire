@@ -92,7 +92,6 @@
 //// it reached the database is tried again on another checkout.
 
 import gleam/bit_array
-import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type Decoder}
@@ -195,6 +194,8 @@ pub opaque type Store {
     connection: pog.Connection,
     schema: Schema,
     lock_budget: Int,
+    /// The version of the tables it expects.
+    knows: Int,
   )
 }
 
@@ -207,7 +208,13 @@ pub fn store(
   connection connection: pog.Connection,
   schema schema: Schema,
 ) -> Store {
-  Store(state_machine:, connection:, schema:, lock_budget: 1000)
+  Store(
+    state_machine:,
+    connection:,
+    schema:,
+    lock_budget: 1000,
+    knows: current(),
+  )
 }
 
 /// Why a lock budget was not taken.
@@ -459,51 +466,119 @@ type PostgresTurn {
 
 // Installing.
 
-/// One step of installing a schema's tables, to apply in order with an
-/// application's own migration tool: `sql` is one or more statements
-/// separated by `;` and line breaks, for the schema given to `migrations`,
-/// and ends by recording `version`.
+/// One version of a schema's tables, to apply in order with an
+/// application's own migration tool, each in one transaction: `sql` is
+/// one or more statements separated by `;` and line breaks, for the
+/// schema given to `migrations`, and ends by recording `version`. The
+/// first creates the tables; each after it is a step that upgrades the
+/// tables of the version before it in place, keeping what they hold, and
+/// refuses tables at any other version.
 pub type Migration {
   Migration(version: Int, name: String, sql: String)
 }
 
-/// The steps that install the library's tables in `schema`, oldest first,
-/// once for every state machine the schema holds. The schema itself must
-/// exist. Applying a step twice is refused by the
-/// database (its tables exist already) and changes nothing.
+/// The versions of the library's tables in `schema`, oldest first, once
+/// for every state machine the schema holds. The schema itself must exist.
+/// A version once published never changes, so a migration tool that
+/// applied some of them applies the rest. Applying the first twice is
+/// refused by the database (its tables exist already) and changes
+/// nothing.
 pub fn migrations(schema: Schema) -> List(Migration) {
-  list.map(steps(schema), fn(step) {
-    let #(version, name, statements) = step
-    Migration(version:, name:, sql: string.join(statements, ";\n") <> ";\n")
-  })
+  [
+    Migration(
+      version: first_version,
+      name: "shire tables",
+      sql: statements(created(schema)),
+    ),
+    ..list.index_map(upgrades(schema), fn(upgrade, index) {
+      let #(name, upgrading) = upgrade
+      step(schema, from: first_version + index, name:, statements: upgrading)
+    })
+  ]
 }
 
-/// The version of the tables this module reads and writes.
-const current_version = 13
+/// The first version a deployed store can hold. There is no step from an
+/// earlier one.
+const first_version = 13
 
+/// The version of the tables this module reads and writes: the last of
+/// `migrations`.
 fn current() -> Int {
-  current_version
+  first_version + list.length(upgrades(Schema("shire")))
 }
 
-fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
+/// Each step from a version to the next, oldest first, as its name and its
+/// statements: the first upgrades the tables of `first_version`. A store
+/// holds work that must survive every later release, so a change of the
+/// tables is a new step appended here, never an edit of `created` or of
+/// a step published; `test/postgres/versions/` records every published
+/// version, and a test fails when one differs from its record. No
+/// statement holds a `;` followed by a line break.
+fn upgrades(_schema: Schema) -> List(#(String, List(String))) {
+  []
+}
+
+/// Internal: the step that upgrades the tables of `schema` from version
+/// `from` to the next with `statements`, in one transaction: it takes the
+/// schema's install lock, refuses tables at any other version, applies
+/// the statements, and records the next version.
+@internal
+pub fn step(
+  schema: Schema,
+  from from: Int,
+  name name: String,
+  statements upgrading: List(String),
+) -> Migration {
+  let version = table(schema, "shire_version")
+  let guard =
+    "DO $$ BEGIN IF (SELECT version FROM "
+    <> version
+    <> ") IS DISTINCT FROM "
+    <> int.to_string(from)
+    <> " THEN RAISE EXCEPTION 'shire: this step upgrades tables at version "
+    <> int.to_string(from)
+    <> ", and they are at %', (SELECT version FROM "
+    <> version
+    <> "); END IF; END $$"
+  Migration(
+    version: from + 1,
+    name:,
+    sql: statements(
+      list.flatten([
+        [install_lock(schema), guard],
+        upgrading,
+        ["UPDATE " <> version <> " SET version = " <> int.to_string(from + 1)],
+      ]),
+    ),
+  )
+}
+
+/// Statements as one text: each ends with `;` and a line break.
+fn statements(statements: List(String)) -> String {
+  string.join(statements, ";\n") <> ";\n"
+}
+
+/// The statement that takes the lock of installing the tables of
+/// `schema`, until its transaction ends.
+fn install_lock(schema: Schema) -> String {
+  "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('shire install "
+  <> schema.name
+  <> "'))) AS locked"
+}
+
+/// The statements that create the tables at `first_version`. The version
+/// is recorded last, so tables created in part have none.
+fn created(schema: Schema) -> List(String) {
   let t = table(schema, _)
   [
-    // There is no step from an earlier version: such a store is drained
-    // and installed afresh.
-    #(13, "shire tables", [
-      "CREATE TABLE " <> t("shire_version") <> " (
-  one boolean PRIMARY KEY DEFAULT true CHECK (one),
-  version integer NOT NULL
-)",
-      "INSERT INTO " <> t("shire_version") <> " (version) VALUES (13)",
-      "CREATE TABLE " <> t("shire_partitions") <> " (
+    "CREATE TABLE " <> t("shire_partitions") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   written bigint NOT NULL,
   turns bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (state_machine, partition)
 )",
-      "CREATE TABLE " <> t("shire_records") <> " (
+    "CREATE TABLE " <> t("shire_records") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   id text NOT NULL,
@@ -521,7 +596,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   CHECK ((root IS NULL) = (depth IS NULL)),
   PRIMARY KEY (state_machine, partition, id)
 )",
-      "CREATE TABLE " <> t("shire_outbox") <> " (
+    "CREATE TABLE " <> t("shire_outbox") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   seq bigint NOT NULL,
@@ -541,10 +616,10 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   at timestamptz NOT NULL,
   PRIMARY KEY (state_machine, partition, seq)
 )",
-      "CREATE INDEX shire_outbox_commits ON "
-        <> t("shire_outbox")
-        <> " (state_machine, tx, partition, seq)",
-      "CREATE TABLE " <> t("shire_timers") <> " (
+    "CREATE INDEX shire_outbox_commits ON "
+      <> t("shire_outbox")
+      <> " (state_machine, tx, partition, seq)",
+    "CREATE TABLE " <> t("shire_timers") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   signal text NOT NULL,
@@ -556,16 +631,16 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   " <> schedule_columns(work_states) <> ",
   PRIMARY KEY (state_machine, partition, signal)
 )",
-      "CREATE INDEX shire_timers_armed ON "
-        <> t("shire_timers")
-        <> " (state_machine, due) WHERE status = 'armed' AND schedule <> 'parked'",
-      "CREATE INDEX shire_timers_ends ON "
-        <> t("shire_timers")
-        <> " (state_machine, ends) WHERE ends IS NOT NULL",
-      "CREATE INDEX shire_timers_parked ON "
-        <> t("shire_timers")
-        <> " (state_machine, partition) WHERE schedule = 'parked'",
-      "CREATE TABLE " <> t("shire_places") <> " (
+    "CREATE INDEX shire_timers_armed ON "
+      <> t("shire_timers")
+      <> " (state_machine, due) WHERE status = 'armed' AND schedule <> 'parked'",
+    "CREATE INDEX shire_timers_ends ON "
+      <> t("shire_timers")
+      <> " (state_machine, ends) WHERE ends IS NOT NULL",
+    "CREATE INDEX shire_timers_parked ON "
+      <> t("shire_timers")
+      <> " (state_machine, partition) WHERE schedule = 'parked'",
+    "CREATE TABLE " <> t("shire_places") <> " (
   state_machine text NOT NULL,
   source text NOT NULL,
   partition text NOT NULL,
@@ -576,17 +651,17 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   " <> schedule_columns(work_states) <> ",
   PRIMARY KEY (state_machine, source, partition)
 )",
-      "CREATE INDEX shire_places_behind ON "
-        <> t("shire_places")
-        <> " (state_machine, source, since, partition)
+    "CREATE INDEX shire_places_behind ON "
+      <> t("shire_places")
+      <> " (state_machine, source, since, partition)
   WHERE next <= upto AND schedule <> 'parked'",
-      "CREATE INDEX shire_places_ends ON "
-        <> t("shire_places")
-        <> " (state_machine, ends) WHERE ends IS NOT NULL",
-      "CREATE INDEX shire_places_parked ON "
-        <> t("shire_places")
-        <> " (state_machine, source) WHERE schedule = 'parked'",
-      "CREATE TABLE " <> t("shire_marks") <> " (
+    "CREATE INDEX shire_places_ends ON "
+      <> t("shire_places")
+      <> " (state_machine, ends) WHERE ends IS NOT NULL",
+    "CREATE INDEX shire_places_parked ON "
+      <> t("shire_places")
+      <> " (state_machine, source) WHERE schedule = 'parked'",
+    "CREATE TABLE " <> t("shire_marks") <> " (
   state_machine text NOT NULL,
   source text NOT NULL,
   tx bigint NOT NULL,
@@ -594,7 +669,7 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   seq bigint NOT NULL,
   PRIMARY KEY (state_machine, source)
 )",
-      "CREATE TABLE " <> t("shire_edges") <> " (
+    "CREATE TABLE " <> t("shire_edges") <> " (
   state_machine text NOT NULL,
   source text NOT NULL,
   kind text NOT NULL,
@@ -603,9 +678,9 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   seq bigint NOT NULL,
   PRIMARY KEY (state_machine, source, kind)
 )",
-      // One order for the tracks of every state machine of the schema.
-      "CREATE SEQUENCE " <> t("shire_track_order"),
-      "CREATE TABLE " <> t("shire_tracks") <> " (
+    // One order for the tracks of every state machine of the schema.
+    "CREATE SEQUENCE " <> t("shire_track_order"),
+    "CREATE TABLE " <> t("shire_tracks") <> " (
   state_machine text NOT NULL,
   work text NOT NULL,
   tries integer NOT NULL,
@@ -618,16 +693,16 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   recorded bigint NOT NULL,
   PRIMARY KEY (state_machine, work)
 )",
-      "CREATE INDEX shire_tracks_set_aside ON "
-        <> t("shire_tracks")
-        <> " (state_machine, recorded_at, recorded) WHERE status <> 'open'",
-      "CREATE TABLE " <> t("shire_documents") <> " (
+    "CREATE INDEX shire_tracks_set_aside ON "
+      <> t("shire_tracks")
+      <> " (state_machine, recorded_at, recorded) WHERE status <> 'open'",
+    "CREATE TABLE " <> t("shire_documents") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   body text NOT NULL,
   PRIMARY KEY (state_machine, partition)
 )",
-      "CREATE TABLE " <> t("shire_calls") <> " (
+    "CREATE TABLE " <> t("shire_calls") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   seq bigint NOT NULL,
@@ -636,24 +711,24 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   begun timestamptz,
   PRIMARY KEY (state_machine, partition, seq)
 )",
-      "CREATE INDEX shire_calls_pending ON "
-        <> t("shire_calls")
-        <> " (state_machine, at, partition, seq)",
-      "CREATE INDEX shire_calls_ends ON "
-        <> t("shire_calls")
-        <> " (state_machine, ends) WHERE ends IS NOT NULL",
-      "CREATE INDEX shire_calls_begun ON "
-        <> t("shire_calls")
-        <> " (state_machine, begun) WHERE begun IS NOT NULL",
-      "CREATE INDEX shire_calls_parked ON "
-        <> t("shire_calls")
-        <> " (state_machine, partition) WHERE schedule = 'parked'",
-      // An answer owed, until the turn that settles it deletes it: to the
-      // direct caller of the record `id`, or to the ask `asked` (its line
-      // and chain, as one text); `n` orders them as owed, one order for the
-      // schema.
-      "CREATE SEQUENCE " <> t("shire_owed_order"),
-      "CREATE TABLE " <> t("shire_owed") <> " (
+    "CREATE INDEX shire_calls_pending ON "
+      <> t("shire_calls")
+      <> " (state_machine, at, partition, seq)",
+    "CREATE INDEX shire_calls_ends ON "
+      <> t("shire_calls")
+      <> " (state_machine, ends) WHERE ends IS NOT NULL",
+    "CREATE INDEX shire_calls_begun ON "
+      <> t("shire_calls")
+      <> " (state_machine, begun) WHERE begun IS NOT NULL",
+    "CREATE INDEX shire_calls_parked ON "
+      <> t("shire_calls")
+      <> " (state_machine, partition) WHERE schedule = 'parked'",
+    // An answer owed, until the turn that settles it deletes it: to the
+    // direct caller of the record `id`, or to the ask `asked` (its line
+    // and chain, as one text); `n` orders them as owed, one order for the
+    // schema.
+    "CREATE SEQUENCE " <> t("shire_owed_order"),
+    "CREATE TABLE " <> t("shire_owed") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
   id text NOT NULL,
@@ -663,30 +738,86 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   since timestamptz NOT NULL,
   PRIMARY KEY (state_machine, partition, id)
 )",
-      "CREATE INDEX shire_owed_in_order ON "
-        <> t("shire_owed")
-        <> " (state_machine, partition, n)",
-    ]),
+    "CREATE INDEX shire_owed_in_order ON "
+      <> t("shire_owed")
+      <> " (state_machine, partition, n)",
+    "CREATE TABLE " <> t("shire_version") <> " (
+  one boolean PRIMARY KEY DEFAULT true CHECK (one),
+  version integer NOT NULL
+)",
+    "INSERT INTO "
+      <> t("shire_version")
+      <> " (version) VALUES ("
+      <> int.to_string(first_version)
+      <> ")",
   ]
 }
 
-/// Why `install` installed nothing.
+/// Why `install` installed nothing more.
 pub type InstallError {
-  /// The tables are at a version newer than this module knows.
+  /// The tables are at a version newer than this module knows: a release
+  /// older than the one that upgraded them never writes into them.
   NewerThanKnown(found: Int, known: Int)
-  /// The database refused or did not answer; nothing was installed.
+  /// The tables are at a version older than the first a deployed store can
+  /// hold (`oldest`), from which no step upgrades them.
+  OlderThanKnown(found: Int, oldest: Int)
+  /// The schema holds tables, indexes or sequences of the library (`found`)
+  /// and no version recorded: an install applied in part, or something
+  /// removed by hand. A person decides what they hold.
+  HalfInstalled(found: List(String))
+  /// The database refused or did not answer; nothing more was installed.
   InstallFailed(reason: String)
 }
 
 /// Install the library's tables in `schema`, creating the schema if it is
-/// missing, for tests and simple setups: an application with a migration
-/// tool applies `migrations` instead. Only the steps above the installed
-/// version are applied, all in one transaction: installing again, as for
-/// each state machine of a shared schema, changes nothing.
+/// missing, or upgrade them to the version this module reads and writes,
+/// as a deploy step runs before the copies of a new release start: an
+/// application with a migration tool applies `migrations` instead. Each
+/// version above the one installed is applied in a transaction of its
+/// own, with the record of its version, under a lock of the schema: any
+/// number of copies may install at once, each version is applied once,
+/// and one that fails or is cut off leaves the tables at the version
+/// before it. Installing again changes nothing. The role needs to create
+/// the schema, or own it, and to own its tables.
 pub fn install(
   connection: pog.Connection,
   schema: Schema,
 ) -> Result(Nil, InstallError) {
+  install_from(connection, schema, migrations(schema))
+}
+
+/// Internal: `install`, of the versions `versions` instead of
+/// `migrations(schema)`.
+@internal
+pub fn install_from(
+  connection: pog.Connection,
+  schema: Schema,
+  versions: List(Migration),
+) -> Result(Nil, InstallError) {
+  use applied <- result.try(install_next(connection, schema, versions))
+  case applied {
+    True -> install_from(connection, schema, versions)
+    False -> Ok(Nil)
+  }
+}
+
+/// What a schema holds of the library's tables.
+type Found {
+  /// Nothing of them.
+  Absent
+  /// The tables, at a version.
+  At(version: Int)
+  /// Some of them, and no version.
+  Partly(found: List(String))
+}
+
+/// Apply the version after the one installed, if there is one, in one
+/// transaction under the schema's install lock; whether one was applied.
+fn install_next(
+  connection: pog.Connection,
+  schema: Schema,
+  versions: List(Migration),
+) -> Result(Bool, InstallError) {
   let installed =
     pog.transaction(connection, fn(conn) {
       let exec = fn(sql) {
@@ -694,49 +825,106 @@ pub fn install(
         |> pog.execute(conn)
         |> result.map_error(fn(error) { InstallFailed(describe(error)) })
       }
-      use _ <- result.try(exec(
-        "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('shire install "
-        <> schema.name
-        <> "'))) AS locked",
-      ))
+      use _ <- result.try(exec(install_lock(schema)))
       use _ <- result.try(exec(
         "CREATE SCHEMA IF NOT EXISTS \"" <> schema.name <> "\"",
       ))
-      use found <- result.try(
-        pog.query(
-          "SELECT CASE WHEN to_regclass('"
-          <> table(schema, "shire_version")
-          <> "') IS NULL THEN 0 ELSE 1 END",
-        )
-        |> pog.returning(decode.field(0, decode.int, decode.success))
-        |> pog.execute(conn)
-        |> result.map_error(fn(error) { InstallFailed(describe(error)) }),
-      )
-      use version <- result.try(case found.rows {
-        [1] ->
-          pog.query("SELECT version FROM " <> table(schema, "shire_version"))
-          |> pog.returning(decode.field(0, decode.int, decode.success))
-          |> pog.execute(conn)
-          |> result.map(fn(returned) {
-            list.first(returned.rows) |> result.unwrap(0)
-          })
-          |> result.map_error(fn(error) { InstallFailed(describe(error)) })
-        _ -> Ok(0)
-      })
-      use <- bool.guard(
-        version > current(),
-        Error(NewerThanKnown(found: version, known: current())),
-      )
-      list.filter(steps(schema), fn(step) { step.0 > version })
-      |> list.flat_map(fn(step) { step.2 })
-      |> list.try_each(exec)
+      use found <- result.try(holding(conn, schema))
+      use next <- result.try(next(found, versions))
+      case next {
+        None -> Ok(False)
+        Some(version) -> {
+          use _ <- result.try(
+            string.split(version.sql, ";\n")
+            |> list.filter(fn(statement) { string.trim(statement) != "" })
+            |> list.try_each(exec),
+          )
+          use recorded <- result.try(holding(conn, schema))
+          case recorded == At(version.version) {
+            True -> Ok(True)
+            False ->
+              Error(InstallFailed(
+                "version "
+                <> int.to_string(version.version)
+                <> " did not record itself",
+              ))
+          }
+        }
+      }
     })
   case installed {
-    Ok(Nil) -> Ok(Nil)
+    Ok(applied) -> Ok(applied)
     Error(pog.TransactionRolledBack(error)) -> Error(error)
     Error(pog.TransactionQueryError(error)) ->
       Error(InstallFailed(describe(error)))
   }
+}
+
+/// The version to apply after what is `found`, if any is left.
+fn next(
+  found: Found,
+  versions: List(Migration),
+) -> Result(Option(Migration), InstallError) {
+  let oldest = list.first(versions) |> result.map(fn(first) { first.version })
+  let known = list.last(versions) |> result.map(fn(last) { last.version })
+  case found, oldest, known {
+    _, Error(Nil), _ | _, _, Error(Nil) -> Ok(None)
+    Partly(found:), _, _ -> Error(HalfInstalled(found:))
+    Absent, _, _ -> Ok(list.first(versions) |> option.from_result)
+    At(version), _, Ok(known) if version == known -> Ok(None)
+    At(version), _, Ok(known) if version > known ->
+      Error(NewerThanKnown(found: version, known:))
+    At(version), Ok(oldest), _ if version < oldest ->
+      Error(OlderThanKnown(found: version, oldest:))
+    At(version), Ok(oldest), _ ->
+      case list.find(versions, fn(each) { each.version == version + 1 }) {
+        Ok(next) -> Ok(Some(next))
+        Error(Nil) -> Error(OlderThanKnown(found: version, oldest:))
+      }
+  }
+}
+
+/// What `schema` holds of the library's tables, read on `conn`.
+fn holding(
+  conn: pog.Connection,
+  schema: Schema,
+) -> Result(Found, InstallError) {
+  let failed = fn(error) { InstallFailed(describe(error)) }
+  use relations <- result.try(
+    pog.query(
+      "SELECT c.relname::text FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND starts_with(c.relname, 'shire_')
+ORDER BY c.relname",
+    )
+    |> pog.parameter(pog.text(schema.name))
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(conn)
+    |> result.map(fn(returned) { returned.rows })
+    |> result.map_error(failed),
+  )
+  case relations, list.contains(relations, "shire_version") {
+    [], _ -> Ok(Absent)
+    _, False -> Ok(Partly(relations))
+    _, True ->
+      pog.query("SELECT version FROM " <> table(schema, "shire_version"))
+      |> pog.returning(decode.field(0, decode.int, decode.success))
+      |> pog.execute(conn)
+      |> result.map(fn(returned) {
+        case returned.rows {
+          [version] -> At(version)
+          _ -> Partly(relations)
+        }
+      })
+      |> result.map_error(failed)
+  }
+}
+
+/// Internal: `store`, expecting its tables at `version` instead of the
+/// version this module reads and writes.
+@internal
+pub fn knowing(store: Store, version: Int) -> Store {
+  Store(..store, knows: version)
 }
 
 fn installation(store: Store) -> Result(backend.Installation, Failure) {
@@ -745,15 +933,15 @@ fn installation(store: Store) -> Result(backend.Installation, Failure) {
     |> pog.returning(decode.field(0, decode.int, decode.success))
     |> execute(store)
   case found {
-    Ok(pog.Returned(rows: [version], ..)) if version == current_version ->
+    Ok(pog.Returned(rows: [version], ..)) if version == store.knows ->
       Ok(Installed)
     Ok(pog.Returned(rows: [version], ..)) ->
-      Ok(NotInstalled(expected: current(), found: Some(version)))
-    Ok(_) -> Ok(NotInstalled(expected: current(), found: None))
+      Ok(NotInstalled(expected: store.knows, found: Some(version)))
+    Ok(_) -> Ok(NotInstalled(expected: store.knows, found: None))
     // No such table, or no such schema.
     Error(pog.PostgresqlError(code: "42P01", ..))
     | Error(pog.PostgresqlError(code: "3F000", ..)) ->
-      Ok(NotInstalled(expected: current(), found: None))
+      Ok(NotInstalled(expected: store.knows, found: None))
     Error(error) -> Error(StoreDown(describe(error)))
   }
 }

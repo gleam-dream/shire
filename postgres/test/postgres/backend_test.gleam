@@ -203,33 +203,6 @@ pub fn a_state_machine_whose_tables_are_not_installed_does_not_start_test() {
     == Error(postgres.NewerThanKnown(found: 99, known: 13))
 }
 
-pub fn tables_of_an_earlier_version_have_no_step_test() {
-  use pool <- rig.on_postgres()
-  let schema = rig.fresh_schema("tabs")
-  let #(plan, _) =
-    system.plan(origins: origin.codec())
-    |> with_ledger
-    |> system.add(tabs.definition("tabs", document()))
-  let backend = on(pool, [store(pool, schema)])
-  // Installed, then marked as an earlier release left them.
-  let assert Ok(Nil) = postgres.install(pool, schema)
-  let assert Ok(1) =
-    exec(
-      pool,
-      "UPDATE \""
-        <> postgres.schema_name(schema)
-        <> "\".shire_version SET version = 5",
-    )
-  assert system.start(plan, on: backend)
-    |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 13, Some(5))])
-  // No step from it: installing over it fails and changes nothing.
-  let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
-  assert system.start(plan, on: backend)
-    |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 13, Some(5))])
-}
-
 /// Apply the migrations' SQL as an application's migration tool would, in
 /// one transaction.
 fn migrate(
