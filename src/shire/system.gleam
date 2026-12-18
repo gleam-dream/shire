@@ -1656,7 +1656,19 @@ pub type Watch {
     retrying: Int,
     /// Work parked for a person.
     parked: Int,
+    /// How many rows each state machine holds in each of the library's
+    /// tables, by state machine in the order they were added.
+    sizes: List(Size),
   )
+}
+
+/// How many rows a state machine holds in one of the library's tables
+/// (`partitions`, `records`, `outbox`, `timers`, `places`, `calls`,
+/// `owed`, `marks`, `edges`, `tracks`, `documents`): what its history and
+/// its open work take. Exact on the memory backend; a backend that would
+/// scan a table to count it gives an estimate, as its package says.
+pub type Size {
+  Size(state_machine: Name, table: String, rows: Int)
 }
 
 /// How far a reader is behind on a source.
@@ -1677,8 +1689,8 @@ pub type Lag {
   )
 }
 
-/// What to watch of the system: lag per reader and source, and the
-/// counts of work tried again and parked.
+/// What to watch of the system: lag per reader and source, the counts of
+/// work tried again and parked, and the size of each table.
 pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
   let names = list.map(system.members, fn(member) { member.name })
   // Lines carry the time of their turn by the backend's clock: their age
@@ -1734,6 +1746,9 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
       lag:,
       retrying: list.fold(watched, 0, fn(sum, one) { sum + { one.1 }.retrying }),
       parked: list.fold(watched, 0, fn(sum, one) { sum + { one.1 }.parked }),
+      sizes: list.flat_map(watched, fn(one) {
+        list.map({ one.1 }.sizes, fn(size) { Size(one.0, size.0, size.1) })
+      }),
     )
   }
   |> result.map_error(store_error)

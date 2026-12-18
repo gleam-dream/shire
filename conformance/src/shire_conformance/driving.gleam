@@ -187,7 +187,8 @@ fn watch_says_who_is_behind_and_what_is_tried_again(rig: Rig) {
     })
   }
   let assert Ok(quiet) = system.watch(one)
-  assert quiet == system.Watch(lag: [], retrying: 0, parked: 0)
+  assert system.Watch(..quiet, sizes: [])
+    == system.Watch(lag: [], retrying: 0, parked: 0, sizes: [])
   add_amount(tabs, "t1", 13)
   add_amount(tabs, "t2", 13)
   // Before any take: nothing noted, but lines past the counter's mark.

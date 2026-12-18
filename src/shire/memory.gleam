@@ -879,6 +879,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           }
         }),
         parked: list.count(schedules, fn(schedule) { schedule == Parked }),
+        sizes: sizes(state, reader),
       )
       |> process.send(reply, _)
       actor.continue(state)
@@ -1226,6 +1227,48 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> actor.continue
     Down(process.PortDown(..)) -> actor.continue(state)
   }
+}
+
+/// How many rows `state_machine` holds in each of the library's tables,
+/// counted exactly.
+fn sizes(state: State, state_machine: Name) -> List(#(String, Int)) {
+  let partitions = partitions_of(state, state_machine, None)
+  let in_kept = fn(count: fn(Kept) -> Int) {
+    list.fold(partitions, 0, fn(sum, one) { sum + count(one.1) })
+  }
+  let ours = fn(keys: List(a), of: fn(a) -> Name) {
+    list.count(keys, fn(key) { of(key) == state_machine })
+  }
+  [
+    #("partitions", list.length(partitions)),
+    #("records", in_kept(fn(kept) { dict.size(kept.recorded) })),
+    #("outbox", in_kept(fn(kept) { list.length(kept.lines) })),
+    #("timers", in_kept(fn(kept) { dict.size(kept.timers) })),
+    #("places", ours(dict.keys(state.places), fn(key) { key.0 })),
+    #("calls", ours(dict.keys(state.calls), fn(key) { key.0 })),
+    #("owed", in_kept(fn(kept) { list.length(kept.owed) })),
+    #("marks", ours(dict.keys(state.marks), fn(key) { key.0 })),
+    #("edges", ours(dict.keys(state.edges), fn(key) { key.0 })),
+    #(
+      "tracks",
+      ours(dict.keys(state.tracks), fn(work) {
+        case work {
+          Deliver(reader, _) -> reader
+          work.Call(call) -> call.of
+          Fire(timer) -> timer.of
+        }
+      }),
+    ),
+    #(
+      "documents",
+      in_kept(fn(kept) {
+        case kept.value {
+          Some(_) -> 1
+          None -> 0
+        }
+      }),
+    ),
+  ]
 }
 
 /// A partition's lines, in order.

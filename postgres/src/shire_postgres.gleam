@@ -55,6 +55,12 @@
 //// Nothing is ever deleted. The process that runs a reader holds the
 //// source's store too, with the source's own role.
 ////
+//// `system.watch` counts each table's rows of a state machine exactly up
+//// to 1,000; past that it gives an estimate from the statistics: the
+//// table's live rows by the statistics collector, times the state
+//// machine's share of the table in the last `ANALYZE` (the whole table
+//// before the first). It never scans a table.
+////
 //// ## A turn
 ////
 //// One transaction on the state machine's pool. Its first statement takes the
@@ -2875,8 +2881,51 @@ fn places(
   |> result.map_error(query_failed)
 }
 
+/// The tables whose rows `watched` counts for a state machine, by their
+/// names after `shire_`.
+const sized = [
+  "partitions", "records", "outbox", "timers", "places", "calls", "owed",
+  "marks", "edges", "tracks", "documents",
+]
+
+/// How many of a state machine's rows of a table `watched` counts: up to
+/// this many exactly, by a walk of the table's key; more, as estimated.
+const counted_up_to = 1000
+
+/// One row of `watched` for the table `shire_{name}` of the state machine
+/// `$1` in the schema `$2`: `'s'`, the name, and its rows. At most
+/// `counted_up_to` are counted, through the key's index; past that, the
+/// table's live rows by the statistics collector times the state machine's
+/// share of the table in the last `ANALYZE`'s sample (the whole table
+/// before one), and never fewer than were counted.
+fn size_sql(schema: Schema, name: String) -> String {
+  let relation = "shire_" <> name
+  // An answer settled is owed no more: its row is not counted.
+  let open = case name {
+    "owed" -> " AND NOT settled"
+    _ -> ""
+  }
+  let cap = int.to_string(counted_up_to)
+  "SELECT 's', '" <> name <> "', '', CASE WHEN c.n > " <> cap <> " THEN
+  greatest(c.n, (SELECT round(greatest(st.n_live_tup, 0) * coalesce((
+    SELECT f.freq FROM pg_stats ps CROSS JOIN LATERAL
+      unnest(ps.most_common_vals::text::text[], ps.most_common_freqs)
+      AS f(v, freq)
+    WHERE ps.schemaname = $2 AND ps.tablename = '" <> relation <> "'
+      AND ps.attname = 'state_machine' AND f.v = $1), 1))::bigint
+  FROM pg_stat_user_tables st
+  WHERE st.schemaname = $2 AND st.relname = '" <> relation <> "'))
+  ELSE c.n END, NULL::bigint, NULL::bigint
+FROM (SELECT count(*) AS n FROM (SELECT 1 FROM " <> table(schema, relation) <> "
+  WHERE state_machine = $1" <> open <> " LIMIT " <> int.to_string(
+    counted_up_to + 1,
+  ) <> ") AS l) AS c
+"
+}
+
 /// The backlog of a reader's store, from the partial indexes of places
-/// behind, parked and waiting, and of timers waiting and parked.
+/// behind, parked and waiting, and of timers waiting and parked, and the
+/// size of each of its tables (`size_sql`).
 fn watched(store: Store) -> Result(backend.Watched, Failure) {
   let t = table(store.schema, _)
   pog.query(
@@ -2918,9 +2967,13 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
     <> " WHERE state_machine = $1 AND schedule = 'parked') + (SELECT count(*) FROM "
     <> t("shire_calls")
     <> " WHERE state_machine = $1 AND schedule = 'parked'), NULL::bigint, NULL::bigint
-",
+"
+    <> string.concat(
+      list.map(sized, fn(name) { "UNION ALL " <> size_sql(store.schema, name) }),
+    ),
   )
   |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
+  |> pog.parameter(pog.text(store.schema.name))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)
@@ -2953,6 +3006,12 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
       }),
       retrying: count("r"),
       parked: count("k"),
+      sizes: list.filter_map(rows, fn(row) {
+        case row.tag {
+          "s" -> Ok(#(row.a, row.m))
+          _ -> Error(Nil)
+        }
+      }),
     )
   })
 }

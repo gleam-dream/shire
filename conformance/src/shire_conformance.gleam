@@ -30,6 +30,7 @@ import shire_conformance/document
 import shire_conformance/driver
 import shire_conformance/driving
 import shire_conformance/hearing
+import shire_conformance/kept
 import shire_conformance/listener
 import shire_conformance/listing
 import shire_conformance/observe
@@ -75,6 +76,7 @@ pub fn scenarios() -> List(Scenario) {
     driver.scenarios(),
     driving.scenarios(),
     hearing.scenarios(),
+    kept.scenarios(),
     listener.scenarios(),
     listing.scenarios(),
     observe.scenarios(),

@@ -229,7 +229,8 @@ pub type Backend {
     /// `wakes` (of a call, `call_wakes`). A read of indexes.
     next_wake: fn(List(Name), Claim) -> Result(Option(Timestamp), Failure),
     /// What the reader's store says of its backlog, for watching: never a
-    /// scan of the store, only of what is behind, waiting or parked.
+    /// scan of the store, only of what is behind, waiting or parked, and
+    /// the size of each of its tables.
     watched: fn(Name) -> Result(Watched, Failure),
     /// The time of the turn of the first line past each mark, if there is
     /// one: one index probe per mark.
@@ -618,6 +619,13 @@ pub type Watched {
     retrying: Int,
     /// Its places and timers parked for a person.
     parked: Int,
+    /// How many rows the state machine holds in each of the library's
+    /// tables, by table: `partitions`, `records`, `outbox`, `timers`,
+    /// `places`, `calls`, `owed`, `marks`, `edges`, `tracks` and
+    /// `documents` (the states `storage.document` keeps). Exact where
+    /// counting is cheap; a backend that would have to scan a table to count
+    /// gives its statistics' estimate instead, and says so in its package.
+    sizes: List(#(String, Int)),
   )
 }
 
