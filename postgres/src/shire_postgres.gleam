@@ -1735,8 +1735,8 @@ fn recorded_query(
   id: Id,
 ) -> pog.Query(Record) {
   pog.query(
-    "SELECT id, "
-    <> record_columns
+    "SELECT "
+    <> record_select()
     <> " FROM "
     <> table(store.schema, "shire_records")
     <> " WHERE state_machine = $3 AND partition = $1 AND id = $2",
@@ -1756,8 +1756,8 @@ fn recorded_with_timers(
   id: Id,
 ) -> pog.Query(#(Option(Record), Option(Timer))) {
   pog.query(
-    "SELECT r.*, t.* FROM (SELECT 1) AS one LEFT JOIN (SELECT id, "
-    <> record_columns
+    "SELECT r.*, t.* FROM (SELECT 1) AS one LEFT JOIN (SELECT "
+    <> record_select()
     <> " FROM "
     <> table(store.schema, "shire_records")
     <> " WHERE state_machine = $3 AND partition = $1 AND id = $2) AS r ON true LEFT JOIN (SELECT "
@@ -1770,8 +1770,10 @@ fn recorded_with_timers(
   |> pog.parameter(pog.text(contract.id_key(id)))
   |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
+    // The timer's columns follow the record's.
+    let timer_at = list.length(record_columns)
     use record <- decode.then(present(0, record_decoder(id)))
-    use timer <- decode.map(present(8, timer_decoder_from(8)))
+    use timer <- decode.map(present(timer_at, timer_decoder_from(timer_at)))
     #(record, timer)
   })
 }
@@ -1823,11 +1825,18 @@ fn source_decoded(
   }
 }
 
-/// The columns of a record after its id.
-const record_columns =
-  "command, answer, refusal, origin, root, (extract(epoch FROM at) * 1000000)::bigint, depth"
+/// The columns of a record, its id first, as `record_decoder` reads them.
+const record_columns = [
+  "id", "command", "answer", "refusal", "origin", "root",
+  "(extract(epoch FROM at) * 1000000)::bigint", "depth",
+]
 
-/// A record of `id` from its columns: the id, then `record_columns`.
+/// The columns of a record, as a statement selects them.
+fn record_select() -> String {
+  string.join(record_columns, ", ")
+}
+
+/// A record of `id` from its columns (`record_columns`).
 fn record_decoder(id: Id) -> Decoder(Record) {
   use command <- decode.field(1, decode.optional(decode.string))
   use answer <- decode.field(2, decode.optional(decode.string))
@@ -4166,8 +4175,8 @@ pub fn snapshot(
   let fail = fn(error) { StoreDown(describe(error)) }
   use records <- result.try(
     pog.query(
-      "SELECT id, "
-      <> record_columns
+      "SELECT "
+      <> record_select()
       <> " FROM "
       <> table(store.schema, "shire_records")
       <> " WHERE state_machine = $2 AND partition = $1",
