@@ -5,9 +5,9 @@
 //// (`Topic`), and the outside systems a state machine calls (`Outside`). Each
 //// handle carries the `Codec` its messages are written with.
 ////
-//// Functions marked internal read a handle for the library and its
-//// backends; of them, an author needs only `inbox_name` and `topic_name`,
-//// to name a state machine after the handle others import.
+//// `inbox_name` and `topic_name` name a state machine after the handle
+//// others import. Functions marked internal read a handle for the library
+//// and its backends; an author never needs them.
 
 import gleam/bit_array
 import gleam/int
@@ -295,7 +295,6 @@ pub fn nothing() -> Codec(Nil) {
 /// once by reading it here, `shire.state_machine(named: inbox_name(inbox()),
 /// ..)`. A definition named otherwise does not start
 /// (`system.InboxOfAnotherName`).
-@internal
 pub fn inbox_name(inbox: Inbox(command, answer, refusal)) -> Name {
   inbox.of
 }
@@ -422,7 +421,6 @@ pub fn topic(
 
 /// The state machine that announces a topic: the name a state machine with
 /// no inbox takes, if it announces.
-@internal
 pub fn topic_name(topic: Topic(fact)) -> Name {
   topic.of
 }
