@@ -2,7 +2,7 @@
 -export([function_of/1, eunit_test/3, encode_term/1, decode_term/1,
          identity/1, unique/0, rescue/1, sleep/1, count_new/0, count_up/1,
          count_of/1, put/2, get/1, update/3, hang/1, done/1, listen/1,
-         await_hang/2, stop_process/1]).
+         await_hang/2, stop_process/1, mailbox/1]).
 
 %% The module and the name of a named function, as {Module, Name}; an
 %% anonymous one has no name of its own (its generated name begins "-").
@@ -116,3 +116,8 @@ await_hang(Key, Ms) ->
 %% Stop a process started by proc_lib, a supervisor among them, as its
 %% parent shutting it down would: it stops its children in order first.
 stop_process(Pid) -> proc_lib:stop(Pid), nil.
+
+%% How many messages wait in the mailbox of Pid, a live process.
+mailbox(Pid) ->
+    {message_queue_len, Length} = erlang:process_info(Pid, message_queue_len),
+    Length.

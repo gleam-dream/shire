@@ -7,6 +7,7 @@
 //// call twice.
 
 import gleam/erlang/process.{type Subject}
+import gleam/int
 import gleam/list
 import gleam/option
 import gleam/string
@@ -15,6 +16,7 @@ import gleam/time/timestamp
 import shire.{Applied, Crashed, NotWritten, Undecodable}
 import shire/backend.{type Backend}
 import shire/contract.{type Id, Failed, Uncertain}
+import shire/driver
 import shire/memory
 import shire/simulation.{BeginCall, Fail, LoseAnswer, LoseCommit, LoseReply}
 import shire/storage.{type Storage}
@@ -23,6 +25,7 @@ import shire/system.{
   Retrying, Settled, Stale, StoreFailed,
 }
 import shire/work.{type Work, Deliver, LineId}
+import shire_conformance/flow/state
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
 import shire_conformance/support/ids
@@ -43,7 +46,22 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_result_stored_with_its_reply_lost_is_delivered),
     scenario.of(a_call_slower_than_a_claim_is_performed_once),
     scenario.of(
-      a_call_past_its_patience_is_uncertain_and_its_late_answer_dropped,
+      a_call_past_its_patience_is_uncertain_once_whoever_stores_it_first,
+    ),
+    scenario.of(
+      a_performer_runs_in_a_process_of_its_own_that_ends_with_the_call,
+    ),
+    scenario.of(a_performer_that_never_returns_is_stopped_at_its_patience),
+    scenario.of(
+      a_performer_that_exits_or_loses_a_linked_process_leaves_its_call_uncertain,
+    ),
+    scenario.of(a_performer_ends_with_the_copy_that_waits_on_it),
+    scenario.of(a_driver_stops_a_performer_at_its_patience_and_goes_on),
+    scenario.of(
+      a_driver_stopped_while_it_waits_on_a_call_stops_once_the_call_is_uncertain,
+    ),
+    scenario.of(
+      a_driver_killed_while_it_waits_on_a_call_takes_its_performer_with_it,
     ),
     scenario.of(a_call_whose_beginning_is_not_known_is_never_performed),
     scenario.of(a_begun_call_has_a_result_once_its_patience_lapses),
@@ -62,32 +80,76 @@ pub fn scenarios() -> List(scenario.Scenario) {
   ]
 }
 
+/// The uncertainty of a call whose performer outlasted its patience.
+const outlasted = "what performs the call outlasted its patience and was stopped"
+
 fn t0() {
   timestamp.from_unix_seconds(1_000_000)
 }
 
 /// The mailer's performer: it tells `calls` every call it is given, runs
-/// what the test sent to `during` while it performs it, then crashes on
-/// "crash" and on any text that starts with "again:", is unsure on
-/// "unsure", fails on "bounce", and otherwise answers a receipt.
+/// what the test left in `during` while it performs it, then crashes on
+/// "crash" and on any text that starts with "again:", exits on "exit",
+/// dies with a linked process that dies on "link", never returns on
+/// "hang", is unsure on "unsure", fails on "bounce", and otherwise answers
+/// a receipt.
 fn mailer(
   calls: Subject(#(Id, String)),
-  during: Subject(fn() -> Nil),
+  during: During,
 ) -> fn(Id, String) -> system.Performed(String, String) {
   fn(id, text) {
     process.send(calls, #(id, text))
-    case process.receive(during, 0) {
-      Ok(meanwhile) -> meanwhile()
-      Error(Nil) -> Nil
+    case taken(during) {
+      option.Some(meanwhile) -> meanwhile()
+      option.None -> Nil
     }
     case text {
       "crash" | "again:" <> _ -> panic as "the mailer crashed"
+      "exit" -> {
+        process.send_abnormal_exit(process.self(), "the mailer exited")
+        forever()
+      }
+      "link" -> {
+        process.spawn(fn() {
+          process.send_abnormal_exit(process.self(), "a linked process died")
+        })
+        forever()
+      }
+      "hang" -> forever()
       "unsure" -> system.Finished(Error(Uncertain("no reply")))
       "bounce" -> system.Finished(Error(Failed("no such address")))
       "take:" <> _ -> system.Taken
       _ -> system.Finished(Ok("receipt:" <> text))
     }
   }
+}
+
+/// Wait until killed.
+fn forever() -> a {
+  process.sleep_forever()
+  panic as "woken from a sleep that never ends"
+}
+
+/// What the mailer runs while it performs its next call, left where the
+/// process that performs it reads it, whichever that is.
+type During {
+  During(key: #(String, String))
+}
+
+fn during() -> During {
+  During(#("call-during", int.to_string(state.unique())))
+}
+
+/// Leave `meanwhile` for the mailer's next call to run.
+fn meanwhile(during: During, meanwhile: fn() -> Nil) -> Nil {
+  state.put(during.key, option.Some(meanwhile))
+}
+
+/// What the mailer runs during this call, taken: the next runs nothing.
+fn taken(during: During) -> option.Option(fn() -> Nil) {
+  let found = state.get(during.key, option.None)
+  state.put(during.key, option.None)
+  found
 }
 
 /// What the performer was given, in order, since the last time.
@@ -121,7 +183,7 @@ type World {
       Origin,
     ),
     calls: Subject(#(Id, String)),
-    during: Subject(fn() -> Nil),
+    during: During,
     storage: Storage(notices.State, notices.Command, notices.Change),
   )
 }
@@ -162,7 +224,7 @@ fn on(
 
 fn world(rig: Rig) -> World {
   let calls = process.new_subject()
-  let during = process.new_subject()
+  let during = during()
   let storage = rig.storage(rig, fn(_) { notices.initial() })
   let #(plan, handle) =
     system.plan(origins: origin.codec())
@@ -423,7 +485,7 @@ fn a_call_slower_than_a_claim_is_performed_once(rig: Rig) {
   let seen = process.new_subject()
   // While the mailer performs it, the claim on it lapses, and another copy
   // lists work and performs the call itself, as from an older listing.
-  process.send(world.during, fn() {
+  meanwhile(world.during, fn() {
     memory.advance(world.clock, by: duration.minutes(1))
     process.send(seen, #(
       listing.pending(rival),
@@ -438,31 +500,228 @@ fn a_call_slower_than_a_claim_is_performed_once(rig: Rig) {
   assert listing.pending(rival) == []
 }
 
-fn a_call_past_its_patience_is_uncertain_and_its_late_answer_dropped(rig: Rig) {
+fn a_call_past_its_patience_is_uncertain_once_whoever_stores_it_first(
+  rig: Rig,
+) {
   let world = world(rig)
-  send(world, "n7", "late")
-  let rival = rival(world)
-  let seen = process.new_subject()
-  // The mailer outlasts its patience: meanwhile another copy takes the call
-  // and stores its result as uncertain, without performing it.
-  process.send(world.during, fn() {
-    memory.set(world.clock, to: lapsed(t0()))
-    process.send(seen, #(
-      listing.pending(rival),
-      system.perform(rival, call("n7")),
-    ))
-  })
-  // The first result stored stands: the late answer is dropped, and says
-  // so.
-  assert listing.perform(world.system, call("n7"))
-    == Dropped(Ok("receipt:late"))
-  assert process.receive(seen, 0) == Ok(#([call("n7")], Settled))
-  assert called(world.calls) == [#(ids.of(call("n7"), into: "n7"), "late")]
+  send(world, "n7", "hang")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let #(waiting, _) = performing(world.system, call("n7"))
+  let assert Ok(worker) = process.receive(worker, 5000)
+  // The patience lapses: the copy that waits stops its performer and
+  // stores the call as uncertain, and another copy, finding the call
+  // begun with its patience lapsed, stores it so as well. Whichever is
+  // first stands; the other's is dropped, or finds the call done.
+  memory.set(world.clock, to: lapsed(t0()))
+  let rival = system.perform(rival(world), call("n7"))
+  let assert Ok(#(waited, _)) = process.receive(waiting, 5000)
+  assert case waited, rival {
+    Settled, Stale -> True
+    Dropped(came), Settled -> came == Error(Uncertain(outlasted))
+    _, _ -> False
+  }
+  assert !process.is_alive(worker)
+  assert called(world.calls) == [#(ids.of(call("n7"), into: "n7"), "hang")]
   assert listing.pending(world.system) == [line("n7", 2)]
   assert listing.perform(world.system, line("n7", 2)) == Settled
   let assert notices.Unsure(_) = notice(world, "n7")
   assert listing.pending(world.system) == []
   assert called(world.calls) == []
+  // The send, the one result stored, the result delivered.
+  assert recorded(world, "n7") == 3
+}
+
+/// Perform `work` in a process of its own, which answers on the subject
+/// with what was done and how many messages were left in its mailbox.
+fn performing(
+  system: System(Origin),
+  work: Work,
+) -> #(Subject(#(system.Done, Int)), process.Pid) {
+  let answer = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      let done = system.perform(system, work)
+      process.send(answer, #(done, mailbox(process.self())))
+    })
+  #(answer, pid)
+}
+
+/// Whether `pid` ends within a second.
+fn ends(pid: process.Pid) -> Bool {
+  let watched = process.monitor(pid)
+  process.new_selector()
+  |> process.select_specific_monitor(watched, fn(_) { Nil })
+  |> process.selector_receive(1000)
+  == Ok(Nil)
+}
+
+@external(erlang, "shire_conformance_ffi", "mailbox")
+fn mailbox(pid: process.Pid) -> Int
+
+fn a_performer_runs_in_a_process_of_its_own_that_ends_with_the_call(rig: Rig) {
+  let world = world(rig)
+  send(world, "n51", "hello")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let #(waiting, waiter) = performing(world.system, call("n51"))
+  // Settled, with nothing left in the mailbox of the process that waited.
+  assert process.receive(waiting, 5000) == Ok(#(Settled, 0))
+  let assert Ok(worker) = process.receive(worker, 0)
+  // Not the process that performs the work, and gone once the call is.
+  assert worker != waiter
+  assert ends(worker)
+  assert listing.perform(world.system, line("n51", 2)) == Settled
+  assert notice(world, "n51") == notices.Sent("receipt:hello")
+  // The send, the one result stored, the result delivered.
+  assert recorded(world, "n51") == 3
+}
+
+fn a_performer_that_never_returns_is_stopped_at_its_patience(rig: Rig) {
+  let world = world(rig)
+  send(world, "n50", "hang")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let #(waiting, _) = performing(world.system, call("n50"))
+  let assert Ok(worker) = process.receive(worker, 5000)
+  // A millisecond before its patience lapses, it still runs, and the copy
+  // still waits on it: no other copy may take the call yet.
+  memory.set(
+    world.clock,
+    to: timestamp.add(lapsed(t0()), duration.milliseconds(-1)),
+  )
+  assert process.receive(waiting, 300) == Error(Nil)
+  assert process.is_alive(worker)
+  assert listing.pending(rival(world)) == []
+  // When it lapses, the performer is stopped and the call is uncertain,
+  // stored at once; nothing it sent is left behind.
+  memory.set(world.clock, to: lapsed(t0()))
+  assert process.receive(waiting, 5000) == Ok(#(Settled, 0))
+  assert !process.is_alive(worker)
+  assert listing.perform(world.system, line("n50", 2)) == Settled
+  assert notice(world, "n50") == notices.Unsure(outlasted)
+  assert listing.pending(world.system) == []
+  assert called(world.calls) == [#(ids.of(call("n50"), into: "n50"), "hang")]
+}
+
+fn a_performer_that_exits_or_loses_a_linked_process_leaves_its_call_uncertain(
+  rig: Rig,
+) {
+  let world = world(rig)
+  send(world, "n52", "exit")
+  send(world, "n53", "link")
+  // Neither ends the copy that waits: each is the call's result,
+  // uncertain, with the reason.
+  let #(exits, _) = performing(world.system, call("n52"))
+  assert process.receive(exits, 5000) == Ok(#(Settled, 0))
+  let #(links, _) = performing(world.system, call("n53"))
+  assert process.receive(links, 5000) == Ok(#(Settled, 0))
+  assert listing.perform(world.system, line("n52", 2)) == Settled
+  assert listing.perform(world.system, line("n53", 2)) == Settled
+  let assert notices.Unsure(exited) = notice(world, "n52")
+  assert string.contains(exited, "what performs the call crashed")
+  assert string.contains(exited, "the mailer exited")
+  let assert notices.Unsure(linked) = notice(world, "n53")
+  assert string.contains(linked, "what performs the call crashed")
+  assert string.contains(linked, "a linked process died")
+  assert listing.parked(world.system) == []
+  assert listing.pending(world.system) == []
+}
+
+fn a_performer_ends_with_the_copy_that_waits_on_it(rig: Rig) {
+  let world = world(rig)
+  send(world, "n54", "hang")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let #(_, waiter) = performing(world.system, call("n54"))
+  let assert Ok(worker) = process.receive(worker, 5000)
+  // The copy is killed while it waits, as a supervisor kills a driver
+  // that outlasts its shutdown: its performer goes with it.
+  process.kill(waiter)
+  assert ends(worker)
+  // The call stays begun, and is uncertain once its patience lapses, as a
+  // dead copy's call is.
+  assert listing.pending(world.system) == []
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.perform(world.system, call("n54")) == Settled
+  assert listing.perform(world.system, line("n54", 2)) == Settled
+  let assert notices.Unsure(_) = notice(world, "n54")
+  assert called(world.calls) == [#(ids.of(call("n54"), into: "n54"), "hang")]
+}
+
+/// A manual time for a driver: nothing wakes it but a nudge or the test.
+fn manual(slept: Subject(Int)) -> driver.Time {
+  driver.Time(after: fn(milliseconds, _) { process.send(slept, milliseconds) })
+}
+
+fn a_driver_stops_a_performer_at_its_patience_and_goes_on(rig: Rig) {
+  let world = world(rig)
+  send(world, "n60", "hang")
+  send(world, "n61", "hello")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let slept = process.new_subject()
+  let assert Ok(started) =
+    driver.start(world.system, driver.defaults(), manual(slept))
+  let assert Ok(worker) = process.receive(worker, 5000)
+  // While it waits on the call, the driver does not answer, and asking it
+  // costs the asker no more than the time it gives.
+  assert driver.status(started.data, 100) == Error(Nil)
+  // At the patience, the call is uncertain, and the driver goes on with
+  // the other call and the results, then rests.
+  memory.set(world.clock, to: lapsed(t0()))
+  let assert Ok(_) = process.receive(slept, 5000)
+  assert !process.is_alive(worker)
+  assert notice(world, "n60") == notices.Unsure(outlasted)
+  assert notice(world, "n61") == notices.Sent("receipt:hello")
+  let assert Ok(driver.Status(settled: 4, ..)) =
+    driver.status(started.data, 1000)
+  // Nothing the call sent is left in the driver's mailbox.
+  assert mailbox(started.pid) == 0
+  driver.stop(started.data, 1000)
+}
+
+fn a_driver_stopped_while_it_waits_on_a_call_stops_once_the_call_is_uncertain(
+  rig: Rig,
+) {
+  let world = world(rig)
+  send(world, "n62", "hang")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let slept = process.new_subject()
+  let assert Ok(started) =
+    driver.start(world.system, driver.defaults(), manual(slept))
+  let assert Ok(worker) = process.receive(worker, 5000)
+  // A stop waits for the round in progress, and the call in it, at most
+  // its patience: the asker is not held past the time it gives.
+  driver.stop(started.data, 100)
+  assert process.is_alive(started.pid)
+  memory.set(world.clock, to: lapsed(t0()))
+  assert ends(started.pid)
+  assert !process.is_alive(worker)
+  assert listing.pending(world.system) == [line("n62", 2)]
+  assert listing.perform(world.system, line("n62", 2)) == Settled
+  assert notice(world, "n62") == notices.Unsure(outlasted)
+}
+
+fn a_driver_killed_while_it_waits_on_a_call_takes_its_performer_with_it(
+  rig: Rig,
+) {
+  let world = world(rig)
+  send(world, "n63", "hang")
+  let worker = process.new_subject()
+  meanwhile(world.during, fn() { process.send(worker, process.self()) })
+  let slept = process.new_subject()
+  let assert Ok(started) =
+    driver.start(world.system, driver.defaults(), manual(slept))
+  process.unlink(started.pid)
+  let assert Ok(worker) = process.receive(worker, 5000)
+  process.kill(started.pid)
+  assert ends(worker)
+  memory.set(world.clock, to: lapsed(t0()))
+  assert listing.perform(world.system, call("n63")) == Settled
+  assert listing.perform(world.system, line("n63", 2)) == Settled
+  let assert notices.Unsure(_) = notice(world, "n63")
 }
 
 fn a_call_whose_beginning_is_not_known_is_never_performed(rig: Rig) {
@@ -694,7 +953,7 @@ fn an_outside_performed_twice_is_a_start_problem(rig: Rig) {
     |> system.add(
       notices.definition(rig.storage(rig, fn(_) { notices.initial() })),
     )
-  let during = process.new_subject()
+  let during = during()
   let plan =
     plan
     |> system.performs(notices.mailer(), with: mailer(calls, during))

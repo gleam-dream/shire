@@ -42,13 +42,16 @@ are in [design.md](design.md).
   stopped. When the supervisor itself stops, the driver stops as
   `driver.stop` does, after the round it is in, and lets go of its work;
   give its child a shutdown timeout (`supervision.timeout`, 5 seconds by
-  default) longer than a round takes, or a smaller `batch`. A driver the
-  supervisor has to kill holds back its work as a copy that dies does.
+  default) longer than a round takes, or a smaller `batch`. A round with
+  an outside call in it may take the call's patience. A driver the
+  supervisor has to kill holds back its work as a copy that dies does,
+  and the performer it waited on is killed with it.
 - A round performs its batch one piece at a time, and ends at the first
   piece the store fails: while the store is down, a driver answers
-  `status` and `stop` after one failure, not after a whole batch. An
-  outside call's performer runs in the driver's process, and must bound
-  its own time: while it runs, the driver does nothing else.
+  `status` and `stop` after one failure, not after a whole batch. The
+  calls in a round are performed one after another: while the driver
+  waits on one, it does nothing else, for at most the call's patience
+  (see Outside calls).
 - Run one driver per started system. Two drivers of one started system
   are one copy, each offered the work the other claimed: both may perform
   a piece, which applies once and is stale the second time. That is
@@ -132,9 +135,25 @@ outside twice under one call id, and never calls again by itself. A copy
 marks the call begun, in the store, before it calls; a copy that finds
 it begun does not call.
 
+- **The performer.** The function given to `system.performs` runs in a
+  process of its own, one per call, which the copy that began the call
+  waits on for at most the call's patience, counted from when it began
+  the call, by the backend's clock: the same instant at which another
+  copy may find the call lapsed. Past it, the process is killed and the
+  call's result is uncertain (`what performs the call outlasted its
+patience and was stopped`); what the process would have answered is
+  dropped. A performer may block, link to processes, and crash: an exit
+  or the death of a linked process is the call's uncertainty, as a
+  crash is, and never stops the copy. It must not count on the process
+  it runs in, which ends with the call, nor on the caller's: it reads
+  nothing from the mailbox of the copy that waits. A killed call may
+  still have reached the outside: an HTTP request whose answer never
+  came may have been carried out.
+
 - **Uncertain results.** A call's result is uncertain (`Refused(Uncertain
 (reason))`) when the outside said so, when what performs it crashed
-  (the reason says `what performs the call crashed: …`), or when its
+  (the reason says `what performs the call crashed: …`), outlasted its
+  patience and was stopped, or when its
   patience lapsed with no result stored (`the call's patience lapsed with
 no result stored`). The last one also follows a copy that died, or lost
   its store, while it called, and a copy that died between marking a call

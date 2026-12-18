@@ -35,7 +35,9 @@ and the public API exists in part. Built so far:
 | `shire/simulation` | faults injected around any backend, and seeded runs of a scenario that replay                                             |
 | `shire/driver`     | the supervised process that runs a started system: bounded takes, backoff, sleeping until the next wake, nudges           |
 
-Only `shire/driver` owns a process; nothing else in the core does.
+Only `shire/driver` owns a long-lived process. The one other process in
+the core is an outside call's performer, run apart for the call and
+waited on for at most its patience (`shire/internal/apart`).
 
 ## Layout
 

@@ -10,11 +10,12 @@
 //// What a committed turn owes others (its outbox lines) and its timers are
 //// performed step by step: `pending` lists every piece of work that could
 //// run now, `perform` runs one, and `settle` performs until nothing is
-//// pending. Nothing here spawns a process, sleeps, or reads a wall clock:
-//// whether a timer is due and when a try is repeated come from the
-//// backend's clock. A piece of work is data (`shire/work`): a caller may
-//// perform any element of `pending`, in any order, and the same one more
-//// than once; performing what is no longer pending runs nothing.
+//// pending. Nothing here sleeps or reads a wall clock: whether a timer is
+//// due and when a try is repeated come from the backend's clock. The one
+//// process spawned is an outside call's performer's (`performs`). A piece
+//// of work is data (`shire/work`): a caller may perform any element of
+//// `pending`, in any order, and the same one more than once; performing
+//// what is no longer pending runs nothing.
 ////
 //// A line is offered to a reader only when it is the next line of its
 //// partition that the reader has not delivered: order within a partition
@@ -42,6 +43,7 @@ import shire/contract.{
   type Codec, type Envelope, type Id, type Name, type NotDone, type Outside,
   type Partition, type Position, type Reply, type Topic, Envelope,
 }
+import shire/internal/apart
 import shire/internal/rules.{
   type Rules, OnFact, OnReply, accepts_nothing, arms_nothing,
 }
@@ -215,7 +217,10 @@ type Performer {
 /// The result stored is delivered to the partition that called, as what
 /// its state machine's `on_result` makes of it, which `react` takes as it
 /// takes an ask's answer: set aside, it parks, and a retry delivers the
-/// stored result again. A crash of `with` is the call's result, uncertain,
+/// stored result again. `with` runs in a process of its own, waited on
+/// until the outside's patience lapses: then it is killed, and the call is
+/// uncertain, though it may have reached the outside. A crash or exit of
+/// `with`, or of a process linked to it, is the call's result, uncertain,
 /// with the reason. A call with no result stored when the outside's
 /// patience lapses has an uncertain result, stored by whichever copy takes
 /// it then; an answer `with` gives after that is dropped (`Dropped`), and
@@ -230,11 +235,7 @@ pub fn performs(
   let inputs = contract.outside_input(outside)
   let outputs = contract.outside_output(outside)
   let failures = contract.outside_failures(outside)
-  let crashed = fn(reason) {
-    Finished(
-      Error(contract.Uncertain("what performs the call crashed: " <> reason)),
-    )
-  }
+  let crashed = fn(reason) { Finished(Error(crashed(reason))) }
   let performer =
     Performer(
       outside: contract.outside_called(outside),
@@ -2135,7 +2136,10 @@ fn read_line(
 /// performing it. The first result stored stands: a performance whose
 /// result finds another stored is `Dropped`. A result that could not be
 /// stored is lost (`StoreFailed`), and the call's result is uncertain once
-/// its patience lapses. Nothing here is tried again or parked.
+/// its patience lapses. Nothing here is tried again or parked. The
+/// performance runs apart, waited on until the end of the claim the call
+/// was begun under, by the backend's clock: the instant another copy may
+/// find it lapsed. `around` runs here, around the wait.
 fn call_outside(
   system: System(origin),
   id: Id,
@@ -2167,19 +2171,21 @@ fn call_outside(
                 None,
               ))
             Ok(backend.Began) -> {
+              let performed = fn() {
+                let now = system.backend.now
+                case apart.run(fn() { performance(id) }, claim.until, now:) {
+                  Ok(performed) -> performed
+                  Error(apart.Outlasted) ->
+                    Finished(Error(contract.Uncertain(outlasted)))
+                  Error(apart.Died(reason)) -> Finished(Error(crashed(reason)))
+                }
+              }
               let came = case
-                rescue(fn() {
-                  system.around(outside, call, fn() { performance(id) })
-                })
+                rescue(fn() { system.around(outside, call, performed) })
               {
                 Ok(Finished(came)) -> Ok(came)
                 Ok(Taken) -> Error(Nil)
-                Error(reason) ->
-                  Ok(
-                    Error(contract.Uncertain(
-                      "what performs the call crashed: " <> reason,
-                    )),
-                  )
+                Error(reason) -> Ok(Error(crashed(reason)))
               }
               case came {
                 Ok(came) -> Error(stored(store(reply_of(came)), Some(came)))
@@ -2203,6 +2209,14 @@ fn reply_of(came: Result(String, NotDone(String))) -> Reply(String, String) {
 
 /// The uncertainty of a call whose patience lapsed with no result stored.
 const lapsed = "the call's patience lapsed with no result stored"
+
+/// The uncertainty of a call whose performer outlasted its patience.
+const outlasted = "what performs the call outlasted its patience and was stopped"
+
+/// The uncertainty of a call whose performer crashed, or ended.
+fn crashed(reason: String) -> NotDone(failure) {
+  contract.Uncertain("what performs the call crashed: " <> reason)
+}
 
 /// What storing a call's result did: settled, or, when another result was
 /// stored first, the performance's own answer dropped (`came`, if this

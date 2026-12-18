@@ -37,8 +37,9 @@
 ////
 //// Every choice comes from the seed, through a generator written here, and
 //// is kept in the trace; the clock is the memory backend's manual clock;
-//// nothing reads the wall clock, sleeps, spawns, or depends on the order
-//// of an unordered structure. The same seed gives the same trace, and
+//// nothing reads the wall clock, sleeps, or depends on the order of an
+//// unordered structure, and a call's performer, run in a process of its
+//// own, is waited on before the run goes on. The same seed gives the same trace, and
 //// `replay` reruns a failed run's trace exactly.
 
 import gleam/bool

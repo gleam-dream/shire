@@ -1,7 +1,8 @@
 //// A driver runs a started system: a process that takes bounded work from
 //// `system.pending`, performs it, and sleeps until the next thing falls
-//// due or it is nudged. This module owns a process; the rest of the
-//// library owns none.
+//// due or it is nudged. This module owns a long-lived process; the rest
+//// of the library owns none, but for the one each outside call's performer
+//// runs in, which a round waits on for at most the call's patience.
 ////
 //// ```gleam
 //// let assert Ok(started) = driver.start(system, driver.defaults(), driver.real_time())

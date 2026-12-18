@@ -15,9 +15,13 @@ Design rules that follow:
   Effects are plain data and hold no functions.
 - Time comes only from the backend's clock.
 - Every input and output goes through the one backend port.
-- Nothing in `src/` spawns a process per unit of work, sleeps, or reads a
-  wall clock. Work is offered (`pending`) and performed (`perform`) one
-  step at a time; loops and the simulation are drivers over those two.
+- Nothing in `src/` sleeps or reads a wall clock, and nothing spawns a
+  process per unit of work but one: an outside call's performer runs in a
+  process of its own, which the copy that performs the call waits on for
+  at most the call's patience, so that application code that hangs or
+  dies never stops the copy. Work is offered (`pending`) and performed
+  (`perform`) one step at a time, the calls among it one after another;
+  loops and the simulation are drivers over those two.
 - Errors and reasons are types. Free text appears only as a detail inside a
   typed variant.
 
@@ -244,9 +248,10 @@ pub fn outside_failures(outside) -> Codec(failure)
   uncertain. Its result is heard as a `Reply(output, NotDone(failure))`:
   the output `Answered`, a failure or an uncertainty `Refused`, and a
   person's skip of the call `PassedOver`, as for an ask. A call is
-  uncertain when the outside says so, when what performs it crashes, or
-  when its patience lapses with no result stored. Only the outside can
-  say failed: the library never knows that a call was not performed.
+  uncertain when the outside says so, when what performs it crashes or
+  outlasts its patience, or when its patience lapses with no result
+  stored. Only the outside can say failed: the library never knows that
+  a call was not performed.
 - An outside declares its patience: how long one call of it may take,
   from the moment it is begun until its result is stored, whether the
   performer gives it at once or it is completed later. It has no default.
@@ -837,6 +842,16 @@ known), never a crash of the caller or of its driver.
   begun until the outside's patience lapses. Only once that write is known committed is the performer
   invoked, outside any transaction; a write that failed, or whose answer
   was lost, invokes nothing, and the call is left as the store has it.
+- The performer runs in a process of its own, and the copy that began
+  the call waits on it until the patience lapses by the backend's clock,
+  the instant from which another copy may store the call as lapsed.
+  Then the process is killed and the call is uncertain; its end is
+  awaited before the result is stored, so that, as far as the copies'
+  clocks agree, no performer of a call runs once another copy may settle
+  it. A crash, an exit, or a linked
+  process's death is the call's uncertainty and never ends the copy;
+  a copy killed while it waits takes its performer with it. Calls are
+  performed one after another, never side by side.
 - The performer finishes the call (`Finished`), or takes it (`Taken`):
   the outside has it and will finish it later. A result, given now or
   through `complete` later, is stored as the call's answer, a line of
