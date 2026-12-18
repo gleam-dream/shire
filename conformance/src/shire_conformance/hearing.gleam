@@ -1,4 +1,4 @@
-//// Hearing facts: a fact in its envelope makes a list of signals, each
+//// Hearing facts: a fact in its envelope makes a list of values, each
 //// applied once in its own partition, whatever crashes and deliveries
 //// happen between them; an edge starts where it declares, from the
 //// topic's first fact or from its first start; and a topic is read by
@@ -29,9 +29,7 @@ import shire_conformance/support/tabs
 /// The scenarios of this module, each a promise every backend keeps.
 pub fn scenarios() -> List(scenario.Scenario) {
   [
-    scenario.of(
-      a_fact_heard_as_several_signals_applies_each_once_across_a_crash,
-    ),
+    scenario.of(a_fact_heard_as_several_values_applies_each_once_across_a_crash),
     scenario.of(
       a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing,
     ),
@@ -53,7 +51,7 @@ fn count_new() -> Count
 @external(erlang, "shire_conformance_ffi", "count_up")
 fn count_up(count: Count) -> Int
 
-fn a_fact_heard_as_several_signals_applies_each_once_across_a_crash(rig: Rig) {
+fn a_fact_heard_as_several_values_applies_each_once_across_a_crash(rig: Rig) {
   let tries = count_new()
   let clock = memory.clock(at: t0())
   // The turn in "all" crashes on its first try only.
@@ -142,7 +140,7 @@ fn a_hearing_that_names_one_partition_twice_is_a_defect_that_writes_nothing(
     )
   let assert Retrying(work.NotWritten(shire.Crashed(reason)), _) =
     listing.perform(started, work)
-  assert reason == "the hearing made two signals for the partition t1"
+  assert reason == "the hearing made two values for the partition t1"
   assert reads.state(twice, contract.partition("t1")) == Ok(0)
 }
 

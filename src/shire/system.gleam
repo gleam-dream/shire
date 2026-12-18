@@ -466,17 +466,17 @@ pub fn add(
         case rescue(fn() { as_heard(envelope) }) {
           Error(reason) -> Error(Crashed(reason))
           Ok(Error(error)) -> Error(Undecodable(error.reason))
-          Ok(Ok(signals)) -> {
-            let partitions = list.map(signals, fn(one) { one.0 })
+          Ok(Ok(made)) -> {
+            let partitions = list.map(made, fn(one) { one.0 })
             case repeated(partitions) {
               [twice, ..] ->
                 Error(Crashed(
-                  "the hearing made two signals for the partition "
+                  "the hearing made two values for the partition "
                   <> contract.partition_text(twice),
                 ))
               [] ->
                 Ok(
-                  list.map(signals, fn(one) {
+                  list.map(made, fn(one) {
                     let #(partition, taking) = one
                     #(partition, fn(on: On, id, chain) {
                       turn.react(
@@ -2015,9 +2015,9 @@ fn hear(
   case member.hear(fact, line) {
     Error(why) -> unturned(why)
     Ok([]) -> turn.Unturned(turn.Took)
-    Ok(signals) -> {
-      let last = list.length(signals) - 1
-      list.index_fold(signals, turn.Unturned(turn.Took), fn(ran, one, index) {
+    Ok(made) -> {
+      let last = list.length(made) - 1
+      list.index_fold(made, turn.Unturned(turn.Took), fn(ran, one, index) {
         case ran {
           turn.Unturned(turn.Took) | turn.Ran(turn.Took, _) -> {
             let #(partition, run) = one

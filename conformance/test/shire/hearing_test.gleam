@@ -1,4 +1,4 @@
-//// Hearing facts on the memory backend only: a fact whose first signal's
+//// Hearing facts on the memory backend only: a fact whose first value's
 //// turn committed with its reply lost, under the simulation's faults, and
 //// a position read back from its text.
 
