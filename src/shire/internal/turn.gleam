@@ -22,8 +22,8 @@ import shire/backend.{
 import shire/contract.{type DecodeError, type Id, type Name, type Partition}
 import shire/internal/effect.{type Effect}
 import shire/internal/rules.{
-  type Rules, type Settling, type Taking, Accepted, Owing as Owes, Reacted,
-  Refused as Declined, SetAside,
+  type Accepting, type Rules, type Settling, type Taking, Accepted,
+  Owing as Owes, Reacted, Refused as Declined, SetAside,
 }
 import shire/storage.{
   type LoadError, type Need, type Turn, For, LoadFailed, Unreadable, Whole,
@@ -230,10 +230,14 @@ fn fire_armed(
   others: List(Timer),
   now: Timestamp,
 ) -> #(Ending, Verdict) {
-  case rescue(fn() { rules.timers.decode(row.signal) }) {
-    Error(reason) -> #(Rollback, unwritten(Crashed(reason)))
-    Ok(Error(error)) -> #(Rollback, unwritten(Undecodable(error.reason)))
-    Ok(Ok(fired)) -> {
+  let taking = {
+    use timing <- result.try(timing(rules))
+    use fired <- result.map(decoded(timing.codec, row.signal))
+    fn(state, now) { timing.fire(state, now, fired) }
+  }
+  case taking {
+    Error(why) -> #(Rollback, unwritten(why))
+    Ok(taking) -> {
       let #(ending, verdict) =
         reacted(
           backend,
@@ -242,7 +246,7 @@ fn fire_armed(
           session,
           timer.partition,
           id,
-          fn(state, now) { rules.fire(state, now, fired) },
+          taking,
           row.chain,
           now,
           fn() { Ok([backend.Timer(..row, status: backend.Fired), ..others]) },
@@ -326,6 +330,7 @@ pub fn store(
 pub fn send(
   backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   directory: Directory,
   id: Id,
   command: command,
@@ -335,6 +340,7 @@ pub fn send(
     command_turn(
       backend,
       rules,
+      accepts,
       directory,
       id,
       command,
@@ -357,14 +363,26 @@ pub fn send(
 pub fn run(
   backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   directory: Directory,
   id: Id,
   command: command,
   arrival: Arrival,
   guard: backend.Guard,
 ) -> Run {
-  let verdict = verdict(rules, _, arrival)
-  case command_turn(backend, rules, directory, id, command, arrival, guard) {
+  let verdict = verdict(accepts, _, arrival)
+  case
+    command_turn(
+      backend,
+      rules,
+      accepts,
+      directory,
+      id,
+      command,
+      arrival,
+      guard,
+    )
+  {
     Error(answer) -> Unturned(verdict(answer))
     Ok(turned) ->
       result.map(turned, fn(turned) { #(verdict(turned.0), turned.1) })
@@ -376,7 +394,7 @@ pub fn run(
 /// or a conflict is the answer of whoever is owed it, a caller or an
 /// asker; a command told owes nobody, so it is not taken.
 fn verdict(
-  rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   answer: Answer(answer, refusal),
   arrival: Arrival,
 ) -> Verdict {
@@ -385,7 +403,7 @@ fn verdict(
     Refused(_), Direct(..) | Refused(_), Asked(..) -> Took
     Conflict, Direct(..) | Conflict, Asked(..) -> Took
     Refused(refusal), Delivered(..) ->
-      case rescue(fn() { rules.refusals.encode(refusal) }) {
+      case rescue(fn() { accepts.refusals.encode(refusal) }) {
         Ok(text) -> NotTaken(work.Refused(text))
         Error(reason) -> unwritten(Crashed(reason))
       }
@@ -400,6 +418,7 @@ fn verdict(
 fn command_turn(
   backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   directory: Directory,
   id: Id,
   command: command,
@@ -409,7 +428,9 @@ fn command_turn(
   Result(#(Answer(answer, refusal), Bool), TurnFailure),
   Answer(answer, refusal),
 ) {
-  case rescue(fn() { #(rules.key(command), rules.commands.encode(command)) }) {
+  case
+    rescue(fn() { #(accepts.key(command), accepts.commands.encode(command)) })
+  {
     Error(reason) -> Error(NotWritten(Crashed(reason)))
     Ok(#(partition, body)) ->
       Ok(
@@ -417,6 +438,7 @@ fn command_turn(
           decided(
             backend,
             rules,
+            accepts,
             directory,
             session,
             partition,
@@ -466,6 +488,7 @@ pub fn react(
 fn decided(
   backend: Backend,
   rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   directory: Directory,
   session: Session,
   partition: Partition,
@@ -488,11 +511,11 @@ fn decided(
     // The id was used before: for the same command if the one recorded,
     // read with today's codec, is equal to it, whatever text wrote it.
     Ok(Some(Decided(command: recorded, outcome:, ..))) ->
-      case rescue(fn() { rules.commands.decode(recorded) }) {
+      case rescue(fn() { accepts.commands.decode(recorded) }) {
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Ok(Ok(recorded)) if recorded != command -> #(Rollback, Conflict)
-        Ok(Ok(_)) -> answered_before(rules, outcome)
+        Ok(Ok(_)) -> answered_before(accepts, outcome)
       }
     // Recorded by a turn that decided no command: another's.
     Ok(Some(Noted(..))) -> #(Rollback, Conflict)
@@ -504,7 +527,7 @@ fn decided(
       }
       let decision = {
         use state <- result.try(load(rules, turn, For(command)))
-        rescue(fn() { rules.decide(state, now, command) })
+        rescue(fn() { accepts.decide(state, now, command) })
         |> result.map_error(Crashed)
       }
       case decision {
@@ -516,7 +539,7 @@ fn decided(
           case arrival {
             Delivered(..) -> #(Rollback, Refused(refusal))
             Direct(..) | Asked(..) ->
-              case rescue(fn() { rules.refusals.encode(refusal) }) {
+              case rescue(fn() { accepts.refusals.encode(refusal) }) {
                 Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
                 Ok(text) -> #(
                   Commit(
@@ -534,7 +557,7 @@ fn decided(
           case
             rescue(fn() {
               let answer = answer()
-              #(answer, rules.answers.encode(answer))
+              #(answer, accepts.answers.encode(answer))
             })
           {
             Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
@@ -750,21 +773,24 @@ fn applied(
     Ok(Error(storage.SaveFailed(_))) -> Error(Unavailable)
     Ok(Ok(Nil)) -> Ok(Nil)
   })
-  use answered <- result.map(
-    list.try_map(settled, fn(one) {
-      let #(owing, command) = one
-      use state <- result.try(load(rules, turn, For(command)))
-      case
-        rescue(fn() {
-          let answer = settling(command, state)
-          #(answer, rules.answers.encode(answer))
-        })
-      {
-        Error(reason) -> Error(Crashed(reason))
-        Ok(#(answer, text)) -> Ok(#(owing, answer, text))
-      }
-    }),
-  )
+  // A state machine that accepts nothing owes nothing, so settles nothing.
+  use answered <- result.map(case rules.accepts {
+    None -> Ok([])
+    Some(accepts) ->
+      list.try_map(settled, fn(one) {
+        let #(owing, command) = one
+        use state <- result.try(load(rules, turn, For(command)))
+        case
+          rescue(fn() {
+            let answer = settling(command, state)
+            #(answer, accepts.answers.encode(answer))
+          })
+        {
+          Error(reason) -> Error(Crashed(reason))
+          Ok(#(answer, text)) -> Ok(#(owing, answer, text))
+        }
+      })
+  })
   let #(mine, others) =
     list.partition(answered, fn(one) {
       option.map(own, fn(own) { own.0.id }) == Some({ one.0 }.id)
@@ -796,12 +822,11 @@ fn settles(
         Error(Crashed(settle_of_another_state_machine))
       effect.Settle(partition: other, ..) if other != partition ->
         Error(Crashed(settle_of_another_partition))
-      effect.Settle(body:, ..) ->
-        case rescue(fn() { rules.commands.decode(body) }) {
-          Error(reason) -> Error(Crashed(reason))
-          Ok(Error(error)) -> Error(Undecodable(error.reason))
-          Ok(Ok(command)) -> Ok([Some(command), ..settles])
-        }
+      effect.Settle(body:, ..) -> {
+        use accepts <- result.try(accepting(rules))
+        use command <- result.map(decoded(accepts.commands, body))
+        [Some(command), ..settles]
+      }
       effect.SettleAll -> Ok([None, ..settles])
       _ -> Ok(settles)
     }
@@ -816,15 +841,14 @@ fn owed_commands(
   rules: Rules(state, command, timer, answer, refusal),
   session: Session,
 ) -> Result(List(#(Owing, command)), NotWritten) {
-  case session.owed() {
-    Error(_) -> Error(Unavailable)
-    Ok(rows) ->
+  case rules.accepts, session.owed() {
+    // One that accepts nothing owes nothing.
+    None, _ -> Ok([])
+    _, Error(_) -> Error(Unavailable)
+    Some(accepts), Ok(rows) ->
       list.try_map(rows, fn(owing) {
-        case rescue(fn() { rules.commands.decode(owing.command) }) {
-          Ok(Ok(command)) -> Ok(#(owing, command))
-          Ok(Error(error)) -> Error(Undecodable(error.reason))
-          Error(reason) -> Error(Crashed(reason))
-        }
+        decoded(accepts.commands, owing.command)
+        |> result.map(fn(command) { #(owing, command) })
       })
   }
 }
@@ -856,12 +880,12 @@ fn settled_by(
 
 /// The answer recorded for a command sent again, read with today's codecs.
 fn answered_before(
-  rules: Rules(state, command, timer, answer, refusal),
+  accepts: Accepting(state, command, timer, answer, refusal),
   outcome: backend.Outcome,
 ) -> #(Ending, Answer(answer, refusal)) {
   case outcome {
     WasApplied(text) ->
-      case rescue(fn() { rules.answers.decode(text) }) {
+      case rescue(fn() { accepts.answers.decode(text) }) {
         Ok(Ok(answer)) -> #(backend.Seen, Applied(answer))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
@@ -869,7 +893,7 @@ fn answered_before(
     // Owed still: the answer is a later turn's to write.
     WasOwed -> #(backend.Seen, Owed)
     WasRefused(text) ->
-      case rescue(fn() { rules.refusals.decode(text) }) {
+      case rescue(fn() { accepts.refusals.decode(text) }) {
         Ok(Ok(refusal)) -> #(backend.Seen, Refused(refusal))
         Ok(Error(error)) -> #(Rollback, undecodable(error))
         Error(reason) -> #(Rollback, NotWritten(Crashed(reason)))
@@ -963,7 +987,12 @@ fn timer_keys(
   armed: List(#(String, timer)),
   timer: timer,
 ) -> Result(#(String, List(String)), NotWritten) {
-  case rescue(fn() { rules.timers.encode(timer) }) {
+  // One that declared no timers has no timer to arm or disarm.
+  use timing <- result.try(option.to_result(
+    rules.timers,
+    Crashed(rules.arms_nothing),
+  ))
+  case rescue(fn() { timing.codec.encode(timer) }) {
     Error(reason) -> Error(Crashed(reason))
     Ok(key) ->
       Ok(#(
@@ -1021,11 +1050,9 @@ fn timed(
       row.status == backend.Armed || stands && row.status == backend.Fired
     })
     |> list.try_map(fn(row) {
-      case rescue(fn() { rules.timers.decode(row.signal) }) {
-        Ok(Ok(timer)) -> Ok(#(row, timer))
-        Ok(Error(error)) -> Error(Undecodable(error.reason))
-        Error(reason) -> Error(Crashed(reason))
-      }
+      use timing <- result.try(timing(rules))
+      decoded(timing.codec, row.signal)
+      |> result.map(fn(timer) { #(row, timer) })
     }),
   )
   let #(effects, rests) =
@@ -1109,6 +1136,32 @@ pub fn read(
     Ok(#(loaded, standing)) ->
       from_dynamic(loaded) |> result.map(fn(state) { #(state, standing) })
     Error(failure) -> Error(LoadFailed(failure.reason))
+  }
+}
+
+/// The state machine's timers, to read a timer row with: one that declared
+/// none reads none.
+fn timing(
+  rules: Rules(state, command, timer, answer, refusal),
+) -> Result(rules.Timing(state, command, timer, answer), NotWritten) {
+  option.to_result(rules.timers, Undecodable(rules.arms_nothing))
+}
+
+/// The state machine's inbox, for a command: one that accepts nothing has
+/// none.
+fn accepting(
+  rules: Rules(state, command, timer, answer, refusal),
+) -> Result(Accepting(state, command, timer, answer, refusal), NotWritten) {
+  option.to_result(rules.accepts, Crashed(rules.accepts_nothing))
+}
+
+/// `text` read with `codec`: why not, if it does not read or the codec
+/// crashes.
+fn decoded(codec: contract.Codec(a), text: String) -> Result(a, NotWritten) {
+  case rescue(fn() { codec.decode(text) }) {
+    Ok(Ok(value)) -> Ok(value)
+    Ok(Error(error)) -> Error(Undecodable(error.reason))
+    Error(reason) -> Error(Crashed(reason))
   }
 }
 

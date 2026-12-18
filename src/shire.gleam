@@ -255,6 +255,10 @@ pub opaque type Definition(
     storage: Storage(state, command, change),
     evolve: fn(state, change) -> state,
     accepts: Option(Accepting(state, change, command, timer, answer, refusal)),
+    /// What an accepted command is answered: a pure function of the
+    /// command, the state its changes lead to, and the changes. `Nil` for a
+    /// state machine that answers nothing, as one that accepts nothing.
+    answer: fn(command, state, List(change)) -> answer,
     hears: List(rules.Hearing(fn(state, Timestamp) -> Reaction(change, timer))),
     timers: Option(Timing(state, change, timer)),
   )
@@ -278,7 +282,6 @@ type Accepting(state, change, command, timer, answer, refusal) {
   Accepting(
     inbox: Inbox(command, answer, refusal),
     decide: fn(state, Timestamp, command) -> Decision(change, timer, refusal),
-    answer: fn(command, state, List(change)) -> answer,
   )
 }
 
@@ -306,7 +309,15 @@ pub fn state_machine(
   Nil,
   Declared(NoCommand, NoTimer),
 ) {
-  Definition(name:, storage:, evolve:, accepts: None, hears: [], timers: None)
+  Definition(
+    name:,
+    storage:,
+    evolve:,
+    accepts: None,
+    answer: fn(_, _, _) { Nil },
+    hears: [],
+    timers: None,
+  )
 }
 
 /// It accepts the commands of `inbox`, which answers nothing, and decides
@@ -371,7 +382,8 @@ pub fn accepts_answering(
     name:,
     storage:,
     evolve:,
-    accepts: Some(Accepting(inbox:, decide:, answer:)),
+    accepts: Some(Accepting(inbox:, decide:)),
+    answer:,
     hears:,
     timers:,
   )
@@ -428,12 +440,14 @@ pub fn timers(
   refusal,
   Declared(accepting, timer),
 ) {
-  let Definition(name:, storage:, evolve:, accepts:, hears:, ..) = definition
+  let Definition(name:, storage:, evolve:, accepts:, answer:, hears:, ..) =
+    definition
   Definition(
     name:,
     storage:,
     evolve:,
     accepts:,
+    answer:,
     hears:,
     timers: Some(Timing(codec:, fire:)),
   )
@@ -501,63 +515,51 @@ pub fn definition_rules(
   let settling = settling(definition)
   let reacted = reacted(definition)
   let hearings = definition.hears
-  let decide = case definition.accepts {
-    None -> fn(_state, _at, _command) { panic as accepts_nothing }
-    Some(Accepting(decide:, answer:, ..)) -> fn(state, at, command) {
-      case decide(state, at, command) {
-        Refuse(refusal) -> rules.Refused(refusal)
-        Accept(changes, effects) -> {
-          let #(after, apply) = saved(state, changes)
-          rules.Accepted(
-            apply:,
-            effects: list.map(effects, effect_data),
-            answer: fn() { answer(command, after, changes) },
-            settling: settling(changes),
-          )
-        }
-        Owe(changes, effects) -> {
-          let #(_, apply) = saved(state, changes)
-          rules.Owing(
-            apply:,
-            effects: list.map(effects, effect_data),
-            settling: settling(changes),
-          )
-        }
-      }
-    }
-  }
-  let #(timer_codec, fire) = case definition.timers {
-    None -> #(
-      contract.Codec(encode: fn(_) { panic as arms_nothing }, decode: fn(_) {
-        Error(contract.DecodeError(arms_nothing))
-      }),
-      fn(_state, _at, _timer) { panic as arms_nothing },
-    )
-    Some(Timing(codec:, fire:)) -> #(codec, fn(state, at, timer) {
-      reacted(state, fire(state, at, timer))
+  let accepts =
+    option.map(definition.accepts, fn(accepting) {
+      let Accepting(inbox:, decide:) = accepting
+      rules.Accepting(
+        commands: contract.inbox_commands(inbox),
+        key: contract.inbox_key(inbox),
+        answers: contract.inbox_answers(inbox),
+        refusals: contract.inbox_refusals(inbox),
+        decide: fn(state, at, command) {
+          case decide(state, at, command) {
+            Refuse(refusal) -> rules.Refused(refusal)
+            Accept(changes, effects) -> {
+              let #(after, apply) = saved(state, changes)
+              rules.Accepted(
+                apply:,
+                effects: list.map(effects, effect_data),
+                answer: fn() { definition.answer(command, after, changes) },
+                settling: settling(changes),
+              )
+            }
+            Owe(changes, effects) -> {
+              let #(_, apply) = saved(state, changes)
+              rules.Owing(
+                apply:,
+                effects: list.map(effects, effect_data),
+                settling: settling(changes),
+              )
+            }
+          }
+        },
+      )
     })
-  }
-  let #(commands, key, answers, refusals) = case definition.accepts {
-    None -> #(never(), fn(_) { panic as accepts_nothing }, never(), never())
-    Some(Accepting(inbox:, ..)) -> #(
-      contract.inbox_commands(inbox),
-      contract.inbox_key(inbox),
-      contract.inbox_answers(inbox),
-      contract.inbox_refusals(inbox),
-    )
-  }
+  let timers =
+    option.map(definition.timers, fn(timing) {
+      let Timing(codec:, fire:) = timing
+      rules.Timing(codec:, fire: fn(state, at, timer) {
+        reacted(state, fire(state, at, timer))
+      })
+    })
   rules.Rules(
     name: definition.name,
-    addressable: option.is_some(definition.accepts),
-    commands:,
-    key:,
-    timers: timer_codec,
-    answers:,
-    refusals:,
+    accepts:,
+    timers:,
     runs_on: definition.storage.runs_on,
     load: definition.storage.load,
-    decide:,
-    fire:,
     asks: list.filter_map(hearings, fn(hearing) {
       case hearing {
         rules.OnReply(from: rules.Asked(inbox), ..) -> Ok(inbox)
@@ -572,18 +574,6 @@ pub fn definition_rules(
     }),
   )
 }
-
-const accepts_nothing = "the state machine accepts no command"
-
-/// The codec of what a state machine that accepts nothing never writes nor
-/// reads.
-fn never() -> Codec(a) {
-  contract.Codec(encode: fn(_) { panic as accepts_nothing }, decode: fn(_) {
-    Error(contract.DecodeError(accepts_nothing))
-  })
-}
-
-const arms_nothing = "the state machine declared no timers"
 
 /// The state `changes` lead to, evolved in the turn's decision so that a
 /// crash in `evolve` writes nothing, and its save.
@@ -606,14 +596,7 @@ fn saved(
 fn settling(
   definition: Definition(state, change, command, timer, answer, refusal, d),
 ) -> fn(List(change)) -> rules.Settling(state, command, answer) {
-  fn(changes) {
-    fn(owed, loaded) {
-      case definition.accepts {
-        Some(Accepting(answer:, ..)) -> answer(owed, loaded, changes)
-        None -> panic as accepts_nothing
-      }
-    }
-  }
+  fn(changes) { fn(owed, loaded) { definition.answer(owed, loaded, changes) } }
 }
 
 /// A reaction as the turn writes it.

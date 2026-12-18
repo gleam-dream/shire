@@ -4,6 +4,7 @@
 //// needs `shire`'s own types, so both can import it.
 
 import gleam/list
+import gleam/option.{type Option}
 import gleam/time/timestamp.{type Timestamp}
 import shire/contract.{
   type Codec, type DecodeError, type Envelope, type Name, type Partition,
@@ -61,22 +62,16 @@ pub type Taking(state, command, timer, answer) =
 pub type Rules(state, command, timer, answer, refusal) {
   Rules(
     name: Name,
-    /// Whether it has an inbox: a listener has none, and nothing tells or
-    /// asks it.
-    addressable: Bool,
-    commands: Codec(command),
-    key: fn(command) -> Partition,
-    /// What an armed timer is written with: the key of its row.
-    timers: Codec(timer),
-    answers: Codec(answer),
-    refusals: Codec(refusal),
+    /// Its inbox and how it decides a command: `None` for a state machine
+    /// that accepts nothing, which has no inbox, so nothing tells or asks
+    /// it and it owes nothing.
+    accepts: Option(Accepting(state, command, timer, answer, refusal)),
+    /// Its timers: `None` for a state machine that declared none, which
+    /// arms nothing.
+    timers: Option(Timing(state, command, timer, answer)),
     /// The kind of backend its storage runs on.
     runs_on: String,
     load: fn(Turn, Need(command)) -> Result(state, LoadError),
-    decide: fn(state, Timestamp, command) ->
-      Decided(state, command, timer, answer, refusal),
-    /// What a timer that fired does.
-    fire: fn(state, Timestamp, timer) -> Reacted(state, command, timer, answer),
     /// The inboxes whose answers the state machine hears: the only ones it may
     /// ask.
     asks: List(Name),
@@ -85,6 +80,34 @@ pub type Rules(state, command, timer, answer, refusal) {
     calls: List(String),
   )
 }
+
+/// The inbox a state machine accepts and how it decides a command.
+pub type Accepting(state, command, timer, answer, refusal) {
+  Accepting(
+    commands: Codec(command),
+    key: fn(command) -> Partition,
+    answers: Codec(answer),
+    refusals: Codec(refusal),
+    decide: fn(state, Timestamp, command) ->
+      Decided(state, command, timer, answer, refusal),
+  )
+}
+
+/// A state machine's timers: what an armed timer is written with, the key
+/// of its row, and what one that fired does.
+pub type Timing(state, command, timer, answer) {
+  Timing(
+    codec: Codec(timer),
+    fire: fn(state, Timestamp, timer) -> Reacted(state, command, timer, answer),
+  )
+}
+
+/// Why a state machine that accepts nothing does nothing with a command:
+/// it has no inbox.
+pub const accepts_nothing = "the state machine accepts no command"
+
+/// Why a state machine that declared no timers reads no timer row.
+pub const arms_nothing = "the state machine declared no timers"
 
 /// Something a state machine hears from others, with every message still in the
 /// text its codec wrote. What a message makes is `made`: the author's own

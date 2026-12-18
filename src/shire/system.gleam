@@ -42,7 +42,9 @@ import shire/contract.{
   type Codec, type Envelope, type Id, type Name, type NotDone, type Outside,
   type Partition, type Position, type Reply, type Topic, Envelope,
 }
-import shire/internal/rules.{type Rules, OnFact, OnReply}
+import shire/internal/rules.{
+  type Rules, OnFact, OnReply, accepts_nothing, arms_nothing,
+}
 import shire/internal/turn
 import shire/storage.{type LoadError}
 import shire/work.{
@@ -446,7 +448,7 @@ pub fn add(
       slot:,
       name:,
       inbox:,
-      addressable: rules.addressable,
+      addressable: option.is_some(rules.accepts),
       runs_on: rules.runs_on,
       heard:,
       hear: fn(heard, line: backend.Stored) {
@@ -495,19 +497,25 @@ pub fn add(
         }
       },
       take: fn(on, id, body, arrival) {
-        case rescue(fn() { rules.commands.decode(body) }) {
-          Error(reason) -> unturned(Crashed(reason))
-          Ok(Error(error)) -> unturned(Undecodable(error.reason))
-          Ok(Ok(command)) ->
-            turn.run(
-              on.backend,
-              rules,
-              on.directory,
-              id,
-              command,
-              arrival,
-              on.guard,
-            )
+        case rules.accepts {
+          // Nothing is addressed to one that accepts nothing.
+          None -> unturned(Undecodable(accepts_nothing))
+          Some(accepts) ->
+            case rescue(fn() { accepts.commands.decode(body) }) {
+              Error(reason) -> unturned(Crashed(reason))
+              Ok(Error(error)) -> unturned(Undecodable(error.reason))
+              Ok(Ok(command)) ->
+                turn.run(
+                  on.backend,
+                  rules,
+                  accepts,
+                  on.directory,
+                  id,
+                  command,
+                  arrival,
+                  on.guard,
+                )
+            }
         }
       },
       answered: fn(on: On, id, asked, partition, came, chain) {
@@ -944,28 +952,35 @@ pub fn send(
   origin: origin,
   command: command,
 ) -> Answer(answer, refusal) {
-  let began = state_machine.backend.now()
-  let answer = case rescue(fn() { state_machine.origins.encode(origin) }) {
-    Error(reason) -> NotWritten(Crashed(reason))
-    Ok(origin) ->
-      turn.send(
-        state_machine.backend,
-        state_machine.rules,
-        state_machine.directory,
-        id,
-        command,
-        origin,
-      )
+  case state_machine.rules.accepts {
+    // No command can be written for one that accepts nothing.
+    None -> NotWritten(Crashed(accepts_nothing))
+    Some(accepts) -> {
+      let began = state_machine.backend.now()
+      let answer = case rescue(fn() { state_machine.origins.encode(origin) }) {
+        Error(reason) -> NotWritten(Crashed(reason))
+        Ok(origin) ->
+          turn.send(
+            state_machine.backend,
+            state_machine.rules,
+            accepts,
+            state_machine.directory,
+            id,
+            command,
+            origin,
+          )
+      }
+      observed(state_machine.observe, fn() {
+        Sent(
+          state_machine: state_machine.rules.name,
+          partition: accepts.key(command),
+          took: timestamp.difference(began, state_machine.backend.now()),
+          answer: written_with(answer, accepts.refusals),
+        )
+      })
+      answer
+    }
   }
-  observed(state_machine.observe, fn() {
-    Sent(
-      state_machine: state_machine.rules.name,
-      partition: state_machine.rules.key(command),
-      took: timestamp.difference(began, state_machine.backend.now()),
-      answer: written_with(answer, state_machine.rules.refusals),
-    )
-  })
-  answer
 }
 
 /// Tell `observe` of the event `event` makes, if it is made: whatever
@@ -991,10 +1006,15 @@ pub fn read(
   ))
   use armed <- result.map(
     list.try_map(standing.armed, fn(timer) {
-      case rescue(fn() { state_machine.rules.timers.decode(timer.signal) }) {
-        Ok(Ok(armed)) -> Ok(Armed(timer: armed, due: timer.due))
-        Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
-        Error(reason) -> Error(storage.Unreadable(reason))
+      case state_machine.rules.timers {
+        // One that declared no timers reads no timer row.
+        None -> Error(storage.Unreadable(arms_nothing))
+        Some(timing) ->
+          case rescue(fn() { timing.codec.decode(timer.signal) }) {
+            Ok(Ok(armed)) -> Ok(Armed(timer: armed, due: timer.due))
+            Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
+            Error(reason) -> Error(storage.Unreadable(reason))
+          }
       }
     }),
   )
@@ -2424,22 +2444,27 @@ pub fn parked_in(
   })
   |> list.try_map(fn(one) {
     let #(work, why, tries, since) = one
-    use why <- result.map(typed_why(state_machine.rules.refusals, why))
+    use why <- result.map(typed_why(state_machine.rules.accepts, why))
     ParkedWork(work:, why:, tries:, since:)
   })
 }
 
-/// A reason as kept, its refusal read with `refusals`.
+/// A reason as kept, its refusal read with the refusals of the inbox
+/// `accepts`: one that accepts nothing refuses nothing.
 fn typed_why(
-  refusals: Codec(refusal),
+  accepts: Option(rules.Accepting(state, command, timer, answer, refusal)),
   why: Why(String),
 ) -> Result(Why(refusal), LoadError) {
   case why {
     work.Refused(text) ->
-      case rescue(fn() { refusals.decode(text) }) {
-        Ok(Ok(refusal)) -> Ok(work.Refused(refusal))
-        Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
-        Error(reason) -> Error(storage.Unreadable(reason))
+      case accepts {
+        None -> Error(storage.Unreadable(accepts_nothing))
+        Some(accepts) ->
+          case rescue(fn() { accepts.refusals.decode(text) }) {
+            Ok(Ok(refusal)) -> Ok(work.Refused(refusal))
+            Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
+            Error(reason) -> Error(storage.Unreadable(reason))
+          }
       }
     work.SetAside(because) -> Ok(work.SetAside(because))
     work.Conflict -> Ok(work.Conflict)
@@ -2638,11 +2663,12 @@ pub fn address(
   state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
-  #(
-    state_machine.rules.name,
-    rescue(fn() { state_machine.rules.key(command) })
-      |> result.replace_error(Nil),
-  )
+  #(state_machine.rules.name, case state_machine.rules.accepts {
+    // No command can be written for one that accepts nothing.
+    None -> Error(Nil)
+    Some(accepts) ->
+      rescue(fn() { accepts.key(command) }) |> result.replace_error(Nil)
+  })
 }
 
 /// Internal: the system with each of its outside calls performed through
