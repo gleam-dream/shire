@@ -2,8 +2,9 @@
 //// hears what it hears, and nothing can be sent to it: `send` needs a command
 //// and its command type has no value, `tell` and `ask` need an inbox and it
 //// has none, and a tell of an inbox built with its name is a tell of an inbox
-//// the system does not have. Its own settling of an inbox built with its
-//// name is a turn that cannot run: `Crashed`, and nothing is written.
+//// the system does not have. A line that reaches it as a command anyway, or
+//// its own settling of an inbox built with its name, is a turn that cannot
+//// run: `Crashed`, and nothing is written.
 
 import gleam/list
 import gleam/time/timestamp
@@ -28,6 +29,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_listener_hears_and_is_read),
     scenario.of(a_tell_of_an_inbox_with_a_listeners_name_is_of_no_inbox),
     scenario.of(a_listener_that_settles_an_inbox_with_its_name_crashes),
+    scenario.of(a_tell_written_before_its_reader_became_a_listener_crashes),
   ]
 }
 
@@ -186,6 +188,38 @@ fn a_listener_that_settles_an_inbox_with_its_name_crashes(rig: Rig) {
   assert send("a", tabs.Add("t1", 3)) == Applied(Nil)
   let assert Retrying(why, _) =
     listing.perform(started, delivery_to(started, "sums"))
+  assert why == work.NotWritten(Crashed("the state machine accepts no command"))
+  assert reads.state(sums, contract.partition("t1")) == Ok(0)
+}
+
+fn a_tell_written_before_its_reader_became_a_listener_crashes(rig: Rig) {
+  let backend =
+    rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0)))
+  let tabs_definition = fn() {
+    tabs.definition("tabs", rig.storage(rig, fn(_) { tabs.initial() }))
+  }
+  // Before: sums has an inbox, and a tab tells it.
+  let #(plan, tabs_handle) =
+    system.plan(origins: origin.codec()) |> system.add(tabs_definition())
+  let #(plan, _) =
+    system.add(plan, ledger.named("sums", rig.storage(rig, fn(_) { [] })))
+  let assert Ok(before) = system.start(plan, on: backend)
+  let assert Ok(tabs) = system.get(before, tabs_handle)
+  assert system.send(
+      tabs,
+      contract.id("c"),
+      origin.a_test(),
+      tabs.Copy("t1", "sums", "entry"),
+    )
+    == Applied(Nil)
+  // After: sums only listens, and the tell is still there.
+  let #(plan, _) =
+    system.plan(origins: origin.codec()) |> system.add(tabs_definition())
+  let #(plan, sums) = system.add(plan, summing(rig.storage(rig, fn(_) { 0 })))
+  let assert Ok(after) = system.start(plan, on: backend)
+  let assert Ok(sums) = system.get(after, sums)
+  let assert Retrying(why, _) =
+    listing.perform(after, delivery_to(after, "sums"))
   assert why == work.NotWritten(Crashed("the state machine accepts no command"))
   assert reads.state(sums, contract.partition("t1")) == Ok(0)
 }

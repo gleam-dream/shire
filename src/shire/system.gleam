@@ -501,8 +501,9 @@ pub fn add(
       },
       take: fn(on, id, body, arrival) {
         case rules.accepts {
-          // Nothing is addressed to one that accepts nothing.
-          None -> unturned(Undecodable(accepts_nothing))
+          // Nothing this system writes addresses one that accepts nothing;
+          // a line written before it lost its inbox has no turn to run.
+          None -> unturned(Crashed(accepts_nothing))
           Some(accepts) ->
             case rescue(fn() { accepts.commands.decode(body) }) {
               Error(reason) -> unturned(Crashed(reason))
