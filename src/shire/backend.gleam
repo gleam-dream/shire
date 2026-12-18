@@ -72,8 +72,19 @@
 //// patience lapses, in one statement, before it is performed. A call
 //// begun is offered to no copy until its patience lapses, and then, as
 //// its schedule says, only to have its result stored as uncertain. The
-//// row is done in the commit that stores the call's result (`Storing`),
-//// or in a person's skip.
+//// row is deleted in the commit that stores the call's result (`Storing`),
+//// or in a person's skip: a call with no row and a line is a call done, and
+//// the record of its result, or the track of its skip, says so.
+////
+//// ## What is deleted
+////
+//// History is kept: records, lines, timer rows and the tracks of work a
+//// person parked or skipped. A row only open work needs is deleted when the
+//// work closes, in the commit that closes it: an answer owed, by the turn
+//// that settles it; a call's row, by the commit that stores its result or
+//// a person's skip; and the track of work tried again, by the commit that
+//// passes the work (its delivery, its firing, its result stored, or
+//// `advance`). Nothing reads such a row after its work closed.
 ////
 //// ## A backend of its own package
 ////
@@ -186,7 +197,7 @@ pub type Backend {
     /// place is behind, not past the head, and offered, recording the head
     /// on it (a place moves only past a line its reader reads, so a head
     /// not passed is still its place's head); a firing, if its instance is
-    /// still armed and offered; a call, if it is still not done and
+    /// still armed and offered; a call, if it still has its row and is
     /// offered. The work claimed, in the order given. One statement in the
     /// reader's store. A live claim of the holder's own keeps its lease: a
     /// claim is never extended.
@@ -195,10 +206,11 @@ pub type Backend {
     /// line, if the line is the head recorded there: whether it moved. Its
     /// own transaction: for a line delivered with no turn (a fact the
     /// reader ignores) or whose turn found its outcome recorded elsewhere.
+    /// A place that moves deletes the open track of the line's delivery.
     advance: fn(Name, LineId) -> Result(Bool, Failure),
     /// Whether the line is the head recorded at its reader's place, and
     /// offered at `now`: not parked, not waiting to be tried again. Of a
-    /// call, whether its row is not done and is so offered.
+    /// call, whether it has its row and is so offered.
     offered: fn(Name, LineId, Timestamp) -> Result(Bool, Failure),
     /// Begin the outside call written as the line, at the claim's `now`, for
     /// its holder: the durable mark, written before the call is performed,
@@ -236,20 +248,23 @@ pub type Backend {
     /// one: one index probe per mark.
     first_after: fn(Name, List(Mark)) ->
       Result(List(Option(Timestamp)), Failure),
-    /// What is recorded of the tries of a piece of work, if anything.
+    /// What is recorded of the tries of a piece of work, if anything: of
+    /// work that has passed, only a person's skip, as an open track is
+    /// deleted when its work passes.
     track: fn(Work) -> Result(Option(Track), Failure),
     /// Record what is known of the tries of a piece of work, replacing
     /// what was, and schedule it so: while open, it is offered again from
     /// its `retry_at`; parked, not until a person retries it. Its claim is
     /// let go. Its own transaction. Only while the work still waits at
-    /// its place (its line the place's head, or its timer instance armed):
-    /// work passed over, delivered or fired meanwhile keeps its track.
+    /// its place (its line the place's head, its timer instance armed, or
+    /// its call's row there): work passed over, delivered, fired or stored
+    /// meanwhile gets no track.
     keep_track: fn(Work, Track) -> Result(Nil, Failure),
     /// A person's skip, in one transaction: pass the work over (move the
-    /// reader's place past the line, as `advance` does, or spend the
-    /// timer's instance, as a `Spend` change does), write the answer owed,
-    /// if the line is an ask or a call, and record its track, which says
-    /// who skipped it and why. All are written or none.
+    /// reader's place past the line, as `advance` does, spend the timer's
+    /// instance, as a `Spend` change does, or delete the call's row), write
+    /// the answer owed, if the line is an ask or a call, and record its
+    /// track, which says who skipped it and why. All are written or none.
     pass_over: fn(Work, Track, Option(Owed)) -> Result(Nil, Failure),
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
@@ -299,7 +314,8 @@ pub fn id_from_key(key: String) -> Result(Id, Nil) {
 
 /// An answer a partition owes for the command recorded under `id`, as its
 /// codec wrote it (`command`), since the time of the turn that owed it.
-/// Kept until a turn of the partition settles it.
+/// Kept until a turn of the partition settles it, and deleted then: the
+/// record holds the answer settled.
 pub type Owing {
   /// Owed to the command's direct caller, who reads it from its record.
   OwedToCaller(id: Id, command: String, since: Timestamp)
@@ -351,8 +367,9 @@ pub type Standing {
   Standing(turns: Int, armed: List(Timer), owed: List(Owing))
 }
 
-/// The row of one outside call of a partition: the line that wrote it,
-/// and where the call stands.
+/// The row of one outside call of a partition, while it has no result
+/// stored: the line that wrote it, and where the call stands. The commit
+/// that stores its result, or a person's skip, deletes it.
 pub type CallRow {
   CallRow(seq: Int, state: CallState)
 }
@@ -365,8 +382,6 @@ pub type CallState {
   /// copy before, then as `schedule` says, only to store its result as
   /// uncertain.
   Begun(until: Timestamp, schedule: Schedule)
-  /// Its result is stored, or a person passed it over: offered no more.
-  Done
 }
 
 /// How a piece of work (a reader's place behind, a timer's armed instance,
@@ -445,7 +460,6 @@ pub fn call_offered(state: CallState, claim: Claim) -> Bool {
     Pending(schedule) -> offered(schedule, claim)
     Begun(until:, schedule:) ->
       reached(until, claim.now) && offered(schedule, claim)
-    Done -> False
   }
 }
 
@@ -456,12 +470,10 @@ pub fn call_wakes(state: CallState, claim: Claim) -> List(Timestamp) {
     Begun(until:, schedule:) ->
       [until, ..wakes(schedule, claim)]
       |> list.filter(fn(at) { !reached(at, claim.now) })
-    Done -> []
   }
 }
 
-/// A call so standing, its schedule changed by `change`: a call done has
-/// none.
+/// A call so standing, its schedule changed by `change`.
 pub fn rescheduled(
   state: CallState,
   change: fn(Schedule) -> Schedule,
@@ -469,7 +481,6 @@ pub fn rescheduled(
   case state {
     Pending(schedule) -> Pending(change(schedule))
     Begun(until:, schedule:) -> Begun(until:, schedule: change(schedule))
-    Done -> Done
   }
 }
 
@@ -501,7 +512,7 @@ pub type Beginning {
   /// The call was begun before and its patience lapsed: it is not
   /// performed, and its result is uncertain.
   Lapsed
-  /// The call is not offered to this copy: done, parked, waiting, claimed
+  /// The call is not offered to this copy: done (no row), parked, waiting, claimed
   /// by another copy, or begun and its patience still running.
   NotBegun
 }
@@ -520,7 +531,8 @@ pub type Contents {
     partition: Partition,
     lines: List(Stored),
     timers: List(Timer),
-    /// Its call rows, in the order of their lines.
+    /// Its call rows, of the calls with no result stored, in the order of
+    /// their lines.
     calls: List(CallRow),
   )
 }
@@ -548,11 +560,13 @@ pub type Ending {
   /// with what storage wrote, count the turn, and commit. Each line stands
   /// in `lines_chain` of the record, each arming in its `arming_chain`. The entry's place, if it
   /// delivers a line, moves past it; the entry's call, if it stores one,
-  /// is done. Each line that is a call writes its call's row. `owes`: the
+  /// has its row deleted; and the open track of the work the entry passes
+  /// (a delivery, a firing, a call's result stored), if it has one, is
+  /// deleted. Each line that is a call writes its call's row. `owes`: the
   /// answer the record's command is owed, kept until settled. `settled`:
   /// answers owed before, each its record's answer now and owed no more,
-  /// with its answer line (`settled_line`) written after `lines`; a record
-  /// no longer owed is left as it is.
+  /// its row deleted, with its answer line (`settled_line`) written after
+  /// `lines`; a record no longer owed is left as it is.
   Commit(
     record: Record,
     lines: List(Line),
@@ -562,7 +576,7 @@ pub type Ending {
   )
   /// The command was recorded before, and its outcome settles what the
   /// entry delivers: write nothing but the entry's place, which moves past
-  /// its line, if it delivers one.
+  /// its line, if it delivers one, deleting its open track.
   Seen
   /// Write nothing.
   Rollback
@@ -590,8 +604,8 @@ pub type Guard {
   Hearing(line: LineId, now: Timestamp)
   /// The instance is its timer's armed one, due at `now`, and offered.
   Firing(timer: TimerId, now: Timestamp)
-  /// The call is not done: no result of it is stored, and no person passed
-  /// it over. The turn's commit stores its result and makes it done.
+  /// The call has its row: no result of it is stored, and no person passed
+  /// it over. The turn's commit stores its result and deletes the row.
   Storing(call: LineId)
 }
 

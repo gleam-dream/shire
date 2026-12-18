@@ -179,7 +179,7 @@ pub fn a_state_machine_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 12, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 13, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -198,9 +198,9 @@ pub fn a_state_machine_whose_tables_are_not_installed_does_not_start_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(99))])
+    == Error([system.NotInstalled(contract.name("tabs"), 13, Some(99))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 99, known: 12))
+    == Error(postgres.NewerThanKnown(found: 99, known: 13))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -222,12 +222,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 13, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 13, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -250,7 +250,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(12, "shire tables")]
+    == [#(13, "shire tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -897,6 +897,10 @@ type Grant {
 /// state machine's schema, whether it reads that state machine or not.
 fn documented() -> List(Grant) {
   let all = ["SELECT", "INSERT", "UPDATE"]
+  // Rows only open work needs, deleted when it closes; an answer owed is
+  // written once and deleted when settled.
+  let closed = ["SELECT", "INSERT", "UPDATE", "DELETE"]
+  let settled = ["SELECT", "INSERT", "DELETE"]
   let written_once = ["SELECT", "INSERT"]
   list.flatten([
     [Grant("USAGE", "SCHEMA"), Grant("SELECT", "shire_version")],
@@ -907,11 +911,11 @@ fn documented() -> List(Grant) {
         #("shire_outbox", written_once),
         #("shire_timers", all),
         #("shire_places", all),
-        #("shire_calls", all),
-        #("shire_owed", all),
+        #("shire_calls", closed),
+        #("shire_owed", settled),
         #("shire_marks", all),
         #("shire_edges", written_once),
-        #("shire_tracks", all),
+        #("shire_tracks", closed),
         #("shire_documents", all),
       ],
       fn(one) { list.map(one.1, Grant(_, one.0)) },
@@ -1182,7 +1186,8 @@ pub fn a_state_machines_role_needs_exactly_its_documented_grants_test() {
       role,
       "UPDATE " <> in(schema, "shire_version") <> " SET version = 2",
     )
-    refused(role, "DELETE FROM " <> in(schema, "shire_tracks"))
+    refused(role, "DELETE FROM " <> in(schema, "shire_timers"))
+    refused(role, "DELETE FROM " <> in(schema, "shire_partitions"))
     refused(role, "TRUNCATE " <> in(schema, "shire_places"))
   })
 }

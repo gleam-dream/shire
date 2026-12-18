@@ -20,15 +20,15 @@ import shire/backend.{
   type Backend, type Candidate, type Claim, type Ending, type Entry,
   type Failure, type Guard, type Line, type Mark, type Reading, type Record,
   type Schedule, type Session, type Stored, type Timer, type TimerChange,
-  type Walked, Armed, Backend, Begun, Candidate, Commit, Disarmed, Done, Fired,
-  Free, Mark, Parked, Paused, Pending, Rollback, Seen, Session, StoreDown,
-  Stored, Timer, TurnCrashed, Walked,
+  type Walked, Armed, Backend, Begun, Candidate, Commit, Disarmed, Fired, Free,
+  Mark, Parked, Paused, Pending, Rollback, Seen, Session, StoreDown, Stored,
+  Timer, TurnCrashed, Walked,
 }
 import shire/contract.{type Id, type Name, type Partition}
 import shire/storage.{type Storage, LoadFailed, SaveFailed, Storage}
 import shire/work.{
   type LineId, type TimerId, type Track, type Work, Deliver, Fire, LineId, Open,
-  TimerId,
+  TimerId, Track,
 }
 
 // The clock.
@@ -642,6 +642,11 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
             backend.Storing(call) -> Some(call)
             _ -> None
           }
+          // A firing that commits spends its instance: its work passed.
+          let fired = case guard, ending {
+            backend.Firing(timer:, ..), Commit(..) -> Some(Fire(timer))
+            _, _ -> None
+          }
           let state = case ending {
             Rollback -> state
             Seen -> pass(state, key.0, passing) |> done(storing)
@@ -729,6 +734,10 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
               |> pass(key.0, passing)
               |> done(storing)
             }
+          }
+          let state = case fired {
+            Some(work) -> forget_track(state, work)
+            None -> state
           }
           actor.continue(release(state, key))
         }
@@ -855,10 +864,9 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
           list.map(places, fn(one) { { one.1 }.schedule }),
           armed_of(state, reader) |> list.map(fn(one) { one.2 }),
           calls_of(state, reader)
-            |> list.filter_map(fn(one) {
+            |> list.map(fn(one) {
               case { one.1 }.state {
-                Pending(schedule) | Begun(schedule:, ..) -> Ok(schedule)
-                Done -> Error(Nil)
+                Pending(schedule) | Begun(schedule:, ..) -> schedule
               }
             }),
         ])
@@ -1354,7 +1362,6 @@ fn is_offered(state: State, reader: Name, line: LineId, at: Timestamp) -> Bool {
     Ok(row) if line.of == reader ->
       case row.state {
         Pending(schedule) | Begun(schedule:, ..) -> backend.ready(schedule, at)
-        Done -> False
       }
     _ -> is_place_offered(state, reader, line, at)
   }
@@ -1396,11 +1403,9 @@ fn guarded(state: State, key: Key, guard: Guard) -> Bool {
       is_offered(state, key.0, line, now)
     backend.Firing(timer:, now:) -> is_firing(state, timer, now)
     backend.Storing(call) ->
-      case dict.get(state.calls, #(call.of, call.partition, call.seq)) {
-        Ok(row) ->
-          call.of == key.0 && call.partition == key.1 && row.state != Done
-        Error(Nil) -> False
-      }
+      call.of == key.0
+      && call.partition == key.1
+      && dict.has_key(state.calls, #(call.of, call.partition, call.seq))
   }
 }
 
@@ -1425,11 +1430,24 @@ fn armed_of(
   })
 }
 
-/// Move a reader's place past the line a turn delivered, if any.
+/// Move a reader's place past the line a turn delivered, if any: the
+/// delivery passed, so its open track goes.
 fn pass(state: State, reader: Name, passing: Option(LineId)) -> State {
   case passing {
     None -> state
-    Some(line) -> move_place(state, reader, line)
+    Some(line) ->
+      move_place(state, reader, line)
+      |> forget_track(Deliver(reader, line))
+  }
+}
+
+/// The open track of `work`, which passed, deleted: nothing reads it
+/// again. A track a person parked or skipped stays.
+fn forget_track(state: State, work: Work) -> State {
+  case dict.get(state.tracks, work) {
+    Ok(#(_, Track(status: Open, ..))) ->
+      State(..state, tracks: dict.delete(state.tracks, work))
+    _ -> state
   }
 }
 
@@ -1462,7 +1480,7 @@ fn move_place(state: State, reader: Name, line: LineId) -> State {
 
 /// The state with the schedule of `work` set to `schedule`, if the work
 /// still waits at its place: its reader's place is at its line, its timer
-/// is armed as that instance, or its call is not done.
+/// is armed as that instance, or its call has its row.
 fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   let on_place = fn(reader: Name, line: LineId) {
     let key = #(reader, line.of, line.partition)
@@ -1484,7 +1502,7 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
       case dict.get(state.calls, key) {
         // A call begun stays begun: what is recorded of its tries does not
         // offer it to anyone before its patience lapses.
-        Ok(row) if row.state != Done -> {
+        Ok(row) -> {
           let row =
             Calling(
               ..row,
@@ -1515,30 +1533,26 @@ fn waiting(state: State, work: Work, schedule: Schedule) -> Result(State, Nil) {
   }
 }
 
-/// The call stored, or passed over: done, so offered to no one again.
+/// The call stored, or passed over: its row deleted, so it is offered to
+/// no one again, and the open track of its tries with it.
 fn done(state: State, call: Option(LineId)) -> State {
   case call {
     None -> state
-    Some(call) -> {
-      let key = #(call.of, call.partition, call.seq)
-      case dict.get(state.calls, key) {
-        Ok(row) ->
-          State(
-            ..state,
-            calls: dict.insert(state.calls, key, Calling(..row, state: Done)),
-          )
-        Error(Nil) -> state
-      }
-    }
+    Some(call) ->
+      State(
+        ..state,
+        calls: dict.delete(state.calls, #(call.of, call.partition, call.seq)),
+      )
+      |> forget_track(work.Call(call))
   }
 }
 
-/// The calls of a state machine not done, with their rows.
+/// The calls of a state machine with no result stored, with their rows.
 fn calls_of(state: State, state_machine: Name) -> List(#(LineId, Calling)) {
   dict.to_list(state.calls)
   |> list.filter_map(fn(one) {
     let #(#(of, partition, seq), row) = one
-    case of == state_machine && row.state != Done {
+    case of == state_machine {
       True -> Ok(#(LineId(of:, partition:, seq:), row))
       False -> Error(Nil)
     }

@@ -1363,6 +1363,8 @@ pub fn complete_written(
               let row =
                 list.flat_map(contents, fn(one) { one.calls })
                 |> list.find(fn(row) { row.seq == seq })
+              // A call whose result is stored, or that a person passed
+              // over, has no row: its answer line says which result.
               case row {
                 Ok(backend.CallRow(state: backend.Begun(..), ..)) ->
                   case
@@ -1373,9 +1375,9 @@ pub fn complete_written(
                     turn.NotStored(why) -> NotStored(why)
                     turn.StoreUnsure(why) -> Unsure(why)
                   }
-                Ok(backend.CallRow(state: backend.Done, ..)) ->
-                  stored_as(system, call, reply)
-                _ -> NoSuchCall
+                Ok(backend.CallRow(state: backend.Pending(..), ..)) ->
+                  NoSuchCall
+                Error(Nil) -> stored_as(system, call, reply)
               }
             }
             _ -> NoSuchCall
@@ -1647,7 +1649,8 @@ fn order_key(work: Work) -> String {
 }
 
 /// What to watch of a running system, read from indexes: never a scan of
-/// the store, only of what is behind, waiting or parked.
+/// the store, only of what is behind, waiting or parked, and how big its
+/// tables are.
 pub type Watch {
   Watch(
     /// Each reader behind on a source.
@@ -2940,10 +2943,10 @@ fn reader_checks(
   [#(list.filter_map(passed, option.to_result(_, Nil)), []), ..of_heads]
 }
 
-/// What each call a state machine made says: a call with no row, or done with
-/// neither its result stored nor a person's skip, is lost; a call a person
-/// skipped that is not done is a skip not passed; one being tried again is
-/// reported so.
+/// What each call a state machine made says: a call with no row (its result
+/// stored, or passed over) with neither its result recorded nor a person's
+/// skip is lost; a call a person skipped that still has its row is a skip
+/// not passed; one being tried again is reported so.
 fn call_checks(
   system: System(origin),
   member: Member,
@@ -2966,11 +2969,8 @@ fn call_checks(
       system.backend.track(work) |> result.map_error(store_error),
     )
     case row, track {
-      Error(Nil), _ -> Ok(#([lost], []))
-      Ok(backend.CallRow(state: backend.Done, ..)),
-        Some(Track(status: work.Skipped(..), ..))
-      -> Ok(#([], []))
-      Ok(backend.CallRow(state: backend.Done, ..)), _ ->
+      Error(Nil), Some(Track(status: work.Skipped(..), ..)) -> Ok(#([], []))
+      Error(Nil), _ ->
         case
           system.backend.recorded(
             member.name,

@@ -20,8 +20,8 @@
 //// | `shire_outbox`     | each line a turn wrote, numbered per partition                         |
 //// | `shire_timers`     | one row per (partition, signal), with its generation                   |
 //// | `shire_places`     | its place in each partition it reads                                   |
-//// | `shire_calls`      | each outside call it made: begun, claimed, done                        |
-//// | `shire_owed`       | each answer it owed: to whom, since when, and if settled               |
+//// | `shire_calls`      | each outside call it made with no result stored: begun, claimed        |
+//// | `shire_owed`       | each answer it owes: to whom, and since when                           |
 //// | `shire_marks`      | how far this state machine has walked each source's lines              |
 //// | `shire_edges`      | where each of its edges from now starts                                |
 //// | `shire_tracks`     | what is recorded of the tries of this state machine's work             |
@@ -46,14 +46,20 @@
 ////   column of `shire_records` only: a record owed its answer is answered
 ////   by the turn that settles it;
 //// - `SELECT`, `INSERT` and `UPDATE` on `shire_partitions`,
-////   `shire_timers`, `shire_places`, `shire_calls`, `shire_owed`,
-////   `shire_marks` and `shire_tracks`,
-////   and on `shire_documents` when the state machine keeps its states with
-////   `storage.document`;
+////   `shire_timers`, `shire_places`, `shire_calls`, `shire_marks` and
+////   `shire_tracks`, and on `shire_documents` when the state machine keeps
+////   its states with `storage.document`;
+//// - `SELECT`, `INSERT` and `DELETE` on `shire_owed`, whose rows are
+////   written once and deleted when settled;
+//// - `DELETE` on `shire_calls` and `shire_tracks`;
 //// - `SELECT` and `INSERT` on `shire_edges`.
 ////
-//// Nothing is ever deleted. The process that runs a reader holds the
-//// source's store too, with the source's own role.
+//// Rows only open work needs are deleted when the work closes, in the
+//// commit that closes it: an answer owed once settled, a call's row once
+//// its result is stored or a person passed it over, and the open track of
+//// work tried again once it passes. Nothing else is ever deleted. The
+//// process that runs a reader holds the source's store too, with the
+//// source's own role.
 ////
 //// `system.watch` counts each table's rows of a state machine exactly up
 //// to 1,000; past that it gives an estimate from the statistics: the
@@ -468,7 +474,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 12
+const current_version = 13
 
 fn current() -> Int {
   current_version
@@ -479,12 +485,12 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   [
     // There is no step from an earlier version: such a store is drained
     // and installed afresh.
-    #(12, "shire tables", [
+    #(13, "shire tables", [
       "CREATE TABLE " <> t("shire_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("shire_version") <> " (version) VALUES (12)",
+      "INSERT INTO " <> t("shire_version") <> " (version) VALUES (13)",
       "CREATE TABLE " <> t("shire_partitions") <> " (
   state_machine text NOT NULL,
   partition text NOT NULL,
@@ -621,13 +627,13 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   partition text NOT NULL,
   seq bigint NOT NULL,
   at timestamptz NOT NULL,
-  " <> schedule_columns(call_states) <> ",
+  " <> schedule_columns(work_states) <> ",
   begun timestamptz,
   PRIMARY KEY (state_machine, partition, seq)
 )",
       "CREATE INDEX shire_calls_pending ON "
         <> t("shire_calls")
-        <> " (state_machine, at, partition, seq) WHERE schedule <> 'done'",
+        <> " (state_machine, at, partition, seq)",
       "CREATE INDEX shire_calls_ends ON "
         <> t("shire_calls")
         <> " (state_machine, ends) WHERE ends IS NOT NULL",
@@ -637,9 +643,10 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
       "CREATE INDEX shire_calls_parked ON "
         <> t("shire_calls")
         <> " (state_machine, partition) WHERE schedule = 'parked'",
-      // An answer owed, until the turn that settles it: to the direct caller
-      // of the record `id`, or to the ask `asked` (its line and chain, as
-      // one text); `n` orders them as owed, one order for the schema.
+      // An answer owed, until the turn that settles it deletes it: to the
+      // direct caller of the record `id`, or to the ask `asked` (its line
+      // and chain, as one text); `n` orders them as owed, one order for the
+      // schema.
       "CREATE SEQUENCE " <> t("shire_owed_order"),
       "CREATE TABLE " <> t("shire_owed") <> " (
   state_machine text NOT NULL,
@@ -649,12 +656,11 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   command text NOT NULL,
   asked text,
   since timestamptz NOT NULL,
-  settled boolean NOT NULL DEFAULT false,
   PRIMARY KEY (state_machine, partition, id)
 )",
-      "CREATE INDEX shire_owed_open ON "
+      "CREATE INDEX shire_owed_in_order ON "
         <> t("shire_owed")
-        <> " (state_machine, partition, n) WHERE NOT settled",
+        <> " (state_machine, partition, n)",
     ]),
   ]
 }
@@ -1071,11 +1077,12 @@ fn in_transaction(
   work: fn(Session) -> #(Ending, Dynamic),
 ) -> Result(Dynamic, Stop) {
   use written <- result.try(lock(store, conn, partition, entry.guard))
-  // A delivery's commit moves its reader's place past its line.
+  // A delivery's commit moves its reader's place past its line, and
+  // deletes the open track of the delivery.
   let pass = fn() {
     case entry.guard {
       backend.Delivering(line:, ..) ->
-        pass_place(line)
+        forgetting(pass_place(line), Deliver(store.state_machine, line))
         |> query_in(store)
         |> pog.execute(conn)
         |> result.replace(Nil)
@@ -1209,7 +1216,7 @@ fn lock(
         <> table(store.schema, "shire_calls")
         <> " WHERE state_machine = "
         <> machine
-        <> " AND partition = $1 AND seq = $3 AND schedule <> 'done')"
+        <> " AND partition = $1 AND seq = $3)"
       },
       [pog.int(call.seq)],
     )
@@ -1394,8 +1401,8 @@ fn write_record(
       )
     }
   }
-  // The answers settled: each record answered, and owed no more, in
-  // `WITH answered AS (UPDATE ...), unowed AS (UPDATE ...)`.
+  // The answers settled: each record answered, and owed no more, its row
+  // deleted, in `WITH answered AS (UPDATE ...), unowed AS (DELETE ...)`.
   let #(sql, values) = case settled {
     [] -> #(sql, values)
     _ -> {
@@ -1405,9 +1412,9 @@ fn write_record(
       #(
         with(
           "unowed",
-          "UPDATE "
+          "DELETE FROM "
             <> table(schema, "shire_owed")
-            <> " SET settled = true WHERE state_machine = $10 AND partition = $1 AND NOT settled AND id = ANY("
+            <> " WHERE state_machine = $10 AND partition = $1 AND id = ANY("
             <> ids
             <> "::text[])",
           with(
@@ -1432,17 +1439,15 @@ fn write_record(
       )
     }
   }
-  // The call whose result this turn stores is done.
+  // The call whose result this turn stores is done: its row is deleted.
   let #(sql, values) = case guard {
     backend.Storing(call) -> {
       let n = list.length(values)
       #(
         with(
           "stored",
-          "UPDATE "
+          "DELETE FROM "
             <> table(schema, "shire_calls")
-            <> " SET "
-            <> done_sql
             <> " WHERE state_machine = $10 AND partition = $1 AND seq = $"
             <> int.to_string(n + 1),
           sql,
@@ -1451,6 +1456,22 @@ fn write_record(
       )
     }
     _ -> #(sql, values)
+  }
+  // The work the turn passes (its delivery, its firing, its call's result
+  // stored) loses its open track: `WITH forgotten AS (DELETE ...)`.
+  let #(sql, values) = case passes(state_machine, guard) {
+    None -> #(sql, values)
+    Some(work) -> {
+      let n = list.length(values)
+      #(
+        with(
+          "forgotten",
+          forget_sql(table(schema, "shire_tracks"), "$10", n + 1),
+          sql,
+        ),
+        list.append(values, [pog.text(work_key(work))]),
+      )
+    }
   }
   // The reader's place passes the line delivered, as a statement of its
   // own put before the rest: `WITH passed AS (UPDATE ...)`.
@@ -1782,11 +1803,10 @@ fn owed_query(
   partition: Option(Partition),
 ) -> pog.Query(#(Partition, backend.Owing)) {
   let #(condition, values) = case partition {
-    Some(partition) -> #(
-      " WHERE state_machine = $1 AND NOT settled AND partition = $2",
-      [pog.text(contract.partition_text(partition))],
-    )
-    None -> #(" WHERE state_machine = $1 AND NOT settled", [])
+    Some(partition) -> #(" WHERE state_machine = $1 AND partition = $2", [
+      pog.text(contract.partition_text(partition)),
+    ])
+    None -> #(" WHERE state_machine = $1", [])
   }
   list.fold(
     [pog.text(contract.name_text(store.state_machine)), ..values],
@@ -2050,9 +2070,6 @@ fn turn_failure_reason(failure: TurnFailure) -> String {
 /// The states of a schedule (`backend.Schedule`), as its rows store them.
 const work_states = "'free', 'paused', 'parked', 'held'"
 
-/// The states of a call's schedule, or `done` (`backend.CallState`).
-const call_states = "'free', 'paused', 'parked', 'held', 'done'"
-
 /// The columns of how a row's work is offered, of the states `states`: the
 /// state, when its pause, lease or patience ends, and its holder.
 fn schedule_columns(states: String) -> String {
@@ -2066,21 +2083,17 @@ fn schedule_columns(states: String) -> String {
 /// Work offered to every copy.
 const free_sql = "schedule = 'free', ends = NULL, holder = NULL"
 
-/// A call done.
-const done_sql = "schedule = 'done', ends = NULL, holder = NULL, begun = NULL"
-
-/// `backend.ready`, as SQL over the schedule columns at `now`; a call done
-/// is not.
+/// `backend.ready`, as SQL over the schedule columns at `now`.
 fn ready_sql(now: String) -> String {
-  "schedule NOT IN ('parked', 'done')
+  "schedule <> 'parked'
   AND (schedule <> 'paused' OR ends <= " <> now <> ")"
 }
 
 /// `backend.offered`, as SQL over the schedule columns prefixed by `p`, at
-/// `now`, for the holder `holder` of the claim `claim`; a call done is not.
+/// `now`, for the holder `holder` of the claim `claim`.
 fn offered_sql(p: String, now: String, holder: String, claim: Claim) -> String {
   p
-  <> "schedule NOT IN ('parked', 'done') AND CASE "
+  <> "schedule <> 'parked' AND CASE "
   <> p
   <> "schedule WHEN 'free' THEN true WHEN 'held' THEN CASE WHEN "
   <> p
@@ -2165,11 +2178,11 @@ fn call_state_decoder(at: Int) -> Decoder(backend.CallState) {
     _, _, _ -> Error(Nil)
   }
   case schedule, begun {
-    Error(Nil), None if state == "done" -> decode.success(backend.Done)
     Ok(schedule), None -> decode.success(backend.Pending(schedule))
     Ok(schedule), Some(until) ->
       decode.success(backend.Begun(until:, schedule:))
-    _, _ -> decode.failure(backend.Done, "a call's state")
+    Error(Nil), _ ->
+      decode.failure(backend.Pending(backend.Free), "a call's state")
   }
 }
 
@@ -2744,6 +2757,47 @@ fn with(name: String, statement: String, sql: String) -> String {
   }
 }
 
+/// The work a commit passes, by the guard it was entered with: a delivery,
+/// a firing (whose commit spends its instance), or a call's result stored.
+fn passes(state_machine: Name, guard: backend.Guard) -> Option(Work) {
+  case guard {
+    backend.Delivering(line:, ..) -> Some(Deliver(state_machine, line))
+    backend.Firing(timer:, ..) -> Some(Fire(timer))
+    backend.Storing(call) -> Some(work.Call(call))
+    backend.Hearing(..) | backend.Unguarded -> None
+  }
+}
+
+/// The statement that deletes the open track of the work whose key is the
+/// value `$at`, of the state machine `machine`, in `tracks`: work that
+/// passed is never tried again, so nothing reads it. A track a person
+/// parked or skipped stays.
+fn forget_sql(tracks: String, machine: String, at: Int) -> String {
+  "DELETE FROM "
+  <> tracks
+  <> " WHERE state_machine = "
+  <> machine
+  <> " AND work = $"
+  <> int.to_string(at)
+  <> " AND status = 'open'"
+}
+
+/// `statement`, deleting first the open track of `work`, which it passes.
+/// The tables are named as `query_in` reads them.
+fn forgetting(
+  statement: #(String, List(pog.Value)),
+  work: Work,
+) -> #(String, List(pog.Value)) {
+  let #(sql, values) = statement
+  #(
+    "WITH forgotten AS ("
+      <> forget_sql("{tracks}", "{machine}", list.length(values) + 1)
+      <> ") "
+      <> sql,
+    list.append(values, [pog.text(work_key(work))]),
+  )
+}
+
 /// Move a reader's place past `line`, its head, as a delivery's commit
 /// does: never back. The table is named `{places}`, and its state machine
 /// `{machine}`.
@@ -2757,20 +2811,28 @@ WHERE state_machine = {machine} AND source = $1 AND partition = $2
   ])
 }
 
+/// Move the place past the line, if it is the head recorded there, and
+/// then delete the open track of its delivery, which passed.
 fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
   pog.query(
-    "UPDATE "
+    "WITH moved AS (UPDATE "
     <> table(store.schema, "shire_places")
     <> " SET next = $3 + 1, head = NULL, "
     <> free_sql
-    <> " WHERE state_machine = $4 AND source = $1 AND partition = $2 AND head = $3",
+    <> " WHERE state_machine = $4 AND source = $1 AND partition = $2 AND head = $3 RETURNING 1),
+forgotten AS ("
+    <> forget_sql(table(store.schema, "shire_tracks"), "$4", 5)
+    <> " AND EXISTS (SELECT 1 FROM moved))
+SELECT count(*) FROM moved",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
   |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
+  |> pog.parameter(pog.text(work_key(Deliver(store.state_machine, line))))
+  |> pog.returning(decode.field(0, decode.int, decode.success))
   |> execute(store)
-  |> result.map(fn(returned) { returned.count == 1 })
+  |> result.map(fn(returned) { returned.rows == [1] })
   |> result.map_error(query_failed)
 }
 
@@ -2900,11 +2962,6 @@ const counted_up_to = 1000
 /// before one), and never fewer than were counted.
 fn size_sql(schema: Schema, name: String) -> String {
   let relation = "shire_" <> name
-  // An answer settled is owed no more: its row is not counted.
-  let open = case name {
-    "owed" -> " AND NOT settled"
-    _ -> ""
-  }
   let cap = int.to_string(counted_up_to)
   "SELECT 's', '" <> name <> "', '', CASE WHEN c.n > " <> cap <> " THEN
   greatest(c.n, (SELECT round(greatest(st.n_live_tup, 0) * coalesce((
@@ -2917,9 +2974,7 @@ fn size_sql(schema: Schema, name: String) -> String {
   WHERE st.schemaname = $2 AND st.relname = '" <> relation <> "'))
   ELSE c.n END, NULL::bigint, NULL::bigint
 FROM (SELECT count(*) AS n FROM (SELECT 1 FROM " <> table(schema, relation) <> "
-  WHERE state_machine = $1" <> open <> " LIMIT " <> int.to_string(
-    counted_up_to + 1,
-  ) <> ") AS l) AS c
+  WHERE state_machine = $1 LIMIT " <> int.to_string(counted_up_to + 1) <> ") AS l) AS c
 "
 }
 
@@ -2946,7 +3001,7 @@ SELECT 'b', $1, '', count(*), NULL::bigint, "
     <> micros("min(at)")
     <> " FROM "
     <> t("shire_calls")
-    <> " WHERE state_machine = $1 AND schedule <> 'done' HAVING count(*) > 0
+    <> " WHERE state_machine = $1 HAVING count(*) > 0
 UNION ALL
 SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
     <> t("shire_marks")
@@ -3427,7 +3482,7 @@ WHERE state_machine = {machine} AND partition = "
         <> at(3)
         <> " AND seq = "
         <> at(4)
-        <> " AND schedule <> 'done' RETURNING 1",
+        <> " RETURNING 1",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> #(
@@ -3490,9 +3545,7 @@ fn pass_over(
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
     work.Call(call) -> #(
-      "UPDATE {calls} SET "
-        <> done_sql
-        <> " WHERE state_machine = {machine} AND partition = $1 AND seq = $2",
+      "DELETE FROM {calls} WHERE state_machine = {machine} AND partition = $1 AND seq = $2",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
