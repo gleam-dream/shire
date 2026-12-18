@@ -253,3 +253,33 @@ pub fn answering_now_changes_neither_the_move_nor_its_effects_test() {
 fn texts() -> contract.Codec(String) {
   contract.Codec(encode: fn(text) { text }, decode: Ok)
 }
+
+// Testing the rules as written.
+
+/// An inbox of another state machine, its commands kept by their text.
+fn tasks() -> contract.Inbox(String, Nil, Nil) {
+  contract.inbox(of: contract.name("tasks"), commands: texts(), key: fn(task) {
+    contract.partition(task)
+  })
+}
+
+/// A rule whose effects tell and ask, as an author writes it.
+fn start(task: String) -> workflow.Next(String, Timer) {
+  Wait("started", until: late(), effects: [
+    shire.tell(tasks(), task),
+    shire.ask(tasks(), task <> "!"),
+  ])
+}
+
+pub fn the_rules_effects_compare_with_the_same_effects_built_again_test() {
+  assert start("a")
+    == Wait("started", until: late(), effects: [
+      shire.tell(tasks(), "a"),
+      shire.ask(tasks(), "a!"),
+    ])
+  // Another command, or a tell for an ask, is another effect.
+  assert start("a") != start("b")
+  let assert Wait(effects: [told, asked], ..) = start("a")
+  assert told != shire.ask(tasks(), "a")
+  assert asked != shire.tell(tasks(), "a!")
+}

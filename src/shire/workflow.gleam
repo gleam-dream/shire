@@ -82,6 +82,27 @@
 //// settles it again. A refused command is answered in its turn; a tell
 //// owes nobody.
 ////
+//// So a run owes only while something of it is armed, and an app need
+//// not check it. One person's act is the exception: a deadline whose
+//// firing was set aside stays armed until a person skips it, and a skip of
+//// the last one leaves what the run owes with nothing armed until its next
+//// move; `system.reconcile` lists the skip and the answers owed, and
+//// reports no violation.
+////
+//// ## Testing the rules
+////
+//// Test the rules as written, before they are lifted: their `Next` and
+//// `Answering` are values, and so are their effects, which compare with
+//// `==` against the same effects built with `shire.announce`, `shire.tell`,
+//// `shire.ask` or `shire.call`. `deciding` and `reacting` add where the run
+//// stands to the effects, which only the library builds and its own tests
+//// check. Whether an answer at rest is given in its turn is the run's
+//// timers' to say: a `Rest` is, a `Wait` or a `Keep` is if the turn finds
+//// nothing armed after it (a `Keep` of a run that rests, a `Wait` on
+//// deadlines all spent). Test that through a system, where `system.send`
+//// answers `Applied` or `Owed`; a simulation fails a run that ends with an
+//// answer owed it did not expect.
+////
 //// ## Composing
 ////
 //// Workflows compose by asking. A parent run asks a child in a move's

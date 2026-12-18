@@ -1097,6 +1097,20 @@ shire.state_machine(
   as anywhere; a tell owes nobody. A run that rests and is moved back to
   a wait by something heard late owes nothing for it. The workflow never
   names what it owes, and `Next` says nothing of it.
+- **A run owes only while something of it is armed**, by the rule above,
+  so no app checks it; the conformance scenarios do, on every backend.
+  The one exception is a person's: a skip of the last deadline, whose
+  firing was set aside, leaves the run owing with nothing armed until its
+  next move, and `reconcile` lists the skip and the owed answers apart,
+  as no violation.
+- **The rules are tested as written.** `Next`, `Answering` and their
+  effects are values that compare with `==`; an expected effect is built
+  as the rules build it. The lifted decision adds where the run stands,
+  which only the library builds, so a test of the lifting tests the
+  library. Whether an answer at rest is given in its turn is not a value
+  of the rules: a `Rest` is, a `Wait` or a `Keep` is when the turn finds
+  nothing armed after it, which it reads from the timer rows. That is
+  tested through a system (`Applied` or `Owed`) or a simulation.
 - **Workflows compose by asking.** A parent run asks a child in a move's
   effects and hears its answer (`on_answer`) in a turn of its own, in the
   partition that asked. A child that answers at rest owes the ask while it

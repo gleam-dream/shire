@@ -321,6 +321,13 @@ again never answers its caller twice, and an answer it cannot take
 (`Error`) is set aside for a person, which `system.reconcile` lists apart
 as parked.
 
+A run owes only while it waits on something armed; the library holds
+that, so an app does not check it. Test a workflow's rules as written:
+their `Next`, `Answering` and effects compare with `==`, an expected
+effect built as the rules build it. Whether an answer at rest is given in
+its turn depends on the run's timers, which only its turn reads, so test
+that through a system, where `system.send` answers `Applied` or `Owed`.
+
 Here a job asks two tasks to start in one move, and answers how many
 finished once both have answered. This is `test/readme_compose.gleam`,
 run by `test/readme_test.gleam`; the conformance scenarios in
