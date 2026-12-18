@@ -5,7 +5,8 @@
          identity/1, spawn_holder/1, monotonic_ms/0, spawn_closable/1,
          proxy_start/1, proxy_stop/1, proxy_sent/1, proxy_arm/2,
          free_port/0, load/0, unique/0, rescue/1, monotonic_us/0,
-         spawn_copy/4, kill_copy/1, stop_copy/1, quiet_logger/0]).
+         spawn_copy/4, kill_copy/1, stop_copy/1, quiet_logger/0,
+         run_eunit/0, exit_with_parent/0]).
 
 %% An environment variable, if set.
 getenv(Name) ->
@@ -334,3 +335,34 @@ stop_copy(Copy) -> kill_copy(Copy).
 
 %% Crash reports of connections the chaos kills on purpose drown the log.
 quiet_logger() -> logger:set_primary_config(level, emergency), nil.
+
+%% What gleeunit:main/0 does, without its halt: every module under test,
+%% run by EUnit with gleeunit's options and reporter; whether all passed.
+run_eunit() ->
+    Modules = [module_of(File)
+               || File <- filelib:wildcard("**/*.{erl,gleam}", "test")],
+    Options = [verbose, no_tty,
+               {report, {gleeunit_progress, [{colored, true}]}},
+               {scale_timeouts, 10}],
+    gleeunit_ffi:run_eunit(Modules, Options) =:= {ok, nil}.
+
+module_of(File) ->
+    Name = case filename:extension(File) of
+        ".gleam" -> string:replace(filename:rootname(File), "/", "@", all);
+        _ -> filename:basename(File, ".erl")
+    end,
+    list_to_atom(lists:flatten(Name)).
+
+%% A copy started by spawn_copy reads nothing on its standard input, which
+%% is a pipe from the run that started it: when that run's VM stops, for
+%% whatever reason, the pipe closes, and the copy halts with it.
+exit_with_parent() ->
+    spawn(fun() -> wait_eof() end),
+    nil.
+
+wait_eof() ->
+    case io:get_line(standard_io, "") of
+        eof -> erlang:halt(1);
+        {error, _} -> erlang:halt(1);
+        _ -> wait_eof()
+    end.

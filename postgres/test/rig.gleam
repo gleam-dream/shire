@@ -21,6 +21,7 @@ import shire/memory
 import shire/work.{type Work, Deliver, Fire}
 import shire_conformance/rig.{type Rig}
 import shire_postgres as postgres
+import test_run
 
 /// The Postgres backend on the test database, as the scenarios run on it:
 /// each backend it makes keeps every state machine it meets in one fresh
@@ -82,12 +83,32 @@ pub fn port() -> Int {
 }
 
 /// The test database's shared pool, as its owner, if a test database runs.
+/// The first call begins the run (see `test_run`): it takes the run's tag
+/// and sweeps what earlier runs left. Call it once before anything runs
+/// concurrently, as each `main` does.
 pub fn database() -> Result(pog.Connection, Nil) {
   case recall("database") {
     Ok(found) -> found
     Error(Nil) -> {
       let found = case port_open(port(), 500) {
-        True -> Ok(pool(user: "shire", size: 10))
+        True -> {
+          let shared = pool(user: "shire", size: 10)
+          // The tag's lock lives on a connection nothing else uses, so no
+          // test that closes or terminates connections can end it.
+          let lock = pool(user: "shire", size: 1)
+          let tag = test_run.hold_any(lock)
+          remember("run", Run(tag:, lock:))
+          case test_run.sweep(lock:, pool: shared, own: tag) {
+            0 -> Nil
+            swept ->
+              say(
+                "swept "
+                <> int.to_string(swept)
+                <> " schemas that runs no longer running left",
+              )
+          }
+          Ok(shared)
+        }
         False -> {
           let notice =
             "\n*** Postgres tests SKIPPED: no test database on 127.0.0.1:"
@@ -170,19 +191,67 @@ fn ready(connection: pog.Connection, tries: Int) -> Nil {
   }
 }
 
-/// A schema name no other test uses, in this run or any other.
-pub fn fresh_schema(about: String) -> postgres.Schema {
-  let run = case recall("run") {
-    Ok(run) -> run
-    Error(Nil) -> {
-      let run = int.to_base36(int.random(1_000_000_000)) |> string.lowercase
-      remember("run", run)
-      run
+/// The run on the test database: its tag, and the connection that holds
+/// it.
+type Run {
+  Run(tag: Int, lock: pog.Connection)
+}
+
+fn run() -> Run {
+  let assert Ok(_) = database()
+  let assert Ok(run) = recall("run")
+  run
+}
+
+/// Drop what runs no longer running left on the test database: how many
+/// schemas.
+pub fn sweep() -> Int {
+  let assert Ok(pool) = database()
+  let Run(tag:, lock:) = run()
+  test_run.sweep(lock:, pool:, own: tag)
+}
+
+/// Drop every schema this run made, if it made any: what a run's `main`
+/// does last.
+pub fn finish() -> Nil {
+  case recall("database"), recall("run") {
+    Ok(Ok(pool)), Ok(Run(tag:, lock:)) -> {
+      let began = monotonic_ms()
+      let #(dropped, left) = test_run.drop_own(pool, tag)
+      let compacted = test_run.compact(lock)
+      say(
+        "dropped the run's "
+        <> int.to_string(dropped)
+        <> " schemas"
+        <> case left {
+          0 -> ""
+          left ->
+            "; " <> int.to_string(left) <> " left for the next run to sweep"
+        }
+        <> case compacted {
+          True -> ", and compacted the catalogs"
+          False -> ""
+        }
+        <> ", in "
+        <> int.to_string(monotonic_ms() - began)
+        <> " ms",
+      )
     }
+    _, _ -> Nil
   }
+}
+
+/// How the name of every schema this run makes begins.
+pub fn run_prefix() -> String {
+  test_run.prefix(run().tag)
+}
+
+/// A schema name no other test uses, in this run or any other, named
+/// after the run's tag.
+pub fn fresh_schema(about: String) -> postgres.Schema {
   let assert Ok(schema) =
     postgres.schema(
-      "t" <> run <> "_" <> int.to_string(unique()) <> "_" <> clean(about),
+      run_prefix() <> int.to_string(unique()) <> "_" <> clean(about),
     )
   schema
 }
@@ -425,6 +494,9 @@ fn identity(value: a) -> Dynamic
 
 @external(erlang, "postgres_test_ffi", "identity")
 fn from_dynamic(value: Dynamic) -> a
+
+@external(erlang, "postgres_test_ffi", "monotonic_ms")
+fn monotonic_ms() -> Int
 
 @external(erlang, "postgres_test_ffi", "unique")
 fn unique() -> Int

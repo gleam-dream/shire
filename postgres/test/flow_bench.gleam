@@ -10,7 +10,8 @@
 //// listener 100,000 lines behind), `fanout` (one fact to 1, 5 and 20
 //// listeners), `timers` (100,000 armed timers, 1% due) or `million` (a
 //// source past 1,000,000 lines). Each runs three times and reports the
-//// spread; each works in schemas of its own and drops them at the end.
+//// spread; each works in schemas of its own and drops them at the end,
+//// and an interrupted run's are swept by the next run.
 //// With SHARED set, `flow` keeps the flow's state machines in one schema
 //// instead of one each.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
@@ -64,7 +65,7 @@ pub fn main() -> Nil {
     "million" -> million_bench()
     other -> io.println("no bench named " <> other)
   }
-  drop_schemas()
+  rig.finish()
 }
 
 // Measuring.
@@ -512,17 +513,22 @@ fn document() {
 }
 
 /// A system of the source and `listeners` listeners, each state machine in a
-/// fresh schema: the system, the source, the backend.
+/// fresh schema: the system, the source, the backend, and the schema of
+/// each state machine, by name.
 fn counters(pool, listeners: Int, clock: memory.Clock) {
   let names = [
     "src",
     ..list.map(upto(listeners), fn(i) { "l" <> int.to_string(i) })
   ]
-  let stores =
+  let schemas =
     list.map(names, fn(name) {
       let schema = rig.fresh_schema("bench_" <> name)
       let assert Ok(Nil) = postgres.install(pool, schema)
-      postgres.store(contract.name(name), pool, schema)
+      #(name, schema)
+    })
+  let stores =
+    list.map(schemas, fn(one) {
+      postgres.store(contract.name(one.0), pool, one.1)
     })
   let assert Ok(backend) = postgres.backend(stores, fn() { memory.now(clock) })
   let #(plan, src) =
@@ -533,7 +539,12 @@ fn counters(pool, listeners: Int, clock: memory.Clock) {
     })
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(src) = system.get(started, src)
-  #(started, src, backend, stores)
+  #(
+    started,
+    src,
+    backend,
+    list.map(schemas, fn(one) { #(one.0, postgres.schema_name(one.1)) }),
+  )
 }
 
 fn upto(n: Int) -> List(Int) {
@@ -655,19 +666,25 @@ fn hot_run(budget_ms: Int) {
   )
 }
 
-// 3 and 4. A source growing to 10,000 and 100,000 partitions; a listener
-// far behind.
+// 3 and 4. A source growing to 10,000 and 100,000 partitions (or the
+// sizes PARTITIONS lists, comma separated); a listener far behind.
 
 fn grow_bench() -> Nil {
   let pool = rig.pool(user: "shire", size: 20)
-  list.each([10_000, 100_000], fn(partitions) {
+  let sizes =
+    getenv("PARTITIONS")
+    |> result.try(fn(text) {
+      string.split(text, ",") |> list.try_map(int.parse)
+    })
+    |> result.unwrap([10_000, 100_000])
+  list.each(sizes, fn(partitions) {
     io.println(
       "grow: "
       <> int.to_string(partitions)
       <> " partitions of one line each, one listener",
     )
     let clock = memory.clock(at: app.t0())
-    let #(started, _src, backend, stores) = counters(pool, 1, clock)
+    let #(started, _src, backend, schemas) = counters(pool, 1, clock)
     let #(_, filled) =
       timed(fn() { fill(backend, partitions, partitions, True) })
     io.println("  filled in " <> ms(int.to_float(filled) /. 1000.0))
@@ -731,7 +748,7 @@ fn grow_bench() -> Nil {
         int.to_float(t) /. 1000.0
       })
     spread("contents of the source (reconcile reads it)", "ms", contents)
-    explain_heads(pool, stores)
+    explain_heads(pool, schemas)
   })
 }
 
@@ -755,28 +772,12 @@ fn catch_up(started: System(Origin), settled: Int) -> Int {
 
 /// The plan of the heads query as the backend runs it, for the listener
 /// over the source.
-fn explain_heads(pool: pog.Connection, stores) -> Nil {
-  let _ = stores
-  let assert Ok(rows) =
-    pog.query(
-      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_src' ORDER BY oid DESC LIMIT 1",
-    )
-    |> pog.returning({
-      use s <- decode.field(0, decode.string)
-      decode.success(s)
-    })
-    |> pog.execute(pool)
-  let assert [src] = rows.rows
-  let assert Ok(rows) =
-    pog.query(
-      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_l1' ORDER BY oid DESC LIMIT 1",
-    )
-    |> pog.returning({
-      use s <- decode.field(0, decode.string)
-      decode.success(s)
-    })
-    |> pog.execute(pool)
-  let assert [l1] = rows.rows
+fn explain_heads(
+  pool: pog.Connection,
+  schemas: List(#(String, String)),
+) -> Nil {
+  let assert Ok(src) = list.key_find(schemas, "src")
+  let assert Ok(l1) = list.key_find(schemas, "l1")
   io.println("  plan (src " <> src <> ", reader " <> l1 <> "):")
   list.each(string.split(heads_sql(src, l1), ";\n"), fn(sql) {
     let assert Ok(plan) =
@@ -895,7 +896,8 @@ fn timers_bench() -> Nil {
 fn million_bench() -> Nil {
   let pool = rig.pool(user: "shire", size: 20)
   let clock = memory.clock(at: app.t0())
-  let #(started, src, backend, _) = counters(pool, 1, clock)
+  let #(started, src, backend, schemas) = counters(pool, 1, clock)
+  let assert Ok(src_schema) = list.key_find(schemas, "src")
   let probe = fn(label: String) {
     let turns =
       list.map(upto(50), fn(i) {
@@ -931,7 +933,7 @@ fn million_bench() -> Nil {
   )
   probe("at 0")
   list.each([100_000, 400_000, 500_000], fn(more) {
-    let #(_, t) = timed(fn() { bulk_fill(pool, more) })
+    let #(_, t) = timed(fn() { bulk_fill(pool, src_schema, more) })
     io.println(
       "  added "
       <> int.to_string(more)
@@ -952,31 +954,28 @@ fn million_bench() -> Nil {
 }
 
 /// Add `count` fact lines straight into the source's outbox, over 1,000
-/// partitions: what a year of turns would leave.
-fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
-  let assert Ok(rows) =
-    pog.query(
-      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_src' ORDER BY oid DESC LIMIT 1",
-    )
-    |> pog.returning({
-      use s <- decode.field(0, decode.string)
-      decode.success(s)
-    })
-    |> pog.execute(pool)
-  let assert [src] = rows.rows
+/// partitions, each with the cause and chain of a line the source wrote:
+/// what a year of turns would leave.
+fn bulk_fill(pool: pog.Connection, src: String, count: Int) -> Nil {
   let body = codecs.term().encode(#("x", 0))
   let assert Ok(_) =
-    pog.query("INSERT INTO " <> src <> ".shire_partitions (partition, written)
-       SELECT 'b' || g, 0 FROM generate_series(0, 999) g ON CONFLICT DO NOTHING")
+    pog.query("INSERT INTO " <> src <> ".shire_partitions
+         (state_machine, partition, written)
+       SELECT 'src', 'b' || g, 0 FROM generate_series(0, 999) g
+       ON CONFLICT DO NOTHING")
     |> pog.execute(pool)
   let assert Ok(_) =
     pog.query("INSERT INTO " <> src <> ".shire_outbox
-         (partition, seq, cause, kind, name, topic, body, root)
-       SELECT p.partition, p.written + g / 1000 + 1,
-              'bulk', 'fact', 'src', 'other', $1,
-              (SELECT root FROM " <> src <> ".shire_outbox LIMIT 1)
+         (state_machine, partition, seq, cause, kind, name, topic, body, root,
+          depth, at)
+       SELECT 'src', p.partition, p.written + g / 1000 + 1,
+              one.cause, 'fact', 'src', 'other', $1, one.root, one.depth,
+              now()
        FROM generate_series(0, $2 - 1) g
-       JOIN " <> src <> ".shire_partitions p ON p.partition = 'b' || (g % 1000)")
+       JOIN " <> src <> ".shire_partitions p
+         ON p.state_machine = 'src' AND p.partition = 'b' || (g % 1000)
+       CROSS JOIN (SELECT cause, root, depth FROM " <> src <> ".shire_outbox
+                   WHERE state_machine = 'src' LIMIT 1) one")
     |> pog.parameter(pog.text(body))
     |> pog.parameter(pog.int(count))
     |> pog.timeout(600_000)
@@ -985,37 +984,14 @@ fn bulk_fill(pool: pog.Connection, count: Int) -> Nil {
   let assert Ok(_) =
     pog.query("UPDATE " <> src <> ".shire_partitions p
        SET written = (SELECT max(seq) FROM " <> src <> ".shire_outbox o
-                      WHERE o.partition = p.partition)
-       WHERE p.partition LIKE 'b%'")
+                      WHERE o.state_machine = 'src'
+                        AND o.partition = p.partition)
+       WHERE p.state_machine = 'src' AND p.partition LIKE 'b%'")
     |> pog.timeout(600_000)
     |> pog.execute(pool)
   Nil
 }
 
-// Cleaning up.
-
-/// Drop every schema the benchmarks made in this run.
-fn drop_schemas() -> Nil {
-  let pool = rig.pool(user: "shire", size: 1)
-  let assert Ok(rows) =
-    pog.query(
-      "SELECT nspname FROM pg_namespace WHERE nspname LIKE 't%\\_bench\\_%'",
-    )
-    |> pog.returning({
-      use s <- decode.field(0, decode.string)
-      decode.success(s)
-    })
-    |> pog.execute(pool)
-  list.each(rows.rows, fn(schema) {
-    let _ =
-      pog.query("DROP SCHEMA " <> schema <> " CASCADE") |> pog.execute(pool)
-    Nil
-  })
-  io.println("dropped " <> int.to_string(list.length(rows.rows)) <> " schemas")
-}
-
-/// The backend's heads query over the source's outbox, its places read
-/// from the reader's table where the backend passes them as two arrays.
 /// The source's timers due now, as `pending` finds them.
 fn survey_due(backend: backend.Backend, clock: memory.Clock) {
   let now = memory.now(clock)
@@ -1036,13 +1012,17 @@ fn survey_due(backend: backend.Backend, clock: memory.Clock) {
 }
 
 /// What a caught-up `pending` asks of the listener's and the source's
-/// stores: the survey of the places behind, and the walk past the mark.
+/// stores, as the backend asks it for a claim holding nothing: the survey
+/// of the places behind, and the walk past the mark.
 fn heads_sql(src: String, reader: String) -> String {
   "SELECT c.* FROM unnest(ARRAY['src']) AS s(source)
-CROSS JOIN LATERAL (SELECT p.source, p.partition, p.next, p.upto FROM " <> reader <> ".shire_places p WHERE p.source = s.source AND p.next <= p.upto
-  AND NOT p.parked ORDER BY p.since, p.partition LIMIT 100) c;
-SELECT o.partition, o.seq FROM " <> src <> ".shire_outbox o, (SELECT tx, partition, seq FROM " <> reader <> ".shire_marks WHERE source = 'src') m
-WHERE (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
+CROSS JOIN LATERAL (SELECT p.source, p.partition, p.next, p.upto, p.since FROM " <> reader <> ".shire_places p
+  WHERE p.state_machine = 'l1' AND p.source = s.source AND p.next <= p.upto
+    AND p.schedule NOT IN ('parked', 'done') AND (p.schedule = 'free' OR p.ends <= now())
+  ORDER BY p.since, p.partition LIMIT 100) c;
+SELECT o.partition, o.seq FROM " <> src <> ".shire_outbox o, (SELECT tx, partition, seq FROM " <> reader <> ".shire_marks
+  WHERE state_machine = 'l1' AND source = 'src') m
+WHERE o.state_machine = 'src' AND (o.tx, o.partition, o.seq) > (m.tx, m.partition, m.seq)
   AND o.tx < pg_snapshot_xmin(pg_current_snapshot())::text::bigint
 ORDER BY o.tx, o.partition, o.seq LIMIT 512"
 }

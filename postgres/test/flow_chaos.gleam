@@ -9,8 +9,10 @@
 ////
 //// CHAOS_COPIES (3), CHAOS_ORDERS (120) and CHAOS_SECONDS (40) shape the
 //// run. It works in schemas of its own, one per state machine, or one for
-//// them all with CHAOS_SHARED set, and drops them at the end; it stops
-//// every copy and proxy it started.
+//// them all with CHAOS_SHARED set, the issuer's record in the first of
+//// them, and drops them at the end; it stops every copy and proxy it
+//// started. A copy halts when the run that started it stops, however it
+//// stops, and the next run sweeps the schemas an interrupted one left.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -56,7 +58,12 @@ fn say(text: String) -> Nil {
 
 // The shared setup: where each state machine lives, and the issuer's record.
 
-const issued_table = "chaos_issued"
+/// The issuer's record: a table in the schema of the run's first state
+/// machine, so that it goes with the run's schemas.
+fn issued_table(schemas: List(#(String, String))) -> String {
+  let assert [#(_, schema), ..] = schemas
+  schema <> ".chaos_issued"
+}
 
 /// The flow on `pool`, its state machines in the schemas named, on the wall
 /// clock, its issuer recording what it authorizes in Postgres so every
@@ -88,7 +95,7 @@ fn try_flow_on(
       tag,
       True,
       duration.minutes(30),
-      issuer(pool),
+      issuer(pool, issued_table(schemas)),
     )
   app.try_start(
     tag,
@@ -103,7 +110,7 @@ fn try_flow_on(
 /// The issuer: authorizes once per key, for good, in its own table; its
 /// answer may still be lost on the way back (the copy dies, the proxy
 /// drops it), and the order asks again under the same key.
-fn issuer(pool: pog.Connection) {
+fn issuer(pool: pog.Connection, issued_table: String) {
   fn(_id, issue: outside.Issue) {
     case
       pog.query(
@@ -122,7 +129,10 @@ fn issuer(pool: pog.Connection) {
   }
 }
 
-fn authorizations(pool: pog.Connection) -> Dict(String, outside.Issue) {
+fn authorizations(
+  pool: pog.Connection,
+  issued_table: String,
+) -> Dict(String, outside.Issue) {
   let assert Ok(returned) =
     pog.query("SELECT key, order_id FROM " <> issued_table)
     |> pog.returning({
@@ -151,6 +161,7 @@ fn schemas_of(text: String) -> List(#(String, String)) {
 // A copy: its own OS process, running a `shire/driver`.
 
 fn copy() -> Nil {
+  exit_with_parent()
   let assert Ok(port) = getenv("CHAOS_PORT") |> result.try(int.parse)
   let assert Ok(schemas) = getenv("CHAOS_SCHEMAS") |> result.map(schemas_of)
   let assert Ok(name) = getenv("CHAOS_NAME")
@@ -314,15 +325,6 @@ fn coordinate() -> Nil {
   let seconds = env_int("CHAOS_SECONDS", 40)
   let assert Ok(_) = rig.database()
   let admin = rig.pool(user: "shire", size: 3)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TABLE IF NOT EXISTS "
-      <> issued_table
-      <> " (key text PRIMARY KEY, order_id text NOT NULL)",
-    )
-    |> pog.execute(admin)
-  let assert Ok(_) =
-    pog.query("TRUNCATE " <> issued_table) |> pog.execute(admin)
   let shared = case getenv("CHAOS_SHARED") {
     Ok(_) -> Some(rig.fresh_schema("chaos_shared"))
     Error(Nil) -> None
@@ -336,6 +338,13 @@ fn coordinate() -> Nil {
       let assert Ok(Nil) = postgres.install(admin, schema)
       #(contract.name_text(name), postgres.schema_name(schema))
     })
+  let assert Ok(_) =
+    pog.query(
+      "CREATE TABLE "
+      <> issued_table(schemas)
+      <> " (key text PRIMARY KEY, order_id text NOT NULL)",
+    )
+    |> pog.execute(admin)
   let #(port, proxy) = proxy_start(rig.port())
   say(
     "chaos seed "
@@ -404,8 +413,8 @@ fn coordinate() -> Nil {
   let quiet = wait_quiet(auditor, 0, monotonic_ms() + 180_000 + longest)
   say("quiet: " <> string.inspect(quiet))
   list.each(running, stop_copy)
-  audit(auditor, admin, sent)
-  drop(admin, schemas)
+  audit(auditor, admin, schemas, sent)
+  rig.finish()
 }
 
 fn insist_limit(s: app.App, customer: String, tries: Int) {
@@ -608,7 +617,7 @@ fn resting(s: app.App) -> Bool {
 
 // The audit.
 
-fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
+fn audit(s: app.App, admin, schemas, sent: List(Sent)) -> Nil {
   let keys = list.map(sent, fn(one) { one.id })
   // Each unknown, asked again first: resolves to one or the other. An open
   // that was never written is written now, with no copy running to relay
@@ -648,7 +657,7 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
   say("audit stepped: " <> int.to_string(stepped) <> " pieces of work")
   let scope =
     invariants.Scope(..app.scope(s), authorizations: fn() {
-      authorizations(admin)
+      authorizations(admin, issued_table(schemas))
     })
   let assert Ok(report) =
     system.reconcile(
@@ -723,16 +732,6 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
   })
 }
 
-fn drop(admin, schemas: List(#(String, String))) -> Nil {
-  list.each(list.unique(list.map(schemas, fn(one) { one.1 })), fn(schema) {
-    let _ =
-      pog.query("DROP SCHEMA " <> schema <> " CASCADE") |> pog.execute(admin)
-    Nil
-  })
-  let _ = pog.query("DROP TABLE " <> issued_table) |> pog.execute(admin)
-  say("dropped the run's schemas")
-}
-
 fn upto(n: Int) -> List(Int) {
   int.range(from: n, to: 0, with: [], run: list.prepend)
 }
@@ -781,6 +780,9 @@ fn atom(name: String) -> Atom
 fn system_ms() -> Int {
   os_time(atom("millisecond"))
 }
+
+@external(erlang, "postgres_test_ffi", "exit_with_parent")
+fn exit_with_parent() -> Nil
 
 @external(erlang, "postgres_test_ffi", "quiet_logger")
 fn quiet_logger() -> Nil

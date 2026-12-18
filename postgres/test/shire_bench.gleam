@@ -5,7 +5,8 @@
 //// kept as a document) on one partition and on 50, with a pool of 10,
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
 //// shire_bench` while the test database runs. With SHARED set, the desk
-//// and the clerk share one schema instead of one each.
+//// and the clerk share one schema instead of one each. It drops its
+//// schemas at the end; an interrupted run's are swept by the next run.
 
 import gleam/erlang/process
 import gleam/float
@@ -50,6 +51,7 @@ pub fn main() -> Nil {
       <> " turns/s",
     )
   })
+  rig.finish()
 }
 
 /// Round trips per turn, counted by a proxy in front of a pool of one:

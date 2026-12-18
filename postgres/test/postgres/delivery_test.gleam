@@ -27,7 +27,8 @@ pub fn a_line_whose_content_does_not_match_its_id_is_parked_test() {
   let assert Ok(_) =
     pog.query(
       "DO $$ DECLARE s text; BEGIN FOR s IN SELECT nspname FROM pg_namespace
-       WHERE nspname LIKE 't%\\_orders' LOOP EXECUTE format(
+       WHERE starts_with(nspname, '" <> rig.run_prefix() <> "')
+         AND nspname LIKE '%\\_orders' LOOP EXECUTE format(
        'UPDATE %I.shire_outbox SET body = %L WHERE partition = %L
         AND kind = ''ask'' AND addressee = ''numbers''', s, '" <> changed <> "', '" <> key <> "'); END LOOP; END $$",
     )
