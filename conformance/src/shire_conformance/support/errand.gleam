@@ -5,7 +5,9 @@
 //// partition per trip, asks an errand to start and waits a day for its
 //// answer: it rests with what the errand answered, or gives up. A tour,
 //// one partition per tour, asks several errands in one move and waits a
-//// day: it rests joined when the last of them answers.
+//// day: it rests joined when the last of them answers, or gives up with
+//// what came back; what it does with an answer after it gave up is its
+//// rule for late answers (`AfterGivingUp`).
 ////
 //// None names what it owes: an errand that starts waits, so whoever
 //// asked it is owed its answer until it rests.
@@ -231,7 +233,21 @@ pub type Tour {
   Out(out: List(String), back: List(#(String, Errand)))
   /// Every errand came back.
   Joined(back: List(#(String, Errand)))
-  Abandoned
+  /// Gave up with `out` still out, and what came back of the others.
+  Abandoned(out: List(String), back: List(#(String, Errand)))
+}
+
+/// What a tour that gave up does with an errand's answer that comes after.
+pub type AfterGivingUp {
+  /// Keeps its record as it was.
+  Ignores
+  /// Keeps resting, its record corrected: the errand came back.
+  Records
+  /// Waits again, a new day, for the errands still out; the last of them
+  /// rests it joined.
+  Resumes
+  /// Cannot take it: it is set aside for a person.
+  Refuses
 }
 
 pub type TourCommand {
@@ -284,8 +300,9 @@ fn tour_decide(
 }
 
 fn tour_react(
+  late: AfterGivingUp,
   state: Tour,
-  _at: Timestamp,
+  at: Timestamp,
   heard: TourHeard,
 ) -> Result(Next(Tour, TourTimer), String) {
   case state, heard {
@@ -294,8 +311,7 @@ fn tour_react(
       case list.contains(out, errand) {
         False -> Ok(Keep(state, []))
         True -> {
-          let out = list.filter(out, fn(one) { one != errand })
-          let back = list.append(back, [#(errand, errand_state)])
+          let #(out, back) = came_back(out, back, errand, errand_state)
           // The join: the last answer rests the run; any other keeps it
           // waiting on its deadline.
           case out {
@@ -304,9 +320,50 @@ fn tour_react(
           }
         }
       }
-    Out(..), Returned(..) -> Ok(Rest(Abandoned, []))
+    Out(out:, back:), Returned(..) -> Ok(Rest(Abandoned(out:, back:), []))
+    Abandoned(out:, back:),
+      Returned(errand:, came: contract.Answered(errand_state))
+    ->
+      case list.contains(out, errand) {
+        False -> Ok(Keep(state, []))
+        True -> {
+          let #(out, back) = came_back(out, back, errand, errand_state)
+          case late, out {
+            Ignores, _ -> Ok(Keep(state, []))
+            Records, _ -> Ok(Keep(Abandoned(out:, back:), []))
+            Resumes, [] -> Ok(Rest(Joined(back), []))
+            Resumes, _ ->
+              Ok(
+                Wait(
+                  Out(out:, back:),
+                  until: workflow.deadline(
+                    at: timestamp.add(at, duration.hours(24)),
+                    fires: Abandon,
+                  ),
+                  effects: [],
+                ),
+              )
+            Refuses, _ ->
+              Error("the tour gave up before " <> errand <> " came back")
+          }
+        }
+      }
     _, _ -> Ok(Keep(state, []))
   }
+}
+
+/// `errand` come back as `errand_state`: no longer out, and last of those
+/// back.
+fn came_back(
+  out: List(String),
+  back: List(#(String, Errand)),
+  errand: String,
+  errand_state: Errand,
+) -> #(List(String), List(#(String, Errand))) {
+  #(
+    list.filter(out, fn(one) { one != errand }),
+    list.append(back, [#(errand, errand_state)]),
+  )
 }
 
 fn tour_fire(
@@ -315,7 +372,7 @@ fn tour_fire(
   timer: TourTimer,
 ) -> Result(Next(Tour, TourTimer), String) {
   case state, timer {
-    Out(..), Abandon -> Ok(Rest(Abandoned, []))
+    Out(out:, back:), Abandon -> Ok(Rest(Abandoned(out:, back:), []))
     _, _ -> Ok(Keep(state, []))
   }
 }
@@ -324,9 +381,11 @@ pub fn tour_initial() -> fn(contract.Partition) -> Tour {
   fn(_) { Planned }
 }
 
-/// A tour's answer: where it stands.
+/// A tour's answer: where it stands. `late`: what it does with an answer
+/// that comes after it gave up.
 pub fn tour(
   storage: Storage(Tour, TourCommand, Tour),
+  late late: AfterGivingUp,
 ) -> workflow.Defined(Tour, TourCommand, TourTimer, Tour, Nil) {
   shire.state_machine(
     named: contract.name("tour"),
@@ -344,7 +403,9 @@ pub fn tour(
         Returned(asked.errand, came)
       }),
     ],
-    react: workflow.reacting(tour_react),
+    react: workflow.reacting(fn(state, at, heard) {
+      tour_react(late, state, at, heard)
+    }),
   )
   |> shire.timers(codec: codecs.term(), fire: workflow.reacting(tour_fire))
 }

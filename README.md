@@ -312,6 +312,15 @@ rests it. A parent that answers at rest too is answered to its own caller
 by that rest, so a caller of the parent is owed until every child has
 answered.
 
+A parent whose deadline fires before every child has answered moves by
+its timer's rule; if that rests it, its caller is answered then, once.
+The children are not stopped: each still owes the parent, and answers
+when it rests, by a command or its own deadline. The parent hears such a
+late answer by its rules: keeping its record, correcting it or waiting
+again never answers its caller twice, and an answer it cannot take
+(`Error`) is set aside for a person, which `system.reconcile` lists apart
+as parked.
+
 Here a job asks two tasks to start in one move, and answers how many
 finished once both have answered. This is `test/readme_compose.gleam`,
 run by `test/readme_test.gleam`; the conformance scenarios in

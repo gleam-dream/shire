@@ -6,7 +6,12 @@
 //// again by a late finish. A command answered now is answered in its turn
 //// while the run keeps waiting, its deadline untouched; the next rest
 //// settles what was owed before it, and never it. A tour asks several
-//// errands in one move and is answered when the last of them answers.
+//// errands in one move and is answered when the last of them answers, or
+//// when it gives up on its own deadline, once: its errands still answer
+//// it, and it hears each late answer by its rule, which ignores, records
+//// or waits again without answering twice, or sets the answer aside for a
+//// person. A give-up and a last answer due together end consistent
+//// either way round.
 
 import gleam/list
 import gleam/option.{None}
@@ -18,7 +23,7 @@ import shire/backend
 import shire/contract
 import shire/memory
 import shire/system.{type StateMachine, type System}
-import shire/work.{Fire}
+import shire/work.{Deliver, Fire}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
 import shire_conformance/support/attempt.{
@@ -26,10 +31,11 @@ import shire_conformance/support/attempt.{
   Expired, Guess, Pending, SignedIn, Start, Window,
 }
 import shire_conformance/support/errand.{
-  type Errand, type ErrandCommand, type ErrandRefusal, type ErrandTimer,
-  type Tour, type TourCommand, type TourTimer, type Trip, type TripCommand,
-  type TripRefusal, type TripTimer, Away, Back, Begin, Done, DoneLate, Finish,
-  Gather, Go, Joined, Lapsed, Out, Working,
+  type AfterGivingUp, type Errand, type ErrandCommand, type ErrandRefusal,
+  type ErrandTimer, type Tour, type TourCommand, type TourTimer, type Trip,
+  type TripCommand, type TripRefusal, type TripTimer, Abandoned, Away, Back,
+  Begin, Done, DoneLate, Finish, Gather, Go, Ignores, Joined, Lapsed, Out,
+  Records, Refuses, Resumes, Working,
 }
 import shire_conformance/support/flows.{type Seen, Seen}
 import shire_conformance/support/listing
@@ -48,6 +54,13 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(
       a_tour_asks_its_errands_in_one_move_and_rests_on_the_last_answer,
     ),
+    scenario.of(a_tour_that_gives_up_rests_with_what_came_back_and_answers_once),
+    scenario.of(the_errands_of_a_tour_that_gave_up_still_answer_and_rest),
+    scenario.of(a_tour_that_gave_up_records_a_late_answer_and_answers_no_more),
+    scenario.of(a_late_answer_wakes_a_tour_that_gave_up_and_answers_no_more),
+    scenario.of(a_late_answer_a_tour_that_gave_up_refuses_is_set_aside),
+    scenario.of(the_last_answer_before_the_give_up_joins_the_tour),
+    scenario.of(the_give_up_before_the_last_answer_abandons_the_tour),
     scenario.of(a_waiting_run_answers_a_command_now_and_keeps_its_deadline),
     scenario.of(a_rest_settles_what_was_owed_and_not_what_was_answered_now),
   ]
@@ -185,6 +198,8 @@ fn an_errand_waiting_owes_its_asker(rig: Rig) {
 
 type Tours {
   Tours(
+    rig: Rig,
+    backend: backend.Backend,
     system: System(Origin),
     clock: memory.Clock,
     errand: StateMachine(
@@ -199,25 +214,35 @@ type Tours {
   )
 }
 
-fn tours(rig: Rig) -> Tours {
+fn tours(rig: Rig, late: AfterGivingUp) -> Tours {
   let clock = memory.clock(at: timestamp.from_unix_seconds(1_000_000))
   let #(plan, errand_handle) =
     system.plan(origins: origin.codec())
     |> system.add(errand.errand(rig.storage(rig, errand.errand_initial())))
   let #(plan, tour_handle) =
-    system.add(plan, errand.tour(rig.storage(rig, errand.tour_initial())))
-  let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
+    system.add(
+      plan,
+      errand.tour(rig.storage(rig, errand.tour_initial()), late:),
+    )
+  let backend = rig.backend(rig, clock)
+  let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(errand_state_machine) = system.get(started, errand_handle)
   let assert Ok(tour_state_machine) = system.get(started, tour_handle)
-  Tours(started, clock, errand_state_machine, tour_state_machine)
+  Tours(rig, backend, started, clock, errand_state_machine, tour_state_machine)
 }
 
 fn gather(world: Tours) {
+  gather_on(world, ["e1", "e2", "e3"], 10)
+}
+
+/// The tour's one command, by the same id each time: the first starts the
+/// tour, and each again reads how it was answered.
+fn gather_on(world: Tours, errands: List(String), minutes: Int) {
   system.send(
     world.tour,
     contract.id("gather"),
     origin.a_test(),
-    Gather("g", ["e1", "e2", "e3"], 10),
+    Gather("g", errands, minutes),
   )
 }
 
@@ -236,7 +261,7 @@ fn tour_state(world: Tours) -> Tour {
 }
 
 fn a_tour_asks_its_errands_in_one_move_and_rests_on_the_last_answer(rig: Rig) {
-  let world = tours(rig)
+  let world = tours(rig, Ignores)
   // One move asks three errands, and the tour waits.
   assert gather(world) == Owed
   assert listing.settle(world.system) == 3
@@ -415,4 +440,285 @@ fn a_rest_settles_what_was_owed_and_not_what_was_answered_now(rig: Rig) {
     ])
   assert report.violations == []
   assert report.owed == []
+}
+
+// Giving up.
+
+/// Errands given two days, longer than the tour waits.
+const two_days = 2880
+
+/// A tour of three errands given two days, `e1` back done, and the tour's
+/// own day past: it gave up on `e2` and `e3`, and answered its caller.
+fn given_up(rig: Rig, late: AfterGivingUp) -> Tours {
+  let world = tours(rig, late)
+  assert gather_on(world, ["e1", "e2", "e3"], two_days) == Owed
+  assert listing.settle(world.system) == 3
+  assert finish(world, "e1") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  assert gather_on(world, ["e1", "e2", "e3"], two_days) == Owed
+  memory.advance(world.clock, by: duration.hours(24))
+  assert listing.settle(world.system) == 1
+  assert tour_seen(world) == Seen(gave_up(), [])
+  world
+}
+
+/// The tour's command of `given_up` again, by its id.
+fn gather_again(world: Tours) {
+  gather_on(world, ["e1", "e2", "e3"], two_days)
+}
+
+fn gave_up() -> Tour {
+  Abandoned(out: ["e2", "e3"], back: [#("e1", Done)])
+}
+
+fn tour_seen(world: Tours) -> Seen(Tour, TourTimer) {
+  let assert Ok(run) = flows.seen(world.tour, contract.partition("g"))
+  run
+}
+
+/// Who owes, by state machine and partition, and whether a run asked.
+fn owing(world: Tours) -> List(#(String, String, Bool)) {
+  let assert Ok(owed) = system.owed(world.system)
+  list.map(owed, fn(one) {
+    #(
+      contract.name_text(one.state_machine),
+      contract.partition_text(one.partition),
+      one.asked != None,
+    )
+  })
+  |> list.sort(fn(a, b) { string.compare(a.1, b.1) })
+}
+
+/// Every timer row of the errand `one`, none of them armed.
+fn errand_timers_spent(world: Tours, one: String) -> Bool {
+  let assert Ok(read) = system.read(world.errand, contract.partition(one))
+  let assert Ok(snapshot) =
+    rig.snapshot(
+      world.rig,
+      of: world.backend,
+      state_machine: contract.name("errand"),
+      partition: contract.partition(one),
+    )
+  read.armed == []
+  && snapshot.timers != []
+  && list.all(snapshot.timers, fn(row) { row.status != backend.Armed })
+}
+
+fn tours_clean(world: Tours) -> system.Report {
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(1), [
+      flows.owes_only_while_waiting(world.tour),
+      flows.owes_only_while_waiting(world.errand),
+    ])
+  assert report.violations == []
+  assert report.owed == []
+  report
+}
+
+fn a_tour_that_gives_up_rests_with_what_came_back_and_answers_once(rig: Rig) {
+  let world = given_up(rig, Ignores)
+  // The give-up rested the tour with what it had, and answered its caller
+  // then; the same id again reads that answer, and the tour owes nobody.
+  assert gather_again(world) == Applied(gave_up())
+  assert owing(world) == [#("errand", "e2", True), #("errand", "e3", True)]
+  // An answer the tour ignores leaves its record and its caller's answer.
+  assert finish(world, "e2") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  assert tour_seen(world) == Seen(gave_up(), [])
+  assert gather_again(world) == Applied(gave_up())
+  // Nothing fell through; only the errand still working owes.
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(1), [
+      flows.owes_only_while_waiting(world.tour),
+      flows.owes_only_while_waiting(world.errand),
+    ])
+  assert report.violations == []
+  assert report.parked == []
+  assert list.map(report.owed, fn(one) { one.partition })
+    == [contract.partition("e3")]
+}
+
+fn the_errands_of_a_tour_that_gave_up_still_answer_and_rest(rig: Rig) {
+  let world = given_up(rig, Ignores)
+  // Still working, each still owes the tour its answer.
+  list.each(["e2", "e3"], fn(one) {
+    let assert Ok(read) = system.read(world.errand, contract.partition(one))
+    assert read.state == Working
+  })
+  assert owing(world) == [#("errand", "e2", True), #("errand", "e3", True)]
+  // One rests by its command, the other by its own deadline: each answers
+  // the tour, which hears it, and nothing is owed after.
+  assert finish(world, "e2") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  assert owing(world) == [#("errand", "e3", True)]
+  memory.advance(world.clock, by: duration.hours(24))
+  assert listing.settle(world.system) == 2
+  let assert Ok(read) = system.read(world.errand, contract.partition("e3"))
+  assert read.state == Lapsed
+  assert owing(world) == []
+  assert list.all(["e1", "e2", "e3"], errand_timers_spent(world, _))
+  let report = tours_clean(world)
+  assert report.parked == []
+}
+
+fn a_tour_that_gave_up_records_a_late_answer_and_answers_no_more(rig: Rig) {
+  let world = given_up(rig, Records)
+  assert finish(world, "e2") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  // The tour corrects its record and stays at rest; its caller was
+  // answered at the give-up, and is not answered again.
+  let recorded = Abandoned(out: ["e3"], back: [#("e1", Done), #("e2", Done)])
+  assert tour_seen(world) == Seen(recorded, [])
+  assert gather_again(world) == Applied(gave_up())
+  memory.advance(world.clock, by: duration.hours(24))
+  assert listing.settle(world.system) == 2
+  assert tour_seen(world)
+    == Seen(
+      Abandoned(out: [], back: [#("e1", Done), #("e2", Done), #("e3", Lapsed)]),
+      [],
+    )
+  assert gather_again(world) == Applied(gave_up())
+  // A new command reads the record as it stands now.
+  assert system.send(
+      world.tour,
+      contract.id("again"),
+      origin.a_test(),
+      Gather("g", [], two_days),
+    )
+    == Applied(tour_seen(world).state)
+  let report = tours_clean(world)
+  assert report.parked == []
+}
+
+fn a_late_answer_wakes_a_tour_that_gave_up_and_answers_no_more(rig: Rig) {
+  let world = given_up(rig, Resumes)
+  // A late answer, an hour after the give-up, takes the tour back to a wait
+  // of a new day for the errand still out; it owes nobody for it.
+  memory.advance(world.clock, by: duration.hours(1))
+  assert finish(world, "e2") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  let woken = Out(out: ["e3"], back: [#("e1", Done), #("e2", Done)])
+  assert tour_seen(world)
+    == Seen(woken, [
+      system.Armed(
+        errand.Abandon,
+        timestamp.add(
+          timestamp.from_unix_seconds(1_000_000),
+          duration.hours(49),
+        ),
+      ),
+    ])
+  assert owing(world) == [#("errand", "e3", True)]
+  assert gather_again(world) == Applied(gave_up())
+  // The last errand lapses: the tour rests joined, and its caller keeps
+  // the one answer the give-up gave.
+  memory.advance(world.clock, by: duration.hours(23))
+  assert listing.settle(world.system) == 2
+  let joined = Joined([#("e1", Done), #("e2", Done), #("e3", Lapsed)])
+  assert tour_seen(world) == Seen(joined, [])
+  assert gather_again(world) == Applied(gave_up())
+  assert owing(world) == []
+  let report = tours_clean(world)
+  assert report.parked == []
+}
+
+fn a_late_answer_a_tour_that_gave_up_refuses_is_set_aside(rig: Rig) {
+  let world = given_up(rig, Refuses)
+  assert finish(world, "e2") == Applied(Done)
+  // The tour cannot take the answer: it is parked at the tour, for a
+  // person, and moves nothing.
+  let assert [Deliver(..) as late] = listing.pending(world.system)
+  assert listing.perform(world.system, late)
+    == system.Parked(work.SetAside("the tour gave up before e2 came back"))
+  assert tour_seen(world) == Seen(gave_up(), [])
+  assert gather_again(world) == Applied(gave_up())
+  // Reconciliation finds nothing fallen through: the answer is listed
+  // apart, parked, and only the errand still working owes.
+  let assert Ok(report) =
+    system.reconcile(world.system, duration.minutes(1), [])
+  assert report.violations == []
+  assert list.map(report.parked, fn(one) { one.work }) == [late]
+  assert list.map(report.owed, fn(one) { one.partition })
+    == [contract.partition("e3")]
+  // The other errand lapses on its own deadline; its answer, late too, is
+  // parked apart, and nobody is owed any more.
+  memory.advance(world.clock, by: duration.hours(24))
+  let assert [Fire(..) as lapse] = listing.pending(world.system)
+  assert listing.perform(world.system, lapse) == system.Settled
+  let assert [Deliver(..) as later] = listing.pending(world.system)
+  assert listing.perform(world.system, later)
+    == system.Parked(work.SetAside("the tour gave up before e3 came back"))
+  let report = tours_clean(world)
+  assert list.map(report.parked, fn(one) { one.work }) == [late, later]
+  // A person passes both over: nothing is left parked, and nothing owed.
+  list.each([late, later], fn(one) {
+    let assert Ok(Nil) =
+      system.skip(world.system, one, by: "ana", because: "the tour gave up")
+  })
+  assert listing.pending(world.system) == []
+  let report = tours_clean(world)
+  assert report.parked == []
+  assert list.map(report.skipped, fn(one) { one.work }) == [late, later]
+  assert tour_seen(world) == Seen(gave_up(), [])
+  assert list.all(["e1", "e2", "e3"], errand_timers_spent(world, _))
+}
+
+/// A tour of two errands given two days, `e1` back done; at the tour's own
+/// deadline, `e2` is finished: the give-up and the last answer are both
+/// pending.
+fn racing(rig: Rig) -> #(Tours, work.Work, work.Work) {
+  let world = tours(rig, Ignores)
+  assert gather_on(world, ["e1", "e2"], two_days) == Owed
+  assert listing.settle(world.system) == 2
+  assert finish(world, "e1") == Applied(Done)
+  assert listing.settle(world.system) == 1
+  memory.advance(world.clock, by: duration.hours(24))
+  assert finish(world, "e2") == Applied(Done)
+  let pending = listing.pending(world.system)
+  let assert [Deliver(..) as answer] =
+    list.filter(pending, fn(one) {
+      case one {
+        Deliver(..) -> True
+        _ -> False
+      }
+    })
+  let assert [Fire(..) as deadline] =
+    list.filter(pending, fn(one) {
+      case one {
+        Fire(..) -> True
+        _ -> False
+      }
+    })
+  assert list.length(pending) == 2
+  assert gather_on(world, ["e1", "e2"], two_days) == Owed
+  #(world, answer, deadline)
+}
+
+fn the_last_answer_before_the_give_up_joins_the_tour(rig: Rig) {
+  let #(world, answer, deadline) = racing(rig)
+  assert listing.perform(world.system, answer) == system.Settled
+  let joined = Joined([#("e1", Done), #("e2", Done)])
+  assert tour_seen(world) == Seen(joined, [])
+  // The join disarmed the deadline: it never fires.
+  assert listing.perform(world.system, deadline) == system.Stale
+  assert listing.pending(world.system) == []
+  assert tour_seen(world) == Seen(joined, [])
+  assert gather_on(world, ["e1", "e2"], two_days) == Applied(joined)
+  let report = tours_clean(world)
+  assert report.parked == []
+}
+
+fn the_give_up_before_the_last_answer_abandons_the_tour(rig: Rig) {
+  let #(world, answer, deadline) = racing(rig)
+  assert listing.perform(world.system, deadline) == system.Settled
+  let abandoned = Abandoned(out: ["e2"], back: [#("e1", Done)])
+  assert tour_seen(world) == Seen(abandoned, [])
+  // The answer comes after the give-up: the tour hears it, and its rule
+  // keeps the record and the caller's one answer as they were.
+  assert listing.perform(world.system, answer) == system.Settled
+  assert listing.pending(world.system) == []
+  assert tour_seen(world) == Seen(abandoned, [])
+  assert gather_on(world, ["e1", "e2"], two_days) == Applied(abandoned)
+  let report = tours_clean(world)
+  assert report.parked == []
 }

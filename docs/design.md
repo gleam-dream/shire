@@ -1081,7 +1081,12 @@ shire.state_machine(
   answers. Fan-out is several asks in one move; the join is the parent's
   rules: each answer but the last keeps the run waiting, and the last
   rests it, which answers the parent's own caller if it answers at rest.
-  There is no join primitive.
+  There is no join primitive. A parent whose deadline fires first moves
+  by its timer's rule, and a rest then answers its caller once; its
+  children are not stopped, and each answers it when it rests. The parent
+  hears such a late answer by its rules: keeping, correcting or waiting
+  again never answers its caller twice, and one it cannot take is set
+  aside for a person, parked, as `reconcile` lists it.
 
 ## 7. Backends and testing
 

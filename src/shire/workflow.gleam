@@ -91,6 +91,14 @@
 //// the partition that asked. Fan-out is several asks in one move; the
 //// join is the parent's rules keeping the run waiting (`Keep`) until the
 //// last answer arrives, and resting it then.
+////
+//// A parent whose deadline fires before every child answered moves by its
+//// timer's rule; if that rests it, its caller is answered then, once. The
+//// children are not stopped: each still owes the parent, and answers when
+//// it rests, by a command or its own deadline. The parent hears such a
+//// late answer by its rules: keeping, correcting or waiting again never
+//// answers its caller twice, and an answer it cannot take is set aside
+//// for a person, listed apart as parked by `system.reconcile`.
 
 import gleam/dict.{type Dict}
 import gleam/list
