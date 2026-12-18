@@ -20,9 +20,10 @@
 //// - the rules crashing once inside a turn, in `decide`, `fire` or
 ////   `react`. A crashed command writes nothing, and sent again under its id
 ////   it applies as if first sent. A crashed firing or delivery does not
-////   settle: it is held back until the clock next moves (the system's
-////   pauses are shorter than a minute and it never parks), then offered
-////   again, and the deadline fires, or the fact is heard, exactly once.
+////   settle: it is held back until the clock passes the minute it crashed
+////   in (the system's pauses are shorter than a minute, and `check` never
+////   parks), then offered again, and the deadline fires, or the fact is
+////   heard, exactly once.
 //// - work performed twice: a firing or a delivery that settled, or a
 ////   firing whose deadline was declared again at another instant or
 ////   dropped, performed again from its old value, by this system or the
@@ -32,13 +33,44 @@
 //// - a restart: the plan started afresh on the same backend, and the
 ////   steps after it run through the new system. Everything committed
 ////   carries over; the work the system before it claimed is offered again
-////   once its claim lapses, when the clock next moves.
+////   once its claim lapses, when the clock passes the minute it was
+////   claimed.
+//// - the clock set back a few minutes, as on a host whose clock is
+////   corrected, or a copy started on a host with an earlier clock. Every
+////   instant the library compares is read on the backend's clock: a
+////   deadline is due, a pause over and a claim lapsed when that clock
+////   reaches their instant, whatever it did before. So while the clock is
+////   back nothing fires that is not due by it, and a firing performed by a
+////   driver that saw it due before is `Stale`; nothing fired fires again;
+////   once the clock reaches a deadline again it fires, once. A pause or a
+////   claim taken before the step lasts until the clock passes its end
+////   again: one lease by the clock, but longer than a lease by as much as
+////   the clock went back.
+////
+//// `check_parking` runs the same steps on a system that parks work after
+//// two crashes, with a person's retry and skip among the steps; there,
+//// rules that crashed on a firing or a delivery crash again on every try
+//// of it until a person retries it. A firing or a delivery whose rules
+//// crash twice since it was armed, heard or retried is parked: it is
+//// listed parked, in the order parked; it is not offered; performed by a
+//// driver that holds it, it is `Stale`. A retry offers it again at once,
+//// and it fires, or is heard, once. A skip spends a firing without its
+//// rules (the state stays where it was), or passes a fact unheard. Two
+//// behaviours are pinned as the library has them today, so that changing
+//// either is a conscious choice: a skip of the run's last armed deadline
+//// leaves the answers it owes owed with nothing armed, until its next
+//// move, and the reconciliation lists each owed, by the run's partition
+//// and its id, and finds no violation; and a retry of a parked firing
+//// whose deadline was dropped or declared at another instant since answers
+//// `Ok` and leaves it parked, until a person skips it.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/order
+import gleam/result
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
@@ -46,7 +78,9 @@ import shire.{type Answer, Applied, Crashed, NotWritten, Owed, Refused}
 import shire/backend.{type Backend}
 import shire/contract.{type Codec, Codec, DecodeError}
 import shire/memory
-import shire/system.{type StateMachine, type System, Retrying, Settled, Stale}
+import shire/system.{
+  type StateMachine, type System, Parked, Retrying, Settled, Stale,
+}
 import shire/work.{type Work, Deliver, Fire}
 import shire/workflow.{
   type Answering, type Next, AnswerAtRest, AnswerNow, Keep, Rest, Wait,
@@ -244,6 +278,7 @@ type World {
     backend: Backend,
     clock: memory.Clock,
     switch: Switch,
+    mode: Mode,
     system: System(Origin),
     /// The systems started before this one on the same backend, the
     /// latest first.
@@ -253,9 +288,18 @@ type World {
   )
 }
 
-fn world(rig: Rig) -> World {
+/// Whether work that keeps failing is parked for a person.
+type Mode {
+  /// Never parked: tried until it settles.
+  Unparked
+  /// Parked after two crashes, among a person's retries and skips; rules
+  /// that crashed on a piece of work crash on it until it is retried.
+  Parking
+}
+
+fn world(rig: Rig, mode: Mode) -> World {
   let clock = memory.clock(at: minute(0))
-  started(rig, rig.backend(rig, clock), clock, switch(), [])
+  started(rig, rig.backend(rig, clock), clock, switch(), mode, [])
 }
 
 /// The plan started on `backend`, its rules consulting `switch`.
@@ -264,6 +308,7 @@ fn started(
   backend: Backend,
   clock: memory.Clock,
   switch: Switch,
+  mode: Mode,
   former: List(System(Origin)),
 ) -> World {
   let run =
@@ -323,31 +368,107 @@ fn started(
     system.plan(origins: origin.codec()) |> system.add(run)
   let #(plan, bell_handle) = system.add(plan, bell)
   let assert Ok(started) =
-    system.start_with(plan, on: backend, options: options())
+    system.start_with(plan, on: backend, options: options(mode))
   let assert Ok(run) = system.get(started, run_handle)
   let assert Ok(bell) = system.get(started, bell_handle)
-  World(rig:, backend:, clock:, switch:, system: started, former:, run:, bell:)
+  World(
+    rig:,
+    backend:,
+    clock:,
+    switch:,
+    mode:,
+    system: started,
+    former:,
+    run:,
+    bell:,
+  )
 }
 
-/// Work that does not settle is tried again within half a minute, and is
-/// never parked: a crashed firing or delivery waits until the clock next
-/// moves, as the model has it.
-fn options() -> system.Options {
+/// Work that does not settle is tried again within half a minute, so a
+/// crashed firing or delivery waits until the clock passes the minute it
+/// crashed in, as the model has it; it is parked after `attempts` crashes.
+fn options(mode: Mode) -> system.Options {
   system.Options(
     ..system.defaults(),
-    max_attempts: 1_000_000,
+    max_attempts: attempts(mode),
     longest_pause: duration.seconds(30),
   )
+}
+
+/// Whether the rules of work so standing crash on its next try whatever
+/// the step: once they crashed, until a person retries it, when parking.
+fn keeps_crashing(mode: Mode, offer: Offer) -> Bool {
+  mode == Parking && offer.crashes > 0
+}
+
+/// How many crashes park a piece of work.
+fn attempts(mode: Mode) -> Int {
+  case mode {
+    Unparked -> 1_000_000
+    Parking -> 2
+  }
 }
 
 // The model.
 
 /// A deadline as the model keeps it: its minute; whether it is armed or
-/// fired; which arming of its timer it is; and whether its firing is held
-/// back until the clock next moves, by a crash or a claim of a system
-/// started before.
+/// fired; which arming of its timer it is; and how its firing stands to be
+/// offered.
 type Kept {
-  Kept(at: Int, armed: Bool, instance: Int, held: Bool)
+  Kept(at: Int, armed: Bool, instance: Int, offer: Offer)
+}
+
+/// How a piece of work stands to be offered, by the clock in minutes: held
+/// back while the clock is at or before the minute `held` (a pause after a
+/// crash, or the claim of a system started before, each over within a
+/// minute of when it began); claimed by the system now running at the
+/// minute `claim`; how many times its rules crashed since it was armed,
+/// heard or retried; and whether it is parked.
+type Offer {
+  Offer(held: Option(Int), claim: Option(Int), crashes: Int, parked: Bool)
+}
+
+const fresh = Offer(held: None, claim: None, crashes: 0, parked: False)
+
+/// Whether work so standing is not offered at `now`: parked, or held back.
+fn withheld(offer: Offer, now: Int) -> Bool {
+  offer.parked
+  || case offer.held {
+    Some(until) -> now <= until
+    None -> False
+  }
+}
+
+/// Work so standing, offered at `now` to the system running: claimed then,
+/// unless its own claim still runs, as a claim is never extended. The
+/// claim takes the place of what held it back before, the end of a pause
+/// or of another's claim, even once the clock goes back before that end.
+fn claimed(offer: Offer, now: Int) -> Offer {
+  case offer.claim {
+    Some(at) if now <= at -> Offer(..offer, held: None)
+    _ -> Offer(..offer, held: None, claim: Some(now))
+  }
+}
+
+/// Work so standing once the system that claimed it is replaced: held back
+/// until its claim lapses.
+fn lapsing(offer: Offer) -> Offer {
+  let held = case offer.held, offer.claim {
+    Some(held), Some(claim) -> Some(int.max(held, claim))
+    None, claim -> claim
+    held, None -> held
+  }
+  Offer(..offer, held:, claim: None)
+}
+
+/// Work so standing after its rules crashed at `now`: paused until the
+/// clock passes `now`, or parked at the crash that makes `attempts`.
+fn after_crash(offer: Offer, now: Int, attempts: Int) -> Offer {
+  let crashes = offer.crashes + 1
+  case crashes >= attempts {
+    True -> Offer(held: None, claim: None, crashes:, parked: True)
+    False -> Offer(held: Some(now), claim: None, crashes:, parked: False)
+  }
 }
 
 /// What a command sent under an id came to.
@@ -373,8 +494,14 @@ type Model {
     armings: Int,
     /// The facts rung and not yet heard.
     unheard: Int,
-    /// Whether their delivery is held back until the clock next moves.
-    deaf: Bool,
+    /// How the delivery of the first of them stands to be offered.
+    hearing: Offer,
+    /// Each firing parked, its wait and the arming of its deadline, in the
+    /// order parked.
+    parked: List(#(Int, Int)),
+    /// Whether a person's skip of the last deadline armed left answers
+    /// owed with nothing armed, until the run next moves.
+    stranded: Bool,
     /// Each command sent, by its id, and what it came to.
     sent: Dict(String, #(Command, Record)),
     /// The ids sent, in the order first sent.
@@ -390,7 +517,9 @@ fn start() -> Model {
     now: 0,
     armings: 0,
     unheard: 0,
-    deaf: False,
+    hearing: fresh,
+    parked: [],
+    stranded: False,
     sent: dict.new(),
     ids: [],
   )
@@ -420,7 +549,7 @@ fn moved(
               armings + 1,
               #(
                 wait,
-                Kept(at:, armed: True, instance: armings + 1, held: False),
+                Kept(at:, armed: True, instance: armings + 1, offer: fresh),
               ),
             )
           }
@@ -442,14 +571,16 @@ fn armed_in(model: Model) -> List(#(Int, Int)) {
   |> list.sort(compare)
 }
 
-/// The deadlines due and not held back: those offered to fire.
+/// The deadlines due and not held back or parked: those offered to fire.
 fn due_in(model: Model) -> List(#(Int, Int)) {
   dict.to_list(model.deadlines)
-  |> list.filter(fn(one) {
-    { one.1 }.armed && { one.1 }.at <= model.now && !{ one.1 }.held
-  })
+  |> list.filter(fn(one) { offered_at(one.1, model.now) })
   |> list.map(fn(one) { #(one.0, { one.1 }.at) })
   |> list.sort(compare)
+}
+
+fn offered_at(kept: Kept, now: Int) -> Bool {
+  kept.armed && kept.at <= now && !withheld(kept.offer, now)
 }
 
 fn compare(a: #(Int, Int), b: #(Int, Int)) {
@@ -461,7 +592,8 @@ fn compare(a: #(Int, Int), b: #(Int, Int)) {
 /// it rests in.
 fn after(model: Model, next: Next(State, Timer)) -> Model {
   let #(deadlines, armings) = moved(model.deadlines, model.armings, next)
-  let model = Model(..model, state: next.state, deadlines:, armings:)
+  let model =
+    Model(..model, state: next.state, deadlines:, armings:, stranded: False)
   case armed_in(model) {
     [] -> {
       let sent =
@@ -500,10 +632,47 @@ type Input {
   Replay(index: Int)
   /// Start the plan again on the same backend.
   Restart
+  /// Set the clock back this many minutes.
+  Back(minutes: Int)
+  /// A person retries the work parked at this index, if any is.
+  Retry(index: Int)
+  /// A person skips the work parked at this index, if any is.
+  Skip(index: Int)
 }
 
-fn generate(random: Random, now: Int) -> #(Input, Random) {
-  let #(kind, random) = next(random, 19)
+fn generate(random: Random, model: Model, mode: Mode) -> #(Input, Random) {
+  let aside = model.parked != [] || model.hearing.parked
+  let retrying =
+    list.any(dict.values(model.deadlines), fn(kept) {
+      kept.armed && keeps_crashing(mode, kept.offer) && !kept.offer.parked
+    })
+  case mode {
+    Unparked -> generated(random, model.now)
+    Parking -> {
+      // When parking, a person acts on parked work soon, and the clock
+      // soon moves on to the next try of a firing that keeps crashing.
+      let #(soon, random) = next(random, 4)
+      case soon, aside, retrying {
+        0, True, _ -> by_a_person(random)
+        1, _, True -> #(Advance(1), random)
+        _, _, _ -> generated(random, model.now)
+      }
+    }
+  }
+}
+
+/// A person's retry or skip of the work parked at a random index.
+fn by_a_person(random: Random) -> #(Input, Random) {
+  let #(skips, random) = next(random, 2)
+  let #(index, random) = next(random, 1000)
+  case skips {
+    0 -> #(Retry(index), random)
+    _ -> #(Skip(index), random)
+  }
+}
+
+fn generated(random: Random, now: Int) -> #(Input, Random) {
+  let #(kind, random) = next(random, 20)
   case kind {
     13 | 14 -> {
       let #(index, random) = next(random, 1000)
@@ -529,7 +698,19 @@ fn generate(random: Random, now: Int) -> #(Input, Random) {
       #(Replay(index), random)
     }
     18 -> #(Restart, random)
+    19 -> rarer(random)
     _ -> ordinary(random, kind, now)
+  }
+}
+
+/// A rarer step: the clock set back one to three minutes, or moved on one
+/// or two, so that it passes again what it went back over.
+fn rarer(random: Random) -> #(Input, Random) {
+  let #(back, random) = next(random, 3)
+  let #(by, random) = next(random, 3)
+  case back {
+    0 -> #(Back(by + 1), random)
+    _ -> #(Advance(by % 2 + 1), random)
   }
 }
 
@@ -572,7 +753,17 @@ type Trail {
 
 /// One seed's run: `length` random steps, each checked against the model.
 pub fn check(rig: Rig, seed: Int) -> Nil {
-  step(world(rig), Random(seed), seed, 0, start(), Trail(dict.new(), []))
+  checked(rig, seed, Unparked)
+}
+
+/// One seed's run on a system that parks work after two crashes, among a
+/// person's retries and skips.
+pub fn check_parking(rig: Rig, seed: Int) -> Nil {
+  checked(rig, seed, Parking)
+}
+
+fn checked(rig: Rig, seed: Int, mode: Mode) -> Nil {
+  step(world(rig, mode), Random(seed), seed, 0, start(), Trail(dict.new(), []))
 }
 
 fn step(
@@ -586,10 +777,14 @@ fn step(
   case n >= length {
     True -> Nil
     False -> {
-      let #(input, random) = generate(random, model.now)
+      let #(input, random) = generate(random, model, world.mode)
       let where = fn(what) {
         "seed "
         <> int.to_string(seed)
+        <> case world.mode {
+          Unparked -> ""
+          Parking -> " (parking)"
+        }
         <> ", step "
         <> int.to_string(n)
         <> ", "
@@ -635,9 +830,20 @@ fn step(
           let #(world, model) = restarted(world, model)
           #(world, model, trail)
         }
+        Back(minutes) -> #(world, advanced(world, model, 0 - minutes), trail)
+        Retry(index) -> #(
+          world,
+          retried(world, model, index, trail, where),
+          trail,
+        )
+        Skip(index) -> #(
+          world,
+          passed_over(world, model, index, trail, where),
+          trail,
+        )
       }
       set(world.switch, 0)
-      let trail = agrees(world, model, trail, where)
+      let #(model, trail) = agrees(world, model, trail, where)
       step(world, random, seed, n + 1, model, trail)
     }
   }
@@ -762,24 +968,45 @@ fn fired(world: World, model: Model, index: Int, crash: Bool, where) -> Model {
   case due {
     [] -> model
     _ -> {
-      let #(#(wait, _), _) = pick(Random(index + 7), due)
+      // When parking, a deadline whose rules crashed is tried first.
+      let crashed =
+        list.filter(due, fn(one) {
+          case dict.get(model.deadlines, one.0) {
+            Ok(kept) -> keeps_crashing(world.mode, kept.offer)
+            Error(Nil) -> False
+          }
+        })
+      let #(#(wait, _), _) = case crashed {
+        [] -> pick(Random(index + 7), due)
+        _ -> pick(Random(index + 7), crashed)
+      }
       let assert Ok(work) = list.key_find(offered, wait)
       let assert Ok(kept) = dict.get(model.deadlines, wait)
-      case crash {
+      case crash || keeps_crashing(world.mode, kept.offer) {
         True -> {
           set(world.switch, firing)
           let done = listing.perform(world.system, work)
           assert tripped(world.switch) as where("the rules did not run")
-          let assert Retrying(..) = done
-            as where("a crashed firing came to " <> string.inspect(done))
-          Model(
-            ..model,
-            deadlines: dict.insert(
-              model.deadlines,
-              wait,
-              Kept(..kept, held: True),
-            ),
-          )
+          let offer = after_crash(kept.offer, model.now, attempts(world.mode))
+          let model =
+            Model(
+              ..model,
+              deadlines: dict.insert(
+                model.deadlines,
+                wait,
+                Kept(..kept, offer:),
+              ),
+            )
+          case offer.parked, done {
+            True, Parked(..) ->
+              Model(
+                ..model,
+                parked: list.append(model.parked, [#(wait, kept.instance)]),
+              )
+            False, Retrying(..) -> model
+            _, _ ->
+              panic as where("a crashed firing came to " <> string.inspect(done))
+          }
         }
         False -> {
           assert listing.perform(world.system, work) == Settled
@@ -818,8 +1045,9 @@ fn rang(
     )
     == Applied(Nil)
   let model = Model(..model, unheard: model.unheard + 1)
-  case model.deaf, crash {
-    // Held back: nothing is offered until the clock moves.
+  let crash = crash || keeps_crashing(world.mode, model.hearing)
+  case withheld(model.hearing, model.now), crash {
+    // Held back or parked: nothing is offered.
     True, _ -> #(model, trail)
     False, True -> {
       set(world.switch, hearing)
@@ -828,9 +1056,13 @@ fn rang(
         as where("offered " <> string.inspect(deliveries))
       let done = listing.perform(world.system, work)
       assert tripped(world.switch) as where("the rules did not run")
-      let assert Retrying(..) = done
-        as where("a crashed delivery came to " <> string.inspect(done))
-      #(Model(..model, deaf: True), trail)
+      let hearing = after_crash(model.hearing, model.now, attempts(world.mode))
+      case hearing.parked, done {
+        True, Parked(..) | False, Retrying(..) -> Nil
+        _, _ ->
+          panic as where("a crashed delivery came to " <> string.inspect(done))
+      }
+      #(Model(..model, hearing:), trail)
     }
     False, False -> heard(world, model, trail, where)
   }
@@ -848,7 +1080,8 @@ fn heard(world: World, model: Model, trail: Trail, where) -> #(Model, Trail) {
       assert listing.perform(world.system, work) == Settled
         as where("a delivery did not settle")
       let assert Ok(next) = react(model.state, minute(model.now), Nil)
-      let model = after(Model(..model, unheard: model.unheard - 1), next)
+      let model =
+        after(Model(..model, unheard: model.unheard - 1, hearing: fresh), next)
       heard(
         world,
         model,
@@ -859,25 +1092,17 @@ fn heard(world: World, model: Model, trail: Trail, where) -> #(Model, Trail) {
   }
 }
 
-/// The clock moves on; once it moved, nothing is held back.
+/// The clock moves on, or back: what is held back stays held until the
+/// clock passes the minute it is held to.
 fn advanced(world: World, model: Model, minutes: Int) -> Model {
   memory.set(world.clock, to: minute(model.now + minutes))
-  let model = Model(..model, now: model.now + minutes)
-  case minutes > 0 {
-    True ->
-      Model(
-        ..model,
-        deadlines: dict.map_values(model.deadlines, fn(_, kept) {
-          Kept(..kept, held: False)
-        }),
-        deaf: False,
-      )
-    False -> model
-  }
+  Model(..model, now: model.now + minutes)
 }
 
-/// Work spent performed again: a firing that fired, or whose deadline was
-/// declared at another instant or dropped, or a delivery that settled.
+/// Work not to be performed now, performed: a firing that fired, or whose
+/// deadline was declared at another instant or dropped; a firing parked,
+/// or not due by the clock, as it is once the clock went back; or a
+/// delivery that settled.
 fn replayed(
   world: World,
   model: Model,
@@ -890,7 +1115,12 @@ fn replayed(
     |> list.filter_map(fn(one) {
       let #(work, #(wait, instance)) = one
       case dict.get(model.deadlines, wait) {
-        Ok(kept) if kept.instance == instance && kept.armed -> Error(Nil)
+        Ok(kept)
+          if kept.instance == instance
+          && kept.armed
+          && !kept.offer.parked
+          && kept.at <= model.now
+        -> Error(Nil)
         _ -> Ok(work)
       }
     })
@@ -918,27 +1148,147 @@ fn replayed(
 }
 
 /// The plan started again on the same backend. What the system before it
-/// last offered, it claimed: held back until the clock moves.
+/// claimed is held back until its claim lapses.
 fn restarted(world: World, model: Model) -> #(World, Model) {
   let world =
-    started(world.rig, world.backend, world.clock, world.switch, [
+    started(world.rig, world.backend, world.clock, world.switch, world.mode, [
       world.system,
       ..world.former
     ])
-  let claimed = list.map(due_in(model), fn(one) { one.0 })
   let deadlines =
-    dict.map_values(model.deadlines, fn(wait, kept) {
-      case list.contains(claimed, wait) {
-        True -> Kept(..kept, held: True)
-        False -> kept
-      }
+    dict.map_values(model.deadlines, fn(_, kept) {
+      Kept(..kept, offer: lapsing(kept.offer))
     })
-  #(world, Model(..model, deadlines:, deaf: model.deaf || model.unheard > 0))
+  #(world, Model(..model, deadlines:, hearing: lapsing(model.hearing)))
 }
 
-/// The backend agrees with the model. And the trail, with the firings
-/// offered now.
-fn agrees(world: World, model: Model, trail: Trail, where) -> Trail {
+/// The work parked at `index` of those listed, if any is.
+fn parked_at(world: World, index: Int) -> Result(Work, Nil) {
+  case listing.parked(world.system) {
+    [] -> Error(Nil)
+    parked ->
+      list.drop(parked, index % list.length(parked))
+      |> list.first
+      |> result.map(fn(one) { one.work })
+  }
+}
+
+/// A person's retry of parked work: offered again at once, its crashes
+/// counted afresh.
+fn retried(
+  world: World,
+  model: Model,
+  index: Int,
+  trail: Trail,
+  where,
+) -> Model {
+  case parked_at(world, index) {
+    Error(Nil) -> model
+    Ok(work) -> {
+      assert system.retry(world.system, work) == Ok(Nil)
+        as where("not retried: " <> string.inspect(work))
+      case work {
+        Fire(_) -> {
+          let assert Ok(#(wait, instance)) = dict.get(trail.firings, work)
+          case dict.get(model.deadlines, wait) {
+            Ok(kept) if kept.instance == instance && kept.armed ->
+              Model(
+                ..model,
+                parked: list.filter(model.parked, fn(one) { one.1 != instance }),
+                deadlines: dict.insert(
+                  model.deadlines,
+                  wait,
+                  Kept(..kept, offer: fresh),
+                ),
+              )
+            // As the library is today, not as it should be: the deadline
+            // parked was dropped or declared at another instant since, and
+            // the retry answers `Ok` and leaves it parked, listed until a
+            // person skips it, as a track is written only while its work
+            // waits at its timer.
+            _ -> model
+          }
+        }
+        _ -> Model(..model, hearing: fresh)
+      }
+    }
+  }
+}
+
+/// A person's skip of parked work: a firing spent, its rules never run, or
+/// a fact passed over unheard.
+fn passed_over(
+  world: World,
+  model: Model,
+  index: Int,
+  trail: Trail,
+  where,
+) -> Model {
+  case parked_at(world, index) {
+    Error(Nil) -> model
+    Ok(work) -> {
+      assert system.skip(world.system, work, by: "a person", because: "crashes")
+        == Ok(Nil)
+        as where("not skipped: " <> string.inspect(work))
+      case work {
+        Fire(_) -> {
+          let assert Ok(#(wait, instance)) = dict.get(trail.firings, work)
+          let model =
+            Model(
+              ..model,
+              parked: list.filter(model.parked, fn(one) { one.1 != instance }),
+            )
+          case dict.get(model.deadlines, wait) {
+            Ok(kept) if kept.instance == instance && kept.armed -> {
+              let model =
+                Model(
+                  ..model,
+                  deadlines: dict.insert(
+                    model.deadlines,
+                    wait,
+                    Kept(..kept, armed: False, offer: fresh),
+                  ),
+                )
+              case armed_in(model), model.owed {
+                [], [_, ..] ->
+                  reported(world, Model(..model, stranded: True), work, where)
+                _, _ -> model
+              }
+            }
+            _ -> model
+          }
+        }
+        _ -> Model(..model, unheard: model.unheard - 1, hearing: fresh)
+      }
+    }
+  }
+}
+
+/// What the reconciliation says once a skip of the run's last deadline
+/// left answers owed with nothing armed: no violation; the skip, by whom;
+/// and each answer owed, by the run's partition, under its id, to a direct
+/// caller, in the order owed: what a person needs to move the run on.
+fn reported(world: World, model: Model, work: Work, where) -> Model {
+  let assert Ok(report) = system.reconcile(world.system, duration.hours(24), [])
+  assert report.violations == []
+    as where("violations: " <> string.inspect(report.violations))
+  assert list.map(report.owed, fn(one) {
+      #(one.state_machine, one.partition, one.id, one.asked)
+    })
+    == list.map(model.owed, fn(id) {
+      #(contract.name("run"), contract.partition("p"), contract.id(id), None)
+    })
+    as where("reported owed: " <> string.inspect(report.owed))
+  assert list.any(report.skipped, fn(one) {
+    one.work == work && one.by == "a person"
+  })
+    as where("the skip not reported: " <> string.inspect(report.skipped))
+  model
+}
+
+/// The backend agrees with the model. And the model, with the work offered
+/// now claimed; and the trail, with the firings offered now.
+fn agrees(world: World, model: Model, trail: Trail, where) -> #(Model, Trail) {
   let assert Ok(read) = system.read(world.run, contract.partition("p"))
   let armed =
     list.map(read.armed, fn(one) { #(one.timer.wait, minute_of(one.due)) })
@@ -956,24 +1306,66 @@ fn agrees(world: World, model: Model, trail: Trail, where) -> Trail {
   let owed = list.map(read.owed, fn(one) { one.id })
   assert owed == list.map(model.owed, contract.id)
     as where("owes " <> string.inspect(owed))
-  assert armed != [] || owed == [] as where("owes at rest")
+  // Only a person's skip of the last deadline leaves answers owed with
+  // nothing armed (exactly those owed before it), until the next move.
+  assert armed != [] || owed == [] || model.stranded as where("owes at rest")
   // Offered to fire: exactly what is due by the model and not held back.
   let #(firings, deliveries) = offered(world)
   assert list.map(firings, fn(one) { one.0 }) |> list.sort(int.compare)
     == list.map(due_in(model), fn(one) { one.0 })
     as where("offered other than due: " <> string.inspect(firings))
-  // A delivery offered exactly when a fact is unheard and not held back.
-  let hearing = case model.unheard > 0 && !model.deaf {
-    True -> 1
-    False -> 0
-  }
-  assert list.length(deliveries) == hearing
+  // A delivery offered exactly when a fact is unheard and its delivery not
+  // held back or parked.
+  let hearing = model.unheard > 0 && !withheld(model.hearing, model.now)
+  assert list.length(deliveries)
+    == case hearing {
+      True -> 1
+      False -> 0
+    }
     as where("deliveries offered: " <> string.inspect(deliveries))
-  Trail(
-    ..trail,
-    firings: list.fold(firings, trail.firings, fn(seen, one) {
-      let assert Ok(kept) = dict.get(model.deadlines, one.0)
-      dict.insert(seen, one.1, #(one.0, kept.instance))
-    }),
+  // Parked: exactly the firings and the delivery the model parked, the
+  // firings in the order parked.
+  let #(fires, lines) =
+    listing.parked(world.system)
+    |> list.partition(fn(one) {
+      case one.work {
+        Fire(_) -> True
+        _ -> False
+      }
+    })
+  let parked =
+    list.map(fires, fn(one) {
+      dict.get(trail.firings, one.work) |> result.unwrap(#(-1, -1))
+    })
+  assert parked == model.parked as where("parked " <> string.inspect(fires))
+  assert list.length(lines)
+    == case model.hearing.parked {
+      True -> 1
+      False -> 0
+    }
+    as where("parked " <> string.inspect(lines))
+  let model =
+    Model(
+      ..model,
+      deadlines: dict.map_values(model.deadlines, fn(_, kept) {
+        case offered_at(kept, model.now) {
+          True -> Kept(..kept, offer: claimed(kept.offer, model.now))
+          False -> kept
+        }
+      }),
+      hearing: case hearing {
+        True -> claimed(model.hearing, model.now)
+        False -> model.hearing
+      },
+    )
+  #(
+    model,
+    Trail(
+      ..trail,
+      firings: list.fold(firings, trail.firings, fn(seen, one) {
+        let assert Ok(kept) = dict.get(model.deadlines, one.0)
+        dict.insert(seen, one.1, #(one.0, kept.instance))
+      }),
+    ),
   )
 }
