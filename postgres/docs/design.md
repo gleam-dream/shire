@@ -86,6 +86,14 @@ makes safe to read) and the timer changes are written, and the transaction
 commits.
 
 - "Busy" is exact: the lock timeout is set inside the lock statement.
+- The lock writes the partition's row only when it creates it: a new
+  partition's row is inserted, and its creator holds it until it commits;
+  an existing row is locked (`FOR NO KEY UPDATE`, the strength the commit's
+  own update takes), not written. The commit then writes the row once: its
+  count of turns and of lines. A turn that waited on a row another turn
+  created after the lock statement began cannot see it in that statement;
+  it locks it in a second one, a round trip only that race costs. A first
+  turn that rolls back leaves no row.
 - An overrun after the lock is bounded by the pool's own checkout limit;
   there is no watchdog process. The lock budget stays below that limit.
 - Whether the commit was sent decides the answer: any failure before it is

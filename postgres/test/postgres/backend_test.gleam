@@ -313,6 +313,211 @@ pub fn a_lock_held_past_the_budget_answers_busy_and_writes_nothing_test() {
   assert reads.state(tabs, t1()) == Ok(Tab(open: True, total: 5))
 }
 
+/// A counter of the row versions written to the schema's
+/// `shire_partitions` and committed: a trigger adds one for each row
+/// inserted or updated.
+fn counting_versions(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+) -> fn() -> Int {
+  let s = "\"" <> postgres.schema_name(schema) <> "\""
+  list.each(
+    [
+      "CREATE TABLE " <> s <> ".versions (n bigint NOT NULL)",
+      "INSERT INTO " <> s <> ".versions VALUES (0)",
+      "CREATE FUNCTION "
+        <> s
+        <> ".count_version() RETURNS trigger LANGUAGE plpgsql AS
+$$BEGIN UPDATE "
+        <> s
+        <> ".versions SET n = n + 1; RETURN NULL; END$$",
+      "CREATE TRIGGER counted AFTER INSERT OR UPDATE ON "
+        <> s
+        <> ".shire_partitions FOR EACH ROW EXECUTE FUNCTION "
+        <> s
+        <> ".count_version()",
+    ],
+    fn(statement) {
+      let assert Ok(_) = exec(pool, statement)
+    },
+  )
+  fn() {
+    let assert Ok(pog.Returned(rows: [n], ..)) =
+      pog.query("SELECT n FROM " <> s <> ".versions")
+      |> pog.returning(decode.field(0, decode.int, decode.success))
+      |> pog.execute(pool)
+    n
+  }
+}
+
+/// The lines of the tabs in `schema`, as partition and number.
+fn numbered(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+) -> List(#(String, Int)) {
+  let assert Ok(pog.Returned(rows:, ..)) =
+    pog.query(
+      "SELECT partition, seq FROM \""
+      <> postgres.schema_name(schema)
+      <> "\".shire_outbox WHERE state_machine = 'tabs' ORDER BY partition, seq",
+    )
+    |> pog.returning({
+      use partition <- decode.field(0, decode.string)
+      use seq <- decode.field(1, decode.int)
+      decode.success(#(partition, seq))
+    })
+    |> pog.execute(pool)
+  rows
+}
+
+pub fn a_turn_writes_its_partitions_row_once_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let versions = counting_versions(pool, schema)
+  let tabs = tabs_on(on(pool, [store(pool, schema)]), document())
+  // A partition's first turn creates its row, and its commit writes it.
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("t1"))
+    == Applied(Nil)
+  assert versions() == 2
+  // Each later turn only writes it at its commit: taking the lock writes
+  // no version of the row.
+  assert system.send(tabs, id("c2"), origin.a_test(), tabs.Add("t1", 5))
+    == Applied(Nil)
+  assert versions() == 3
+  assert system.send(tabs, id("c3"), origin.a_test(), tabs.Add("t1", 1))
+    == Applied(Nil)
+  assert versions() == 4
+}
+
+/// First turns of brand-new partitions, several at once on each: every
+/// one applies, one at a time, and each partition's lines are numbered
+/// with no gap and no number twice.
+pub fn first_turns_of_a_new_partition_at_once_take_turns_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let tabs = tabs_on(on(pool, [store(pool, schema)]), document())
+  let names = list.map(int_range(1, 20), fn(n) { "n" <> int.to_string(n) })
+  let senders = int_range(1, 4)
+  let done = process.new_subject()
+  list.each(senders, fn(sender) {
+    process.spawn(fn() {
+      list.each(names, fn(name) {
+        let command = tabs.Copy(name, "ledger", "x")
+        let key = id(name <> "-" <> int.to_string(sender))
+        process.send(
+          done,
+          until_taken(fn() { system.send(tabs, key, origin.a_test(), command) }),
+        )
+      })
+    })
+  })
+  list.each(senders, fn(_) {
+    list.each(names, fn(_) {
+      assert process.receive(done, 10_000) == Ok(Applied(Nil))
+    })
+  })
+  assert numbered(pool, schema)
+    == list.flat_map(names |> list.sort(string.compare), fn(name) {
+      list.map(senders, fn(seq) { #(name, seq) })
+    })
+}
+
+/// Send until the lock is taken: a turn that waited past the budget
+/// answers Busy and wrote nothing.
+fn until_taken(send: fn() -> shire.Answer(a, b)) -> shire.Answer(a, b) {
+  case send() {
+    NotWritten(Busy) -> until_taken(send)
+    answer -> answer
+  }
+}
+
+/// A turn whose partition another session creates while the turn waits
+/// for it takes the lock once that session commits, and numbers its
+/// lines after the ones that session wrote.
+pub fn a_turn_waiting_on_a_partition_being_created_numbers_after_it_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let tabs = tabs_on(on(pool, [store(pool, schema)]), document())
+  let release =
+    holding(
+      pool,
+      [
+        "INSERT INTO \""
+        <> postgres.schema_name(schema)
+        <> "\".shire_partitions (state_machine, partition, written, turns)
+         VALUES ('tabs', 'n1', 3, 1)",
+      ],
+      process.new_subject(),
+    )
+  let answered = process.new_subject()
+  process.spawn(fn() {
+    process.send(
+      answered,
+      system.send(
+        tabs,
+        id("c1"),
+        origin.a_test(),
+        tabs.Copy("n1", "ledger", "x"),
+      ),
+    )
+  })
+  process.sleep(300)
+  assert process.receive(answered, 0) == Error(Nil)
+  process.send(release, Nil)
+  assert process.receive(answered, 3000) == Ok(Applied(Nil))
+  assert numbered(pool, schema) == [#("n1", 4)]
+}
+
+/// A partition another session is creating, held past the budget: the
+/// turn answers Busy, as for a row that exists.
+pub fn a_partition_being_created_past_the_budget_answers_busy_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let assert Ok(budgeted) =
+    postgres.lock_budget(store(pool, schema), duration.milliseconds(200))
+  let tabs = tabs_on(on(pool, [budgeted]), document())
+  let done = process.new_subject()
+  let release =
+    holding(
+      pool,
+      [
+        "INSERT INTO \""
+        <> postgres.schema_name(schema)
+        <> "\".shire_partitions (state_machine, partition, written)
+         VALUES ('tabs', 'n1', 0)",
+      ],
+      done,
+    )
+  let started = monotonic_ms()
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("n1"))
+    == NotWritten(Busy)
+  let waited = monotonic_ms() - started
+  assert waited >= 200 && waited < 1000
+  process.send(release, Nil)
+  let assert Ok(_) = process.receive(done, 2000)
+  assert system.send(tabs, id("c1"), origin.a_test(), tabs.Open("n1"))
+    == Applied(Nil)
+}
+
+/// A partition's first turn that rolls back leaves no row for it.
+pub fn a_first_turn_rolled_back_leaves_no_partition_row_test() {
+  use pool <- rig.on_postgres()
+  let schema = installed(pool, "tabs")
+  let failing =
+    Storage(..document(), save: fn(_, _) { Error(SaveFailed("refused")) })
+  let tabs = tabs_on(on(pool, [store(pool, schema)]), failing)
+  let assert NotWritten(_) =
+    system.send(tabs, id("c1"), origin.a_test(), tabs.Open("n1"))
+  let assert Ok(rows) =
+    exec(
+      pool,
+      "SELECT 1 FROM \""
+        <> postgres.schema_name(schema)
+        <> "\".shire_partitions WHERE partition = 'n1'",
+    )
+  assert rows == 0
+}
+
 // The scan mark.
 
 /// A reader's scan mark in a source, as its store holds it.

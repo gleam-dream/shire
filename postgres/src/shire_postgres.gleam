@@ -1170,7 +1170,7 @@ fn in_transaction(
 /// read how many lines it wrote; only if `guard` holds, read in the same
 /// statement (`NotOffered` if not). The budget is set inside this
 /// statement: no extra round trip, and a timeout means the lock was never
-/// taken.
+/// taken. The lock writes no version of an existing row.
 fn lock(
   store: Store,
   conn: pog.Connection,
@@ -1222,30 +1222,61 @@ fn lock(
     )
   }
   let machine = "$" <> int.to_string(list.length(values) + 3)
+  // A new partition's row is created here, and the lock is the creator's
+  // until it commits; an existing row is locked, not written: the turn's
+  // commit writes it once. A row another turn created after this
+  // statement's snapshot is invisible to it (`NULL`): it is locked by a
+  // second statement.
+  let row = fn(machine) {
+    " FROM "
+    <> table(store.schema, "shire_partitions")
+    <> " WHERE state_machine = "
+    <> machine
+    <> " AND partition = $1 FOR NO KEY UPDATE"
+  }
   let taken =
     list.fold(
       list.append(values, [pog.text(contract.name_text(store.state_machine))]),
       pog.query(
-        "INSERT INTO "
-        <> table(store.schema, "shire_partitions")
-        <> " AS p (state_machine, partition, written)
-SELECT "
-        <> machine
-        <> ", $1, 0 FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
+        "WITH offered AS (SELECT FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
 "
         <> condition(machine)
-        <> "
-ON CONFLICT (state_machine, partition) DO UPDATE SET written = p.written
-RETURNING written",
+        <> "), created AS (INSERT INTO "
+        <> table(store.schema, "shire_partitions")
+        <> " (state_machine, partition, written)
+SELECT "
+        <> machine
+        <> ", $1, 0 FROM offered
+ON CONFLICT (state_machine, partition) DO NOTHING
+RETURNING written)
+SELECT coalesce((SELECT written FROM created), (SELECT written"
+        <> row(machine)
+        <> ")) FROM offered",
       )
         |> pog.parameter(pog.text(contract.partition_text(partition)))
         |> pog.parameter(pog.text(int.to_string(store.lock_budget))),
       pog.parameter,
     )
-    |> pog.returning(decode.field(0, decode.int, decode.success))
+    |> pog.returning(decode.field(
+      0,
+      decode.optional(decode.int),
+      decode.success,
+    ))
     |> pog.execute(conn)
+  let taken = case taken {
+    Ok(pog.Returned(rows: [None], ..)) ->
+      pog.query("SELECT written" <> row("$2"))
+      |> pog.parameter(pog.text(contract.partition_text(partition)))
+      |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
+      |> pog.returning(decode.field(0, decode.int, decode.success))
+      |> pog.execute(conn)
+      |> result.map(fn(returned) {
+        pog.Returned(..returned, rows: list.map(returned.rows, Some))
+      })
+    taken -> taken
+  }
   case taken, guard {
-    Ok(pog.Returned(rows: [written], ..)), _ -> Ok(written)
+    Ok(pog.Returned(rows: [Some(written)], ..)), _ -> Ok(written)
     Ok(_), backend.Unguarded ->
       Error(Failed(Unanswered("the partition's lock row was not returned")))
     Ok(_), _ -> Error(Failed(backend.NotOffered))
