@@ -159,6 +159,13 @@ value is read here, so a row whose value no longer reads is the turn's to
 judge. `owed` reads the answers owed in the order owed, only in a turn
 that settles one.
 
+A row of the partition whose own columns this backend cannot read (a
+record's or a timer's chain written by hand) fails that statement the same
+way on every try: the turn ends as `TurnCrashed`, so the work it holds back
+is counted and parked for a person rather than tried for ever as a store
+that did not answer. Every turn of the partition reads that statement, so
+all of them stop until the row is mended; other partitions run.
+
 A call's row and an answer owed are rows of the calling or owing state
 machine, in its schema, written in the turn that calls or owes, changed
 only by the statements that begin, claim or reschedule a call, and

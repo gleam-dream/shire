@@ -1295,7 +1295,17 @@ fn in_transaction(
         option.values(timers),
       )
     })
-    |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) }),
+    |> result.map_error(fn(error) {
+      case error {
+        // A row of the partition's own that does not read fails the same
+        // way on every try: counted and parked, not tried for ever.
+        pog.UnexpectedResultType(_) ->
+          Failed(TurnCrashed(
+            "a record or timer row of the partition does not read",
+          ))
+        _ -> Failed(Unanswered(describe(error)))
+      }
+    }),
   )
   let session =
     Session(

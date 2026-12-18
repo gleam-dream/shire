@@ -11,7 +11,7 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import rig
-import shire.{Applied}
+import shire.{Applied, Crashed, NotWritten}
 import shire/contract
 import shire/memory
 import shire/system.{Settled}
@@ -156,6 +156,43 @@ pub fn a_firing_costs_ten_round_trips_test() {
   let before = proxy_sent(proxy)
   assert system.perform(one, work) == Settled
   assert proxy_sent(proxy) - before == 10
+}
+
+/// A timer row whose own columns the backend cannot read (its chain's
+/// root, written by hand): every turn of its partition needs the row, and
+/// fails as a crash, so that what it holds back is counted and parked for
+/// a person rather than tried for ever as a store that did not answer.
+/// Other partitions are not held back.
+pub fn a_row_the_backend_cannot_read_fails_its_partition_as_a_crash_test() {
+  use _ <- rig.on_postgres()
+  let assert Ok(admin) = rig.database()
+  let schemas =
+    list.map(["ledger", "book", "tabs", "a"], fn(name) {
+      #(name, rig.fresh_schema("row_" <> name))
+    })
+  let stores =
+    list.map(schemas, fn(one) {
+      let assert Ok(Nil) = postgres.install(admin, one.1)
+      postgres.store(contract.name(one.0), admin, one.1)
+    })
+  let assert Ok(backend) = postgres.backend(stores, fn() { t0() })
+  let #(_, one, tabs) = started(rig.postgres(), backend)
+  add(tabs, "t1")
+  let assert Ok(_) = system.settle(one)
+  let assert Ok(tabs_schema) = list.key_find(schemas, "tabs")
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE "
+      <> postgres.schema_name(tabs_schema)
+      <> ".shire_timers SET root = 'not a root'",
+    )
+    |> pog.execute(admin)
+  assert system.send(tabs, contract.id("x"), origin.a_test(), tabs.Add("t1", 1))
+    == NotWritten(Crashed(
+      "a record or timer row of the partition does not read",
+    ))
+  assert system.send(tabs, contract.id("y"), origin.a_test(), tabs.Open("t2"))
+    == Applied(Nil)
 }
 
 /// A watch reads each state machine's store twice: what it says of its
