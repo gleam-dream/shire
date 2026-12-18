@@ -325,6 +325,11 @@ another kind does not start. `storage.writes` is the storage of a state machine
 that keeps no state of its own, a projection that writes each turn's
 changes where they belong, with `shire.keeps_nothing` for its `evolve`.
 
+What a storage writes through the backend's connection commits with the
+turn, so a storage may also write a table of an application's own: that
+is how a table existing code reads is kept beside a state machine without
+a second writer ([adopting.md](adopting.md)).
+
 `shire/testing.storage_conforms(storage:, decide:, evolve:, initial:,
 commands:, on:, state machine:, partition:) -> Result(Nil, Mismatch)` checks an
 author's storage against its rules on a real backend, at the backend's time. After each command, a
@@ -1266,6 +1271,12 @@ shire.state_machine(
   of a deadline announces its lapse.
 - Event sourcing, replayed workflows, transactions across state machines, a
   process per partition.
+- An entry that writes a command inside the caller's own transaction: the
+  outside event is the command, sent under its origin's id, and an
+  application whose table must stay the origin records what it still has
+  to send in its own transaction and sends until answered
+  ([adopting.md](adopting.md)). It comes back if several boundaries repeat
+  that with no prospect of moving their origin into a state machine.
 - What the core does not own. The core has no codec combinators: a
   `Codec` is a pair of functions, and the library gives codecs only for
   its own types (`contract.nothing`). Codec helpers

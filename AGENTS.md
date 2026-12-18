@@ -81,6 +81,7 @@ nix develop --command sh -c 'cd postgres && gleam build --warnings-as-errors && 
 - The library is general-purpose: do not name any application that uses it, in code, docs, tests or commits.
 - Do not invent API or design claims in documentation ahead of the code that realizes them.
 - The README's usage examples are `test/readme_account.gleam`, `test/readme_example.gleam` and `test/readme_compose.gleam`, copied whole; `test/readme_test.gleam` runs them and fails when a copy differs. Change both together.
+- Every gleam block of `docs/adopting.md` is word for word in `test/adopting_example.gleam` or in `postgres/test/postgres/adopting_storage.gleam` or `adopting_fallback.gleam`, which run; `test/adopting_test.gleam` fails when one differs.
 - When a change alters the public API, update `docs/design.md` in the same change: it states the accepted rules, not their history.
 
 ## Commit messages

@@ -28,7 +28,9 @@ Postgres in the Postgres package's. The deterministic simulation runs on the in-
 any backend given (`simulation.run_on`). A supervised driver (`shire/driver`)
 runs a started system in each copy of a service.
 [docs/design.md](docs/design.md) is the accepted design;
-[docs/operating.md](docs/operating.md) says how to run it.
+[docs/operating.md](docs/operating.md) says how to run it;
+[docs/adopting.md](docs/adopting.md) says how to put a state machine
+beside existing code.
 
 ## Using it
 
@@ -583,6 +585,15 @@ pub fn run() -> List(shire.Answer(Int, Nil)) {
   [started, one_back, run()]
 }
 ```
+
+## Beside existing code
+
+Code outside a state machine, with tables of its own, hands it an outside
+event as the command itself, under the id its origin already has, so that
+its own write and the command cannot come apart; a table that existing
+code reads is written from what the state machine stores or announces.
+[docs/adopting.md](docs/adopting.md) shows how, with the fallback for a
+table that must stay the origin.
 
 ## Running the tests
 
