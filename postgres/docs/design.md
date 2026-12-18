@@ -78,10 +78,11 @@ work (below); nothing else is ever deleted.
 
 ## A turn
 
-One transaction on the state machine's pool. Its first statement takes the
-partition's row lock, with the lock timeout set inside that same statement,
-and reads how many lines the partition wrote; a lock not taken in time is
-`LockNotTaken`, and nothing was written. Its second reads the session:
+One transaction on the state machine's pool. Its first statement reads the
+tables' version, takes the partition's row lock, with the lock timeout set
+inside that same statement, and reads how many lines the partition wrote;
+tables at another version refuse the turn, and a lock not taken in time
+is `LockNotTaken`, and nothing was written. Its second reads the session:
 the record under the entry's id and the partition's timer rows. Then the
 turn's work runs; then
 the record, the lines (numbered after the partition's last, which the lock
@@ -256,15 +257,37 @@ an upgraded store equals a fresh one (Tests, below).
   owns the schema's tables. The copies' role has only the grants below:
   a start reads the version and refuses any other (`NotInstalled`, with
   the version expected and found); it never installs.
-- A rolling deploy: the mechanism assumes the copies of the previous
-  release are stopped before a step is applied, then the new copies start
-  on the upgraded tables. A copy of the previous release that starts
-  after the step refuses the newer tables; a new copy that starts before
-  it refuses the older ones. A copy of the previous release still running
-  when the step applies is not stopped by it: it reads the version only
-  at its start. A step that the previous release's code reads and writes
-  correctly (a nullable column, a new index or table) may be applied with
-  its copies running; its release says so.
+- Every write checks the version, at no round trip of its own: the
+  first statement of each transaction that writes (a turn's lock, a
+  person's act), and each write outside a transaction, reads the version
+  first and fails whole at any version but the copy's, writing nothing.
+  A turn answers `Unanswered`, any other write `StoreDown`, both saying
+  the two versions; `system` passes them on as a store that does not
+  answer this copy (`NotWritten(Unavailable)`, a store error), and its
+  driver backs off and retries, holding no claim. Reads do not check: a
+  read writes nothing, and what a copy at another version reads of an
+  upgraded store it cannot act on.
+- Race-free against a step: a statement locks the tables it names
+  before it takes its snapshot, and keeps the locks until its
+  transaction ends. A step locks `shire_version` exclusively first of
+  all, until it commits; every write's first statement names it first.
+  So a write that read the version before the step began commits before
+  the step goes on, and the step upgrades what it wrote; a write that
+  comes after waits for the step's commit, then reads the version it
+  recorded and is refused. The lock of the version is shared by every
+  write and costs a turn what reading any table costs: shared locks never
+  wait for each other, and nothing is written to take one.
+- A rolling deploy: the step may be applied while the copies of the
+  previous release run. Once it commits they write nothing more, and the
+  work they had taken goes to the new copies when their claims lapse; a
+  copy of the previous release that starts after it refuses the newer
+  tables, and a new copy that runs before it is refused until it
+  commits. The step waits for the writes in flight (a turn ends within
+  its pool's checkout limit; an act or a single write at once), and
+  every write of the schema waits for the step while it runs. Every step
+  stops the previous release's writes, even one its code could read and
+  write (a nullable column, a new index or table): a step changes the
+  version.
 
 ## Grants
 
@@ -326,11 +349,13 @@ that order.
   checkout limit, so shire's connections hold deliveries back only that
   long, except a copy frozen in the middle of a turn: it holds them until
   it resumes or its connection is closed.
-- The tables carry a version. A start refuses tables at another version:
-  stop the copies of the previous release, run `install` (or apply
+- The tables carry a version. A start refuses tables at another version,
+  and every write of a running copy does: run `install` (or apply
   `migrations` with your migration tool) as the role that owns the
-  tables, then start the new copies (Versions and steps, above). Never
-  start a release older than the store's version.
+  tables, then start the new copies and stop the old, which write
+  nothing from the step's commit on (Versions and steps, above). A step
+  pauses every write of its schema while it runs. Never start a release
+  older than the store's version.
 - `pog` and `pgo` are pinned to the versions this backend's behaviour was
   measured on (the transaction lease, how a commit is reported, a
   connection the server closed); widening either needs the tests that
@@ -354,8 +379,11 @@ that order.
   types, defaults, indexes, constraints, sequences, grants) equal to a
   fresh install's. With a step of its own, it shows a step that fails or
   is cut off changing nothing, copies upgrading at once applying it once,
-  newer, older and half-installed tables refused, and the reference
-  flow's work in flight finished exactly once after an upgrade.
+  newer, older and half-installed tables refused, every write of a copy
+  at another version refused with nothing written, a turn in flight
+  holding a step back and a turn during a step refused after it, and the
+  reference flow's work in flight, its old copy still running through
+  the upgrade and refused, finished exactly once by the new one.
 - The other tests under `test/postgres/` show what only this backend can:
   schema names, installing and migrating the tables, state machines that
   share a schema kept apart (`shared_schema_test`), the lock and its

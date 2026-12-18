@@ -6,6 +6,7 @@
 //// holds. There is no step yet past the first version a deployed store
 //// can hold, so the steps these tests apply are their own.
 
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -14,9 +15,11 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
+import gleam/time/timestamp
 import pog
 import rig
 import shire
+import shire/backend
 import shire/contract
 import shire/memory
 import shire/storage
@@ -280,14 +283,419 @@ pub fn a_step_applied_to_another_version_is_refused_test() {
   assert catalog(pool, schema) == before
 }
 
+// A copy at another version than its tables.
+
+/// What a copy is told of tables at version `found` when it reads and
+/// writes version `knows`.
+fn refused(found found: Int, knows knows: Int) -> String {
+  "the tables are at version "
+  <> int.to_string(found)
+  <> ", and this copy reads and writes version "
+  <> int.to_string(knows)
+}
+
+/// Every write of a copy of the release before, still running when a step
+/// upgraded its tables, and of a newer release, on tables not yet
+/// upgraded, is refused and writes nothing: a turn, whatever it was
+/// entered for (a command, a delivery, a firing, a call's result); the
+/// bookkeeping of the work it walks, takes, tries and lets go; a person's
+/// acts; a call begun.
+pub fn a_copy_at_another_version_writes_nothing_test() {
+  use pool <- rig.on_postgres()
+  let older = rig.fresh_schema("older")
+  let assert Ok(Nil) = postgres.install(pool, older)
+  let held = holding(pool, older)
+  let assert Ok(Nil) =
+    postgres.install_from(pool, older, with_step(older, every_row_anew))
+  every_write_refused(pool, older, held, knows: 13, found: 14)
+  let newer = rig.fresh_schema("newer")
+  let assert Ok(Nil) = postgres.install(pool, newer)
+  let held = holding(pool, newer)
+  every_write_refused(pool, newer, held, knows: 14, found: 13)
+}
+
+/// What `holding` left in a store: a call and a timer, each of them taken
+/// by the copy "old", and the call parked for a person.
+type Held {
+  Held(call: work.LineId, timer: work.TimerId)
+}
+
+fn machine() -> contract.Name {
+  contract.name("tabs")
+}
+
+fn t0() {
+  timestamp.from_unix_seconds(1_700_000_000)
+}
+
+/// A turn's ending that records `id` and writes `lines` and `timers`.
+fn committing(
+  id: String,
+  lines: List(backend.Message),
+  timers: List(backend.TimerChange),
+) -> backend.Ending {
+  let id = contract.id(id)
+  backend.Commit(
+    record: backend.Decided(
+      id:,
+      command: "a command",
+      outcome: backend.WasApplied(""),
+      source: backend.Direct("a test"),
+      at: t0(),
+    ),
+    lines: list.map(lines, backend.Line(id, _)),
+    timers:,
+    owes: None,
+    settled: [],
+  )
+}
+
+/// Work of every kind in `schema`, by a copy at the tables' version: a
+/// turn that writes a call and arms a timer, both taken by the copy "old",
+/// and the call parked.
+fn holding(pool: pog.Connection, schema: postgres.Schema) -> Held {
+  let assert Ok(b) =
+    postgres.backend([postgres.store(machine(), pool, schema)], t0)
+  let p = contract.partition("p")
+  let assert Ok(_) =
+    b.turn(
+      machine(),
+      p,
+      backend.Entry(contract.id("made"), backend.Unguarded),
+      fn(_) {
+        #(
+          committing("made", [backend.Call(outside: "outside", body: "b")], [
+            backend.Arm("alarm", due: t0()),
+          ]),
+          dynamic.nil(),
+        )
+      },
+    )
+  let call = work.LineId(machine(), p, 1)
+  let timer = work.TimerId(machine(), p, "alarm", 1)
+  let claim = backend.Claim("old", t0(), timestamp.add(t0(), duration.hours(1)))
+  let assert Ok([_, _]) =
+    b.claim(machine(), [work.Call(call), work.Fire(timer)], claim)
+  let assert Ok(Nil) =
+    b.keep_track(
+      work.Call(call),
+      work.Track(
+        ..work.untried,
+        status: work.Parked(work.SetAside("a test parks it"), t0()),
+      ),
+    )
+  Held(call:, timer:)
+}
+
+/// Every write of a copy that reads and writes version `knows` on the
+/// tables of `schema`, at version `found`, refused, and the tables as they
+/// were.
+fn every_write_refused(
+  pool: pog.Connection,
+  schema: postgres.Schema,
+  held: Held,
+  knows knows: Int,
+  found found: Int,
+) -> Nil {
+  let assert Ok(b) =
+    postgres.backend(
+      [postgres.knowing(postgres.store(machine(), pool, schema), knows)],
+      t0,
+    )
+  let before = rows(pool, schema)
+  let reason = refused(found:, knows:)
+  let p = contract.partition("p")
+  let line = held.call
+  list.each(
+    [
+      backend.Unguarded,
+      backend.Delivering(line:, now: t0()),
+      backend.Hearing(line:, now: t0()),
+      backend.Firing(timer: held.timer, now: t0()),
+      backend.Storing(held.call),
+    ],
+    fn(guard) {
+      assert b.turn(
+          machine(),
+          p,
+          backend.Entry(contract.id("again"), guard),
+          fn(_) {
+            #(
+              committing("again", [], [backend.Arm("other", t0())]),
+              dynamic.nil(),
+            )
+          },
+        )
+        == Error(backend.Unanswered(reason))
+    },
+  )
+  let call = work.Call(held.call)
+  let skipped =
+    work.Track(..work.untried, status: work.Skipped("ana", "a test", t0()))
+  let owed =
+    backend.Owed(
+      partition: p,
+      line: backend.Line(
+        contract.id("skip"),
+        backend.Answer(
+          ask: held.call,
+          came: contract.PassedOver("ana", "a test"),
+        ),
+      ),
+      chain: work.Chain(work.Root(machine(), p, contract.id("made")), 1),
+      at: t0(),
+    )
+  let claim = backend.Claim("old", t0(), timestamp.add(t0(), duration.hours(1)))
+  assert b.keep_track(call, work.untried) == down(reason)
+  assert b.unpark(call, work.untried) == down(reason)
+  assert b.pass_over(call, skipped, None) == down(reason)
+  assert b.pass_over(call, skipped, Some(owed)) == down(reason)
+  assert b.claim(machine(), [call, work.Fire(held.timer)], claim)
+    == down(reason)
+  assert b.note(
+      machine(),
+      [
+        backend.Walked(
+          backend.Reading(machine(), machine(), []),
+          [],
+          backend.start,
+          False,
+        ),
+      ],
+      claim,
+    )
+    == down(reason)
+  assert b.starts(machine(), [#(machine(), "kind", backend.start)])
+    == down(reason)
+  assert b.advance(machine(), held.call) == down(reason)
+  assert b.begin_call(machine(), held.call, claim) == down(reason)
+  assert b.release(machine(), "old") == down(reason)
+  assert rows(pool, schema) == before
+}
+
+/// The failure of a store that refused, for `reason`.
+fn down(reason: String) -> Result(a, backend.Failure) {
+  Error(backend.StoreDown(reason))
+}
+
+/// Every row of every table of `schema`, as text, in order.
+fn rows(pool: pog.Connection, schema: postgres.Schema) -> List(String) {
+  list.map(["shire_version", ..tables()], fn(table) {
+    let assert Ok(pog.Returned(rows: [text], ..)) =
+      pog.query(
+        "SELECT '"
+        <> table
+        <> ": ' || coalesce(string_agg(r::text, ' | ' ORDER BY r::text), '') FROM "
+        <> t(schema, table)
+        <> " r",
+      )
+      |> pog.returning(decode.field(0, decode.string, decode.success))
+      |> pog.execute(pool)
+    text
+  })
+}
+
+// A step and the copies writing meanwhile.
+
+/// A turn in flight when a step begins holds the step back until it
+/// commits: what it wrote, in the format before, is then upgraded by the
+/// step with everything else.
+pub fn a_turn_in_flight_holds_a_step_back_test() {
+  use pool <- rig.on_postgres()
+  let schema = rig.fresh_schema("tabs")
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let assert Ok(b) =
+    postgres.backend([postgres.store(machine(), pool, schema)], t0)
+  let inside = process.new_subject()
+  let turned = process.new_subject()
+  process.spawn(fn() {
+    let go = process.new_subject()
+    process.send(
+      turned,
+      b.turn(
+        machine(),
+        contract.partition("p"),
+        backend.Entry(contract.id("in-flight"), backend.Unguarded),
+        fn(_) {
+          // Paused after its first statement, before it writes.
+          process.send(inside, go)
+          let assert Ok(Nil) = process.receive(go, 10_000)
+          #(committing("in-flight", [], []), dynamic.nil())
+        },
+      ),
+    )
+  })
+  let assert Ok(go) = process.receive(inside, 5000)
+  let stepped = process.new_subject()
+  process.spawn(fn() {
+    process.send(
+      stepped,
+      postgres.install_from(pool, schema, with_step(schema, marking)),
+    )
+  })
+  // The step waits for the turn.
+  until_waiting(pool, version_lock(schema))
+  assert process.receive(stepped, 100) == Error(Nil)
+  process.send(go, Nil)
+  let assert Ok(Ok(_)) = process.receive(turned, 5000)
+  assert process.receive(stepped, 5000) == Ok(Ok(Nil))
+  assert commands(pool, schema) == ["v14:a command"]
+}
+
+/// A turn that begins while a step runs waits for it, and then, seeing
+/// the tables upgraded, is refused and writes nothing; so is a write
+/// outside a turn.
+pub fn a_turn_during_a_step_waits_and_is_refused_test() {
+  use pool <- rig.on_postgres()
+  let schema = rig.fresh_schema("tabs")
+  let assert Ok(Nil) = postgres.install(pool, schema)
+  let assert Ok(b) =
+    postgres.backend([postgres.store(machine(), pool, schema)], t0)
+  let p = contract.partition("p")
+  let assert Ok(_) =
+    b.turn(
+      machine(),
+      p,
+      backend.Entry(contract.id("before"), backend.Unguarded),
+      fn(_) {
+        #(
+          committing("before", [backend.Call("outside", "b")], []),
+          dynamic.nil(),
+        )
+      },
+    )
+  // The step pauses after its own statements, before it records its
+  // version, on a lock the test holds.
+  let release = process.new_subject()
+  let locked = process.new_subject()
+  process.spawn(fn() {
+    let _ =
+      pog.transaction(pool, fn(conn) {
+        let assert Ok(_) =
+          exec(
+            conn,
+            "SELECT 1 FROM (SELECT pg_advisory_xact_lock(4242)) AS held",
+          )
+        let go = process.new_subject()
+        process.send(locked, go)
+        let assert Ok(Nil) = process.receive(go, 10_000)
+        Ok(Nil)
+      })
+    process.send(release, Nil)
+  })
+  let assert Ok(go) = process.receive(locked, 5000)
+  let stepped = process.new_subject()
+  process.spawn(fn() {
+    process.send(
+      stepped,
+      postgres.install_from(
+        pool,
+        schema,
+        with_step(schema, fn(schema) {
+          list.append(marking(schema), [
+            "SELECT 1 FROM (SELECT pg_advisory_xact_lock(4242)) AS held",
+          ])
+        }),
+      ),
+    )
+  })
+  until_waiting(pool, "locktype = 'advisory' AND objid = 4242")
+  let turned = process.new_subject()
+  process.spawn(fn() {
+    process.send(
+      turned,
+      b.turn(
+        machine(),
+        p,
+        backend.Entry(contract.id("during"), backend.Unguarded),
+        fn(_) { #(committing("during", [], []), dynamic.nil()) },
+      ),
+    )
+  })
+  let released = process.new_subject()
+  process.spawn(fn() { process.send(released, b.release(machine(), "old")) })
+  // Both wait for the step.
+  until_waiting_count(pool, version_lock(schema), 2)
+  assert process.receive(turned, 100) == Error(Nil)
+  process.send(go, Nil)
+  let assert Ok(Nil) = process.receive(release, 5000)
+  assert process.receive(stepped, 5000) == Ok(Ok(Nil))
+  let reason = refused(found: 14, knows: 13)
+  assert process.receive(turned, 5000) == Ok(Error(backend.Unanswered(reason)))
+  assert process.receive(released, 5000) == Ok(Error(backend.StoreDown(reason)))
+  assert commands(pool, schema) == ["v14:a command"]
+}
+
+/// A step of the tests that writes every record's command anew, as a step
+/// that changes the format of a column would: `v14:` before it.
+fn marking(schema: postgres.Schema) -> List(String) {
+  [
+    "UPDATE "
+    <> t(schema, "shire_records")
+    <> " SET command = 'v14:' || command WHERE command IS NOT NULL",
+  ]
+}
+
+/// The commands recorded in `schema`, in order.
+fn commands(pool: pog.Connection, schema: postgres.Schema) -> List(String) {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT command FROM "
+      <> t(schema, "shire_records")
+      <> " ORDER BY command",
+    )
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(pool)
+  returned.rows
+}
+
+/// The condition on `pg_locks` of a wait for the version of `schema`.
+fn version_lock(schema: postgres.Schema) -> String {
+  "relation = '" <> t(schema, "shire_version") <> "'::regclass"
+}
+
+/// Wait until a lock `condition` says is waited for.
+fn until_waiting(pool: pog.Connection, condition: String) -> Nil {
+  until_waiting_count(pool, condition, 1)
+}
+
+/// Wait until `waiting` requests of locks `condition` says are waited for.
+fn until_waiting_count(
+  pool: pog.Connection,
+  condition: String,
+  waiting: Int,
+) -> Nil {
+  waited(pool, condition, waiting, 500)
+}
+
+fn waited(pool: pog.Connection, condition: String, waiting: Int, tries: Int) {
+  let found =
+    count(
+      pool,
+      "SELECT count(*) FROM pg_locks WHERE NOT granted AND " <> condition,
+    )
+  case found >= waiting, tries {
+    True, _ -> Nil
+    False, 0 -> panic as "the lock was never waited for"
+    False, _ -> {
+      process.sleep(10)
+      waited(pool, condition, waiting, tries - 1)
+    }
+  }
+}
+
 // Work survives an upgrade.
 
 /// The reference flow, its work in flight (lines not yet delivered, asks
-/// owed, timers armed, calls not made), its copies stopped, its stores
-/// upgraded by a step that adds a column to every table and writes every
-/// row anew: the release before refuses to start on them, and the new
-/// one finishes every order, each number used once, each charge posted
-/// once, the reconciliation clean.
+/// owed, timers armed, calls not made), one delivery parked for a person,
+/// and the work offered taken by its copy, which still runs when its
+/// stores are upgraded by a step that adds a column to every table and
+/// writes every row anew. From then on that copy writes nothing: what it
+/// sends, delivers, fires, calls, takes or lets go, and a person's retry
+/// or skip through it, are refused. The release before refuses to start
+/// on the tables; the new one, once the old copy's claims lapse, finishes
+/// every order, each number used once, each charge posted once, the
+/// reconciliation clean.
 pub fn work_in_flight_survives_an_upgrade_test() {
   use pool <- rig.on_postgres()
   let schemas =
@@ -313,19 +721,59 @@ pub fn work_in_flight_survives_an_upgrade_test() {
   assert app.open(s, "i3", "cu", 20) == shire.Owed
   assert app.open(s, "i4", "cu", 30) == shire.Owed
   until_all_in_flight(s, pool, schemas, 200)
-  // The copies stop: what they claimed is let go.
-  let assert Ok(Nil) = system.release(s.system)
+  // The copy takes the work offered, and parks a delivery for a person.
+  let assert Ok(taken) = system.pending(s.system, at_most: 100)
+  let assert Ok(parked) =
+    list.find(taken, fn(one) {
+      case one {
+        work.Deliver(..) -> True
+        _ -> False
+      }
+    })
+  let assert Ok(Nil) =
+    before.keep_track(
+      parked,
+      work.Track(
+        ..work.untried,
+        status: work.Parked(work.SetAside("a test parks it"), memory.now(clock)),
+      ),
+    )
+  let taken = list.filter(taken, fn(one) { one != parked })
+  assert list.any(taken, fn(one) {
+    case one {
+      work.Call(..) -> True
+      _ -> False
+    }
+  })
+  // The stores are upgraded while the copy still runs.
   list.each(schemas, fn(pair) {
     let assert Ok(Nil) =
       postgres.install_from(pool, pair.1, with_step(pair.1, every_row_anew))
   })
-  let assert Error(refused) =
+  let upgraded = list.map(schemas, fn(pair) { rows(pool, pair.1) })
+  // From then on the old copy writes nothing.
+  let refusal = system.StoreError(refused(found: 14, knows: 13))
+  list.each([armed(pool, schemas), ..taken], fn(one) {
+    assert system.perform(s.system, one) == system.StoreFailed(refusal)
+  })
+  assert app.open(s, "i5", "cu", 5) == shire.NotWritten(shire.Unavailable)
+  assert system.pending(s.system, at_most: 100) == Error(refusal)
+  assert system.retry(s.system, parked) == Error(system.Unrecorded(refusal))
+  assert system.skip(s.system, parked, by: "ana", because: "a test")
+    == Error(system.Unrecorded(refusal))
+  assert system.release(s.system) == Error(refusal)
+  assert list.map(schemas, fn(pair) { rows(pool, pair.1) }) == upgraded
+  let assert Error(problems) =
     app.try_start(tag, rig.postgres(), clock, before, plan, handles)
-  assert refused
+  assert problems
     == list.map(schemas, fn(pair) { system.NotInstalled(pair.0, 13, Some(14)) })
+  // The new release replaces it, and takes its work once its claims
+  // lapse; a person retries the parked delivery.
   let assert Ok(after) =
     postgres.backend(stores(postgres.knowing(_, 14)), fn() { memory.now(clock) })
   let s = app.on(s, after)
+  memory.advance(clock, app.options().claim)
+  let assert Ok(Nil) = system.retry(s.system, parked)
   app.settle(s)
   app.wait(s, duration.minutes(app.hold_minutes + 1))
   let numbers =
@@ -336,6 +784,36 @@ pub fn work_in_flight_survives_an_upgrade_test() {
   assert list.sort(numbers, int.compare) == [1, 2, 3, 4]
   assert app.posted(s, "cu") == 70
   app.clean(s)
+}
+
+/// The firing of a timer armed in one of `schemas`.
+fn armed(
+  pool: pog.Connection,
+  schemas: List(#(contract.Name, postgres.Schema)),
+) -> work.Work {
+  let assert Ok(timer) =
+    list.find_map(schemas, fn(pair) {
+      let assert Ok(returned) =
+        pog.query(
+          "SELECT partition, signal, generation FROM "
+          <> t(pair.1, "shire_timers")
+          <> " WHERE status = 'armed' ORDER BY partition, signal LIMIT 1",
+        )
+        |> pog.returning({
+          use partition <- decode.field(0, decode.string)
+          use signal <- decode.field(1, decode.string)
+          use generation <- decode.field(2, decode.int)
+          decode.success(work.TimerId(
+            pair.0,
+            contract.partition(partition),
+            signal,
+            generation,
+          ))
+        })
+        |> pog.execute(pool)
+      list.first(returned.rows)
+    })
+  work.Fire(timer)
 }
 
 /// Perform the flow's work one piece at a time until a line waits to be

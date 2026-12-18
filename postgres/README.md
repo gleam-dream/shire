@@ -34,8 +34,9 @@ A state machine keeps its state with `storage.document(codec:, initial:)`, on
 any backend, or with an author's own SQL storage through
 `postgres.connection(turn)`. An application with a migration tool applies
 `postgres.migrations(schema)` instead of `install`. Either one also upgrades
-the tables a previous release installed: run it as a deploy step, with the
-previous release's copies stopped, before the new copies start
+the tables a previous release installed: run it as a deploy step, before
+the new copies start. The previous release's copies may still run: from
+the step's commit on, they write nothing
 ([docs/design.md](docs/design.md), Versions and steps).
 
 ## Running the tests

@@ -213,17 +213,32 @@ A timer row whose value does not read:
 - A backend's tables carry a version. A start refuses tables at another
   version (`NotInstalled`, with the version expected and the one found,
   `None` when there are none). On Postgres a release whose tables changed
-  is deployed in three moves: stop the copies of the previous release;
-  run `shire_postgres.install(pool, schema)` for each schema (or apply
-  `shire_postgres.migrations(schema)` with your migration tool), as the
-  role that owns the tables; start the new copies, whose role needs no
-  right to change tables. `install` is safe to run from several places
-  at once, and to run again. What a refusal means:
-  - `NotInstalled` with `found` below `expected`: the tables were not
+  is deployed in two moves: run `shire_postgres.install(pool, schema)` for
+  each schema (or apply `shire_postgres.migrations(schema)` with your
+  migration tool), as the role that owns the tables; then start the new
+  copies, whose role needs no right to change tables, and stop the old
+  ones. The copies of the previous release may run meanwhile: every write
+  reads the version too, so from the moment a step commits they write
+  nothing (a send answers `NotWritten(Unavailable)`; `perform`,
+  `pending`, `release`, a person's `retry` or `skip` answer the store
+  error "the tables are at version N, and this copy reads and writes
+  version M"; a driver backs off and keeps that as its `last_error`),
+  and what they had taken goes to the new copies once their claims
+  lapse. A step waits for the writes in flight to end (a turn ends within
+  its pool's checkout limit), and the writes that come while it runs
+  wait for it: apply a step that rewrites large tables when that pause
+  of every write of the schema is acceptable. A new copy that runs before
+  the step is refused the same way, and writes once it commits.
+  `install` is safe to run from several places at once, and to run
+  again. What a refusal means:
+  - `NotInstalled` with `found` below `expected`, or that store error
+    with the tables' version below this copy's: the tables were not
     upgraded yet; run `install`.
-  - `NotInstalled` with `found` above `expected`, or `install` answering
+  - `NotInstalled` with `found` above `expected`, that store error with
+    the tables' version above this copy's, or `install` answering
     `NewerThanKnown`: the store was upgraded by a later release. Never
-    roll back past it: deploy that release or a later one.
+    roll back past it: deploy that release or a later one, and stop the
+    copies of this one.
   - `OlderThanKnown`: the tables predate the first version a deployed
     store can hold; no step exists from them.
   - `HalfInstalled`, or `NotInstalled` with `found` `None` on a schema

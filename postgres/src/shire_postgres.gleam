@@ -69,10 +69,12 @@
 ////
 //// ## A turn
 ////
-//// One transaction on the state machine's pool. Its first statement takes the
-//// partition's row lock, with `lock_timeout` set inside that same
-//// statement, and reads how many lines the partition wrote: a lock not
-//// taken in time is `LockNotTaken`, and nothing was written. Then the
+//// One transaction on the state machine's pool. Its first statement reads
+//// the tables' version (`known`), takes the partition's row lock, with
+//// `lock_timeout` set inside that same statement, and reads how many lines
+//// the partition wrote: tables at another version refuse the turn
+//// (`Unanswered`), a lock not taken in time is `LockNotTaken`, and nothing
+//// was written. Then the
 //// turn's work runs; then the record, the lines (numbered after the
 //// partition's last) and the timer changes are written, and the
 //// transaction commits. Any statement error before the commit rolls the
@@ -520,8 +522,9 @@ fn upgrades(_schema: Schema) -> List(#(String, List(String))) {
 
 /// Internal: the step that upgrades the tables of `schema` from version
 /// `from` to the next with `statements`, in one transaction: it takes the
-/// schema's install lock, refuses tables at any other version, applies
-/// the statements, and records the next version.
+/// schema's install lock and the lock of its version (see `known`),
+/// refuses tables at any other version, applies the statements, and
+/// records the next version.
 @internal
 pub fn step(
   schema: Schema,
@@ -545,7 +548,15 @@ pub fn step(
     name:,
     sql: statements(
       list.flatten([
-        [install_lock(schema), guard],
+        [
+          install_lock(schema),
+          // Every write reads the version first, and keeps its lock until
+          // its transaction ends (`known`): the step waits for the writes
+          // in flight, and the writes after it wait for its commit, and
+          // then read the version it recorded.
+          "LOCK TABLE " <> version <> " IN ACCESS EXCLUSIVE MODE",
+          guard,
+        ],
         upgrading,
         ["UPDATE " <> version <> " SET version = " <> int.to_string(from + 1)],
       ]),
@@ -945,6 +956,49 @@ fn installation(store: Store) -> Result(backend.Installation, Failure) {
     Error(error) -> Error(StoreDown(describe(error)))
   }
 }
+
+// The version every write reads.
+
+/// The statement `known`, first in every statement that writes outside a
+/// transaction and in the first statement of every transaction that
+/// writes: one row, `ok`, true when the tables are at the version this
+/// copy reads and writes; at any other, reading it fails the statement,
+/// so nothing of it is written, and says both versions (`describe`). The
+/// statement reads it where `holds` stands, before any row is written: of
+/// a statement with more than one write, in one that always runs, as the
+/// statement fails whole. It costs no round trip.
+///
+/// Race-free against a step: a statement locks the tables it names before
+/// it takes its snapshot, and keeps the locks until its transaction ends;
+/// a step locks the version's table first of all, exclusively, until it
+/// commits. So a transaction that read the version before a step began
+/// commits before the step goes on, and the step upgrades what it wrote;
+/// a statement that comes after waits for the step's commit, then reads
+/// the version it recorded. No write at the version before is ever
+/// committed after a step. The lock is shared by every write, and shared
+/// locks never wait for each other; nothing is written to take one.
+fn known(store: Store) -> String {
+  let knows = int.to_string(store.knows)
+  "SELECT CASE WHEN version = "
+  <> knows
+  <> " THEN true ELSE ('"
+  <> refusing
+  <> "the tables are at version ' || version || ', and this copy reads and writes version "
+  <> knows
+  <> "')::boolean END AS ok FROM "
+  <> table(store.schema, "shire_version")
+}
+
+/// `known`, as the first part of a statement: `WITH known AS (...)`.
+fn with_known(store: Store) -> String {
+  "WITH known AS (" <> known(store) <> ")"
+}
+
+/// What `known`'s refusal begins with.
+const refusing = "shire refuses: "
+
+/// Where a write reads `known`: true, or its statement fails.
+const holds = "(SELECT ok FROM known)"
 
 // Connections.
 
@@ -1365,8 +1419,10 @@ fn in_transaction(
 }
 
 /// Take the partition's row lock, waiting at most the store's budget, and
-/// read how many lines it wrote; only if `guard` holds, read in the same
-/// statement (`NotOffered` if not). The budget is set inside this
+/// read how many lines it wrote; only if the tables are at the version
+/// this copy knows (`known`, read first: a turn at another version is
+/// refused) and `guard` holds, read in the same statement (`NotOffered`
+/// if not). The budget is set inside this
 /// statement: no extra round trip, and a timeout means the lock was never
 /// taken. The lock writes no version of an existing row.
 fn lock(
@@ -1377,10 +1433,10 @@ fn lock(
 ) -> Result(Int, Stop) {
   // The state machine is the statement's last value.
   let #(condition, values) = case guard {
-    backend.Unguarded -> #(fn(_) { "" }, [])
+    backend.Unguarded -> #(fn(_) { "true" }, [])
     backend.Delivering(line:, now:) | backend.Hearing(line:, now:) -> #(
       fn(machine) {
-        "WHERE EXISTS (SELECT 1 FROM "
+        "EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_places")
         <> " WHERE state_machine = "
         <> machine
@@ -1397,7 +1453,7 @@ fn lock(
     )
     backend.Firing(timer:, now:) -> #(
       fn(machine) {
-        "WHERE EXISTS (SELECT 1 FROM "
+        "EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_timers")
         <> " WHERE state_machine = "
         <> machine
@@ -1410,7 +1466,7 @@ fn lock(
     )
     backend.Storing(call) -> #(
       fn(machine) {
-        "WHERE EXISTS (SELECT 1 FROM "
+        "EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_calls")
         <> " WHERE state_machine = "
         <> machine
@@ -1436,10 +1492,13 @@ fn lock(
     list.fold(
       list.append(values, [pog.text(contract.name_text(store.state_machine))]),
       pog.query(
-        "WITH offered AS (SELECT FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
-"
+        with_known(store)
+        <> ", offered AS (SELECT FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
+WHERE CASE WHEN "
+        <> holds
+        <> " THEN "
         <> condition(machine)
-        <> "), created AS (INSERT INTO "
+        <> " END), created AS (INSERT INTO "
         <> table(store.schema, "shire_partitions")
         <> " (state_machine, partition, written)
 SELECT "
@@ -2641,10 +2700,10 @@ fn starts(
   edges: List(#(Name, String, Mark)),
 ) -> Result(List(#(Name, String, Mark)), Failure) {
   let t = table(store.schema, "shire_edges")
-  pog.query("WITH added AS (
+  pog.query(with_known(store) <> ", added AS (
   INSERT INTO " <> t <> " (state_machine, source, kind, tx, partition, seq)
   SELECT $6, * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[],
-    $5::bigint[])
+    $5::bigint[]) WHERE " <> holds <> "
   ON CONFLICT (state_machine, source, kind) DO NOTHING
   RETURNING source, kind, tx, partition, seq)
 SELECT source, kind, tx, partition, seq FROM added
@@ -2696,7 +2755,7 @@ fn note(
   // it free: a mark row another copy holds is skipped, and so is a mark
   // another copy is inserting (the advisory lock), so no copy ever waits
   // on a mark. A mark left behind costs a walk again.
-  pog.query("WITH walked AS (
+  pog.query(with_known(store) <> ", walked AS (
   SELECT * FROM unnest($1::text[], $2::bigint[], $3::text[], $4::bigint[])
     AS w(source, tx, partition, seq)),
 free AS MATERIALIZED (
@@ -2727,7 +2786,7 @@ lines AS (
 noted AS (
   INSERT INTO " <> t("shire_places") <> " AS p
     (state_machine, source, partition, next, upto, since)
-  SELECT $11, source, partition, 1, upto, since FROM lines
+  SELECT $11, source, partition, 1, upto, since FROM lines WHERE " <> holds <> "
   ON CONFLICT (state_machine, source, partition) DO UPDATE
   SET upto = greatest(p.upto, excluded.upto),
     since = CASE WHEN p.next > p.upto THEN excluded.since ELSE p.since END
@@ -2867,7 +2926,7 @@ fn claim_work(
       }
     })
   let t = table(store.schema, _)
-  pog.query("WITH pl AS (
+  pog.query(with_known(store) <> ", pl AS (
   UPDATE " <> t("shire_places") <> " p SET " <> claimed_sql(
     "p.",
     "$1",
@@ -2877,7 +2936,7 @@ fn claim_work(
     head = v.head
   FROM unnest($4::text[], $5::text[], $6::bigint[])
     AS v(source, partition, head)
-  WHERE p.state_machine = $12 AND p.source = v.source
+  WHERE " <> holds <> " AND p.state_machine = $12 AND p.source = v.source
     AND p.partition = v.partition AND v.head >= p.next AND p.next <= p.upto AND " <> offered_sql(
     "p.",
     "$3",
@@ -3060,11 +3119,14 @@ WHERE state_machine = {machine} AND source = $1 AND partition = $2
 /// then delete the open track of its delivery, which passed.
 fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
   pog.query(
-    "WITH moved AS (UPDATE "
+    with_known(store)
+    <> ", moved AS (UPDATE "
     <> table(store.schema, "shire_places")
     <> " SET next = $3 + 1, head = NULL, "
     <> free_sql
-    <> " WHERE state_machine = $4 AND source = $1 AND partition = $2 AND head = $3 RETURNING 1),
+    <> " WHERE "
+    <> holds
+    <> " AND state_machine = $4 AND source = $1 AND partition = $2 AND head = $3 RETURNING 1),
 forgotten AS ("
     <> forget_sql(table(store.schema, "shire_tracks"), "$4", 5)
     <> " AND EXISTS (SELECT 1 FROM moved))
@@ -3115,13 +3177,16 @@ fn begin_call(
   claim: Claim,
 ) -> Result(backend.Beginning, Failure) {
   pog.query(
-    "UPDATE "
+    with_known(store)
+    <> " UPDATE "
     <> table(store.schema, "shire_calls")
     <> " p SET begun = COALESCE(p.begun, $5),
   schedule = CASE WHEN p.begun IS NULL THEN 'free' ELSE p.schedule END,
   holder = CASE WHEN p.begun IS NULL THEN NULL ELSE p.holder END,
   ends = CASE WHEN p.begun IS NULL THEN NULL ELSE p.ends END
-WHERE p.state_machine = $7 AND $1 = $7 AND p.partition = $2 AND p.seq = $3
+WHERE "
+    <> holds
+    <> " AND p.state_machine = $7 AND $1 = $7 AND p.partition = $2 AND p.seq = $3
   AND "
     <> call_offered_sql("p.", "$6", "$4", claim)
     <> " RETURNING p.begun = $5",
@@ -3149,9 +3214,9 @@ WHERE p.state_machine = $7 AND $1 = $7 AND p.partition = $2 AND p.seq = $3
 /// in one statement.
 fn release(store: Store, holder: String) -> Result(Nil, Failure) {
   let t = table(store.schema, _)
-  pog.query("WITH pl AS (
+  pog.query(with_known(store) <> ", pl AS (
   UPDATE " <> t("shire_places") <> " SET " <> free_sql <> "
-  WHERE state_machine = $2 AND holder = $1 RETURNING 1),
+  WHERE " <> holds <> " AND state_machine = $2 AND holder = $1 RETURNING 1),
 tm AS (
   UPDATE " <> t("shire_timers") <> " SET " <> free_sql <> "
   WHERE state_machine = $2 AND holder = $1 RETURNING 1),
@@ -3430,8 +3495,9 @@ WHERE state_machine = {machine} AND partition = $1 AND signal = $2
   ])
 }
 
-/// A statement with its tables filled in for `store`'s schema, and its
-/// state machine, `{machine}`, as its last value.
+/// A statement with its tables filled in for `store`'s schema, `known`
+/// (`{known}`, `{holds}`), and its state machine, `{machine}`, as its last
+/// value.
 fn query_in(
   statement: #(String, List(pog.Value)),
   store: Store,
@@ -3440,6 +3506,8 @@ fn query_in(
   let machine = "$" <> int.to_string(list.length(statement.1) + 1)
   let sql =
     statement.0
+    |> string.replace("{known}", with_known(store))
+    |> string.replace("{holds}", holds)
     |> string.replace("{places}", table(schema, "shire_places"))
     |> string.replace("{timers}", table(schema, "shire_timers"))
     |> string.replace("{calls}", table(schema, "shire_calls"))
@@ -3737,7 +3805,7 @@ fn keeping_track(
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE state_machine = {machine} AND source = "
+WHERE {holds} AND state_machine = {machine} AND source = "
         <> at(3)
         <> " AND partition = "
         <> at(4)
@@ -3756,7 +3824,7 @@ WHERE state_machine = {machine} AND source = "
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE state_machine = {machine} AND partition = "
+WHERE {holds} AND state_machine = {machine} AND partition = "
         <> at(3)
         <> " AND seq = "
         <> at(4)
@@ -3769,7 +3837,7 @@ WHERE state_machine = {machine} AND partition = "
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE state_machine = {machine} AND partition = "
+WHERE {holds} AND state_machine = {machine} AND partition = "
         <> at(3)
         <> " AND signal = "
         <> at(4)
@@ -3786,7 +3854,7 @@ WHERE state_machine = {machine} AND partition = "
   // Work that no longer waits at its place (passed over, delivered,
   // fired) keeps the track it has.
   #(
-    "WITH scheduled AS (" <> scheduled <> ") " <> recorded,
+    "{known}, scheduled AS (" <> scheduled <> ") " <> recorded,
     list.flatten([
       values,
       [pog.text(state), pog.nullable(pog.timestamp, ends)],
@@ -3930,7 +3998,7 @@ fn act(
 fn waiting_row(work: Work) -> #(String, List(pog.Value)) {
   case work {
     Deliver(_, line) -> #(
-      "SELECT 1 FROM {places} WHERE state_machine = {machine} AND source = $1
+      "{known} SELECT 1 FROM {places} WHERE {holds} AND state_machine = {machine} AND source = $1
   AND partition = $2 AND head = $3 FOR UPDATE",
       [
         pog.text(contract.name_text(line.of)),
@@ -3939,12 +4007,12 @@ fn waiting_row(work: Work) -> #(String, List(pog.Value)) {
       ],
     )
     work.Call(call) -> #(
-      "SELECT 1 FROM {calls} WHERE state_machine = {machine} AND partition = $1
+      "{known} SELECT 1 FROM {calls} WHERE {holds} AND state_machine = {machine} AND partition = $1
   AND seq = $2 FOR UPDATE",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> #(
-      "SELECT 1 FROM {timers} WHERE state_machine = {machine} AND partition = $1
+      "{known} SELECT 1 FROM {timers} WHERE {holds} AND state_machine = {machine} AND partition = $1
   AND signal = $2 AND generation = $3 AND status = 'armed' FOR UPDATE",
       [
         pog.text(contract.partition_text(timer.partition)),
@@ -4443,7 +4511,11 @@ fn describe(error: pog.QueryError) -> String {
     pog.ConstraintViolated(message:, constraint:, ..) ->
       "the constraint " <> constraint <> " was violated: " <> message
     pog.PostgresqlError(code:, name:, message:) ->
-      code <> " " <> name <> ": " <> message
+      case code, string.split_once(message, "\"" <> refusing) {
+        // `known`'s refusal, as the cast that fails quotes it.
+        "22P02", Ok(#(_, refusal)) -> string.drop_end(refusal, 1)
+        _, _ -> code <> " " <> name <> ": " <> message
+      }
     pog.UnexpectedArgumentCount(expected:, got:) ->
       "expected "
       <> int.to_string(expected)
