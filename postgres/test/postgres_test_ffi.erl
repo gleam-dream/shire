@@ -1,6 +1,7 @@
 -module(postgres_test_ffi).
 -export([getenv/1, port_open/2, remember/2, recall/1, new_table/0,
-         table_put/3, table_get/2, table_values/1, labelled/2, say/1,
+         table_put/3, table_get/2, table_values/1,
+         table_schema_put/2, table_schema_get/1, labelled/2, say/1,
          identity/1, spawn_holder/1, monotonic_ms/0, spawn_closable/1,
          proxy_start/1, proxy_stop/1, proxy_sent/1, proxy_arm/2,
          free_port/0, load/0, unique/0, rescue/1, monotonic_us/0,
@@ -42,7 +43,12 @@ table_get(Table, Key) ->
         [{_, Value}] -> {ok, Value};
         [] -> {error, nil}
     end.
-table_values(Table) -> [Value || {_, Value} <- ets:tab2list(Table)].
+table_values(Table) ->
+    [Value || {Key, Value} <- ets:tab2list(Table), Key =/= {shire_test, schema}].
+%% The one schema a table's backend keeps every state machine in.
+table_schema_put(Table, Schema) ->
+    ets:insert(Table, {{shire_test, schema}, Schema}), nil.
+table_schema_get(Table) -> table_get(Table, {shire_test, schema}).
 
 %% Run Fun; if it fails, say which label it ran under, then fail the same.
 labelled(Label, Fun) ->

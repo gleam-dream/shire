@@ -11,6 +11,8 @@
 //// listeners), `timers` (100,000 armed timers, 1% due) or `million` (a
 //// source past 1,000,000 lines). Each runs three times and reports the
 //// spread; each works in schemas of its own and drops them at the end.
+//// With SHARED set, `flow` keeps the flow's state machines in one schema
+//// instead of one each.
 //// For `flow`, ORDERS sets the orders per run (300); each copy runs a
 //// `shire/driver`, taking BATCH pieces of work at a time (100) and
 //// sleeping at most SLEEP milliseconds (5); COPIES runs one number of
@@ -182,9 +184,16 @@ fn flow_run(orders: Int, copies: Int) {
   // in one process would otherwise run out of sockets.
   let #(setup, close_setup) =
     rig.closable_pool_on(rig.port(), user: "shire", size: 2)
+  let shared = case getenv("SHARED") {
+    Ok(_) -> option.Some(rig.fresh_schema("bench_shared"))
+    Error(Nil) -> None
+  }
   let schemas =
     list.map(app.names(), fn(name) {
-      let schema = rig.fresh_schema("bench_" <> contract.name_text(name))
+      let schema =
+        option.lazy_unwrap(shared, fn() {
+          rig.fresh_schema("bench_" <> contract.name_text(name))
+        })
       let assert Ok(Nil) = postgres.install(setup, schema)
       #(name, schema)
     })
@@ -266,12 +275,15 @@ fn flow_run(orders: Int, copies: Int) {
   say_samples(sampler, statuses, took, trips)
   list.each(pools, fn(one) { one.1() })
   proxy_stop(proxy)
-  list.each(schemas, fn(one) {
-    let _ =
-      pog.query("DROP SCHEMA " <> postgres.schema_name(one.1) <> " CASCADE")
-      |> pog.execute(setup)
-    Nil
-  })
+  list.each(
+    list.unique(list.map(schemas, fn(one) { postgres.schema_name(one.1) })),
+    fn(schema) {
+      let _ =
+        pog.query("DROP SCHEMA " <> schema <> " CASCADE")
+        |> pog.execute(setup)
+      Nil
+    },
+  )
   close_setup()
   let latency =
     dict.to_list(posted)

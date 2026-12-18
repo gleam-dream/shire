@@ -14,7 +14,7 @@ rescue(Fun) ->
     end.
 
 %% A native handle, when it is this backend's.
-postgres_turn({postgres_turn, _, _, _, _} = Handle) -> {ok, Handle};
+postgres_turn({postgres_turn, _, _, _, _, _} = Handle) -> {ok, Handle};
 postgres_turn(_) -> {error, nil}.
 
 postgres_backend({postgres_backend, _} = Handle) -> {ok, Handle};

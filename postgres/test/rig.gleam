@@ -23,11 +23,32 @@ import shire_conformance/rig.{type Rig}
 import shire_postgres as postgres
 
 /// The Postgres backend on the test database, as the scenarios run on it:
-/// each backend it makes gives each state machine a fresh schema of its own the
-/// first time it meets the state machine, so no two backends share anything.
+/// each backend it makes keeps every state machine it meets in one fresh
+/// schema of its own, so state machines share a schema and no two backends
+/// share anything.
 pub fn postgres() -> Rig {
+  rig_of(Shared)
+}
+
+/// The Postgres backend as `postgres`, but giving each state machine a
+/// fresh schema of its own the first time it meets the state machine.
+pub fn postgres_apart() -> Rig {
+  rig_of(Apart)
+}
+
+/// Where a backend of the rig keeps the state machines it meets.
+pub type Arrangement {
+  /// All in one schema of the backend's own.
+  Shared
+  /// Each in a schema of its own.
+  Apart
+}
+
+fn rig_of(arrangement: Arrangement) -> Rig {
   rig.new(
-    backend: fn(clock) { postgres_backend(fn() { memory.now(clock) }) },
+    backend: fn(clock) {
+      postgres_backend_in(arrangement, fn() { memory.now(clock) })
+    },
     snapshot: fn(backend, state_machine, partition) {
       postgres.snapshot(of: current(backend), state_machine:, partition:)
       |> result.map(fn(found) {
@@ -177,16 +198,42 @@ fn clean(text: String) -> String {
   |> string.concat
 }
 
-/// A Postgres backend on the test database that gives each state machine a
-/// fresh schema, installed the first time the backend meets the state machine.
+/// A Postgres backend on the test database that keeps every state machine
+/// it meets in one fresh schema, installed the first time the backend
+/// meets a state machine.
 pub fn postgres_backend(clock: fn() -> Timestamp) -> Backend {
+  postgres_backend_in(Shared, clock)
+}
+
+/// A Postgres backend on the test database, its state machines arranged
+/// in fresh schemas as `arrangement` says, each installed the first time
+/// the backend meets a state machine of it.
+pub fn postgres_backend_in(
+  arrangement: Arrangement,
+  clock: fn() -> Timestamp,
+) -> Backend {
   let assert Ok(pool) = database()
   let table = new_table()
+  // The one schema of a shared arrangement, made when first needed.
+  let shared = fn() {
+    case recall_in(table) {
+      Ok(schema) -> schema
+      Error(Nil) -> {
+        let schema = fresh_schema("shared")
+        remember_in(table, schema)
+        schema
+      }
+    }
+  }
   let ensure = fn(name: Name) {
     case table_get(table, name) {
       Ok(_) -> Nil
       Error(Nil) -> {
-        let schema = fresh_schema(contract.name_text(name))
+        let schema = case arrangement {
+          Shared -> shared()
+          Apart -> fresh_schema(contract.name_text(name))
+        }
+        // Installing a schema already installed changes nothing.
         let assert Ok(Nil) = postgres.install(pool, schema)
         table_put(table, name, postgres.store(name, pool, schema))
       }
@@ -345,6 +392,12 @@ fn table_get(table: Table, key: Name) -> Result(postgres.Store, Nil)
 
 @external(erlang, "postgres_test_ffi", "table_values")
 fn table_values(table: Table) -> List(postgres.Store)
+
+@external(erlang, "postgres_test_ffi", "table_schema_put")
+fn remember_in(table: Table, schema: postgres.Schema) -> Nil
+
+@external(erlang, "postgres_test_ffi", "table_schema_get")
+fn recall_in(table: Table) -> Result(postgres.Schema, Nil)
 
 @external(erlang, "postgres_test_ffi", "labelled")
 fn labelled(label: String, run: fn() -> a) -> a

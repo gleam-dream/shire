@@ -179,7 +179,7 @@ pub fn a_state_machine_whose_tables_are_not_installed_does_not_start_test() {
   let backend = on(pool, [store(pool, schema)])
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 11, None)])
+    == Error([system.NotInstalled(contract.name("tabs"), 12, None)])
   let assert Ok(Nil) = postgres.install(pool, schema)
   let assert Ok(started) = system.start(plan, on: backend)
   let assert Ok(tabs) = system.get(started, handle)
@@ -198,9 +198,9 @@ pub fn a_state_machine_whose_tables_are_not_installed_does_not_start_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 11, Some(99))])
+    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(99))])
   assert postgres.install(pool, schema)
-    == Error(postgres.NewerThanKnown(found: 99, known: 11))
+    == Error(postgres.NewerThanKnown(found: 99, known: 12))
 }
 
 pub fn tables_of_an_earlier_version_have_no_step_test() {
@@ -222,12 +222,12 @@ pub fn tables_of_an_earlier_version_have_no_step_test() {
     )
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 11, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(5))])
   // No step from it: installing over it fails and changes nothing.
   let assert Error(postgres.InstallFailed(_)) = postgres.install(pool, schema)
   assert system.start(plan, on: backend)
     |> result.map(fn(_) { Nil })
-    == Error([system.NotInstalled(contract.name("tabs"), 11, Some(5))])
+    == Error([system.NotInstalled(contract.name("tabs"), 12, Some(5))])
 }
 
 /// Apply the migrations' SQL as an application's migration tool would, in
@@ -250,7 +250,7 @@ pub fn migrations_applied_twice_are_refused_and_change_nothing_test() {
   assert list.map(postgres.migrations(schema), fn(migration) {
       #(migration.version, migration.name)
     })
-    == [#(11, "shire tables")]
+    == [#(12, "shire tables")]
   let assert Ok(_) =
     exec(pool, "CREATE SCHEMA \"" <> postgres.schema_name(schema) <> "\"")
   let assert Ok(Nil) = migrate(pool, schema)
@@ -452,8 +452,8 @@ pub fn a_first_mark_another_copy_is_writing_is_never_waited_for_test() {
       [
         "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('"
           <> marks
-          <> "'), hashtext('tabs'))) AS locked",
-        "INSERT INTO " <> marks <> " VALUES ('tabs', 0, '', 0)",
+          <> "'), hashtext('6:ledgertabs'))) AS locked",
+        "INSERT INTO " <> marks <> " VALUES ('ledger', 'tabs', 0, '', 0)",
       ],
       done,
     )

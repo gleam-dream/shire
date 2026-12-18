@@ -1,9 +1,10 @@
 # shire_postgres
 
 The Postgres backend of [shire](../README.md) (working names): every promise
-of shire's backend port kept on PostgreSQL, through `pog`. Each state machine
-lives in a schema of its own, reached through its own pool; a turn is one
-transaction under its partition row's lock. It is built on shire's public API
+of shire's backend port kept on PostgreSQL, through `pog`. A schema holds one
+or more state machines, usually those of one bounded context; each state
+machine is reached through its own pool, and a turn is one transaction under
+its partition row's lock. It is built on shire's public API
 alone, and its test suite runs on it every scenario of
 [shire_conformance](../conformance/), the scenarios every backend of shire must
 pass (`test/conformance_test.gleam`, with its rig in `test/rig.gleam`).
@@ -25,6 +26,9 @@ let assert Ok(backend) =
   )
 let assert Ok(running) = system.start(plan, on: backend)
 ```
+
+Several stores may name one schema: one install, one role and one list of
+migrations serve every state machine in it.
 
 A state machine keeps its state with `storage.document(codec:, initial:)`, on
 any backend, or with an author's own SQL storage through

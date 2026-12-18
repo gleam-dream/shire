@@ -3,14 +3,18 @@
 ////
 //// ## Where things live
 ////
-//// Each state machine has a schema of its own, and may have a database and a
-//// pool of its own: a `Store` says which. Everything the library keeps for
-//// a state machine lives in that state machine's schema, in tables named
-//// `shire_*`:
+//// A schema holds one or more state machines; the usual choice is one schema
+//// per bounded context, all its state machines in it. Each state machine may
+//// have a database and a pool of its own: a `Store` says which schema,
+//// through which pool. Everything the library keeps for a state machine
+//// lives in its store's schema, in tables named `shire_*`, every row of
+//// them but the version's under the state machine's name, first in each
+//// key and index; every statement names the state machine, so state
+//// machines that share a schema are as apart as in two:
 ////
 //// | Table              | Holds                                                                  |
 //// | ------------------ | ---------------------------------------------------------------------- |
-//// | `shire_version`    | the version the tables are installed at                                |
+//// | `shire_version`    | the version the schema's tables are installed at                       |
 //// | `shire_partitions` | one row per partition: its lock, and how many lines and turns it wrote |
 //// | `shire_records`    | each turn's id recorded: its command, outcome and time                 |
 //// | `shire_outbox`     | each line a turn wrote, numbered per partition                         |
@@ -27,11 +31,12 @@
 //// of its work, live in the READER's schema: the delivery's turn commits
 //// in the reader's database, and moves the reader's place in that same
 //// commit. A source's lines are read
-//// from the source's `shire_outbox` through the SOURCE's own store. So
-//// every statement on a state machine's tables runs through that
-//// state machine's own pool, and a state machine's role needs exactly these
-//// grants on its own schema, and none at all on another state machine's
-//// schema, whether it reads that state machine or not:
+//// from the source's `shire_outbox` through the SOURCE's own store,
+//// whether source and reader share a schema or not. So every statement on
+//// a state machine's rows runs through that state machine's own pool, and
+//// the role of a schema's state machines needs exactly these grants on
+//// that schema, and none at all on another schema, whether its state
+//// machines read others or not:
 ////
 //// - `USAGE` on the schema, and on its `shire_track_order` and
 ////   `shire_owed_order` sequences;
@@ -116,8 +121,8 @@ pub fn wall_clock() -> Timestamp {
 
 // Schemas.
 
-/// The name of a state machine's schema, checked to be a plain lowercase SQL
-/// identifier, and always quoted where it is written into SQL.
+/// The name of a schema of one or more state machines, checked to be a plain
+/// lowercase SQL identifier, and always quoted where it is written into SQL.
 pub opaque type Schema {
   Schema(name: String)
 }
@@ -170,7 +175,8 @@ fn table(schema: Schema, name: String) -> String {
 
 // Stores.
 
-/// Where one state machine's tables are, and how this backend reaches them.
+/// Which schema holds one state machine's rows, and how this backend reaches
+/// them.
 pub opaque type Store {
   Store(
     state_machine: Name,
@@ -181,8 +187,9 @@ pub opaque type Store {
 }
 
 /// The store of a state machine: its turns, its timers, its reading of others
-/// and what others read of it, all in `schema`, through `connection`. The
-/// partition lock is waited for at most 1 second (see `lock_budget`).
+/// and what others read of it, all in `schema`, through `connection`. Other
+/// stores may name the same schema. The partition lock is waited for at
+/// most 1 second (see `lock_budget`).
 pub fn store(
   state_machine state_machine: Name,
   connection connection: pog.Connection,
@@ -259,7 +266,7 @@ pub fn backend(
     recorded: fn(state_machine, partition, id) {
       use <- guarded
       use store <- result.try(running(stores, state_machine))
-      recorded_query(store.schema, partition, id)
+      recorded_query(store, partition, id)
       |> execute(store)
       |> recorded
     },
@@ -375,7 +382,7 @@ pub fn backend(
     owed: fn(state_machine) {
       use <- guarded
       use store <- result.try(running(stores, state_machine))
-      owed_query(store.schema, None)
+      owed_query(store, None)
       |> execute(store)
       |> result.map(fn(returned) { returned.rows })
       |> result.map_error(query_failed)
@@ -427,6 +434,7 @@ type PostgresTurn {
   PostgresTurn(
     connection: pog.Connection,
     schema: Schema,
+    state_machine: Name,
     partition: Partition,
     writable: Bool,
   )
@@ -434,7 +442,7 @@ type PostgresTurn {
 
 // Installing.
 
-/// One step of installing a state machine's tables, to apply in order with an
+/// One step of installing a schema's tables, to apply in order with an
 /// application's own migration tool: `sql` is one or more statements
 /// separated by `;` and line breaks, for the schema given to `migrations`,
 /// and ends by recording `version`.
@@ -442,8 +450,9 @@ pub type Migration {
   Migration(version: Int, name: String, sql: String)
 }
 
-/// The steps that install the library's tables in `schema`, oldest first.
-/// The schema itself must exist. Applying a step twice is refused by the
+/// The steps that install the library's tables in `schema`, oldest first,
+/// once for every state machine the schema holds. The schema itself must
+/// exist. Applying a step twice is refused by the
 /// database (its tables exist already) and changes nothing.
 pub fn migrations(schema: Schema) -> List(Migration) {
   list.map(steps(schema), fn(step) {
@@ -453,7 +462,7 @@ pub fn migrations(schema: Schema) -> List(Migration) {
 }
 
 /// The version of the tables this module reads and writes.
-const current_version = 11
+const current_version = 12
 
 fn current() -> Int {
   current_version
@@ -464,18 +473,21 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   [
     // There is no step from an earlier version: such a store is drained
     // and installed afresh.
-    #(11, "shire tables", [
+    #(12, "shire tables", [
       "CREATE TABLE " <> t("shire_version") <> " (
   one boolean PRIMARY KEY DEFAULT true CHECK (one),
   version integer NOT NULL
 )",
-      "INSERT INTO " <> t("shire_version") <> " (version) VALUES (11)",
+      "INSERT INTO " <> t("shire_version") <> " (version) VALUES (12)",
       "CREATE TABLE " <> t("shire_partitions") <> " (
-  partition text PRIMARY KEY,
+  state_machine text NOT NULL,
+  partition text NOT NULL,
   written bigint NOT NULL,
-  turns bigint NOT NULL DEFAULT 0
+  turns bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (state_machine, partition)
 )",
       "CREATE TABLE " <> t("shire_records") <> " (
+  state_machine text NOT NULL,
   partition text NOT NULL,
   id text NOT NULL,
   command text,
@@ -490,9 +502,10 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
     AND origin IS NULL)),
   CHECK ((origin IS NULL) <> (root IS NULL)),
   CHECK ((root IS NULL) = (depth IS NULL)),
-  PRIMARY KEY (partition, id)
+  PRIMARY KEY (state_machine, partition, id)
 )",
       "CREATE TABLE " <> t("shire_outbox") <> " (
+  state_machine text NOT NULL,
   partition text NOT NULL,
   seq bigint NOT NULL,
   cause text NOT NULL,
@@ -509,12 +522,13 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   depth integer NOT NULL,
   tx bigint NOT NULL DEFAULT (pg_current_xact_id()::text::bigint),
   at timestamptz NOT NULL,
-  PRIMARY KEY (partition, seq)
+  PRIMARY KEY (state_machine, partition, seq)
 )",
       "CREATE INDEX shire_outbox_commits ON "
         <> t("shire_outbox")
-        <> " (tx, partition, seq)",
+        <> " (state_machine, tx, partition, seq)",
       "CREATE TABLE " <> t("shire_timers") <> " (
+  state_machine text NOT NULL,
   partition text NOT NULL,
   signal text NOT NULL,
   due timestamptz NOT NULL,
@@ -523,18 +537,19 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   root text NOT NULL,
   depth integer NOT NULL,
   " <> schedule_columns(work_states) <> ",
-  PRIMARY KEY (partition, signal)
+  PRIMARY KEY (state_machine, partition, signal)
 )",
       "CREATE INDEX shire_timers_armed ON "
         <> t("shire_timers")
-        <> " (due) WHERE status = 'armed' AND schedule <> 'parked'",
+        <> " (state_machine, due) WHERE status = 'armed' AND schedule <> 'parked'",
       "CREATE INDEX shire_timers_ends ON "
         <> t("shire_timers")
-        <> " (ends) WHERE ends IS NOT NULL",
+        <> " (state_machine, ends) WHERE ends IS NOT NULL",
       "CREATE INDEX shire_timers_parked ON "
         <> t("shire_timers")
-        <> " (partition) WHERE schedule = 'parked'",
+        <> " (state_machine, partition) WHERE schedule = 'parked'",
       "CREATE TABLE " <> t("shire_places") <> " (
+  state_machine text NOT NULL,
   source text NOT NULL,
   partition text NOT NULL,
   next bigint NOT NULL,
@@ -542,35 +557,40 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   since timestamptz NOT NULL,
   head bigint,
   " <> schedule_columns(work_states) <> ",
-  PRIMARY KEY (source, partition)
+  PRIMARY KEY (state_machine, source, partition)
 )",
       "CREATE INDEX shire_places_behind ON "
         <> t("shire_places")
-        <> " (source, since, partition)
+        <> " (state_machine, source, since, partition)
   WHERE next <= upto AND schedule <> 'parked'",
       "CREATE INDEX shire_places_ends ON "
         <> t("shire_places")
-        <> " (ends) WHERE ends IS NOT NULL",
+        <> " (state_machine, ends) WHERE ends IS NOT NULL",
       "CREATE INDEX shire_places_parked ON "
         <> t("shire_places")
-        <> " (source) WHERE schedule = 'parked'",
+        <> " (state_machine, source) WHERE schedule = 'parked'",
       "CREATE TABLE " <> t("shire_marks") <> " (
-  source text PRIMARY KEY,
+  state_machine text NOT NULL,
+  source text NOT NULL,
   tx bigint NOT NULL,
   partition text NOT NULL,
-  seq bigint NOT NULL
+  seq bigint NOT NULL,
+  PRIMARY KEY (state_machine, source)
 )",
       "CREATE TABLE " <> t("shire_edges") <> " (
+  state_machine text NOT NULL,
   source text NOT NULL,
   kind text NOT NULL,
   tx bigint NOT NULL,
   partition text NOT NULL,
   seq bigint NOT NULL,
-  PRIMARY KEY (source, kind)
+  PRIMARY KEY (state_machine, source, kind)
 )",
+      // One order for the tracks of every state machine of the schema.
       "CREATE SEQUENCE " <> t("shire_track_order"),
       "CREATE TABLE " <> t("shire_tracks") <> " (
-  work text PRIMARY KEY,
+  state_machine text NOT NULL,
+  work text NOT NULL,
   tries integer NOT NULL,
   counted integer NOT NULL,
   retry_at timestamptz,
@@ -578,40 +598,45 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   status text NOT NULL CHECK (status IN ('open', 'parked', 'skipped')),
   detail text NOT NULL,
   recorded_at timestamptz NOT NULL,
-  recorded bigint NOT NULL
+  recorded bigint NOT NULL,
+  PRIMARY KEY (state_machine, work)
 )",
       "CREATE INDEX shire_tracks_set_aside ON "
         <> t("shire_tracks")
-        <> " (recorded_at, recorded) WHERE status <> 'open'",
+        <> " (state_machine, recorded_at, recorded) WHERE status <> 'open'",
       "CREATE TABLE " <> t("shire_documents") <> " (
-  partition text PRIMARY KEY,
-  body text NOT NULL
+  state_machine text NOT NULL,
+  partition text NOT NULL,
+  body text NOT NULL,
+  PRIMARY KEY (state_machine, partition)
 )",
       "CREATE TABLE " <> t("shire_calls") <> " (
+  state_machine text NOT NULL,
   partition text NOT NULL,
   seq bigint NOT NULL,
   at timestamptz NOT NULL,
   " <> schedule_columns(call_states) <> ",
   begun timestamptz,
-  PRIMARY KEY (partition, seq)
+  PRIMARY KEY (state_machine, partition, seq)
 )",
       "CREATE INDEX shire_calls_pending ON "
         <> t("shire_calls")
-        <> " (at, partition, seq) WHERE schedule <> 'done'",
+        <> " (state_machine, at, partition, seq) WHERE schedule <> 'done'",
       "CREATE INDEX shire_calls_ends ON "
         <> t("shire_calls")
-        <> " (ends) WHERE ends IS NOT NULL",
+        <> " (state_machine, ends) WHERE ends IS NOT NULL",
       "CREATE INDEX shire_calls_begun ON "
         <> t("shire_calls")
-        <> " (begun) WHERE begun IS NOT NULL",
+        <> " (state_machine, begun) WHERE begun IS NOT NULL",
       "CREATE INDEX shire_calls_parked ON "
         <> t("shire_calls")
-        <> " (partition) WHERE schedule = 'parked'",
+        <> " (state_machine, partition) WHERE schedule = 'parked'",
       // An answer owed, until the turn that settles it: to the direct caller
       // of the record `id`, or to the ask `asked` (its line and chain, as
-      // one text); `n` orders them as owed.
+      // one text); `n` orders them as owed, one order for the schema.
       "CREATE SEQUENCE " <> t("shire_owed_order"),
       "CREATE TABLE " <> t("shire_owed") <> " (
+  state_machine text NOT NULL,
   partition text NOT NULL,
   id text NOT NULL,
   n bigint NOT NULL,
@@ -619,11 +644,11 @@ fn steps(schema: Schema) -> List(#(Int, String, List(String))) {
   asked text,
   since timestamptz NOT NULL,
   settled boolean NOT NULL DEFAULT false,
-  PRIMARY KEY (partition, id)
+  PRIMARY KEY (state_machine, partition, id)
 )",
       "CREATE INDEX shire_owed_open ON "
         <> t("shire_owed")
-        <> " (partition, n) WHERE NOT settled",
+        <> " (state_machine, partition, n) WHERE NOT settled",
     ]),
   ]
 }
@@ -639,8 +664,8 @@ pub type InstallError {
 /// Install the library's tables in `schema`, creating the schema if it is
 /// missing, for tests and simple setups: an application with a migration
 /// tool applies `migrations` instead. Only the steps above the installed
-/// version are applied, all in one transaction: installing again changes
-/// nothing.
+/// version are applied, all in one transaction: installing again, as for
+/// each state machine of a shared schema, changes nothing.
 pub fn install(
   connection: pog.Connection,
   schema: Schema,
@@ -860,11 +885,11 @@ fn query(
         }),
       )
       use standing <- result.try(
-        standing(conn, store.schema, partition)
+        standing(conn, store, partition)
         |> result.map_error(fn(failure) { Failed(Unanswered(failure.reason)) }),
       )
       use owed <- result.try(
-        owed_query(store.schema, Some(partition))
+        owed_query(store, Some(partition))
         |> pog.execute(conn)
         |> result.map(fn(returned) {
           list.map(returned.rows, fn(row) { row.1 })
@@ -873,7 +898,15 @@ fn query(
       )
       let standing = backend.Standing(..standing, owed:)
       Ok(#(
-        read(to_dynamic(PostgresTurn(conn, store.schema, partition, False))),
+        read(
+          to_dynamic(PostgresTurn(
+            conn,
+            store.schema,
+            store.state_machine,
+            partition,
+            False,
+          )),
+        ),
         standing,
       ))
     })
@@ -893,21 +926,22 @@ fn query(
 /// in one statement.
 fn standing(
   conn: pog.Connection,
-  schema: Schema,
+  store: Store,
   partition: Partition,
 ) -> Result(backend.Standing, Failure) {
   pog.query(
     "SELECT coalesce((SELECT turns FROM "
-    <> table(schema, "shire_partitions")
-    <> " WHERE partition = $1), 0), t.signal, "
+    <> table(store.schema, "shire_partitions")
+    <> " WHERE state_machine = $2 AND partition = $1), 0), t.signal, "
     <> micros("t.due")
     <> ", t.generation, t.status, t.root, t.depth
 FROM (SELECT 1) AS one LEFT JOIN "
-    <> table(schema, "shire_timers")
-    <> " t ON t.partition = $1 AND t.status = 'armed'
+    <> table(store.schema, "shire_timers")
+    <> " t ON t.state_machine = $2 AND t.partition = $1 AND t.status = 'armed'
 ORDER BY t.signal",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use turns <- decode.field(0, decode.int)
     use signal <- decode.field(1, decode.optional(decode.string))
@@ -1036,7 +1070,7 @@ fn in_transaction(
     case entry.guard {
       backend.Delivering(line:, ..) ->
         pass_place(line)
-        |> query_in(store.schema)
+        |> query_in(store)
         |> pog.execute(conn)
         |> result.replace(Nil)
         |> result.map_error(fn(error) { Failed(Unanswered(describe(error))) })
@@ -1049,9 +1083,15 @@ fn in_transaction(
   let read = process.new_subject()
   let session =
     Session(
-      native: to_dynamic(PostgresTurn(conn, store.schema, partition, True)),
+      native: to_dynamic(PostgresTurn(
+        conn,
+        store.schema,
+        store.state_machine,
+        partition,
+        True,
+      )),
       recorded: fn(id) {
-        recorded_with_timers(store.schema, partition, id)
+        recorded_with_timers(store, partition, id)
         |> pog.execute(conn)
         |> result.map(fn(returned) {
           let #(records, timers) = list.unzip(returned.rows)
@@ -1063,11 +1103,11 @@ fn in_transaction(
       timers: fn() {
         case process.receive(read, 0) {
           Ok(rows) -> Ok(rows)
-          Error(Nil) -> timer_rows(conn, store.schema, partition)
+          Error(Nil) -> timer_rows(conn, store, partition)
         }
       },
       owed: fn() {
-        owed_query(store.schema, Some(partition))
+        owed_query(store, Some(partition))
         |> pog.execute(conn)
         |> result.map(fn(returned) {
           list.map(returned.rows, fn(row) { row.1 })
@@ -1092,8 +1132,7 @@ fn in_transaction(
       // The place moves in the statement that writes the record.
       use _ <- result.try(write_record(
         conn,
-        store.schema,
-        store.state_machine,
+        store,
         partition,
         record,
         written,
@@ -1104,7 +1143,7 @@ fn in_transaction(
       ))
       use _ <- result.try(
         list.try_each(timers, fn(change) {
-          change_timer(conn, store.schema, partition, change, fn(due) {
+          change_timer(conn, store, partition, change, fn(due) {
             backend.arming_chain(store.state_machine, partition, record, due)
           })
         }),
@@ -1125,14 +1164,19 @@ fn lock(
   partition: Partition,
   guard: backend.Guard,
 ) -> Result(Int, Stop) {
+  // The state machine is the statement's last value.
   let #(condition, values) = case guard {
-    backend.Unguarded -> #("", [])
+    backend.Unguarded -> #(fn(_) { "" }, [])
     backend.Delivering(line:, now:) | backend.Hearing(line:, now:) -> #(
-      "WHERE EXISTS (SELECT 1 FROM "
+      fn(machine) {
+        "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_places")
-        <> " WHERE source = $3 AND partition = $4 AND head = $5 AND "
+        <> " WHERE state_machine = "
+        <> machine
+        <> " AND source = $3 AND partition = $4 AND head = $5 AND "
         <> ready_sql("$6")
-        <> ")",
+        <> ")"
+      },
       [
         pog.text(contract.name_text(line.of)),
         pog.text(contract.partition_text(line.partition)),
@@ -1141,33 +1185,44 @@ fn lock(
       ],
     )
     backend.Firing(timer:, now:) -> #(
-      "WHERE EXISTS (SELECT 1 FROM "
+      fn(machine) {
+        "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_timers")
-        <> " WHERE partition = $1 AND signal = $3 AND generation = $4
+        <> " WHERE state_machine = "
+        <> machine
+        <> " AND partition = $1 AND signal = $3 AND generation = $4
   AND status = 'armed' AND due <= $5 AND "
         <> ready_sql("$5")
-        <> ")",
+        <> ")"
+      },
       [pog.text(timer.signal), pog.int(timer.generation), pog.timestamp(now)],
     )
     backend.Storing(call) -> #(
-      "WHERE EXISTS (SELECT 1 FROM "
+      fn(machine) {
+        "WHERE EXISTS (SELECT 1 FROM "
         <> table(store.schema, "shire_calls")
-        <> " WHERE partition = $1 AND seq = $3 AND schedule <> 'done')",
+        <> " WHERE state_machine = "
+        <> machine
+        <> " AND partition = $1 AND seq = $3 AND schedule <> 'done')"
+      },
       [pog.int(call.seq)],
     )
   }
+  let machine = "$" <> int.to_string(list.length(values) + 3)
   let taken =
     list.fold(
-      values,
+      list.append(values, [pog.text(contract.name_text(store.state_machine))]),
       pog.query(
         "INSERT INTO "
         <> table(store.schema, "shire_partitions")
-        <> " AS p (partition, written)
-SELECT $1, 0 FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
+        <> " AS p (state_machine, partition, written)
+SELECT "
+        <> machine
+        <> ", $1, 0 FROM (SELECT set_config('lock_timeout', $2, true)) AS budget
 "
-        <> condition
+        <> condition(machine)
         <> "
-ON CONFLICT (partition) DO UPDATE SET written = p.written
+ON CONFLICT (state_machine, partition) DO UPDATE SET written = p.written
 RETURNING written",
       )
         |> pog.parameter(pog.text(contract.partition_text(partition)))
@@ -1193,8 +1248,7 @@ RETURNING written",
 
 fn write_record(
   conn: pog.Connection,
-  schema: Schema,
-  state_machine: Name,
+  store: Store,
   partition: Partition,
   record: Record,
   written: Int,
@@ -1203,6 +1257,7 @@ fn write_record(
   settled: List(backend.Settled),
   guard: backend.Guard,
 ) -> Result(Nil, Stop) {
+  let Store(schema:, state_machine:, ..) = store
   let #(command, answer, refusal, origin, chain) = case record {
     backend.Decided(command:, outcome:, source:, ..) -> {
       let #(answer, refusal) = case outcome {
@@ -1231,6 +1286,8 @@ fn write_record(
     ),
     pog.timestamp(backend.recorded_at(record)),
     pog.nullable(pog.int, option.map(chain, fn(chain) { chain.depth })),
+    // $10: the state machine, in every row this statement writes.
+    pog.text(contract.name_text(state_machine)),
   ]
   let chain = backend.lines_chain(state_machine, partition, record)
   // The answer lines of what the turn settles come after its own, each in
@@ -1245,11 +1302,11 @@ fn write_record(
   let insert_record =
     "INSERT INTO "
     <> table(schema, "shire_records")
-    <> " (partition, id, command, answer, refusal, origin, root, at, depth) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+    <> " (state_machine, partition, id, command, answer, refusal, origin, root, at, depth) VALUES ($10, $1, $2, $3, $4, $5, $6, $7, $8, $9)"
   let count_turn =
     "UPDATE "
     <> table(schema, "shire_partitions")
-    <> " SET turns = turns + 1 WHERE partition = $1"
+    <> " SET turns = turns + 1 WHERE state_machine = $10 AND partition = $1"
   let #(sql, values) = case lines {
     [] -> #(
       "WITH counted AS (" <> count_turn <> ") " <> insert_record,
@@ -1259,20 +1316,20 @@ fn write_record(
       let count = list.length(lines)
       let rows =
         list.index_map(lines, fn(line, index) {
-          let base = 11 + index * 13
+          let base = 12 + index * 13
           let values = line_values(written + index + 1, line.0, line.1)
           let placeholders =
             list.index_map(values, fn(_, i) { "$" <> int.to_string(base + i) })
-          #("($1, " <> string.join(placeholders, ", ") <> ", $8)", values)
+          #("($10, $1, " <> string.join(placeholders, ", ") <> ", $8)", values)
         })
       #(
         "WITH counted AS (UPDATE "
           <> table(schema, "shire_partitions")
-          <> " SET written = $10, turns = turns + 1 WHERE partition = $1), recorded AS ("
+          <> " SET written = $11, turns = turns + 1 WHERE state_machine = $10 AND partition = $1), recorded AS ("
           <> insert_record
           <> ") INSERT INTO "
           <> table(schema, "shire_outbox")
-          <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES "
+          <> " (state_machine, partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES "
           <> string.join(list.map(rows, fn(row) { row.0 }), ", "),
         list.flatten([
           record_values,
@@ -1300,7 +1357,7 @@ fn write_record(
           "called",
           "INSERT INTO "
             <> table(schema, "shire_calls")
-            <> " (partition, seq, at) SELECT $1, s, $8 FROM unnest($"
+            <> " (state_machine, partition, seq, at) SELECT $10, $1, s, $8 FROM unnest($"
             <> int.to_string(n + 1)
             <> "::bigint[]) AS s",
           sql,
@@ -1320,7 +1377,7 @@ fn write_record(
           "owing",
           "INSERT INTO "
             <> table(schema, "shire_owed")
-            <> " (partition, id, n, command, asked, since) VALUES ($1, $2, nextval('"
+            <> " (state_machine, partition, id, n, command, asked, since) VALUES ($10, $1, $2, nextval('"
             <> table(schema, "shire_owed_order")
             <> "'), $3, "
             <> at(1)
@@ -1344,7 +1401,7 @@ fn write_record(
           "unowed",
           "UPDATE "
             <> table(schema, "shire_owed")
-            <> " SET settled = true WHERE partition = $1 AND NOT settled AND id = ANY("
+            <> " SET settled = true WHERE state_machine = $10 AND partition = $1 AND NOT settled AND id = ANY("
             <> ids
             <> "::text[])",
           with(
@@ -1355,7 +1412,7 @@ fn write_record(
               <> ids
               <> "::text[], "
               <> answers
-              <> "::text[]) AS s (id, answer) WHERE r.partition = $1 AND r.id = s.id AND r.answer IS NULL AND r.refusal IS NULL",
+              <> "::text[]) AS s (id, answer) WHERE r.state_machine = $10 AND r.partition = $1 AND r.id = s.id AND r.answer IS NULL AND r.refusal IS NULL",
             sql,
           ),
         ),
@@ -1380,7 +1437,7 @@ fn write_record(
             <> table(schema, "shire_calls")
             <> " SET "
             <> done_sql
-            <> " WHERE partition = $1 AND seq = $"
+            <> " WHERE state_machine = $10 AND partition = $1 AND seq = $"
             <> int.to_string(n + 1),
           sql,
         ),
@@ -1409,6 +1466,7 @@ fn write_record(
         |> string.replace("{line source}", "$" <> int.to_string(n + 1))
         |> string.replace("{line partition}", "$" <> int.to_string(n + 2))
         |> string.replace("{line seq}", "$" <> int.to_string(n + 3))
+        |> string.replace("{machine}", "$10")
       let sql = case string.starts_with(sql, "WITH ") {
         True ->
           "WITH passed AS (" <> update <> "), " <> string.drop_start(sql, 5)
@@ -1525,20 +1583,22 @@ fn line_values(seq: Int, line: Line, chain: Chain) -> List(pog.Value) {
 
 fn change_timer(
   conn: pog.Connection,
-  schema: Schema,
+  store: Store,
   partition: Partition,
   change: TimerChange,
   chain: fn(Timestamp) -> Chain,
 ) -> Result(Nil, Stop) {
+  let schema = store.schema
+  let machine = pog.text(contract.name_text(store.state_machine))
   let query = case change {
     backend.Arm(signal:, due:) -> {
       let chain = chain(due)
       pog.query(
         "INSERT INTO "
         <> table(schema, "shire_timers")
-        <> " AS t (partition, signal, due, generation, status, root, depth)
-VALUES ($1, $2, $3, 1, 'armed', $4, $5)
-ON CONFLICT (partition, signal) DO UPDATE
+        <> " AS t (state_machine, partition, signal, due, generation, status, root, depth)
+VALUES ($6, $1, $2, $3, 1, 'armed', $4, $5)
+ON CONFLICT (state_machine, partition, signal) DO UPDATE
 SET due = excluded.due, generation = t.generation + 1, status = 'armed',
   root = excluded.root, depth = excluded.depth, "
         <> free_sql,
@@ -1548,6 +1608,7 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
       |> pog.parameter(pog.timestamp(due))
       |> pog.parameter(pog.text(root_key(chain.root)))
       |> pog.parameter(pog.int(chain.depth))
+      |> pog.parameter(machine)
     }
     backend.Disarm(signal:) ->
       pog.query(
@@ -1555,12 +1616,13 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
         <> table(schema, "shire_timers")
         <> " SET status = 'disarmed', "
         <> free_sql
-        <> " WHERE partition = $1 AND signal = $2",
+        <> " WHERE state_machine = $3 AND partition = $1 AND signal = $2",
       )
       |> pog.parameter(pog.text(contract.partition_text(partition)))
       |> pog.parameter(pog.text(signal))
+      |> pog.parameter(machine)
     backend.Spend(signal:, generation:) ->
-      spend_timer(partition, signal, generation) |> query_in(schema)
+      spend_timer(partition, signal, generation) |> query_in(store)
   }
   pog.execute(query, conn)
   |> result.replace(Nil)
@@ -1569,7 +1631,7 @@ SET due = excluded.due, generation = t.generation + 1, status = 'armed',
 
 /// The statement that reads what a partition recorded under an id.
 fn recorded_query(
-  schema: Schema,
+  store: Store,
   partition: Partition,
   id: Id,
 ) -> pog.Query(Record) {
@@ -1577,11 +1639,12 @@ fn recorded_query(
     "SELECT id, "
     <> record_columns
     <> " FROM "
-    <> table(schema, "shire_records")
-    <> " WHERE partition = $1 AND id = $2",
+    <> table(store.schema, "shire_records")
+    <> " WHERE state_machine = $3 AND partition = $1 AND id = $2",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
   |> pog.parameter(pog.text(contract.id_key(id)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(record_decoder(id))
 }
 
@@ -1589,7 +1652,7 @@ fn recorded_query(
 /// `recorded_query`, and its timer rows, as `timer_rows`: a row for each
 /// timer row, or one if there is none, each with the record, if any.
 fn recorded_with_timers(
-  schema: Schema,
+  store: Store,
   partition: Partition,
   id: Id,
 ) -> pog.Query(#(Option(Record), Option(Timer))) {
@@ -1597,15 +1660,16 @@ fn recorded_with_timers(
     "SELECT r.*, t.* FROM (SELECT 1) AS one LEFT JOIN (SELECT id, "
     <> record_columns
     <> " FROM "
-    <> table(schema, "shire_records")
-    <> " WHERE partition = $1 AND id = $2) AS r ON true LEFT JOIN (SELECT "
+    <> table(store.schema, "shire_records")
+    <> " WHERE state_machine = $3 AND partition = $1 AND id = $2) AS r ON true LEFT JOIN (SELECT "
     <> timer_columns
     <> " FROM "
-    <> table(schema, "shire_timers")
-    <> " WHERE partition = $1) AS t ON true ORDER BY t.signal",
+    <> table(store.schema, "shire_timers")
+    <> " WHERE state_machine = $3 AND partition = $1) AS t ON true ORDER BY t.signal",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
   |> pog.parameter(pog.text(contract.id_key(id)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use record <- decode.then(present(0, record_decoder(id)))
     use timer <- decode.map(present(8, timer_decoder_from(8)))
@@ -1708,22 +1772,23 @@ fn unread_record(id: Id, at: Timestamp) -> Record {
 /// its partition, in the order of the partitions' keys and then in the
 /// order owed.
 fn owed_query(
-  schema: Schema,
+  store: Store,
   partition: Option(Partition),
 ) -> pog.Query(#(Partition, backend.Owing)) {
   let #(condition, values) = case partition {
-    Some(partition) -> #(" WHERE NOT settled AND partition = $1", [
-      pog.text(contract.partition_text(partition)),
-    ])
-    None -> #(" WHERE NOT settled", [])
+    Some(partition) -> #(
+      " WHERE state_machine = $1 AND NOT settled AND partition = $2",
+      [pog.text(contract.partition_text(partition))],
+    )
+    None -> #(" WHERE state_machine = $1 AND NOT settled", [])
   }
   list.fold(
-    values,
+    [pog.text(contract.name_text(store.state_machine)), ..values],
     pog.query(
       "SELECT partition, id, command, asked, "
       <> micros("since")
       <> " FROM "
-      <> table(schema, "shire_owed")
+      <> table(store.schema, "shire_owed")
       <> condition
       <> " ORDER BY partition, n",
     ),
@@ -1796,17 +1861,18 @@ fn asked_key(owing: backend.Owing) -> Option(String) {
 /// keys.
 fn timer_rows(
   conn: pog.Connection,
-  schema: Schema,
+  store: Store,
   partition: Partition,
 ) -> Result(List(Timer), Failure) {
   pog.query(
     "SELECT "
     <> timer_columns
     <> " FROM "
-    <> table(schema, "shire_timers")
-    <> " WHERE partition = $1 ORDER BY signal",
+    <> table(store.schema, "shire_timers")
+    <> " WHERE state_machine = $2 AND partition = $1 ORDER BY signal",
   )
   |> pog.parameter(pog.text(contract.partition_text(partition)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(timer_decoder())
   |> pog.execute(conn)
   |> result.map(fn(returned) { returned.rows })
@@ -2153,7 +2219,7 @@ fn survey(
   pog.query(
     "SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
     <> t("shire_marks")
-    <> " WHERE source = ANY($1::text[])
+    <> " WHERE state_machine = $5 AND source = ANY($1::text[])
 UNION ALL
 SELECT 'p', c.source, c.partition, c.next, c.upto, "
     <> micros("c.since")
@@ -2162,7 +2228,8 @@ CROSS JOIN LATERAL (
   SELECT p.source, p.partition, p.next, p.upto, p.since FROM "
     <> t("shire_places")
     <> " p
-  WHERE p.source = s.source AND p.next <= p.upto AND "
+  WHERE p.state_machine = $5 AND p.source = s.source AND p.next <= p.upto
+    AND "
     <> offered_sql("p.", "$2", "$3", claim)
     <> "
   ORDER BY p.since, p.partition LIMIT $4) c
@@ -2172,7 +2239,7 @@ UNION ALL
     <> " FROM "
     <> t("shire_timers")
     <> "
-  WHERE status = 'armed' AND due <= $2 AND "
+  WHERE state_machine = $5 AND status = 'armed' AND due <= $2 AND "
     <> offered_sql("", "$2", "$3", claim)
     <> "
   ORDER BY due, partition, signal LIMIT $4)
@@ -2182,7 +2249,7 @@ UNION ALL
     <> " FROM "
     <> t("shire_calls")
     <> "
-  WHERE "
+  WHERE state_machine = $5 AND "
     <> call_offered_sql("", "$2", "$3", claim)
     <> "
   ORDER BY at, partition, seq LIMIT $4)",
@@ -2191,6 +2258,7 @@ UNION ALL
   |> pog.parameter(pog.timestamp(claim.now))
   |> pog.parameter(pog.text(claim.holder))
   |> pog.parameter(pog.int(at_most))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)
@@ -2247,7 +2315,8 @@ FROM x, unnest($1::bigint[], $2::text[], $3::bigint[]) WITH ORDINALITY
   AS r(mark_tx, mark_partition, mark_seq, i)
 CROSS JOIN LATERAL (
   SELECT o.* FROM " <> table(store.schema, "shire_outbox") <> " o
-  WHERE (o.tx, o.partition, o.seq) > (r.mark_tx, r.mark_partition, r.mark_seq)
+  WHERE o.state_machine = $5
+    AND (o.tx, o.partition, o.seq) > (r.mark_tx, r.mark_partition, r.mark_seq)
     AND o.tx < x.xmin
   ORDER BY o.tx, o.partition, o.seq LIMIT $4) o
 ORDER BY r.i, tx, partition, seq")
@@ -2255,6 +2324,7 @@ ORDER BY r.i, tx, partition, seq")
     |> pog.parameter(pog.array(pog.text, list.map(marks, fn(m) { m.partition })))
     |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.seq })))
     |> pog.parameter(pog.int(limit))
+    |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
     |> pog.returning({
       use line <- decode.then(line_decoder(store.state_machine))
       use i <- decode.field(16, decode.int)
@@ -2308,14 +2378,15 @@ fn starts(
 ) -> Result(List(#(Name, String, Mark)), Failure) {
   let t = table(store.schema, "shire_edges")
   pog.query("WITH added AS (
-  INSERT INTO " <> t <> " (source, kind, tx, partition, seq)
-  SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[],
+  INSERT INTO " <> t <> " (state_machine, source, kind, tx, partition, seq)
+  SELECT $6, * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[],
     $5::bigint[])
-  ON CONFLICT (source, kind) DO NOTHING
+  ON CONFLICT (state_machine, source, kind) DO NOTHING
   RETURNING source, kind, tx, partition, seq)
 SELECT source, kind, tx, partition, seq FROM added
 UNION
-SELECT source, kind, tx, partition, seq FROM " <> t)
+SELECT source, kind, tx, partition, seq FROM " <> t <> "
+WHERE state_machine = $6")
   |> pog.parameter(pog.array(
     pog.text,
     list.map(edges, fn(edge) { contract.name_text(edge.0) }),
@@ -2333,6 +2404,7 @@ SELECT source, kind, tx, partition, seq FROM " <> t)
     pog.int,
     list.map(edges, fn(edge) { { edge.2 }.seq }),
   ))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use source <- decode.field(0, decode.string)
     use kind <- decode.field(1, decode.string)
@@ -2365,31 +2437,34 @@ fn note(
     AS w(source, tx, partition, seq)),
 free AS MATERIALIZED (
   SELECT m.source FROM " <> t("shire_marks") <> " m JOIN walked w USING (source)
-  WHERE (w.tx, w.partition, w.seq) > (m.tx, m.partition, m.seq)
+  WHERE m.state_machine = $11
+    AND (w.tx, w.partition, w.seq) > (m.tx, m.partition, m.seq)
   FOR UPDATE OF m SKIP LOCKED),
 moved AS (
   UPDATE " <> t("shire_marks") <> " m
   SET tx = w.tx, partition = w.partition, seq = w.seq
   FROM walked w JOIN free f USING (source)
-  WHERE m.source = w.source
+  WHERE m.state_machine = $11 AND m.source = w.source
     AND (w.tx, w.partition, w.seq) > (m.tx, m.partition, m.seq)),
 added AS (
-  INSERT INTO " <> t("shire_marks") <> " (source, tx, partition, seq)
-  SELECT w.source, w.tx, w.partition, w.seq FROM walked w
+  INSERT INTO " <> t("shire_marks") <> " (state_machine, source, tx, partition, seq)
+  SELECT $11, w.source, w.tx, w.partition, w.seq FROM walked w
   WHERE NOT EXISTS (
-      SELECT 1 FROM " <> t("shire_marks") <> " m WHERE m.source = w.source)
+      SELECT 1 FROM " <> t("shire_marks") <> " m
+      WHERE m.state_machine = $11 AND m.source = w.source)
     AND pg_try_advisory_xact_lock(hashtext('" <> t("shire_marks") <> "'),
-      hashtext(w.source))
-  ON CONFLICT (source) DO NOTHING),
+      hashtext(length($11) || ':' || $11 || w.source))
+  ON CONFLICT (state_machine, source) DO NOTHING),
 lines AS (
   SELECT source, partition, max(seq) AS upto, min(at) AS since
   FROM unnest($5::text[], $6::text[], $7::bigint[], $8::timestamptz[])
     AS l(source, partition, seq, at)
   GROUP BY source, partition),
 noted AS (
-  INSERT INTO " <> t("shire_places") <> " AS p (source, partition, next, upto, since)
-  SELECT source, partition, 1, upto, since FROM lines
-  ON CONFLICT (source, partition) DO UPDATE
+  INSERT INTO " <> t("shire_places") <> " AS p
+    (state_machine, source, partition, next, upto, since)
+  SELECT $11, source, partition, 1, upto, since FROM lines
+  ON CONFLICT (state_machine, source, partition) DO UPDATE
   SET upto = greatest(p.upto, excluded.upto),
     since = CASE WHEN p.next > p.upto THEN excluded.since ELSE p.since END
   RETURNING p.*)
@@ -2418,6 +2493,7 @@ ORDER BY since, partition")
   |> pog.parameter(pog.array(pog.timestamp, list.map(lines, fn(l) { l.2 })))
   |> pog.parameter(pog.timestamp(claim.now))
   |> pog.parameter(pog.text(claim.holder))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map(fn(returned) { list.map(returned.rows, candidate_of) })
@@ -2439,7 +2515,8 @@ FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[])
   WITH ORDINALITY AS r(partition, next, upto, reader, i)
 CROSS JOIN LATERAL (
   SELECT o.seq FROM " <> table(store.schema, "shire_outbox") <> " o
-  WHERE o.partition = r.partition AND o.seq >= r.next AND o.seq <= r.upto
+  WHERE o.state_machine = $10 AND o.partition = r.partition
+    AND o.seq >= r.next AND o.seq <= r.upto
     AND ((o.kind = 'fact' AND EXISTS (
           SELECT 1 FROM unnest($5::bigint[], $6::text[], $7::bigint[],
               $8::text[], $9::bigint[])
@@ -2472,6 +2549,7 @@ CROSS JOIN LATERAL (
     list.map(kinds, fn(k) { { k.2 }.partition }),
   ))
   |> pog.parameter(pog.array(pog.int, list.map(kinds, fn(k) { { k.2 }.seq })))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use i <- decode.field(0, decode.int)
     use seq <- decode.field(1, decode.int)
@@ -2535,8 +2613,8 @@ fn claim_work(
     head = v.head
   FROM unnest($4::text[], $5::text[], $6::bigint[])
     AS v(source, partition, head)
-  WHERE p.source = v.source AND p.partition = v.partition
-    AND v.head >= p.next AND p.next <= p.upto AND " <> offered_sql(
+  WHERE p.state_machine = $12 AND p.source = v.source
+    AND p.partition = v.partition AND v.head >= p.next AND p.next <= p.upto AND " <> offered_sql(
     "p.",
     "$3",
     "$1",
@@ -2552,7 +2630,8 @@ tm AS (
   ) <> "
   FROM unnest($7::text[], $8::text[], $9::bigint[])
     AS v(partition, signal, generation)
-  WHERE t.partition = v.partition AND t.signal = v.signal
+  WHERE t.state_machine = $12 AND t.partition = v.partition
+    AND t.signal = v.signal
     AND t.generation = v.generation AND t.status = 'armed' AND " <> offered_sql(
     "t.",
     "$3",
@@ -2568,12 +2647,8 @@ ca AS (
     "$3",
   ) <> "
   FROM unnest($10::text[], $11::bigint[]) AS v(partition, seq)
-  WHERE c.partition = v.partition AND c.seq = v.seq AND " <> call_offered_sql(
-    "c.",
-    "$3",
-    "$1",
-    claim,
-  ) <> "
+  WHERE c.state_machine = $12 AND c.partition = v.partition AND c.seq = v.seq
+    AND " <> call_offered_sql("c.", "$3", "$1", claim) <> "
   RETURNING 'c'::text, c.partition, ''::text, c.seq, 0::bigint)
 SELECT *, NULL::bigint FROM pl UNION ALL SELECT *, NULL::bigint FROM tm
 UNION ALL SELECT *, NULL::bigint FROM ca")
@@ -2606,6 +2681,7 @@ UNION ALL SELECT *, NULL::bigint FROM ca")
     list.map(calls, fn(call) { contract.partition_text(call.partition) }),
   ))
   |> pog.parameter(pog.array(pog.int, list.map(calls, fn(call) { call.seq })))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(row_decoder())
   |> execute(store)
   |> result.map_error(query_failed)
@@ -2663,10 +2739,12 @@ fn with(name: String, statement: String, sql: String) -> String {
 }
 
 /// Move a reader's place past `line`, its head, as a delivery's commit
-/// does: never back. The table is named `{places}`.
+/// does: never back. The table is named `{places}`, and its state machine
+/// `{machine}`.
 fn pass_place(line: LineId) -> #(String, List(pog.Value)) {
   #("UPDATE {places} SET next = $3 + 1, head = NULL, " <> free_sql <> "
-WHERE source = $1 AND partition = $2 AND next <= $3", [
+WHERE state_machine = {machine} AND source = $1 AND partition = $2
+  AND next <= $3", [
     pog.text(contract.name_text(line.of)),
     pog.text(contract.partition_text(line.partition)),
     pog.int(line.seq),
@@ -2679,11 +2757,12 @@ fn advance(store: Store, line: LineId) -> Result(Bool, Failure) {
     <> table(store.schema, "shire_places")
     <> " SET next = $3 + 1, head = NULL, "
     <> free_sql
-    <> " WHERE source = $1 AND partition = $2 AND head = $3",
+    <> " WHERE state_machine = $4 AND source = $1 AND partition = $2 AND head = $3",
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
   |> pog.parameter(pog.text(contract.partition_text(line.partition)))
   |> pog.parameter(pog.int(line.seq))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> execute(store)
   |> result.map(fn(returned) { returned.count == 1 })
   |> result.map_error(query_failed)
@@ -2695,13 +2774,13 @@ fn offered(store: Store, line: LineId, at: Timestamp) -> Result(Bool, Failure) {
   pog.query(
     "SELECT 1 FROM "
     <> table(store.schema, "shire_places")
-    <> " WHERE source = $1 AND partition = $2 AND head = $3 AND "
+    <> " WHERE state_machine = $5 AND source = $1 AND partition = $2 AND head = $3 AND "
     <> ready_sql("$4")
     <> "
 UNION ALL
 SELECT 1 FROM "
     <> table(store.schema, "shire_calls")
-    <> " WHERE $1 = $5 AND partition = $2 AND seq = $3 AND "
+    <> " WHERE state_machine = $5 AND $1 = $5 AND partition = $2 AND seq = $3 AND "
     <> ready_sql("$4"),
   )
   |> pog.parameter(pog.text(contract.name_text(line.of)))
@@ -2729,7 +2808,8 @@ fn begin_call(
   schedule = CASE WHEN p.begun IS NULL THEN 'free' ELSE p.schedule END,
   holder = CASE WHEN p.begun IS NULL THEN NULL ELSE p.holder END,
   ends = CASE WHEN p.begun IS NULL THEN NULL ELSE p.ends END
-WHERE $1 = $7 AND p.partition = $2 AND p.seq = $3 AND "
+WHERE p.state_machine = $7 AND $1 = $7 AND p.partition = $2 AND p.seq = $3
+  AND "
     <> call_offered_sql("p.", "$6", "$4", claim)
     <> " RETURNING p.begun = $5",
   )
@@ -2758,16 +2838,17 @@ fn release(store: Store, holder: String) -> Result(Nil, Failure) {
   let t = table(store.schema, _)
   pog.query("WITH pl AS (
   UPDATE " <> t("shire_places") <> " SET " <> free_sql <> "
-  WHERE holder = $1 RETURNING 1),
+  WHERE state_machine = $2 AND holder = $1 RETURNING 1),
 tm AS (
   UPDATE " <> t("shire_timers") <> " SET " <> free_sql <> "
-  WHERE holder = $1 RETURNING 1),
+  WHERE state_machine = $2 AND holder = $1 RETURNING 1),
 ca AS (
   UPDATE " <> t("shire_calls") <> " SET " <> free_sql <> "
-  WHERE holder = $1 RETURNING 1)
+  WHERE state_machine = $2 AND holder = $1 RETURNING 1)
 SELECT (SELECT count(*) FROM pl) + (SELECT count(*) FROM tm)
   + (SELECT count(*) FROM ca)")
   |> pog.parameter(pog.text(holder))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> execute(store)
   |> result.replace(Nil)
   |> result.map_error(query_failed)
@@ -2780,9 +2861,10 @@ fn places(
   pog.query(
     "SELECT partition, next FROM "
     <> table(store.schema, "shire_places")
-    <> " WHERE source = $1 ORDER BY partition",
+    <> " WHERE state_machine = $2 AND source = $1 ORDER BY partition",
   )
   |> pog.parameter(pog.text(contract.name_text(source)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use partition <- decode.field(0, decode.string)
     use next <- decode.field(1, decode.int)
@@ -2802,39 +2884,40 @@ fn watched(store: Store) -> Result(backend.Watched, Failure) {
     <> micros("min(since)")
     <> " FROM "
     <> t("shire_places")
-    <> " WHERE next <= upto AND schedule <> 'parked' GROUP BY source
+    <> " WHERE state_machine = $1 AND next <= upto AND schedule <> 'parked'
+GROUP BY source
 UNION ALL
 SELECT 'b', source, '', sum(upto - next + 1)::bigint, NULL::bigint, "
     <> micros("min(since)")
     <> " FROM "
     <> t("shire_places")
-    <> " WHERE schedule = 'parked' GROUP BY source
+    <> " WHERE state_machine = $1 AND schedule = 'parked' GROUP BY source
 UNION ALL
 SELECT 'b', $1, '', count(*), NULL::bigint, "
     <> micros("min(at)")
     <> " FROM "
     <> t("shire_calls")
-    <> " WHERE schedule <> 'done' HAVING count(*) > 0
+    <> " WHERE state_machine = $1 AND schedule <> 'done' HAVING count(*) > 0
 UNION ALL
 SELECT 'm', source, partition, tx, seq, NULL::bigint FROM "
     <> t("shire_marks")
-    <> "
+    <> " WHERE state_machine = $1
 UNION ALL
 SELECT 'r', '', '', (SELECT count(*) FROM "
     <> t("shire_places")
-    <> " WHERE schedule = 'paused') + (SELECT count(*) FROM "
+    <> " WHERE state_machine = $1 AND schedule = 'paused') + (SELECT count(*) FROM "
     <> t("shire_timers")
-    <> " WHERE schedule = 'paused') + (SELECT count(*) FROM "
+    <> " WHERE state_machine = $1 AND schedule = 'paused') + (SELECT count(*) FROM "
     <> t("shire_calls")
-    <> " WHERE schedule = 'paused'), NULL::bigint, NULL::bigint
+    <> " WHERE state_machine = $1 AND schedule = 'paused'), NULL::bigint, NULL::bigint
 UNION ALL
 SELECT 'k', '', '', (SELECT count(*) FROM "
     <> t("shire_places")
-    <> " WHERE schedule = 'parked') + (SELECT count(*) FROM "
+    <> " WHERE state_machine = $1 AND schedule = 'parked') + (SELECT count(*) FROM "
     <> t("shire_timers")
-    <> " WHERE schedule = 'parked') + (SELECT count(*) FROM "
+    <> " WHERE state_machine = $1 AND schedule = 'parked') + (SELECT count(*) FROM "
     <> t("shire_calls")
-    <> " WHERE schedule = 'parked'), NULL::bigint, NULL::bigint
+    <> " WHERE state_machine = $1 AND schedule = 'parked'), NULL::bigint, NULL::bigint
 ",
   )
   |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
@@ -2887,12 +2970,14 @@ FROM x, unnest($1::bigint[], $2::text[], $3::bigint[]) WITH ORDINALITY
   AS r(tx, partition, seq, i)
 CROSS JOIN LATERAL (
   SELECT o.at FROM " <> table(store.schema, "shire_outbox") <> " o
-  WHERE (o.tx, o.partition, o.seq) > (r.tx, r.partition, r.seq)
+  WHERE o.state_machine = $4
+    AND (o.tx, o.partition, o.seq) > (r.tx, r.partition, r.seq)
     AND o.tx < x.xmin
   ORDER BY o.tx, o.partition, o.seq LIMIT 1) o")
   |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.tx })))
   |> pog.parameter(pog.array(pog.text, list.map(marks, fn(m) { m.partition })))
   |> pog.parameter(pog.array(pog.int, list.map(marks, fn(m) { m.seq })))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning({
     use i <- decode.field(0, decode.int)
     use at <- decode.field(1, micros_decoder())
@@ -2915,16 +3000,22 @@ fn next_wake(
   list.try_map(stores, fn(store) {
     let t = table(store.schema, _)
     pog.query("SELECT " <> micros("min(w)") <> " FROM (
-  (SELECT due FROM " <> t("shire_timers") <> " WHERE status = 'armed'
-    AND schedule <> 'parked' AND due > $1 ORDER BY due LIMIT 1)
-  UNION ALL " <> wakes_sql(t("shire_timers"), "status = 'armed' AND", claim) <> "
-  UNION ALL " <> wakes_sql(t("shire_places"), "", claim) <> "
-  UNION ALL " <> wakes_sql(t("shire_calls"), "", claim) <> "
-  UNION ALL (SELECT begun FROM " <> t("shire_calls") <> " WHERE begun > $1
-    ORDER BY begun LIMIT 1)
+  (SELECT due FROM " <> t("shire_timers") <> " WHERE state_machine = $3
+    AND status = 'armed' AND schedule <> 'parked' AND due > $1
+    ORDER BY due LIMIT 1)
+  UNION ALL " <> wakes_sql(
+      t("shire_timers"),
+      "state_machine = $3 AND status = 'armed' AND",
+      claim,
+    ) <> "
+  UNION ALL " <> wakes_sql(t("shire_places"), "state_machine = $3 AND", claim) <> "
+  UNION ALL " <> wakes_sql(t("shire_calls"), "state_machine = $3 AND", claim) <> "
+  UNION ALL (SELECT begun FROM " <> t("shire_calls") <> "
+    WHERE state_machine = $3 AND begun > $1 ORDER BY begun LIMIT 1)
 ) AS w(w)")
     |> pog.parameter(pog.timestamp(claim.now))
     |> pog.parameter(pog.text(claim.holder))
+    |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
     |> pog.returning(decode.field(
       0,
       decode.optional(micros_decoder()),
@@ -2952,25 +3043,37 @@ fn spend_timer(
   generation: Int,
 ) -> #(String, List(pog.Value)) {
   #("UPDATE {timers} SET status = 'fired', " <> free_sql <> "
-WHERE partition = $1 AND signal = $2 AND generation = $3 AND status = 'armed'", [
+WHERE state_machine = {machine} AND partition = $1 AND signal = $2
+  AND generation = $3 AND status = 'armed'", [
     pog.text(contract.partition_text(partition)),
     pog.text(signal),
     pog.int(generation),
   ])
 }
 
-/// A statement with its tables filled in for `schema`.
+/// A statement with its tables filled in for `store`'s schema, and its
+/// state machine, `{machine}`, as its last value.
 fn query_in(
   statement: #(String, List(pog.Value)),
-  schema: Schema,
+  store: Store,
 ) -> pog.Query(Nil) {
+  let schema = store.schema
+  let machine = "$" <> int.to_string(list.length(statement.1) + 1)
   let sql =
     statement.0
     |> string.replace("{places}", table(schema, "shire_places"))
     |> string.replace("{timers}", table(schema, "shire_timers"))
     |> string.replace("{calls}", table(schema, "shire_calls"))
     |> string.replace("{tracks}", table(schema, "shire_tracks"))
-  list.fold(statement.1, pog.query(sql), pog.parameter)
+    |> string.replace("{machine}", machine)
+  let values = case string.contains(statement.0, "{machine}") {
+    True ->
+      list.append(statement.1, [
+        pog.text(contract.name_text(store.state_machine)),
+      ])
+    False -> statement.1
+  }
+  list.fold(values, pog.query(sql), pog.parameter)
 }
 
 fn line(store: Store, id: LineId) -> Result(Option(Stored), Failure) {
@@ -2979,10 +3082,11 @@ fn line(store: Store, id: LineId) -> Result(Option(Stored), Failure) {
     <> line_columns
     <> " FROM "
     <> table(store.schema, "shire_outbox")
-    <> " WHERE partition = $1 AND seq = $2",
+    <> " WHERE state_machine = $3 AND partition = $1 AND seq = $2",
   )
   |> pog.parameter(pog.text(contract.partition_text(id.partition)))
   |> pog.parameter(pog.int(id.seq))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(line_decoder(id.of))
   |> execute(store)
   |> result.map(fn(returned) { list.first(returned.rows) |> option.from_result })
@@ -2995,9 +3099,11 @@ fn unread(store: Store, readers: List(Name)) -> Result(List(Stored), Failure) {
     <> line_columns
     <> " FROM "
     <> table(store.schema, "shire_outbox")
-    <> " WHERE kind IN ('tell', 'ask', 'answer') AND NOT (addressee = ANY($1::text[]))",
+    <> " WHERE state_machine = $2 AND kind IN ('tell', 'ask', 'answer')
+  AND NOT (addressee = ANY($1::text[]))",
   )
   |> pog.parameter(pog.array(pog.text, list.map(readers, contract.name_text)))
+  |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
   |> pog.returning(line_decoder(store.state_machine))
   |> execute(store)
   |> result.map(fn(returned) { by_partition(returned.rows) })
@@ -3014,6 +3120,7 @@ fn contents(
   only: Option(Partition),
 ) -> Result(List(backend.Contents), Failure) {
   let only = pog.nullable(pog.text, option.map(only, contract.partition_text))
+  let machine = pog.text(contract.name_text(store.state_machine))
   let read =
     transacted(store, fn(conn) {
       // A read is always safe to make again: a connection found closed at
@@ -3037,9 +3144,10 @@ fn contents(
         pog.query(
           "SELECT partition FROM "
           <> table(store.schema, "shire_partitions")
-          <> " WHERE $1::text IS NULL OR partition = $1",
+          <> " WHERE state_machine = $2 AND ($1::text IS NULL OR partition = $1)",
         )
         |> pog.parameter(only)
+        |> pog.parameter(machine)
         |> pog.returning(decode.field(0, decode.string, decode.success)),
       ))
       use lines <- result.try(run(
@@ -3048,9 +3156,10 @@ fn contents(
           <> line_columns
           <> " FROM "
           <> table(store.schema, "shire_outbox")
-          <> " WHERE $1::text IS NULL OR partition = $1",
+          <> " WHERE state_machine = $2 AND ($1::text IS NULL OR partition = $1)",
         )
         |> pog.parameter(only)
+        |> pog.parameter(machine)
         |> pog.returning(line_decoder(store.state_machine)),
       ))
       use calls <- result.try(run(
@@ -3061,9 +3170,10 @@ fn contents(
           <> micros("begun")
           <> " FROM "
           <> table(store.schema, "shire_calls")
-          <> " WHERE $1::text IS NULL OR partition = $1",
+          <> " WHERE state_machine = $2 AND ($1::text IS NULL OR partition = $1)",
         )
         |> pog.parameter(only)
+        |> pog.parameter(machine)
         |> pog.returning({
           use partition <- decode.field(0, decode.string)
           use seq <- decode.field(1, decode.int)
@@ -3077,9 +3187,10 @@ fn contents(
           <> timer_columns
           <> ", partition FROM "
           <> table(store.schema, "shire_timers")
-          <> " WHERE $1::text IS NULL OR partition = $1",
+          <> " WHERE state_machine = $2 AND ($1::text IS NULL OR partition = $1)",
         )
         |> pog.parameter(only)
+        |> pog.parameter(machine)
         |> pog.returning({
           use timer <- decode.then(timer_decoder())
           use partition <- decode.field(6, decode.string)
@@ -3165,9 +3276,10 @@ fn tracks_of(
         <> track_columns
         <> " FROM "
         <> table(store.schema, "shire_tracks")
-        <> " WHERE work = ANY($1::text[])",
+        <> " WHERE state_machine = $2 AND work = ANY($1::text[])",
       )
       |> pog.parameter(pog.array(pog.text, list.map(works, work_key)))
+      |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
       |> pog.returning(track_decoder())
       |> execute(store)
       |> result.map_error(query_failed)
@@ -3187,7 +3299,7 @@ fn track(store: Store, work: Work) -> Result(Option(Track), Failure) {
 
 /// The statement that records the track of `work`, replacing what was, if
 /// `when` (a `WHERE` clause, or nothing) holds. The table is named
-/// `{tracks}`.
+/// `{tracks}`, and its state machine `{machine}`.
 fn record_track(
   work: Work,
   track: Track,
@@ -3195,9 +3307,11 @@ fn record_track(
 ) -> #(String, List(pog.Value)) {
   let #(status, detail) = status_to(track.status)
   #("INSERT INTO {tracks} AS t
-  (work, tries, counted, retry_at, last, status, detail, recorded_at, recorded)
-SELECT $1, $2, $3, $4, $5, $6, $7, clock_timestamp(), nextval('{order}')" <> when <> "
-ON CONFLICT (work) DO UPDATE SET
+  (state_machine, work, tries, counted, retry_at, last, status, detail,
+    recorded_at, recorded)
+SELECT {machine}, $1, $2, $3, $4, $5, $6, $7, clock_timestamp(),
+  nextval('{order}')" <> when <> "
+ON CONFLICT (state_machine, work) DO UPDATE SET
   tries = excluded.tries, counted = excluded.counted,
   retry_at = excluded.retry_at, last = excluded.last, status = excluded.status,
   detail = excluded.detail, recorded_at = excluded.recorded_at,
@@ -3231,7 +3345,7 @@ fn keep_track(store: Store, work: Work, track: Track) -> Result(Nil, Failure) {
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE source = "
+WHERE state_machine = {machine} AND source = "
         <> at(3)
         <> " AND partition = "
         <> at(4)
@@ -3250,7 +3364,7 @@ WHERE source = "
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE partition = "
+WHERE state_machine = {machine} AND partition = "
         <> at(3)
         <> " AND seq = "
         <> at(4)
@@ -3263,7 +3377,7 @@ WHERE partition = "
         <> ", ends = "
         <> at(2)
         <> ", holder = NULL
-WHERE partition = "
+WHERE state_machine = {machine} AND partition = "
         <> at(3)
         <> " AND signal = "
         <> at(4)
@@ -3287,7 +3401,7 @@ WHERE partition = "
       more,
     ]),
   )
-  |> query_in(schema)
+  |> query_in(store)
   |> execute(store)
   |> result.replace(Nil)
   |> result.map_error(query_failed)
@@ -3317,7 +3431,9 @@ fn pass_over(
   let passing = case work {
     Deliver(_, line) -> skip_place(line)
     work.Call(call) -> #(
-      "UPDATE {calls} SET " <> done_sql <> " WHERE partition = $1 AND seq = $2",
+      "UPDATE {calls} SET "
+        <> done_sql
+        <> " WHERE state_machine = {machine} AND partition = $1 AND seq = $2",
       [pog.text(contract.partition_text(call.partition)), pog.int(call.seq)],
     )
     Fire(timer) -> spend_timer(timer.partition, timer.signal, timer.generation)
@@ -3327,7 +3443,7 @@ fn pass_over(
       let failed = fn(error) { Failed(Unanswered(describe(error))) }
       use _ <- result.try(
         passing
-        |> query_in(store.schema)
+        |> query_in(store)
         |> pog.execute(conn)
         |> result.map_error(fn(error) {
           case error {
@@ -3344,7 +3460,7 @@ fn pass_over(
       })
       record_track(work, track, when: "")
       |> with_order(store.schema)
-      |> query_in(store.schema)
+      |> query_in(store)
       |> pog.execute(conn)
       |> result.map_error(failed)
     })
@@ -3363,11 +3479,12 @@ fn pass_over(
 }
 
 /// Move a reader's place past `line`, a person's skip: never back. The
-/// table is named `{places}`.
+/// table is named `{places}`, and its state machine `{machine}`.
 fn skip_place(line: LineId) -> #(String, List(pog.Value)) {
-  #("INSERT INTO {places} AS p (source, partition, next, upto, since)
-VALUES ($1, $2, $3 + 1, $3, now())
-ON CONFLICT (source, partition) DO UPDATE
+  #("INSERT INTO {places} AS p (state_machine, source, partition, next, upto,
+  since)
+VALUES ({machine}, $1, $2, $3 + 1, $3, now())
+ON CONFLICT (state_machine, source, partition) DO UPDATE
 SET next = greatest(p.next, excluded.next),
   head = CASE WHEN p.head <= $3 THEN NULL ELSE p.head END, " <> free_sql, [
     pog.text(contract.name_text(line.of)),
@@ -3400,15 +3517,26 @@ fn write_owed(
   let sql =
     "WITH counted AS (UPDATE "
     <> table(store.schema, "shire_partitions")
-    <> " SET written = $2 WHERE partition = $1) INSERT INTO "
+    <> " SET written = $2 WHERE state_machine = $"
+    <> int.to_string(list.length(values) + 3)
+    <> " AND partition = $1) INSERT INTO "
     <> table(store.schema, "shire_outbox")
-    <> " (partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES ($1, "
+    <> " (state_machine, partition, seq, cause, kind, addressee, name, topic, to_partition, ask_seq, outside, reply, body, root, depth, at) VALUES ($"
+    <> int.to_string(list.length(values) + 3)
+    <> ", $1, "
     <> string.join(placeholders, ", ")
     <> ", $"
     <> int.to_string(list.length(values) + 2)
     <> ")"
   list.fold(
-    list.flatten([[pog.text(partition)], values, [pog.timestamp(owed.at)]]),
+    list.flatten([
+      [pog.text(partition)],
+      values,
+      [
+        pog.timestamp(owed.at),
+        pog.text(contract.name_text(store.state_machine)),
+      ],
+    ]),
     pog.query(sql),
     pog.parameter,
   )
@@ -3429,8 +3557,9 @@ fn set_aside(
       <> micros("recorded_at")
       <> ", recorded FROM "
       <> table(store.schema, "shire_tracks")
-      <> " WHERE status <> 'open'",
+      <> " WHERE state_machine = $1 AND status <> 'open'",
     )
+    |> pog.parameter(pog.text(contract.name_text(store.state_machine)))
     |> pog.returning({
       use track <- decode.then(track_decoder())
       use at <- decode.field(7, micros_decoder())
@@ -3679,7 +3808,7 @@ pub const kind = "postgres"
 fn document(native: Dynamic) -> storage.Document {
   storage.Document(
     read: fn() {
-      use PostgresTurn(connection:, schema:, partition:, ..) <- result.try(
+      use PostgresTurn(connection:, schema:, state_machine:, partition:, ..) <- result.try(
         postgres_turn(native)
         |> result.replace_error(LoadFailed("not a Postgres backend's turn")),
       )
@@ -3687,9 +3816,10 @@ fn document(native: Dynamic) -> storage.Document {
         pog.query(
           "SELECT body FROM "
           <> table(schema, "shire_documents")
-          <> " WHERE partition = $1",
+          <> " WHERE state_machine = $2 AND partition = $1",
         )
         |> pog.parameter(pog.text(contract.partition_text(partition)))
+        |> pog.parameter(pog.text(contract.name_text(state_machine)))
         |> pog.returning(decode.field(0, decode.string, decode.success))
         |> pog.execute(connection)
       case found {
@@ -3703,7 +3833,15 @@ fn document(native: Dynamic) -> storage.Document {
       Error(Nil) -> False
     },
     write: fn(body) {
-      use PostgresTurn(connection:, schema:, partition:, writable:) <- result.try(
+      use
+        PostgresTurn(
+          connection:,
+          schema:,
+          state_machine:,
+          partition:,
+          writable:,
+        )
+      <- result.try(
         postgres_turn(native)
         |> result.replace_error(SaveFailed("not a Postgres backend's turn")),
       )
@@ -3713,11 +3851,12 @@ fn document(native: Dynamic) -> storage.Document {
           pog.query(
             "INSERT INTO "
             <> table(schema, "shire_documents")
-            <> " AS d (partition, body) VALUES ($1, $2)
-ON CONFLICT (partition) DO UPDATE SET body = excluded.body",
+            <> " AS d (state_machine, partition, body) VALUES ($3, $1, $2)
+ON CONFLICT (state_machine, partition) DO UPDATE SET body = excluded.body",
           )
           |> pog.parameter(pog.text(contract.partition_text(partition)))
           |> pog.parameter(pog.text(body))
+          |> pog.parameter(pog.text(contract.name_text(state_machine)))
           |> pog.execute(connection)
           |> result.replace(Nil)
           |> result.map_error(fn(error) { SaveFailed(describe(error)) })
@@ -3761,6 +3900,7 @@ pub fn snapshot(
   )
   use store <- result.try(running(stores, state_machine))
   let p = pog.text(contract.partition_text(partition))
+  let machine = pog.text(contract.name_text(state_machine))
   let fail = fn(error) { StoreDown(describe(error)) }
   use records <- result.try(
     pog.query(
@@ -3768,9 +3908,10 @@ pub fn snapshot(
       <> record_columns
       <> " FROM "
       <> table(store.schema, "shire_records")
-      <> " WHERE partition = $1",
+      <> " WHERE state_machine = $2 AND partition = $1",
     )
     |> pog.parameter(p)
+    |> pog.parameter(machine)
     |> pog.returning({
       use id <- decode.field(0, decode.string)
       case backend.id_from_key(id) {
@@ -3800,9 +3941,10 @@ pub fn snapshot(
       <> line_columns
       <> " FROM "
       <> table(store.schema, "shire_outbox")
-      <> " WHERE partition = $1 ORDER BY seq",
+      <> " WHERE state_machine = $2 AND partition = $1 ORDER BY seq",
     )
     |> pog.parameter(p)
+    |> pog.parameter(machine)
     |> pog.returning(line_decoder(state_machine))
     |> execute(store)
     |> result.map(fn(returned) {
@@ -3818,9 +3960,10 @@ pub fn snapshot(
       <> timer_columns
       <> " FROM "
       <> table(store.schema, "shire_timers")
-      <> " WHERE partition = $1",
+      <> " WHERE state_machine = $2 AND partition = $1",
     )
     |> pog.parameter(p)
+    |> pog.parameter(machine)
     |> pog.returning(timer_decoder())
     |> execute(store)
     |> result.map(fn(returned) {

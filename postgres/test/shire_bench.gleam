@@ -4,7 +4,8 @@
 //// answer and per ask answered later; and turns per second for a trivial turn (a counter's increment,
 //// kept as a document) on one partition and on 50, with a pool of 10,
 //// from 10 and 50 processes. Not a test: run it with `gleam run -m
-//// shire_bench` while the test database runs.
+//// shire_bench` while the test database runs. With SHARED set, the desk
+//// and the clerk share one schema instead of one each.
 
 import gleam/erlang/process
 import gleam/float
@@ -267,7 +268,10 @@ fn call_trips(pool) -> Nil {
 /// as a document, so a settling turn loads it again for the command owed.
 fn owed_trips(pool) -> Nil {
   let desk_schema = rig.fresh_schema("bench")
-  let clerk_schema = rig.fresh_schema("bench")
+  let clerk_schema = case getenv("SHARED") {
+    Ok(_) -> desk_schema
+    Error(Nil) -> rig.fresh_schema("bench")
+  }
   let assert Ok(Nil) = postgres.install(pool, desk_schema)
   let assert Ok(Nil) = postgres.install(pool, clerk_schema)
   let #(port, proxy) = proxy_start(rig.port())
@@ -444,3 +448,6 @@ fn proxy_sent(proxy: Proxy) -> Int
 
 @external(erlang, "postgres_test_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
+
+@external(erlang, "postgres_test_ffi", "getenv")
+fn getenv(name: String) -> Result(String, Nil)

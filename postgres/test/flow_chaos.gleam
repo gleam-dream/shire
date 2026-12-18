@@ -8,8 +8,9 @@
 ////     CHAOS_SEED=1 gleam run -m flow_chaos
 ////
 //// CHAOS_COPIES (3), CHAOS_ORDERS (120) and CHAOS_SECONDS (40) shape the
-//// run. It works in schemas of its own and drops them at the end; it
-//// stops every copy and proxy it started.
+//// run. It works in schemas of its own, one per state machine, or one for
+//// them all with CHAOS_SHARED set, and drops them at the end; it stops
+//// every copy and proxy it started.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -322,9 +323,16 @@ fn coordinate() -> Nil {
     |> pog.execute(admin)
   let assert Ok(_) =
     pog.query("TRUNCATE " <> issued_table) |> pog.execute(admin)
+  let shared = case getenv("CHAOS_SHARED") {
+    Ok(_) -> Some(rig.fresh_schema("chaos_shared"))
+    Error(Nil) -> None
+  }
   let schemas =
     list.map(app.names(), fn(name) {
-      let schema = rig.fresh_schema("chaos_" <> contract.name_text(name))
+      let schema =
+        option.lazy_unwrap(shared, fn() {
+          rig.fresh_schema("chaos_" <> contract.name_text(name))
+        })
       let assert Ok(Nil) = postgres.install(admin, schema)
       #(contract.name_text(name), postgres.schema_name(schema))
     })
@@ -525,6 +533,7 @@ fn faults(
                 _ -> Error(Nil)
               }
             })
+            |> list.unique
           let _ =
             pog.transaction(admin, fn(conn) {
               let _ =
@@ -715,9 +724,9 @@ fn audit(s: app.App, admin, sent: List(Sent)) -> Nil {
 }
 
 fn drop(admin, schemas: List(#(String, String))) -> Nil {
-  list.each(schemas, fn(one) {
+  list.each(list.unique(list.map(schemas, fn(one) { one.1 })), fn(schema) {
     let _ =
-      pog.query("DROP SCHEMA " <> one.1 <> " CASCADE") |> pog.execute(admin)
+      pog.query("DROP SCHEMA " <> schema <> " CASCADE") |> pog.execute(admin)
     Nil
   })
   let _ = pog.query("DROP TABLE " <> issued_table) |> pog.execute(admin)

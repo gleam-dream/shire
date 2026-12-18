@@ -57,17 +57,16 @@ fn caught_up(lines: Int) -> #(Int, Int) {
 /// over a thousand partitions, as a long life of turns would leave them.
 fn bulk(admin, schema: String, lines: Int) -> Nil {
   let assert Ok(_) =
-    pog.query(
-      "INSERT INTO " <> schema <> ".shire_partitions (partition, written)
-       SELECT 'b' || g, 0 FROM generate_series(0, 999) g",
-    )
+    pog.query("INSERT INTO " <> schema <> ".shire_partitions
+         (state_machine, partition, written)
+       SELECT 'tabs', 'b' || g, 0 FROM generate_series(0, 999) g")
     |> pog.execute(admin)
   let assert Ok(_) =
     pog.query(
       "INSERT INTO "
       <> schema
-      <> ".shire_outbox (partition, seq, cause, kind, name, topic, body, at, depth, root)
-       SELECT 'b' || (g % 1000), g / 1000 + 1, 'id:bulk', 'fact', 'tabs', 'unheard', 'x', now(), 0,
+      <> ".shire_outbox (state_machine, partition, seq, cause, kind, name, topic, body, at, depth, root)
+       SELECT 'tabs', 'b' || (g % 1000), g / 1000 + 1, 'id:bulk', 'fact', 'tabs', 'unheard', 'x', now(), 0,
               (SELECT root FROM "
       <> schema
       <> ".shire_outbox LIMIT 1)
