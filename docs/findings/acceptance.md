@@ -730,7 +730,10 @@ linearly with every line the source ever wrote, including lines the
 reader does not hear and lines it read long ago, because `heads` scans the
 whole outbox (benchmark 3). Delivering 50 lines of one partition takes 50
 rounds of `pending` (it lists one head per partition), so it grows the
-same way: 30 times slower at a million lines.
+same way: 30 times slower at a million lines. (That was before the
+driving slice: a caught-up reader now costs one probe, and `pending` stays
+flat, 0.9 / 0.8 / 0.8 ms at 0 / 100k / 1M lines, as the table under
+"After the driving slice" shows.)
 
 **What retention would delete**, and what blocks each:
 
@@ -742,6 +745,11 @@ same way: 30 times slower at a million lines.
 | Records (the dedupe by command id) | never safely: a command re-sent after its record is gone is applied again | a sender that may resend has no stated window; a retention window for ids would have to be a declared part of the contract ("ids are unique within N days").                                                                                                                                                         |
 | Fired and disarmed timers          | once fired or disarmed and their generation passed                        | nothing, but `contents` and `wakes` read them, so they cost until deleted.                                                                                                                                                                                                                                           |
 | Tracks (retries, parks)            | settled or skipped                                                        | parked work must stay until a person acts; skipped work is the record of that act.                                                                                                                                                                                                                                   |
+
+Decided since (see "What is kept" in the design): history (records,
+lines, timers, the tracks of parked and skipped work) is kept; an answer
+owed, a call's row and an open track are deleted when their work closes;
+counters, timer rows, states and reading positions are never deleted.
 
 Smallest change: a per-store sequence on the outbox (as in benchmark 3)
 gives each reader's progress as one number per source; the least of

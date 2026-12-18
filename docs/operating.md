@@ -51,13 +51,16 @@ are in [design.md](design.md).
 
 ## What to watch
 
-`system.watch` reads these from indexes, never by scanning the store:
+`system.watch` reads these from indexes, never by scanning the store
+(`sizes` is exact on the memory backend; a database backend may estimate
+past a bound, as its package says):
 
 | Field      | Says                                                                | Watch for                                       |
 | ---------- | ------------------------------------------------------------------- | ----------------------------------------------- |
 | `lag`      | per reader and source: lines behind, and how long the oldest waited | an age that grows: the copies cannot keep up    |
 | `retrying` | work being tried again after a pause                                | a count that stays up: a receiver or store down |
 | `parked`   | work parked for a person                                            | anything above zero                             |
+| `sizes`    | per state machine and table: how many rows it holds                 | open work (`calls`, `owed`) that keeps growing  |
 
 `driver.status` says, per copy, how many rounds it took, what it performed
 and settled, how many outside answers it dropped, how many rounds failed,
@@ -154,13 +157,23 @@ calls).
   release with your migration tool before the new copies start, as its
   package says.
 
-## Retention
+## What is kept
 
-Nothing is deleted yet: lines, records and tracks stay in the store; the
-reads above do not grow with them, but disk does. Retention is promised
-and not built; it is built when a table's size asks for it. A system will
-keep one duration, `keep`: the same id answers the same for at least
-`keep`, and a line is kept until every reader has passed it (an ask or a
-call, until its answer is passed too) and it is older than `keep`. The
-sweep will run as ordinary work of each copy's driver. Your states are
-yours: the library never deletes a state row.
+History is kept: records, lines, timers, and the tracks of work a person
+parked or skipped, so an id answers the same for ever. What the library
+needed only while work was open is deleted when the work closes: an
+answer owed once settled, an outside call's row once its result is stored
+or skipped, and the count of a piece of work's tries once it passes.
+Nothing else is deleted, by age or otherwise; [design.md](design.md) says
+why counters, timers, states and reading positions never may be. Your
+states are never deleted, whether your storage keeps them or the library's
+documents do.
+
+So disk grows with history. `send`, `pending`, `perform`, `watch`, `owed`,
+`read` and `next_wake` read only what is open, or one row by its key, and
+do not grow with it. These do: `reconcile` reads every line and timer,
+`unrouted` every line, `parked` and `skipped` every skip, and a
+completion that comes after its call's result was stored reads its
+partition's lines. Watch `sizes` in `system.watch` to see what each state
+machine holds. Moving old history out (the lines every reader has passed,
+behind a floor no reader goes below) is not built.

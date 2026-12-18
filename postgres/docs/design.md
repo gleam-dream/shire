@@ -60,7 +60,8 @@ source's rows, through the source's own store, whether source and reader
 share a schema or not. So every statement on a state machine's rows runs
 through that state machine's own pool, and a role needs grants on the
 schemas of the state machines it runs only, whether they read others or
-not. Nothing is ever deleted.
+not. Rows only open work needs are deleted in the commit that closes the
+work (below); nothing else is ever deleted.
 
 ```
   reader's store                          source's store
@@ -124,13 +125,13 @@ over those columns.
 | `starts`       | an insert of each edge's start unless kept, then the starts kept, in one statement                                                                                                              |
 | `note`         | the places noted and the marks moved forward in one transaction; a mark another copy is writing is skipped, never waited for                                                                    |
 | `claim`        | one statement in the reader's schema over its places, timers and calls                                                                                                                          |
-| `advance`      | the place moved past its line only where its head is that line                                                                                                                                  |
+| `advance`      | the place moved past its line only where its head is that line, and then the open track of the delivery deleted, in one statement                                                               |
 | `begin_call`   | one update of the call's row where offered, keeping a begun instant already set, that says whether this copy began it                                                                           |
 | `release`      | the holder's claims on places, timers and calls let go, in one statement                                                                                                                        |
 | `line`         | the outbox row of the line                                                                                                                                                                      |
 | `track`        | the track of the work                                                                                                                                                                           |
 | `keep_track`   | the place or the timer row rescheduled, and the track written only if that update found the row, in one statement                                                                               |
-| `pass_over`    | one transaction: the place moved or the timer spent; with an answer owed, the partition's lock as a turn takes it and the answer's line; the track                                              |
+| `pass_over`    | one transaction: the place moved, the timer spent, or the call's row deleted; with an answer owed, the partition's lock as a turn takes it and the answer's line; the track                     |
 | `set_aside`    | the tracks not open, in the order recorded                                                                                                                                                      |
 | `unread`       | the lines addressed to a state machine none of the readers is                                                                                                                                   |
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
@@ -140,11 +141,23 @@ In a turn's session, `armed` reads the partition's armed timers by key,
 and `owed` its answers owed in the order owed.
 
 A call's row and an answer owed are rows of the calling or owing state
-machine, in its schema, written in the turn that calls or owes, and each
-changed only under the partition's lock (a result stored, an answer settled) or by the
-one statement that begins a call. Both are found by partial indexes over
-the rows still open, so a system that owes nothing and calls nothing pays
-one probe each.
+machine, in its schema, written in the turn that calls or owes, changed
+only by the statements that begin, claim or reschedule a call, and
+deleted under the partition's lock by the commit that closes them: the
+one that stores the call's result (or a person's skip), the one that
+settles the answer. So their tables hold open work only, and a system that
+owes nothing and calls nothing pays one probe each. A call with a line and
+no row is done: its result's record, or its skip's track, says how. The
+commit that passes a piece of work (its delivery, its firing, its result
+stored) deletes the open track of its tries in the same statement; the
+track of work a person parked or skipped stays.
+
+`watched` counts a state machine's rows of each table in the same
+statement as its backlog: exactly up to 1,000 rows, through the key's
+index; past that, an estimate from the statistics (the table's live rows
+by the statistics collector, times the state machine's share of the table
+in the last `ANALYZE`, the whole table before one), never fewer than
+counted. It never scans a table.
 
 ## Grants
 
@@ -162,9 +175,13 @@ must be apart in grants.
   written once and never changed, and `UPDATE` of the `answer` column of
   `shire_records` only;
 - `SELECT`, `INSERT` and `UPDATE` on `shire_partitions`, `shire_timers`,
-  `shire_places`, `shire_calls`, `shire_owed`, `shire_marks` and
-  `shire_tracks`, and on `shire_documents` when the state machine keeps its
-  states with `storage.document`;
+  `shire_places`, `shire_calls`, `shire_marks` and `shire_tracks`, and on
+  `shire_documents` when the state machine keeps its states with
+  `storage.document`;
+- `SELECT`, `INSERT` and `DELETE` on `shire_owed`, whose rows are written
+  once and deleted when settled;
+- `DELETE` on `shire_calls` and `shire_tracks`, whose rows only open work
+  needs;
 - `SELECT` and `INSERT` on `shire_edges`.
 
 The process that runs a reader holds the source's store too, with the

@@ -919,19 +919,42 @@ known), never a crash of the caller or of its driver.
   store; nothing in the core sleeps or keeps a process.
 - How a place, a timer or a call is offered is one **schedule**: free,
   paused until a time (tried before), parked, or held by a copy until its
-  lease. A call is also pending, begun until its patience lapses, or
-  done. Both backends decide what is offered, claimed and when a copy
+  lease. A call is also pending, or begun until its patience lapses; a
+  call done is held no more. Both backends decide what is offered, claimed and when a copy
   wakes by the same rules over it (`backend.offered`, `backend.claimed`,
   `backend.wakes`).
-- **Retention** (promised; not built, built when a table's size asks for
-  it). One duration per system, `keep`. The same id answers the same for
-  at least `keep`. A line is kept until every declared reader has passed
-  it and it is older than `keep`; an ask or a call is read again when its
-  answer is delivered, so it is passed only once its answer is, and an
-  ask owed is kept while it is owed. The sweep
-  is a timer of the library's own, run as ordinary work: no second
-  mechanism. A new hearing starts from the oldest line kept. A state row
-  belongs to the application's storage: the library never deletes one.
+- **What is kept.** History is kept for good: every record, every line,
+  and the track of work a person parked or skipped, so the same id
+  answers the same for ever and reconciliation can always judge. What the
+  library holds only while work is open goes in the commit that closes
+  the work, and nothing reads it after: an answer owed, once a turn
+  settles it (the record holds the answer, which a command sent again
+  hears); an outside call's own bookkeeping, once its result is stored or
+  a person passes it over (a call with no such bookkeeping is done, and
+  its result's record or its skip says how, so a late completion is
+  refused as before); and what was counted of the tries of work tried
+  again, once the work passes. An operator sees how much each state
+  machine holds of each kind (`watch`). Nothing else is ever deleted,
+  and some of it never may be, by age or otherwise:
+  - a partition's count of lines and a timer's count of instances: the
+    ids of deliveries, firings and calls are made from them, and a count
+    begun again would give new work an old id, found recorded and taken
+    as done;
+  - a timer that fired: its row keeps the instant it fired at, which is
+    what stops a run that declares the same deadline again from arming it
+    anew and firing it in a loop;
+  - a state, of the author's storage or the library's document: a state
+    deleted is loaded again as the initial one, as if nothing had
+    happened;
+  - a reader's position (its place, its scan, where its edge starts): a
+    position deleted reads from the first line again.
+
+  History may grow past what is worth keeping close at hand. A later,
+  optional step may move out old history, the lines every reader has
+  passed, behind a floor that no reader and no new hearing goes below;
+  it is not built. Until then a hearing from the beginning reads every
+  fact its topic ever had.
+
 - Work that waits, tried again after a pause, is not offered until the
   pause is over; `next_wake` reads, from indexes, when the earliest such
   thing falls due.
