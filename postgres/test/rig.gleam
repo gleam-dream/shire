@@ -162,12 +162,24 @@ pub fn closable_pool_on(
   user user: String,
   size size: Int,
 ) -> #(pog.Connection, fn() -> Nil) {
+  closable_pool_in("shire_test", port, user:, size:)
+}
+
+/// A new pool, as `closable_pool_on`, on the database `database` of the
+/// test database's server: for a test of what another database's
+/// transactions do to the test database's.
+pub fn closable_pool_in(
+  database: String,
+  port: Int,
+  user user: String,
+  size size: Int,
+) -> #(pog.Connection, fn() -> Nil) {
   let name = process.new_name("shire_test_pool")
   let config =
     pog.default_config(pool_name: name)
     |> pog.host("127.0.0.1")
     |> pog.port(port)
-    |> pog.database("shire_test")
+    |> pog.database(database)
     |> pog.user(user)
     |> pog.pool_size(size)
   let #(started, close) = spawn_closable(fn() { pog.start(config) })

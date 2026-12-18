@@ -946,6 +946,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         }),
         parked: list.count(schedules, fn(schedule) { schedule == Parked }),
         sizes: sizes(state, reader),
+        // A walk here reads every line once it is committed.
+        held_back: None,
       )
       |> process.send(reply, _)
       actor.continue(state)

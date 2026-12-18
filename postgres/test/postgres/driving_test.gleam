@@ -1,13 +1,19 @@
 //// Driving a system on Postgres: a reader that is caught up costs the same
-//// whatever the size of the store, and a delivery costs a known number of
-//// round trips.
+//// whatever the size of the store, a delivery and a watch cost a known
+//// number of round trips, and what an open transaction anywhere on the
+//// server holds back is watched as held back.
 
+import gleam/erlang/process
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 import rig
 import shire.{Applied}
 import shire/contract
+import shire/memory
 import shire/system.{Settled}
 import shire/work.{Deliver, LineId}
 import shire_conformance/support/driving.{add, pending, started, t0}
@@ -118,6 +124,101 @@ pub fn a_delivery_costs_eight_round_trips_test() {
   let before = proxy_sent(proxy)
   assert system.perform(one, work) == Settled
   assert proxy_sent(proxy) - before == 8
+}
+
+/// A watch reads each state machine's store twice: what it says of its
+/// backlog and of the lines it holds back, and when the first line past
+/// each reader's mark in it was written. Counted once its statements are
+/// prepared.
+pub fn a_watch_costs_two_round_trips_per_state_machine_test() {
+  use _ <- rig.on_postgres()
+  let assert Ok(admin) = rig.database()
+  let #(port, proxy) = proxy_start(rig.port())
+  let pool = rig.pool_on(port, user: "shire", size: 2)
+  let stores =
+    list.map(["ledger", "book", "tabs", "a"], fn(name) {
+      let schema = rig.fresh_schema("watch_" <> name)
+      let assert Ok(Nil) = postgres.install(admin, schema)
+      postgres.store(contract.name(name), pool, schema)
+    })
+  let assert Ok(backend) = postgres.backend(stores, fn() { t0() })
+  let #(_, one, tabs) = started(rig.postgres(), backend)
+  add(tabs, "t1")
+  let assert Ok(_) = system.watch(one)
+  let before = proxy_sent(proxy)
+  let assert Ok(_) = system.watch(one)
+  assert proxy_sent(proxy) - before == 8
+}
+
+/// A transaction that has written, open in another database of the
+/// server, holds back every line committed after it began: no reader is
+/// given them, and the watch says so, with the oldest's age, instead of
+/// saying nothing waits. Once it ends they are delivered and the watch is
+/// clean. Only the system's own lines are asserted on: any other
+/// transaction open meanwhile holds them back too, never less.
+pub fn a_line_an_open_transaction_holds_back_is_watched_as_held_back_test() {
+  use _ <- rig.on_postgres()
+  let clock = memory.clock(at: t0())
+  let #(_, one, tabs) =
+    started(rig.postgres(), rig.postgres_backend(fn() { memory.now(clock) }))
+  let #(elsewhere, close) =
+    rig.closable_pool_in("postgres", rig.port(), user: "shire", size: 1)
+  let release = hold_a_write_open(elsewhere)
+  add(tabs, "t1")
+  memory.set(clock, to: timestamp.add(t0(), duration.minutes(5)))
+  let assert Ok(watch) = system.watch(one)
+  assert watch.lag == []
+  assert watch.held_back
+    == Some(system.HeldBack(lines: 2, oldest: duration.minutes(5)))
+  assert pending(one, 100) == []
+  release()
+  close()
+  let assert Ok(_) = settled(one, 50)
+  let assert Ok(watch) = system.watch(one)
+  assert watch.lag == []
+  assert watch.held_back == None
+}
+
+/// Settle `system` once nothing holds its lines back: what other tests
+/// left open ends soon.
+fn settled(system, tries: Int) {
+  let assert Ok(watch) = system.watch(system)
+  case watch.held_back, tries {
+    Some(_), 0 -> Error(Nil)
+    Some(_), _ -> {
+      process.sleep(100)
+      settled(system, tries - 1)
+    }
+    None, _ -> {
+      let assert Ok(settled) = system.settle(system)
+      Ok(settled)
+    }
+  }
+}
+
+/// Begin a transaction on `pool` that takes a transaction id, and keep it
+/// open until the function returned is called, which commits it.
+fn hold_a_write_open(pool: pog.Connection) -> fn() -> Nil {
+  let ready = process.new_subject()
+  process.spawn(fn() {
+    let stop = process.new_subject()
+    let assert Ok(done) =
+      pog.transaction(pool, fn(connection) {
+        let assert Ok(_) =
+          pog.query("SELECT pg_current_xact_id()::text")
+          |> pog.execute(connection)
+        process.send(ready, stop)
+        process.receive(stop, 60_000)
+      })
+    process.send(done, Nil)
+  })
+  let assert Ok(stop) = process.receive(ready, 5000)
+  fn() {
+    let done = process.new_subject()
+    process.send(stop, done)
+    let assert Ok(Nil) = process.receive(done, 5000)
+    Nil
+  }
 }
 
 type Proxy

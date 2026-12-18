@@ -656,6 +656,13 @@ pub type Watched {
     /// counting is cheap; a backend that would have to scan a table to count
     /// gives its statistics' estimate instead, and says so in its package.
     sizes: List(#(String, Int)),
+    /// The lines the state machine wrote, committed, that no walk reads
+    /// yet because the backend holds them back (on a database, say, until
+    /// every transaction begun before them has ended), and the time of the
+    /// turn of the oldest; none on a backend whose walks read every
+    /// committed line. A backend that would scan to count them may stop
+    /// counting at a bound its package names.
+    held_back: Option(#(Int, Timestamp)),
   )
 }
 

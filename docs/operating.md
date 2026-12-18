@@ -57,12 +57,23 @@ are in [design.md](design.md).
 (`sizes` is exact on the memory backend; a database backend may estimate
 past a bound, as its package says):
 
-| Field      | Says                                                                | Watch for                                       |
-| ---------- | ------------------------------------------------------------------- | ----------------------------------------------- |
-| `lag`      | per reader and source: lines behind, and how long the oldest waited | an age that grows: the copies cannot keep up    |
-| `retrying` | work being tried again after a pause                                | a count that stays up: a receiver or store down |
-| `parked`   | work parked for a person                                            | anything above zero                             |
-| `sizes`    | per state machine and table: how many rows it holds                 | open work (`calls`, `owed`) that keeps growing  |
+| Field       | Says                                                                                 | Watch for                                             |
+| ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `lag`       | per reader and source: lines behind, and how long the oldest waited                  | an age that grows: the copies cannot keep up          |
+| `retrying`  | work being tried again after a pause                                                 | a count that stays up: a receiver or store down       |
+| `parked`    | work parked for a person                                                             | anything above zero                                   |
+| `sizes`     | per state machine and table: how many rows it holds                                  | open work (`calls`, `owed`) that keeps growing        |
+| `held_back` | lines committed that the backend gives no reader yet, and how long the oldest waited | an age past what your longest transaction should take |
+
+`lag` and `held_back` never count the same line. A line in `lag` can be
+delivered now: if its age grows, the copies are too few, or its receiver
+fails (`retrying`). A line in `held_back` waits for the backend, not for
+the copies: on Postgres, for every write transaction on the server that
+began before it to end, in any database, by any application (see the
+Postgres package's design, Operating). Adding copies does not help; ending
+or shortening that transaction does. `held_back` is `None` on the memory
+backend, and briefly `Some` with a young age whenever turns commit while
+other transactions are open: alert on its `oldest`, not on its presence.
 
 `driver.status` says, per copy, how many rounds it took, what it performed
 and settled, how many outside answers it dropped, how many rounds failed,

@@ -1696,6 +1696,25 @@ pub type Watch {
     /// How many rows each state machine holds in each of the library's
     /// tables, by state machine in the order they were added.
     sizes: List(Size),
+    /// Lines written and committed that no reader is given yet, because
+    /// the backend holds them back: none on the memory backend; on a
+    /// database, while a transaction begun before them is still open (its
+    /// package says which). They are not in `lag`, and are delivered once
+    /// the backend lets them go. None, if no line is held back.
+    held_back: Option(HeldBack),
+  )
+}
+
+/// The lines the backend holds back from every reader (`Watch`).
+pub type HeldBack {
+  HeldBack(
+    /// How many, over every state machine of the system, read by anyone
+    /// or not; a backend that would scan to count them may stop at a
+    /// bound its package names.
+    lines: Int,
+    /// How long, by the backend's clock, the oldest has waited since its
+    /// turn: what to alert on. No time, if the clock went back past it.
+    oldest: Duration,
   )
 }
 
@@ -1728,7 +1747,8 @@ pub type Lag {
 }
 
 /// What to watch of the system: lag per reader and source, the counts of
-/// work tried again and parked, and the size of each table.
+/// work tried again and parked, the size of each table, and the lines
+/// held back from every reader.
 pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
   let names = list.map(system.members, fn(member) { member.name })
   // Lines carry the time of their turn by the backend's clock: their age
@@ -1787,9 +1807,32 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
       sizes: list.flat_map(watched, fn(one) {
         list.map({ one.1 }.sizes, fn(size) { Size(one.0, size.0, size.1) })
       }),
+      held_back: held_back(
+        list.map(watched, fn(one) { { one.1 }.held_back }),
+        now,
+      ),
     )
   }
   |> result.map_error(store_error)
+}
+
+/// The lines held back over every state machine, each as its store says
+/// (`backend.Watched`), and how long the oldest has waited at `now`.
+fn held_back(
+  each: List(Option(#(Int, Timestamp))),
+  now: Timestamp,
+) -> Option(HeldBack) {
+  let held = option.values(each)
+  use oldest <- option.map(
+    list.map(held, fn(one) { one.1 })
+    |> list.sort(timestamp.compare)
+    |> list.first
+    |> option.from_result,
+  )
+  HeldBack(
+    lines: list.fold(held, 0, fn(sum, one) { sum + one.0 }),
+    oldest: waited(oldest, now),
+  )
 }
 
 /// Walk the lines of `source` past each reading's mark: again for a

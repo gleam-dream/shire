@@ -198,6 +198,20 @@ by the statistics collector, times the state machine's share of the table
 in the last `ANALYZE`, the whole table before one), never fewer than
 counted. It never scans a table.
 
+A walk reads only lines older than its snapshot's `xmin`: the id of the
+oldest transaction still open that has written, on the whole server, in
+any database, by any role or application. A transaction with a smaller
+`tx` than a line's may still commit after it, so a walk takes a line only
+once every older transaction has ended, and never passes over one that
+commits late; the price is that while any write
+transaction stays open, every line committed after it began waits, for
+every reader, and is delivered once it ends. Nothing is lost. Such lines
+are not behind on any place, so they are not in `lag`: `watched` counts
+them, from the same statement and the commit-order index (up to 1,000 per
+state machine counted, 1,001 past that), with the turn of the oldest, and
+`system.watch` reports them as `held_back`. A read-only transaction, or
+one that has not written yet, holds nothing back.
+
 ## Grants
 
 A schema is the unit of grants: the role of the state machines a schema
@@ -237,13 +251,27 @@ that order.
 
 ## Operating
 
+- Deliveries wait for the oldest open write transaction on the server
+  (above): a long migration, a batch job, or a session left idle in a
+  transaction after a write, in any database of the server, pauses every
+  delivery until it ends, and `held_back` in `system.watch` grows old.
+  Alert on its `oldest`. Bound the other workloads that share the server
+  with `idle_in_transaction_session_timeout` and `transaction_timeout` on
+  their roles or databases, and run long migrations when a pause of
+  deliveries is acceptable, or give shire a server of its own. Who holds
+  it: the row of `pg_stat_activity` whose `backend_xid` is oldest, or a
+  prepared transaction in `pg_prepared_xacts`; seeing another role's
+  `xact_start` needs `pg_read_all_stats`.
 - Keep each pool's checkout limit above the lock budget, and do not set
   `transaction_timeout` or `idle_in_transaction_session_timeout` on its
   connections. The pool library keeps a connection the server closed; the
   backend tries an operation that met one again on another connection, but
   each connection the server closes stays dead in its pool. After the
   database restarted, or dropped connections, restart the copies (or their
-  pools) when convenient.
+  pools) when convenient. A turn's own transaction is bounded by the
+  checkout limit, so shire's connections hold deliveries back only that
+  long, except a copy frozen in the middle of a turn: it holds them until
+  it resumes or its connection is closed.
 - The tables carry a version. A start refuses tables at another version;
   apply the migrations of the new release (`migrations`) with your
   migration tool before the new copies start. A version with no step from
@@ -268,13 +296,15 @@ that order.
   schema names, installing and migrating the tables, state machines that
   share a schema kept apart (`shared_schema_test`), the lock and its
   budget, statement errors and lost connections inside a turn, a lost
-  commit reply, the grants, round trips per delivery, a caught-up reader's
+  commit reply, the grants, round trips per delivery and per watch, the
+  lines a transaction open in another database holds back, a caught-up reader's
   cost whatever the store holds, an author's own SQL storage, and random
   sequences of port operations compared with the memory backend.
 - `scripts/test-db.sh start|stop|status` keeps a private cluster for
   these tests in `.test-db/` of this package, on 127.0.0.1, port
   `SHIRE_TEST_PGPORT` (54421 by default), with a fresh `shire_test`
-  database at each start.
+  database at each start. Never run two suites at once on one test
+  database: each holds back the other's lines with its open transactions.
 - `flow_chaos` runs copies of shire's reference flow as OS processes
   under a seeded plan of faults, then audits; `flow_bench` and
   `shire_bench` print rough numbers. None of them is a test.

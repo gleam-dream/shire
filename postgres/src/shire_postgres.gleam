@@ -3060,8 +3060,11 @@ FROM (SELECT count(*) AS n FROM (SELECT 1 FROM " <> table(schema, relation) <> "
 }
 
 /// The backlog of a reader's store, from the partial indexes of places
-/// behind, parked and waiting, and of timers waiting and parked, and the
-/// size of each of its tables (`size_sql`).
+/// behind, parked and waiting, and of timers waiting and parked; the size
+/// of each of its tables (`size_sql`); and the lines of its state machine
+/// committed that no walk reads yet, at or past the snapshot's xmin (see
+/// `walk`), by the commit-order index: up to `counted_up_to` counted, one
+/// more past that, and the turn of the oldest.
 fn watched(store: Store) -> Result(backend.Watched, Failure) {
   let t = table(store.schema, _)
   pog.query(
@@ -3103,6 +3106,16 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
     <> " WHERE state_machine = $1 AND schedule = 'parked') + (SELECT count(*) FROM "
     <> t("shire_calls")
     <> " WHERE state_machine = $1 AND schedule = 'parked'), NULL::bigint, NULL::bigint
+UNION ALL
+SELECT 'h', '', '', count(*), NULL::bigint, "
+    <> micros("min(h.at)")
+    <> " FROM (SELECT o.at FROM "
+    <> t("shire_outbox")
+    <> " o WHERE o.state_machine = $1
+  AND o.tx >= (SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint)
+  ORDER BY o.tx LIMIT "
+    <> int.to_string(counted_up_to + 1)
+    <> ") AS h
 "
     <> string.concat(
       list.map(sized, fn(name) { "UNION ALL " <> size_sql(store.schema, name) }),
@@ -3148,6 +3161,13 @@ SELECT 'k', '', '', (SELECT count(*) FROM "
           _ -> Error(Nil)
         }
       }),
+      held_back: list.find_map(rows, fn(row) {
+        case row.tag, row.m, row.at {
+          "h", lines, Some(at) if lines > 0 -> Ok(#(lines, at))
+          _, _, _ -> Error(Nil)
+        }
+      })
+        |> option.from_result,
     )
   })
 }

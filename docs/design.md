@@ -605,8 +605,9 @@ pub fn now(system: System(o)) -> Timestamp
 /// lease another copy holds. `None`: nothing waits on the clock.
 pub fn next_wake(system: System(o)) -> Result(Option(Timestamp), StoreError)
 
-/// Lag per reader and source, and the counts of work tried again and
-/// parked: read from indexes, never a scan of the store.
+/// Lag per reader and source, the counts of work tried again and parked,
+/// and the lines the backend holds back from every reader: read from
+/// indexes, never a scan of the store.
 pub fn watch(system: System(o)) -> Result(Watch, StoreError)
 pub fn parked(system: System(o)) -> Result(List(ParkedWork(String)), StoreError)
 /// Every answer owed, with who is owed it and since when: read from an

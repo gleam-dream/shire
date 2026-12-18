@@ -154,7 +154,9 @@ proxy_hand_over(Client, Server, Arm) ->
     end.
 
 proxy_relay(Client, Server, Arm) ->
-    ok = inet:setopts(Client, [{active, once}]),
+    %% A buffer larger than any statement the library sends, so that what
+    %% the client sends at once is counted once, however long.
+    ok = inet:setopts(Client, [{active, once}, {buffer, 1 bsl 20}]),
     ok = inet:setopts(Server, [{active, once}]),
     receive
         {tcp, Client, Data} ->

@@ -206,6 +206,9 @@ fn compare_state(run: Run, what: String) -> Nil {
       |> result.map(fn(watched) {
         backend.Watched(
           ..watched,
+          // What an open transaction elsewhere holds back is no fact of
+          // the run's: compared apart, in the driving tests.
+          held_back: None,
           behind: list.sort(watched.behind, fn(a, b) {
             string.compare(string.inspect(a), string.inspect(b))
           }),

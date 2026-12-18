@@ -4,7 +4,7 @@
 
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/set
 import gleam/time/duration
 import gleam/time/timestamp
@@ -35,6 +35,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_line_that_is_not_its_readers_next_does_not_run),
     scenario.of(watch_says_who_is_behind_and_what_is_tried_again),
     scenario.of(watch_says_nothing_waited_less_than_no_time),
+    scenario.of(a_line_nothing_holds_back_is_watched_as_lag_not_held_back),
     scenario.of(
       a_copy_that_lists_and_never_performs_loses_its_claims_within_a_lease,
     ),
@@ -189,7 +190,7 @@ fn watch_says_who_is_behind_and_what_is_tried_again(rig: Rig) {
   }
   let assert Ok(quiet) = system.watch(one)
   assert system.Watch(..quiet, sizes: [])
-    == system.Watch(lag: [], retrying: 0, parked: 0, sizes: [])
+    == system.Watch(lag: [], retrying: 0, parked: 0, sizes: [], held_back: None)
   add_amount(tabs, "t1", 13)
   add_amount(tabs, "t2", 13)
   // Before any take: nothing noted, but lines past the counter's mark.
@@ -225,6 +226,25 @@ fn watch_says_nothing_waited_less_than_no_time(rig: Rig) {
   let _ = pending(one, 100)
   assert oldest() != []
   assert list.all(oldest(), fn(one) { one == Some(duration.seconds(0)) })
+}
+
+/// A line committed while nothing holds it back waits for its readers
+/// as lag, before any take and after, and never as held back; once
+/// delivered, it is neither.
+fn a_line_nothing_holds_back_is_watched_as_lag_not_held_back(rig: Rig) {
+  let #(_, one, tabs) = started(rig, rig.backend(rig, memory.clock(at: t0())))
+  add(tabs, "t1")
+  let assert Ok(watch) = system.watch(one)
+  assert watch.held_back == None
+  assert watch.lag != []
+  let _ = pending(one, 100)
+  let assert Ok(watch) = system.watch(one)
+  assert watch.held_back == None
+  assert watch.lag != []
+  let assert Ok(_) = system.settle(one)
+  let assert Ok(watch) = system.watch(one)
+  assert watch.held_back == None
+  assert watch.lag == []
 }
 
 // Work a copy cannot finish.
