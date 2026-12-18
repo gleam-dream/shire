@@ -104,7 +104,7 @@ pub fn errand(
   storage: Storage(Errand, ErrandCommand, Errand),
 ) -> workflow.Defined(Errand, ErrandCommand, ErrandTimer, Errand, ErrandRefusal) {
   shire.state_machine(
-    named: contract.name("errand"),
+    named: contract.inbox_name(errands()),
     storage:,
     evolve: workflow.evolve,
   )
@@ -208,7 +208,7 @@ pub fn trip(
   storage: Storage(Trip, TripCommand, Trip),
 ) -> workflow.Defined(Trip, TripCommand, TripTimer, Trip, TripRefusal) {
   shire.state_machine(
-    named: contract.name("trip"),
+    named: contract.inbox_name(trips()),
     storage:,
     evolve: workflow.evolve,
   )
@@ -388,7 +388,7 @@ pub fn tour(
   late late: AfterGivingUp,
 ) -> workflow.Defined(Tour, TourCommand, TourTimer, Tour, Nil) {
   shire.state_machine(
-    named: contract.name("tour"),
+    named: contract.inbox_name(tours()),
     storage:,
     evolve: workflow.evolve,
   )

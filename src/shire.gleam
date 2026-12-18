@@ -296,6 +296,13 @@ type Timing(state, change, timer) {
 /// a change moves a state. It accepts nothing, hears nothing and arms
 /// nothing until a capability says so: `accepts` (or `accepts_answering`),
 /// `hears` and `timers`, in any order.
+///
+/// The inbox it accepts owns its name, since the inbox is what senders
+/// import: state the name once by reading it there,
+/// `named: contract.inbox_name(inbox())`. A name that differs from its
+/// inbox's does not start (`system.InboxOfAnotherName`). A state machine
+/// with no inbox names itself, or, if it announces, takes the name of its
+/// topic (`contract.topic_name`).
 pub fn state_machine(
   named name: Name,
   storage storage: Storage(state, command, change),

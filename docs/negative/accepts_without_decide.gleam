@@ -6,7 +6,7 @@ import shire/memory
 
 pub fn proof() {
   shire.state_machine(
-    named: contract.name("accounts"),
+    named: contract.inbox_name(account.inbox()),
     storage: memory.storage(fn(_) { account.Account(0) }),
     evolve: account.evolve,
   )

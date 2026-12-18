@@ -53,7 +53,7 @@ pub fn accounts() {
       decode: fn(text) { amount_of(text, Account) },
     )
   shire.state_machine(
-    named: contract.name("accounts"),
+    named: contract.inbox_name(inbox()),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
   )

@@ -46,7 +46,7 @@ pub fn approvals() {
       key: fn(approve: Approve) { contract.partition(approve.run) },
     )
   shire.state_machine(
-    named: contract.name("approvals"),
+    named: contract.inbox_name(inbox),
     storage: memory.storage(fn(_) { [] }),
     evolve: fn(approvers, by) { list.append(approvers, [by]) },
   )

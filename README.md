@@ -41,6 +41,14 @@ it uses is added when used: `accepts` an inbox and the `decide` of its commands,
 with their codec and the `fire` that takes one come due. What a state machine
 does not use, it does not declare.
 
+A state machine's name belongs to its inbox, the contract other state
+machines import to send to it, so a definition states it once by reading
+it there: `named: contract.inbox_name(inbox())`. Nothing forces that: a
+definition may still name itself, and one whose name differs from its
+inbox's is refused when the system starts (`InboxOfAnotherName`). A state
+machine with no inbox names itself, or, if it announces, takes the name of
+the topic its listeners import (`contract.topic_name`).
+
 The smallest state machine: bank accounts, one per partition, each kept as one
 document (`storage.document`, on any backend) and decided by rules that
 need neither the time nor any effect (`shire.plain`). This is
@@ -102,7 +110,7 @@ pub fn accounts() {
       decode: fn(text) { amount_of(text, Account) },
     )
   shire.state_machine(
-    named: contract.name("accounts"),
+    named: contract.inbox_name(inbox()),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
   )
@@ -231,7 +239,7 @@ pub fn orders() {
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
   shire.state_machine(
-    named: contract.name("orders"),
+    named: contract.inbox_name(inbox),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
   )
@@ -246,7 +254,8 @@ pub fn orders() {
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
-// only listens: it has no inbox, and nothing can be sent to it.
+// only listens: it has no inbox to take its name from, so it names itself,
+// and nothing can be sent to it.
 pub fn totals() {
   shire.state_machine(
     named: contract.name("totals"),
@@ -405,7 +414,7 @@ pub fn tasks() {
 
 pub fn task_state_machine() {
   shire.state_machine(
-    named: contract.name("tasks"),
+    named: contract.inbox_name(tasks()),
     storage: memory.storage(fn(_) { Idle }),
     evolve: workflow.evolve,
   )
@@ -525,7 +534,7 @@ fn hear_task(job: Job, _at: Timestamp, heard: TaskAnswered) {
 
 pub fn job_state_machine() {
   shire.state_machine(
-    named: contract.name("jobs"),
+    named: contract.inbox_name(jobs()),
     storage: memory.storage(fn(_) { New }),
     evolve: workflow.evolve,
   )

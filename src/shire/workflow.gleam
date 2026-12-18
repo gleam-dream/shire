@@ -12,7 +12,7 @@
 ////
 //// ```gleam
 //// shire.state_machine(
-////   named:,
+////   named: contract.inbox_name(inbox()),
 ////   storage: storage.document(codec: states(), initial: fn(_) { New }),
 ////   evolve: workflow.evolve,
 //// )

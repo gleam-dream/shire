@@ -66,7 +66,7 @@ pub fn tasks() {
 
 pub fn task_state_machine() {
   shire.state_machine(
-    named: contract.name("tasks"),
+    named: contract.inbox_name(tasks()),
     storage: memory.storage(fn(_) { Idle }),
     evolve: workflow.evolve,
   )
@@ -186,7 +186,7 @@ fn hear_task(job: Job, _at: Timestamp, heard: TaskAnswered) {
 
 pub fn job_state_machine() {
   shire.state_machine(
-    named: contract.name("jobs"),
+    named: contract.inbox_name(jobs()),
     storage: memory.storage(fn(_) { New }),
     evolve: workflow.evolve,
   )

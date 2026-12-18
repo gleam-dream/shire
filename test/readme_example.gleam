@@ -54,7 +54,7 @@ pub fn orders() {
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
   shire.state_machine(
-    named: contract.name("orders"),
+    named: contract.inbox_name(inbox),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
   )
@@ -69,7 +69,8 @@ pub fn orders() {
 }
 
 // Totals: hears every order placed, and adds it up in one partition. It
-// only listens: it has no inbox, and nothing can be sent to it.
+// only listens: it has no inbox to take its name from, so it names itself,
+// and nothing can be sent to it.
 pub fn totals() {
   shire.state_machine(
     named: contract.name("totals"),

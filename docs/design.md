@@ -439,9 +439,14 @@ pub fn on_result(
 - **A state machine that arms nothing** has the timer type `NoTimer`, which has
   no value: it writes no codec of timers, and `arm` cannot be written in
   its rules.
-- **The name and the inbox.** A state machine is named once, by `state_machine`.
-  The inbox it accepts carries a name too; a system whose state machine's inbox
-  carries another name does not start (`InboxOfAnotherName`).
+- **The name and the inbox.** The inbox owns a state machine's name, since
+  the inbox is what senders import: a definition that accepts one states
+  the name once by reading it there (`named: contract.inbox_name(inbox)`).
+  That is a convention, not a check of the types: a definition may still
+  name itself, and a system whose state machine's inbox carries another
+  name does not start (`InboxOfAnotherName`). A state machine with no
+  inbox names itself, or, if it announces, takes the name of its topic
+  (`contract.topic_name`).
 - **Helpers on the builder.** `shire.plain(decide)` lifts rules that
   need neither the time nor any effect, `fn(state, command) ->
 Result(List(change), refusal)`, to a `decide`: accepted, a command is
@@ -1067,7 +1072,7 @@ pub fn reacting(react: fn(state, Timestamp, input) -> Result(Next(state, timer),
 
 ```gleam
 shire.state_machine(
-  named:,
+  named: contract.inbox_name(inbox),
   storage: storage.document(codec: states(),
     initial: fn(_partition) { New }),
   evolve: workflow.evolve,
