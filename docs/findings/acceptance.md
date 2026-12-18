@@ -145,10 +145,10 @@ says so. The ten that cost the most come first.
    answered (`NeverAnswered`) and I had to script a person as three spaced
    visits instead. A `Wait` with no deadline, or a deadline the run marks
    as a heartbeat that `wakes` and the quiescence skip, would remove both.
-3. **"Nothing changes" has no name.** (Closed by the revision: `Stay`.) About a third of `order.step` is
+3. **"Nothing changes" has no name.** (Closed by the revision: `Keep`.) About a third of `order.step` is
    `stay(state)`: restating `Wait(state, within, timeout, [])` with the
    stage's own deadline, which I had to recompute per stage (`wait/2`). A
-   `Stay` in `Next` that keeps the armed deadline would remove it, and the
+   `Keep` in `Next` that keeps the armed deadline would remove it, and the
    chance of restating it wrong.
 4. **An answer cannot read the state.** (Closed by the revision: `answer`
    is given the state after the changes.) `answer(command, changes)`: a

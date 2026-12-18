@@ -209,16 +209,19 @@ type Performer {
 /// id, the same for every copy, and the call's input. It runs outside any
 /// turn, at most once per call: before it is given a call, the call is
 /// begun, a mark written in the store under the call's id, and a call
-/// begun is never given to it again. Its result is stored in a commit of
-/// its own, as the call's answer, and then delivered to the partition that
-/// called, as the command its state machine's `on_result` makes of it, the way
-/// an ask's answer is: a refusal of it parks, and a retry delivers the
+/// begun is never given to it again. It finishes the call (`Finished`),
+/// its result stored in a commit of its own as the call's answer, or takes
+/// it (`Taken`), the outside giving its result later through `complete`.
+/// The result stored is delivered to the partition that called, as what
+/// its state machine's `on_result` makes of it, which `react` takes as it
+/// takes an ask's answer: set aside, it parks, and a retry delivers the
 /// stored result again. A crash of `with` is the call's result, uncertain,
 /// with the reason. A call with no result stored when the outside's
 /// patience lapses has an uncertain result, stored by whichever copy takes
-/// it then; an answer `with` gives after that is dropped (`Dropped`): the
-/// first result stored stands. The library never performs a call again: a
-/// state machine whose call is safe to repeat makes a new call.
+/// it then; an answer `with` gives after that is dropped (`Dropped`), and
+/// a completion `Superseded`: the first result stored stands. The library
+/// never performs a call again: a state machine whose call is safe to
+/// repeat makes a new call.
 pub fn performs(
   plan: Plan(origin),
   outside: Outside(input, output, failure),

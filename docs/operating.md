@@ -18,7 +18,9 @@ are in [design.md](design.md).
   when they note and claim new work.
 - A copy that dies, or lives and cannot finish its work (its store
   connections broken, say), holds back the work it claimed for at most
-  one claim: a claim is never extended. Nobody has to do anything: the
+  one claim: a claim is never extended. That is by the backend's clock: should it
+  step back, a claim or a pause taken before the step lasts its length
+  plus the step back, and nothing fires early or twice. Nobody has to do anything: the
   next copy to look takes it over. A copy that stops its driver
   (`driver.stop`) holds back nothing: the driver lets go of what it took
   and did not do (`system.release`), and the next copy to look takes it at

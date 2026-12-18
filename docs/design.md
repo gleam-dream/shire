@@ -688,7 +688,10 @@ known), never a crash of the caller or of its driver.
   that instant is what its guard is checked at (a timer due, a line
   offered) and what `decide`, `react` or `fire` is given, and it is recorded with
   the turn's record. A command sent again answers from its record and
-  runs nothing, so it is never decided at another time.
+  runs nothing, so it is never decided at another time. Should the clock
+  step back, a claim or a pause taken before the step lasts its length
+  plus the step, nothing fires early or twice, and an age read
+  (`owed`, `watch`) is no time rather than below it.
 - **Addressing.** A turn tells or asks only an inbox the system has:
   otherwise the sender's turn is `Crashed`, naming the target, and writes
   nothing. A state machine that accepts nothing has no inbox. A line is unrouted

@@ -146,8 +146,11 @@ over those columns.
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
 | `owed`         | the answers owed still open, by partition and the order owed                                                                                                                                    |
 
-In a turn's session, `armed` reads the partition's armed timers by key,
-and `owed` its answers owed in the order owed.
+In a turn's session, `recorded` reads the record under the id and, in
+the same statement, the partition's timer rows, armed, disarmed or fired,
+by key; `timers` then gives those rows with no statement of its own (or
+reads them, if the turn read no record first), and `owed` reads its
+answers owed in the order owed.
 
 A call's row and an answer owed are rows of the calling or owing state
 machine, in its schema, written in the turn that calls or owes, changed
