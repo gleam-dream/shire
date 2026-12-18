@@ -1050,7 +1050,8 @@ pub type Snapshot(state, timer) {
 
 /// An answer a partition owes: to the direct caller of `id` (`asked` is
 /// `None`), or to the ask `asked`, whose delivery `id` is; owed since
-/// `since`, for `age`.
+/// `since`, for `age` by the backend's clock: no time, if the clock went
+/// back past `since`.
 pub type OwedAnswer {
   OwedAnswer(
     state_machine: Name,
@@ -1060,6 +1061,15 @@ pub type OwedAnswer {
     since: Timestamp,
     age: Duration,
   )
+}
+
+/// How long something has waited since `since`, at `now`: no time, if
+/// the clock went back past `since`.
+fn waited(since: Timestamp, now: Timestamp) -> Duration {
+  case timestamp.compare(since, now) {
+    order.Gt -> duration.seconds(0)
+    _ -> timestamp.difference(since, now)
+  }
 }
 
 fn owed_answer(
@@ -1077,7 +1087,7 @@ fn owed_answer(
       backend.OwedToCaller(..) -> None
     },
     since: owing.since,
-    age: timestamp.difference(owing.since, now),
+    age: waited(owing.since, now),
   )
 }
 
@@ -1708,7 +1718,8 @@ pub type Lag {
     lines: Int,
     /// How long, by the backend's clock, the oldest line it has not
     /// passed has waited: the longest behind of its places, or the first
-    /// line past its mark that no take has walked yet (read or not).
+    /// line past its mark that no take has walked yet (read or not). No
+    /// time, if the clock went back past it.
     oldest: Option(Duration),
   )
 }
@@ -1738,7 +1749,7 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
         |> result.map(fn(firsts) {
           list.zip(list.map(watched, fn(one) { one.0 }), firsts)
           |> list.map(fn(one) {
-            #(#(one.0, source), option.map(one.1, timestamp.difference(_, now)))
+            #(#(one.0, source), option.map(one.1, waited(_, now)))
           })
         })
       })
@@ -1753,7 +1764,7 @@ pub fn watch(system: System(origin)) -> Result(Watch, StoreError) {
             |> result.map(fn(behind) { #(behind.1, behind.2) })
             |> result.unwrap(#(0, None))
           let first = dict.get(firsts, #(reader, source)) |> result.unwrap(None)
-          let since = option.map(since, timestamp.difference(_, now))
+          let since = option.map(since, waited(_, now))
           let oldest =
             [since, first]
             |> option.values

@@ -39,6 +39,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     ),
     scenario.of(a_settled_answer_reads_the_state_loaded_for_the_owed_command),
     scenario.of(a_read_shows_what_a_partition_owes_and_for_how_long),
+    scenario.of(an_answer_owed_has_waited_no_time_when_the_clock_went_back),
     scenario.of(a_told_command_owed_is_applied_and_owes_nobody),
   ]
 }
@@ -205,6 +206,18 @@ fn a_read_shows_what_a_partition_owes_and_for_how_long(rig: Rig) {
     system.reconcile(world.system, duration.minutes(1), [])
   assert report.violations == []
   assert report.owed == read.owed
+}
+
+fn an_answer_owed_has_waited_no_time_when_the_clock_went_back(rig: Rig) {
+  let world = world(rig)
+  assert send(world, "r1", Request("d", "t1")) == Owed
+  // The clock the backend is given steps back past the turn that owed it.
+  memory.set(world.clock, to: timestamp.add(t0(), duration.minutes(-5)))
+  let assert Ok([owed]) = system.owed(world.system)
+  assert owed.since == t0()
+  assert owed.age == duration.seconds(0)
+  let assert Ok(read) = system.read(world.desk, contract.partition("d"))
+  assert read.owed == [owed]
 }
 
 fn a_told_command_owed_is_applied_and_owes_nobody(rig: Rig) {

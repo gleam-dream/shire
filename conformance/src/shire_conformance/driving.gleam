@@ -34,6 +34,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(the_work_of_a_copy_that_stopped_is_taken_over),
     scenario.of(a_line_that_is_not_its_readers_next_does_not_run),
     scenario.of(watch_says_who_is_behind_and_what_is_tried_again),
+    scenario.of(watch_says_nothing_waited_less_than_no_time),
     scenario.of(
       a_copy_that_lists_and_never_performs_loses_its_claims_within_a_lease,
     ),
@@ -206,6 +207,24 @@ fn watch_says_who_is_behind_and_what_is_tried_again(rig: Rig) {
   assert watch.retrying == 2
   assert watch.parked == 0
   let assert [system.Lag(lines: 4, ..)] = lag_of(watch, "counter")
+}
+
+fn watch_says_nothing_waited_less_than_no_time(rig: Rig) {
+  let clock = memory.clock(at: t0())
+  let #(_, one, tabs) = started(rig, rig.backend(rig, clock))
+  add(tabs, "t1")
+  // The clock the backend is given steps back past the lines' turns.
+  memory.set(clock, to: timestamp.add(t0(), duration.minutes(-5)))
+  let oldest = fn() {
+    let assert Ok(watch) = system.watch(one)
+    list.map(watch.lag, fn(lag) { lag.oldest })
+  }
+  // Before any take, and noted on the places.
+  assert oldest() != []
+  assert list.all(oldest(), fn(one) { one == Some(duration.seconds(0)) })
+  let _ = pending(one, 100)
+  assert oldest() != []
+  assert list.all(oldest(), fn(one) { one == Some(duration.seconds(0)) })
 }
 
 // Work a copy cannot finish.
