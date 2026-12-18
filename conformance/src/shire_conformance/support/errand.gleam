@@ -101,7 +101,7 @@ pub fn errand_initial() -> fn(contract.Partition) -> Errand {
 pub fn errand(
   storage: Storage(Errand, ErrandCommand, Errand),
 ) -> workflow.Defined(Errand, ErrandCommand, ErrandTimer, Errand, ErrandRefusal) {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("errand"),
     storage:,
     evolve: workflow.evolve,
@@ -205,7 +205,11 @@ pub fn trip_initial() -> fn(contract.Partition) -> Trip {
 pub fn trip(
   storage: Storage(Trip, TripCommand, Trip),
 ) -> workflow.Defined(Trip, TripCommand, TripTimer, Trip, TripRefusal) {
-  shire.machine(named: contract.name("trip"), storage:, evolve: workflow.evolve)
+  shire.state_machine(
+    named: contract.name("trip"),
+    storage:,
+    evolve: workflow.evolve,
+  )
   |> shire.accepts_answering(
     trips(),
     decide: workflow.deciding(trip_decide),
@@ -324,7 +328,11 @@ pub fn tour_initial() -> fn(contract.Partition) -> Tour {
 pub fn tour(
   storage: Storage(Tour, TourCommand, Tour),
 ) -> workflow.Defined(Tour, TourCommand, TourTimer, Tour, Nil) {
-  shire.machine(named: contract.name("tour"), storage:, evolve: workflow.evolve)
+  shire.state_machine(
+    named: contract.name("tour"),
+    storage:,
+    evolve: workflow.evolve,
+  )
   |> shire.accepts_answering(
     tours(),
     decide: workflow.deciding(tour_decide),

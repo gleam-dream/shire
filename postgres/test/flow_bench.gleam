@@ -431,7 +431,7 @@ fn decode_int() {
   decode.success(n)
 }
 
-// Shared: a counter machine and a listener of its facts.
+// Shared: a counter state machine and a listener of its facts.
 
 fn counter_inbox(name: Name) {
   contract.inbox(of: name, commands: codecs.term(), key: fn(c: #(String, Int)) {
@@ -450,7 +450,7 @@ fn counted() {
 /// A counter on `name` that, when `announces`, announces each count, and
 /// when `arms` > 0, arms a timer that many seconds on.
 fn source(store, announces: Bool) {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("src"),
     storage: store(),
     evolve: fn(n, by) { n + by },
@@ -476,9 +476,11 @@ fn source(store, announces: Bool) {
 }
 
 fn listener(name: String, store) {
-  shire.machine(named: contract.name(name), storage: store(), evolve: fn(n, by) {
-    n + by
-  })
+  shire.state_machine(
+    named: contract.name(name),
+    storage: store(),
+    evolve: fn(n, by) { n + by },
+  )
   |> shire.accepts(counter_inbox(contract.name(name)), decide: fn(_, _, _) {
     Accept([1], [])
   })
@@ -497,7 +499,7 @@ fn document() {
   storage.document(codec: codecs.term(), initial: fn(_) { 0 })
 }
 
-/// A system of the source and `listeners` listeners, each machine in a
+/// A system of the source and `listeners` listeners, each state machine in a
 /// fresh schema: the system, the source, the backend.
 fn counters(pool, listeners: Int, clock: memory.Clock) {
   let names = [

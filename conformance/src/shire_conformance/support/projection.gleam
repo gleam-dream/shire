@@ -1,6 +1,6 @@
 //// Test support: a projection hearing facts from two sources, the readings
-//// of two meter machines ("east" and "west"), one partition per meter. It
-//// keeps, per meter, the sum heard from each, and how many it heard.
+//// of two meter state machines ("east" and "west"), one partition per meter.
+//// It keeps, per meter, the sum heard from each, and how many it heard.
 
 import shire.{Reaction}
 import shire/contract
@@ -53,7 +53,7 @@ fn react(
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name("projection"), storage:, evolve:)
+  shire.state_machine(named: contract.name("projection"), storage:, evolve:)
   |> shire.hears(
     [
       shire.on_fact(

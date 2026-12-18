@@ -1,4 +1,4 @@
-//// Timers: every deadline is a timer of its own machine; one fired twice
+//// Timers: every deadline is a timer of its own state machine; one fired twice
 //// applies once, one fired after its wait ended changes nothing, and one
 //// whose turn cannot run goes to a person.
 
@@ -29,7 +29,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
   ]
 }
 
-/// Every timer row of a partition of a machine, with its generation:
+/// Every timer row of a partition of a state machine, with its generation:
 /// `system.armed` gives the signal and due time only.
 fn timers(s: App, of: contract.Name, partition: String) -> List(Timer) {
   let assert Ok(contents) =

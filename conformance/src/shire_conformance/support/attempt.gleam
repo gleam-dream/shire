@@ -114,7 +114,7 @@ pub fn attempt(
   Attempt,
   AttemptRefusal,
 ) {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("attempt"),
     storage:,
     evolve: workflow.evolve,

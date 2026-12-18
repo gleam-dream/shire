@@ -47,13 +47,13 @@ pub fn started(rig: Rig, backend: Backend) {
   #(plan, one, tabs)
 }
 
-pub fn add(machine, tab: String) -> Nil {
-  add_amount(machine, tab, 1)
+pub fn add(state_machine, tab: String) -> Nil {
+  add_amount(state_machine, tab, 1)
 }
 
-pub fn add_amount(machine, tab: String, amount: Int) -> Nil {
+pub fn add_amount(state_machine, tab: String, amount: Int) -> Nil {
   let send = fn(id, command) {
-    assert system.send(machine, contract.id(id), origin.a_test(), command)
+    assert system.send(state_machine, contract.id(id), origin.a_test(), command)
       == Applied(Nil)
   }
   send("open " <> tab, tabs.Open(tab))

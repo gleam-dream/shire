@@ -183,7 +183,7 @@ fn concurrent_turns_of_one_partition_all_apply_in_some_serial_order(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      machine: contract.name("ledger"),
+      state_machine: contract.name("ledger"),
       partition: contract.partition("book"),
     )
   assert list.length(snapshot.recorded) == processes * each
@@ -234,11 +234,11 @@ fn maybe_held(hold: Option(Hold), then: fn() -> a) -> a {
   }
 }
 
-/// `inner`, with every turn of `machine` counted, and the first read of
+/// `inner`, with every turn of `state_machine` counted, and the first read of
 /// a line and the first `keep_track` held.
 fn racing(
   inner: Backend,
-  machine: String,
+  state_machine: String,
   turns: Count,
   line: Option(Hold),
   keep_track: Option(Hold),
@@ -246,7 +246,7 @@ fn racing(
   Backend(
     ..inner,
     turn: fn(name, partition, entry, work) {
-      case name == contract.name(machine) {
+      case name == contract.name(state_machine) {
         True -> count_up(turns)
         False -> 0
       }

@@ -17,7 +17,7 @@ import shire/simulation.{
   LoseAnswer, LoseCommit, LoseReply, NoAnswer, Note, RefuseTurn, Survey,
   TakeLong,
 }
-import shire/system.{type Machine, type System, Settled}
+import shire/system.{type StateMachine, type System, Settled}
 import shire/work.{Deliver, LineId}
 import shire_conformance/support/counter
 import shire_conformance/support/ledger
@@ -33,8 +33,15 @@ type World {
     inner: Backend,
     clock: memory.Clock,
     faulty: simulation.Faulty,
-    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Machine(
+    tabs: StateMachine(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Timer,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
+    counter: StateMachine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -42,7 +49,7 @@ type World {
       counter.Refusal,
       Origin,
     ),
-    notices: Machine(
+    notices: StateMachine(
       notices.State,
       notices.Command,
       shire.NoTimer,
@@ -94,10 +101,15 @@ fn world() -> World {
   World(started, inner, clock, faulty, tabs, counter, notices, mailed)
 }
 
-fn recorded(world: World, machine: String, partition: String, id: String) {
+fn recorded(
+  world: World,
+  state_machine: String,
+  partition: String,
+  id: String,
+) {
   let assert Ok(found) =
     world.inner.recorded(
-      contract.name(machine),
+      contract.name(state_machine),
       contract.partition(partition),
       contract.id(id),
     )

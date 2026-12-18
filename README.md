@@ -3,7 +3,7 @@
 [![CI](https://github.com/gleam-dream/shire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/shire/actions/workflows/ci.yml)
 
 shire is a small Gleam library for the isolated state machines a business
-area is built of: each machine's pure rules decide, per partition, on its
+area is built of: each state machine's pure rules decide, per partition, on its
 commands, react to what it hears and fire its own timers, one transaction
 per turn under a partition lock, with a transactional outbox and a relay,
 timers as rows, workflows whose runs wait on deadlines, and a
@@ -12,13 +12,13 @@ used for deterministic simulation testing. It targets Erlang. The Postgres
 backend is a package of its own, `shire_postgres` in
 [postgres/](postgres/), built on this library's public API alone.
 
-One word, one meaning: a **machine** is what `shire.machine` builds, one
-state type and one partition key, and the running instance of it. The
-owner of a business area, often called a context, may hold several
-machines (orders keyed by order, invoices keyed by invoice); shire builds
-and runs the machines, and has no notion of the context that owns them.
+One word, one meaning: a **state machine** is what `shire.state_machine` builds,
+one state type and one partition key, and the running instance of it. The owner
+of a business area, often called a context, may hold several state machines
+(orders keyed by order, invoices keyed by invoice); shire builds and runs the
+state machines, and has no notion of the context that owns them.
 
-**Status:** under design. Machines, their turns, and the stepping of their
+**Status:** under design. State machines, their turns, and the stepping of their
 facts, tells, asks and answers, answers owed and settled later, outside calls,
 and timers run on the in-memory backend, as do workflows, the timers a
 partition has armed, and the reconciliation. Every backend runs the same
@@ -32,14 +32,14 @@ runs a started system in each copy of a service.
 
 ## Using it
 
-A machine is defined with one builder: `shire.machine` names it, says
-where its states are kept and how a change moves one, and each capability
-it uses is added when used: `accepts` an inbox and the `decide` of its
-commands, `hears` what others announce or answer with the `react` that
-takes it, `timers` with their codec and the `fire` that takes one come
-due. What a machine does not use, it does not declare.
+A state machine is defined with one builder: `shire.state_machine` names it,
+says where its states are kept and how a change moves one, and each capability
+it uses is added when used: `accepts` an inbox and the `decide` of its commands,
+`hears` what others announce or answer with the `react` that takes it, `timers`
+with their codec and the `fire` that takes one come due. What a state machine
+does not use, it does not declare.
 
-The smallest machine: bank accounts, one per partition, each kept as one
+The smallest state machine: bank accounts, one per partition, each kept as one
 document (`storage.document`, on any backend) and decided by rules that
 need neither the time nor any effect (`shire.plain`). This is
 `test/readme_account.gleam`, run by `test/readme_test.gleam`:
@@ -99,7 +99,7 @@ pub fn accounts() {
       encode: fn(account: Account) { int.to_string(account.balance) },
       decode: fn(text) { amount_of(text, Account) },
     )
-  shire.machine(
+  shire.state_machine(
     named: contract.name("accounts"),
     storage: storage.document(codec: balances, initial: fn(_) { Account(0) }),
     evolve:,
@@ -165,12 +165,12 @@ pub fn run() -> #(shire.Answer(Nil, Refusal), Int) {
 }
 ```
 
-Two machines on the memory backend: `orders` takes a direct command, sent with
-its origin (who sent it and why), and announces a fact; `totals` accepts no
-command (sending it one does not compile), hears the fact, and adds it up. `system.settle` performs the pending work, here the one
-delivery; an application runs a `shire/driver` under its supervisor
-instead. This is `test/readme_example.gleam`, run by
-`test/readme_test.gleam`:
+Two state machines on the memory backend: `orders` takes a direct command, sent
+with its origin (who sent it and why), and announces a fact; `totals` accepts no
+command (sending it one does not compile), hears the fact, and adds it up.
+`system.settle` performs the pending work, here the one delivery; an application
+runs a `shire/driver` under its supervisor instead. This is
+`test/readme_example.gleam`, run by `test/readme_test.gleam`:
 
 ```gleam
 import gleam/int
@@ -228,7 +228,7 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  shire.machine(
+  shire.state_machine(
     named: contract.name("orders"),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
@@ -246,7 +246,7 @@ pub fn orders() {
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("totals"),
     storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },
@@ -297,10 +297,10 @@ pub fn run() -> Int {
 
 ## Composing workflows
 
-A workflow (`shire/workflow`) is a machine whose runs wait on deadlines
-or rest. Workflows compose by asking: a run of the parent asks a run of
-the child in a move's effects (`shire.ask`), and declares that it hears
-the answer (`shire.on_answer`). The child answers at rest
+A workflow (`shire/workflow`) is a state machine whose runs wait on deadlines
+and come to rest. Workflows compose by asking: a run of the parent asks a
+run of the child in a move's effects (`shire.ask`), and declares that it
+hears the answer (`shire.on_answer`). The child answers at rest
 (`AnswerAtRest`): while its run waits, the ask is owed; the move that
 rests it, by a command or by its own deadline, answers. The parent hears
 that answer in a turn of its own, in the partition that asked, and its
@@ -385,8 +385,8 @@ pub fn tasks() {
   )
 }
 
-pub fn task_machine() {
-  shire.machine(
+pub fn task_state_machine() {
+  shire.state_machine(
     named: contract.name("tasks"),
     storage: memory.storage(fn(_) { Idle }),
     evolve: workflow.evolve,
@@ -505,8 +505,8 @@ fn hear_task(job: Job, _at: Timestamp, heard: TaskAnswered) {
   }
 }
 
-pub fn job_machine() {
-  shire.machine(
+pub fn job_state_machine() {
+  shire.state_machine(
     named: contract.name("jobs"),
     storage: memory.storage(fn(_) { New }),
     evolve: workflow.evolve,
@@ -542,8 +542,9 @@ pub fn job_machine() {
 
 pub fn run() -> List(shire.Answer(Int, Nil)) {
   let origins = Codec(encode: fn(by: String) { by }, decode: Ok)
-  let #(plan, task_handle) = system.plan(origins:) |> system.add(task_machine())
-  let #(plan, job_handle) = system.add(plan, job_machine())
+  let #(plan, task_handle) =
+    system.plan(origins:) |> system.add(task_state_machine())
+  let #(plan, job_handle) = system.add(plan, job_state_machine())
   let clock = memory.clock(at: timestamp.from_unix_seconds(0))
   let assert Ok(running) = system.start(plan, on: memory.backend(clock))
   let assert Ok(task_runs) = system.get(running, task_handle)

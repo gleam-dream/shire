@@ -64,8 +64,8 @@ pub fn tasks() {
   )
 }
 
-pub fn task_machine() {
-  shire.machine(
+pub fn task_state_machine() {
+  shire.state_machine(
     named: contract.name("tasks"),
     storage: memory.storage(fn(_) { Idle }),
     evolve: workflow.evolve,
@@ -184,8 +184,8 @@ fn hear_task(job: Job, _at: Timestamp, heard: TaskAnswered) {
   }
 }
 
-pub fn job_machine() {
-  shire.machine(
+pub fn job_state_machine() {
+  shire.state_machine(
     named: contract.name("jobs"),
     storage: memory.storage(fn(_) { New }),
     evolve: workflow.evolve,
@@ -221,8 +221,9 @@ pub fn job_machine() {
 
 pub fn run() -> List(shire.Answer(Int, Nil)) {
   let origins = Codec(encode: fn(by: String) { by }, decode: Ok)
-  let #(plan, task_handle) = system.plan(origins:) |> system.add(task_machine())
-  let #(plan, job_handle) = system.add(plan, job_machine())
+  let #(plan, task_handle) =
+    system.plan(origins:) |> system.add(task_state_machine())
+  let #(plan, job_handle) = system.add(plan, job_state_machine())
   let clock = memory.clock(at: timestamp.from_unix_seconds(0))
   let assert Ok(running) = system.start(plan, on: memory.backend(clock))
   let assert Ok(task_runs) = system.get(running, task_handle)

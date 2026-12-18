@@ -1,8 +1,8 @@
-//// A machine that only listens: no inbox, no `decide`, no answer. It hears
-//// what it hears, and nothing can be sent to it: `send` needs a command
-//// and its command type has no value, `tell` and `ask` need an inbox and
-//// it has none, and a tell of an inbox built with its name is a tell of an
-//// inbox the system does not have.
+//// A state machine that only listens: no inbox, no `decide`, no answer. It
+//// hears what it hears, and nothing can be sent to it: `send` needs a command
+//// and its command type has no value, `tell` and `ask` need an inbox and it
+//// has none, and a tell of an inbox built with its name is a tell of an inbox
+//// the system does not have.
 
 import gleam/time/timestamp
 import shire.{Applied, Crashed, NotWritten, Reaction}
@@ -29,9 +29,11 @@ pub fn scenarios() -> List(scenario.Scenario) {
 fn summing(
   storage: Storage(Int, shire.NoCommand, Int),
 ) -> shire.Defined(Int, Int, shire.NoCommand, shire.NoTimer, Nil, Nil) {
-  shire.machine(named: contract.name("sums"), storage:, evolve: fn(sum, amount) {
-    sum + amount
-  })
+  shire.state_machine(
+    named: contract.name("sums"),
+    storage:,
+    evolve: fn(sum, amount) { sum + amount },
+  )
   |> shire.hears(
     [
       shire.on_fact(

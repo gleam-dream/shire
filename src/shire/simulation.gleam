@@ -59,7 +59,7 @@ import shire/contract.{
 }
 import shire/memory
 import shire/system.{
-  type Invariant, type Machine, type OwedAnswer, type ParkedWork,
+  type Invariant, type OwedAnswer, type ParkedWork, type StateMachine,
   type StoreError, type System, type TryingWork, type Unseen, type View,
   type Violation,
 }
@@ -167,10 +167,10 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
   let wrapped =
     Backend(
       ..backend,
-      turn: fn(machine, partition, entry, work) {
+      turn: fn(state_machine, partition, entry, work) {
         case take(faulty, is_turn) {
           Some(LoseReply) ->
-            case backend.turn(machine, partition, entry, work) {
+            case backend.turn(state_machine, partition, entry, work) {
               Ok(_) ->
                 Error(
                   backend.OutcomeUnknown(shire.CommitUnanswered(lost_reply)),
@@ -179,7 +179,7 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
             }
           Some(LoseCommit) ->
             case
-              backend.turn(machine, partition, entry, fn(session) {
+              backend.turn(state_machine, partition, entry, fn(session) {
                 let #(_, carried) = work(session)
                 #(backend.Rollback, carried)
               })
@@ -192,12 +192,12 @@ pub fn faulty(backend: Backend) -> #(Backend, Faulty) {
             }
           Some(RefuseTurn(LockBusy)) -> Error(LockNotTaken)
           Some(_) -> Error(backend.Unanswered(injected_failure))
-          None -> backend.turn(machine, partition, entry, work)
+          None -> backend.turn(state_machine, partition, entry, work)
         }
       },
-      recorded: fn(machine, partition, id) {
+      recorded: fn(state_machine, partition, id) {
         fails(faulty, Recorded, fn() {
-          backend.recorded(machine, partition, id)
+          backend.recorded(state_machine, partition, id)
         })
       },
       survey: fn(reader, sources, at_most, claim) {
@@ -441,10 +441,10 @@ pub fn every_fault() -> Faults {
 
 /// One input from the outside world.
 pub opaque type Input {
-  /// A command sent to `machine`'s partition by `sender`, under `id` or,
+  /// A command sent to `state_machine`'s partition by `sender`, under `id` or,
   /// when a person insists past a refusal, a fresh id after it.
   Send(
-    machine: Name,
+    state_machine: Name,
     partition: Result(Partition, Nil),
     id: String,
     sender: Sender,
@@ -474,47 +474,47 @@ type Sender {
 /// id, later, until its answer is certain: told nothing was written, or
 /// that the outcome is not known. A refusal is final.
 pub fn send(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
 ) -> Input {
-  sending(machine, id, origin, command, Keeps)
+  sending(state_machine, id, origin, command, Keeps)
 }
 
 /// A caller who sends as `send` does, except that told nothing was
 /// written, it may give up: whatever it gave up on must never be written.
 pub fn attempt(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
 ) -> Input {
-  sending(machine, id, origin, command, MayGiveUp)
+  sending(state_machine, id, origin, command, MayGiveUp)
 }
 
 /// A person sends `command` until it is applied: refused, they send it
 /// again later under a fresh id (`id`, then `id~2`, `id~3`, ...), as one
 /// who acts when the work is theirs. They never give up.
 pub fn insist(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
 ) -> Input {
-  sending(machine, id, origin, command, Insists)
+  sending(state_machine, id, origin, command, Insists)
 }
 
 fn sending(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   id: String,
   origin: origin,
   command: command,
   sender: Sender,
 ) -> Input {
-  let #(name, partition) = system.address(machine, command)
-  Send(machine: name, partition:, id:, sender:, send: fn(id) {
-    system.send(machine, id, origin, command) |> written
+  let #(name, partition) = system.address(state_machine, command)
+  Send(state_machine: name, partition:, id:, sender:, send: fn(id) {
+    system.send(state_machine, id, origin, command) |> written
   })
 }
 
@@ -644,7 +644,7 @@ pub fn expect_parked(
 
 /// The answers still owed at the end that the script expects: anything
 /// else owed then fails the run. Once the clock passed every deadline and
-/// every patience, a machine that settles what it owes owes nothing.
+/// every patience, a state machine that settles what it owes owes nothing.
 pub fn expect_owed(
   scenario: Scenario(origin),
   expected: fn(OwedAnswer) -> Bool,
@@ -732,21 +732,21 @@ pub type Problem {
   /// every pause.
   TryingAtEnd(trying: TryingWork)
   /// A command whose outcome its sender never learned.
-  NeverAnswered(machine: Name, id: String)
+  NeverAnswered(state_machine: Name, id: String)
   /// A caller was told nothing was written, gave up, and it was written.
-  WrittenThoughNotWritten(machine: Name, id: String)
+  WrittenThoughNotWritten(state_machine: Name, id: String)
   /// A caller was told `told`, and the record of its id says otherwise.
-  NotAsTold(machine: Name, id: String, told: Answer(String, String))
+  NotAsTold(state_machine: Name, id: String, told: Answer(String, String))
   /// The same command, sent again under the same id, answered otherwise.
   AnsweredOtherwise(
-    machine: Name,
+    state_machine: Name,
     id: String,
     first: Answer(String, String),
     again: Answer(String, String),
   )
   /// A command was answered as a conflict, though its id was only ever
   /// used for it.
-  Conflicted(machine: Name, id: String)
+  Conflicted(state_machine: Name, id: String)
   /// An outside call was performed more than once under its id.
   CalledTwice(call: LineId)
   /// A completion answered `Completed`, and the result stored for the
@@ -1621,7 +1621,7 @@ fn sent(
 ) -> #(State, List(Problem)) {
   let Awaited(attempt:, known:) = awaited
   case dict.get(sim.script, index) {
-    Ok(Send(machine:, id:, sender:, send:, ..)) -> {
+    Ok(Send(state_machine:, id:, sender:, send:, ..)) -> {
       let id = attempt_id(id, attempt)
       let answer = send(contract.id(id))
       let state =
@@ -1645,14 +1645,14 @@ fn sent(
         // Once owed, the answer is the settling turn's: never a refusal or
         // a conflict.
         Refused(_) | Conflict if known == AnswerOwed -> #(state, [
-          AnsweredOtherwise(machine, id, shire.Owed, answer),
+          AnsweredOtherwise(state_machine, id, shire.Owed, answer),
         ])
         Refused(_) if sender == Insists && !at_rest -> #(
           again(Awaited(attempt + 1, Unwritten)),
           [],
         )
         Refused(_) -> #(told(answer), [])
-        Conflict -> #(state, [Conflicted(machine, id)])
+        Conflict -> #(state, [Conflicted(state_machine, id)])
         Unknown(_) -> #(again(Awaited(attempt, doubted(known))), [])
         NotWritten(_) if gives_up && sender == MayGiveUp && known == Unwritten -> #(
           told(answer),
@@ -1687,12 +1687,14 @@ fn repeated(
     }),
     dict.get(sim.script, index)
   {
-    Ok(told), Ok(Send(machine:, send:, ..)) -> {
+    Ok(told), Ok(Send(state_machine:, send:, ..)) -> {
       let again = send(contract.id(told.id))
       case again {
         NotWritten(_) | Unknown(_) -> #(state, [])
         _ if again == told.answer -> #(state, [])
-        _ -> #(state, [AnsweredOtherwise(machine, told.id, told.answer, again)])
+        _ -> #(state, [
+          AnsweredOtherwise(state_machine, told.id, told.answer, again),
+        ])
       }
     }
     _, _ -> #(state, [])
@@ -1861,8 +1863,8 @@ fn end(
     list.filter_map(state.outstanding, fn(one) {
       case dict.get(sim.script, one.0), one.1 {
         _, Awaited(known: AnswerOwed, ..) -> Error(Nil)
-        Ok(Send(machine:, id:, ..)), _ ->
-          Ok(NeverAnswered(machine, attempt_id(id, { one.1 }.attempt)))
+        Ok(Send(state_machine:, id:, ..)), _ ->
+          Ok(NeverAnswered(state_machine, attempt_id(id, { one.1 }.attempt)))
         _, _ -> Error(Nil)
       }
     })
@@ -1891,9 +1893,9 @@ fn told_checks(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
   list.reverse(state.told)
   |> list.try_map(fn(told) {
     case dict.get(sim.script, told.index) {
-      Ok(Send(machine:, partition: Ok(partition), ..)) -> {
+      Ok(Send(state_machine:, partition: Ok(partition), ..)) -> {
         let recorded =
-          sim.inner.recorded(machine, partition, contract.id(told.id))
+          sim.inner.recorded(state_machine, partition, contract.id(told.id))
         case recorded, told.answer {
           Error(failure), _ ->
             Error(
@@ -1906,8 +1908,8 @@ fn told_checks(sim: Sim(origin), state: State) -> Result(List(Problem), Stop) {
           | Ok(None), NotWritten(_)
           -> Ok([])
           Ok(Some(_)), NotWritten(_) ->
-            Ok([WrittenThoughNotWritten(machine, told.id)])
-          _, answer -> Ok([NotAsTold(machine, told.id, answer)])
+            Ok([WrittenThoughNotWritten(state_machine, told.id)])
+          _, answer -> Ok([NotAsTold(state_machine, told.id, answer)])
         }
       }
       _ -> Ok([])

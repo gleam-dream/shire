@@ -105,7 +105,7 @@ pub fn evolve(taken: List(Int), change: Change) -> List(Int) {
 }
 
 /// A picky listener named `name`, hearing `topic` from its beginning: by
-/// default what the tab machine `source` added (`tabs.added(source)`).
+/// default what the tab state machine `source` added (`tabs.added(source)`).
 pub fn definition(
   name: String,
   topic: Topic(#(String, Int)),
@@ -121,7 +121,7 @@ pub fn listening(
   from: shire.Start,
   storage: Storage(List(Int), Command, Change),
 ) -> shire.Defined(List(Int), Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox(name), decide:)
   |> shire.hears(
     [
@@ -141,7 +141,7 @@ pub fn ignoring(
   below below: Int,
   storage storage: Storage(List(Int), Command, Change),
 ) -> shire.Defined(List(Int), Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox(name), decide:)
   |> shire.hears(
     [

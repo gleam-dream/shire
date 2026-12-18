@@ -4,12 +4,12 @@
 ////
 //// What a backend promises:
 ////
-//// - `turn` runs one turn of one partition of one machine under that
+//// - `turn` runs one turn of one partition of one state machine under that
 ////   partition's lock: a second turn of the same partition, from any
 ////   caller, waits until this one ends. A turn touches only its own
 ////   partition.
 //// - Everything a turn writes commits atomically or not at all: what the
-////   machine's storage wrote through the session's native handle, the
+////   state machine's storage wrote through the session's native handle, the
 ////   record of the command, the outbox lines, and the timer changes.
 //// - Every other operation is its own short transaction, or a read of
 ////   what is committed. None of them takes a partition's lock. A write
@@ -111,7 +111,7 @@ pub type Backend {
     /// what `storage.document` keeps, as text, in the turn's own
     /// transaction. A query's document cannot be written.
     document: fn(Dynamic) -> storage.Document,
-    /// Whether the tables of `machine` are installed as this backend
+    /// Whether the tables of `state_machine` are installed as this backend
     /// expects them: checked once, when a system starts.
     installation: fn(Name) -> Result(Installation, Failure),
     /// Take the partition's lock, open its transaction and run `work` with
@@ -127,8 +127,8 @@ pub type Backend {
     /// offered, a firing only while its instance is the armed one, due and
     /// offered; otherwise the turn is `NotOffered` and writes nothing. A
     /// delivery's place moves past its line in the turn's own commit
-    /// (`Commit` or `Seen`): the reader is the machine whose turn it is, so
-    /// its place is in the same store.
+    /// (`Commit` or `Seen`): the reader is the state machine whose turn it is,
+    /// so its place is in the same store.
     ///
     /// The lines a commit writes are numbered in the order given, after
     /// the partition's last line, from 1: the partition's lock makes the
@@ -143,7 +143,7 @@ pub type Backend {
     /// it gave no handle to read with.
     query: fn(Name, Partition, fn(Dynamic) -> Dynamic) ->
       Result(#(Dynamic, Standing), Failure),
-    /// What a partition of a machine recorded under an id, as committed,
+    /// What a partition of a state machine recorded under an id, as committed,
     /// outside any turn: for the reconciliation and for roots.
     recorded: fn(Name, Partition, Id) -> Result(Option(Record), Failure),
     /// What a reader's store holds of the work waiting for it, for one
@@ -224,7 +224,7 @@ pub type Backend {
     /// The line `id`, as committed, if there is one: how a reader finds
     /// the ask an answer answers.
     line: fn(LineId) -> Result(Option(Stored), Failure),
-    /// The earliest time after which one of the machines given has work
+    /// The earliest time after which one of the state machines given has work
     /// that waits on the clock: an armed timer coming due, or an instant of
     /// `wakes` (of a call, `call_wakes`). A read of indexes.
     next_wake: fn(List(Name), Claim) -> Result(Option(Timestamp), Failure),
@@ -253,11 +253,11 @@ pub type Backend {
     /// Every piece of work set aside, parked or skipped, with its track,
     /// in the order they were last recorded.
     set_aside: fn() -> Result(List(#(Work, Track)), Failure),
-    /// Every line of `source` that is addressed to a machine none of the
-    /// machines `readers` is (`unread_by`), whatever any place: in the
+    /// Every line of `source` that is addressed to a state machine none of the
+    /// state machines `readers` is (`unread_by`), whatever any place: in the
     /// order of the partitions' keys and then of the lines.
     unread: fn(Name, List(Name)) -> Result(List(Stored), Failure),
-    /// What each partition of `machine` that a committed turn wrote (or
+    /// What each partition of `state_machine` that a committed turn wrote (or
     /// only the partition given) holds outside its storage: its lines, in
     /// order, and its timer rows, in the order of their keys; in the
     /// order of the partitions' keys. A read of what is committed, all of
@@ -265,7 +265,7 @@ pub type Backend {
     /// reconciliation, which checks every line and timer, and for a screen
     /// that shows until when a partition waits.
     contents: fn(Name, Option(Partition)) -> Result(List(Contents), Failure),
-    /// Every answer `machine` owes, with the partition that owes it, in
+    /// Every answer `state_machine` owes, with the partition that owes it, in
     /// the order of the partitions' keys and then in the order owed. A
     /// read of what is committed, of the rows still owed only.
     owed: fn(Name) -> Result(List(#(Partition, Owing)), Failure),
@@ -505,7 +505,7 @@ pub type Beginning {
   NotBegun
 }
 
-/// Whether a machine's tables are in place.
+/// Whether a state machine's tables are in place.
 pub type Installation {
   Installed
   /// The tables are at version `found` (`None`: not there at all), and
@@ -513,7 +513,7 @@ pub type Installation {
   NotInstalled(expected: Int, found: Option(Int))
 }
 
-/// What one partition of a machine holds outside its storage.
+/// What one partition of a state machine holds outside its storage.
 pub type Contents {
   Contents(
     partition: Partition,
@@ -528,7 +528,7 @@ pub type Contents {
 pub type Session {
   Session(
     /// The backend's handle on this turn (on a database, its transaction),
-    /// for the machine's storage.
+    /// for the state machine's storage.
     native: Dynamic,
     /// What this partition recorded before under this id.
     recorded: fn(Id) -> Result(Option(Record), Failure),
@@ -580,7 +580,7 @@ pub type Guard {
   Unguarded
   /// The line is its reader's head, recorded at its place by `claim`, and
   /// is offered at `now`: not parked, not waiting to be tried again. The
-  /// reader is the machine whose turn it is. The turn's commit moves the
+  /// reader is the state machine whose turn it is. The turn's commit moves the
   /// reader's place past the line.
   Delivering(line: LineId, now: Timestamp)
   /// As `Delivering`, for a turn of one of the values a fact is heard as,
@@ -730,12 +730,16 @@ pub type Source {
   Derived(chain: Chain)
 }
 
-/// The chain of `record` in `partition` of `machine`: a direct command
+/// The chain of `record` in `partition` of `state_machine`: a direct command
 /// begins its own; any other stands in the chain it came of.
-pub fn chain_of(machine: Name, partition: Partition, record: Record) -> Chain {
+pub fn chain_of(
+  state_machine: Name,
+  partition: Partition,
+  record: Record,
+) -> Chain {
   case record {
     Decided(source: Direct(_), ..) ->
-      Chain(root: Root(of: machine, partition:, id: record.id), depth: 0)
+      Chain(root: Root(of: state_machine, partition:, id: record.id), depth: 0)
     Decided(source: Derived(chain), ..) | Noted(chain:, ..) -> chain
   }
 }
@@ -743,11 +747,11 @@ pub fn chain_of(machine: Name, partition: Partition, record: Record) -> Chain {
 /// The chain of what a turn commits under `record`: each line one turn
 /// down from the record's chain.
 pub fn lines_chain(
-  machine: Name,
+  state_machine: Name,
   partition: Partition,
   record: Record,
 ) -> Chain {
-  work.next(chain_of(machine, partition, record))
+  work.next(chain_of(state_machine, partition, record))
 }
 
 /// The chain of an instance armed to fire at `due` by a turn that commits
@@ -755,12 +759,12 @@ pub fn lines_chain(
 /// the turn's time; one that waits for the clock begins a new chain at
 /// the same root.
 pub fn arming_chain(
-  machine: Name,
+  state_machine: Name,
   partition: Partition,
   record: Record,
   due: Timestamp,
 ) -> Chain {
-  let chain = chain_of(machine, partition, record)
+  let chain = chain_of(state_machine, partition, record)
   case timestamp.compare(due, recorded_at(record)) {
     order.Gt -> Chain(..chain, depth: 0)
     _ -> work.next(chain)
@@ -795,7 +799,7 @@ pub type Line {
 }
 
 /// A line as committed, with its identity, its chain, `tx`, which orders
-/// the commits of its machine (on a database, say, the writing
+/// the commits of its state machine (on a database, say, the writing
 /// transaction's id; in memory a count of commits), and `at`, the time of the turn that wrote
 /// it, by the backend's clock.
 pub type Stored {
@@ -809,7 +813,7 @@ pub type Stored {
   )
 }
 
-/// Where a line stands in the order its machine's lines were committed.
+/// Where a line stands in the order its state machine's lines were committed.
 pub fn mark_of(line: Stored) -> Mark {
   Mark(
     tx: line.tx,
@@ -830,8 +834,8 @@ pub fn past(a: Mark, b: Mark) -> Bool {
   compare_marks(a, b) == order.Gt
 }
 
-/// What one machine reads of one source machine: the facts of the kinds
-/// it hears, each past where its edge starts, and the lines addressed to
+/// What one state machine reads of one source state machine: the facts of the
+/// kinds it hears, each past where its edge starts, and the lines addressed to
 /// it.
 pub type Reading {
   Reading(reader: Name, source: Name, kinds: List(#(String, Mark)))
@@ -842,7 +846,7 @@ pub type Reading {
 pub type Message {
   /// A fact of `of`'s topic `kind`.
   Fact(of: Name, kind: String, body: String)
-  /// A command for `partition` of the machine `to`.
+  /// A command for `partition` of the state machine `to`.
   Tell(to: Name, partition: Partition, body: String)
   /// The same, with an answer owed back to the line's partition.
   Ask(to: Name, partition: Partition, body: String)
@@ -852,7 +856,7 @@ pub type Message {
   /// called: the outside's output answered, its uncertainty refused.
   Answer(ask: LineId, came: Reply(String, String))
   /// A call of the outside system `outside`: an ask whose receiver is the
-  /// world, read by the machine that called.
+  /// world, read by the state machine that called.
   Call(outside: String, body: String)
 }
 
@@ -871,7 +875,7 @@ pub fn reads(reading: Reading, line: Stored) -> Bool {
   }
 }
 
-/// The machine a line is addressed to, if it is addressed: a tell's or an
+/// The state machine a line is addressed to, if it is addressed: a tell's or an
 /// ask's receiver, an answer's asker.
 pub fn addressee(message: Message) -> Result(Name, Nil) {
   case message {
@@ -881,8 +885,8 @@ pub fn addressee(message: Message) -> Result(Name, Nil) {
   }
 }
 
-/// Whether a message is one that none of the machines `readers` can ever
-/// read: a line addressed to a machine not among them.
+/// Whether a message is one that none of the state machines `readers` can ever
+/// read: a line addressed to a state machine not among them.
 pub fn unread_by(readers: List(Name), message: Message) -> Bool {
   case addressee(message) {
     Ok(to) -> !list.contains(readers, to)
@@ -891,7 +895,7 @@ pub fn unread_by(readers: List(Name), message: Message) -> Bool {
 }
 
 /// A change a turn makes to its partition's timers. A timer row is keyed
-/// by its timer, as its machine's codec of timers wrote it when the row
+/// by its timer, as its state machine's codec of timers wrote it when the row
 /// was first armed (the field `signal` holds that key). A turn finds the
 /// rows of a timer by its value, among its rows (`Session.timers`),
 /// and names them here by their keys.

@@ -15,8 +15,8 @@ import shire/backend.{
 import shire/contract
 import shire/memory
 import shire/system.{
-  type Machine, type System, NotParked, Parked, ParkedWork, Retrying, Settled,
-  SkippedWork, Stale,
+  type StateMachine, type System, NotParked, Parked, ParkedWork, Retrying,
+  Settled, SkippedWork, Stale,
 }
 import shire/work.{type Work, Deliver, Fire, LineId, TimerId}
 import shire_conformance/rig.{type Rig}
@@ -60,7 +60,7 @@ fn t0() {
 
 /// tabs, heard by a counter, a gate (which waits for the counter) and a
 /// picky listener, and the ledger the tabs tell. Built once per world, so
-/// every system started from it shares its machines' storage.
+/// every system started from it shares its state machines' storage.
 type Plan {
   Plan(
     plan: system.Plan(Origin),
@@ -136,8 +136,15 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Machine(
+    tabs: StateMachine(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Timer,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
+    counter: StateMachine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -145,7 +152,7 @@ type World {
       counter.Refusal,
       Origin,
     ),
-    gate: Machine(
+    gate: StateMachine(
       gate.State,
       gate.Command,
       shire.NoTimer,
@@ -153,7 +160,7 @@ type World {
       gate.Refusal,
       Origin,
     ),
-    picky: Machine(
+    picky: StateMachine(
       List(Int),
       picky.Command,
       shire.NoTimer,
@@ -210,19 +217,19 @@ fn world(rig: Rig, max_attempts: Int, amounts: List(#(String, Int))) -> World {
   world
 }
 
-/// The same world's machines, on a backend whose turns of `machine` all
-/// fail with `failure`; with `after_commit`, each turn commits first and
+/// The same world's state machines, on a backend whose turns of `state_machine`
+/// all fail with `failure`; with `after_commit`, each turn commits first and
 /// its answer is lost.
 fn failing(
   world: World,
-  machine: String,
+  state_machine: String,
   failure: backend.TurnFailure,
   after_commit: Bool,
 ) -> World {
   let inner = world.backend
   let backend =
     Backend(..inner, turn: fn(name, partition, entry, work) {
-      case name == contract.name(machine), after_commit {
+      case name == contract.name(state_machine), after_commit {
         False, _ -> inner.turn(name, partition, entry, work)
         True, False -> Error(failure)
         True, True -> {
@@ -517,7 +524,7 @@ fn timers_follow_the_same_rule(rig: Rig) {
   assert listing.perform(world.system, unreadable) == Stale
 }
 
-/// The same world's machines, on a backend whose places and tracks can be
+/// The same world's state machines, on a backend whose places and tracks can be
 /// moved only by a person's skip, in one operation; and if
 /// `skip_fails`, not even by that.
 fn only_skips(world: World, skip_fails: Bool) -> World {

@@ -1,8 +1,8 @@
 //// Test support: a counter that hears facts. Per tab, it keeps the
-//// amounts a tab machine added, in the order they arrived, announces each
-//// count, and arms a summary an hour after each count, replacing the one
-//// before; anyone may ask for a summary at once. Its rules crash on an
-//// amount of 13.
+//// amounts a tab state machine added, in the order they arrived, announces
+//// each count, and arms a summary an hour after each count, replacing the one
+//// before; anyone may ask for a summary at once. Its rules crash on an amount
+//// of 13.
 
 import gleam/int
 import gleam/list
@@ -152,13 +152,13 @@ pub fn evolve(state: State, change: Change) -> State {
   }
 }
 
-/// A counter named `name`, hearing what the tab machine `source` added.
+/// A counter named `name`, hearing what the tab state machine `source` added.
 pub fn definition(
   name: String,
   source: String,
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox(name), decide:)
   |> shire.hears(
     [

@@ -371,14 +371,14 @@ fn a_receiver_that_is_down_is_waited_for_never_parked(rig: Rig) {
 // Whatever delivers comes back.
 
 /// Whatever delivers is killed again and again, mid-turn, in every
-/// machine in turn: the next copy carries on each time, and an order
+/// state machine in turn: the next copy carries on each time, and an order
 /// still reaches its end. Shire runs no deliverer of its own: the
 /// application's loop over `pending` and `perform` is what is killed.
 fn whatever_delivers_comes_back_however_often_it_is_killed(rig: Rig) {
   let s = app.new(rig)
   limited(s, 100)
   assert app.open(s, "i1", "cu", 10) == shire.Owed
-  let machines = [
+  let state_machines = [
     "numbers",
     "credit",
     "payment",
@@ -390,7 +390,7 @@ fn whatever_delivers_comes_back_however_often_it_is_killed(rig: Rig) {
   let killed =
     upto(12)
     |> list.map(fn(i) {
-      let assert Ok(name) = list.drop(machines, i % 7) |> list.first
+      let assert Ok(name) = list.drop(state_machines, i % 7) |> list.first
       switch.set(s.tag, name, "*", switch.Hangs)
       let killed = app.settle_until_hang(app.restart(s))
       switch.set(s.tag, name, "*", switch.Up)

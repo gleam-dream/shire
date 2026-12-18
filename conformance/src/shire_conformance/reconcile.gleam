@@ -17,7 +17,7 @@ import shire/backend.{
 import shire/contract
 import shire/memory
 import shire/storage
-import shire/system.{type Machine, type System}
+import shire/system.{type StateMachine, type System}
 import shire/work.{type LineId, Deliver, LineId, TimerId, Track}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -62,8 +62,15 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Machine(
+    tabs: StateMachine(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Timer,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
+    counter: StateMachine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -71,7 +78,7 @@ type World {
       counter.Refusal,
       Origin,
     ),
-    orders: Machine(
+    orders: StateMachine(
       orders.State,
       orders.Command,
       orders.Timer,
@@ -79,7 +86,7 @@ type World {
       orders.Refusal,
       Origin,
     ),
-    holds: Machine(
+    holds: StateMachine(
       holds.State,
       holds.Command,
       holds.Timer,
@@ -87,7 +94,7 @@ type World {
       holds.Refusal,
       Origin,
     ),
-    notices: Machine(
+    notices: StateMachine(
       notices.State,
       notices.Command,
       shire.NoTimer,
@@ -168,12 +175,12 @@ fn world(rig: Rig) -> World {
 }
 
 fn send(
-  machine: Machine(s, c, sg, answer, r, Origin),
+  state_machine: StateMachine(s, c, sg, answer, r, Origin),
   id: String,
   command: c,
 ) -> Nil {
   let assert Applied(_) =
-    system.send(machine, contract.id(id), origin.a_test(), command)
+    system.send(state_machine, contract.id(id), origin.a_test(), command)
   Nil
 }
 
@@ -190,20 +197,20 @@ fn violations(world: World) -> List(system.Violation) {
   report(world, []).violations
 }
 
-fn line(machine: String, partition: String, seq: Int) -> LineId {
-  LineId(contract.name(machine), contract.partition(partition), seq)
+fn line(state_machine: String, partition: String, seq: Int) -> LineId {
+  LineId(contract.name(state_machine), contract.partition(partition), seq)
 }
 
-/// Commit a turn in a partition of a machine straight through the port.
+/// Commit a turn in a partition of a state machine straight through the port.
 fn commit(
   world: World,
-  machine: String,
+  state_machine: String,
   partition: String,
   ending: backend.Ending,
 ) -> Nil {
   let assert Ok(_) =
     world.backend.turn(
-      contract.name(machine),
+      contract.name(state_machine),
       contract.partition(partition),
       backend.Entry(contract.id("forged"), backend.Unguarded),
       fn(_) { #(ending, dynamic.nil()) },

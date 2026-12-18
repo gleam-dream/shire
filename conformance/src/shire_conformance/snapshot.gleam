@@ -1,5 +1,5 @@
 //// One read of a partition: its state, its armed timers and its count of
-//// turns, all of one moment. A machine whose every turn moves its one
+//// turns, all of one moment. A state machine whose every turn moves its one
 //// timer to the hour its state counts is read while turns run beside the
 //// read: every read finds the timer where the state says, the count of
 //// turns the state's, and a later read is never older.
@@ -47,9 +47,11 @@ fn timers() -> Codec(Timer) {
 }
 
 fn definition(storage) -> shire.Defined(Int, Nil, Nil, Timer, Nil, Nil) {
-  shire.machine(named: contract.name("pushes"), storage:, evolve: fn(pushed, _) {
-    pushed + 1
-  })
+  shire.state_machine(
+    named: contract.name("pushes"),
+    storage:,
+    evolve: fn(pushed, _) { pushed + 1 },
+  )
   |> shire.accepts(
     contract.inbox(
       of: contract.name("pushes"),

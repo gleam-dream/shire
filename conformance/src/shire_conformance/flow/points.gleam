@@ -60,7 +60,7 @@ fn evolve(state: State, change: Change) -> State {
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Nil, Nil) {
-  shire.machine(named: name(), storage:, evolve:)
+  shire.state_machine(named: name(), storage:, evolve:)
   |> shire.hears(
     [
       shire.on_fact(

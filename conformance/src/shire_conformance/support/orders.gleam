@@ -1,8 +1,9 @@
-//// Test support: orders, a small machine with a partition per order that asks the
-//// holds for a hold on an account. Starting an order asks for the hold and
-//// arms a deadline; the answer continues it (held) or ends it (refused);
-//// the deadline gives up on it. An answer that comes after the order gave
-//// up changes nothing: that is the rules' business, not the library's.
+//// Test support: orders, a small state machine with a partition per order that
+//// asks the holds for a hold on an account. Starting an order asks for the
+//// hold and arms a deadline; the answer continues it (held) or ends it
+//// (refused); the deadline gives up on it. An answer that comes after the
+//// order gave up changes nothing: that is the rules' business, not the
+//// library's.
 
 import gleam/int
 import gleam/string
@@ -160,7 +161,7 @@ pub fn initial() -> State {
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Nil, Refusal) {
-  shire.machine(named: contract.name("orders"), storage:, evolve:)
+  shire.state_machine(named: contract.name("orders"), storage:, evolve:)
   |> shire.accepts(inbox(), decide:)
   |> shire.hears(
     [shire.on_answer(holds.inbox(), fn(_asked, came) { Answered(came) })],
@@ -174,7 +175,7 @@ pub fn definition(
 pub fn deaf(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Nil, Refusal) {
-  shire.machine(named: contract.name("orders"), storage:, evolve:)
+  shire.state_machine(named: contract.name("orders"), storage:, evolve:)
   |> shire.accepts(inbox(), decide:)
   |> shire.timers(codec: timers(), fire:)
 }

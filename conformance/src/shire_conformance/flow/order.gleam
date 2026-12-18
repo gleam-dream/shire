@@ -768,7 +768,7 @@ pub fn initial() -> fn(contract.Partition) -> State {
 pub fn definition(
   storage: Storage(State, Command, State),
 ) -> workflow.Defined(State, Command, Timer, Nil, Refusal) {
-  shire.machine(named: name(), storage:, evolve: workflow.evolve)
+  shire.state_machine(named: name(), storage:, evolve: workflow.evolve)
   |> shire.accepts(inbox(), decide: workflow.deciding(decide))
   |> shire.hears(
     [

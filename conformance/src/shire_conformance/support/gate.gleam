@@ -70,7 +70,7 @@ pub fn evolve(state: State, change: Change) -> State {
   }
 }
 
-/// A gate named `name`, hearing what the tab machine `source` added and
+/// A gate named `name`, hearing what the tab state machine `source` added and
 /// what the counter `counter_name` counted.
 pub fn definition(
   name: String,
@@ -78,7 +78,7 @@ pub fn definition(
   counter_name: String,
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.hears(
     [
       shire.on_fact(

@@ -93,7 +93,7 @@ fn inbox() {
 }
 
 fn tallying(codec: Codec(Tally)) {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("tallies"),
     storage: storage.document(codec:, initial: born),
     evolve: fn(tally: Tally, amount) {
@@ -150,7 +150,7 @@ fn a_document_is_the_text_its_codec_wrote(rig: Rig) {
   let tallies = started(backend, tallies())
   assert system.send(tallies, contract.id("a"), origin.a_test(), Add("n", 2))
     == Applied(Nil)
-  // The same machine, with a codec that reads nothing: what was kept is
+  // The same state machine, with a codec that reads nothing: what was kept is
   // text, read back with the codec of the day.
   let blind = started(backend, unreadable())
   let assert Error(storage.Unreadable(reason)) =

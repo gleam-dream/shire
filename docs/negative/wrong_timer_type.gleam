@@ -1,4 +1,4 @@
-// A timer of another type than the one the machine declared.
+// A timer of another type than the one the state machine declared.
 import account
 import gleam/time/timestamp
 import shire

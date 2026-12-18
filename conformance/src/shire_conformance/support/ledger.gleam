@@ -69,7 +69,7 @@ pub fn named(
   name: String,
   storage: Storage(List(String), String, Change),
 ) -> shire.Defined(List(String), Change, String, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox_named(name), decide:)
 }
 

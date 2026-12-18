@@ -106,17 +106,17 @@ fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing(
       ))
     let plan = ledger.joins(plan, rig.storage(rig, fn(_) { [] }))
     let assert Ok(system) = system.start(plan, on: backend)
-    let assert Ok(machine) = system.get(system, handle)
+    let assert Ok(state_machine) = system.get(system, handle)
     let written = fn() {
       list.map(partitions, fn(tab) {
         let assert Ok(snapshot) =
           rig.snapshot(
             rig,
             of: backend,
-            machine: contract.name("tabs"),
+            state_machine: contract.name("tabs"),
             partition: contract.partition(tab),
           )
-        #(snapshot, reads.state(machine, contract.partition(tab)))
+        #(snapshot, reads.state(state_machine, contract.partition(tab)))
       })
     }
     let sequence =
@@ -132,16 +132,17 @@ fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing(
         let #(decided, states) = acc
         let #(id, command) = sent
         let #(expected, states) = model(states, command)
-        let answer = system.send(machine, id, origin.a_test(), command)
+        let answer = system.send(state_machine, id, origin.a_test(), command)
         assert answer == expected
         // The same command again, at once: the same answer, nothing new.
         let before = written()
-        assert system.send(machine, id, origin.a_test(), command) == answer
+        assert system.send(state_machine, id, origin.a_test(), command)
+          == answer
         assert written() == before
         #([#(id, command, answer), ..decided], states)
       })
     list.each(partitions, fn(tab) {
-      assert reads.state(machine, contract.partition(tab))
+      assert reads.state(state_machine, contract.partition(tab))
         == Ok(dict.get(states, tab) |> unwrap(tabs.initial()))
     })
     // Every decided command again, later: the same answers, nothing new.
@@ -151,7 +152,8 @@ fn read_is_the_fold_of_the_accepted_changes_and_duplicates_change_nothing(
       case answer {
         NotWritten(_) -> Nil
         _ -> {
-          assert system.send(machine, id, origin.a_test(), command) == answer
+          assert system.send(state_machine, id, origin.a_test(), command)
+            == answer
           Nil
         }
       }

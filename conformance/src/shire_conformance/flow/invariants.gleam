@@ -1,5 +1,5 @@
 //// The reference flow's business invariants, as the reconciliation's own
-//// checks: each reads the states of the machines it is about (and one,
+//// checks: each reads the states of the state machines it is about (and one,
 //// the outside issuer's record) and names what is wrong, and where.
 
 import gleam/dict.{type Dict}
@@ -10,7 +10,7 @@ import gleam/result
 import gleam/string
 import shire
 import shire/contract.{type Partition}
-import shire/system.{type Invariant, type Machine}
+import shire/system.{type Invariant, type StateMachine}
 import shire_conformance/flow/credit
 import shire_conformance/flow/ledger
 import shire_conformance/flow/notifier
@@ -24,15 +24,22 @@ import shire_conformance/support/origin.{type Origin}
 import shire_conformance/support/reads
 
 pub type Orders =
-  Machine(order.State, order.Command, order.Timer, Nil, order.Refusal, Origin)
+  StateMachine(
+    order.State,
+    order.Command,
+    order.Timer,
+    Nil,
+    order.Refusal,
+    Origin,
+  )
 
-/// What the invariants read: the machines, and the partitions of each.
+/// What the invariants read: the state machines, and the partitions of each.
 pub type Scope {
   Scope(
     /// What the outside issuer authorized, by key.
     authorizations: fn() -> Dict(String, outside.Issue),
     orders: Orders,
-    numbers: Machine(
+    numbers: StateMachine(
       numbers.State,
       numbers.Command,
       shire.NoTimer,
@@ -40,7 +47,7 @@ pub type Scope {
       numbers.Refusal,
       Origin,
     ),
-    credit: Machine(
+    credit: StateMachine(
       credit.State,
       credit.Command,
       credit.Timer,
@@ -48,7 +55,7 @@ pub type Scope {
       credit.Refusal,
       Origin,
     ),
-    payment: Machine(
+    payment: StateMachine(
       payment.State,
       payment.Command,
       payment.Timer,
@@ -56,7 +63,7 @@ pub type Scope {
       payment.Refusal,
       Origin,
     ),
-    ledger: Machine(
+    ledger: StateMachine(
       ledger.State,
       ledger.Command,
       shire.NoTimer,
@@ -64,7 +71,7 @@ pub type Scope {
       Nil,
       Origin,
     ),
-    notifier: Machine(
+    notifier: StateMachine(
       notifier.State,
       notifier.Command,
       notifier.Timer,
@@ -73,7 +80,14 @@ pub type Scope {
       Origin,
     ),
     points: Option(
-      Machine(points.State, points.Command, shire.NoTimer, Nil, Nil, Origin),
+      StateMachine(
+        points.State,
+        points.Command,
+        shire.NoTimer,
+        Nil,
+        Nil,
+        Origin,
+      ),
     ),
   )
 }
@@ -83,8 +97,8 @@ fn by_key(read: List(#(Partition, a))) -> Dict(String, a) {
   |> dict.from_list
 }
 
-fn states(machine) {
-  system.view(of: machine, by: reads.state)
+fn states(state_machine) {
+  system.view(of: state_machine, by: reads.state)
 }
 
 /// Where each order stands, by its key: its state and its timers armed.
@@ -287,7 +301,7 @@ pub fn issued_once_outside(scope: Scope) -> Invariant {
     named: "issue authorizations are one per order issued",
     over: runs(scope),
     check: fn(runs) {
-      // An outside system is not a machine: its record is read when the
+      // An outside system is not a state machine: its record is read when the
       // check runs, beside the runs.
       let authorized =
         dict.values(scope.authorizations())
@@ -315,8 +329,8 @@ pub fn issued_once_outside(scope: Scope) -> Invariant {
 pub fn orders_settled(scope: Scope) -> Invariant {
   let listeners = case scope.points {
     Some(points) ->
-      system.view(of: points, by: fn(machine, p) {
-        reads.state(machine, p) |> result.map(Some)
+      system.view(of: points, by: fn(state_machine, p) {
+        reads.state(state_machine, p) |> result.map(Some)
       })
     None -> system.view(of: scope.orders, by: fn(_, _) { Ok(None) })
   }

@@ -78,18 +78,18 @@ it begun does not call.
 no result stored`). The last one also follows a copy that died, or lost
   its store, while it called, and a copy that died between marking a call
   and calling it: then nothing was sent though the result is uncertain.
-  What uncertain means is the machine's rules': they may tell a person,
+  What uncertain means is the state machine's rules': they may tell a person,
   check with the outside, or make a new call, which has its own id.
 - **Late answers.** An answer that comes after the call's result was
   stored, as uncertain or passed over, is dropped: `perform` says
   `Dropped(came)` with what came, and the driver counts it as `dropped`.
   What the outside did stands. Dropped answers mean a patience too short
   for the outside, or copies that stall; each one is an effect the
-  machine's rules never heard of, which a person may have to reconcile.
+  state machine's rules never heard of, which a person may have to reconcile.
 - **Choosing a patience.** An outside's patience (the `patience:` of
   `contract.outside`) is how long one call may take before it counts as
   lost: take the outside's own timeout, or its slowest normal call, with
-  room to spare. The calling machine hears every call's result within its
+  room to spare. The calling state machine hears every call's result within its
   patience after the call began, plus the time a copy takes to look for
   work (`longest_sleep` for a driver), as long as any copy runs. A longer
   patience waits longer after a copy dies mid-call; a shorter one drops
@@ -105,17 +105,18 @@ no result stored`). The last one also follows a copy that died, or lost
 Parked work waits for a person, and holds back only the later lines of its
 own partition, for its own reader.
 
-1. List it: `system.parked(system)`, or `system.parked_in(machine)` for a
-   machine's refusals of told commands in its own type. Each says why it parked and since
-   when: a told command refused, something heard or a timer set aside
-   (`SetAside`, with the rules' reason), a conflict, or the last failure of its tries.
+1. List it: `system.parked(system)`, or `system.parked_in(state_machine)` for a
+   state machine's refusals of told commands in its own type. Each says why it
+   parked and since when: a told command refused, something heard or a timer set
+   aside (`SetAside`, with the rules' reason), a conflict, or the last failure
+   of its tries.
 2. Fix the cause: the receiver's code, its data, or what it waits for.
 3. Either `system.retry(system, work)` to try it again, or
    `system.skip(system, work, by:, because:)` to pass it over. A skip is
    recorded with who and why; a skipped ask answers its asker, and a
    skipped call its caller, that it was passed over.
 
-A call's result is stored before the calling machine hears it, so
+A call's result is stored before the calling state machine hears it, so
 retrying a result the rules set aside, or crashed on, never calls the outside again. Neither does
 anything else: a begun call is never performed again (see Outside
 calls).
@@ -131,7 +132,7 @@ calls).
   read as they are.
 - That holds for every codec whose text another copy reads: commands,
   answers and refusals, facts, an outside's input and output, origins,
-  the timers a machine arms, and the codecs of stored states, a
+  the timers a state machine arms, and the codecs of stored states, a
   workflow's among them.
 - Roll back only to a release whose codecs read every format already
   written.

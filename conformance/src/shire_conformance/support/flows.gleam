@@ -5,7 +5,7 @@ import gleam/result
 import gleam/string
 import shire/contract.{type Partition}
 import shire/storage.{type LoadError}
-import shire/system.{type Armed, type Invariant, type Machine, type View}
+import shire/system.{type Armed, type Invariant, type StateMachine, type View}
 
 /// A run as a screen sees it, of one moment: its state, and its timers
 /// armed, in the order of their keys, which are what it waits on. It
@@ -16,30 +16,30 @@ pub type Seen(state, signal) {
 
 /// A run as a screen sees it.
 pub fn seen(
-  machine: Machine(state, command, signal, answer, refusal, origin),
+  state_machine: StateMachine(state, command, signal, answer, refusal, origin),
   partition: Partition,
 ) -> Result(Seen(state, signal), LoadError) {
-  use read <- result.map(system.read(machine, partition))
+  use read <- result.map(system.read(state_machine, partition))
   Seen(read.state, read.armed)
 }
 
-/// Every run of a machine as a screen sees it (`seen`).
+/// Every run of a state machine as a screen sees it (`seen`).
 pub fn runs(
-  machine: Machine(state, command, signal, answer, refusal, origin),
+  state_machine: StateMachine(state, command, signal, answer, refusal, origin),
 ) -> View(List(#(Partition, Seen(state, signal)))) {
-  system.view(of: machine, by: seen)
+  system.view(of: state_machine, by: seen)
 }
 
 /// A run that owes an answer waits: it has a deadline armed, whose firing
 /// or an earlier move will rest it and settle what it owes. A run that
 /// owes with nothing armed has nothing to settle it.
 pub fn owes_only_while_waiting(
-  machine: Machine(state, command, signal, answer, refusal, origin),
+  state_machine: StateMachine(state, command, signal, answer, refusal, origin),
 ) -> Invariant {
   system.invariant(
     named: "a run that owes an answer has a deadline armed",
-    over: system.view(of: machine, by: fn(machine, partition) {
-      use read <- result.map(system.read(machine, partition))
+    over: system.view(of: state_machine, by: fn(state_machine, partition) {
+      use read <- result.map(system.read(state_machine, partition))
       #(read.armed, read.owed)
     }),
     check: fn(runs) {

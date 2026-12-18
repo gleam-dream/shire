@@ -1,4 +1,4 @@
-//// A plan: its edges, its start-time checks, and getting its machines.
+//// A plan: its edges, its start-time checks, and getting its state machines.
 
 import gleam/option.{None, Some}
 import gleam/time/duration
@@ -12,7 +12,7 @@ import shire/system.{
   Answers, ClaimNotPositive, DeepestBelowOne, DuplicateName, Edge, Facts,
   HeardTwice, InboxOfAnotherName, LongestPauseBelowPause, MaxAttemptsBelowOne,
   NotInstalled, NotOfThisSystem, Options, PauseNotPositive, Results,
-  StoreUnavailable, UnknownMachine,
+  StoreUnavailable, UnknownStateMachine,
 }
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -32,19 +32,21 @@ pub fn scenarios() -> List(scenario.Scenario) {
   [
     scenario.of(the_edges_are_the_union_of_the_hearings),
     scenario.of(a_handle_of_another_plan_is_not_got),
-    scenario.of(machines_whose_fact_edges_run_in_a_circle_start),
+    scenario.of(state_machines_whose_fact_edges_run_in_a_circle_start),
     scenario.of(a_topic_whose_owner_is_not_in_the_plan_is_refused),
-    scenario.of(two_machines_with_one_name_are_refused),
-    scenario.of(a_machine_named_otherwise_than_its_inbox_is_refused),
+    scenario.of(two_state_machines_with_one_name_are_refused),
+    scenario.of(a_state_machine_named_otherwise_than_its_inbox_is_refused),
     scenario.of(a_topic_heard_twice_is_refused),
     scenario.of(an_inbox_whose_answers_are_heard_twice_is_refused),
     scenario.of(an_inbox_heard_in_two_groups_of_hearings_is_refused),
     scenario.of(an_outside_whose_results_are_heard_twice_is_refused),
     scenario.of(options_out_of_range_are_refused),
     scenario.of(every_problem_is_reported_together),
-    scenario.of(a_machine_whose_tables_are_not_installed_does_not_start),
+    scenario.of(a_state_machine_whose_tables_are_not_installed_does_not_start),
     scenario.of(a_storage_of_another_backend_does_not_start),
-    scenario.of(a_plan_built_again_reads_what_its_machine_left_on_the_backend),
+    scenario.of(
+      a_plan_built_again_reads_what_its_state_machine_left_on_the_backend,
+    ),
   ]
 }
 
@@ -131,7 +133,7 @@ fn a_handle_of_another_plan_is_not_got(rig: Rig) {
   let #(plan, handle) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", tab_store(rig)))
-  // A branch of the same plan, without the machine.
+  // A branch of the same plan, without the state machine.
   let #(other, _) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", tab_store(rig)))
@@ -157,9 +159,9 @@ fn result_error(result: Result(a, e)) -> Result(e, Nil) {
   }
 }
 
-fn machines_whose_fact_edges_run_in_a_circle_start(rig: Rig) {
+fn state_machines_whose_fact_edges_run_in_a_circle_start(rig: Rig) {
   // What bounds a chain is its depth, carried by each message, not the
-  // shape of the edges: a circle, and a machine that hears itself, start.
+  // shape of the edges: a circle, and a state machine that hears itself, start.
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.hearing("a", tab_store(rig), ["b", "a"]))
@@ -179,7 +181,7 @@ fn a_topic_whose_owner_is_not_in_the_plan_is_refused(rig: Rig) {
     ))
   assert system.start(plan, on: backend(rig)) |> result_error
     == Ok([
-      UnknownMachine(
+      UnknownStateMachine(
         owner: name("nowhere"),
         listener: name("counter"),
         kind: "added",
@@ -187,7 +189,7 @@ fn a_topic_whose_owner_is_not_in_the_plan_is_refused(rig: Rig) {
     ])
 }
 
-fn two_machines_with_one_name_are_refused(rig: Rig) {
+fn two_state_machines_with_one_name_are_refused(rig: Rig) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(tabs.definition("tabs", tab_store(rig)))
@@ -196,11 +198,11 @@ fn two_machines_with_one_name_are_refused(rig: Rig) {
     == Ok([DuplicateName(name("tabs"))])
 }
 
-fn a_machine_named_otherwise_than_its_inbox_is_refused(rig: Rig) {
+fn a_state_machine_named_otherwise_than_its_inbox_is_refused(rig: Rig) {
   let #(plan, _) =
     system.plan(origins: origin.codec())
     |> system.add(
-      shire.machine(
+      shire.state_machine(
         named: name("till"),
         storage: tab_store(rig),
         evolve: tabs.evolve,
@@ -211,7 +213,7 @@ fn a_machine_named_otherwise_than_its_inbox_is_refused(rig: Rig) {
       }),
     )
   assert system.start(plan, on: backend(rig)) |> result_error
-    == Ok([InboxOfAnotherName(machine: name("till"), inbox: name("tabs"))])
+    == Ok([InboxOfAnotherName(state_machine: name("till"), inbox: name("tabs"))])
 }
 
 fn a_topic_heard_twice_is_refused(rig: Rig) {
@@ -232,7 +234,7 @@ fn a_topic_heard_twice_is_refused(rig: Rig) {
 fn an_inbox_whose_answers_are_heard_twice_is_refused(rig: Rig) {
   let answered = fn(_asked, came) { orders.Answered(came) }
   let twice =
-    shire.machine(
+    shire.state_machine(
       named: name("orders"),
       storage: rig.storage(rig, fn(_) { orders.initial() }),
       evolve: orders.evolve,
@@ -259,7 +261,7 @@ fn an_inbox_whose_answers_are_heard_twice_is_refused(rig: Rig) {
 fn an_inbox_heard_in_two_groups_of_hearings_is_refused(rig: Rig) {
   let answered = fn(_asked, came) { orders.Answered(came) }
   let twice =
-    shire.machine(
+    shire.state_machine(
       named: name("orders"),
       storage: rig.storage(rig, fn(_) { orders.initial() }),
       evolve: orders.evolve,
@@ -287,7 +289,7 @@ fn an_inbox_heard_in_two_groups_of_hearings_is_refused(rig: Rig) {
 fn an_outside_whose_results_are_heard_twice_is_refused(rig: Rig) {
   let resulted = fn(input, came) { notices.Delivered(input, came) }
   let twice =
-    shire.machine(
+    shire.state_machine(
       named: name("notices"),
       storage: rig.storage(rig, fn(_) { notices.initial() }),
       evolve: notices.evolve,
@@ -363,12 +365,12 @@ fn every_problem_is_reported_together(rig: Rig) {
         listener: name("a"),
         heard: Facts(owner: name("a"), kind: "added"),
       ),
-      UnknownMachine(
+      UnknownStateMachine(
         owner: name("tabs"),
         listener: name("counter"),
         kind: "added",
       ),
-      UnknownMachine(
+      UnknownStateMachine(
         owner: name("nowhere"),
         listener: name("lost"),
         kind: "added",
@@ -378,11 +380,11 @@ fn every_problem_is_reported_together(rig: Rig) {
     ]
 }
 
-fn a_machine_whose_tables_are_not_installed_does_not_start(rig: Rig) {
+fn a_state_machine_whose_tables_are_not_installed_does_not_start(rig: Rig) {
   let inner = backend(rig)
   let uninstalled =
-    backend.Backend(..inner, installation: fn(machine) {
-      case contract.name_text(machine) {
+    backend.Backend(..inner, installation: fn(state_machine) {
+      case contract.name_text(state_machine) {
         "counter" -> Ok(backend.NotInstalled(expected: 1, found: None))
         "gate" -> Ok(backend.NotInstalled(expected: 1, found: Some(2)))
         "picky" -> Error(backend.StoreDown("refused"))
@@ -418,17 +420,20 @@ fn a_storage_of_another_backend_does_not_start(rig: Rig) {
   assert problems
     == [
       system.StorageOfAnotherBackend(
-        machine: contract.name("tabs"),
+        state_machine: contract.name("tabs"),
         runs_on:,
         started_on:,
       ),
     ]
 }
 
-/// A plan built again, with a storage made anew, for a machine of the same
-/// name on the same backend, reads the state that machine left there: the
-/// state of a machine lives with the backend, not with one storage value.
-fn a_plan_built_again_reads_what_its_machine_left_on_the_backend(rig: Rig) {
+/// A plan built again, with a storage made anew, for a state machine of the
+/// same name on the same backend, reads the state that state machine left
+/// there: the state of a state machine lives with the backend, not with one
+/// storage value.
+fn a_plan_built_again_reads_what_its_state_machine_left_on_the_backend(
+  rig: Rig,
+) {
   let on = backend(rig)
   let build = fn() {
     let #(plan, tabs) =

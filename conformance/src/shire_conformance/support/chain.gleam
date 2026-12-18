@@ -1,5 +1,5 @@
-//// Test support: a chain of three machines, one partition per chain. The
-//// machine "a" takes a ping and tells "b" to hop; "b" hops and announces
+//// Test support: a chain of three state machines, one partition per chain. The
+//// state machine "a" takes a ping and tells "b" to hop; "b" hops and announces
 //// it; "c" hears the hop, echoes it, and, below the chain's bound, tells
 //// "a" the next ping. Each keeps every number it took, in the order it
 //// took them, so a number taken twice or out of order shows.
@@ -17,7 +17,7 @@ pub type Link {
   Link(chain: String, n: Int, bound: Int)
 }
 
-/// Every number a machine took, in the order it took them.
+/// Every number a state machine took, in the order it took them.
 pub type State =
   List(Int)
 
@@ -73,14 +73,14 @@ fn took(state: State, change: Change) -> State {
   list.append(state, [n])
 }
 
-/// A machine of the chain: a link told, or a hop heard, is taken alike.
-fn machine(
+/// A state machine of the chain: a link told, or a hop heard, is taken alike.
+fn state_machine(
   name: String,
   storage: Storage(State, Link, Change),
   then: fn(Link) -> List(shire.Effect(shire.NoTimer)),
   hears: List(shire.Hearing(Link)),
 ) -> shire.Defined(State, Change, Link, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve: took)
+  shire.state_machine(named: contract.name(name), storage:, evolve: took)
   |> shire.accepts(inbox(name), decide: fn(_, _at, link: Link) {
     Accept([Took(link.n)], then(link))
   })
@@ -91,18 +91,18 @@ fn machine(
 
 /// "a": a ping tells "b" to hop.
 pub fn a(storage: Storage(State, Link, Change)) {
-  machine("a", storage, fn(link) { [shire.tell(inbox("b"), link)] }, [])
+  state_machine("a", storage, fn(link) { [shire.tell(inbox("b"), link)] }, [])
 }
 
 /// "b": a hop is announced.
 pub fn b(storage: Storage(State, Link, Change)) {
-  machine("b", storage, fn(link) { [shire.announce(hopped(), link)] }, [])
+  state_machine("b", storage, fn(link) { [shire.announce(hopped(), link)] }, [])
 }
 
 /// "c": a hop heard is echoed, and below the bound, tells "a" the next
 /// ping.
 pub fn c(storage: Storage(State, Link, Change)) {
-  machine(
+  state_machine(
     "c",
     storage,
     fn(link: Link) {

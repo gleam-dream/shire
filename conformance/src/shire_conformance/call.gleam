@@ -1,5 +1,5 @@
 //// Outside calls: an ask whose receiver is the world. Offered as work to
-//// the machine that called, begun (a durable mark under the call's id),
+//// the state machine that called, begun (a durable mark under the call's id),
 //// performed at most once outside any turn with the call's own id, their
 //// result stored as the call's answer, and then delivered as an answer is,
 //// as a command of the partition that called. A call with no result when
@@ -19,7 +19,7 @@ import shire/memory
 import shire/simulation.{BeginCall, Fail, LoseAnswer, LoseCommit, LoseReply}
 import shire/storage.{type Storage}
 import shire/system.{
-  type Machine, type System, Dropped, NoPerformer, Parked, PerformedTwice,
+  type StateMachine, type System, Dropped, NoPerformer, Parked, PerformedTwice,
   Retrying, Settled, Stale, StoreFailed,
 }
 import shire/work.{type Work, Deliver, LineId}
@@ -112,7 +112,7 @@ type World {
     system: System(Origin),
     backend: Backend,
     clock: memory.Clock,
-    notices: Machine(
+    notices: StateMachine(
       notices.State,
       notices.Command,
       shire.NoTimer,
@@ -249,7 +249,7 @@ fn recorded(world: World, notice: String) -> Int {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      machine: contract.name("notices"),
+      state_machine: contract.name("notices"),
       partition: contract.partition(notice),
     )
   list.length(snapshot.recorded)
@@ -684,7 +684,7 @@ fn a_result_heard_with_nobody_to_perform_it_is_a_start_problem(rig: Rig) {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let assert Error(problems) = system.start(plan, on: backend)
   assert problems
-    == [NoPerformer(machine: contract.name("notices"), outside: "mailer")]
+    == [NoPerformer(state_machine: contract.name("notices"), outside: "mailer")]
 }
 
 fn an_outside_performed_twice_is_a_start_problem(rig: Rig) {
@@ -721,7 +721,7 @@ fn calling_an_outside_without_hearing_its_result_writes_nothing(rig: Rig) {
   assert rig.snapshot(
       rig,
       of: backend,
-      machine: contract.name("notices"),
+      state_machine: contract.name("notices"),
       partition: contract.partition("n1"),
     )
     == Ok(memory.Snapshot([], [], []))

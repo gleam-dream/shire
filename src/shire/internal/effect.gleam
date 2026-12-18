@@ -9,7 +9,7 @@ import shire/contract.{type Name, type Partition}
 pub type Effect(timer) {
   /// A fact of the topic `kind` of `of`.
   Announce(of: Name, kind: String, body: String)
-  /// A command for `partition` of the machine `to`.
+  /// A command for `partition` of the state machine `to`.
   Tell(to: Name, partition: Partition, body: String)
   /// The same, with an answer owed back.
   Ask(to: Name, partition: Partition, body: String)
@@ -20,7 +20,7 @@ pub type Effect(timer) {
   /// Call the outside system `outside` with `body`.
   Call(outside: String, body: String)
   /// Answer the earliest answer owed to a command equal to `body`, a
-  /// command of `partition` of the machine `of`: the turn's own, or the
+  /// command of `partition` of the state machine `of`: the turn's own, or the
   /// turn writes nothing.
   Settle(of: Name, partition: Partition, body: String)
   /// Answer every answer the turn's partition owes.

@@ -1,8 +1,8 @@
 //// Test support: a tab that is opened, added to and closed, one partition
 //// per tab. Its rules announce, tell and arm a reminder an hour after each
 //// addition, and a few commands misuse the library on purpose. A tab
-//// machine may hear what other tab machines added, as its own additions:
-//// one heard for a tab not open is set aside for a person.
+//// state machine may hear what other tab state machines added, as its own
+//// additions: one heard for a tab not open is set aside for a person.
 
 import gleam/int
 import gleam/list
@@ -36,7 +36,7 @@ pub type Timer {
   Remind(tab: String)
 }
 
-/// What a tab hears: an addition another tab machine announced.
+/// What a tab hears: an addition another tab state machine announced.
 pub type Heard {
   Heard(tab: String, amount: Int)
 }
@@ -237,14 +237,14 @@ pub fn definition(
   hearing(name, storage, [])
 }
 
-/// A tab machine that also hears what the tab machines named in `sources`
-/// added, as its own additions: for wiring plans of any shape.
+/// A tab state machine that also hears what the tab state machines named in
+/// `sources` added, as its own additions: for wiring plans of any shape.
 pub fn hearing(
   name: String,
   storage: Storage(Tab, Command, Change),
   sources: List(String),
 ) -> shire.Defined(Tab, Change, Command, Timer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox(name), decide:)
   |> shire.hears(
     list.map(sources, fn(source) {
@@ -278,7 +278,7 @@ fn conforming_commands() -> List(Command) {
 pub fn conforms(
   storage: Storage(Tab, Command, Change),
   backend,
-  machine: String,
+  state_machine: String,
 ) {
   testing.storage_conforms(
     storage:,
@@ -287,7 +287,7 @@ pub fn conforms(
     initial: initial(),
     commands: conforming_commands(),
     on: backend,
-    machine: contract.name(machine),
+    state_machine: contract.name(state_machine),
     partition: contract.partition("t1"),
   )
 }

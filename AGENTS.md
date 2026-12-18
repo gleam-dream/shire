@@ -3,7 +3,7 @@
 ## About this repo
 
 `shire` builds the isolated state machines a business area is made of:
-each machine's pure rules decide, per partition, on its commands, react to
+each state machine's pure rules decide, per partition, on its commands, react to
 what it hears and fire its own timers, one transaction per turn under a
 partition lock, with a transactional outbox and a relay, timers as rows,
 workflows whose runs wait on deadlines, and a reconciliation, on a backend
@@ -12,22 +12,22 @@ simulation testing. Erlang target. The Postgres backend is its own
 package, `shire_postgres` in `postgres/`, built on this package's public
 API only.
 
-A **machine** is what `shire.machine` builds (one state type, one
+A **state machine** is what `shire.state_machine` builds (one state type, one
 partition key) and its running instance; the library uses the word for
 nothing else. The owner of a business area, a context, may hold several
-machines; the library has no notion of it. Keep "context" out of names and
-prose that mean a machine.
+state machines; the library has no notion of it. Keep "context" out of names and
+prose that mean a state machine.
 
 It is under design: [docs/design.md](docs/design.md) is the accepted design,
 and the public API exists in part. Built so far:
 
 | Module             | Holds                                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `shire`            | what a machine is defined with: the builder, decisions, reactions, effects, answers                                       |
-| `shire/contract`   | the handles others talk to a machine through, and their codecs                                                            |
-| `shire/storage`    | how a machine keeps its state                                                                                             |
+| `shire`            | what a state machine is defined with: the builder, decisions, reactions, effects, answers                                 |
+| `shire/contract`   | the handles others talk to a state machine through, and their codecs                                                      |
+| `shire/storage`    | how a state machine keeps its state                                                                                       |
 | `shire/system`     | running: plans, start-time checks, edges, send and read, origins, stepping, parked work, armed timers, the reconciliation |
-| `shire/workflow`   | machines whose runs wait on sets of deadlines or rest, lifted onto the builder                                            |
+| `shire/workflow`   | state machines whose runs wait on sets of deadlines or rest, lifted onto the builder                                      |
 | `shire/work`       | the work a system steps through, as data                                                                                  |
 | `shire/backend`    | the port a backend implements                                                                                             |
 | `shire/memory`     | the memory backend, its clock and its storage                                                                             |

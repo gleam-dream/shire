@@ -170,7 +170,7 @@ pub fn build(backend: Backend) -> Scenario(Origin) {
   // its order still owes the answer to its open. Anything else still owed
   // once every deadline passed is stuck, and fails the run.
   |> simulation.expect_owed(fn(owed) {
-    owed.machine == contract.name("orders")
+    owed.state_machine == contract.name("orders")
     && case flows.seen(s.orders, owed.partition) {
       Ok(run) -> with_a_person(run)
       Error(_) -> False

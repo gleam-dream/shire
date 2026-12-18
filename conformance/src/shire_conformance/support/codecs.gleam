@@ -1,4 +1,4 @@
-//// Test support: codecs several machines share.
+//// Test support: codecs several state machines share.
 
 import gleam/result
 import shire/contract.{type Codec, Codec, DecodeError}

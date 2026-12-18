@@ -1,4 +1,4 @@
-//// A machine's rules as the library runs them, with the author's types
+//// A state machine's rules as the library runs them, with the author's types
 //// erased to what a turn needs. `shire` builds them from a definition;
 //// the turn and the system read them. This module imports nothing that
 //// needs `shire`'s own types, so both can import it.
@@ -34,7 +34,7 @@ pub type Decided(state, command, timer, answer, refusal) {
 }
 
 /// The answer this turn writes for a command owed before, settled in it:
-/// the machine's `answer` of that command, of its state as loaded for it
+/// the state machine's `answer` of that command, of its state as loaded for it
 /// once the turn's changes are saved, and of the turn's changes.
 pub type Settling(state, command, answer) =
   fn(command, state) -> answer
@@ -57,7 +57,7 @@ pub type Reacted(state, command, timer, answer) {
 pub type Taking(state, command, timer, answer) =
   fn(state, Timestamp) -> Reacted(state, command, timer, answer)
 
-/// A machine's turn, as the turn reads it.
+/// A state machine's turn, as the turn reads it.
 pub type Rules(state, command, timer, answer, refusal) {
   Rules(
     name: Name,
@@ -77,18 +77,18 @@ pub type Rules(state, command, timer, answer, refusal) {
       Decided(state, command, timer, answer, refusal),
     /// What a timer that fired does.
     fire: fn(state, Timestamp, timer) -> Reacted(state, command, timer, answer),
-    /// The inboxes whose answers the machine hears: the only ones it may
+    /// The inboxes whose answers the state machine hears: the only ones it may
     /// ask.
     asks: List(Name),
-    /// The outside systems whose results the machine hears: the only ones
+    /// The outside systems whose results the state machine hears: the only ones
     /// it may call.
     calls: List(String),
   )
 }
 
-/// Something a machine hears from others, with every message still in the
+/// Something a state machine hears from others, with every message still in the
 /// text its codec wrote. What a message makes is `made`: the author's own
-/// value, or, once the machine's reaction is applied to it, a `Taking`.
+/// value, or, once the state machine's reaction is applied to it, a `Taking`.
 pub type Hearing(made) {
   /// A fact of `of`'s topic `kind`.
   OnFact(
@@ -102,7 +102,7 @@ pub type Hearing(made) {
     as_heard: fn(Envelope(String)) ->
       Result(List(#(Partition, made)), DecodeError),
   )
-  /// The reply to a line this machine wrote that is owed one, from
+  /// The reply to a line this state machine wrote that is owed one, from
   /// `from`: what it makes of what the line carried and what came back.
   OnReply(
     from: Replier,

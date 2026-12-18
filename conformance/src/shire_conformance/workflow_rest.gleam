@@ -9,7 +9,7 @@ import gleam/time/timestamp
 import shire.{Refused}
 import shire/contract
 import shire/memory
-import shire/system.{type Machine, type System, Settled}
+import shire/system.{type StateMachine, type System, Settled}
 import shire/work.{type Work, Fire}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -35,7 +35,7 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    reservation: Machine(
+    reservation: StateMachine(
       reservation.State,
       reservation.Command,
       reservation.Timer,
@@ -43,7 +43,7 @@ type World {
       reservation.Refusal,
       Origin,
     ),
-    holds: Machine(
+    holds: StateMachine(
       holds.State,
       holds.Command,
       holds.Timer,

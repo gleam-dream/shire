@@ -15,7 +15,7 @@ import gleam/time/timestamp
 import shire
 import shire/contract
 import shire/memory
-import shire/system.{type Machine, type System}
+import shire/system.{type StateMachine, type System}
 import shire/work.{type Work}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -59,8 +59,15 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    tabs: Machine(tabs.Tab, tabs.Command, tabs.Timer, Nil, tabs.Refusal, Origin),
-    counter: Machine(
+    tabs: StateMachine(
+      tabs.Tab,
+      tabs.Command,
+      tabs.Timer,
+      Nil,
+      tabs.Refusal,
+      Origin,
+    ),
+    counter: StateMachine(
       counter.State,
       counter.Command,
       counter.Timer,
@@ -68,7 +75,7 @@ type World {
       counter.Refusal,
       Origin,
     ),
-    gate: Machine(
+    gate: StateMachine(
       gate.State,
       gate.Command,
       shire.NoTimer,
@@ -76,7 +83,7 @@ type World {
       gate.Refusal,
       Origin,
     ),
-    picky: Machine(
+    picky: StateMachine(
       List(Int),
       picky.Command,
       shire.NoTimer,
@@ -84,7 +91,7 @@ type World {
       picky.Refusal,
       Origin,
     ),
-    ledger: Machine(
+    ledger: StateMachine(
       List(String),
       String,
       shire.NoTimer,
@@ -92,7 +99,7 @@ type World {
       ledger.Refusal,
       Origin,
     ),
-    orders: Machine(
+    orders: StateMachine(
       orders.State,
       orders.Command,
       orders.Timer,
@@ -100,7 +107,7 @@ type World {
       orders.Refusal,
       Origin,
     ),
-    holds: Machine(
+    holds: StateMachine(
       holds.State,
       holds.Command,
       holds.Timer,
@@ -108,7 +115,7 @@ type World {
       holds.Refusal,
       Origin,
     ),
-    notices: Machine(
+    notices: StateMachine(
       notices.State,
       notices.Command,
       shire.NoTimer,
@@ -345,7 +352,7 @@ fn drain(
   }
 }
 
-/// What every machine holds at the end, the ledger's entries sorted, and
+/// What every state machine holds at the end, the ledger's entries sorted, and
 /// what is parked.
 fn states(world: World) {
   let per_tab =

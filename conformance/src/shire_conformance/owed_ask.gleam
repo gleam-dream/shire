@@ -1,7 +1,7 @@
-//// An answer owed to an asking machine: the asked machine accepts the ask
-//// and owes its answer; the later turn that settles it writes the answer
-//// line, naming the ask, at the ask's root and one deeper than the ask, and
-//// the asker hears it once, as if it had come at once.
+//// An answer owed to an asking state machine: the asked state machine accepts
+//// the ask and owes its answer; the later turn that settles it writes the
+//// answer line, naming the ask, at the ask's root and one deeper than the ask,
+//// and the asker hears it once, as if it had come at once.
 
 import gleam/dynamic
 import gleam/list
@@ -12,7 +12,7 @@ import shire.{Applied}
 import shire/backend.{Answer, Line}
 import shire/contract
 import shire/memory
-import shire/system.{type Machine, type System}
+import shire/system.{type StateMachine, type System}
 import shire/work.{Deliver, LineId}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -41,7 +41,7 @@ type World {
     rig: Rig,
     system: System(Origin),
     backend: backend.Backend,
-    desk: Machine(
+    desk: StateMachine(
       desk.State,
       desk.Command,
       desk.Timer,
@@ -49,7 +49,14 @@ type World {
       Nil,
       Origin,
     ),
-    clerk: Machine(clerk.State, clerk.Command, shire.NoTimer, Nil, Nil, Origin),
+    clerk: StateMachine(
+      clerk.State,
+      clerk.Command,
+      shire.NoTimer,
+      Nil,
+      Nil,
+      Origin,
+    ),
   )
 }
 
@@ -65,9 +72,9 @@ fn world(rig: Rig) -> World {
     )
   let store = rig.backend(rig, clock)
   let assert Ok(started) = system.start(plan, on: store)
-  let assert Ok(desk_machine) = system.get(started, desk_handle)
-  let assert Ok(clerk_machine) = system.get(started, clerk_handle)
-  World(rig, started, store, desk_machine, clerk_machine)
+  let assert Ok(desk_state_machine) = system.get(started, desk_handle)
+  let assert Ok(clerk_state_machine) = system.get(started, clerk_handle)
+  World(rig, started, store, desk_state_machine, clerk_state_machine)
 }
 
 fn ask_line() -> work.LineId {
@@ -80,7 +87,7 @@ fn desk_lines(world: World) -> List(#(backend.Line, Int)) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      machine: desk.name(),
+      state_machine: desk.name(),
       partition: contract.partition("d"),
     )
   list.map(snapshot.lines, fn(one) { #(one.0, { one.1 }.depth) })

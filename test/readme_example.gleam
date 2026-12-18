@@ -53,7 +53,7 @@ pub fn orders() {
     |> contract.refusing(
       with: Codec(encode: fn(_) { "too small" }, decode: fn(_) { Ok(TooSmall) }),
     )
-  shire.machine(
+  shire.state_machine(
     named: contract.name("orders"),
     storage: memory.storage(fn(_) { False }),
     evolve: fn(_placed, _amount) { True },
@@ -71,7 +71,7 @@ pub fn orders() {
 // Totals: hears every order placed, and adds it up in one partition. It
 // only listens: it has no inbox, and nothing can be sent to it.
 pub fn totals() {
-  shire.machine(
+  shire.state_machine(
     named: contract.name("totals"),
     storage: memory.storage(fn(_) { 0 }),
     evolve: fn(total, amount) { total + amount },

@@ -258,7 +258,7 @@ pub fn answer(
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Answer, Refusal) {
-  shire.machine(named: contract.name("holds"), storage:, evolve:)
+  shire.state_machine(named: contract.name("holds"), storage:, evolve:)
   |> shire.accepts_answering(inbox(), decide:, answer:)
   |> shire.timers(codec: timers(), fire:)
 }

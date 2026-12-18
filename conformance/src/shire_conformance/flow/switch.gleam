@@ -1,4 +1,4 @@
-//// What a test does to a machine's storage from outside its rules: the
+//// What a test does to a state machine's storage from outside its rules: the
 //// receiver down (its loads fail, as a store that does not answer), its
 //// state unreadable (as a bug or a build that is gone would leave it), a
 //// load that hangs, or a state rewritten behind the rules' back (a bug's
@@ -25,22 +25,27 @@ pub type Mode {
   Hangs
 }
 
-/// Set the mode of one partition of a machine, or of all its partitions
+/// Set the mode of one partition of a state machine, or of all its partitions
 /// (`partition` "*").
-pub fn set(tag: String, machine: String, partition: String, mode: Mode) -> Nil {
-  state.put(#(tag, "mode|" <> machine <> "|" <> partition), mode)
+pub fn set(
+  tag: String,
+  state_machine: String,
+  partition: String,
+  mode: Mode,
+) -> Nil {
+  state.put(#(tag, "mode|" <> state_machine <> "|" <> partition), mode)
 }
 
 /// From now on, the state of `partition` reads as `change` makes it: a
 /// write behind the rules' back. It stays so once a turn saves it.
 pub fn tamper(
   tag: String,
-  machine: String,
+  state_machine: String,
   partition: String,
   change: fn(s) -> s,
 ) -> Nil {
   state.put(
-    #(tag, "tamper|" <> machine <> "|" <> partition),
+    #(tag, "tamper|" <> state_machine <> "|" <> partition),
     Ok(to_dynamic(change)),
   )
 }
@@ -48,14 +53,15 @@ pub fn tamper(
 pub fn wrap(
   inner: Storage(s, c, ch),
   tag: String,
-  machine: String,
+  state_machine: String,
 ) -> Storage(s, c, ch) {
   Storage(
     runs_on: inner.runs_on,
     load: fn(turn, need) {
       let partition = contract.partition_text(storage.partition(turn))
-      let mode = case state.get(#(tag, "mode|" <> machine <> "|*"), Up) {
-        Up -> state.get(#(tag, "mode|" <> machine <> "|" <> partition), Up)
+      let mode = case state.get(#(tag, "mode|" <> state_machine <> "|*"), Up) {
+        Up ->
+          state.get(#(tag, "mode|" <> state_machine <> "|" <> partition), Up)
         other -> other
       }
       case mode {
@@ -63,19 +69,24 @@ pub fn wrap(
         Broken -> Error(Unreadable("the stored state does not decode"))
         Stalled(ms) -> {
           sleep(ms)
-          load(inner, tag, machine, partition, turn, need)
+          load(inner, tag, state_machine, partition, turn, need)
         }
         Hangs -> hang(#(tag, "hang"))
-        Up -> load(inner, tag, machine, partition, turn, need)
+        Up -> load(inner, tag, state_machine, partition, turn, need)
       }
     },
     save: inner.save,
   )
 }
 
-fn load(inner: Storage(s, c, ch), tag, machine, partition, turn, need) {
+fn load(inner: Storage(s, c, ch), tag, state_machine, partition, turn, need) {
   use loaded <- result.map(inner.load(turn, need))
-  case state.get(#(tag, "tamper|" <> machine <> "|" <> partition), Error(Nil)) {
+  case
+    state.get(
+      #(tag, "tamper|" <> state_machine <> "|" <> partition),
+      Error(Nil),
+    )
+  {
     Ok(change) -> from_dynamic(change)(loaded)
     Error(Nil) -> loaded
   }

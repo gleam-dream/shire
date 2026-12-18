@@ -38,7 +38,7 @@ pub fn a_snapshot_is_only_of_a_memory_backend_test() {
       ..memory.backend(memory.clock(at: start())),
       native: dynamic.nil(),
     )
-  assert memory.snapshot(of: not_memory, machine: tabs(), partition: t1())
+  assert memory.snapshot(of: not_memory, state_machine: tabs(), partition: t1())
     == Error(memory.NotMemory)
 }
 

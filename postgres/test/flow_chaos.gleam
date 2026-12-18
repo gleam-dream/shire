@@ -53,11 +53,11 @@ fn say(text: String) -> Nil {
   io.println("[" <> int.to_string(system_ms() % 1_000_000) <> "] " <> text)
 }
 
-// The shared setup: where each machine lives, and the issuer's record.
+// The shared setup: where each state machine lives, and the issuer's record.
 
 const issued_table = "chaos_issued"
 
-/// The flow on `pool`, its machines in the schemas named, on the wall
+/// The flow on `pool`, its state machines in the schemas named, on the wall
 /// clock, its issuer recording what it authorizes in Postgres so every
 /// copy and the audit see one record.
 fn flow_on(
@@ -185,7 +185,7 @@ fn boot_pool(port: Int, name: String, tries: Int) -> pog.Connection {
 @external(erlang, "postgres_test_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
 
-/// Starting checks every machine's tables through the pool; with the
+/// Starting checks every state machine's tables through the pool; with the
 /// database dropping connections that can fail, and says so: a copy tries
 /// again.
 fn start_copy_flow(pool, schemas, name: String, tries: Int) -> app.App {

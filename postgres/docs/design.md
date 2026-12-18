@@ -14,11 +14,11 @@ promises; this one says how this backend keeps it.
 
 - `schema(name)`: a schema name, checked to be a plain lowercase SQL
   identifier, and always quoted where it is written into SQL.
-- `store(machine:, connection:, schema:)`: where one machine's tables are,
-  and the pool that reaches them. A machine may have its own database and
-  pool. `lock_budget(store, budget)` sets how long a turn waits for its
-  partition's lock (1 millisecond to 4 seconds; 1 second by default).
-- `backend(stores:, clock:)`: a backend over one store per machine it runs
+- `store(state_machine:, connection:, schema:)`: where one state machine's
+  tables are, and the pool that reaches them. A state machine may have its own
+  database and pool. `lock_budget(store, budget)` sets how long a turn waits for
+  its partition's lock (1 millisecond to 4 seconds; 1 second by default).
+- `backend(stores:, clock:)`: a backend over one store per state machine it runs
   or reads, on `clock` (`wall_clock` in production; a manual clock in
   tests).
 - `migrations(schema)` and `install(pool, schema)`: the tables as migration
@@ -28,14 +28,14 @@ promises; this one says how this backend keeps it.
   `storage.document`, as one row of `shire_documents`, read and written
   in the turn's own transaction; a query's cannot be written.
 - `connection(turn)`: the connection an author's own SQL storage loads and
-  saves with: in a turn, the turn's transaction; in a query, the machine's
+  saves with: in a turn, the turn's transaction; in a query, the state machine's
   pool, read only.
 - `kind`: the kind of this backend and of its storages (`runs_on`).
 
 ## Where things live
 
-Each machine has a schema of its own. Everything the backend keeps for a
-machine lives in that schema, in tables named `shire_*`: its version, one
+Each state machine has a schema of its own. Everything the backend keeps for a
+state machine lives in that schema, in tables named `shire_*`: its version, one
 row per partition (its lock, and how many lines and turns it wrote), each
 turn's record, each line, the timers, its places in what it reads, its
 outside calls, the answers it owes, its scan marks, its edges' starts, the
@@ -45,9 +45,10 @@ A reader's place in a source partition, its scan marks, and the tracks of
 its work live in the reader's schema: a delivery's turn commits in the
 reader's database and moves the reader's place in that same commit. A
 source's lines are read from the source's outbox through the source's own
-store. So every statement on a machine's tables runs through that machine's
-own pool, and a machine's role needs grants on its own schema only, whether
-it reads another machine or not. Nothing is ever deleted.
+store. So every statement on a state machine's tables runs through that
+state machine's own pool, and a state machine's role needs grants on its own
+schema only, whether it reads another state machine or not. Nothing is ever
+deleted.
 
 ```
   reader's store                          source's store
@@ -63,7 +64,7 @@ it reads another machine or not. Nothing is ever deleted.
 
 ## A turn
 
-One transaction on the machine's pool. Its first statement takes the
+One transaction on the state machine's pool. Its first statement takes the
 partition's row lock, with the lock timeout set inside that same statement,
 and reads how many lines the partition wrote; a lock not taken in time is
 `LockNotTaken`, and nothing was written. Then the turn's work runs; then
@@ -99,9 +100,9 @@ over those columns.
 
 | Operation      | Realised as                                                                                                                                                                                     |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `installation` | the version row of the machine's schema                                                                                                                                                         |
+| `installation` | the version row of the state machine's schema                                                                                                                                                   |
 | `turn`         | the transaction above                                                                                                                                                                           |
-| `query`        | one `REPEATABLE READ, READ ONLY` transaction on a connection of the machine's pool, got the way a turn gets one: the partition's count of turns and its armed timers, then the read             |
+| `query`        | one `REPEATABLE READ, READ ONLY` transaction on a connection of the state machine's pool, got the way a turn gets one: the partition's count of turns and its armed timers, then the read       |
 | `recorded`     | the record of the partition under the id                                                                                                                                                        |
 | `survey`       | one statement in the reader's schema: its marks; per source the places behind and offered, the longest behind first (a partial index); its armed timers due and offered, the earliest due first |
 | `walk`         | one statement in the source's schema, per reading the lines past the mark and older than the snapshot's `xmin`, in `(tx, partition, seq)` order, on that index                                  |
@@ -117,14 +118,14 @@ over those columns.
 | `keep_track`   | the place or the timer row rescheduled, and the track written only if that update found the row, in one statement                                                                               |
 | `pass_over`    | one transaction: the place moved or the timer spent; with an answer owed, the partition's lock as a turn takes it and the answer's line; the track                                              |
 | `set_aside`    | the tracks not open, in the order recorded                                                                                                                                                      |
-| `unread`       | the lines addressed to a machine none of the readers is                                                                                                                                         |
+| `unread`       | the lines addressed to a state machine none of the readers is                                                                                                                                   |
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
 | `owed`         | the answers owed still open, by partition and the order owed                                                                                                                                    |
 
 In a turn's session, `armed` reads the partition's armed timers by key,
 and `owed` its answers owed in the order owed.
 
-A call's row and an answer owed are rows of the calling or owing machine's
+A call's row and an answer owed are rows of the calling or owing state machine's
 own schema, written in the turn that calls or owes, and each changed only
 under the partition's lock (a result stored, an answer settled) or by the
 one statement that begins a call. Both are found by partial indexes over
@@ -133,8 +134,8 @@ one probe each.
 
 ## Grants
 
-A machine's role needs exactly these, on its own schema, and none on
-another machine's:
+A state machine's role needs exactly these, on its own schema, and none on
+another state machine's:
 
 - `USAGE` on the schema, and on its `shire_track_order` and
   `shire_owed_order` sequences;
@@ -144,7 +145,7 @@ another machine's:
   `shire_records` only;
 - `SELECT`, `INSERT` and `UPDATE` on `shire_partitions`, `shire_timers`,
   `shire_places`, `shire_calls`, `shire_owed`, `shire_marks` and
-  `shire_tracks`, and on `shire_documents` when the machine keeps its
+  `shire_tracks`, and on `shire_documents` when the state machine keeps its
   states with `storage.document`;
 - `SELECT` and `INSERT` on `shire_edges`.
 
@@ -175,9 +176,9 @@ source's own role.
 - `test/conformance_test.gleam` runs every scenario of
   `shire_conformance` (a dev-dependency, by path) on this backend's rig,
   `rig.postgres()` in `test/rig.gleam`: each backend it makes gives each
-  machine a fresh schema the first time it meets the machine. Without a test database the scenarios
-  are skipped and the run says so once; `SHIRE_REQUIRE_POSTGRES=1` makes
-  that a failure.
+  state machine a fresh schema the first time it meets the state machine.
+  Without a test database the scenarios are skipped and the run says so once;
+  `SHIRE_REQUIRE_POSTGRES=1` makes that a failure.
 - The other tests under `test/postgres/` show what only this backend can:
   schema names, installing and migrating the tables, the lock and its
   budget, statement errors and lost connections inside a turn, a lost

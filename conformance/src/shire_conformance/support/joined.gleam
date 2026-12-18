@@ -1,4 +1,4 @@
-//// Test support: reading views of several machines side by side, by
+//// Test support: reading views of several state machines side by side, by
 //// partition. A view lists only the partitions a turn wrote, so two
 //// views need not list the same ones.
 

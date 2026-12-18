@@ -1,9 +1,9 @@
-//// Running machines: a plan of definitions, checked and started on a
-//// backend, whose machines are sent commands and read.
+//// Running state machines: a plan of definitions, checked and started on a
+//// backend, whose state machines are sent commands and read.
 ////
-//// A plan's fact edges are derived, never declared: a machine that hears a
-//// topic (`shire.on_fact`) listens to the topic's owner. `edges` shows
-//// them all in one place.
+//// A plan's fact edges are derived, never declared: a state machine that hears
+//// a topic (`shire.on_fact`) listens to the topic's owner. `edges` shows them
+//// all in one place.
 ////
 //// ## Stepping
 ////
@@ -50,7 +50,7 @@ import shire/work.{
   type Work, Deliver, Fire, TimerId, Track,
 }
 
-/// The machines a system will start with, and the codec of the origin
+/// The state machines a system will start with, and the codec of the origin
 /// every direct command is sent with: the application's own account of
 /// who sent a command and why.
 pub opaque type Plan(origin) {
@@ -62,7 +62,7 @@ pub opaque type Plan(origin) {
   )
 }
 
-/// A machine of a plan, with the author's types erased to what a system
+/// A state machine of a plan, with the author's types erased to what a system
 /// needs: an answer is only whether it applied, and a refusal is as its
 /// codec writes it.
 type Member {
@@ -113,8 +113,8 @@ type Member {
 }
 
 /// Where a member's turns run: the system's backend, the inboxes of its
-/// machines, which a turn may tell or ask, and what must hold for the turn
-/// to run.
+/// state machines, which a turn may tell or ask, and what must hold for the
+/// turn to run.
 type On {
   On(backend: Backend, directory: turn.Directory, guard: backend.Guard)
 }
@@ -139,7 +139,8 @@ type Fact {
   Fact(owner: Name, kind: String)
 }
 
-/// A handle on a machine added to a plan, to get it once the system starts.
+/// A handle on a state machine added to a plan, to get it once the system
+/// starts.
 pub opaque type Handle(state, command, timer, answer, refusal) {
   Handle(
     slot: Int,
@@ -148,7 +149,7 @@ pub opaque type Handle(state, command, timer, answer, refusal) {
   )
 }
 
-/// A started system: its machines on one backend, who performs the
+/// A started system: its state machines on one backend, who performs the
 /// outside calls they make, and the codec of its commands' origins.
 pub opaque type System(origin) {
   System(
@@ -208,14 +209,14 @@ type Performer {
 /// begun, a mark written in the store under the call's id, and a call
 /// begun is never given to it again. Its result is stored in a commit of
 /// its own, as the call's answer, and then delivered to the partition that
-/// called, as the command its machine's `on_result` makes of it, the way
+/// called, as the command its state machine's `on_result` makes of it, the way
 /// an ask's answer is: a refusal of it parks, and a retry delivers the
 /// stored result again. A crash of `with` is the call's result, uncertain,
 /// with the reason. A call with no result stored when the outside's
 /// patience lapses has an uncertain result, stored by whichever copy takes
 /// it then; an answer `with` gives after that is dropped (`Dropped`): the
 /// first result stored stands. The library never performs a call again: a
-/// machine whose call is safe to repeat makes a new call.
+/// state machine whose call is safe to repeat makes a new call.
 pub fn performs(
   plan: Plan(origin),
   outside: Outside(input, output, failure),
@@ -262,9 +263,9 @@ pub fn performs(
   Plan(..plan, performers: [performer, ..plan.performers])
 }
 
-/// A started machine, sent commands with origins of the system's type.
-pub opaque type Machine(state, command, timer, answer, refusal, origin) {
-  Machine(
+/// A started state machine, sent commands with origins of the system's type.
+pub opaque type StateMachine(state, command, timer, answer, refusal, origin) {
+  StateMachine(
     rules: Rules(state, command, timer, answer, refusal),
     backend: Backend,
     directory: turn.Directory,
@@ -311,9 +312,9 @@ pub type Options {
 /// on the backend's clock.
 pub type Event {
   /// A direct command's turn: where it ran, how long it took, and what it
-  /// answered, its refusal as the machine's codec writes it.
+  /// answered, its refusal as the state machine's codec writes it.
   Sent(
-    machine: Name,
+    state_machine: Name,
     partition: Partition,
     took: Duration,
     answer: Answer(Nil, String),
@@ -339,12 +340,12 @@ pub fn defaults() -> Options {
 /// Why a system did not start. A start reports every problem it finds.
 pub type Problem {
   /// `listener` hears the topic `kind` of `owner`, which is not in the plan.
-  UnknownMachine(owner: Name, listener: Name, kind: String)
-  /// More than one machine of the plan has this name.
+  UnknownStateMachine(owner: Name, listener: Name, kind: String)
+  /// More than one state machine of the plan has this name.
   DuplicateName(Name)
-  /// `machine` accepts the inbox of another name, `inbox`: what is told or
-  /// asked of that inbox would never reach it.
-  InboxOfAnotherName(machine: Name, inbox: Name)
+  /// `state_machine` accepts the inbox of another name, `inbox`: what is told
+  /// or asked of that inbox would never reach it.
+  InboxOfAnotherName(state_machine: Name, inbox: Name)
   /// `listener` declares more than one hearing of `heard`, so which of
   /// them a fact, an answer or a result becomes is ambiguous.
   HeardTwice(listener: Name, heard: Heard)
@@ -358,25 +359,29 @@ pub type Problem {
   ClaimNotPositive(given: Duration)
   /// The option `deepest` is below 1.
   DeepestBelowOne(given: Int)
-  /// `machine` hears the results of the outside `outside`, which nobody
+  /// `state_machine` hears the results of the outside `outside`, which nobody
   /// performs (`performs`).
-  NoPerformer(machine: Name, outside: String)
+  NoPerformer(state_machine: Name, outside: String)
   /// More than one performer was given for the outside `outside`.
   PerformedTwice(outside: String)
   /// The outside `outside` has a patience that is not longer than zero.
   PatienceNotPositive(outside: String, given: Duration)
-  /// The machine's tables are not installed at the version the backend
+  /// The state machine's tables are not installed at the version the backend
   /// expects (`found` is `None`: not installed at all).
-  NotInstalled(machine: Name, expected: Int, found: Option(Int))
-  /// The backend's store did not answer whether the machine's tables are
+  NotInstalled(state_machine: Name, expected: Int, found: Option(Int))
+  /// The backend's store did not answer whether the state machine's tables are
   /// installed.
-  StoreUnavailable(machine: Name, reason: String)
-  /// The machine's storage runs on the kind of backend `runs_on`, and the
+  StoreUnavailable(state_machine: Name, reason: String)
+  /// The state machine's storage runs on the kind of backend `runs_on`, and the
   /// system starts on a `started_on` one.
-  StorageOfAnotherBackend(machine: Name, runs_on: String, started_on: String)
+  StorageOfAnotherBackend(
+    state_machine: Name,
+    runs_on: String,
+    started_on: String,
+  )
 }
 
-/// What a machine hears from others, as a start-time check names it.
+/// What a state machine hears from others, as a start-time check names it.
 pub type Heard {
   /// The facts of `owner`'s topic `kind` (`shire.on_fact`).
   Facts(owner: Name, kind: String)
@@ -393,21 +398,21 @@ pub type Edge {
   Edge(owner: Name, kind: String, listener: Name, from: shire.Start)
 }
 
-/// Why `get` gave no machine.
+/// Why `get` gave no state machine.
 pub type GetError {
   /// The handle came from a plan this system was not started from: the
-  /// machine it names is not one of this system's.
-  NotOfThisSystem(machine: Name)
+  /// state machine it names is not one of this system's.
+  NotOfThisSystem(state_machine: Name)
 }
 
-/// A plan with no machine yet, whose direct commands are sent with
+/// A plan with no state machine yet, whose direct commands are sent with
 /// origins written with `origins`.
 pub fn plan(origins origins: Codec(origin)) -> Plan(origin) {
   Plan(members: [], performers: [], origins:)
 }
 
-/// Add a machine to a plan. The handle gets the machine from any system
-/// started from this plan or from a plan grown from it.
+/// Add a state machine to a plan. The handle gets the state machine from any
+/// system started from this plan or from a plan grown from it.
 pub fn add(
   plan: Plan(origin),
   definition: Defined(state, change, command, timer, answer, refusal),
@@ -560,7 +565,7 @@ fn fact_body(message: backend.Message) -> String {
   }
 }
 
-/// Where a line stands in its machine's lines.
+/// Where a line stands in its state machine's lines.
 fn position_of(line: backend.Stored) -> Position {
   position_at(backend.mark_of(line))
 }
@@ -570,11 +575,11 @@ fn unturned(why: NotWritten) -> turn.Run {
   turn.Unturned(turn.NotTaken(work.NotWritten(why)))
 }
 
-const no_answer_hearing = "the machine has no hearing for this answer"
+const no_answer_hearing = "the state machine has no hearing for this answer"
 
 const no_performer = "nobody performs this outside"
 
-const no_hearing = "the machine has no hearing for this fact"
+const no_hearing = "the state machine has no hearing for this fact"
 
 /// An answer, erased to whether it applied, with its refusal as `codec`
 /// writes it.
@@ -608,7 +613,7 @@ pub fn edges(plan: Plan(origin)) -> List(Edge) {
   })
 }
 
-/// Start a plan's machines on a backend, with the `defaults` options.
+/// Start a plan's state machines on a backend, with the `defaults` options.
 pub fn start(
   plan: Plan(origin),
   on backend: Backend,
@@ -616,7 +621,7 @@ pub fn start(
   start_with(plan, on: backend, options: defaults())
 }
 
-/// Start a plan's machines on a backend, after checking the plan and the
+/// Start a plan's state machines on a backend, after checking the plan and the
 /// options. Every problem found is reported together.
 pub fn start_with(
   plan: Plan(origin),
@@ -761,7 +766,7 @@ fn down(
   }
 }
 
-/// Each machine whose storage runs on another kind of backend, and each
+/// Each state machine whose storage runs on another kind of backend, and each
 /// whose tables the backend does not find installed.
 fn backend_problems(backend: Backend, members: List(Member)) -> List(Problem) {
   list.filter_map(members, fn(member) {
@@ -778,7 +783,7 @@ fn backend_problems(backend: Backend, members: List(Member)) -> List(Problem) {
   })
 }
 
-/// Each outside a machine hears results of and nobody performs, each
+/// Each outside a state machine hears results of and nobody performs, each
 /// outside performed more than once, and each with no patience.
 fn performer_problems(
   members: List(Member),
@@ -790,7 +795,7 @@ fn performer_problems(
       list.filter_map(member.results, fn(outside) {
         case list.contains(performed, outside) {
           True -> Error(Nil)
-          False -> Ok(NoPerformer(machine: member.name, outside:))
+          False -> Ok(NoPerformer(state_machine: member.name, outside:))
         }
       })
     })
@@ -831,7 +836,7 @@ fn problems(members: List(Member)) -> List(Problem) {
     list.filter_map(members, fn(member) {
       case member.inbox {
         Some(inbox) if inbox != member.name ->
-          Ok(InboxOfAnotherName(machine: member.name, inbox:))
+          Ok(InboxOfAnotherName(state_machine: member.name, inbox:))
         _ -> Error(Nil)
       }
     })
@@ -851,7 +856,7 @@ fn problems(members: List(Member)) -> List(Problem) {
         let #(fact, _) = heard
         case set.contains(known, fact.owner) {
           True -> Error(Nil)
-          False -> Ok(UnknownMachine(fact.owner, member.name, fact.kind))
+          False -> Ok(UnknownStateMachine(fact.owner, member.name, fact.kind))
         }
       })
     })
@@ -904,16 +909,19 @@ fn nanoseconds(duration: Duration) -> Int {
   seconds * 1_000_000_000 + nanoseconds
 }
 
-/// A started machine, by the handle its plan gave. A handle from a plan
+/// A started state machine, by the handle its plan gave. A handle from a plan
 /// the system was not started from gets nothing: the system would run a
-/// machine it never checked.
+/// state machine it never checked.
 pub fn get(
   system: System(origin),
   handle: Handle(state, command, timer, answer, refusal),
-) -> Result(Machine(state, command, timer, answer, refusal, origin), GetError) {
+) -> Result(
+  StateMachine(state, command, timer, answer, refusal, origin),
+  GetError,
+) {
   case list.any(system.members, fn(member) { member.slot == handle.slot }) {
     True ->
-      Ok(Machine(
+      Ok(StateMachine(
         rules: handle.rules,
         backend: system.backend,
         directory: directory(system.members),
@@ -930,30 +938,30 @@ pub fn get(
 /// again answers from its record, whatever origin is sent with the
 /// repeat: the origin is not part of the command's content.
 pub fn send(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   id: Id,
   origin: origin,
   command: command,
 ) -> Answer(answer, refusal) {
-  let began = machine.backend.now()
-  let answer = case rescue(fn() { machine.origins.encode(origin) }) {
+  let began = state_machine.backend.now()
+  let answer = case rescue(fn() { state_machine.origins.encode(origin) }) {
     Error(reason) -> NotWritten(Crashed(reason))
     Ok(origin) ->
       turn.send(
-        machine.backend,
-        machine.rules,
-        machine.directory,
+        state_machine.backend,
+        state_machine.rules,
+        state_machine.directory,
         id,
         command,
         origin,
       )
   }
-  observed(machine.observe, fn() {
+  observed(state_machine.observe, fn() {
     Sent(
-      machine: machine.rules.name,
-      partition: machine.rules.key(command),
-      took: timestamp.difference(began, machine.backend.now()),
-      answer: written_with(answer, machine.rules.refusals),
+      state_machine: state_machine.rules.name,
+      partition: state_machine.rules.key(command),
+      took: timestamp.difference(began, state_machine.backend.now()),
+      answer: written_with(answer, state_machine.rules.refusals),
     )
   })
   answer
@@ -972,30 +980,30 @@ fn observed(observe: fn(Event) -> Nil, event: fn() -> Event) -> Nil {
 /// timers never disagree. A partition no turn wrote reads as its storage's
 /// initial state, with nothing armed and no turns.
 pub fn read(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   partition: Partition,
 ) -> Result(Snapshot(state, timer), LoadError) {
   use #(state, standing) <- result.try(turn.read(
-    machine.backend,
-    machine.rules,
+    state_machine.backend,
+    state_machine.rules,
     partition,
   ))
   use armed <- result.map(
     list.try_map(standing.armed, fn(timer) {
-      case rescue(fn() { machine.rules.timers.decode(timer.signal) }) {
+      case rescue(fn() { state_machine.rules.timers.decode(timer.signal) }) {
         Ok(Ok(armed)) -> Ok(Armed(timer: armed, due: timer.due))
         Ok(Error(error)) -> Error(storage.Unreadable(error.reason))
         Error(reason) -> Error(storage.Unreadable(reason))
       }
     }),
   )
-  let now = machine.backend.now()
+  let now = state_machine.backend.now()
   Snapshot(
     state:,
     armed:,
     turns: standing.turns,
     owed: list.map(standing.owed, owed_answer(
-      machine.rules.name,
+      state_machine.rules.name,
       partition,
       _,
       now,
@@ -1024,7 +1032,7 @@ pub type Snapshot(state, timer) {
 /// `since`, for `age`.
 pub type OwedAnswer {
   OwedAnswer(
-    machine: Name,
+    state_machine: Name,
     partition: Partition,
     id: Id,
     asked: Option(LineId),
@@ -1034,13 +1042,13 @@ pub type OwedAnswer {
 }
 
 fn owed_answer(
-  machine: Name,
+  state_machine: Name,
   partition: Partition,
   owing: backend.Owing,
   now: Timestamp,
 ) -> OwedAnswer {
   OwedAnswer(
-    machine:,
+    state_machine:,
     partition:,
     id: owing.id,
     asked: case owing {
@@ -1052,11 +1060,11 @@ fn owed_answer(
   )
 }
 
-/// Every answer the system's machines owe, with its age by the backend's
-/// clock: in the order the machines were added, then of the partitions'
+/// Every answer the system's state machines owe, with its age by the backend's
+/// clock: in the order the state machines were added, then of the partitions'
 /// keys, then as owed. Read from the rows still owed, never a scan of what
-/// was settled. An answer owed is not work: the owing machine settles it;
-/// one owed past every deadline and patience its machine declares is one
+/// was settled. An answer owed is not work: the owing state machine settles it;
+/// one owed past every deadline and patience its state machine declares is one
 /// it will not settle by itself.
 pub fn owed(system: System(origin)) -> Result(List(OwedAnswer), StoreError) {
   let now = system.backend.now()
@@ -1082,7 +1090,7 @@ pub type Armed(timer) {
 /// Something whose root can be read: the record of a command, an outbox
 /// line, or an instance of a timer.
 pub type Traced {
-  /// The record of the command `id` in `partition` of the machine `of`.
+  /// The record of the command `id` in `partition` of the state machine `of`.
   OfRecord(of: Name, partition: Partition, id: Id)
   /// An outbox line.
   OfLine(line: LineId)
@@ -1152,7 +1160,7 @@ pub type Page(fact) {
 
 /// Why `facts` read no page.
 pub type FactsError {
-  /// The topic's owner is not a machine of this system.
+  /// The topic's owner is not a state machine of this system.
   OwnerNotInSystem(owner: Name)
   /// The store did not answer.
   FactsUnread(StoreError)
@@ -1282,7 +1290,7 @@ pub type Done {
   /// An outside call was performed, and its answer (`came`, as its codec
   /// wrote it) was dropped: another result of the call was stored first,
   /// as uncertain once its patience lapsed, or by a person's skip. The
-  /// machine hears the result stored; what the outside did stands.
+  /// state machine hears the result stored; what the outside did stands.
   Dropped(came: Result(String, NotDone(String)))
   /// An outside call was begun and its performer took it: its result comes
   /// later, through `complete`, or is uncertain once its patience lapses.
@@ -1324,7 +1332,7 @@ pub fn complete(
   complete_written(system, contract.outside_called(outside), id, written)
 }
 
-/// Internal: the names of a system's machines, in the order added.
+/// Internal: the names of a system's state machines, in the order added.
 @internal
 pub fn names(system: System(origin)) -> List(Name) {
   list.map(system.members, fn(member) { member.name })
@@ -1441,7 +1449,7 @@ const walk_limit = 512
 /// is parked, waits for the clock, or is claimed by another copy.
 ///
 /// The work is shared fairly: each reader of each source, and each
-/// machine's timers, is offered its first piece before any is offered a
+/// state machine's timers, is offered its first piece before any is offered a
 /// second, the one waiting longest first; so a reader far behind does not
 /// hold back the others. What finding the work costs grows with the work
 /// found, not with what the store holds: a system that is caught up costs
@@ -1605,7 +1613,8 @@ pub fn pending(
   |> result.map_error(store_error)
 }
 
-/// A key that puts work in one order: by machine, partition, and position.
+/// A key that puts work in one order: by state machine, partition, and
+/// position.
 fn order_key(work: Work) -> String {
   let padded = fn(n: Int) { string.pad_start(int.to_string(n), 20, "0") }
   let line = fn(kind: String, reader: Name, line: LineId) {
@@ -1658,7 +1667,7 @@ pub type Lag {
     /// The lines noted behind on the reader's places, as the last take
     /// from `pending` walked them: in each partition behind, from the
     /// line it reads next to the last it reads, lines between it does not
-    /// read included; and, in a machine read by itself, its calls not
+    /// read included; and, in a state machine read by itself, its calls not
     /// done.
     lines: Int,
     /// How long, by the backend's clock, the oldest line it has not
@@ -1786,7 +1795,7 @@ fn fair(units: List(List(#(Timestamp, a))), at_most: Int) -> List(a) {
   |> list.map(fn(item) { item.2 })
 }
 
-/// What a member reads of the machine `source`: the facts of the kinds it
+/// What a member reads of the state machine `source`: the facts of the kinds it
 /// hears, each past where its edge starts, and the lines addressed to it.
 fn reading(system: System(origin), reader: Member, source: Name) -> Reading {
   Reading(
@@ -1854,7 +1863,7 @@ fn performed(system: System(origin), work: Work) -> Done {
           {
             Error(failure) -> Error(store_failed(failure))
             Ok(Some(#(asked, Ok(by))))
-              if by.machine == line.of && by.partition == line.partition
+              if by.state_machine == line.of && by.partition == line.partition
             ->
               Ok(member.answered(
                 on,
@@ -1876,7 +1885,7 @@ fn performed(system: System(origin), work: Work) -> Done {
       }
       concluded(system, work, line, now, ran)
     }
-    // A call, performed by the machine that made it: begun, performed
+    // A call, performed by the state machine that made it: begun, performed
     // outside any turn, then its result stored.
     work.Call(call) -> {
       use _member <- found(member(system, call.of))
@@ -2017,7 +2026,7 @@ fn read_line(
 
 /// Perform a call at most once, under its own id, and store its result as
 /// the call's answer, in the partition that called, in a commit that moves
-/// the calling machine's place past the call.
+/// the calling state machine's place past the call.
 ///
 /// The input is read first: a copy that cannot read it begins nothing,
 /// and the work goes by the one rule as any unreadable work does. Then the
@@ -2123,13 +2132,13 @@ fn unstored(reason: String) -> Done {
   StoreFailed(StoreError(reason))
 }
 
-/// Who answers a line owed an answer: the machine and the partition whose
+/// Who answers a line owed an answer: the state machine and the partition whose
 /// turn writes the answer, and the id it is written under. An ask's
 /// receiver, in the partition the ask addressed, under the ask's
 /// delivery; a call's, the partition that called, which stores the world's
 /// result under the call's own id.
 type Answerer {
-  Answerer(machine: Name, partition: Partition, id: Id)
+  Answerer(state_machine: Name, partition: Partition, id: Id)
 }
 
 fn answerer(line: backend.Stored) -> Result(Answerer, Nil) {
@@ -2312,7 +2321,7 @@ fn pause(options: Options, tries: Int) -> Duration {
 // Parked work, for a person.
 
 /// A piece of work set aside for a person: what and where (the work names
-/// its machine, partition and line or timer), why, after how many tries,
+/// its state machine, partition and line or timer), why, after how many tries,
 /// and since when.
 /// A piece of work parked: why, after how many tries, and since when. Its
 /// refusal, if it was refused, is as the receiver's codec wrote it
@@ -2328,13 +2337,13 @@ pub type SkippedWork {
 
 /// Why a person's retry or skip did nothing.
 pub type AsideError {
-  /// The work is not parked, or not of this system's machines.
+  /// The work is not parked, or not of this system's state machines.
   NotParked(work: Work)
   /// The store did not answer; nothing was recorded.
   Unrecorded(error: StoreError)
 }
 
-/// The work of this system's machines that is parked, in the order it was
+/// The work of this system's state machines that is parked, in the order it was
 /// parked. A parked line holds the later lines of its partition for its
 /// reader only.
 pub fn parked(
@@ -2350,7 +2359,7 @@ pub fn parked(
   })
 }
 
-/// The work of this system's machines that a person skipped, in the order
+/// The work of this system's state machines that a person skipped, in the order
 /// it was skipped.
 pub fn skipped(
   system: System(origin),
@@ -2373,17 +2382,17 @@ fn set_aside(
   |> result.map_error(store_error)
 }
 
-/// The work parked whose turn runs in `machine`, in the order it
-/// was parked, its refusal read as the machine's own type: what a person
+/// The work parked whose turn runs in `state_machine`, in the order it
+/// was parked, its refusal read as the state machine's own type: what a person
 /// sees on a screen.
 pub fn parked_in(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
 ) -> Result(List(ParkedWork(refusal)), LoadError) {
   use set_aside <- result.try(
-    machine.backend.set_aside()
+    state_machine.backend.set_aside()
     |> result.map_error(fn(failure) { storage.LoadFailed(describe(failure)) }),
   )
-  list.filter(set_aside, fn(one) { runs_in(one.0) == machine.rules.name })
+  list.filter(set_aside, fn(one) { runs_in(one.0) == state_machine.rules.name })
   |> list.filter_map(fn(one) {
     case one {
       #(work, Track(tries:, status: work.Parked(why:, since:), ..)) ->
@@ -2393,7 +2402,7 @@ pub fn parked_in(
   })
   |> list.try_map(fn(one) {
     let #(work, why, tries, since) = one
-    use why <- result.map(typed_why(machine.rules.refusals, why))
+    use why <- result.map(typed_why(state_machine.rules.refusals, why))
     ParkedWork(work:, why:, tries:, since:)
   })
 }
@@ -2419,7 +2428,7 @@ fn typed_why(
   }
 }
 
-/// The machine a piece of work's turn runs in.
+/// The state machine a piece of work's turn runs in.
 fn runs_in(work: Work) -> Name {
   case work {
     Deliver(reader, _) -> reader
@@ -2428,7 +2437,7 @@ fn runs_in(work: Work) -> Name {
   }
 }
 
-/// Whether a piece of work belongs to one of this system's machines.
+/// Whether a piece of work belongs to one of this system's state machines.
 fn is_of(system: System(origin), work: Work) -> Bool {
   result.is_ok(member(system, runs_in(work)))
 }
@@ -2503,24 +2512,24 @@ fn parked_track(
   }
 }
 
-/// An outbox line of this system's machines that nobody reads. A turn
+/// An outbox line of this system's state machines that nobody reads. A turn
 /// never writes one: a tell or an ask of an inbox the system does not have
 /// is the sender's `Crashed` in its own turn. A line is unrouted only when
 /// the system started again without its reader.
 pub type Unrouted {
-  /// A tell addressed to `to`, which is not in the system: no machine
+  /// A tell addressed to `to`, which is not in the system: no state machine
   /// reads it, so it holds nothing back.
   TellUnread(line: LineId, to: Name)
-  /// An ask of `to`, which is not in the system: no machine reads it, so
+  /// An ask of `to`, which is not in the system: no state machine reads it, so
   /// it holds nothing back, and nobody answers it.
   AskUnread(line: LineId, to: Name)
-  /// An answer for `to`, which is not in the system: no machine reads it.
+  /// An answer for `to`, which is not in the system: no state machine reads it.
   AnswerUnread(line: LineId, to: Name)
 }
 
-/// Every line of this system's machines that nobody reads, by machine in
-/// the order they were added, then by partition and line. None of them is
-/// ever in `pending`.
+/// Every line of this system's state machines that nobody reads, by
+/// state machine in the order they were added, then by partition and line. None
+/// of them is ever in `pending`.
 pub fn unrouted(system: System(origin)) -> Result(List(Unrouted), StoreError) {
   let readers = list.map(system.members, fn(member) { member.name })
   every(system.members, fn(member) {
@@ -2585,16 +2594,17 @@ const settle_batch = 100
 
 // For drivers of a system: the simulation.
 
-/// Internal: the machine a command of a started machine goes to, and the
-/// partition it belongs to, if its key does not crash.
+/// Internal: the state machine a command of a started state machine goes to,
+/// and the partition it belongs to, if its key does not crash.
 @internal
 pub fn address(
-  machine: Machine(state, command, timer, answer, refusal, origin),
+  state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   command: command,
 ) -> #(Name, Result(Partition, Nil)) {
   #(
-    machine.rules.name,
-    rescue(fn() { machine.rules.key(command) }) |> result.replace_error(Nil),
+    state_machine.rules.name,
+    rescue(fn() { state_machine.rules.key(command) })
+      |> result.replace_error(Nil),
   )
 }
 
@@ -2655,50 +2665,51 @@ pub fn release(system: System(origin)) -> Result(Nil, StoreError) {
 
 // The reconciliation.
 
-/// A read of what the partitions of a machine hold, for an invariant to
+/// A read of what the partitions of a state machine hold, for an invariant to
 /// check: run each time it is looked at, never kept.
 pub opaque type View(a) {
   View(look: fn() -> Result(a, Unseen))
 }
 
-/// Why a view could not be read: the machine and partition whose read
+/// Why a view could not be read: the state machine and partition whose read
 /// failed, and how. A partition list that cannot be read names no
 /// partition of its own: `partition` is then the empty key.
 pub type Unseen {
-  Unseen(machine: Name, partition: Partition, error: LoadError)
+  Unseen(state_machine: Name, partition: Partition, error: LoadError)
 }
 
-/// What `read` gives for every partition of a machine that a committed
+/// What `read` gives for every partition of a state machine that a committed
 /// turn wrote, in the order of their keys, as they are when the view is
 /// looked at: `read` for their snapshots, or any read of the same shape.
 pub fn view(
-  of machine: Machine(state, command, timer, answer, refusal, origin),
+  of state_machine: StateMachine(state, command, timer, answer, refusal, origin),
   by read: fn(
-    Machine(state, command, timer, answer, refusal, origin),
+    StateMachine(state, command, timer, answer, refusal, origin),
     Partition,
   ) -> Result(a, LoadError),
 ) -> View(List(#(Partition, a))) {
   View(look: fn() {
     use contents <- result.try(
-      machine.backend.contents(machine.rules.name, None)
+      state_machine.backend.contents(state_machine.rules.name, None)
       |> result.map_error(fn(failure) {
         Unseen(
-          machine.rules.name,
+          state_machine.rules.name,
           contract.partition(""),
           storage.LoadFailed(describe(failure)),
         )
       }),
     )
     list.try_map(contents, fn(one) {
-      case read(machine, one.partition) {
+      case read(state_machine, one.partition) {
         Ok(seen) -> Ok(#(one.partition, seen))
-        Error(error) -> Error(Unseen(machine.rules.name, one.partition, error))
+        Error(error) ->
+          Error(Unseen(state_machine.rules.name, one.partition, error))
       }
     })
   })
 }
 
-/// Two views read together, as one: for an invariant over two machines,
+/// Two views read together, as one: for an invariant over two state machines,
 /// or over the states and the timers of one.
 pub fn both(first: View(a), second: View(b)) -> View(#(a, b)) {
   View(look: fn() {
@@ -2713,7 +2724,7 @@ pub fn look(view: View(a)) -> Result(a, Unseen) {
   view.look()
 }
 
-/// One of a machine's own invariants: a name, and a check of what a view
+/// One of a state machine's own invariants: a name, and a check of what a view
 /// reads that says each thing that is wrong, naming where.
 pub opaque type Invariant {
   Invariant(name: String, check: fn() -> Result(List(String), Unseen))
@@ -2735,8 +2746,8 @@ pub fn invariant(
 pub fn check(invariant: Invariant) -> Result(List(Violation), StoreError) {
   case invariant.check() {
     Ok(wrong) -> Ok(list.map(wrong, Broken(invariant.name, _)))
-    Error(Unseen(machine:, partition:, error: storage.Unreadable(reason))) ->
-      Ok([StateUnreadable(machine:, partition:, reason:)])
+    Error(Unseen(state_machine:, partition:, error: storage.Unreadable(reason))) ->
+      Ok([StateUnreadable(state_machine:, partition:, reason:)])
     Error(Unseen(error: storage.LoadFailed(reason), ..)) ->
       Error(StoreError(reason))
   }
@@ -2774,7 +2785,7 @@ pub type Violation {
   /// A line nobody can read.
   NobodyReads(line: Unrouted)
   /// A state an invariant reads does not decode.
-  StateUnreadable(machine: Name, partition: Partition, reason: String)
+  StateUnreadable(state_machine: Name, partition: Partition, reason: String)
   /// The invariant `invariant` does not hold: `detail` is what its check
   /// said is wrong.
   Broken(invariant: String, detail: String)
@@ -2806,7 +2817,7 @@ pub type Report {
   )
 }
 
-/// Check, reading only, that nothing fell through: every line a machine
+/// Check, reading only, that nothing fell through: every line a state machine
 /// reads and has passed has its turn recorded or was skipped by a person;
 /// every ask delivered has one answer, and every answer an ask; no timer
 /// is armed past its due time by more than `grace` unless set aside, and
@@ -2914,7 +2925,7 @@ fn reader_checks(
   [#(list.filter_map(passed, option.to_result(_, Nil)), []), ..of_heads]
 }
 
-/// What each call a machine made says: a call with no row, or done with
+/// What each call a state machine made says: a call with no row, or done with
 /// neither its result stored nor a person's skip, is lost; a call a person
 /// skipped that is not done is a skip not passed; one being tried again is
 /// reported so.
@@ -3084,7 +3095,7 @@ fn ask_checks(
   // result was stored, or a person passed either over, which answers it as
   // well; and, decided, its answer may be owed.
   let delivered = fn(by: Answerer, ask: LineId) {
-    case system.backend.recorded(by.machine, by.partition, by.id) {
+    case system.backend.recorded(by.state_machine, by.partition, by.id) {
       Error(failure) -> Error(store_error(failure))
       Ok(Some(backend.Decided(outcome: backend.WasOwed, ..))) -> Ok(Owing)
       Ok(Some(_)) -> Ok(Delivered)
@@ -3092,7 +3103,7 @@ fn ask_checks(
         case dict.get(by_id, ask) {
           Ok(backend.Stored(message: backend.Call(..), ..)) ->
             skipped(work.Call(ask))
-          _ -> skipped(Deliver(by.machine, ask))
+          _ -> skipped(Deliver(by.state_machine, ask))
         }
         |> result.map(fn(was) {
           case was {
@@ -3116,7 +3127,8 @@ fn ask_checks(
       backend.Answer(ask:, ..), _ -> {
         case dict.get(by_id, ask) |> result.try(answerer) {
           Ok(by)
-            if by.machine == line.id.of && by.partition == line.id.partition
+            if by.state_machine == line.id.of
+            && by.partition == line.id.partition
           -> {
             use was <- result.try(delivered(by, ask))
             case was != NotDelivered && line.cause == by.id {
@@ -3128,7 +3140,7 @@ fn ask_checks(
         }
       }
       _, Ok(by) ->
-        case list.contains(names, by.machine) {
+        case list.contains(names, by.state_machine) {
           False -> Ok([])
           True -> {
             use was <- result.map(delivered(by, line.id))
@@ -3148,7 +3160,7 @@ fn ask_checks(
   |> result.map(list.flatten)
 }
 
-/// Each timer of a machine's partitions armed past its due time by more
+/// Each timer of a state machine's partitions armed past its due time by more
 /// than `grace` and not set aside, each spent without its firing, and
 /// each due one being tried again.
 fn timer_checks(

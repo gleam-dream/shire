@@ -4,7 +4,7 @@
 //// desk's closing or the ticket's lapse an hour later settles it. Its
 //// answer is the ticket's verdict as the desk then holds it. Some commands
 //// settle what they must not: another desk's ticket, or through another
-//// machine's inbox.
+//// state machine's inbox.
 
 import gleam/dict.{type Dict}
 import gleam/list
@@ -39,7 +39,7 @@ pub type Command {
   Close(desk: String)
   /// Settle a request of another desk: a defect.
   Stray(desk: String)
-  /// Settle through another machine's inbox: a defect.
+  /// Settle through another state machine's inbox: a defect.
   Foreign(desk: String)
 }
 
@@ -222,7 +222,7 @@ pub fn answer(
 pub fn definition(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, Timer, Verdict, Nil) {
-  shire.machine(named: name(), storage:, evolve:)
+  shire.state_machine(named: name(), storage:, evolve:)
   |> shire.accepts_answering(inbox(), decide:, answer:)
   |> shire.timers(codec: timers(), fire:)
 }

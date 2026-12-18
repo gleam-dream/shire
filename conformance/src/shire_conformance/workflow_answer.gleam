@@ -17,7 +17,7 @@ import shire.{Applied, Owed, Refused}
 import shire/backend
 import shire/contract
 import shire/memory
-import shire/system.{type Machine, type System}
+import shire/system.{type StateMachine, type System}
 import shire/work.{Fire}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -57,7 +57,7 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    errand: Machine(
+    errand: StateMachine(
       Errand,
       ErrandCommand,
       ErrandTimer,
@@ -65,7 +65,7 @@ type World {
       ErrandRefusal,
       Origin,
     ),
-    trip: Machine(Trip, TripCommand, TripTimer, Trip, TripRefusal, Origin),
+    trip: StateMachine(Trip, TripCommand, TripTimer, Trip, TripRefusal, Origin),
   )
 }
 
@@ -77,9 +77,9 @@ fn world(rig: Rig) -> World {
   let #(plan, trip_handle) =
     system.add(plan, errand.trip(rig.storage(rig, errand.trip_initial())))
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
-  let assert Ok(errand_machine) = system.get(started, errand_handle)
-  let assert Ok(trip_machine) = system.get(started, trip_handle)
-  World(started, clock, errand_machine, trip_machine)
+  let assert Ok(errand_state_machine) = system.get(started, errand_handle)
+  let assert Ok(trip_state_machine) = system.get(started, trip_handle)
+  World(started, clock, errand_state_machine, trip_state_machine)
 }
 
 fn to_errand(world: World, id: String, command: ErrandCommand) {
@@ -174,7 +174,7 @@ fn an_errand_waiting_owes_its_asker(rig: Rig) {
   assert read.state == Working
   // Both owe: the errand the trip's ask, the trip its direct caller.
   let assert Ok(owed) = system.owed(world.system)
-  assert list.map(owed, fn(one) { #(one.machine, one.asked == None) })
+  assert list.map(owed, fn(one) { #(one.state_machine, one.asked == None) })
     |> list.sort(fn(a, b) {
       string.compare(contract.name_text(a.0), contract.name_text(b.0))
     })
@@ -187,7 +187,7 @@ type Tours {
   Tours(
     system: System(Origin),
     clock: memory.Clock,
-    errand: Machine(
+    errand: StateMachine(
       Errand,
       ErrandCommand,
       ErrandTimer,
@@ -195,7 +195,7 @@ type Tours {
       ErrandRefusal,
       Origin,
     ),
-    tour: Machine(Tour, TourCommand, TourTimer, Tour, Nil, Origin),
+    tour: StateMachine(Tour, TourCommand, TourTimer, Tour, Nil, Origin),
   )
 }
 
@@ -207,9 +207,9 @@ fn tours(rig: Rig) -> Tours {
   let #(plan, tour_handle) =
     system.add(plan, errand.tour(rig.storage(rig, errand.tour_initial())))
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
-  let assert Ok(errand_machine) = system.get(started, errand_handle)
-  let assert Ok(tour_machine) = system.get(started, tour_handle)
-  Tours(started, clock, errand_machine, tour_machine)
+  let assert Ok(errand_state_machine) = system.get(started, errand_handle)
+  let assert Ok(tour_state_machine) = system.get(started, tour_handle)
+  Tours(started, clock, errand_state_machine, tour_state_machine)
 }
 
 fn gather(world: Tours) {
@@ -246,9 +246,12 @@ fn a_tour_asks_its_errands_in_one_move_and_rests_on_the_last_answer(rig: Rig) {
   })
   // Each errand owes the tour, and the tour owes its caller.
   let assert Ok(owed) = system.owed(world.system)
-  assert list.count(owed, fn(one) { one.machine == contract.name("errand") })
+  assert list.count(owed, fn(one) {
+      one.state_machine == contract.name("errand")
+    })
     == 3
-  assert list.count(owed, fn(one) { one.machine == contract.name("tour") }) == 1
+  assert list.count(owed, fn(one) { one.state_machine == contract.name("tour") })
+    == 1
   // An answer that is not the last keeps the tour waiting, still owing.
   assert finish(world, "e2") == Applied(Done)
   assert listing.settle(world.system) == 1
@@ -280,7 +283,7 @@ type Attempts {
     backend: backend.Backend,
     system: System(Origin),
     clock: memory.Clock,
-    attempt: Machine(
+    attempt: StateMachine(
       Attempt,
       AttemptCommand,
       AttemptTimer,
@@ -306,8 +309,8 @@ fn attempts(rig: Rig) -> Attempts {
     |> system.add(attempt.attempt(rig.storage(rig, attempt.initial())))
   let backend = rig.backend(rig, clock)
   let assert Ok(started) = system.start(plan, on: backend)
-  let assert Ok(machine) = system.get(started, handle)
-  Attempts(rig, backend, started, clock, machine)
+  let assert Ok(state_machine) = system.get(started, handle)
+  Attempts(rig, backend, started, clock, state_machine)
 }
 
 fn to_attempt(world: Attempts, id: String, command: AttemptCommand) {
@@ -326,7 +329,7 @@ fn window(world: Attempts) -> List(#(AttemptTimer, timestamp.Timestamp, Int)) {
     rig.snapshot(
       world.rig,
       of: world.backend,
-      machine: contract.name("attempt"),
+      state_machine: contract.name("attempt"),
       partition: contract.partition("a"),
     )
   list.map(read.armed, fn(one) {

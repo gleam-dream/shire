@@ -13,7 +13,7 @@ import shire.{Applied, Crashed, NotWritten, Owed}
 import shire/contract
 import shire/memory
 import shire/storage
-import shire/system.{type Machine, type System, OwedAnswer}
+import shire/system.{type StateMachine, type System, OwedAnswer}
 import shire/work.{Fire}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
@@ -35,7 +35,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(settle_all_answers_everything_owed),
     scenario.of(a_reaction_settles_what_is_owed),
     scenario.of(
-      a_settle_of_another_partition_or_machine_is_a_defect_and_writes_nothing,
+      a_settle_of_another_partition_or_state_machine_is_a_defect_and_writes_nothing,
     ),
     scenario.of(a_settled_answer_reads_the_state_loaded_for_the_owed_command),
     scenario.of(a_read_shows_what_a_partition_owes_and_for_how_long),
@@ -51,7 +51,7 @@ type World {
   World(
     system: System(Origin),
     clock: memory.Clock,
-    desk: Machine(
+    desk: StateMachine(
       desk.State,
       desk.Command,
       desk.Timer,
@@ -74,8 +74,8 @@ fn world_with(
       desk.definition(storage(rig.storage(rig, fn(_) { desk.initial() }))),
     )
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
-  let assert Ok(machine) = system.get(started, handle)
-  World(started, clock, machine)
+  let assert Ok(state_machine) = system.get(started, handle)
+  World(started, clock, state_machine)
 }
 
 fn world(rig: Rig) -> World {
@@ -157,7 +157,7 @@ fn a_reaction_settles_what_is_owed(rig: Rig) {
   assert send(world, "r1", Request("d", "t1")) == Applied(No)
 }
 
-fn a_settle_of_another_partition_or_machine_is_a_defect_and_writes_nothing(
+fn a_settle_of_another_partition_or_state_machine_is_a_defect_and_writes_nothing(
   rig: Rig,
 ) {
   let world = world(rig)
@@ -166,7 +166,7 @@ fn a_settle_of_another_partition_or_machine_is_a_defect_and_writes_nothing(
   let assert NotWritten(Crashed(stray)) = send(world, "s1", Stray("d"))
   assert string.contains(stray, "another partition")
   let assert NotWritten(Crashed(foreign)) = send(world, "f1", Foreign("d"))
-  assert string.contains(foreign, "another machine")
+  assert string.contains(foreign, "another state machine")
   assert turns(world) == before
   assert owed(world) == [#("d", contract.id("r1"))]
 }
@@ -193,7 +193,7 @@ fn a_read_shows_what_a_partition_owes_and_for_how_long(rig: Rig) {
   assert read.owed
     == [
       OwedAnswer(
-        machine: desk.name(),
+        state_machine: desk.name(),
         partition: contract.partition("d"),
         id: contract.id("r1"),
         asked: None,
@@ -218,10 +218,10 @@ fn a_told_command_owed_is_applied_and_owes_nobody(rig: Rig) {
       clerk.definition(rig.storage(rig, fn(_) { clerk.initial() })),
     )
   let assert Ok(started) = system.start(plan, on: rig.backend(rig, clock))
-  let assert Ok(desk_machine) = system.get(started, desk_handle)
-  let assert Ok(clerk_machine) = system.get(started, clerk_handle)
+  let assert Ok(desk_state_machine) = system.get(started, desk_handle)
+  let assert Ok(clerk_state_machine) = system.get(started, clerk_handle)
   assert system.send(
-      clerk_machine,
+      clerk_state_machine,
       contract.id("f1"),
       origin.a_test(),
       clerk.Forward("c", "d", "t1"),
@@ -229,13 +229,13 @@ fn a_told_command_owed_is_applied_and_owes_nobody(rig: Rig) {
     == Applied(Nil)
   assert listing.settle(started) == 1
   // Applied: the ticket is open and waits; nobody is owed its answer.
-  let assert Ok(read) = system.read(desk_machine, contract.partition("d"))
+  let assert Ok(read) = system.read(desk_state_machine, contract.partition("d"))
   assert read.state == desk.State(dict.from_list([#("t1", desk.Pending(1))]))
   assert read.owed == []
   let assert Ok([]) = system.owed(started)
   // Settling it later answers nobody: no line is written.
   assert system.send(
-      desk_machine,
+      desk_state_machine,
       contract.id("d1"),
       origin.a_test(),
       Decide("d", "t1", True, Own),

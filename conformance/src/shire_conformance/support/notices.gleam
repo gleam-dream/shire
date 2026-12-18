@@ -203,7 +203,7 @@ fn hearing(
   storage: Storage(State, Command, Change),
   mailer: Outside(String, String, String),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name("notices"), storage:, evolve:)
+  shire.state_machine(named: contract.name("notices"), storage:, evolve:)
   |> shire.accepts(inbox(), decide:)
   |> shire.hears(
     [shire.on_result(mailer, fn(text, came) { Delivered(text, came) })],
@@ -216,6 +216,6 @@ fn hearing(
 pub fn deaf(
   storage: Storage(State, Command, Change),
 ) -> shire.Defined(State, Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name("notices"), storage:, evolve:)
+  shire.state_machine(named: contract.name("notices"), storage:, evolve:)
   |> shire.accepts(inbox(), decide:)
 }

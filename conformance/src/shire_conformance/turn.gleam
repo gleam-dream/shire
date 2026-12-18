@@ -13,7 +13,7 @@ import shire/backend.{
 import shire/contract
 import shire/memory
 import shire/storage.{type Storage, LoadFailed, SaveFailed, Storage, Unreadable}
-import shire/system.{type Machine}
+import shire/system.{type StateMachine}
 import shire/work
 import shire_conformance/flow/numbers
 import shire_conformance/rig.{type Rig}
@@ -44,8 +44,10 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_command_sent_answers_what_an_asker_would_hear),
     scenario.of(read_sees_what_send_applied),
     scenario.of(two_partitions_do_not_see_each_other),
-    scenario.of(two_machines_on_one_backend_are_isolated),
-    scenario.of(a_turn_that_announces_a_topic_of_another_machine_writes_nothing),
+    scenario.of(two_state_machines_on_one_backend_are_isolated),
+    scenario.of(
+      a_turn_that_announces_a_topic_of_another_state_machine_writes_nothing,
+    ),
     scenario.of(the_answer_sees_the_state_the_changes_lead_to),
   ]
 }
@@ -57,7 +59,7 @@ fn t0() -> Timestamp {
 type Started {
   Started(
     rig: Rig,
-    tabs: Machine(Tab, Command, tabs.Timer, Nil, Refusal, Origin),
+    tabs: StateMachine(Tab, Command, tabs.Timer, Nil, Refusal, Origin),
     backend: Backend,
     clock: memory.Clock,
   )
@@ -101,7 +103,7 @@ fn snapshot(started: Started, partition: String) -> memory.Snapshot {
     rig.snapshot(
       started.rig,
       of: started.backend,
-      machine: contract.name("tabs"),
+      state_machine: contract.name("tabs"),
       partition: contract.partition(partition),
     )
   snapshot
@@ -346,7 +348,7 @@ fn a_timer_command_that_comes_late_changes_nothing(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      machine: holds.name(),
+      state_machine: holds.name(),
       partition: contract.partition("a"),
     )
   assert snapshot.lines == []
@@ -390,7 +392,7 @@ fn a_command_sent_answers_what_an_asker_would_hear(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      machine: holds.name(),
+      state_machine: holds.name(),
       partition: contract.partition("a"),
     )
   assert snapshot.lines == []
@@ -419,7 +421,7 @@ fn two_partitions_do_not_see_each_other(rig: Rig) {
   assert outcomes(snapshot(started, "t1")) == [#(id("c1"), WasApplied(""))]
 }
 
-fn two_machines_on_one_backend_are_isolated(rig: Rig) {
+fn two_state_machines_on_one_backend_are_isolated(rig: Rig) {
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, a) =
     system.plan(origins: origin.codec())
@@ -437,17 +439,19 @@ fn two_machines_on_one_backend_are_isolated(rig: Rig) {
   let assert Ok(a) = system.get(system, a)
   let assert Ok(b) = system.get(system, b)
   assert system.send(a, id("c1"), origin.a_test(), Open("t1")) == Applied(Nil)
-  // The same id in the other machine is neither a duplicate nor a
-  // conflict, and the other machine's state is its own.
+  // The same id in the other state machine is neither a duplicate nor a
+  // conflict, and the other state machine's state is its own.
   assert system.send(b, id("c1"), origin.a_test(), Add("t1", 5))
     == Refused(NotOpen)
   assert reads.state(b, t1()) == Ok(tabs.initial())
   assert reads.state(a, t1()) == Ok(Tab(open: True, total: 0))
 }
 
-fn a_turn_that_announces_a_topic_of_another_machine_writes_nothing(rig: Rig) {
-  // The tab's rules announce the topic of the machine named "tabs"; under
-  // another name, that topic is not this machine's to announce.
+fn a_turn_that_announces_a_topic_of_another_state_machine_writes_nothing(
+  rig: Rig,
+) {
+  // The tab's rules announce the topic of the state machine named "tabs"; under
+  // another name, that topic is not this state machine's to announce.
   let backend = rig.backend(rig, memory.clock(at: t0()))
   let #(plan, handle) =
     system.plan(origins: origin.codec())
@@ -464,7 +468,7 @@ fn a_turn_that_announces_a_topic_of_another_machine_writes_nothing(rig: Rig) {
     rig.snapshot(
       rig,
       of: backend,
-      machine: contract.name("elsewhere"),
+      state_machine: contract.name("elsewhere"),
       partition: t1(),
     )
   let assert NotWritten(Crashed(_)) =
@@ -472,7 +476,7 @@ fn a_turn_that_announces_a_topic_of_another_machine_writes_nothing(rig: Rig) {
   assert rig.snapshot(
       rig,
       of: backend,
-      machine: contract.name("elsewhere"),
+      state_machine: contract.name("elsewhere"),
       partition: t1(),
     )
     == Ok(before)

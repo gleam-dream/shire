@@ -1,7 +1,7 @@
 //// Test support: a meter that a reading moves on, one partition per meter,
-//// in a machine of any name. Each reading is announced as that machine's
-//// own fact and told to the ledger; a reading of nothing or less is
-//// refused. A note tells the ledger any entry.
+//// in a state machine of any name. Each reading is announced as that
+//// state machine's own fact and told to the ledger; a reading of nothing or
+//// less is refused. A note tells the ledger any entry.
 
 import gleam/int
 import gleam/string
@@ -69,7 +69,7 @@ pub fn inbox(name: String) -> Inbox(Command, Nil, Refusal) {
   )
 }
 
-/// The readings the meter machine `name` took: the meter and the amount.
+/// The readings the meter state machine `name` took: the meter and the amount.
 pub fn moved(name: String) -> Topic(#(String, Int)) {
   contract.topic(
     of: contract.name(name),
@@ -97,12 +97,12 @@ fn evolve(meter: Meter, change: Change) -> Meter {
   Meter(meter.total + amount, meter.readings + 1)
 }
 
-/// A meter machine named `name`.
+/// A meter state machine named `name`.
 pub fn definition(
   name: String,
   storage: Storage(Meter, Command, Change),
 ) -> shire.Defined(Meter, Change, Command, shire.NoTimer, Nil, Refusal) {
-  shire.machine(named: contract.name(name), storage:, evolve:)
+  shire.state_machine(named: contract.name(name), storage:, evolve:)
   |> shire.accepts(inbox(name), decide: fn(_, _at, command) {
     case command {
       Read(_, amount) if amount <= 0 -> Refuse(NotPositive)
