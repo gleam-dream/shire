@@ -1209,11 +1209,18 @@ shire.state_machine(
   ([postgres/docs/design.md](../postgres/docs/design.md)) says how it
   keeps each promise of the port.
 - `shire/driver`: the one process the library owns. It runs a started
-  system: it takes at most a batch from `pending`, performs it, backs off
+  system: it takes at most a batch from `pending`, performs it up to the
+  first piece the store fails, backs off
   while the store fails (doubling, within bounds), sleeps until
   `next_wake` and at most a longest sleep (other copies' work wakes
-  nobody), wakes early on `nudge` (dropped when it does not run), and stops after its round, releasing
-  what it took and did not do. Every instant it compares is the
+  nobody), wakes early on `nudge` (dropped when it does not run; a burst
+  is one round), and stops after its round, releasing
+  what it took and did not do, on `stop` and on its supervisor's
+  shutdown alike. Its start reads no store, so a store outage never
+  spends a supervisor's restarts. As a supervisor's child it is
+  restarted when it dies, never after `stop`; restarted, it takes at once
+  what it had claimed, since claims belong to the started system, not to
+  its process. Every instant it compares is the
   backend's (`system.now`); only what schedules a wake-up is injected
   (`Time(after)`). Its `Status` is data: rounds, work done,
   settled, stale and dropped, failures, the last error, the backoff, when

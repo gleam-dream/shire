@@ -10,6 +10,50 @@ are in [design.md](design.md).
   service: `driver.supervised(system, driver.defaults(), driver.real_time())`.
   A copy without a driver only sends commands; nothing it writes moves on
   until some copy's driver takes it.
+- Start in this order: the backend's store (on Postgres, its pool under
+  a supervisor of yours), then `system.start`, then a supervisor with the
+  driver. `system.start` reads the store, and is your own call: with the
+  store down at boot it answers an error, and your application decides
+  whether to wait and try again or to exit. The driver's start reads
+  nothing from the store, so its supervisor never sees a store outage:
+  a driver whose store goes down, at boot or later, stays up and backs
+  off (`driver.status` says so), and no restart is spent on it.
+
+  ```gleam
+  let assert Ok(system) = system.start(plan, on: backend)
+  let name = process.new_name("shire_driver")
+  let options = driver.Options(..driver.defaults(), name: Some(name))
+  let assert Ok(_) =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(
+      driver.supervised(system, options, driver.real_time()),
+    )
+    |> static_supervisor.start
+  ```
+
+- A driver that dies is restarted by its supervisor, and the new one
+  takes at once the work the old one had taken and not done: its claims
+  belong to the started system, not to the process, and a system is
+  offered its own claims again. Nothing is skipped, and nothing is
+  applied twice. A call the old one began stays held for its outside's
+  patience, and is never performed twice. A named driver is registered
+  again under its name, so nudges reach the new one.
+- `driver.stop` is final: the supervisor does not restart a driver that
+  stopped. When the supervisor itself stops, the driver stops as
+  `driver.stop` does, after the round it is in, and lets go of its work;
+  give its child a shutdown timeout (`supervision.timeout`, 5 seconds by
+  default) longer than a round takes, or a smaller `batch`. A driver the
+  supervisor has to kill holds back its work as a copy that dies does.
+- A round performs its batch one piece at a time, and ends at the first
+  piece the store fails: while the store is down, a driver answers
+  `status` and `stop` after one failure, not after a whole batch. An
+  outside call's performer runs in the driver's process, and must bound
+  its own time: while it runs, the driver does nothing else.
+- Run one driver per started system. Two drivers of one started system
+  are one copy, each offered the work the other claimed: both may perform
+  a piece, which applies once and is stale the second time. That is
+  wasted work, never a wrong result. A driver given a `name` refuses to
+  start while another runs under it.
 - Any number of copies may run on one store. `pending` claims what it
   offers to a copy for `Options.claim` (30 seconds by default); the other
   copies take other work. Throughput rises with copies while the store has
@@ -37,7 +81,8 @@ are in [design.md](design.md).
   later.
 - A driver looks for work at least every `longest_sleep` (1 second by
   default), because work written by another copy does not wake it.
-  `driver.nudge` brings a look forward. To run a copy's own new work at
+  `driver.nudge` brings a look forward; nudges that come while a look is
+  already on its way add nothing to it. To run a copy's own new work at
   once, make a `process.Name` first, give it to the driver's options
   (`name`), and call `driver.nudge(process.named_subject(name))` after
   sending. A nudge to a driver that does not run (not started yet,

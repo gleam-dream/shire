@@ -4,27 +4,30 @@
 //// library owns none.
 ////
 //// ```gleam
-//// let assert Ok(driver) = driver.start(system, driver.defaults(), driver.real_time())
-//// driver.nudge(driver.subject)
-//// driver.stop(driver.subject)
+//// let assert Ok(started) = driver.start(system, driver.defaults(), driver.real_time())
+//// driver.nudge(started.data)
+//// driver.stop(started.data, 1000)
 //// ```
 ////
-//// - It takes at most `batch` pieces of work at a time, and performs each.
+//// - It takes at most `batch` pieces of work at a time, and performs each,
+////   up to the first the store fails.
 //// - When the store fails, it backs off, doubling from `least_backoff` to
 ////   `most_backoff`, and tries again; a round that does not fail resets the
 ////   backoff.
 //// - With nothing to do, it sleeps until `system.next_wake`, at most
 ////   `longest_sleep`: other copies write work a nudge here never hears of,
 ////   so a driver looks again at least that often.
-//// - `nudge` wakes it at once. A nudge is lossy, as any wake is: it only
-////   brings a look forward, and one to a driver that does not run is
-////   dropped.
+//// - `nudge` wakes it at once; a burst of nudges is one round. A nudge is
+////   lossy, as any wake is: it only brings a look forward, and one to a
+////   driver that does not run is dropped.
 //// - Every instant it compares comes from the backend's clock, through
 ////   `system.now`. Only what schedules a wake-up is injected: `real_time`
 ////   for a service, a manual one for a test, which then sleeps for real
 ////   never.
 //// - It stops after the round it is in, and lets go of the work it took
-////   and did not do, so that another copy takes it at once.
+////   and did not do, so that another copy takes it at once: on `stop`, and
+////   on an exit signal other than a normal one, such as its supervisor's
+////   shutdown, whose reason it then exits with.
 
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -37,6 +40,7 @@ import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import shire/system.{type Done, type StoreError, type System, StoreFailed}
+import shire/work.{type Work}
 
 /// How a driver takes work and waits.
 pub type Options {
@@ -115,6 +119,7 @@ pub opaque type Message {
   Nudge
   Look(reply: Subject(Status))
   Stop(reply: Subject(Nil))
+  Exited(process.ExitMessage)
 }
 
 type State(origin) {
@@ -124,17 +129,25 @@ type State(origin) {
     time: Time,
     self: Subject(Message),
     generation: Int,
+    /// Whether a round is already on its way: a wake of the current
+    /// generation sent, which a nudge has nothing to add to.
+    queued: Bool,
     status: Status,
   )
 }
 
-/// A driver of a started system, linked to the calling process.
+/// A driver of a started system, linked to the calling process. Starting
+/// reads nothing from the store, so a store that is down does not fail
+/// it: the driver backs off.
 pub fn start(
   system: System(origin),
   options: Options,
   time: Time,
 ) -> Result(actor.Started(Subject(Message)), actor.StartError) {
   actor.new_with_initialiser(1000, fn(self) {
+    // An exit signal, such as a supervisor's shutdown, comes as a message,
+    // after the round in progress: the driver lets go of its work first.
+    process.trap_exits(True)
     process.send(self, Wake(0))
     actor.initialised(State(
       system:,
@@ -142,6 +155,7 @@ pub fn start(
       time:,
       self:,
       generation: 0,
+      queued: True,
       status: Status(
         rounds: 0,
         done: 0,
@@ -154,6 +168,11 @@ pub fn start(
         sleeping_until: None,
       ),
     ))
+    |> actor.selecting(
+      process.new_selector()
+      |> process.select(self)
+      |> process.select_trapped_exits(Exited),
+    )
     |> actor.returning(self)
     |> Ok
   })
@@ -167,13 +186,19 @@ pub fn start(
   |> actor.start
 }
 
-/// A driver as a supervisor's child.
+/// A driver as a supervisor's child, restarted when it dies, never after
+/// `stop`, which is final. Restarted, it
+/// takes at once the work it had taken: what it claimed is its system's,
+/// and a system is offered its own claims again. When the supervisor
+/// stops, the driver stops as `stop` does, within the child's shutdown
+/// timeout, 5 seconds unless `supervision.timeout` says otherwise.
 pub fn supervised(
   system: System(origin),
   options: Options,
   time: Time,
 ) -> supervision.ChildSpecification(Subject(Message)) {
   supervision.worker(fn() { start(system, options, time) })
+  |> supervision.restart(supervision.Transient)
 }
 
 /// Wake the driver now, to look for work. Safe to send to a driver that
@@ -186,6 +211,9 @@ pub fn nudge(driver: Subject(Message)) -> Nil {
 
 @external(erlang, "shire_ffi", "rescue")
 fn rescue(work: fn() -> a) -> Result(a, String)
+
+@external(erlang, "shire_ffi", "exit_with")
+fn exit(reason: process.ExitReason) -> a
 
 /// What the driver has done, after the round it is in; `Error(Nil)` when
 /// it does not run (stopped, or never registered under its name) or does
@@ -220,22 +248,35 @@ fn on_message(
       process.send(reply, Nil)
       actor.stop()
     }
+    // A linked process that ends normally stops nobody, as without a trap.
+    Exited(process.ExitMessage(reason: process.Normal, ..)) ->
+      actor.continue(state)
+    // Any other signal stops it, as it would without a trap, once it has
+    // let go of its work; with the signal's reason, so that a supervisor
+    // sees the shutdown it asked for.
+    Exited(process.ExitMessage(reason:, ..)) -> {
+      let _ = system.release(state.system)
+      exit(reason)
+    }
     // A wake of an earlier sleep, overtaken by a nudge or a round since.
     Wake(generation) if generation != state.generation -> actor.continue(state)
-    Wake(_) | Nudge -> actor.continue(round(state))
+    Wake(_) -> actor.continue(round(State(..state, queued: False)))
+    // A burst of nudges is one round: the first sends a wake, the rest
+    // find it on its way.
+    Nudge if state.queued -> actor.continue(state)
+    Nudge -> actor.continue(again_now(state))
   }
 }
 
-/// One round: take work and perform it, then go again at once, back off,
-/// or sleep.
+/// One round: take work and perform it, up to the first piece the store
+/// fails, then go again at once, back off, or sleep. What it took and did
+/// not perform stays its own, and the next round is offered it again.
 fn round(state: State(origin)) -> State(origin) {
   let options = state.options
   let status = state.status
   let taken =
     system.pending(state.system, at_most: int.max(options.batch, 1))
-    |> result.map(fn(work) {
-      list.map(work, fn(work) { system.perform(state.system, work) })
-    })
+    |> result.map(performing(state.system, _, []))
   case taken {
     Error(error) -> failed(state, error)
     Ok(done) -> {
@@ -265,6 +306,22 @@ fn round(state: State(origin)) -> State(origin) {
           }
       }
     }
+  }
+}
+
+/// Perform each piece of work in turn, until the store fails one.
+fn performing(
+  system: System(origin),
+  work: List(Work),
+  done: List(Done),
+) -> List(Done) {
+  case work {
+    [] -> list.reverse(done)
+    [one, ..rest] ->
+      case system.perform(system, one) {
+        StoreFailed(_) as failed -> list.reverse([failed, ..done])
+        performed -> performing(system, rest, [performed, ..done])
+      }
   }
 }
 
@@ -323,6 +380,7 @@ fn again_now(state: State(origin)) -> State(origin) {
   State(
     ..state,
     generation:,
+    queued: True,
     status: Status(..state.status, sleeping_until: None),
   )
 }
