@@ -30,7 +30,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
-import shire.{type Effect}
+import shire.{type Effect, type NoTimer}
 import shire/contract.{
   type Inbox, type Name, type Reply, type Topic, Answered, PassedOver, Refused,
 }
@@ -224,7 +224,7 @@ pub fn backoff(try: Int) -> Duration {
 fn wait(
   state: State,
   at: Timestamp,
-  effects: List(Effect(Timer)),
+  effects: List(Effect(NoTimer)),
 ) -> Next(State, Timer) {
   let until = case state {
     Holding(due:, ..) -> workflow.deadline(at: due, fires: Late("answers"))
@@ -250,7 +250,10 @@ fn wait(
   Wait(state, until:, effects:)
 }
 
-fn done(outcome: Outcome, effects: List(Effect(Timer))) -> Next(State, Timer) {
+fn done(
+  outcome: Outcome,
+  effects: List(Effect(NoTimer)),
+) -> Next(State, Timer) {
   Rest(Done(outcome), effects)
 }
 
@@ -733,7 +736,7 @@ fn issued_now(order: Order, number: Int) -> Next(State, Timer) {
 }
 
 /// Before the verdict: let every hold go.
-fn release(order: Order) -> List(Effect(Timer)) {
+fn release(order: Order) -> List(Effect(NoTimer)) {
   [
     shire.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     shire.tell(credit.inbox(), credit.Release(order.customer, order.id)),
@@ -743,7 +746,7 @@ fn release(order: Order) -> List(Effect(Timer)) {
 
 /// After the verdict, by a person's word, before anything was shown
 /// outside: what was confirmed is given back, what was held let go.
-fn give_back(order: Order) -> List(Effect(Timer)) {
+fn give_back(order: Order) -> List(Effect(NoTimer)) {
   [
     shire.tell(numbers.inbox(), numbers.Free(order.series, order.id)),
     shire.tell(credit.inbox(), credit.Restore(order.customer, order.id)),
@@ -753,7 +756,7 @@ fn give_back(order: Order) -> List(Effect(Timer)) {
 
 /// The same once the issuer was asked: the number is voided, never given
 /// to another order.
-fn give_back_voided(order: Order) -> List(Effect(Timer)) {
+fn give_back_voided(order: Order) -> List(Effect(NoTimer)) {
   [
     shire.tell(numbers.inbox(), numbers.Void(order.series, order.id)),
     shire.tell(credit.inbox(), credit.Restore(order.customer, order.id)),

@@ -4,11 +4,11 @@
 //// fires again, and only a new instant arms it again. Every deadline a
 //// move declares is armed at its instant and fires then, unless a later
 //// move drops or moves it; one moved fires only at its new instant, one
-//// dropped never, an earlier instance never. A move's own effects never
-//// change its timers. A run with nothing armed rests, and the move that
-//// leaves it so settles what it owes, the firing of its last deadline
-//// among them. A firing crashed, replayed or taken twice fires once. A run
-//// stored as the library once stored it carries on.
+//// dropped never, an earlier instance never. A run with nothing armed
+//// rests, and the move that leaves it so settles what it owes, the firing
+//// of its last deadline among them. A firing crashed, replayed or taken
+//// twice fires once. A run stored as the library once stored it carries
+//// on.
 
 import gleam/list
 import gleam/time/duration
@@ -39,7 +39,6 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_moved_deadline_fires_at_its_new_instant_and_a_dropped_never),
     scenario.of(an_earlier_instance_of_a_deadline_never_fires),
     scenario.of(a_deadline_dropped_and_declared_again_is_armed_again),
-    scenario.of(own_effects_never_change_a_runs_timers),
     scenario.of(a_command_answered_at_rest_on_spent_deadlines_is_answered),
     scenario.of(answered_now_is_never_owed_and_never_settled_again),
     scenario.of(a_firing_that_declares_its_wait_again_fires_once_across_faults),
@@ -82,19 +81,6 @@ pub type Command {
   Hold(run: String, label: String, now: Bool)
   /// Rest.
   Stop(run: String, now: Bool)
-  /// A move whose own effects arm and disarm the run's timers.
-  Meddle(run: String, how: Meddling)
-}
-
-pub type Meddling {
-  /// Waits on the same deadlines, disarming the first itself.
-  WaitDisarming
-  /// Waits on the same deadlines, arming the first itself elsewhere.
-  WaitArming
-  /// Keeps, disarming the first deadline itself.
-  KeepDisarming
-  /// Rests, arming the first deadline itself.
-  RestArming
 }
 
 fn t0() -> Timestamp {
@@ -148,21 +134,6 @@ fn decide(
     Restated(now:, ..) -> answering(now, waiting(state, []))
     Hold(label:, now:, ..) -> answering(now, Keep(State(..state, label:), []))
     Stop(now:, ..) -> answering(now, Rest(state, []))
-    Meddle(how:, ..) -> {
-      let assert [#(first, first_at), ..] = state.declared
-      AnswerNow(case how {
-        WaitDisarming -> waiting(state, [shire.disarm(T(first))])
-        WaitArming ->
-          waiting(state, [
-            shire.arm(
-              at: timestamp.add(first_at, duration.hours(1)),
-              timer: T(first),
-            ),
-          ])
-        KeepDisarming -> Keep(state, [shire.disarm(T(first))])
-        RestArming -> Rest(state, [shire.arm(at: first_at, timer: T(first))])
-      })
-    }
   })
 }
 
@@ -443,34 +414,6 @@ fn a_deadline_dropped_and_declared_again_is_armed_again(rig: Rig) {
   assert armed(world) == [#("a", at(10)), #("b", at(20))]
   assert drain(world) == 1
   assert armed(world) == [#("b", at(20))]
-  assert drain(world) == 0
-}
-
-// The move's own effects.
-
-fn own_effects_never_change_a_runs_timers(rig: Rig) {
-  let world = world(rig)
-  let two = [#("a", at(10)), #("b", at(20))]
-  assert declare(world, "d", two, KeepSame) == Owed
-  let meddle = fn(id, how) {
-    assert send(world, id, Meddle("w", how)) == Applied("open")
-    assert armed(world) == two
-  }
-  meddle("m1", WaitDisarming)
-  meddle("m2", WaitArming)
-  meddle("m3", KeepDisarming)
-  // Each fires at its instant still.
-  set(world, at(20))
-  assert drain(world) == 2
-  // Resting, though its own effects arm a deadline: nothing armed, and
-  // what it owed answered.
-  let later = [#("a", at(30)), #("b", at(40))]
-  assert declare(world, "d2", later, KeepSame) == Owed
-  assert armed(world) == later
-  assert send(world, "m4", Meddle("w", RestArming)) == Applied("open")
-  assert armed(world) == []
-  assert owed(world) == []
-  set(world, at(10_000))
   assert drain(world) == 0
 }
 

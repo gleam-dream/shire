@@ -51,8 +51,9 @@
 //// - A deadline new, or at another instant, is armed; a timer the move
 ////   does not declare is disarmed, and its spent instant forgotten, so a
 ////   deadline dropped and declared again later is armed again.
-//// - A move's own effects never arm or disarm: where the run stands
-////   decides every one of its timers, so its timers end as the move says.
+//// - A move's own effects cannot arm or disarm (`Next`): where the run
+////   stands decides every one of its timers, so its timers end as the
+////   move says.
 //// - An earlier instance of a deadline never fires: a deadline moved or
 ////   dropped is armed anew or disarmed in the move's own commit, and a
 ////   timer fires only if its instance is still the armed one.
@@ -93,23 +94,28 @@
 
 import gleam/dict.{type Dict}
 import gleam/list
+import gleam/result
 import gleam/time/timestamp.{type Timestamp}
 import shire.{
-  type Decision, type Effect, type Reaction, Accept, Owe, Reaction, Refuse,
-  SetAside,
+  type Decision, type Effect, type NoTimer, type Reaction, Accept, Owe, Reaction,
+  Refuse, SetAside,
 }
 import shire/internal/effect
 
-/// What a decision moves a run to, with its own effects.
+/// What a decision moves a run to, with its own effects. A move's effects
+/// cannot arm or disarm a timer, because what a run waits on is said in
+/// `until:` alone: they have the timer type `NoTimer`, so the compiler
+/// reports `shire.arm` or `shire.disarm` there as an effect of the wrong
+/// timer type.
 pub type Next(state, timer) {
   /// Wait in `state` for the deadlines `until`: each fires its timer at
   /// its instant, unless a later move drops it or names another instant.
-  Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
+  Wait(state: state, until: Deadlines(timer), effects: List(Effect(NoTimer)))
   /// Rest in `state`: want nothing, with nothing armed.
-  Rest(state: state, effects: List(Effect(timer)))
+  Rest(state: state, effects: List(Effect(NoTimer)))
   /// Keep in `state` the run's timers as they stand: waiting on the same
   /// deadlines, or resting. In the state it was in, nothing changes.
-  Keep(state: state, effects: List(Effect(timer)))
+  Keep(state: state, effects: List(Effect(NoTimer)))
 }
 
 /// What a decision moves a run to, and when its command is answered.
@@ -221,9 +227,8 @@ pub fn reacting(
 }
 
 /// The change and the effects of a decision that gave `next`: the state
-/// it moves to, if it is another, and the decision's own effects, but for
-/// any arming or disarming, then where the run stands, which its turn
-/// makes into its timers' changes.
+/// it moves to, if it is another, and the decision's own effects, then
+/// where the run stands, which its turn makes into its timers' changes.
 fn moved(
   state: state,
   next: Next(state, timer),
@@ -244,12 +249,11 @@ fn moved(
     True -> []
     False -> [to]
   }
+  // An author's effect is always kept: one that arms or disarms cannot be
+  // written at the timer type `NoTimer`, which has no value.
   let own =
-    list.filter(effects, fn(one) {
-      case shire.effect_data(one) {
-        effect.Arm(..) | effect.Disarm(..) | effect.Stand(..) -> False
-        _ -> True
-      }
+    list.filter_map(effects, fn(one) {
+      shire.effect_data(one) |> effect.retimed |> result.map(shire.effect_of)
     })
   #(changes, list.append(own, [shire.effect_of(effect.Stand(standing))]))
 }

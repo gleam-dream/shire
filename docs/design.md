@@ -961,13 +961,14 @@ a state machine a committed turn wrote, as it is when looked at.
 A workflow is a state machine whose runs wait on deadlines and come to rest.
 
 ```gleam
+/// A move's effects cannot arm or disarm: what it waits on is `until`.
 pub type Next(state, timer) {
   /// Wait in `state` for the deadlines `until`.
-  Wait(state: state, until: Deadlines(timer), effects: List(Effect(timer)))
+  Wait(state: state, until: Deadlines(timer), effects: List(Effect(NoTimer)))
   /// Rest in `state`: want nothing, with nothing armed.
-  Rest(state: state, effects: List(Effect(timer)))
+  Rest(state: state, effects: List(Effect(NoTimer)))
   /// Keep in `state` the timers the run has armed, as they stand.
-  Keep(state: state, effects: List(Effect(timer)))
+  Keep(state: state, effects: List(Effect(NoTimer)))
 }
 /// What a decision moves a run to, and when its command is answered.
 pub type Answering(state, timer) {
@@ -1037,8 +1038,9 @@ shire.state_machine(
   it, fired or not), and arms each deadline whose row holds another
   instant or none; a deadline whose row holds its instant, armed or
   fired, moves nothing. A `Rest` disarms them all. A `Keep` changes
-  nothing. The move's own effects never touch its timers: an arming or
-  disarming among them is dropped, so the timers end as the move says.
+  nothing. The move's own effects cannot touch its timers: their timer
+  type is `NoTimer`, which has no value, so an arming or disarming among
+  them does not compile, and the timers end as the move says.
 - **A deadline fires once.** A deadline that fired is spent: its row
   keeps its instant, fired. Declared again unchanged, by the firing's own
   turn or a later one, by a `Wait` or a `Keep`, it is not armed again, so
@@ -1088,8 +1090,9 @@ shire.state_machine(
 - What the types refuse is kept as proofs: each file of
   [negative/](negative/) is code that must not compile (a command sent to
   a state machine that accepts nothing, a timer armed where none was declared
-  or of another type, an inbox or timers declared twice, a hearing
-  without its `react`, ...), beside the error the compiler gave for it.
+  or of another type or in a workflow's move, an inbox or timers declared
+  twice, a hearing without its `react`, ...), beside the error the compiler
+  gave for it.
   `scripts/negative.sh` builds each alone against this package and fails
   when one compiles or is refused otherwise.
 - The port's `document` gives, for the handle of a turn or a query, the

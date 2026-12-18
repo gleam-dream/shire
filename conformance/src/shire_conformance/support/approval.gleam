@@ -172,7 +172,7 @@ fn with_person(
   subject: String,
   reminders: Int,
   at: Timestamp,
-  effects: List(shire.Effect(Timer)),
+  effects: List(shire.Effect(shire.NoTimer)),
 ) -> Next(State, Timer) {
   let due = timestamp.add(at, person_time())
   Wait(

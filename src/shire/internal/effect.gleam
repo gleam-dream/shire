@@ -39,3 +39,18 @@ pub type Standing(timer) {
   /// As the timers stand.
   Keeps
 }
+
+/// The same effect at another timer type, rebuilt, if it is none of a
+/// timer's: one that arms or disarms, or says where a run stands, has no
+/// counterpart there.
+pub fn retimed(effect: Effect(a)) -> Result(Effect(b), Nil) {
+  case effect {
+    Announce(of:, kind:, body:) -> Ok(Announce(of:, kind:, body:))
+    Tell(to:, partition:, body:) -> Ok(Tell(to:, partition:, body:))
+    Ask(to:, partition:, body:) -> Ok(Ask(to:, partition:, body:))
+    Call(outside:, body:) -> Ok(Call(outside:, body:))
+    Settle(of:, partition:, body:) -> Ok(Settle(of:, partition:, body:))
+    SettleAll -> Ok(SettleAll)
+    Arm(..) | Disarm(..) | Stand(..) -> Error(Nil)
+  }
+}

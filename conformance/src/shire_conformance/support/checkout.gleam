@@ -125,7 +125,7 @@ fn wait(
   state: State,
   at: Timestamp,
   minutes: Int,
-  effects: List(shire.Effect(Timer)),
+  effects: List(shire.Effect(shire.NoTimer)),
 ) -> Next(State, Timer) {
   Wait(
     state,

@@ -1,7 +1,7 @@
 //// A workflow's lifted functions, compared as `Decision` and `Reaction`
 //// values with no backend: a move's change is the state it leaves the run
-//// in, if it is another; its own effects pass through, but for any arming
-//// or disarming, and where the run stands comes last, for its turn to make
+//// in, if it is another; its own effects pass through, and where the run
+//// stands comes last, for its turn to make
 //// into its timers' changes against the partition's timers (what those
 //// changes are is proven on every backend, in the conformance scenarios
 //// `workflow_timers`, `deadline`, `workflow_rest` and `workflow_answer`).
@@ -26,8 +26,6 @@ type Command {
   Touch
   /// Waits on a second deadline as well.
   Both
-  /// The same wait, arming and disarming timers itself.
-  Meddle
   Close
   /// Refused after the deadline.
   Ship
@@ -64,8 +62,9 @@ fn due() -> Timestamp {
   at(60)
 }
 
-/// An effect of the workflow's own, neither an arming nor a disarming.
-fn own(text: String) -> shire.Effect(Timer) {
+/// An effect of the workflow's own, at any timer type: a move's effects
+/// have none, the lifted move's the workflow's.
+fn own(text: String) -> shire.Effect(timer) {
   shire.announce(
     contract.topic(of: contract.name("flow"), kind: "noted", codec: texts()),
     text,
@@ -120,14 +119,6 @@ fn rules(
           until: workflow.also(late(), at: at(120), fires: LateAnswer),
           effects: [],
         ),
-      )
-    "open", Meddle ->
-      Ok(
-        Wait("open", until: late(), effects: [
-          shire.disarm(Late),
-          own("meddled"),
-          shire.arm(at: at(5), timer: LateAnswer),
-        ]),
       )
     "open", Close -> Ok(Rest("closed", [own("closed")]))
     "open", Ship ->
@@ -225,11 +216,6 @@ pub fn a_late_command_is_refused_by_its_time_test() {
     == Owe(["shipped"], [rests()])
   assert workflow.deciding(decide_open)("open", at(61), Ship)
     == Refuse("too late")
-}
-
-pub fn own_arming_and_disarming_are_left_to_where_the_run_stands_test() {
-  assert decide("open", Meddle)
-    == Owe([], [own("meddled"), waits_on([#(Late, due())])])
 }
 
 pub fn evolve_gives_the_run_the_state_it_moved_to_test() {

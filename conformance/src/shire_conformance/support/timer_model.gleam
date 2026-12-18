@@ -1,15 +1,15 @@
 //// A model check of a workflow's timers, on any backend: random
 //// sequences of commands (waits, the identical wait declared again, keeps
-//// in the same state or a new one, moves that arm and disarm timers
-//// themselves, rests, refusals), each answered now or at rest; firings of
-//// deadlines due, whose rules declare the identical wait again, keep, or
-//// move; facts heard; and the clock moving on; all against a reference
-//// model a few lines long. After every step: the timers armed are the
-//// deadlines declared, less those that fired; the deadlines due are
-//// exactly those offered to fire, so none is skipped and none fires twice
-//// for one declaration; the run rests exactly when nothing is armed, and
-//// owes nothing while it rests; each command is answered when its rules
-//// say; and the state is the one the rules moved to.
+//// in the same state or a new one, rests, refusals), each answered now or
+//// at rest; firings of deadlines due, whose rules declare the identical
+//// wait again, keep, or move; facts heard; and the clock moving on; all
+//// against a reference model a few lines long. After every step: the
+//// timers armed are the deadlines declared, less those that fired; the
+//// deadlines due are exactly those offered to fire, so none is skipped and
+//// none fires twice for one declaration; the run rests exactly when
+//// nothing is armed, and owes nothing while it rests; each command is
+//// answered when its rules say; and the state is the one the rules moved
+//// to.
 ////
 //// Faults come among the steps, and each leaves the run exactly where the
 //// same history without it would:
@@ -82,8 +82,6 @@ pub type Command {
   Hold(now: Bool)
   /// Keep, in a new state.
   Mark(now: Bool)
-  /// Declare the same wait again, disarming and arming its timers itself.
-  Meddle(wait: Int, now: Bool)
   /// Rest, in a new state.
   Finish(now: Bool)
   Reject
@@ -152,14 +150,6 @@ fn decide(
     Same(now:) -> Ok(answering(now, restated(state, [])))
     Hold(now:) -> Ok(answering(now, Keep(state, [])))
     Mark(now:) -> Ok(answering(now, Keep(moved, [])))
-    Meddle(wait:, now:) ->
-      Ok(answering(
-        now,
-        restated(state, [
-          shire.disarm(Timeout(wait)),
-          shire.arm(at: minute(1000), timer: Timeout(wait)),
-        ]),
-      ))
     Finish(now:) -> Ok(answering(now, Rest(moved, [])))
     Reject -> Error(Nil)
   }
@@ -513,17 +503,17 @@ type Input {
 }
 
 fn generate(random: Random, now: Int) -> #(Input, Random) {
-  let #(kind, random) = next(random, 20)
+  let #(kind, random) = next(random, 19)
   case kind {
-    14 | 15 -> {
+    13 | 14 -> {
       let #(index, random) = next(random, 1000)
       #(Resend(index), random)
     }
-    16 | 17 -> {
+    15 | 16 -> {
       let #(rule, random) = next(random, 4)
       case rule {
         0 -> {
-          let #(kind, random) = next(random, 9)
+          let #(kind, random) = next(random, 8)
           let #(input, random) = ordinary(random, kind, now)
           #(Crashing(input), random)
         }
@@ -534,16 +524,16 @@ fn generate(random: Random, now: Int) -> #(Input, Random) {
         _ -> #(Crashing(Ring), random)
       }
     }
-    18 -> {
+    17 -> {
       let #(index, random) = next(random, 1000)
       #(Replay(index), random)
     }
-    19 -> #(Restart, random)
+    18 -> #(Restart, random)
     _ -> ordinary(random, kind, now)
   }
 }
 
-/// A step with no fault, of `kind` below 14: a send below 9.
+/// A step with no fault, of `kind` below 13: a send below 8.
 fn ordinary(random: Random, kind: Int, now: Int) -> #(Input, Random) {
   let #(wait, random) = next(random, waits)
   let #(answer_now, random) = next(random, 2)
@@ -565,11 +555,10 @@ fn ordinary(random: Random, kind: Int, now: Int) -> #(Input, Random) {
     3 -> #(Send(Same(answer_now)), random)
     4 -> #(Send(Hold(answer_now)), random)
     5 -> #(Send(Mark(answer_now)), random)
-    6 -> #(Send(Meddle(wait, answer_now)), random)
-    7 -> #(Send(Finish(answer_now)), random)
-    8 -> #(Send(Reject), random)
-    9 | 10 | 11 -> #(FireDue(wait), random)
-    12 -> #(Ring, random)
+    6 -> #(Send(Finish(answer_now)), random)
+    7 -> #(Send(Reject), random)
+    8 | 9 | 10 -> #(FireDue(wait), random)
+    11 -> #(Ring, random)
     _ -> #(Advance(wait), random)
   }
 }
