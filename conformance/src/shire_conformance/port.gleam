@@ -108,12 +108,18 @@ fn run(
   backend: backend.Backend,
   work: fn(Session) -> Ending,
 ) -> Result(dynamic.Dynamic, backend.TurnFailure) {
-  backend.turn(
-    tabs(),
-    t1(),
-    backend.Entry(contract.id("e"), backend.Unguarded),
-    fn(session) { #(work(session), dynamic.nil()) },
-  )
+  run_under(backend, "e", work)
+}
+
+/// A turn of `t1` under the id `id`.
+fn run_under(
+  backend: backend.Backend,
+  id: String,
+  work: fn(Session) -> Ending,
+) -> Result(dynamic.Dynamic, backend.TurnFailure) {
+  backend.turn(tabs(), t1(), unguarded(id), fn(session) {
+    #(work(session), dynamic.nil())
+  })
 }
 
 fn snapshot(rig: Rig, backend) -> memory.Snapshot {
@@ -135,8 +141,8 @@ fn a_committed_turn_writes_its_record_lines_and_timers(rig: Rig) {
       ),
     )
   let assert Ok(_) =
-    run(backend, fn(session) {
-      assert session.recorded(contract.id("c1")) == Ok(None)
+    run_under(backend, "c1", fn(session) {
+      assert session.record == None
       Commit(
         record: record("c1", WasApplied("")),
         lines: [line],
@@ -164,9 +170,8 @@ fn a_committed_turn_writes_its_record_lines_and_timers(rig: Rig) {
       ],
     )
   let assert Ok(_) =
-    run(backend, fn(session) {
-      assert session.recorded(contract.id("c1"))
-        == Ok(Some(record("c1", WasApplied(""))))
+    run_under(backend, "c1", fn(session) {
+      assert session.record == Some(record("c1", WasApplied("")))
       Commit(
         record: record("c2", WasRefused("no")),
         lines: [],
@@ -192,8 +197,8 @@ fn an_id_is_recorded_per_partition(rig: Rig) {
       )
     })
   let assert Ok(_) =
-    backend.turn(tabs(), contract.partition("t2"), unguarded("t2"), fn(session) {
-      assert session.recorded(contract.id("c1")) == Ok(None)
+    backend.turn(tabs(), contract.partition("t2"), unguarded("c1"), fn(session) {
+      assert session.record == None
       #(
         Commit(
           record: record("c1", WasRefused("no")),
@@ -781,7 +786,7 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
   let later = timestamp.add(start(), duration.minutes(9))
   let assert Ok(_) =
     run(backend, fn(session) {
-      assert session.timers() == Ok([])
+      assert session.timers == []
       Commit(
         record: record("c1", WasApplied("")),
         lines: [],
@@ -814,11 +819,11 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
   let assert Ok(_) =
     run(backend, fn(session) {
       // Every row, whatever its status, in the order of their keys.
-      let assert Ok([
+      let assert [
         Timer(signal: "j", status: Armed, ..),
         Timer(signal: "k", status: Armed, ..),
         Timer(signal: "off", status: Disarmed, ..),
-      ]) = session.timers()
+      ] = session.timers
       Rollback
     })
   // Spent as another instance: nothing. As its own: it no longer fires.
@@ -850,8 +855,8 @@ fn due_timers_are_those_armed_and_due_by_the_clock(rig: Rig) {
   // workflow's spent deadline is.
   let assert Ok(_) =
     run(backend, fn(session) {
-      let assert Ok([_, Timer(signal: "k", status: Fired, due:, ..), _]) =
-        session.timers()
+      let assert [_, Timer(signal: "k", status: Fired, due:, ..), _] =
+        session.timers
       assert due == soon
       Rollback
     })

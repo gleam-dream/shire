@@ -152,6 +152,35 @@ retrying a result the rules set aside, or crashed on, never calls the outside ag
 anything else: a begun call is never performed again (see Outside
 calls).
 
+### A stored value that does not read
+
+What a release can no longer read (a format its codec dropped, a row
+written by hand) holds back only the work that needs it, which writes
+nothing and parks after `max_attempts` with `NotWritten(Undecodable)` and
+the codec's reason. A partition's state holds back every turn of the
+partition that runs its rules; a line, its own delivery and the later lines of its place for
+that reader; a recorded command, a repeat of its id; an answer owed, a
+turn that settles one; a call's input, that call. Deploy a codec that
+reads it and `retry`, or `skip` the parked work.
+
+A timer row whose value does not read:
+
+- Its own firing parks when due; `parked` lists it as the `Fire` of its
+  row, whose signal is the text stored. `system.read` of its partition is
+  `Unreadable` while the row is armed.
+- Commands, deliveries and the other timers of the partition run, unless
+  their turn arms or disarms a timer: that turn writes nothing, its reason
+  `a timer row that may be the one named does not read: ...`, since the
+  row may be the timer it names. Skipping the row's firing spends it, and
+  such turns run again; until the row is due, only a codec that reads it
+  helps.
+- A workflow's moves run. A wait disarms the row and arms anew the
+  deadline it may have been, its parked firing leaving the parked list. A
+  wait that arms a deadline at the instant of such a row that already
+  fired writes nothing, with that reason: it may be the same deadline,
+  spent; only a codec that reads the row lets it run. A move that drops
+  the deadline, or a rest, forgets the row.
+
 ## Upgrading
 
 - Change a message's format readers first. A contract has no version: an
@@ -179,7 +208,8 @@ calls).
   record, and an equal timer disarms or replaces a timer armed in an
   older format. A copy that cannot read a recorded command or an armed
   timer a turn needs answers `NotWritten(Undecodable)` for that turn and
-  writes nothing, as for any body.
+  writes nothing, as for any body; what does not need it runs (see A
+  stored value that does not read).
 - A backend's tables carry a version. A start refuses tables at another
   version (`NotInstalled`, with the version expected and the one found,
   `None` when there are none). On Postgres a release whose tables changed

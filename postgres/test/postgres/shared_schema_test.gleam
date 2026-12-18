@@ -251,9 +251,8 @@ pub fn timers_and_claims_in_a_shared_schema_are_each_state_machine_s_own_test() 
       p(),
       backend.Entry(contract.id("look"), backend.Unguarded),
       fn(session) {
-        let assert Ok(None) = session.recorded(contract.id("look"))
-        let assert Ok(timers) = session.timers()
-        assert list.map(timers, fn(one) { one.generation }) == [1]
+        assert session.record == None
+        assert list.map(session.timers, fn(one) { one.generation }) == [1]
         #(backend.Rollback, dynamic.nil())
       },
     )

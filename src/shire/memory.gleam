@@ -365,51 +365,69 @@ fn turn(
   {
     Error(reason) -> Error(backend.Unanswered(reason))
     Ok(Error(Nil)) -> Error(backend.NotOffered)
-    Ok(Ok(tx)) -> {
-      let session =
-        Session(
-          native: to_dynamic(MemoryTurn(
-            keeper,
-            state_machine,
-            partition,
-            Some(tx),
-            None,
-          )),
-          recorded: fn(id) { ask(keeper, Recorded(key, id, _)) },
-          timers: fn() { ask(keeper, TimerRows(key, _)) },
-          owed: fn() {
-            ask(keeper, Get(key, _))
-            |> result.map(fn(kept) {
-              option.map(kept, fn(kept) { kept.owed }) |> option.unwrap([])
-            })
-          },
-        )
-      case rescue(fn() { work(session) }) {
-        Ok(#(ending, carried)) ->
-          case
-            rescue(fn() {
-              process.call_forever(keeper, End(key, tx, ending, entry.guard, _))
-            })
-          {
-            Ok(Ok(Nil)) -> Ok(carried)
-            Ok(Error(Nil)) ->
-              Error(backend.Unanswered("the turn lost its partition"))
-            Error(reason) -> Error(backend.Unanswered(reason))
-          }
-        Error(reason) -> {
-          let _ =
-            rescue(fn() {
-              process.call_forever(keeper, End(
-                key,
-                tx,
-                Rollback,
-                backend.Unguarded,
-                _,
-              ))
-            })
-          Error(TurnCrashed(reason))
-        }
+    Ok(Ok(tx)) ->
+      case ask(keeper, Opened(key, entry.id, _)) {
+        // The keeper is gone, and the turn with it.
+        Error(failure) -> Error(backend.Unanswered(failure.reason))
+        Ok(#(record, timers)) ->
+          opened(keeper, key, tx, entry, record, timers, work)
       }
+  }
+}
+
+/// A turn whose lock is taken as `tx`, its session's reads done.
+fn opened(
+  keeper: Subject(Message),
+  key: Key,
+  tx: Int,
+  entry: Entry,
+  record: Option(Record),
+  timers: List(Timer),
+  work: fn(Session) -> #(Ending, Dynamic),
+) -> Result(Dynamic, backend.TurnFailure) {
+  let #(state_machine, partition) = key
+  let session =
+    Session(
+      native: to_dynamic(MemoryTurn(
+        keeper,
+        state_machine,
+        partition,
+        Some(tx),
+        None,
+      )),
+      record:,
+      timers:,
+      owed: fn() {
+        ask(keeper, Get(key, _))
+        |> result.map(fn(kept) {
+          option.map(kept, fn(kept) { kept.owed }) |> option.unwrap([])
+        })
+      },
+    )
+  case rescue(fn() { work(session) }) {
+    Ok(#(ending, carried)) ->
+      case
+        rescue(fn() {
+          process.call_forever(keeper, End(key, tx, ending, entry.guard, _))
+        })
+      {
+        Ok(Ok(Nil)) -> Ok(carried)
+        Ok(Error(Nil)) ->
+          Error(backend.Unanswered("the turn lost its partition"))
+        Error(reason) -> Error(backend.Unanswered(reason))
+      }
+    Error(reason) -> {
+      let _ =
+        rescue(fn() {
+          process.call_forever(keeper, End(
+            key,
+            tx,
+            Rollback,
+            backend.Unguarded,
+            _,
+          ))
+        })
+      Error(TurnCrashed(reason))
     }
   }
 }
@@ -543,7 +561,9 @@ type Message {
     edges: List(#(Name, String, Mark)),
     reply: Subject(List(#(Name, String, Mark))),
   )
-  TimerRows(key: Key, reply: Subject(List(Timer)))
+  /// What a turn's session reads under the lock: the partition's record
+  /// of `id` and its timer rows.
+  Opened(key: Key, id: Id, reply: Subject(#(Option(Record), List(Timer))))
   SurveyOf(
     reader: Name,
     sources: List(Name),
@@ -833,12 +853,13 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       |> process.send(reply, _)
       actor.continue(State(..state, edges: kept))
     }
-    TimerRows(key, reply) -> {
-      process.send(
-        reply,
-        dict.values(kept(state, key).timers)
+    Opened(key, id, reply) -> {
+      let kept = kept(state, key)
+      process.send(reply, #(
+        dict.get(kept.recorded, id) |> option.from_result,
+        dict.values(kept.timers)
           |> list.sort(fn(a, b) { string.compare(a.signal, b.signal) }),
-      )
+      ))
       actor.continue(state)
     }
     SurveyOf(reader, sources, at_most, claim, reply) -> {

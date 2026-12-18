@@ -43,7 +43,11 @@ pub fn scenarios() -> List(scenario.Scenario) {
     scenario.of(a_record_the_codec_cannot_read_writes_nothing),
     scenario.of(a_timer_armed_in_an_old_format_is_disarmed_by_its_value),
     scenario.of(a_timer_armed_in_an_old_format_is_armed_again_as_one_timer),
-    scenario.of(a_timer_the_codec_cannot_read_writes_nothing),
+    scenario.of(a_timer_the_codec_cannot_read_holds_back_only_what_may_name_it),
+    scenario.of(a_timer_the_codec_cannot_read_holds_back_no_move_of_a_workflow),
+    scenario.of(
+      a_spent_deadline_the_codec_cannot_read_holds_back_only_a_wait_on_its_instant,
+    ),
     scenario.of(
       a_wait_entered_in_an_old_format_and_left_in_a_new_one_leaves_no_deadline,
     ),
@@ -344,14 +348,7 @@ fn r() {
 
 /// What the receiver's partition recorded and armed.
 fn receiver_written(rig: Rig, backend: Backend) -> memory.Snapshot {
-  let assert Ok(written) =
-    rig.snapshot(
-      rig,
-      of: backend,
-      state_machine: contract.name("receiver"),
-      partition: r(),
-    )
-  written
+  receiver_written_of(rig, backend, "receiver")
 }
 
 fn a_command_sent_again_under_a_new_format_answers_from_its_record(rig: Rig) {
@@ -419,20 +416,276 @@ fn a_timer_armed_in_an_old_format_is_armed_again_as_one_timer(rig: Rig) {
   assert listing.parked(after) == []
 }
 
-fn a_timer_the_codec_cannot_read_writes_nothing(rig: Rig) {
-  let backend = rig.backend(rig, memory.clock(at: t0()))
+/// The reason a turn that names a timer by its value writes nothing,
+/// when a row of the partition does not read with today's codec.
+fn row_unread(reason: String) -> shire.NotWritten {
+  Undecodable("a timer row that may be the one named does not read: " <> reason)
+}
+
+/// Perform `work` as a driver would, each time after its pause, until it
+/// parks or settles, at most ten times: what it came to.
+fn performed(
+  system: System(Origin),
+  clock: memory.Clock,
+  work: work.Work,
+  tries: Int,
+) -> system.Done {
+  memory.advance(clock, by: duration.minutes(10))
+  case listing.perform(system, work) {
+    Retrying(..) | system.Stale if tries > 1 ->
+      performed(system, clock, work, tries - 1)
+    done -> done
+  }
+}
+
+/// The firing of the receiver's timer row `signal`, its first instance.
+fn firing(of: String, signal: String) -> work.Work {
+  work.Fire(work.TimerId(contract.name(of), r(), signal, 1))
+}
+
+/// A partition holds a timer armed in a format its copy cannot read, and
+/// one it can. Every turn that names no timer runs; a turn that arms or
+/// disarms one writes nothing, since the row it cannot read may be that
+/// timer, until the row is spent. The healthy timer fires; the other parks,
+/// and once a person skips it the partition arms and disarms again.
+fn a_timer_the_codec_cannot_read_holds_back_only_what_may_name_it(rig: Rig) {
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
   let kept = rig.storage(rig, fn(_) { [] })
-  let #(_, _, new) = start(rig, backend, Both, kept)
-  assert tell(new, "c1", Arm(1)) == shire.Applied(Nil)
-  let written = receiver_written(rig, backend)
-  // A copy whose codec reads only the old format cannot tell whether the
-  // timer armed is the one it disarms.
   let #(_, _, old) = start(rig, backend, Old, kept)
-  assert tell(old, "c2", Stop(1))
-    == shire.NotWritten(Undecodable("not in the old format: ring:1;2"))
-  assert receiver_written(rig, backend) == written
-  // A turn that arms and disarms nothing is not held back by it.
+  assert tell(old, "c1", Arm(2)) == shire.Applied(Nil)
+  let #(_, _, new) = start(rig, backend, Both, kept)
+  assert tell(new, "c2", Arm(1)) == shire.Applied(Nil)
+  let #(system, sender, old) = start(rig, backend, Old, kept)
+  // A command and a delivery that name no timer.
   assert tell(old, "c3", Add(3)) == shire.Applied(Nil)
+  send(sender, "c4", 4)
+  let _ = listing.settle(system)
+  // Arming or disarming any timer writes nothing.
+  let written = receiver_written(rig, backend)
+  assert tell(old, "c5", Stop(2))
+    == shire.NotWritten(row_unread("not in the old format: ring:1;2"))
+  assert tell(old, "c6", Arm(5))
+    == shire.NotWritten(row_unread("not in the old format: ring:1;2"))
+  assert receiver_written(rig, backend) == written
+  // A read of the partition cannot say what is armed.
+  assert reads.state(old, r())
+    == Error(storage.Unreadable("not in the old format: ring:1;2"))
+  // Both are due: the healthy one fires, the other parks.
+  memory.advance(clock, by: duration.minutes(2))
+  let _ = listing.settle(system)
+  let bad = firing("receiver", "ring:1;2")
+  let assert system.Parked(work.NotWritten(Undecodable(_))) =
+    performed(system, clock, bad, 10)
+  assert reads.state(new, r())
+    == Ok(["arm 2", "arm 1", "add 3", "add 4", "heard 4", "ring 2"])
+  let assert [system.ParkedWork(work: parked, ..)] = listing.parked(system)
+  assert parked == bad
+  let assert Ok(watch) = system.watch(system)
+  assert watch.parked == 1
+  let assert Ok(report) = system.reconcile(system, duration.minutes(1), [])
+  assert report.violations == []
+  // Skipped, it is spent: the partition arms again, and reads.
+  assert system.skip(system, bad, by: "ana", because: "unreadable") == Ok(Nil)
+  assert tell(old, "c6", Arm(5)) == shire.Applied(Nil)
+  let assert Ok([system.Armed(Ring(5), _)]) = reads.armed(old, r())
+  let assert Ok(report) = system.reconcile(system, duration.minutes(1), [])
+  assert report.violations == []
+}
+
+/// A workflow that waits on a deadline for each number it was told to arm
+/// (`Arm(n)`, the instant `n` minutes after `t0`), drops one when told to
+/// stop it (`Stop(n)`), rests when it waits on none, and keeps its timers
+/// as they stand when told anything else or when it hears a number. Its
+/// state: the numbers it waits on, and those that rang.
+fn deadlines(
+  rig: Rig,
+  backend: Backend,
+  format: Format,
+  kept: Storage(#(List(Int), List(Int)), Command, #(List(Int), List(Int))),
+) {
+  let sender =
+    shire.state_machine(
+      named: contract.name("sender"),
+      storage: rig.storage(rig, fn(_) { 0 }),
+      evolve: fn(_, n) { n },
+    )
+    |> shire.accepts(sender_inbox(), decide: fn(_, _, n) {
+      Accept([n], [shire.announce(sent(format), n)])
+    })
+  let moved = fn(waits, rang) {
+    case waits {
+      [] -> workflow.Rest(state: #([], rang), effects: [])
+      [first, ..rest] ->
+        workflow.Wait(
+          state: #(waits, rang),
+          until: list.fold(rest, at(first), fn(until, n) {
+            workflow.also(until, at: minutes(n), fires: Ring(n))
+          }),
+          effects: [],
+        )
+    }
+  }
+  let definition =
+    shire.state_machine(
+      named: contract.name("deadlines"),
+      storage: kept,
+      evolve: workflow.evolve,
+    )
+    |> shire.accepts(
+      contract.inbox(
+        of: contract.name("deadlines"),
+        commands: commands(format),
+        key: fn(_) { r() },
+      )
+        |> contract.refusing(codecs.term()),
+      decide: workflow.deciding(fn(state, _, command) {
+        let #(waits, rang) = state
+        case command {
+          Arm(n) -> Ok(workflow.AnswerNow(moved(list.append(waits, [n]), rang)))
+          Stop(n) ->
+            Ok(
+              workflow.AnswerNow(moved(
+                list.filter(waits, fn(one) { one != n }),
+                rang,
+              )),
+            )
+          Add(_) -> Ok(workflow.AnswerNow(workflow.Keep(state, [])))
+        }
+      }),
+    )
+    |> shire.hears(
+      [
+        shire.on_fact(
+          sent(format),
+          from: shire.FromBeginning,
+          as_heard: fn(heard) { [#(r(), heard.fact)] },
+        ),
+      ],
+      react: workflow.reacting(fn(state, _, _) { Ok(workflow.Keep(state, [])) }),
+    )
+    |> shire.timers(
+      codec: timers(format),
+      fire: workflow.reacting(fn(state, _, timer) {
+        let #(waits, rang) = state
+        let Ring(n) = timer
+        Ok(workflow.Keep(#(waits, list.append(rang, [n])), []))
+      }),
+    )
+  let #(plan, sender_handle) =
+    system.plan(origins: origin.codec()) |> system.add(sender)
+  let #(plan, handle) = system.add(plan, definition)
+  let assert Ok(started) = system.start(plan, on: backend)
+  let assert Ok(sender) = system.get(started, sender_handle)
+  let assert Ok(flow) = system.get(started, handle)
+  #(started, sender, flow)
+}
+
+fn minutes(n: Int) -> timestamp.Timestamp {
+  timestamp.add(t0(), duration.minutes(n))
+}
+
+fn at(n: Int) -> workflow.Deadlines(Timer) {
+  workflow.deadline(at: minutes(n), fires: Ring(n))
+}
+
+fn order(
+  flow: StateMachine(#(List(Int), List(Int)), Command, Timer, Nil, Nil, Origin),
+  id: String,
+  command: Command,
+) -> shire.Answer(Nil, Nil) {
+  system.send(flow, contract.id(id), origin.a_test(), command)
+}
+
+/// A workflow run waits on a deadline armed in a format its copy cannot
+/// read, and on one it can. A move that keeps its timers, a delivery, and
+/// the healthy deadline's firing all run; the other deadline parks. A wait
+/// declared again replaces the row it cannot read with the deadline as
+/// written today, so each deadline fires once.
+fn a_timer_the_codec_cannot_read_holds_back_no_move_of_a_workflow(rig: Rig) {
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let kept = rig.storage(rig, fn(_) { #([], []) })
+  let #(_, _, old) = deadlines(rig, backend, Old, kept)
+  assert order(old, "c1", Arm(2)) == shire.Applied(Nil)
+  let #(_, _, new) = deadlines(rig, backend, Both, kept)
+  assert order(new, "c2", Arm(1)) == shire.Applied(Nil)
+  let #(system, sender, old) = deadlines(rig, backend, Old, kept)
+  // A move that keeps the run's timers, by a command and by a delivery.
+  assert order(old, "c3", Add(3)) == shire.Applied(Nil)
+  send(sender, "c4", 4)
+  let _ = listing.settle(system)
+  assert listing.parked(system) == []
+  // Both are due: the healthy one fires, the other parks.
+  memory.advance(clock, by: duration.minutes(3))
+  let _ = listing.settle(system)
+  let bad = firing("deadlines", "ring:1;2")
+  let assert system.Parked(work.NotWritten(Undecodable(_))) =
+    performed(system, clock, bad, 10)
+  assert reads.state(new, r()) == Ok(#([2, 1], [2]))
+  let assert [system.ParkedWork(work: parked, ..)] = listing.parked(system)
+  assert parked == bad
+  let assert Ok(watch) = system.watch(system)
+  assert watch.parked == 1
+  let assert Ok(report) = system.reconcile(system, duration.minutes(1), [])
+  assert report.violations == []
+  assert reads.state(old, r())
+    == Error(storage.Unreadable("not in the old format: ring:1;2"))
+  // The wait declared again, with one more deadline: the deadline that did
+  // not read is disarmed by its row, its parked firing with it, and armed
+  // as written today; the one that fired stays spent.
+  assert order(old, "c5", Arm(3)) == shire.Applied(Nil)
+  assert listing.parked(system) == []
+  let _ = listing.settle(system)
+  assert reads.state(old, r()) == Ok(#([2, 1, 3], [2, 1, 3]))
+  assert listing.parked(system) == []
+  let assert Ok(report) = system.reconcile(system, duration.minutes(1), [])
+  assert report.violations == []
+}
+
+/// A deadline that fired, its row in a format the copy cannot read: a wait
+/// on another deadline at that instant may be the same one, spent, or
+/// another, so it writes nothing; every other move runs, and a move that
+/// drops the deadline forgets the row.
+fn a_spent_deadline_the_codec_cannot_read_holds_back_only_a_wait_on_its_instant(
+  rig: Rig,
+) {
+  let clock = memory.clock(at: t0())
+  let backend = rig.backend(rig, clock)
+  let kept = rig.storage(rig, fn(_) { #([], []) })
+  let #(first, _, new) = deadlines(rig, backend, Both, kept)
+  assert order(new, "c1", Arm(1)) == shire.Applied(Nil)
+  memory.advance(clock, by: duration.minutes(2))
+  let _ = listing.settle(first)
+  assert reads.state(new, r()) == Ok(#([1], [1]))
+  let #(system, _, old) = deadlines(rig, backend, Old, kept)
+  assert order(old, "c2", Add(0)) == shire.Applied(Nil)
+  let written = receiver_written_of(rig, backend, "deadlines")
+  assert order(old, "c3", Arm(2))
+    == shire.NotWritten(row_unread("not in the old format: ring:1;2"))
+  assert receiver_written_of(rig, backend, "deadlines") == written
+  // Dropped, the deadline is forgotten; the run waits on the other.
+  assert order(old, "c4", Stop(1)) == shire.Applied(Nil)
+  assert order(old, "c5", Arm(2)) == shire.Applied(Nil)
+  let _ = listing.settle(system)
+  assert reads.state(old, r()) == Ok(#([2], [1, 2]))
+  assert listing.parked(system) == []
+}
+
+/// What a partition `r` of `of` recorded and armed.
+fn receiver_written_of(
+  rig: Rig,
+  backend: Backend,
+  of: String,
+) -> memory.Snapshot {
+  let assert Ok(written) =
+    rig.snapshot(
+      rig,
+      of: backend,
+      state_machine: contract.name(of),
+      partition: r(),
+    )
+  written
 }
 
 /// A workflow that waits on `Ring(1)` once told `Arm(n)`, and rests when

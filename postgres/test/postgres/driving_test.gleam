@@ -15,7 +15,7 @@ import shire.{Applied}
 import shire/contract
 import shire/memory
 import shire/system.{Settled}
-import shire/work.{Deliver, LineId}
+import shire/work.{Deliver, Fire, LineId}
 import shire_conformance/support/driving.{add, pending, started, t0}
 import shire_conformance/support/origin
 import shire_conformance/support/tabs
@@ -124,6 +124,38 @@ pub fn a_delivery_costs_eight_round_trips_test() {
   let before = proxy_sent(proxy)
   assert system.perform(one, work) == Settled
   assert proxy_sent(proxy) - before == 8
+}
+
+/// A timer's firing on Postgres costs a known number of round trips: its
+/// turn reads the partition's timer rows once, in the statement that
+/// reads its record, never in one of their own.
+pub fn a_firing_costs_ten_round_trips_test() {
+  use _ <- rig.on_postgres()
+  let assert Ok(admin) = rig.database()
+  let #(port, proxy) = proxy_start(rig.port())
+  let pool = rig.pool_on(port, user: "shire", size: 2)
+  let stores =
+    list.map(["ledger", "book", "tabs", "a"], fn(name) {
+      let schema = rig.fresh_schema("fire_" <> name)
+      let assert Ok(Nil) = postgres.install(admin, schema)
+      postgres.store(contract.name(name), pool, schema)
+    })
+  let clock = memory.clock(at: t0())
+  let assert Ok(backend) = postgres.backend(stores, fn() { memory.now(clock) })
+  let #(_, one, tabs) = started(rig.postgres(), backend)
+  add(tabs, "t1")
+  let assert Ok(_) = system.settle(one)
+  memory.advance(clock, by: duration.hours(2))
+  let assert [work] =
+    list.filter(pending(one, 100), fn(work) {
+      case work {
+        Fire(..) -> True
+        _ -> False
+      }
+    })
+  let before = proxy_sent(proxy)
+  assert system.perform(one, work) == Settled
+  assert proxy_sent(proxy) - before == 10
 }
 
 /// A watch reads each state machine's store twice: what it says of its

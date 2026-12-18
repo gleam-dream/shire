@@ -266,9 +266,29 @@ compares it with `==`: the same value is the same command, whatever
 format wrote it. A turn that arms or disarms reads its partition's armed
 timers back the same way, with the codec of timers, so a timer armed in
 an older format is an equal timer now. A codec may therefore write an existing
-value anew. A recorded command or an armed timer that a turn needs and
-cannot read answers `NotWritten(Undecodable)` and writes nothing, as any
-body does.
+value anew.
+
+**What no longer reads is set aside, and holds back only what needs it.**
+A stored text that a turn needs and cannot read with the codec of the day
+makes that turn write nothing and answer `NotWritten(Undecodable)`, as any
+body does; as work, it is tried again and parked at `max_attempts`, for a
+person to retry once a codec reads it, or to skip. Work that does not need
+the text runs. A partition's state is needed by every turn that runs its
+rules; a line's body by its delivery,
+which holds back the later lines of its place for its reader alone; a
+recorded command by a repeat of its id; an answer owed by a turn that
+settles (a workflow's move to rest settles them all); a call's input by
+the call alone. A timer's row is needed by its own firing, which parks,
+and by a turn that may name it. An arming or a disarming names a timer by
+its value, which any armed row that does not read may be, so it writes
+nothing until a person skips that row's firing or a codec reads it. A
+workflow's move needs no row's value to keep its timers or to rest; a wait
+disarms such a row by its key, as a timer it does not name, and arms the
+deadline it may have been anew, so that deadline fires once; but a wait
+that arms a deadline at the instant of such a row that fired writes
+nothing, since that row may be the same deadline, spent, which never fires
+again. `system.read` of a partition whose armed row does not read is
+`Unreadable`.
 
 ## 3. Storage
 
@@ -1082,7 +1102,8 @@ shire.state_machine(
   it, fired or not), and arms each deadline whose row holds another
   instant or none; a deadline whose row holds its instant, armed or
   fired, moves nothing. A `Rest` disarms them all. A `Keep` changes
-  nothing. The move's own effects cannot touch its timers: their timer
+  nothing. A row whose timer no longer reads is set aside as section 2
+  says. The move's own effects cannot touch its timers: their timer
   type is `NoTimer`, which has no value, so an arming or disarming among
   them does not compile, and the timers end as the move says.
 - **A deadline fires once.** A deadline that fired is spent: its row

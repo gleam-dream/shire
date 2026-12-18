@@ -81,7 +81,9 @@ work (below); nothing else is ever deleted.
 One transaction on the state machine's pool. Its first statement takes the
 partition's row lock, with the lock timeout set inside that same statement,
 and reads how many lines the partition wrote; a lock not taken in time is
-`LockNotTaken`, and nothing was written. Then the turn's work runs; then
+`LockNotTaken`, and nothing was written. Its second reads the session:
+the record under the entry's id and the partition's timer rows. Then the
+turn's work runs; then
 the record, the lines (numbered after the partition's last, which the lock
 makes safe to read) and the timer changes are written, and the transaction
 commits.
@@ -147,11 +149,15 @@ over those columns.
 | `contents`     | one `REPEATABLE READ, READ ONLY` transaction: the partitions written, then their lines, timers and calls, read in time linear in the lines                                                      |
 | `owed`         | the answers owed still open, by partition and the order owed                                                                                                                                    |
 
-In a turn's session, `recorded` reads the record under the id and, in
-the same statement, the partition's timer rows, armed, disarmed or fired,
-by key; `timers` then gives those rows with no statement of its own (or
-reads them, if the turn read no record first), and `owed` reads its
-answers owed in the order owed.
+A turn's session is read once, under the lock, before the turn's work
+runs: the record under the entry's id and, in the same statement, the
+partition's timer rows, armed, disarmed or fired, by key. Every turn pays
+that one statement, whatever it then does with them, and no turn pays
+another for its timers: a firing, an arming and a workflow's move read
+the rows the session holds. The rows are given as stored; no timer's
+value is read here, so a row whose value no longer reads is the turn's to
+judge. `owed` reads the answers owed in the order owed, only in a turn
+that settles one.
 
 A call's row and an answer owed are rows of the calling or owing state
 machine, in its schema, written in the turn that calls or owes, changed

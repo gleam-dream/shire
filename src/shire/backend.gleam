@@ -140,7 +140,12 @@ pub type Backend {
     /// The entry's guard is checked first, in the statement that takes the
     /// lock: a delivery runs only while its line is its reader's head and
     /// offered, a firing only while its instance is the armed one, due and
-    /// offered; otherwise the turn is `NotOffered` and writes nothing. A
+    /// offered; otherwise the turn is `NotOffered` and writes nothing.
+    /// Then, under the lock and before `work` runs, the session's `record`
+    /// and `timers` are read, in one statement on a database: a turn reads
+    /// them once whatever it does, and a read that fails is `Unanswered`.
+    /// The backend gives the rows as stored and reads no timer's value: a
+    /// row whose value no longer reads is the turn's to judge. A
     /// delivery's place moves past its line in the turn's own commit
     /// (`Commit` or `Seen`): the reader is the state machine whose turn it is,
     /// so its place is in the same store.
@@ -559,11 +564,11 @@ pub type Session {
     /// The backend's handle on this turn (on a database, its transaction),
     /// for the state machine's storage.
     native: Dynamic,
-    /// What this partition recorded before under this id.
-    recorded: fn(Id) -> Result(Option(Record), Failure),
+    /// What this partition recorded before under the turn's id.
+    record: Option(Record),
     /// This partition's timer rows, armed, disarmed or fired, in the
-    /// order of their keys, read in the turn.
-    timers: fn() -> Result(List(Timer), Failure),
+    /// order of their keys.
+    timers: List(Timer),
     /// The answers this partition owes, in the order owed, read in the
     /// turn.
     owed: fn() -> Result(List(Owing), Failure),
