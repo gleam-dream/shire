@@ -19,6 +19,7 @@ import shire_conformance/acceptance/delivery as acceptance_delivery
 import shire_conformance/acceptance/listener as acceptance_listener
 import shire_conformance/acceptance/reconcile as acceptance_reconcile
 import shire_conformance/acceptance/timer as acceptance_timer
+import shire_conformance/adopting
 import shire_conformance/aside
 import shire_conformance/ask
 import shire_conformance/call
@@ -66,6 +67,7 @@ pub fn scenarios() -> List(Scenario) {
     acceptance_listener.scenarios(),
     acceptance_reconcile.scenarios(),
     acceptance_timer.scenarios(),
+    adopting.scenarios(),
     aside.scenarios(),
     ask.scenarios(),
     call.scenarios(),
