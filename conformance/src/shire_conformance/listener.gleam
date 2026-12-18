@@ -2,17 +2,22 @@
 //// hears what it hears, and nothing can be sent to it: `send` needs a command
 //// and its command type has no value, `tell` and `ask` need an inbox and it
 //// has none, and a tell of an inbox built with its name is a tell of an inbox
-//// the system does not have.
+//// the system does not have. Its own settling of an inbox built with its
+//// name is a turn that cannot run: `Crashed`, and nothing is written.
 
+import gleam/list
 import gleam/time/timestamp
 import shire.{Applied, Crashed, NotWritten, Reaction}
 import shire/contract
 import shire/memory
 import shire/storage.{type Storage}
-import shire/system.{Edge}
+import shire/system.{Edge, Retrying}
+import shire/work.{Deliver}
 import shire_conformance/rig.{type Rig}
 import shire_conformance/scenario
+import shire_conformance/support/codecs
 import shire_conformance/support/ledger
+import shire_conformance/support/listing
 import shire_conformance/support/origin
 import shire_conformance/support/reads
 import shire_conformance/support/tabs
@@ -22,6 +27,7 @@ pub fn scenarios() -> List(scenario.Scenario) {
   [
     scenario.of(a_listener_hears_and_is_read),
     scenario.of(a_tell_of_an_inbox_with_a_listeners_name_is_of_no_inbox),
+    scenario.of(a_listener_that_settles_an_inbox_with_its_name_crashes),
   ]
 }
 
@@ -109,4 +115,77 @@ fn a_tell_of_an_inbox_with_a_listeners_name_is_of_no_inbox(rig: Rig) {
     == NotWritten(Crashed(
       "a tell or an ask addressed the inbox of sums, which the system does not have",
     ))
+}
+
+/// The one piece of pending work `reader` reads.
+fn delivery_to(
+  system: system.System(origin.Origin),
+  reader: String,
+) -> work.Work {
+  let assert [work] =
+    listing.pending(system)
+    |> list.filter(fn(work) {
+      case work {
+        Deliver(of, _) -> of == contract.name(reader)
+        _ -> False
+      }
+    })
+  work
+}
+
+fn a_listener_that_settles_an_inbox_with_its_name_crashes(rig: Rig) {
+  // An inbox built with the listener's name, keyed to the partition it
+  // hears in.
+  let own =
+    contract.inbox(
+      of: contract.name("sums"),
+      commands: codecs.text(),
+      key: contract.partition,
+    )
+  let settling =
+    shire.state_machine(
+      named: contract.name("sums"),
+      storage: rig.storage(rig, fn(_) { 0 }),
+      evolve: fn(sum, amount) { sum + amount },
+    )
+    |> shire.hears(
+      [
+        shire.on_fact(
+          tabs.added("tabs"),
+          from: shire.FromBeginning,
+          as_heard: fn(heard) {
+            let #(tab, amount) = heard.fact
+            [#(contract.partition(tab), amount)]
+          },
+        ),
+      ],
+      react: fn(_sum, _at, amount: Int) {
+        Reaction([amount], [shire.settle(own, "t1")])
+      },
+    )
+  let #(plan, tabs_handle) =
+    system.plan(origins: origin.codec())
+    |> system.add(tabs.definition(
+      "tabs",
+      rig.storage(rig, fn(_) { tabs.initial() }),
+    ))
+  let #(plan, _) =
+    system.add(plan, ledger.definition(rig.storage(rig, fn(_) { [] })))
+  let #(plan, sums) = system.add(plan, settling)
+  let assert Ok(started) =
+    system.start(
+      plan,
+      on: rig.backend(rig, memory.clock(at: timestamp.from_unix_seconds(0))),
+    )
+  let assert Ok(tabs) = system.get(started, tabs_handle)
+  let assert Ok(sums) = system.get(started, sums)
+  let send = fn(id, command) {
+    system.send(tabs, contract.id(id), origin.a_test(), command)
+  }
+  assert send("o", tabs.Open("t1")) == Applied(Nil)
+  assert send("a", tabs.Add("t1", 3)) == Applied(Nil)
+  let assert Retrying(why, _) =
+    listing.perform(started, delivery_to(started, "sums"))
+  assert why == work.NotWritten(Crashed("the state machine accepts no command"))
+  assert reads.state(sums, contract.partition("t1")) == Ok(0)
 }
