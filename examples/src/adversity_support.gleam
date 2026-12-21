@@ -35,21 +35,14 @@ pub fn concurrent(jobs: List(fn() -> a), timeout: Int) -> List(a) {
 
 /// Redeliver the same request on transient faults only. Anything else is
 /// returned to the caller for assertion.
+/// Retry transient faults for a budget of `attempts` quarter-seconds. A
+/// count of quick retries is not a property: under a full gate on a busy
+/// machine hundreds of callers on one key can stay Busy for longer.
 pub fn settle(
   work: fn() -> Result(a, error.Fault),
   attempts: Int,
 ) -> Result(a, error.Fault) {
-  case work() {
-    Error(fault) ->
-      case transient(fault), attempts > 1 {
-        True, True -> {
-          process.sleep(5)
-          settle(work, attempts - 1)
-        }
-        _, _ -> Error(fault)
-      }
-    ok -> ok
-  }
+  settle_for(work, attempts * 250)
 }
 
 pub fn transient(fault: error.Fault) -> Bool {

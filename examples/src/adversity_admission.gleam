@@ -121,9 +121,9 @@ pub fn main() -> Nil {
         }
         fn() {
           let assert Ok(#(_, folio.Accepted(n))) =
-            s.settle(
+            s.settle_for(
               fn() { folio.submit(store, pair.0, 2, app.credit, #(key(w), 1)) },
-              60,
+              30_000,
             )
           case pair.1 {
             Ok(#(_, folio.Accepted(m))) ->
