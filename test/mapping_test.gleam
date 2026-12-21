@@ -1,22 +1,37 @@
-import folio
 import folio/codec
 import folio/columns
+import folio/context
 import folio/data
 import folio/error
 import folio/mapping
-import gleam/option
+import folio/runtime
+import folio/storage
+import folio/workflow
+import gleam/option.{Some}
 
 type Draft {
   Editing(List(String))
   Locked(List(String))
 }
 
-// No Codec(Draft) and no database tables. Even the timer runs through the
-// normal delivery path. Branching from an older snapshot keeps it editable.
-pub fn native_timer_test() -> Nil {
-  let ctx = folio.rootless("editor")
+fn draft_codec() -> codec.Codec(Draft) {
+  let editing = codec.variant("editing", codec.list(codec.text), Editing)
+  let locked = codec.variant("locked", codec.list(codec.text), Locked)
+  codec.variants([codec.case_of(editing), codec.case_of(locked)], fn(draft) {
+    case draft {
+      Editing(lines) -> codec.tag(editing, lines)
+      Locked(lines) -> codec.tag(locked, lines)
+    }
+  })
+}
+
+// One draft as a single document. The timer runs through the normal
+// delivery path, and branching from an older snapshot keeps it editable.
+pub fn document_timer_test() -> Nil {
+  let ctx = context.new("editor")
+  let drafts = storage.table(ctx, "drafts", codec.unit, draft_codec())
   let edit =
-    folio.apart(
+    workflow.apart(
       ctx,
       "edit",
       codec.unit,
@@ -25,69 +40,81 @@ pub fn native_timer_test() -> Nil {
       codec.integer,
       codec.text,
     )
-  let rule =
-    folio.rule(
-      fn(draft, _, text, _) {
-        case draft, text {
-          Locked(_), _ -> folio.Refuse("locked")
-          Editing(lines), "" -> folio.Accept(0, Locked(lines))
-          Editing(lines), _ -> folio.Accept(1, Editing([text, ..lines]))
-        }
-      },
-      fn(_, next) { next },
-      fn(next, _, now) {
-        case next {
-          Locked(_) -> []
-          Editing(_) -> [folio.arm("lock", now + 5, edit, "")]
-        }
-      },
+  let assert Ok(definition) =
+    ctx
+    |> context.storage([storage.define(drafts)])
+    |> context.workflow(
+      workflow.define(
+        edit,
+        mapping.document(
+          drafts,
+          key: fn(_) { Nil },
+          initial: Editing([]),
+          project: fn(draft, _) { #(draft, Nil) },
+          save: fn(_, _, next, _) { next },
+        ),
+        decide: fn(draft, _, text, _) {
+          case draft, text {
+            Locked(_), _ -> workflow.Refuse("locked")
+            Editing(lines), "" -> workflow.Accept(0, Locked(lines))
+            Editing(lines), _ -> workflow.Accept(1, Editing([text, ..lines]))
+          }
+        },
+        evolve: fn(_, next) { next },
+        react: fn(next, _, now) {
+          case next {
+            Locked(_) -> []
+            Editing(_) -> [workflow.arm("lock", now + 5, edit, "")]
+          }
+        },
+      ),
     )
-  let assert Ok(start) =
-    folio.native(ctx, Editing([]), [
-      folio.projected(edit, rule, mapping.whole()),
-    ])
-  let assert Ok(start) = folio.set_time(start, 1)
-  let assert Ok(#(s, folio.Accepted(1))) =
-    folio.submit(start, "one", edit, "first")
-  let assert Ok([]) = folio.ready(s, 10)
-  let assert Ok(at_six) = folio.set_time(s, 6)
-  let assert Ok([ticket]) = folio.ready(at_six, 10)
-  let assert Ok(#(done, _)) = folio.deliver(at_six, ticket)
-  let assert Ok(done) = folio.set_time(done, 7)
-  let assert Ok(#(done, _)) = folio.deliver(done, ticket)
-  let assert Ok(done) = folio.set_time(done, 100)
-  let assert Ok([]) = folio.ready(done, 10)
-  let assert Ok(#(done, folio.Refused("locked"))) =
-    folio.submit(done, "two", edit, "second")
-  let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(s, "two", edit, "second")
-  let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(done, "one", edit, "first")
-  let assert Ok(folio.Reproduced) = folio.replay_delivery(done, ticket)
-  let assert Ok(folio.Reproduced) = folio.replay(done, "one")
-  let assert Ok(folio.Reproduced) = folio.replay(done, "two")
+    |> context.build
+  let assert Ok(start) = runtime.at(runtime.memory(definition), 1)
+  let assert Ok(#(s, runtime.Accepted(1))) =
+    runtime.submit(start, "one", edit, "first")
+  let assert Ok([]) = runtime.ready(s, 10)
+  let assert Ok(at_six) = runtime.at(s, 6)
+  let assert Ok([ticket]) = runtime.ready(at_six, 10)
+  let assert Ok(#(done, _)) = runtime.deliver(at_six, ticket)
+  let assert Ok(done) = runtime.at(done, 7)
+  let assert Ok(#(done, _)) = runtime.deliver(done, ticket)
+  let assert Ok(done) = runtime.at(done, 100)
+  let assert Ok([]) = runtime.ready(done, 10)
+  let assert Ok(#(done, runtime.Refused("locked"))) =
+    runtime.submit(done, "two", edit, "second")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(s, "two", edit, "second")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(done, "one", edit, "first")
+  let assert Ok(Some(Locked(["first"]))) =
+    runtime.inspect(done, data.reader(drafts)(Nil))
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(done, ticket)
+  let assert Ok(runtime.Reproduced) = runtime.replay(done, "one")
+  let assert Ok(runtime.Reproduced) = runtime.replay(done, "two")
   Nil
 }
 
 pub fn named_schema_test() -> Nil {
-  let ctx = folio.rootless("schema_test")
-  let space = folio.space(ctx)
-  let bad = data.records(space, "items", "id", columns.boolean("id"))
-  let assert Error(folio.Duplicate("id")) =
-    folio.build(ctx, [data.define(bad)], [])
-  let bad = data.records(space, "items", "id", columns.text("bad name"))
-  let assert Error(folio.InvalidName("bad name")) =
-    folio.build(ctx, [data.define(bad)], [])
-  let wrong = data.table(space, "parent", codec.text, codec.integer)
+  let ctx = context.new("schema_test")
+  let bad = storage.records(ctx, "items", "id", columns.boolean("id"))
+  let assert Error(context.Duplicate("id")) =
+    ctx |> context.storage([storage.define(bad)]) |> context.build
+  let bad = storage.records(ctx, "items", "id", columns.text("bad name"))
+  let assert Error(context.InvalidName("bad name")) =
+    ctx |> context.storage([storage.define(bad)]) |> context.build
+  let wrong = storage.table(ctx, "parent", codec.text, codec.integer)
   let child =
-    data.children(space, "items", "parent", wrong, "id", columns.text("title"))
-  let assert Error(folio.InvalidParent("items")) =
-    folio.build(ctx, [data.define(wrong), data.grouped(child)], [])
+    storage.children(ctx, "items", "parent", wrong, "id", columns.text("title"))
+  let assert Error(context.InvalidParent("items")) =
+    ctx
+    |> context.storage([storage.define(wrong), storage.grouped(child)])
+    |> context.build
   // A child cannot hang off another child group: name the table.
-  let parent = data.records(space, "accounts", "id", columns.text("name"))
+  let parent = storage.records(ctx, "accounts", "id", columns.text("name"))
   let invoices =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "invoices",
       "account",
       parent,
@@ -95,48 +122,58 @@ pub fn named_schema_test() -> Nil {
       columns.integer("n"),
     )
   let payments =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "payments",
       "invoice",
       data.within(invoices, "acme"),
       "id",
       columns.integer("amount"),
     )
-  let assert Error(folio.InvalidParent("payments")) =
-    folio.build(
-      ctx,
-      [data.define(parent), data.grouped(invoices), data.grouped(payments)],
-      [],
-    )
+  let assert Error(context.InvalidParent("payments")) =
+    ctx
+    |> context.storage([
+      storage.define(parent),
+      storage.grouped(invoices),
+      storage.grouped(payments),
+    ])
+    |> context.build
   Nil
 }
 
 pub fn invalid_column_values_test() -> Nil {
-  let ctx = folio.rooted("numbers", codec.unit)
-  let values =
-    data.records(folio.space(ctx), "amounts", "id", columns.integer("n"))
+  let ctx = context.rooted("numbers", codec.unit)
+  let values = storage.records(ctx, "amounts", "id", columns.integer("n"))
   let ep =
-    folio.at(ctx, "set", fn(_) { Nil }, codec.integer, codec.unit, codec.unit)
-  let m =
-    folio.single(
-      ep,
-      fn(_) { data.get(values, "x") },
-      0,
-      folio.rule(
-        fn(_, _, n, _) { folio.Accept(Nil, n) },
-        fn(_, n) { n },
-        fn(_, _, _) { [] },
+    workflow.at(
+      ctx,
+      "set",
+      fn(_) { Nil },
+      codec.integer,
+      codec.unit,
+      codec.unit,
+    )
+  let assert Ok(p) =
+    ctx
+    |> context.storage([storage.define(values)])
+    |> context.workflow(
+      workflow.define(
+        ep,
+        storage.value(values, fn(_) { "x" }, 0),
+        decide: fn(_, _, n, _) { workflow.Accept(Nil, n) },
+        evolve: fn(_, n) { n },
+        react: fn(_, _, _) { [] },
       ),
     )
-  let assert Ok(p) = folio.build(ctx, [data.define(values)], [m])
-  let s = folio.memory(p)
+    |> context.build
+  let s = runtime.memory(p)
   let assert Error(error.Invalid("amounts")) =
-    folio.submit(s, "id", ep, 9_223_372_036_854_775_808)
-  let assert Ok(option.None) = folio.audit(s, "id")
-  let assert Ok(#(s, _)) = folio.submit(s, "id", ep, -9_223_372_036_854_775_808)
+    runtime.submit(s, "id", ep, 9_223_372_036_854_775_808)
+  let assert Ok(option.None) = runtime.audit(s, "id")
+  let assert Ok(#(s, _)) =
+    runtime.submit(s, "id", ep, -9_223_372_036_854_775_808)
   let assert Ok([#("x", -9_223_372_036_854_775_808)]) =
-    folio.inspect(s, data.all(values))
+    runtime.inspect(s, data.all(values))
   Nil
 }
 
@@ -160,12 +197,11 @@ pub fn enum_codec_test() -> Nil {
 }
 
 pub fn enum_column_test() -> Nil {
-  let ctx = folio.rooted("enums", codec.text)
-  let space = folio.space(ctx)
+  let ctx = context.rooted("enums", codec.text)
   let fields = columns.enum("status", [#("open", Open), #("paid", Paid)])
-  let invoices = data.records(space, "invoices", "id", fields)
+  let invoices = storage.records(ctx, "invoices", "id", fields)
   let ep =
-    folio.at(
+    workflow.at(
       ctx,
       "set",
       fn(id: #(String, Status)) { id.0 },
@@ -176,25 +212,31 @@ pub fn enum_column_test() -> Nil {
       codec.unit,
       codec.unit,
     )
-  let m =
-    folio.machine(
-      ep,
-      fn(cmd: #(String, Status)) { data.get(invoices, cmd.0) },
-      fn(cell) { #(cell, Nil) },
-      folio.rule(
-        fn(_, _, cmd: #(String, Status), _) { folio.Accept(Nil, cmd.1) },
-        fn(cell, _) { cell },
-        fn(_, _, _) { [] },
+  let assert Ok(program) =
+    ctx
+    |> context.storage([storage.define(invoices)])
+    |> context.workflow(
+      workflow.define(
+        ep,
+        mapping.rows(
+          load: fn(cmd: #(String, Status)) { data.get(invoices, cmd.0) },
+          project: fn(cell) { #(cell, Nil) },
+          save: fn(cell, _, status) { [data.put(cell, status)] },
+        ),
+        decide: fn(_, _, cmd: #(String, Status), _) {
+          workflow.Accept(Nil, cmd.1)
+        },
+        evolve: fn(cell, _) { cell },
+        react: fn(_, _, _) { [] },
       ),
-      fn(cell, _, status) { [data.put(cell, status)] },
     )
-  let assert Ok(program) = folio.build(ctx, [data.define(invoices)], [m])
-  let store = folio.memory(program)
-  let assert Ok(#(store, folio.Accepted(Nil))) =
-    folio.submit(store, "a", ep, #("x", Paid))
-  let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
+    |> context.build
+  let store = runtime.memory(program)
+  let assert Ok(#(store, runtime.Accepted(Nil))) =
+    runtime.submit(store, "a", ep, #("x", Paid))
+  let assert Ok([#("x", Paid)]) = runtime.inspect(store, data.all(invoices))
   // The column does not list Void, so the turn fails before it commits.
-  let assert Error(_) = folio.submit(store, "b", ep, #("x", Void))
-  let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
+  let assert Error(_) = runtime.submit(store, "b", ep, #("x", Void))
+  let assert Ok([#("x", Paid)]) = runtime.inspect(store, data.all(invoices))
   Nil
 }

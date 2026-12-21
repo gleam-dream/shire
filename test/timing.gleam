@@ -2,7 +2,6 @@
 //// own clock in Unix milliseconds, so work armed after a turn becomes due in
 //// real time: poll for it briefly, bounded by a deadline, never a long sleep.
 
-import folio
 import folio/error.{type Fault}
 import folio/runtime
 import gleam/erlang/process
@@ -20,7 +19,7 @@ pub fn ready(
   store: runtime.Store(m),
   count: Int,
   limit: Int,
-) -> List(folio.Ticket) {
+) -> List(runtime.Ticket) {
   poll(store, count, limit, micros() + 5_000_000)
 }
 
@@ -29,7 +28,7 @@ fn poll(
   count: Int,
   limit: Int,
   deadline: Int,
-) -> List(folio.Ticket) {
+) -> List(runtime.Ticket) {
   let assert Ok(tickets) = runtime.ready(store, limit)
   case list.length(tickets) >= count, micros() > deadline {
     True, _ -> tickets
@@ -45,8 +44,8 @@ fn poll(
 /// effect's due time in the trace counts from the turn. This compares a
 /// PostgreSQL turn, stamped by the database, with the same turn in memory.
 pub fn untimed(
-  audit: Result(Option(folio.Audit), Fault),
-) -> Result(Option(folio.Audit), Fault) {
+  audit: Result(Option(runtime.Audit), Fault),
+) -> Result(Option(runtime.Audit), Fault) {
   use found <- result.map(audit)
   use a <- option.map(found)
   let trace = case string.split(a.trace, "\"due\":") {
@@ -64,5 +63,5 @@ pub fn untimed(
       })
     [] -> a.trace
   }
-  folio.Audit(..a, time: 0, trace: trace)
+  runtime.Audit(..a, time: 0, trace: trace)
 }

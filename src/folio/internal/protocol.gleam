@@ -126,11 +126,11 @@ pub type Session {
   )
 }
 
-pub type Attempt(extra) {
+pub type Attempt {
   Replay(Saved)
   /// `check` is None when the turn writes no guarded row: the backend then
   /// runs no invariant read and needs no savepoint for one.
-  Commit(entry: Entry, check: Option(Check), extra: extra)
+  Commit(entry: Entry, check: Option(Check))
 }
 
 /// The invariants a turn's writes can break, evaluated by the backend after
@@ -151,8 +151,8 @@ pub type Schema {
   )
 }
 
-pub type Run(extra) =
-  fn(Session) -> Result(Attempt(extra), Fault)
+pub type Run =
+  fn(Session) -> Result(Attempt, Fault)
 
 pub fn valid(s: String) -> Bool {
   !string.contains(s, "\u{0000}")

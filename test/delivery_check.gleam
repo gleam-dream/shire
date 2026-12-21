@@ -4,7 +4,6 @@
 //// `Processed` event carries the outcome it recorded.
 
 import alarm.{type Alarm}
-import folio
 import folio/runtime
 import gleam/erlang/process
 import gleam/io
@@ -21,11 +20,11 @@ import timing
 fn scenario(
   s: runtime.Store(m),
   app: Alarm,
-  due: fn(runtime.Store(m)) -> #(runtime.Store(m), List(folio.Ticket)),
-) -> #(runtime.Store(m), List(#(String, folio.Delivered))) {
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  due: fn(runtime.Store(m)) -> #(runtime.Store(m), List(runtime.Ticket)),
+) -> #(runtime.Store(m), List(#(String, runtime.Recorded))) {
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "loud", app.set, "loud")
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "quiet", app.set, "quiet")
   let #(s, tickets) = due(s)
   let assert [_, _] = tickets
@@ -34,7 +33,7 @@ fn scenario(
     // The receipt answers a redelivery, even once the facts have changed.
     let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
     let assert True = again == delivered
-    #(s, [#(folio.work_id(ticket), delivered), ..acc.1])
+    #(s, [#(runtime.work_id(ticket), delivered), ..acc.1])
   })
 }
 
@@ -68,13 +67,14 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
     })
   let outcomes = list.map(on_pg, fn(pair) { { pair.1 }.outcome })
   let assert True =
-    list.sort(outcomes, by) == [folio.Accepted("1"), folio.Refused(alarm.muted)]
+    list.sort(outcomes, by)
+    == [runtime.Accepted("1"), runtime.Refused(alarm.muted)]
   list.each(on_pg, fn(pair) {
     let #(id, delivered) = pair
     let assert Ok(theirs) = list.key_find(in_memory, id)
     let assert True = theirs == delivered
     let assert Ok(Some(audit)) = runtime.audit_delivery(db, id)
-    let assert True = audit.outcome == delivered.outcome
+    let assert True = audit.recorded == delivered
     // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =
       timing.untimed(runtime.audit_delivery(db, id))
@@ -85,9 +85,9 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   )
 
   // The supervised worker reports each outcome it recorded.
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "loud-later", app.set, "loud-later")
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "quiet-later", app.set, "quiet-later")
   let events = process.new_subject()
   let assert Ok(tree) =
@@ -102,25 +102,25 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       list.map(seen, fn(event) {
         let assert runtime.Processed(id, "ring", _, outcome) = event
         let assert Ok(Some(audit)) = runtime.audit_delivery(db, id)
-        let assert True = audit.outcome == outcome
+        let assert True = audit.recorded.outcome == outcome
         outcome
       }),
       by,
     )
-    == [folio.Accepted("1"), folio.Refused(alarm.muted)]
+    == [runtime.Accepted("1"), runtime.Refused(alarm.muted)]
   io.println(
     "postgres: the worker's Processed events carried the accepted and refused outcomes",
   )
 }
 
 fn by(
-  a: folio.Outcome(String, String),
-  b: folio.Outcome(String, String),
+  a: runtime.Outcome(String, String),
+  b: runtime.Outcome(String, String),
 ) -> order.Order {
   case a, b {
-    folio.Accepted(_), folio.Accepted(_) -> order.Eq
-    folio.Accepted(_), _ -> order.Lt
-    _, folio.Accepted(_) -> order.Gt
+    runtime.Accepted(_), runtime.Accepted(_) -> order.Eq
+    runtime.Accepted(_), _ -> order.Lt
+    _, runtime.Accepted(_) -> order.Gt
     _, _ -> order.Eq
   }
 }

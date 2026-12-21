@@ -3,7 +3,6 @@
 //// group with write authority and write back only what changed. Used by
 //// the memory tests and by `postgres_check`.
 
-import folio
 import folio/codec
 import folio/columns
 import folio/context
@@ -45,11 +44,11 @@ fn apply(
   })
 }
 
-fn decide(rows, changes) -> folio.Decision(_, Int, String) {
+fn decide(rows, changes) -> workflow.Decision(Int, _, String) {
   let after = apply(rows, changes)
   case list.length(after) > capacity {
-    True -> folio.Refuse("full")
-    False -> folio.Accept(list.length(after), changes)
+    True -> workflow.Refuse("full")
+    False -> workflow.Accept(list.length(after), changes)
   }
 }
 
@@ -75,7 +74,7 @@ fn save(
   [data.put(order, capacity), ..list.append(data.upsert(lines, set), deleted)]
 }
 
-pub fn new(name: String) -> Result(Lines, folio.Problem) {
+pub fn new(name: String) -> Result(Lines, context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let orders =
     storage.records(ctx, "orders", "order_id", columns.integer("cap"))
@@ -162,7 +161,7 @@ pub fn new(name: String) -> Result(Lines, folio.Problem) {
 /// delete one and leave one untouched, then the refusals no store may
 /// commit. Returns the store after the last committed turn.
 pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
-  let assert Ok(#(s, folio.Accepted(3))) =
+  let assert Ok(#(s, runtime.Accepted(3))) =
     runtime.submit(
       s,
       "create",
@@ -173,7 +172,7 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
         #("c", Some(3)),
       ]),
     )
-  let assert Ok(#(s, folio.Accepted(3))) =
+  let assert Ok(#(s, runtime.Accepted(3))) =
     runtime.submit(
       s,
       "change",
@@ -187,7 +186,7 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
     )
   let assert Ok([#("a", 1), #("b", 5), #("d", 4)]) =
     runtime.inspect(s, data.all(data.within(app.lines, "o")))
-  let assert Ok(#(s, folio.Refused("full"))) =
+  let assert Ok(#(s, runtime.Refused("full"))) =
     runtime.submit(s, "over", app.add, #("o", "e"))
   // A key written twice is refused, even when one write repeats the
   // loaded value or deletes the row.
@@ -205,7 +204,7 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
     twice([#("d", None), #("x\u{0000}", Some(1))])
   let assert Error(error.Invalid("lines")) =
     twice([#("d", None), #(string.repeat("k", 513), Some(1))])
-  let assert Ok(option.None) = folio.audit(s, "twice")
+  let assert Ok(option.None) = runtime.audit(s, "twice")
   s
 }
 

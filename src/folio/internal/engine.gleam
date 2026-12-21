@@ -1,14 +1,17 @@
-//// Compose typed endpoints and pure rules into one transactional context.
+//// The engine behind the public modules: declarations, the sealed
+//// definition, both stores and the turn. It imports no public module that
+//// wraps it, so `context`, `workflow`, `storage`, `data` and `runtime` can
+//// define the types callers construct and match, and translate to and from
+//// the engine's own.
 
 import folio/codec.{type Codec}
-import folio/data
 import folio/error.{type Fault}
 import folio/internal/ledger
 import folio/internal/memory as mem
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
+import folio/internal/rows
 import folio/internal/sql
-import folio/mapping
 import gleam/dict
 import gleam/erlang/process
 import gleam/erlang/reference.{type Reference}
@@ -18,90 +21,64 @@ import gleam/result
 import gleam/string
 import pog
 
-pub opaque type Context(root) {
-  Context(name: String, space: data.Space, root: root)
-}
+/// A store held in memory.
+pub type Memory
+
+/// A store backed by PostgreSQL.
+pub type Postgres
 
 pub opaque type Root(k) {
   Root(codec: Codec(k))
 }
 
-pub opaque type Independent {
-  Independent
+pub opaque type Rootless {
+  Rootless
 }
 
-pub fn rooted(name: String, key: Codec(k)) -> Context(Root(k)) {
-  Context(name, data.new_space(), Root(key))
-}
-
-pub fn rootless(name: String) -> Context(Independent) {
-  Context(name, data.new_space(), Independent)
-}
-
-pub fn space(ctx: Context(a)) -> data.Space {
-  ctx.space
-}
-
-pub type Decision(change, answer, reason) {
-  Accept(answer, change)
-  Owe(change)
-  Refuse(reason)
-}
-
-pub type Outcome(answer, reason) {
-  Accepted(answer)
-  Owed
-  Refused(reason)
-  ReferenceViolation(table: String)
-  /// A context invariant failed on the turn's post-write image. Like a
-  /// broken reference, the domain edits and effects were discarded, the
-  /// incoming work was consumed and the receipt records the name.
-  InvariantViolation(invariant: String)
-}
-
-pub opaque type Rule(c, s, f, d, a, r) {
-  Rule(
-    decide: fn(s, f, c, Int) -> Decision(d, a, r),
-    evolve: fn(s, d) -> s,
-    react: fn(s, d, Int) -> List(Effect),
+pub opaque type Builder(root) {
+  Builder(
+    name: String,
+    space: rows.Space,
+    root: root,
+    tables: List(rows.Definition),
+    members: List(Member),
+    invariants: List(Invariant),
   )
 }
 
-pub fn rule(
-  decide decide: fn(s, f, c, Int) -> Decision(d, a, r),
-  evolve evolve: fn(s, d) -> s,
-  react react: fn(s, d, Int) -> List(Effect),
-) -> Rule(c, s, f, d, a, r) {
-  Rule(decide, evolve, react)
+pub fn new(name: String) -> Builder(Rootless) {
+  Builder(name, rows.new_space(), Rootless, [], [], [])
 }
 
-pub type Evaluation(s, d, a, r) {
-  Applied(outcome: Outcome(a, r), next: s, change: d, effects: List(Effect))
-  Denied(r)
+pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k)) {
+  Builder(name, rows.new_space(), Root(key), [], [], [])
 }
 
-/// A plain call, independent of storage and scheduling.
-pub fn evaluate(
-  rule: Rule(c, s, f, d, a, r),
-  state: s,
-  facts: f,
-  command: c,
-  now: Int,
-) -> Evaluation(s, d, a, r) {
-  let apply = fn(answer, delta) {
-    let next = rule.evolve(state, delta)
-    Applied(answer, next, delta, rule.react(next, delta, now))
-  }
-  case rule.decide(state, facts, command, now) {
-    Accept(a, d) -> apply(Accepted(a), d)
-    Owe(d) -> apply(Owed, d)
-    Refuse(r) -> Denied(r)
-  }
+pub fn space(builder: Builder(r)) -> rows.Space {
+  builder.space
+}
+
+pub fn tables(
+  builder: Builder(r),
+  tables: List(rows.Definition),
+) -> Builder(r) {
+  Builder(..builder, tables: list.append(builder.tables, tables))
+}
+
+pub fn register(builder: Builder(r), member: Member) -> Builder(r) {
+  Builder(..builder, members: [member, ..builder.members])
+}
+
+/// What a decision chose, in the engine's own terms.
+pub type Choice(answer, change, refusal) {
+  Chose(answer, change)
+  Deferred(change)
+  Declined(refusal)
 }
 
 type Identity {
   Identity(
-    space: data.Space,
+    space: rows.Space,
     name: String,
     token: Reference,
     shape: String,
@@ -119,8 +96,16 @@ pub opaque type Endpoint(c, a, r) {
   )
 }
 
+pub fn answer_codec(ep: Endpoint(c, a, r)) -> Codec(a) {
+  ep.answer
+}
+
+pub fn refusal_codec(ep: Endpoint(c, a, r)) -> Codec(r) {
+  ep.reason
+}
+
 fn endpoint(
-  ctx: Context(root),
+  builder: Builder(root),
   name: String,
   shape: String,
   key: fn(c) -> Result(String, Nil),
@@ -134,7 +119,7 @@ fn endpoint(
       codec.pack(command.format, codec.pack(answer.format, reason.format)),
     )
   Endpoint(
-    Identity(ctx.space, name, reference.new(), signature, False),
+    Identity(builder.space, name, reference.new(), signature, False),
     command,
     answer,
     reason,
@@ -143,18 +128,19 @@ fn endpoint(
 }
 
 pub fn at(
-  ctx: Context(Root(k)),
+  builder: Builder(Root(k)),
   name: String,
   key: fn(c) -> k,
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
 ) -> Endpoint(c, a, r) {
+  let root = builder.root.codec
   endpoint(
-    ctx,
+    builder,
     name,
-    "at." <> ctx.root.codec.format,
-    fn(c) { codec.verified(ctx.root.codec, key(c)) },
+    "at." <> root.format,
+    fn(c) { codec.verified(root, key(c)) },
     command,
     answer,
     reason,
@@ -162,7 +148,7 @@ pub fn at(
 }
 
 pub fn under(
-  ctx: Context(Root(k)),
+  builder: Builder(Root(k)),
   name: String,
   part: Codec(i),
   key: fn(c) -> #(k, i),
@@ -170,9 +156,9 @@ pub fn under(
   answer: Codec(a),
   reason: Codec(r),
 ) -> Endpoint(c, a, r) {
-  let compound = codec.pair(ctx.root.codec, part)
+  let compound = codec.pair(builder.root.codec, part)
   endpoint(
-    ctx,
+    builder,
     name,
     "under." <> compound.format,
     fn(c) { codec.verified(compound, key(c)) },
@@ -183,7 +169,7 @@ pub fn under(
 }
 
 pub fn apart(
-  ctx: Context(root),
+  builder: Builder(root),
   name: String,
   identity: Codec(k),
   key: fn(c) -> k,
@@ -192,7 +178,7 @@ pub fn apart(
   reason: Codec(r),
 ) -> Endpoint(c, a, r) {
   endpoint(
-    ctx,
+    builder,
     name,
     "apart." <> identity.format,
     fn(c) { codec.verified(identity, key(c)) },
@@ -242,8 +228,7 @@ pub opaque type Member {
   Member(
     id: Identity,
     owner: fn(String) -> Result(String, Fault),
-    prepare: fn(p.Source, Input, List(Identity)) ->
-      Result(#(p.Batch, Continuation), Fault),
+    prepare: fn(p.Source, Input, List(Identity)) -> Result(p.Batch, Fault),
   )
 }
 
@@ -251,7 +236,8 @@ fn checked(c: Codec(t), value: t) -> Result(String, Fault) {
   result.replace_error(codec.verified(c, value), error.Invalid(c.format))
 }
 
-fn decode(c: Codec(t), body: String) -> Result(t, Fault) {
+/// Decode stored text, requiring the codec to write it back byte for byte.
+pub fn decode(c: Codec(t), body: String) -> Result(t, Fault) {
   use value <- result.try(result.replace_error(
     c.decode(body),
     error.Corrupt(c.format),
@@ -333,184 +319,84 @@ fn compile_effects(
   list.reverse(actions)
 }
 
-/// Convenience for a load returning state and facts directly.
-pub fn member(
+/// Bind pure decide, evolve and react functions to a storage mapping. Only
+/// the mapping knows the row types. A refusal cannot invoke its save
+/// continuation.
+pub fn define(
   ep: Endpoint(c, a, r),
-  load load: fn(c) -> data.Read(#(s, f)),
-  rule rule: Rule(c, s, f, d, a, r),
-  persist persist: fn(f, s, d) -> List(data.Write),
-) -> Member {
-  machine(ep, load, fn(pair) { pair }, rule, fn(pair, s, d) {
-    persist(pair.1, s, d)
-  })
-}
-
-/// Keep storage capabilities out of the pure core. Only the projection and
-/// persistence functions see the loaded cells. Each machine can have its own
-/// command, state, facts, change, answer and refusal types.
-pub fn machine(
-  ep: Endpoint(c, a, r),
-  load load: fn(c) -> data.Read(bundle),
-  project project: fn(bundle) -> #(s, f),
-  rule rule: Rule(c, s, f, d, a, r),
-  persist persist: fn(bundle, s, d) -> List(data.Write),
-) -> Member {
-  mapped(ep, rule, mapping.rows(load, project, persist))
-}
-
-// The storage-specific output is still typed when saving a proposal.
-// A refusal cannot invoke its continuation.
-fn plan(
-  ep: Endpoint(c, a, r),
-  rule: Rule(c, s, f, d, a, r),
-  projection: mapping.Mapping(m, c, s, f, d, out),
-  model: m,
-  source: p.Source,
-  input: Input,
-  known: List(Identity),
-) -> Result(#(p.Batch, Option(out)), Fault) {
-  use command <- result.try(decode(ep.command, input.body))
-  use #(loaded, log) <- result.try(data.run(
-    mapping.load(projection, model, command),
-    source,
-  ))
-  case evaluate(rule, loaded.state, loaded.facts, command, input.now) {
-    Denied(reason) -> {
-      use body <- result.map(checked(ep.reason, reason))
-      #(p.Batch(p.No(body), log, [], [], []), None)
-    }
-    Applied(answer, next, change, effects) -> {
-      use reply <- result.try(case answer {
-        Accepted(a) -> result.map(checked(ep.answer, a), p.Yes)
-        Owed -> Ok(p.Later)
-        _ -> Error(error.Invalid("decision"))
-      })
-      use actions <- result.map(compile_effects(input, effects, known))
-      #(p.Batch(reply, log, [], actions, []), Some(loaded.save(next, change)))
-    }
-  }
-}
-
-type Continuation {
-  Relational
-  Rebind(next: fn() -> List(Member), verify: fn() -> Result(Bool, Fault))
-}
-
-/// Bind a rule to a storage mapping. Only the mapping knows the row types.
-pub fn mapped(
-  ep: Endpoint(c, a, r),
-  rule: Rule(c, s, f, d, a, r),
-  rows: mapping.Rows(c, s, f, d),
+  mapping: rows.Mapping(c, s, f, d),
+  decide: fn(s, f, c, Int) -> Choice(a, d, r),
+  evolve: fn(s, d) -> s,
+  react: fn(s, d, Int) -> List(Effect),
 ) -> Member {
   Member(ep.id, owner(ep, _), fn(source, input, known) {
-    use #(batch, edits) <- result.try(plan(
-      ep,
-      rule,
-      rows,
-      Nil,
+    use command <- result.try(decode(ep.command, input.body))
+    use #(loaded, log) <- result.try(rows.run(
+      rows.load(mapping, command),
       source,
-      input,
-      known,
     ))
-    use writes <- result.map(data.check(
-      option.unwrap(edits, []),
-      source.attempt,
-    ))
-    #(p.Batch(..batch, writes: writes), Relational)
+    let apply = fn(answer, change) {
+      use reply <- result.try(case answer {
+        Some(a) -> result.map(checked(ep.answer, a), p.Yes)
+        None -> Ok(p.Later)
+      })
+      let next = evolve(loaded.state, change)
+      let effects = react(next, change, input.now)
+      use actions <- result.try(compile_effects(input, effects, known))
+      use writes <- result.map(rows.check(
+        loaded.save(next, change),
+        source.attempt,
+      ))
+      p.Batch(reply, log, writes, actions, [])
+    }
+    case decide(loaded.state, loaded.facts, command, input.now) {
+      Declined(reason) -> {
+        use body <- result.map(checked(ep.reason, reason))
+        p.Batch(p.No(body), log, [], [], [])
+      }
+      Chose(answer, change) -> apply(Some(answer), change)
+      Deferred(change) -> apply(None, change)
+    }
   })
 }
 
-pub opaque type Projection(model) {
-  Projection(
-    id: Identity,
-    owner: fn(String) -> Result(String, Fault),
-    run: fn(model, p.Source, Input, List(Identity)) ->
-      Result(#(p.Batch, Option(model)), Fault),
-  )
-}
-
-/// Bind the same rule to a native projection. All projections in a
-/// context must agree on model, but each can have different state.
-pub fn projected(
-  ep: Endpoint(c, a, r),
-  rule: Rule(c, s, f, d, a, r),
-  view: mapping.Native(model, c, s, f, d),
-) -> Projection(model) {
-  Projection(ep.id, owner(ep, _), fn(model, source, input, known) {
-    plan(ep, rule, view, model, source, input, known)
-  })
-}
-
-fn bind_model(model: m, views: List(Projection(m))) -> List(Member) {
-  list.map(views, fn(view) {
-    Member(view.id, view.owner, fn(source, input, known) {
-      // Native mappings only use yield. Do not retain the session (and
-      // all its journal history) inside the replay closure.
-      let local =
-        p.Source(source.attempt, [], fn(_) { Error(error.Mismatch("native")) })
-      let run = fn() { view.run(model, local, input, known) }
-      use pair <- result.map(run())
-      let #(batch, next) = pair
-      let verify = fn() { result.map(run(), fn(again) { again == pair }) }
-      #(
-        batch,
-        Rebind(fn() { bind_model(option.unwrap(next, model), views) }, verify),
-      )
-    })
-  })
-}
-
-/// An immutable simulation store over a caller-defined context ADT.
-/// The model is retained as a native value. Replay snapshots are local.
-pub fn native(
-  ctx: Context(root),
-  initial: m,
-  views: List(Projection(m)),
-) -> Result(Store(Memory), Problem) {
-  use program <- result.map(build(ctx, [], bind_model(initial, views)))
-  memory(program)
-}
-
-pub type Problem {
+/// Why `build` refused a declaration, in the engine's own terms.
+pub type Rejection {
   Duplicate(String)
   InvalidName(String)
   WrongSpace(String)
-  /// A child table whose parent is not a declared, ungrouped records table
-  /// (or, for a reference, a declared single-key table) of this context.
   InvalidParent(String)
   Empty
-  /// An invariant without guards would never be checked.
   Unguarded(invariant: String)
-  /// An invariant guards a table this context does not declare.
   UndeclaredGuard(invariant: String, table: String)
-  /// The guarded key or group is stored in another format than the root.
   GuardFormat(invariant: String, table: String)
 }
 
 /// A rule over shared rows, checked after every turn that edits a guarded
-/// row, for the root that row belongs to. Built by `context.invariant`.
+/// row, for the root that row belongs to.
 pub opaque type Invariant {
   Invariant(
     name: String,
     format: String,
-    guards: List(#(p.Relation, data.Component, String)),
-    check: fn(String) -> Result(data.Read(Bool), Nil),
+    guards: List(#(p.Relation, rows.Component, String)),
+    check: fn(String) -> Result(rows.Read(Bool), Nil),
   )
 }
 
-@internal
 pub fn invariant(
-  ctx: Context(Root(k)),
+  builder: Builder(Root(k)),
   name: String,
-  over: fn(k) -> data.Read(a),
+  over: fn(k) -> rows.Read(a),
   holds: fn(a) -> Bool,
-  guards: List(data.Guard(k)),
-) -> Invariant {
-  let root = ctx.root.codec
-  Invariant(name, root.format, list.map(guards, data.guarded), fn(encoded) {
-    use key <- result.map(result.replace_error(decode(root, encoded), Nil))
-    data.map(over(key), holds)
-  })
+  guards: List(rows.Guard(k)),
+) -> Builder(Root(k)) {
+  let root = builder.root.codec
+  let rule =
+    Invariant(name, root.format, list.map(guards, rows.guarded), fn(encoded) {
+      use key <- result.map(result.replace_error(decode(root, encoded), Nil))
+      rows.map(over(key), holds)
+    })
+  Builder(..builder, invariants: [rule, ..builder.invariants])
 }
 
 pub opaque type Program {
@@ -536,7 +422,7 @@ fn valid_name(s: String) -> Bool {
   }
 }
 
-fn names(items: List(String)) -> Result(Nil, Problem) {
+fn names(items: List(String)) -> Result(Nil, Rejection) {
   use _ <- result.map(
     list.try_fold(items, [], fn(seen, name) {
       case valid_name(name), list.contains(seen, name) {
@@ -549,18 +435,10 @@ fn names(items: List(String)) -> Result(Nil, Problem) {
   Nil
 }
 
-pub fn build(
-  ctx: Context(root),
-  tables: List(data.Definition),
-  members: List(Member),
-) -> Result(Program, Problem) {
-  assemble(ctx, tables, members, [])
-}
-
 fn guards_declared(
   relations: List(p.Relation),
   invariant: Invariant,
-) -> Result(Nil, Problem) {
+) -> Result(Nil, Rejection) {
   case invariant.guards {
     [] -> Error(Unguarded(invariant.name))
     guards ->
@@ -575,20 +453,16 @@ fn guards_declared(
   }
 }
 
-@internal
-pub fn assemble(
-  ctx: Context(root),
-  tables: List(data.Definition),
-  members: List(Member),
-  invariants: List(Invariant),
-) -> Result(Program, Problem) {
-  use _ <- result.try(names([ctx.name]))
+pub fn build(builder: Builder(root)) -> Result(Program, Rejection) {
+  let members = list.reverse(builder.members)
+  let invariants = list.reverse(builder.invariants)
+  use _ <- result.try(names([builder.name]))
   use relations <- result.try(
-    data.describe(ctx.space, tables)
+    rows.describe(builder.space, builder.tables)
     |> result.map_error(fn(rejected) {
       case rejected {
-        data.ForeignSpace(table) -> WrongSpace(table)
-        data.InvalidParent(table) -> InvalidParent(table)
+        rows.ForeignSpace(table) -> WrongSpace(table)
+        rows.InvalidParent(table) -> InvalidParent(table)
       }
     }),
   )
@@ -625,7 +499,7 @@ pub fn assemble(
   use _ <- result.try(names(list.map(members, fn(m) { m.id.name })))
   use _ <- result.try(names(list.map(invariants, fn(i) { i.name })))
   use _ <- result.try(list.try_each(invariants, guards_declared(relations, _)))
-  case members, list.find(members, fn(m) { m.id.space != ctx.space }) {
+  case members, list.find(members, fn(m) { m.id.space != builder.space }) {
     [], _ -> Error(Empty)
     _, Ok(m) -> Error(WrongSpace(m.id.name))
     _, _ -> {
@@ -634,29 +508,19 @@ pub fn assemble(
       // refusal even when modules registered in a different order.
       let ordered =
         list.sort(relations, fn(a, b) { string.compare(a.name, b.name) })
-      Ok(Program(p.Schema(ctx.name, ordered, contracts), members, invariants))
+      Ok(Program(
+        p.Schema(builder.name, ordered, contracts),
+        members,
+        invariants,
+      ))
     }
   }
 }
-
-pub type Memory
-
-pub type Postgres
 
 // A memory store carries its own clock; PostgreSQL stamps each turn.
 type Database {
   Snapshot(mem.State, clock: Int)
   Pool(pog.Connection)
-}
-
-/// Install compatible additions and return a handle. The caller owns the pool.
-pub fn postgres(
-  program: Program,
-  name: process.Name(pog.Message),
-) -> Result(Store(Postgres), Fault) {
-  let pool = pog.named_connection(name)
-  use _ <- result.map(sql.install(pool, program.schema))
-  Store(program, Pool(pool), reference.new(), dict.new(), dict.new())
 }
 
 pub opaque type Store(mode) {
@@ -665,19 +529,12 @@ pub opaque type Store(mode) {
     db: Database,
     lineage: Reference,
     sinks: dict.Dict(String, Sink),
-    checks: dict.Dict(String, fn() -> Result(Bool, Fault)),
   )
 }
 
 /// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program) -> Store(Memory) {
-  Store(
-    program,
-    Snapshot(mem.empty(), 0),
-    reference.new(),
-    dict.new(),
-    dict.new(),
-  )
+  Store(program, Snapshot(mem.empty(), 0), reference.new(), dict.new())
 }
 
 /// Set a memory store's clock. Time never runs backwards: an earlier time
@@ -711,7 +568,7 @@ pub opaque type Ticket {
   Ticket(context: String, lineage: Reference, work: p.Work)
 }
 
-pub fn due_at(ticket: Ticket) -> Int {
+pub fn due(ticket: Ticket) -> Int {
   ticket.work.due
 }
 
@@ -725,7 +582,6 @@ pub fn work_id(ticket: Ticket) -> String {
 
 /// The workflow instance a ticket is addressed to. Work whose destination
 /// or payload cannot be read gets a lane of its own.
-@internal
 pub fn instance_of(store: Store(mode), ticket: Ticket) -> String {
   let fallback = "work:" <> ticket.work.id
   case resolve(store.program, ticket.work.message.target) {
@@ -738,13 +594,24 @@ pub fn instance_of(store: Store(mode), ticket: Ticket) -> String {
 /// Return a bounded page, oldest due time first. A ticket is tied to
 /// this open store. Fetch again after reopening a persistent store.
 pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
-  page(store, limit, None)
+  case limit > 0 && limit <= 1000 {
+    False -> Error(error.Invalid("ready"))
+    True -> {
+      use rows <- result.map(case store.db {
+        Snapshot(state, clock) -> Ok(mem.due(state, clock, limit, -1, ""))
+        Pool(pool) ->
+          sql.stamped(pool, store.program.schema, fn(tx, now) {
+            pg.due(tx, machines(store.program), now, limit, -1, "")
+          })
+      })
+      list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
+    }
+  }
 }
 
 /// Pending work due at any time, oldest first: what a schedule can reach by
 /// advancing a memory store's clock, or what a test can try to deliver
 /// early. Paused PostgreSQL work is left out.
-@internal
 pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   let end = 9_223_372_036_854_775_807
   use rows <- result.map(case store.db {
@@ -762,67 +629,9 @@ pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
 }
 
-@internal
-pub fn page(
-  store: Store(mode),
-  limit: Int,
-  cursor: Option(Ticket),
-) -> Result(List(Ticket), Fault) {
-  case cursor, limit > 0 && limit <= 1000 {
-    Some(t), _ if t.lineage != store.lineage -> Error(error.Mismatch(t.context))
-    _, False -> Error(error.Invalid("ready"))
-    _, True -> {
-      let #(after, id) = case cursor {
-        None -> #(-1, "")
-        Some(t) -> #(t.work.due, t.work.id)
-      }
-      use rows <- result.map(case store.db {
-        Snapshot(state, clock) -> Ok(mem.due(state, clock, limit, after, id))
-        Pool(pool) ->
-          sql.stamped(pool, store.program.schema, fn(tx, now) {
-            pg.due(tx, machines(store.program), now, limit, after, id)
-          })
-      })
-      list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
-    }
-  }
-}
-
-pub type Delivery {
-  Handled(ticket: Ticket, delivered: Delivered)
-  Deferred(ticket: Ticket, fault: Fault)
-}
-
-pub type Page(mode) {
-  Page(store: Store(mode), results: List(Delivery), cursor: Option(Ticket))
-}
-
-/// Each item has its own commit. A failed item is reported and stays
-/// pending unless it has become obsolete. Pass the returned cursor to
-/// scan past failures, and restart at None after reaching the end.
-pub fn pump(
-  store: Store(mode),
-  limit: Int,
-  cursor: Option(Ticket),
-) -> Result(Page(mode), Fault) {
-  use tickets <- result.map(page(store, limit, cursor))
-  let #(next, replies) =
-    list.fold(tickets, #(store, []), fn(acc, w) {
-      case deliver(acc.0, w) {
-        Ok(#(s, delivered)) -> #(s, [Handled(w, delivered), ..acc.1])
-        Error(e) -> #(acc.0, [Deferred(w, e), ..acc.1])
-      }
-    })
-  let next_page = case list.length(tickets) == limit {
-    True -> option.from_result(list.last(tickets))
-    False -> None
-  }
-  Page(next, list.reverse(replies), next_page)
-}
-
-pub fn inspect(store: Store(mode), read: data.Read(a)) -> Result(a, Fault) {
+pub fn inspect(store: Store(mode), read: rows.Read(a)) -> Result(a, Fault) {
   let run = fn(lookup) {
-    use #(value, _) <- result.map(data.run(
+    use #(value, _) <- result.map(rows.run(
       read,
       p.Source(reference.new(), store.program.schema.relations, lookup),
     ))
@@ -851,7 +660,7 @@ fn attempt(
   member: Member,
   dispatch: p.Dispatch,
   session: p.Session,
-) -> Result(p.Attempt(Continuation), Fault) {
+) -> Result(p.Attempt, Fault) {
   use previous <- result.try(session.receipt(dispatch.id))
   case previous {
     Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
@@ -866,7 +675,7 @@ fn attempt(
         p.Source(reference.new(), program.schema.relations, session.lookup)
       let input =
         Input(dispatch.id, dispatch.owner, session.now, dispatch.command.body)
-      use #(batch, continuation) <- result.try(member.prepare(
+      use batch <- result.try(member.prepare(
         source,
         input,
         list.map(program.members, fn(m) { m.id }),
@@ -881,7 +690,6 @@ fn attempt(
           batch,
         ),
         check,
-        continuation,
       )
     }
   }
@@ -900,9 +708,9 @@ fn guard(
         list.filter_map(writes, fn(edit) {
           list.find_map(invariant.guards, fn(guard) {
             case guard {
-              #(relation, data.ByKey, _) if relation.name == edit.row.table ->
+              #(relation, rows.ByKey, _) if relation.name == edit.row.table ->
                 Ok(#(edit.row.item, relation.name))
-              #(relation, data.ByGroup, _) if relation.name == edit.row.table ->
+              #(relation, rows.ByGroup, _) if relation.name == edit.row.table ->
                 Ok(#(edit.row.group, relation.name))
               _ -> Error(Nil)
             }
@@ -935,7 +743,7 @@ fn guard(
 
 // Declaration order, then root order. The first failure ends the check.
 fn verdict(
-  checks: List(#(String, String, data.Read(Bool))),
+  checks: List(#(String, String, rows.Read(Bool))),
   relations: List(p.Relation),
   lookup: fn(p.Query) -> Result(p.Rows, Fault),
 ) -> Result(p.Verdict, Fault) {
@@ -945,7 +753,7 @@ fn verdict(
     case acc.breach {
       Some(_) -> Ok(acc)
       None -> {
-        use #(holds, observed) <- result.map(data.run(read, source))
+        use #(holds, observed) <- result.map(rows.run(read, source))
         let breach = case holds {
           True -> None
           False -> Some(name)
@@ -972,91 +780,46 @@ fn execute(
       #(store, e)
     }
     Snapshot(state, clock) -> {
-      use #(state, entry, continuation) <- result.map(mem.transact(
+      use #(state, entry) <- result.map(mem.transact(
         state,
         store.program.schema,
         dispatch,
         clock,
         run,
       ))
-      let updated = Store(..store, db: Snapshot(state, clock))
-      case continuation {
-        Some(Rebind(next, verify)) -> {
-          let program = Program(..store.program, members: next())
-          let checks = dict.insert(store.checks, id, verify)
-          #(Store(..updated, program: program, checks: checks), entry)
-        }
-        _ -> #(updated, entry)
-      }
+      #(Store(..store, db: Snapshot(state, clock)), entry)
     }
-  }
-}
-
-fn typed(
-  ep: Endpoint(c, a, r),
-  reply: p.Reply,
-) -> Result(Outcome(a, r), Fault) {
-  case reply {
-    p.Yes(v) -> result.map(decode(ep.answer, v), Accepted)
-    p.No(v) -> result.map(decode(ep.reason, v), Refused)
-    p.Later -> Ok(Owed)
-    p.BrokenReference(table) -> Ok(ReferenceViolation(table))
-    p.Breached(name) -> Ok(InvariantViolation(name))
   }
 }
 
 /// Idempotency is scoped to the whole context. The same ID with a different
 /// command or destination fails even if the two endpoints share a key.
+/// Returns the recorded turn; its reply holds the answer or refusal as the
+/// endpoint's encoded text.
 pub fn submit(
   store: Store(mode),
   id: String,
   ep: Endpoint(c, a, r),
   command: c,
-) -> Result(#(Store(mode), Outcome(a, r)), Fault) {
+) -> Result(#(Store(mode), p.Saved), Fault) {
   use m <- result.try(resolve(store.program, ep.id.name))
   case m.id == ep.id, id != "" && p.bounded(id) {
     False, _ -> Error(error.Mismatch(ep.id.name))
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       use body <- result.try(checked(ep.command, command))
-      use #(next, e) <- result.try(execute(
-        store,
-        m,
-        "input:" <> id,
-        p.Envelope(ep.id.name, body),
-        None,
-      ))
-      use outcome <- result.map(typed(ep, e.reply))
-      #(next, outcome)
+      execute(store, m, "input:" <> id, p.Envelope(ep.id.name, body), None)
     }
-  }
-}
-
-/// What a delivery recorded: the destination workflow and its outcome. Each
-/// workflow has its own answer and refusal types, which a ticket does not
-/// carry, so they are the destination's encoded text. An outlet's delivery
-/// is `Accepted("")` once its receiver acknowledged it.
-pub type Delivered {
-  Delivered(destination: String, outcome: Outcome(String, String))
-}
-
-fn recorded_outcome(reply: p.Reply) -> Outcome(String, String) {
-  case reply {
-    p.Yes(answer) -> Accepted(answer)
-    p.Later -> Owed
-    p.No(reason) -> Refused(reason)
-    p.BrokenReference(table) -> ReferenceViolation(table)
-    p.Breached(name) -> InvariantViolation(name)
   }
 }
 
 /// Consuming a queued message is part of its receiver's turn. Redelivery
 /// of an already committed ticket reuses its receipt and returns the
-/// outcome recorded first.
+/// turn recorded first.
 pub fn deliver(
   store: Store(mode),
   ticket: Ticket,
-) -> Result(#(Store(mode), Delivered), Fault) {
+) -> Result(#(Store(mode), p.Saved), Fault) {
   let work = ticket.work
   // PostgreSQL refuses early work against the stamped time in the turn.
   let early = case store.db {
@@ -1072,35 +835,17 @@ pub fn deliver(
         False -> Ok(Nil)
         True -> forward(store, work)
       })
-      use #(next, saved) <- result.map(execute(
-        store,
-        m,
-        work.id,
-        work.message,
-        Some(work),
-      ))
-      #(next, Delivered(saved.message.target, recorded_outcome(saved.reply)))
+      execute(store, m, work.id, work.message, Some(work))
     }
   }
 }
 
-pub type Replay {
-  Reproduced
-  Diverged
-  ConstraintDecision(table: String)
-  NotRecorded
-}
-
-/// `outcome` holds the answer or refusal as the workflow's encoded text.
-pub type Audit {
-  Audit(
-    machine: String,
-    identity: String,
-    command: String,
-    time: Int,
-    trace: String,
-    outcome: Outcome(String, String),
-  )
+/// How a recorded turn compares with the current rules.
+pub type Replayed {
+  Same
+  Different
+  Broken(table: String)
+  Missing
 }
 
 fn find_record(
@@ -1113,75 +858,47 @@ fn find_record(
   }
 }
 
-fn audited(e: p.Saved) -> Audit {
-  Audit(
-    e.message.target,
-    e.owner,
-    e.message.body,
-    e.time,
-    e.trace,
-    recorded_outcome(e.reply),
-  )
+/// The recorded turn of a submission, by its message ID.
+pub fn audit(store: Store(mode), id: String) -> Result(Option(p.Saved), Fault) {
+  find_record(store, "input:" <> id)
 }
 
-/// An audit is sensitive application data, including the originally read values.
-pub fn audit(store: Store(mode), id: String) -> Result(Option(Audit), Fault) {
-  use row <- result.map(find_record(store, "input:" <> id))
-  option.map(row, audited)
-}
-
-/// The recorded turn that consumed a work item, by its work ID (`work_id`
-/// of a ticket, or the ID in a worker event or a quarantine listing). An ID
-/// is enough because the turn outlives its ticket and the open store.
-/// Submissions are audited with `audit`; their IDs find nothing here.
+/// The recorded turn that consumed a work item, by its work ID.
 pub fn audit_delivery(
   store: Store(mode),
   id: String,
-) -> Result(Option(Audit), Fault) {
+) -> Result(Option(p.Saved), Fault) {
   case string.starts_with(id, "work:") {
     False -> Ok(None)
-    True -> {
-      use row <- result.map(find_record(store, id))
-      option.map(row, audited)
-    }
+    True -> find_record(store, id)
   }
 }
 
 /// Compare the current rules with the recorded turn. No live domain row
 /// is read, and no effects are delivered.
-pub fn replay(store: Store(mode), id: String) -> Result(Replay, Fault) {
+pub fn replay(store: Store(mode), id: String) -> Result(Replayed, Fault) {
   check_record(store, "input:" <> id)
 }
 
 pub fn replay_delivery(
   store: Store(mode),
   ticket: Ticket,
-) -> Result(Replay, Fault) {
+) -> Result(Replayed, Fault) {
   case store.lineage == ticket.lineage {
     True -> check_record(store, ticket.work.id)
     False -> Error(error.Mismatch(ticket.context))
   }
 }
 
-fn check_record(store: Store(mode), id: String) -> Result(Replay, Fault) {
+fn check_record(store: Store(mode), id: String) -> Result(Replayed, Fault) {
   use stored <- result.try(find_record(store, id))
   case stored {
-    None -> Ok(NotRecorded)
+    None -> Ok(Missing)
     Some(e) if e.trace == "null" -> Error(error.TraceExpired)
     Some(e) ->
       case e.reply {
-        p.BrokenReference(table) -> Ok(ConstraintDecision(table))
-        _ ->
-          case dict.get(store.checks, id) {
-            Ok(verify) -> {
-              use same <- result.map(verify())
-              case same {
-                True -> Reproduced
-                False -> Diverged
-              }
-            }
-            Error(_) -> reproduce(store.program, e)
-          }
+        p.BrokenReference(table) -> Ok(Broken(table))
+        _ -> reproduce(store.program, e)
       }
   }
 }
@@ -1200,7 +917,7 @@ fn recorded(
 
 // The decision answers from the recorded reads, the invariants from the
 // recorded post-write observations, so a pass and a breach both replay.
-fn reproduce(program: Program, e: p.Saved) -> Result(Replay, Fault) {
+fn reproduce(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
   use member <- result.try(resolve(program, e.message.target))
   use observed <- result.try(ledger.reads(e.trace))
   use checked <- result.try(ledger.checks(e.trace))
@@ -1209,7 +926,7 @@ fn reproduce(program: Program, e: p.Saved) -> Result(Replay, Fault) {
   use owner <- result.try(member.owner(e.message.body))
   let input = Input(e.id, owner, e.time, e.message.body)
   let decided = {
-    use #(batch, _) <- result.try(member.prepare(
+    use batch <- result.try(member.prepare(
       source,
       input,
       list.map(program.members, fn(m) { m.id }),
@@ -1224,32 +941,14 @@ fn reproduce(program: Program, e: p.Saved) -> Result(Replay, Fault) {
   case decided {
     Ok(entry) ->
       case ledger.save(entry) == e {
-        True -> Ok(Reproduced)
-        False -> Ok(Diverged)
+        True -> Ok(Same)
+        False -> Ok(Different)
       }
-    Error(error.Mismatch(_)) -> Ok(Diverged)
+    Error(error.Mismatch(_)) -> Ok(Different)
     Error(fault) -> Error(fault)
   }
 }
 
-/// The common case of one keyed value. Only an accepted or owed decision
-/// writes the evolved value. Missing values start at initial.
-pub fn single(
-  ep: Endpoint(c, a, r),
-  load: fn(c) -> data.Read(data.Cell(s)),
-  initial initial: s,
-  rule rule: Rule(c, s, Nil, d, a, r),
-) -> Member {
-  machine(
-    ep,
-    load,
-    fn(cell) { #(option.unwrap(data.value(cell), initial), Nil) },
-    rule,
-    fn(cell, s, _) { [data.put(cell, s)] },
-  )
-}
-
-@internal
 pub fn migrate(
   program: Program,
   name: process.Name(pog.Message),
@@ -1257,17 +956,15 @@ pub fn migrate(
   sql.install(pog.named_connection(name), program.schema)
 }
 
-@internal
 pub fn open(
   program: Program,
   name: process.Name(pog.Message),
 ) -> Result(Store(Postgres), Fault) {
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(pool, program.schema))
-  Store(program, Pool(pool), reference.new(), dict.new(), dict.new())
+  Store(program, Pool(pool), reference.new(), dict.new())
 }
 
-@internal
 pub fn database(
   store: Store(Postgres),
   run: fn(sql.Tx) -> Result(a, Fault),
@@ -1285,11 +982,14 @@ pub opaque type Outlet(c) {
 type Sink =
   fn(String, String, Int) -> Result(Nil, Fault)
 
-@internal
-pub fn outlet(ctx: Context(r), name: String, command: Codec(c)) -> Outlet(c) {
+pub fn outlet(
+  builder: Builder(r),
+  name: String,
+  command: Codec(c),
+) -> Outlet(c) {
   let ep =
     endpoint(
-      ctx,
+      builder,
       name,
       "outlet",
       fn(_) { Ok("") },
@@ -1300,20 +1000,17 @@ pub fn outlet(ctx: Context(r), name: String, command: Codec(c)) -> Outlet(c) {
   Outlet(Endpoint(..ep, id: Identity(..ep.id, external: True)))
 }
 
-@internal
 pub fn publish(outlet: Outlet(c), command: c) -> Effect {
   send(outlet.ep, command)
 }
 
-@internal
 pub fn route(outlet: Outlet(c)) -> Member {
   let ep = outlet.ep
   Member(ep.id, owner(ep, _), fn(_, _, _) {
-    Ok(#(p.Batch(p.Yes(""), [], [], [], []), Relational))
+    Ok(p.Batch(p.Yes(""), [], [], [], []))
   })
 }
 
-@internal
 pub fn connect(
   store: Store(Postgres),
   outlet: Outlet(c),
@@ -1333,7 +1030,6 @@ pub fn connect(
   }
 }
 
-@internal
 pub fn connected(store: Store(Postgres)) -> Bool {
   list.all(store.program.members, fn(m) {
     !m.id.external || dict.has_key(store.sinks, m.id.name)
@@ -1372,7 +1068,6 @@ fn forward(store: Store(mode), work: p.Work) -> Result(Nil, Fault) {
   }
 }
 
-@internal
 pub fn poll(
   store: Store(Postgres),
   limit: Int,

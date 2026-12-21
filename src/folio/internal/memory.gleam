@@ -113,8 +113,8 @@ pub fn transact(
   schema: p.Schema,
   request: p.Dispatch,
   now: Int,
-  run: p.Run(extra),
-) -> Result(#(State, p.Saved, option.Option(extra)), Fault) {
+  run: p.Run,
+) -> Result(#(State, p.Saved), Fault) {
   let session =
     p.Session(
       fn(id) { Ok(option.from_result(dict.get(state.entries, id))) },
@@ -129,8 +129,8 @@ pub fn transact(
     )
   use attempt <- result.try(run(session))
   case attempt {
-    p.Replay(entry) -> Ok(#(state, entry, None))
-    p.Commit(entry, check, extra) -> {
+    p.Replay(entry) -> Ok(#(state, entry))
+    p.Commit(entry, check) -> {
       let changed = list.fold(entry.batch.writes, state.rows, apply)
       use #(rows, entry) <- result.map(
         case validate(changed, schema.relations), check {
@@ -158,7 +158,6 @@ pub fn transact(
       #(
         State(rows, dict.insert(state.entries, entry.id, entry), pending),
         entry,
-        Some(extra),
       )
     }
   }

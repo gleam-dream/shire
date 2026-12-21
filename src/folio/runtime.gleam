@@ -1,9 +1,10 @@
 //// Use immutable snapshots in tests and the same submit contract on PostgreSQL.
 
-import folio
 import folio/context
 import folio/data
 import folio/error.{type Fault}
+import folio/internal/engine
+import folio/internal/protocol as p
 import folio/internal/sql
 import folio/workflow
 import gleam/dict
@@ -19,23 +20,69 @@ import gleam/result
 import gleam/string
 import pog
 
+/// A store, in memory or on PostgreSQL. Both run the same turns.
 pub type Store(mode) =
-  folio.Store(mode)
+  engine.Store(mode)
+
+/// A store held in memory, for tests and simulation.
+pub type Memory =
+  engine.Memory
+
+/// A store backed by PostgreSQL.
+pub type Postgres =
+  engine.Postgres
+
+/// What a submitted command, or a delivered one, came to.
+pub type Outcome(answer, refusal) {
+  Accepted(answer)
+  Owed
+  Refused(refusal)
+  /// A write named a parent row that does not exist. The domain edits and
+  /// effects were discarded, the incoming work was consumed and the receipt
+  /// records the table.
+  ReferenceViolation(table: String)
+  /// A context invariant failed on the turn's post-write image. Like a
+  /// broken reference, the domain edits and effects were discarded, the
+  /// incoming work was consumed and the receipt records the name.
+  InvariantViolation(invariant: String)
+}
+
+/// What a turn recorded: the workflow that took it and its outcome. Each
+/// workflow has its own answer and refusal types, so they are its encoded
+/// text. An outlet's delivery is `Accepted("")` once its receiver
+/// acknowledged it.
+pub type Recorded {
+  Recorded(workflow: String, outcome: Outcome(String, String))
+}
+
+/// Due work, as `ready` returns it. A ticket is tied to the open store that
+/// returned it.
+pub type Ticket =
+  engine.Ticket
+
+pub fn due_at(ticket: Ticket) -> Int {
+  engine.due(ticket)
+}
+
+pub fn destination(ticket: Ticket) -> String {
+  engine.destination(ticket)
+}
+
+pub fn work_id(ticket: Ticket) -> String {
+  engine.work_id(ticket)
+}
 
 /// A memory store, for tests and simulation. Its clock starts at 0 and
 /// moves only forward, with `at`.
-pub fn memory(definition: context.Definition) -> Store(folio.Memory) {
-  folio.memory(definition)
+pub fn memory(definition: context.Definition) -> Store(Memory) {
+  engine.memory(definition)
 }
 
 /// Move a memory store's clock to `now`. An earlier time than its clock is
 /// `Invalid("time")`. A PostgreSQL store has no settable clock: the database
 /// stamps each turn with its own time, in Unix milliseconds.
-pub fn at(
-  store: Store(folio.Memory),
-  now: Int,
-) -> Result(Store(folio.Memory), Fault) {
-  folio.set_time(store, now)
+pub fn at(store: Store(Memory), now: Int) -> Result(Store(Memory), Fault) {
+  engine.set_time(store, now)
 }
 
 /// The turn's time is the store's: a memory store's clock, or the database
@@ -45,36 +92,121 @@ pub fn submit(
   id: String,
   address: workflow.Address(c, a, r),
   command: c,
-) -> Result(#(Store(m), folio.Outcome(a, r)), Fault) {
-  folio.submit(store, id, address, command)
+) -> Result(#(Store(m), Outcome(a, r)), Fault) {
+  use #(next, saved) <- result.try(engine.submit(store, id, address, command))
+  use outcome <- result.map(case saved.reply {
+    p.Yes(v) ->
+      result.map(engine.decode(engine.answer_codec(address), v), Accepted)
+    p.No(v) ->
+      result.map(engine.decode(engine.refusal_codec(address), v), Refused)
+    p.Later -> Ok(Owed)
+    p.BrokenReference(table) -> Ok(ReferenceViolation(table))
+    p.Breached(name) -> Ok(InvariantViolation(name))
+  })
+  #(next, outcome)
+}
+
+fn recorded(saved: p.Saved) -> Recorded {
+  let outcome = case saved.reply {
+    p.Yes(answer) -> Accepted(answer)
+    p.Later -> Owed
+    p.No(reason) -> Refused(reason)
+    p.BrokenReference(table) -> ReferenceViolation(table)
+    p.Breached(name) -> InvariantViolation(name)
+  }
+  Recorded(saved.message.target, outcome)
 }
 
 pub fn inspect(store: Store(m), read: data.Read(a)) -> Result(a, Fault) {
-  folio.inspect(store, read)
+  engine.inspect(store, read)
 }
 
 /// Work due by the store's time, oldest first.
-pub fn ready(store: Store(m), limit: Int) -> Result(List(folio.Ticket), Fault) {
-  folio.ready(store, limit)
+pub fn ready(store: Store(m), limit: Int) -> Result(List(Ticket), Fault) {
+  engine.ready(store, limit)
 }
 
-/// Returns the store and what the delivery recorded: the destination and
-/// its outcome, with the answer or refusal as encoded text. A redelivery of
-/// a committed ticket returns the outcome recorded first.
+/// Returns the store and what the delivery recorded, with the answer or
+/// refusal as encoded text. A redelivery of a committed ticket returns the
+/// outcome recorded first.
 pub fn deliver(
   store: Store(m),
-  ticket: folio.Ticket,
-) -> Result(#(Store(m), folio.Delivered), Fault) {
-  folio.deliver(store, ticket)
+  ticket: Ticket,
+) -> Result(#(Store(m), Recorded), Fault) {
+  use #(next, saved) <- result.map(engine.deliver(store, ticket))
+  #(next, recorded(saved))
 }
 
-/// The recorded turn that consumed a work item, by its work ID. An audit is
-/// sensitive application data, including the originally read values.
+/// A recorded turn. `command` is the command's encoded text and `trace`
+/// the reads the decision observed. An audit is sensitive application
+/// data, including the originally read values.
+pub type Audit {
+  Audit(
+    recorded: Recorded,
+    identity: String,
+    command: String,
+    time: Int,
+    trace: String,
+  )
+}
+
+fn audited(saved: p.Saved) -> Audit {
+  Audit(
+    recorded(saved),
+    saved.owner,
+    saved.message.body,
+    saved.time,
+    saved.trace,
+  )
+}
+
+/// The recorded turn of a submission, by its message ID.
+pub fn audit(store: Store(m), id: String) -> Result(Option(Audit), Fault) {
+  use saved <- result.map(engine.audit(store, id))
+  option.map(saved, audited)
+}
+
+/// The recorded turn that consumed a work item, by its work ID (`work_id`
+/// of a ticket, or the ID in a worker event or a quarantine listing). An ID
+/// is enough because the turn outlives its ticket and the open store.
+/// Submissions are audited with `audit`; their IDs find nothing here.
 pub fn audit_delivery(
   store: Store(m),
   id: String,
-) -> Result(Option(folio.Audit), Fault) {
-  folio.audit_delivery(store, id)
+) -> Result(Option(Audit), Fault) {
+  use saved <- result.map(engine.audit_delivery(store, id))
+  option.map(saved, audited)
+}
+
+/// How a recorded turn compares with the current rules.
+pub type Replay {
+  Reproduced
+  Diverged
+  ConstraintDecision(table: String)
+  NotRecorded
+}
+
+fn replayed(replayed: engine.Replayed) -> Replay {
+  case replayed {
+    engine.Same -> Reproduced
+    engine.Different -> Diverged
+    engine.Broken(table) -> ConstraintDecision(table)
+    engine.Missing -> NotRecorded
+  }
+}
+
+/// Compare the current rules with the recorded turn of a submission. No
+/// live domain row is read, and no effects are delivered.
+pub fn replay(store: Store(m), id: String) -> Result(Replay, Fault) {
+  result.map(engine.replay(store, id), replayed)
+}
+
+/// Compare the current rules with the turn that consumed a ticket.
+pub fn replay_delivery(
+  store: Store(m),
+  ticket: Ticket,
+) -> Result(Replay, Fault) {
+  result.map(engine.replay_delivery(store, ticket), replayed)
 }
 
 /// Run during deployment under the schema owner. Applies compatible
@@ -83,15 +215,15 @@ pub fn migrate(
   definition: context.Definition,
   pool: process.Name(pog.Message),
 ) -> Result(Nil, Fault) {
-  folio.migrate(definition, pool)
+  engine.migrate(definition, pool)
 }
 
 /// Check contracts and live schema, then open without DDL privileges.
 pub fn open(
   definition: context.Definition,
   pool: process.Name(pog.Message),
-) -> Result(Store(folio.Postgres), Fault) {
-  folio.open(definition, pool)
+) -> Result(Store(Postgres), Fault) {
+  engine.open(definition, pool)
 }
 
 pub type Backlog {
@@ -110,8 +242,8 @@ pub type Quarantined {
 
 /// Operational counts exclude message payloads. Pending includes paused
 /// and future work. Due counts only items eligible for delivery now.
-pub fn backlog(store: Store(folio.Postgres)) -> Result(Backlog, Fault) {
-  use tx <- folio.database(store)
+pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
+  use tx <- engine.database(store)
   let decoder = {
     use pending <- d.field(0, d.int)
     use ready <- d.field(1, d.int)
@@ -131,13 +263,13 @@ pub fn backlog(store: Store(folio.Postgres)) -> Result(Backlog, Fault) {
 }
 
 pub fn quarantined(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   limit: Int,
 ) -> Result(List(Quarantined), Fault) {
   case limit >= 1 && limit <= 1000 {
     False -> Error(error.Invalid("limit"))
     True -> {
-      use tx <- folio.database(store)
+      use tx <- engine.database(store)
       let decoder = {
         use id <- d.field(0, d.string)
         use target <- d.field(1, d.string)
@@ -157,8 +289,8 @@ pub fn quarantined(
 }
 
 /// Repair the underlying problem before resuming the original ID.
-pub fn resume(store: Store(folio.Postgres), id: String) -> Result(Nil, Fault) {
-  use tx <- folio.database(store)
+pub fn resume(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
+  use tx <- engine.database(store)
   use count <- result.try(
     sql.exec(
       tx,
@@ -175,24 +307,24 @@ pub fn resume(store: Store(folio.Postgres), id: String) -> Result(Nil, Fault) {
 /// The store's time: a memory store's clock, or the database clock in Unix
 /// milliseconds, the time PostgreSQL turns are stamped with.
 pub fn now(store: Store(m)) -> Result(Int, Fault) {
-  folio.now(store)
+  engine.now(store)
 }
 
 // Postpone an item after a transient fault without counting it towards
 // quarantine. The delay grows with how late the item already is, so repeated
 // transient faults back off geometrically without a stored attempt count.
 fn defer(
-  store: Store(folio.Postgres),
-  ticket: folio.Ticket,
+  store: Store(Postgres),
+  ticket: Ticket,
   now: Int,
 ) -> Result(Nil, Fault) {
-  use tx <- folio.database(store)
+  use tx <- engine.database(store)
   sql.exec(
     tx,
     "UPDATE folio_pending SET
       available=$2::bigint+least(greatest(($2::bigint-due)/4,100),10000)
       WHERE id=$1 AND NOT paused AND available <= $2",
-    [pog.text(folio.work_id(ticket)), pog.int(now)],
+    [pog.text(engine.work_id(ticket)), pog.int(now)],
   )
   |> result.replace(Nil)
 }
@@ -210,12 +342,12 @@ fn transient(code: String) -> Bool {
 }
 
 fn failed(
-  store: Store(folio.Postgres),
-  ticket: folio.Ticket,
+  store: Store(Postgres),
+  ticket: Ticket,
   now: Int,
   reason: String,
 ) -> Result(Nil, Fault) {
-  use tx <- folio.database(store)
+  use tx <- engine.database(store)
   // Count an observed failure once even if two replicas raced the same ID.
   // Renewing a deadline changes its ID and cannot inherit this failure.
   sql.exec(
@@ -223,7 +355,7 @@ fn failed(
     "UPDATE folio_pending SET failures=failures+1,paused=failures>=2,
       available=$2::bigint+100*(1 << least(failures,6)),reason=$3
       WHERE id=$1 AND NOT paused AND available <= $2",
-    [pog.text(folio.work_id(ticket)), pog.int(now), pog.text(reason)],
+    [pog.text(engine.work_id(ticket)), pog.int(now), pog.text(reason)],
   )
   |> result.replace(Nil)
 }
@@ -243,7 +375,7 @@ pub type Event {
     id: String,
     machine: String,
     late_ms: Int,
-    outcome: folio.Outcome(String, String),
+    outcome: Outcome(String, String),
   )
   Delayed(id: String, machine: String, fault: Fault)
   Unavailable(Fault)
@@ -265,8 +397,8 @@ const pass_limit = 64
 // A long run of transient failures at the front cannot hide later items.
 type Poll {
   Poll(
-    cursor: Option(folio.Ticket),
-    batch: List(#(Int, folio.Ticket)),
+    cursor: Option(Ticket),
+    batch: List(#(Int, Ticket)),
     pass: Int,
     errors: Int,
   )
@@ -275,7 +407,7 @@ type Poll {
 const fresh = Poll(None, [], 0, 0)
 
 fn step(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   poll: Poll,
   idle: Int,
   observe: fn(Event) -> Nil,
@@ -291,7 +423,7 @@ fn step(
         True -> None
         False -> poll.cursor
       }
-      use tickets <- result.map(folio.poll(store, batch_size, cursor))
+      use tickets <- result.map(engine.poll(store, batch_size, cursor))
       case tickets, cursor {
         [], Some(_) -> #(fresh, 0)
         [], None -> #(fresh, idle)
@@ -316,8 +448,8 @@ fn step(
 // before an earlier one that is still retrying. The page completes before
 // the next poll, so stopping the worker drains in-flight turns.
 fn deliver_page(
-  store: Store(folio.Postgres),
-  page: List(#(Int, folio.Ticket)),
+  store: Store(Postgres),
+  page: List(#(Int, Ticket)),
   idle: Int,
   observe: fn(Event) -> Nil,
 ) -> Result(Int, Fault) {
@@ -343,8 +475,8 @@ fn deliver_page(
 }
 
 fn run_lane(
-  store: Store(folio.Postgres),
-  lane: List(#(Int, folio.Ticket)),
+  store: Store(Postgres),
+  lane: List(#(Int, Ticket)),
   idle: Int,
   observe: fn(Event) -> Nil,
 ) -> Result(Int, Fault) {
@@ -362,13 +494,13 @@ fn run_lane(
 }
 
 fn lanes(
-  store: Store(folio.Postgres),
-  page: List(#(Int, folio.Ticket)),
-) -> List(List(#(Int, folio.Ticket))) {
+  store: Store(Postgres),
+  page: List(#(Int, Ticket)),
+) -> List(List(#(Int, Ticket))) {
   let #(order, grouped) =
     list.fold(page, #([], dict.new()), fn(acc, item) {
       let #(order, grouped) = acc
-      let key = folio.instance_of(store, item.1)
+      let key = engine.instance_of(store, item.1)
       case dict.get(grouped, key) {
         Ok(items) -> #(order, dict.insert(grouped, key, [item, ..items]))
         Error(Nil) -> #([key, ..order], dict.insert(grouped, key, [item]))
@@ -381,17 +513,17 @@ fn lanes(
 }
 
 fn attempt(
-  store: Store(folio.Postgres),
-  ticket: folio.Ticket,
+  store: Store(Postgres),
+  ticket: Ticket,
   t: Int,
   idle: Int,
   observe: fn(Event) -> Nil,
 ) -> Result(Int, Fault) {
-  let id = folio.work_id(ticket)
-  let machine = folio.destination(ticket)
-  case safe_delivery(fn() { folio.deliver(store, ticket) }) {
+  let id = engine.work_id(ticket)
+  let machine = engine.destination(ticket)
+  case safe_delivery(fn() { deliver(store, ticket) }) {
     Ok(#(_, delivered)) -> {
-      let late = t - folio.due_at(ticket)
+      let late = t - engine.due(ticket)
       safe_observe(observe, Processed(id, machine, late, delivered.outcome))
       Ok(0)
     }
@@ -427,8 +559,8 @@ fn attempt(
 // A deferred item stops its lane without slowing the worker. If the deferral
 // itself fails, the worker waits a poll interval before trying again.
 fn postpone(
-  store: Store(folio.Postgres),
-  ticket: folio.Ticket,
+  store: Store(Postgres),
+  ticket: Ticket,
   t: Int,
   idle: Int,
 ) -> Result(Int, Fault) {
@@ -439,7 +571,7 @@ fn postpone(
 }
 
 fn turn(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   poll: Poll,
   poll_ms: Int,
   observe: fn(Event) -> Nil,
@@ -477,12 +609,12 @@ fn start_worker(
 /// Observer exceptions are contained and ignored, but keep the observer
 /// fast and safe to call from several lanes at once.
 pub fn supervised(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   poll_ms: Int,
   observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
   supervision.worker(fn() {
-    case folio.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
+    case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
       False ->
         Error(actor.InitFailed(
           "connect all outlets and set poll_ms between 1 and 60000",
@@ -501,11 +633,11 @@ pub opaque type Runner {
 /// Start a linked supervisor for a single context. Use supervised for
 /// multiple contexts or custom telemetry in your application's OTP tree.
 pub fn start(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   poll_ms: Int,
 ) -> actor.StartResult(Runner) {
   use _ <- result.try(
-    case folio.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
+    case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
       True -> Ok(Nil)
       False ->
         Error(actor.InitFailed(
@@ -534,18 +666,18 @@ pub fn stop(started: actor.Started(Runner)) -> Result(Nil, Fault) {
 /// Return Busy or Uncertain to be called again later, with a growing delay
 /// and without counting towards quarantine; any other fault is counted.
 pub fn connect(
-  store: Store(folio.Postgres),
-  outlet: folio.Outlet(c),
+  store: Store(Postgres),
+  outlet: workflow.Outlet(c),
   sink: fn(String, c, Int) -> Result(Nil, Fault),
-) -> Result(Store(folio.Postgres), Fault) {
-  folio.connect(store, outlet, sink)
+) -> Result(Store(Postgres), Fault) {
+  engine.connect(store, outlet, sink)
 }
 
 /// Administrative operation. Remove full read/write traces in a bounded
 /// batch, retaining the envelope, outcome and original ID for deduplication.
 /// Use the database insertion time, never a caller-supplied logical tick.
 pub fn prune_traces(
-  store: Store(folio.Postgres),
+  store: Store(Postgres),
   older_than_ms: Int,
   limit: Int,
 ) -> Result(Int, Fault) {
@@ -557,7 +689,7 @@ pub fn prune_traces(
   {
     False -> Error(error.Invalid("retention"))
     True -> {
-      use tx <- folio.database(store)
+      use tx <- engine.database(store)
       sql.exec(
         tx,
         "

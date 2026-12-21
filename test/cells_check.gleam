@@ -2,7 +2,6 @@
 //// scenario with matching audits and replays, and concurrent inserts of
 //// absent keys that only the group read keeps within an order's capacity.
 
-import folio
 import folio/data
 import folio/error
 import folio/runtime
@@ -11,6 +10,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import order_lines.{type Lines}
 import pog
 import timing
@@ -33,7 +33,7 @@ fn upto(n: Int) -> List(Int) {
 /// different workflow instance. Returns accepted and refused counts and
 /// the orders left above capacity.
 fn race(
-  store: runtime.Store(folio.Postgres),
+  store: runtime.Store(runtime.Postgres),
   app: Lines,
   orders: Int,
   adds: Int,
@@ -69,11 +69,11 @@ fn race(
   let accepted =
     list.count(outcomes, fn(o) {
       case o {
-        folio.Accepted(_) -> True
+        runtime.Accepted(_) -> True
         _ -> False
       }
     })
-  let refused = list.count(outcomes, fn(o) { o == folio.Refused("full") })
+  let refused = list.count(outcomes, fn(o) { o == runtime.Refused("full") })
   let over =
     list.count(names, fn(order) {
       let assert Ok(rows) =
@@ -85,16 +85,16 @@ fn race(
 
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = order_lines.new("shop")
-  let assert Ok(store) = folio.postgres(app.definition, pool)
+  let assert Ok(store) = installed.store(app.definition, pool)
   let pg = order_lines.scenario(store, app)
   let mem = order_lines.scenario(runtime.memory(app.definition), app)
   list.each(order_lines.audited, fn(id) {
     // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =
-      timing.untimed(folio.audit(pg, id))
-      == timing.untimed(folio.audit(mem, id))
+      timing.untimed(runtime.audit(pg, id))
+      == timing.untimed(runtime.audit(mem, id))
       as id
-    let assert Ok(folio.Reproduced) = folio.replay(pg, id)
+    let assert Ok(runtime.Reproduced) = runtime.replay(pg, id)
   })
   io.println(
     "postgres: child cells changed, added and deleted lines, left one untouched, refused duplicate and invalid writes; audits matched memory and replayed",

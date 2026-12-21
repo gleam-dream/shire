@@ -1,14 +1,19 @@
 import cells_check
 import clock_check
 import delivery_check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
+import folio/mapping
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/option
 import gleam/otp/actor
+import installed
 import invariant_check
 import pog
 
@@ -31,10 +36,10 @@ pub fn connect() -> process.Name(pog.Message) {
 
 pub fn main() -> Nil {
   let pool = connect()
-  let ctx = folio.rootless("first")
-  let tally = data.table(folio.space(ctx), "tally", codec.text, codec.integer)
+  let ctx = context.new("first")
+  let tally = storage.table(ctx, "tally", codec.text, codec.integer)
   let inc =
-    folio.apart(
+    workflow.apart(
       ctx,
       "increment",
       codec.text,
@@ -44,41 +49,50 @@ pub fn main() -> Nil {
       codec.unit,
     )
   let machine =
-    folio.member(
+    workflow.define(
       inc,
-      fn(k) {
-        use cell <- data.read(data.get(tally, k))
-        data.yield(#(option.unwrap(data.value(cell), 0), cell))
-      },
-      folio.rule(
-        fn(n, _, _, _) { folio.Accept(n + 1, 1) },
-        fn(n, d) { n + d },
-        fn(_, _, _) { [] },
+      mapping.rows(
+        load: fn(k) {
+          use cell <- data.read(data.get(tally, k))
+          data.yield(#(option.unwrap(data.value(cell), 0), cell))
+        },
+        project: fn(pair) { #(pair.0, pair.1) },
+        save: fn(pair, v, _) { [data.put(pair.1, v)] },
       ),
-      fn(cell, v, _) { [data.put(cell, v)] },
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
+      evolve: fn(n, d) { n + d },
+      react: fn(_, _, _) { [] },
     )
-  let assert Ok(program) = folio.build(ctx, [data.define(tally)], [machine])
-  let assert Ok(s) = folio.postgres(program, pool)
-  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", inc, "x")
-  let assert Ok(s) = folio.postgres(program, pool)
-  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", inc, "x")
-  let assert Ok(#(_, folio.Accepted(2))) = folio.submit(s, "two", inc, "x")
-  let assert Ok(folio.Reproduced) = folio.replay(s, "one")
-  let assert Ok([#("x", 2)]) = folio.inspect(s, data.all(tally))
-  let other =
-    data.table(folio.space(ctx), "secondary", codec.integer, codec.text)
+  let assert Ok(program) =
+    ctx
+    |> context.storage([storage.define(tally)])
+    |> context.workflow(machine)
+    |> context.build
+  let assert Ok(s) = installed.store(program, pool)
+  let assert Ok(#(_, runtime.Accepted(1))) = runtime.submit(s, "one", inc, "x")
+  let assert Ok(s) = installed.store(program, pool)
+  let assert Ok(#(_, runtime.Accepted(1))) = runtime.submit(s, "one", inc, "x")
+  let assert Ok(#(_, runtime.Accepted(2))) = runtime.submit(s, "two", inc, "x")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "one")
+  let assert Ok([#("x", 2)]) = runtime.inspect(s, data.all(tally))
+  let other = storage.table(ctx, "secondary", codec.integer, codec.text)
   let assert Ok(extended) =
-    folio.build(ctx, [data.define(tally), data.define(other)], [machine])
-  let assert Ok(upgraded) = folio.postgres(extended, pool)
-  let assert Ok([#("x", 2)]) = folio.inspect(upgraded, data.all(tally))
-  // The original program declares a subset of the installation.
-  let assert Ok(original) = folio.postgres(program, pool)
-  let assert Ok([#("x", 2)]) = folio.inspect(original, data.all(tally))
-  let replacement =
-    data.table(folio.space(ctx), "secondary", codec.text, codec.text)
+    ctx
+    |> context.storage([storage.define(tally), storage.define(other)])
+    |> context.workflow(machine)
+    |> context.build
+  let assert Ok(upgraded) = installed.store(extended, pool)
+  let assert Ok([#("x", 2)]) = runtime.inspect(upgraded, data.all(tally))
+  // The original definition declares a subset of the installation.
+  let assert Ok(original) = installed.store(program, pool)
+  let assert Ok([#("x", 2)]) = runtime.inspect(original, data.all(tally))
+  let replacement = storage.table(ctx, "secondary", codec.text, codec.text)
   let assert Ok(drift) =
-    folio.build(ctx, [data.define(tally), data.define(replacement)], [machine])
-  let assert Error(error.SchemaChanged) = folio.postgres(drift, pool)
+    ctx
+    |> context.storage([storage.define(tally), storage.define(replacement)])
+    |> context.workflow(machine)
+    |> context.build
+  let assert Error(error.SchemaChanged) = runtime.migrate(drift, pool)
   io.println("PostgreSQL reopen, apply once and replay passed")
   invariant_check.run(pool)
   delivery_check.run(pool)

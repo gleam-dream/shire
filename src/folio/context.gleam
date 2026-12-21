@@ -1,74 +1,102 @@
 //// Assemble declarations first. Opening a store only accepts a sealed definition.
 
-import folio
 import folio/codec.{type Codec}
-import folio/data
-import gleam/list
+import folio/internal/engine
+import folio/internal/rows
+import gleam/result
 
-pub opaque type Builder(root) {
-  Builder(
-    scope: folio.Context(root),
-    tables: List(data.Definition),
-    workflows: List(folio.Member),
-    invariants: List(folio.Invariant),
-  )
-}
+/// Declarations of one context, before `build` seals them.
+pub type Builder(root) =
+  engine.Builder(root)
 
+/// A sealed context: what a store opens.
 pub type Definition =
-  folio.Program
+  engine.Program
 
-pub fn new(name: String) -> Builder(folio.Independent) {
-  Builder(folio.rootless(name), [], [], [])
+/// The root of a rooted context: every address declared with `workflow.at`
+/// or `workflow.under` is keyed by it.
+pub type Root(k) =
+  engine.Root(k)
+
+/// A context without a root: its addresses are declared with
+/// `workflow.apart`.
+pub type Rootless =
+  engine.Rootless
+
+/// Why `build` refused the declarations.
+pub type Problem {
+  Duplicate(String)
+  InvalidName(String)
+  WrongSpace(String)
+  /// A child table whose parent is not a declared, ungrouped records table
+  /// (or, for a reference, a declared single-key table) of this context.
+  InvalidParent(String)
+  Empty
+  /// An invariant without guards would never be checked.
+  Unguarded(invariant: String)
+  /// An invariant guards a table this context does not declare.
+  UndeclaredGuard(invariant: String, table: String)
+  /// The guarded key or group is stored in another format than the root.
+  GuardFormat(invariant: String, table: String)
 }
 
-pub fn rooted(name: String, key: Codec(k)) -> Builder(folio.Root(k)) {
-  Builder(folio.rooted(name, key), [], [], [])
+pub fn new(name: String) -> Builder(Rootless) {
+  engine.new(name)
 }
 
-@internal
-pub fn scope(builder: Builder(r)) -> folio.Context(r) {
-  builder.scope
+pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k)) {
+  engine.rooted(name, key)
 }
 
 pub fn storage(
   builder: Builder(r),
-  tables: List(data.Definition),
+  tables: List(rows.Definition),
 ) -> Builder(r) {
-  Builder(..builder, tables: list.append(builder.tables, tables))
+  engine.tables(builder, tables)
 }
 
-pub fn workflow(builder: Builder(r), workflow: folio.Member) -> Builder(r) {
-  Builder(..builder, workflows: [workflow, ..builder.workflows])
+pub fn workflow(builder: Builder(r), workflow: engine.Member) -> Builder(r) {
+  engine.register(builder, workflow)
 }
 
 /// Declare a rule over shared rows once. After any turn whose edits touch a
 /// guarded row, and before it commits, the runtime reads `over` for that
 /// row's root on the turn's own post-write state and checks `holds`. A
-/// failure is a durable `folio.InvariantViolation(name)`: the turn's domain
-/// edits and effects are discarded and its incoming work is consumed.
-/// `over` and `holds` must be pure. A table left out of `guards` is not
-/// checked; `build` rejects guards on undeclared tables or in another
-/// format than the root.
+/// failure is a durable `runtime.InvariantViolation(name)`: the turn's
+/// domain edits and effects are discarded and its incoming work is
+/// consumed. `over` and `holds` must be pure. A table left out of `guards`
+/// is not checked; `build` rejects guards on undeclared tables or in
+/// another format than the root.
 pub fn invariant(
-  builder: Builder(folio.Root(k)),
+  builder: Builder(Root(k)),
   name name: String,
-  over over: fn(k) -> data.Read(a),
+  over over: fn(k) -> rows.Read(a),
   holds holds: fn(a) -> Bool,
-  guards guards: List(data.Guard(k)),
-) -> Builder(folio.Root(k)) {
-  let rule = folio.invariant(builder.scope, name, over, holds, guards)
-  Builder(..builder, invariants: [rule, ..builder.invariants])
+  guards guards: List(rows.Guard(k)),
+) -> Builder(Root(k)) {
+  engine.invariant(builder, name, over, holds, guards)
 }
 
-pub fn build(builder: Builder(r)) -> Result(Definition, folio.Problem) {
-  folio.assemble(
-    builder.scope,
-    builder.tables,
-    list.reverse(builder.workflows),
-    list.reverse(builder.invariants),
-  )
+pub fn build(builder: Builder(r)) -> Result(Definition, Problem) {
+  engine.build(builder) |> result.map_error(problem)
 }
 
-pub fn outlet(builder: Builder(r), destination: folio.Outlet(c)) -> Builder(r) {
-  workflow(builder, folio.route(destination))
+fn problem(rejection: engine.Rejection) -> Problem {
+  case rejection {
+    engine.Duplicate(name) -> Duplicate(name)
+    engine.InvalidName(name) -> InvalidName(name)
+    engine.WrongSpace(name) -> WrongSpace(name)
+    engine.InvalidParent(name) -> InvalidParent(name)
+    engine.Empty -> Empty
+    engine.Unguarded(name) -> Unguarded(name)
+    engine.UndeclaredGuard(name, table) -> UndeclaredGuard(name, table)
+    engine.GuardFormat(name, table) -> GuardFormat(name, table)
+  }
+}
+
+pub fn outlet(
+  builder: Builder(r),
+  destination: engine.Outlet(c),
+) -> Builder(r) {
+  engine.register(builder, engine.route(destination))
 }

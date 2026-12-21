@@ -1,27 +1,33 @@
 //// Deterministic scheduling over immutable memory stores. Schedules keep
 //// typed commands in closures, traces contain ordinary comparable values.
 
-import folio
 import folio/error.{type Fault}
+import folio/internal/engine
+import folio/runtime.{type Recorded, type Ticket}
+import folio/workflow
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/result
-import gleam/string
 
 pub type State =
-  folio.Store(folio.Memory)
+  runtime.Store(runtime.Memory)
 
 pub opaque type Request {
-  Request(id: String, run: fn(State) -> Result(#(State, String), Fault))
+  Request(id: String, run: fn(State) -> Result(#(State, Recorded), Fault))
 }
 
 pub fn request(
   id: String,
-  endpoint: folio.Endpoint(c, a, r),
+  endpoint: workflow.Address(c, a, r),
   command: c,
 ) -> Request {
   Request(id, fn(store) {
-    use #(next, answer) <- result.map(folio.submit(store, id, endpoint, command))
-    #(next, string.inspect(answer))
+    use #(next, _) <- result.try(runtime.submit(store, id, endpoint, command))
+    use audit <- result.try(runtime.audit(next, id))
+    case audit {
+      Some(audit) -> Ok(#(next, audit.recorded))
+      None -> Error(error.Mismatch(id))
+    }
   })
 }
 
@@ -35,12 +41,12 @@ pub type Action {
 }
 
 pub type Observation {
-  Answer(String, String)
-  Tentative(String, String)
+  Answer(String, Recorded)
+  Tentative(String, Recorded)
   Lost(String)
   Advanced
-  /// The delivery and its recorded outcome, as encoded text.
-  Delivered(Delivery, folio.Outcome(String, String))
+  /// The delivery and what it recorded.
+  Delivered(Delivery, Recorded)
   Failed(Fault)
 }
 
@@ -48,8 +54,8 @@ pub type Delivery {
   Delivery(id: String, due: Int, target: String)
 }
 
-fn describe(t: folio.Ticket) -> Delivery {
-  Delivery(folio.work_id(t), folio.due_at(t), folio.destination(t))
+fn describe(t: Ticket) -> Delivery {
+  Delivery(runtime.work_id(t), runtime.due_at(t), runtime.destination(t))
 }
 
 pub type Frame {
@@ -62,10 +68,10 @@ pub type Run {
 
 fn deliver(
   store: State,
-  ticket: folio.Ticket,
+  ticket: Ticket,
 ) -> Result(#(State, Observation), Fault) {
-  use #(next, delivered) <- result.map(folio.deliver(store, ticket))
-  #(next, Delivered(describe(ticket), delivered.outcome))
+  use #(next, recorded) <- result.map(runtime.deliver(store, ticket))
+  #(next, Delivered(describe(ticket), recorded))
 }
 
 fn apply(store: State, action: Action) -> Result(#(State, Observation), Fault) {
@@ -74,14 +80,14 @@ fn apply(store: State, action: Action) -> Result(#(State, Observation), Fault) {
     Advance(_) -> Ok(#(store, Advanced))
     Deliver(i) | Duplicate(i) if i < 0 -> Error(error.Obsolete)
     Deliver(i) | Duplicate(i) -> {
-      use tickets <- result.try(folio.ready(store, 1000))
+      use tickets <- result.try(runtime.ready(store, 1000))
       use t <- result.try(
         list.first(list.drop(tickets, i))
         |> result.replace_error(error.Obsolete),
       )
       case action {
         Duplicate(_) -> {
-          use #(next, _) <- result.try(folio.deliver(store, t))
+          use #(next, _) <- result.try(runtime.deliver(store, t))
           deliver(next, t)
         }
         _ -> deliver(store, t)
@@ -111,19 +117,19 @@ fn step(
     Advance(n) if n > 0 -> at + n
     _ -> at
   }
-  use store <- result.try(folio.set_time(store, now))
+  use store <- result.try(runtime.at(store, now))
   let #(next, observation) = case apply(store, action) {
     Ok(pair) -> pair
     Error(e) -> #(store, Failed(e))
   }
-  use ready <- result.map(folio.ready(next, 1000))
+  use ready <- result.map(runtime.ready(next, 1000))
   #(next, Frame(now, observation, list.map(ready, describe)))
 }
 
 /// Run a schedule from the store's clock. Each frame sets the clock to its
 /// time, so an `Advance` moves it forward and nothing moves it back.
 pub fn run(start: State, schedule: List(Action)) -> Result(Run, Fault) {
-  use clock <- result.try(folio.now(start))
+  use clock <- result.try(runtime.now(start))
   use #(end, _, frames) <- result.map(
     list.try_fold(schedule, #(start, clock, []), fn(acc, action) {
       use #(store, frame) <- result.map(step(acc.0, acc.1, action))
@@ -143,7 +149,7 @@ pub fn explore(
   seed: Int,
   budget: Int,
 ) -> Result(Run, Fault) {
-  use clock <- result.try(folio.now(start))
+  use clock <- result.try(runtime.now(start))
   explore_loop(start, clock, requests, seed, budget, [], [])
 }
 
@@ -161,13 +167,13 @@ fn explore_loop(
     [frame, ..] -> frame.ready
     [] -> []
   }
-  use pending <- result.try(folio.upcoming(store, 1))
+  use pending <- result.try(engine.upcoming(store, 1))
   case left <= 0, requests, pending {
     True, _, _ | _, [], [] ->
       Ok(Run(store, list.reverse(actions), list.reverse(frames)))
     _, _, _ -> {
       let #(action, rest) = case requests, ready, pending, random % 7 {
-        [], [], [ticket, ..], _ -> #(Advance(folio.due_at(ticket) - now), [])
+        [], [], [ticket, ..], _ -> #(Advance(runtime.due_at(ticket) - now), [])
         [], _, _, 0 -> #(Duplicate(random % list.length(ready)), [])
         [], _, _, _ -> #(Deliver(random % list.length(ready)), [])
         _, [_, ..], _, 0 -> #(Deliver(random % list.length(ready)), requests)

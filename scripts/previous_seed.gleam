@@ -1,7 +1,8 @@
 //// Seeds the baseline for the upgrade qualification. `scripts/check` runs
 //// it with the pinned pre-production commit only, beside
-//// `test/previous.gleam`: it calls that engine's API, where the caller
-//// supplied each turn's time, so this release does not compile it.
+//// `scripts/previous.gleam`: both call that engine's API, where the caller
+//// supplied each turn's time and the `folio` module was public, so this
+//// release does not compile them.
 
 import folio
 import gleam/io

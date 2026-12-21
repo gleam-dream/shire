@@ -15,43 +15,37 @@ reject() {
   grep -Fq "$3" error.log || { cat error.log >&2; exit 1; }
   echo "Rejected $1"
 }
-reject 'a root-relative machine without a root' 'import folio
-import folio/codec
-pub fn bad(){folio.at(folio.rootless("shop"),"sale",fn(i){i},codec.integer,codec.unit,codec.unit)}' 'Independent'
-reject 'wrong message type' 'import folio
-pub fn bad(ep:folio.Endpoint(Int,String,Nil)){folio.send(ep,"1")}' 'Type mismatch'
+reject 'a root-relative address without a root' 'import folio/codec
+import folio/context
+import folio/workflow
+pub fn bad(){workflow.at(context.new("shop"),"sale",fn(i){i},codec.integer,codec.unit,codec.unit)}' 'Rootless'
+reject 'wrong message type' 'import folio/workflow
+pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mismatch'
 reject 'wrong row value' 'import folio/data
 pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
 reject 'a write from a bare key' 'import folio/data
 pub fn bad(t:data.Table(String,Int)){data.put(t,4)}' 'Type mismatch'
-reject 'SQL passed to the read interpreter' 'import folio
-pub fn bad(s:folio.Store(folio.Postgres)){folio.inspect(s,"commit")}' 'Type mismatch'
-reject 'writes in a refusal' 'import folio
-pub fn bad(){folio.Refuse("no",[])}' 'Incorrect arity'
-reject 'a live database in simulation' 'import folio
+reject 'SQL passed to the read interpreter' 'import folio/runtime
+pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
+reject 'writes in a refusal' 'import folio/workflow
+pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
+reject 'a live database in simulation' 'import folio/runtime
 import folio/simulation
-pub fn bad(s:folio.Store(folio.Postgres)){simulation.run(s,[])}' 'Type mismatch'
-reject 'an existing transaction as a pool' 'import folio
+pub fn bad(s:runtime.Store(runtime.Postgres)){simulation.run(s,[])}' 'Type mismatch'
+reject 'an existing transaction as a pool' 'import folio/context
+import folio/runtime
 import pog
-pub fn bad(p:folio.Program,tx:pog.Connection){folio.postgres(p,tx)}' 'Type mismatch'
+pub fn bad(d:context.Definition,tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
 reject 'a write through a read-only projection' 'import folio/data
 pub fn bad(t:data.Table(String,Int)){
   let read = data.reader(t)
   use value <- data.read(read("x"))
   data.yield(data.put(value,1))
 }' 'Type mismatch'
-reject 'unrelated models in one native context' 'import folio
-pub fn bad(a:folio.Projection(Int), b:folio.Projection(String)){
-  folio.native(folio.rootless("shop"),0,[a,b])
-}' 'Type mismatch'
-reject 'a mapping with the wrong decision state' 'import folio
-import folio/mapping
-pub fn bad(ep:folio.Endpoint(Int,Nil,Nil), r:folio.Rule(Int,Int,Nil,Nil,Nil,Nil), m:mapping.Rows(Int,String,Nil,Nil)){
-  folio.mapped(ep,r,m)
-}' 'Type mismatch'
-reject 'a native projection in a SQL program' 'import folio
-pub fn bad(p:folio.Projection(Int)){
-  folio.build(folio.rootless("shop"),[],[p])
+reject 'a mapping with the wrong decision state' 'import folio/mapping
+import folio/workflow
+pub fn bad(a:workflow.Address(Int,Nil,Nil),m:mapping.Rows(Int,String,Nil,Nil)){
+  workflow.define(a,m,decide:fn(n:Int,_,_,_){workflow.Accept(Nil,n)},evolve:fn(n,_){n},react:fn(_,_,_){[]})
 }' 'Type mismatch'
 reject 'an unfinished workflow address' 'import folio/context
 import folio/workflow
@@ -61,5 +55,5 @@ pub fn bad(a:workflow.Address(Int,Nil,Nil)){
 reject 'an unsealed context' 'import folio/context
 import folio/runtime
 pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
-reject 'a clock set on a PostgreSQL store' 'import folio
-pub fn bad(s:folio.Store(folio.Postgres)){folio.set_time(s,1)}' 'Type mismatch'
+reject 'a clock set on a PostgreSQL store' 'import folio/runtime
+pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.at(s,1)}' 'Type mismatch'

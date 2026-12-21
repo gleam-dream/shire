@@ -1,7 +1,11 @@
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
+import folio/mapping
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/option.{Some}
 import gleeunit
@@ -10,69 +14,60 @@ pub fn main() -> Nil {
   gleeunit.main()
 }
 
-pub fn decision_test() -> Nil {
-  let rule =
-    folio.rule(
-      decide: fn(n, _, amount, _) {
-        case n >= amount {
-          True -> folio.Accept(n - amount, amount)
-          False -> folio.Refuse("insufficient")
-        }
-      },
-      evolve: fn(n, amount) { n - amount },
-      react: fn(_, _, _) { [] },
-    )
-  let assert folio.Applied(folio.Accepted(1), 1, 2, []) =
-    folio.evaluate(rule, 3, Nil, 2, 0)
-  let assert folio.Denied("insufficient") = folio.evaluate(rule, 1, Nil, 2, 0)
-  Nil
+fn quiet(_, _, _) {
+  []
 }
 
 pub fn duplicate_declaration_test() -> Nil {
-  let ctx = folio.rootless("warehouse")
-  let sizes = data.table(folio.space(ctx), "stock", codec.text, codec.integer)
-  let assert Error(folio.Duplicate("stock")) =
-    folio.build(ctx, [data.define(sizes), data.define(sizes)], [])
+  let ctx = context.new("warehouse")
+  let sizes = storage.table(ctx, "stock", codec.text, codec.integer)
+  let assert Error(context.Duplicate("stock")) =
+    ctx
+    |> context.storage([storage.define(sizes), storage.define(sizes)])
+    |> context.build
   Nil
 }
 
 pub fn transactional_memory_test() -> Nil {
-  let ctx = folio.rooted("stockroom", codec.text)
-  let table = data.table(folio.space(ctx), "stock", codec.text, codec.integer)
+  let ctx = context.rooted("stockroom", codec.text)
+  let table = storage.table(ctx, "stock", codec.text, codec.integer)
   let add =
-    folio.at(ctx, "add", fn(k) { k }, codec.text, codec.integer, codec.unit)
-  let member =
-    folio.member(
+    workflow.at(ctx, "add", fn(k) { k }, codec.text, codec.integer, codec.unit)
+  let assert Ok(definition) =
+    ctx
+    |> context.storage([storage.define(table)])
+    |> context.workflow(workflow.define(
       add,
-      load: fn(key) {
-        use row <- data.read(data.get(table, key))
-        data.yield(#(option.unwrap(data.value(row), 0), row))
-      },
-      rule: folio.rule(
-        fn(s, _, _, _) { folio.Accept(s + 1, 1) },
-        fn(s, d) { s + d },
-        fn(_, _, _) { [] },
+      mapping.rows(
+        load: fn(key) {
+          use row <- data.read(data.get(table, key))
+          data.yield(#(option.unwrap(data.value(row), 0), row))
+        },
+        project: fn(pair) { #(pair.0, pair.1) },
+        save: fn(pair, n, _) { [data.put(pair.1, n)] },
       ),
-      persist: fn(row, n, _) { [data.put(row, n)] },
-    )
-  let assert Ok(program) = folio.build(ctx, [data.define(table)], [member])
-  let initial = folio.memory(program)
-  let assert Ok(#(store, folio.Accepted(1))) =
-    folio.submit(initial, "a", add, "shoe")
-  let assert Ok(#(store, folio.Accepted(1))) =
-    folio.submit(store, "a", add, "shoe")
-  let assert Error(error.ReusedId) = folio.submit(store, "a", add, "sock")
-  let assert Ok(#(store, folio.Accepted(2))) =
-    folio.submit(store, "b", add, "shoe")
-  let assert Ok([#("shoe", 2)]) = folio.inspect(store, data.all(table))
-  let assert Ok([]) = folio.inspect(initial, data.all(table))
+      decide: fn(s, _, _, _) { workflow.Accept(s + 1, 1) },
+      evolve: fn(s, d) { s + d },
+      react: quiet,
+    ))
+    |> context.build
+  let initial = runtime.memory(definition)
+  let assert Ok(#(store, runtime.Accepted(1))) =
+    runtime.submit(initial, "a", add, "shoe")
+  let assert Ok(#(store, runtime.Accepted(1))) =
+    runtime.submit(store, "a", add, "shoe")
+  let assert Error(error.ReusedId) = runtime.submit(store, "a", add, "sock")
+  let assert Ok(#(store, runtime.Accepted(2))) =
+    runtime.submit(store, "b", add, "shoe")
+  let assert Ok([#("shoe", 2)]) = runtime.inspect(store, data.all(table))
+  let assert Ok([]) = runtime.inspect(initial, data.all(table))
   Nil
 }
 
 pub fn journal_test() -> Nil {
-  let ctx = folio.rootless("audit")
+  let ctx = context.new("audit")
   let ep =
-    folio.apart(
+    workflow.apart(
       ctx,
       "timer",
       codec.integer,
@@ -81,39 +76,43 @@ pub fn journal_test() -> Nil {
       codec.integer,
       codec.unit,
     )
-  let m =
-    folio.member(
-      ep,
-      fn(_) { data.yield(#(0, Nil)) },
-      folio.rule(
-        fn(_, _, i, now) { folio.Accept(i + now, i) },
-        fn(_, i) { i },
-        fn(n, _, t) { [folio.arm("due", t + 1, ep, n + 1)] },
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        ep,
+        mapping.rows(
+          load: fn(_) { data.yield(Nil) },
+          project: fn(_) { #(0, Nil) },
+          save: fn(_, _, _) { [] },
+        ),
+        decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
+        evolve: fn(_, i) { i },
+        react: fn(n, _, t) { [workflow.arm("due", t + 1, ep, n + 1)] },
       ),
-      fn(_, _, _) { [] },
     )
-  let assert Ok(program) = folio.build(ctx, [], [m])
-  let assert Ok(s) = folio.set_time(folio.memory(program), 3)
-  let assert Ok(#(s, folio.Accepted(8))) = folio.submit(s, "job", ep, 5)
-  let assert Ok(folio.Reproduced) = folio.replay(s, "job")
-  let assert Ok([]) = folio.ready(s, 1)
-  let assert Ok(s) = folio.set_time(s, 4)
-  let assert Ok([ticket]) = folio.ready(s, 1)
-  let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
-    folio.deliver(s, ticket)
+    |> context.build
+  let assert Ok(s) = runtime.at(runtime.memory(definition), 3)
+  let assert Ok(#(s, runtime.Accepted(8))) = runtime.submit(s, "job", ep, 5)
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "job")
+  let assert Ok([]) = runtime.ready(s, 1)
+  let assert Ok(s) = runtime.at(s, 4)
+  let assert Ok([ticket]) = runtime.ready(s, 1)
+  let assert Ok(#(s, runtime.Recorded("timer", runtime.Accepted("10")))) =
+    runtime.deliver(s, ticket)
   // A redelivery returns the receipt; deciding again would answer 11.
-  let assert Ok(s) = folio.set_time(s, 5)
-  let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
-    folio.deliver(s, ticket)
-  let assert Ok([_]) = folio.ready(s, 5)
+  let assert Ok(s) = runtime.at(s, 5)
+  let assert Ok(#(s, runtime.Recorded("timer", runtime.Accepted("10")))) =
+    runtime.deliver(s, ticket)
+  let assert Ok([_]) = runtime.ready(s, 5)
   Nil
 }
 
 pub fn snapshot_cannot_authorize_test() -> Nil {
-  let ctx = folio.rootless("accounts")
-  let table = data.table(folio.space(ctx), "total", codec.text, codec.integer)
+  let ctx = context.new("accounts")
+  let table = storage.table(ctx, "total", codec.text, codec.integer)
   let ep =
-    folio.apart(
+    workflow.apart(
       ctx,
       "increment",
       codec.text,
@@ -123,34 +122,36 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
       codec.unit,
     )
   let build = fn(load) {
-    let m =
-      folio.machine(
+    let assert Ok(definition) =
+      ctx
+      |> context.storage([storage.define(table)])
+      |> context.workflow(workflow.define(
         ep,
-        load,
-        fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
-        folio.rule(
-          fn(_, _, _, _) { folio.Accept(Nil, 1) },
-          fn(n, d) { n + d },
-          fn(_, _, _) { [] },
+        mapping.rows(
+          load: load,
+          project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
+          save: fn(cell, value, _) { [data.put(cell, value)] },
         ),
-        fn(cell, value, _) { [data.put(cell, value)] },
-      )
-    let assert Ok(program) = folio.build(ctx, [data.define(table)], [m])
-    folio.memory(program)
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
+        evolve: fn(n, d) { n + d },
+        react: quiet,
+      ))
+      |> context.build
+    runtime.memory(definition)
   }
   let original = build(fn(k) { data.get(table, k) })
-  let assert Ok(cell) = folio.inspect(original, data.get(table, "a"))
+  let assert Ok(cell) = runtime.inspect(original, data.get(table, "a"))
   let later = build(fn(_) { data.yield(cell) })
   let assert Error(error.StaleWrite("total")) =
-    folio.submit(later, "a", ep, "a")
+    runtime.submit(later, "a", ep, "a")
   Nil
 }
 
 pub fn cross_context_and_slot_test() -> Nil {
-  let ctx = folio.rootless("labels")
-  let other = folio.rootless("labels")
+  let ctx = context.new("labels")
+  let other = context.new("labels")
   let target =
-    folio.apart(
+    workflow.apart(
       other,
       "post",
       codec.text,
@@ -160,7 +161,7 @@ pub fn cross_context_and_slot_test() -> Nil {
       codec.unit,
     )
   let local =
-    folio.apart(
+    workflow.apart(
       ctx,
       "post",
       codec.text,
@@ -170,48 +171,51 @@ pub fn cross_context_and_slot_test() -> Nil {
       codec.unit,
     )
   let member =
-    folio.member(
+    workflow.define(
       local,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, s, _) { folio.Accept(Nil, s) },
-        fn(_, _) { Nil },
-        fn(_, s, _) {
-          case s {
-            "foreign" -> [folio.send(target, "message")]
-            "conflict" -> [
-              folio.disarm("alarm"),
-              folio.arm("alarm", 5, local, "later"),
-            ]
-            _ -> [folio.send(local, "another")]
-          }
-        },
+      mapping.rows(
+        load: fn(_) { data.yield(Nil) },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
+      decide: fn(_, _, s, _) { workflow.Accept(Nil, s) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, s, _) {
+        case s {
+          "foreign" -> [workflow.send(target, "message")]
+          "conflict" -> [
+            workflow.disarm("alarm"),
+            workflow.arm("alarm", 5, local, "later"),
+          ]
+          _ -> [workflow.send(local, "another")]
+        }
+      },
     )
-  let assert Error(folio.WrongSpace("post")) = folio.build(other, [], [member])
-  let assert Ok(p) = folio.build(ctx, [], [member])
-  let store = folio.memory(p)
+  let assert Error(context.WrongSpace("post")) =
+    other |> context.workflow(member) |> context.build
+  let assert Ok(p) = ctx |> context.workflow(member) |> context.build
+  let store = runtime.memory(p)
   let assert Error(error.Mismatch("post")) =
-    folio.submit(store, "id", target, "x")
+    runtime.submit(store, "id", target, "x")
   let assert Error(error.Mismatch("post")) =
-    folio.submit(store, "id", local, "foreign")
+    runtime.submit(store, "id", local, "foreign")
   let assert Error(error.DuplicateSlot("alarm")) =
-    folio.submit(store, "id", local, "conflict")
-  let assert Ok(#(s, _)) = folio.submit(store, "id", local, "ok")
-  let assert Ok([w]) = folio.ready(s, 1)
-  let assert Error(error.Mismatch("labels")) = folio.deliver(folio.memory(p), w)
-  let assert Ok(batch) = folio.pump(s, 1, option.None)
-  let assert [folio.Handled(_, _)] = batch.results
-  let assert Ok(folio.Reproduced) = folio.replay_delivery(batch.store, w)
-  let assert Ok([_]) = folio.ready(batch.store, 5)
+    runtime.submit(store, "id", local, "conflict")
+  let assert Ok(#(s, _)) = runtime.submit(store, "id", local, "ok")
+  let assert Ok([w]) = runtime.ready(s, 1)
+  let assert Error(error.Mismatch("labels")) =
+    runtime.deliver(runtime.memory(p), w)
+  let assert Ok(#(s, runtime.Recorded("post", runtime.Accepted("")))) =
+    runtime.deliver(s, w)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, w)
+  let assert Ok([_]) = runtime.ready(s, 5)
   Nil
 }
 
 pub fn absent_pool_test() -> Nil {
-  let ctx = folio.rootless("unstarted")
+  let ctx = context.new("unstarted")
   let inbox =
-    folio.apart(
+    workflow.apart(
       ctx,
       "inbox",
       codec.text,
@@ -220,28 +224,32 @@ pub fn absent_pool_test() -> Nil {
       codec.unit,
       codec.unit,
     )
-  let m =
-    folio.member(
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(workflow.define(
       inbox,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, _, _) { folio.Accept(Nil, Nil) },
-        fn(_, _) { Nil },
-        fn(_, _, _) { [] },
+      mapping.rows(
+        load: fn(_) { data.yield(Nil) },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
-    )
-  let assert Ok(program) = folio.build(ctx, [], [m])
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: quiet,
+    ))
+    |> context.build
   let assert Error(error.Busy) =
-    folio.postgres(program, process.new_name("absent_pool"))
+    runtime.migrate(definition, process.new_name("absent_pool"))
+  let assert Error(error.Busy) =
+    runtime.open(definition, process.new_name("absent_pool"))
   Nil
 }
 
 pub fn ambiguity_and_codec_test() -> Nil {
-  let ctx = folio.rootless("safe")
-  let t = data.table(folio.space(ctx), "value", codec.text, codec.integer)
+  let ctx = context.new("safe")
+  let t = storage.table(ctx, "value", codec.text, codec.integer)
   let ep =
-    folio.apart(
+    workflow.apart(
       ctx,
       "update",
       codec.text,
@@ -250,39 +258,36 @@ pub fn ambiguity_and_codec_test() -> Nil {
       codec.unit,
       codec.unit,
     )
-  let machine =
-    folio.machine(
+  let assert Ok(definition) =
+    ctx
+    |> context.storage([storage.define(t)])
+    |> context.workflow(workflow.define(
       ep,
-      fn(k) { data.get(t, k) },
-      fn(_) { #(Nil, Nil) },
-      folio.rule(
-        fn(_, _, _, _) { folio.Accept(Nil, Nil) },
-        fn(_, _) { Nil },
-        fn(_, _, _) { [] },
+      mapping.rows(
+        load: fn(k) { data.get(t, k) },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(cell, _, _) { [data.put(cell, 1), data.remove(cell)] },
       ),
-      fn(cell, _, _) { [data.put(cell, 1), data.remove(cell)] },
-    )
-  let assert Ok(program) = folio.build(ctx, [data.define(t)], [machine])
-  let start = folio.memory(program)
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: quiet,
+    ))
+    |> context.build
+  let start = runtime.memory(definition)
   let assert Error(error.DuplicateWrite("value")) =
-    folio.submit(start, "msg", ep, "x")
+    runtime.submit(start, "msg", ep, "x")
   let assert Error(error.Invalid(_)) =
-    folio.submit(start, "msg", ep, "a\u{0000}b")
-  let assert Ok(option.None) = folio.audit(start, "msg")
-  let assert Error(folio.InvalidName(_)) =
-    folio.build(folio.rootless("x;drop"), [], [])
+    runtime.submit(start, "msg", ep, "a\u{0000}b")
+  let assert Ok(option.None) = runtime.audit(start, "msg")
+  let assert Error(context.InvalidName(_)) =
+    context.build(context.new("x;drop"))
   let elsewhere =
-    data.table(
-      folio.space(folio.rootless("safe")),
-      "value",
-      codec.text,
-      codec.integer,
-    )
+    storage.table(context.new("safe"), "value", codec.text, codec.integer)
   let assert Error(error.Mismatch("value")) =
-    folio.inspect(start, data.get(elsewhere, "x"))
+    runtime.inspect(start, data.get(elsewhere, "x"))
   let lossy = codec.Codec("lossy", fn(_: Int) { "1" }, fn(_) { Ok(1) })
   let bad =
-    folio.apart(
+    workflow.apart(
       ctx,
       "bad",
       codec.integer,
@@ -291,27 +296,29 @@ pub fn ambiguity_and_codec_test() -> Nil {
       codec.unit,
       codec.unit,
     )
-  let binding =
-    folio.member(
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(workflow.define(
       bad,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, _, _) { folio.Accept(Nil, Nil) },
-        fn(_, _) { Nil },
-        fn(_, _, _) { [] },
+      mapping.rows(
+        load: fn(_) { data.yield(Nil) },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
-    )
-  let assert Ok(program) = folio.build(ctx, [], [binding])
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: quiet,
+    ))
+    |> context.build
   let assert Error(error.Invalid("lossy")) =
-    folio.submit(folio.memory(program), "bad", bad, 2)
+    runtime.submit(runtime.memory(definition), "bad", bad, 2)
   Nil
 }
 
-fn stamped_program() -> #(folio.Program, folio.Endpoint(Int, Int, Nil)) {
-  let ctx = folio.rootless("stamps")
+fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
+  let ctx = context.new("stamps")
   let ep =
-    folio.apart(
+    workflow.apart(
       ctx,
       "stamp",
       codec.text,
@@ -320,79 +327,83 @@ fn stamped_program() -> #(folio.Program, folio.Endpoint(Int, Int, Nil)) {
       codec.integer,
       codec.unit,
     )
-  let m =
-    folio.member(
-      ep,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, delay, now) { folio.Accept(now, delay) },
-        fn(_, _) { Nil },
-        fn(_, delay, now) {
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        ep,
+        mapping.rows(
+          load: fn(_) { data.yield(Nil) },
+          project: fn(_) { #(Nil, Nil) },
+          save: fn(_, _, _) { [] },
+        ),
+        decide: fn(_, _, delay, now) { workflow.Accept(now, delay) },
+        evolve: fn(_, _) { Nil },
+        react: fn(_, delay, now) {
           case delay > 0 {
-            True -> [folio.arm("later", now + delay, ep, 0)]
+            True -> [workflow.arm("later", now + delay, ep, 0)]
             False -> []
           }
         },
       ),
-      fn(_, _, _) { [] },
     )
-  let assert Ok(program) = folio.build(ctx, [], [m])
-  #(program, ep)
+    |> context.build
+  #(definition, ep)
 }
 
 pub fn memory_clock_moves_only_forward_test() -> Nil {
-  let #(program, _) = stamped_program()
-  let store = folio.memory(program)
-  let assert Ok(0) = folio.now(store)
-  let assert Ok(store) = folio.set_time(store, 50)
-  let assert Ok(store) = folio.set_time(store, 50)
-  let assert Ok(50) = folio.now(store)
-  let assert Error(error.Invalid("time")) = folio.set_time(store, 49)
-  let assert Error(error.Invalid("time")) = folio.set_time(store, -1)
+  let #(definition, _) = stamped()
+  let store = runtime.memory(definition)
+  let assert Ok(0) = runtime.now(store)
+  let assert Ok(store) = runtime.at(store, 50)
+  let assert Ok(store) = runtime.at(store, 50)
+  let assert Ok(50) = runtime.now(store)
+  let assert Error(error.Invalid("time")) = runtime.at(store, 49)
+  let assert Error(error.Invalid("time")) = runtime.at(store, -1)
   let assert Error(error.Invalid("time")) =
-    folio.set_time(folio.memory(program), -1)
+    runtime.at(runtime.memory(definition), -1)
   let assert Ok(_) =
-    folio.set_time(folio.memory(program), 9_223_372_036_854_775_807)
+    runtime.at(runtime.memory(definition), 9_223_372_036_854_775_807)
   let assert Error(error.Invalid("time")) =
-    folio.set_time(folio.memory(program), 9_223_372_036_854_775_808)
+    runtime.at(runtime.memory(definition), 9_223_372_036_854_775_808)
   // A refused time leaves the clock where it was.
-  let assert Ok(50) = folio.now(store)
+  let assert Ok(50) = runtime.now(store)
   Nil
 }
 
 pub fn turns_see_the_set_clock_test() -> Nil {
-  let #(program, ep) = stamped_program()
-  let assert Ok(store) = folio.set_time(folio.memory(program), 1000)
-  let assert Ok(#(store, folio.Accepted(1000))) =
-    folio.submit(store, "first", ep, 5)
-  let assert Ok(Some(entry)) = folio.audit(store, "first")
+  let #(definition, ep) = stamped()
+  let assert Ok(store) = runtime.at(runtime.memory(definition), 1000)
+  let assert Ok(#(store, runtime.Accepted(1000))) =
+    runtime.submit(store, "first", ep, 5)
+  let assert Ok(Some(entry)) = runtime.audit(store, "first")
   let assert 1000 = entry.time
-  let assert Ok([]) = folio.ready(store, 10)
-  let assert Ok(store) = folio.set_time(store, 1004)
-  let assert Ok([]) = folio.ready(store, 10)
-  let assert Ok(store) = folio.set_time(store, 1005)
-  let assert Ok([ticket]) = folio.ready(store, 10)
-  let assert 1005 = folio.due_at(ticket)
-  let assert Ok(store) = folio.set_time(store, 1007)
-  let assert Ok(#(store, folio.Delivered("stamp", folio.Accepted("1007")))) =
-    folio.deliver(store, ticket)
+  let assert Ok([]) = runtime.ready(store, 10)
+  let assert Ok(store) = runtime.at(store, 1004)
+  let assert Ok([]) = runtime.ready(store, 10)
+  let assert Ok(store) = runtime.at(store, 1005)
+  let assert Ok([ticket]) = runtime.ready(store, 10)
+  let assert 1005 = runtime.due_at(ticket)
+  let assert Ok(store) = runtime.at(store, 1007)
+  let assert Ok(#(store, runtime.Recorded("stamp", runtime.Accepted("1007")))) =
+    runtime.deliver(store, ticket)
   let assert Ok(Some(audit)) =
-    folio.audit_delivery(store, folio.work_id(ticket))
+    runtime.audit_delivery(store, runtime.work_id(ticket))
   let assert 1007 = audit.time
   Nil
 }
 
 pub fn early_delivery_is_too_early_test() -> Nil {
-  let #(program, ep) = stamped_program()
+  let #(definition, ep) = stamped()
   let assert Ok(#(store, _)) =
-    folio.submit(folio.memory(program), "first", ep, 5)
-  let assert Ok(later) = folio.set_time(store, 5)
-  let assert Ok([ticket]) = folio.ready(later, 10)
+    runtime.submit(runtime.memory(definition), "first", ep, 5)
+  let assert Ok(later) = runtime.at(store, 5)
+  let assert Ok([ticket]) = runtime.ready(later, 10)
   // The same ticket, delivered from the store whose clock is still 0.
-  let assert Error(error.TooEarly) = folio.deliver(store, ticket)
-  let assert Ok(at_four) = folio.set_time(store, 4)
-  let assert Error(error.TooEarly) = folio.deliver(at_four, ticket)
-  let assert Ok(#(_, folio.Delivered(_, folio.Accepted("5")))) =
-    folio.deliver(later, ticket)
+  let assert Error(error.TooEarly) = runtime.deliver(store, ticket)
+  let assert Ok(at_four) = runtime.at(store, 4)
+  let assert Error(error.TooEarly) = runtime.deliver(at_four, ticket)
+  let assert Ok(#(_, runtime.Recorded(_, runtime.Accepted("5")))) =
+    runtime.deliver(later, ticket)
   Nil
 }

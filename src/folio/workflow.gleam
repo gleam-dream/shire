@@ -1,30 +1,50 @@
 //// A typed address can be shared before the workflow is defined, including
 //// in cycles. Only a complete definition can be registered.
 
-import folio
 import folio/codec.{type Codec}
-import folio/context.{type Builder}
-import folio/mapping
+import folio/context.{type Builder, type Root}
+import folio/internal/engine
+import folio/internal/rows
 
+/// Where a command is sent: a workflow's name, how a command finds its
+/// instance, and the codecs of its command, answer and refusal.
 pub type Address(c, a, r) =
-  folio.Endpoint(c, a, r)
+  engine.Endpoint(c, a, r)
 
+/// An address bound to its storage and rules, ready to register.
 pub type Workflow =
-  folio.Member
+  engine.Member
+
+/// Work a decision asks for once it commits: a command sent now or at a
+/// deadline, a deadline cancelled, or an intent published to an outlet.
+pub type Effect =
+  engine.Effect
+
+/// A typed destination outside the context.
+pub type Outlet(c) =
+  engine.Outlet(c)
+
+/// What `decide` chose. `Accept` answers now and records a change, `Owe`
+/// records a change and answers later, `Refuse` changes nothing.
+pub type Decision(answer, change, refusal) {
+  Accept(answer, change)
+  Owe(change)
+  Refuse(refusal)
+}
 
 pub fn at(
-  ctx: Builder(folio.Root(k)),
+  builder: Builder(Root(k)),
   name: String,
   key: fn(c) -> k,
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
 ) -> Address(c, a, r) {
-  folio.at(context.scope(ctx), name, key, command, answer, reason)
+  engine.at(builder, name, key, command, answer, reason)
 }
 
 pub fn under(
-  ctx: Builder(folio.Root(k)),
+  builder: Builder(Root(k)),
   name: String,
   part: Codec(i),
   key: fn(c) -> #(k, i),
@@ -32,11 +52,11 @@ pub fn under(
   answer: Codec(a),
   reason: Codec(r),
 ) -> Address(c, a, r) {
-  folio.under(context.scope(ctx), name, part, key, command, answer, reason)
+  engine.under(builder, name, part, key, command, answer, reason)
 }
 
 pub fn apart(
-  ctx: Builder(root),
+  builder: Builder(root),
   name: String,
   identity: Codec(k),
   key: fn(c) -> k,
@@ -44,47 +64,58 @@ pub fn apart(
   answer: Codec(a),
   reason: Codec(r),
 ) -> Address(c, a, r) {
-  folio.apart(context.scope(ctx), name, identity, key, command, answer, reason)
+  engine.apart(builder, name, identity, key, command, answer, reason)
 }
 
+/// Bind an address to its storage and its pure rules. `decide` sees the
+/// state and facts the storage mapping loads, the command and the turn's
+/// time; `evolve` folds an accepted or owed change into the state; `react`
+/// lists the effects of the evolved state.
 pub fn define(
   address: Address(c, a, r),
-  storage: mapping.Rows(c, s, f, d),
-  decide decide: fn(s, f, c, Int) -> folio.Decision(d, a, r),
+  storage: rows.Mapping(c, s, f, d),
+  decide decide: fn(s, f, c, Int) -> Decision(a, d, r),
   evolve evolve: fn(s, d) -> s,
-  react react: fn(s, d, Int) -> List(folio.Effect),
+  react react: fn(s, d, Int) -> List(Effect),
 ) -> Workflow {
-  folio.mapped(address, folio.rule(decide, evolve, react), storage)
+  engine.define(
+    address,
+    storage,
+    fn(s, f, c, now) {
+      case decide(s, f, c, now) {
+        Accept(answer, change) -> engine.Chose(answer, change)
+        Owe(change) -> engine.Deferred(change)
+        Refuse(refusal) -> engine.Declined(refusal)
+      }
+    },
+    evolve,
+    react,
+  )
 }
 
-pub fn send(to: Address(c, a, r), command: c) -> folio.Effect {
-  folio.send(to, command)
+pub fn send(to: Address(c, a, r), command: c) -> Effect {
+  engine.send(to, command)
 }
 
-pub fn arm(
-  slot: String,
-  due: Int,
-  to: Address(c, a, r),
-  command: c,
-) -> folio.Effect {
-  folio.arm(slot, due, to, command)
+pub fn arm(slot: String, due: Int, to: Address(c, a, r), command: c) -> Effect {
+  engine.arm(slot, due, to, command)
 }
 
-pub fn disarm(slot: String) -> folio.Effect {
-  folio.disarm(slot)
+pub fn disarm(slot: String) -> Effect {
+  engine.disarm(slot)
 }
 
 /// Declares a typed destination outside this context. Register the outlet
 /// on the context and connect an idempotent receiver at runtime.
 pub fn outlet(
-  ctx: Builder(r),
+  builder: Builder(r),
   name: String,
   command: Codec(c),
-) -> folio.Outlet(c) {
-  folio.outlet(context.scope(ctx), name, command)
+) -> Outlet(c) {
+  engine.outlet(builder, name, command)
 }
 
 /// Record an intent atomically. Only the runtime invokes the receiver.
-pub fn publish(outlet: folio.Outlet(c), command: c) -> folio.Effect {
-  folio.publish(outlet, command)
+pub fn publish(outlet: Outlet(c), command: c) -> Effect {
+  engine.publish(outlet, command)
 }

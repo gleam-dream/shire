@@ -1,4 +1,3 @@
-import folio
 import folio/data
 import folio/error
 import folio/runtime
@@ -14,12 +13,12 @@ pub fn main() {
   let assert Error(error.SchemaChanged) = runtime.open(p, pool)
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
-  let assert Ok(#(_, folio.Accepted(1))) =
+  let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "start", ep, #("x", 2))
-  let assert Ok(#(_, folio.Refused("negative"))) =
+  let assert Ok(#(_, runtime.Refused("negative"))) =
     runtime.submit(db, "negative", ep, #("x", -1))
-  let assert Ok(folio.Reproduced) = folio.replay(db, "start")
-  let assert Ok(folio.Reproduced) = folio.replay(db, "negative")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "start")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "negative")
   // The baseline armed its timer at its caller's time 6: long due by the
   // database clock. Its successor is armed one millisecond after this turn.
   let assert Ok([old]) = runtime.ready(db, 2)

@@ -1,29 +1,28 @@
 //// Storage declarations and the common single-value projection.
 
-import folio
 import folio/codec.{type Codec}
 import folio/columns
 import folio/context.{type Builder}
-import folio/data
-import folio/mapping
+import folio/internal/engine
+import folio/internal/rows
 import gleam/option.{type Option}
 
 pub fn table(
-  ctx: Builder(root),
+  builder: Builder(root),
   name: String,
   key: Codec(k),
   value: Codec(v),
-) -> data.Table(k, v) {
-  data.table(folio.space(context.scope(ctx)), name, key, value)
+) -> rows.Table(k, v) {
+  rows.table(engine.space(builder), name, key, value)
 }
 
 pub fn records(
-  ctx: Builder(root),
+  builder: Builder(root),
   name: String,
   key: String,
   fields: columns.Fields(v),
-) -> data.Table(String, v) {
-  data.records(folio.space(context.scope(ctx)), name, key, fields)
+) -> rows.Table(String, v) {
+  rows.records(engine.space(builder), name, key, fields)
 }
 
 /// Rows grouped under a records table's key. The group column is a
@@ -32,56 +31,73 @@ pub fn records(
 /// ungrouped records table of this context; `context.build` rejects
 /// anything else with `InvalidParent`.
 pub fn children(
-  ctx: Builder(root),
+  builder: Builder(root),
   name: String,
   group: String,
-  parent: data.Table(String, p),
+  parent: rows.Table(String, p),
   key: String,
   fields: columns.Fields(v),
-) -> data.Groups(String, String, v) {
-  data.children(
-    folio.space(context.scope(ctx)),
-    name,
-    group,
-    parent,
-    key,
-    fields,
-  )
+) -> rows.Groups(String, String, v) {
+  rows.children(engine.space(builder), name, group, parent, key, fields)
+}
+
+/// A table whose key is in two parts, a group and a key within it. A group
+/// is an indexed range: `data.within` reads or writes one.
+pub fn groups(
+  builder: Builder(root),
+  name: String,
+  group: Codec(g),
+  key: Codec(k),
+  value: Codec(v),
+) -> rows.Groups(g, k, v) {
+  rows.groups(engine.space(builder), name, group, key, value)
+}
+
+/// A table whose value must name a key of the parent table. The parent must
+/// be an ungrouped key-value table of this context. Its key codec is
+/// inherited rather than supplied again.
+pub fn references(
+  builder: Builder(root),
+  name: String,
+  key: Codec(k),
+  parent: rows.Table(v, t),
+) -> rows.Table(k, v) {
+  rows.references(engine.space(builder), name, key, parent)
 }
 
 /// Guard an invariant on rows whose key is the context's root, such as the
 /// root's own records row.
-pub fn by_key(table: data.Table(k, v)) -> data.Guard(k) {
-  data.by_key(table)
+pub fn by_key(table: rows.Table(k, v)) -> rows.Guard(k) {
+  rows.by_key(table)
 }
 
 /// Guard an invariant on rows whose group is the context's root, such as
 /// the children of the root's records row.
-pub fn by_group(groups: data.Groups(g, k, v)) -> data.Guard(g) {
-  data.by_group(groups)
+pub fn by_group(groups: rows.Groups(g, k, v)) -> rows.Guard(g) {
+  rows.by_group(groups)
 }
 
-pub fn define(table: data.Table(k, v)) -> data.Definition {
-  data.define(table)
+pub fn define(table: rows.Table(k, v)) -> rows.Definition {
+  rows.define(table)
 }
 
 /// Declare a grouped table, such as one made by `children`.
-pub fn grouped(groups: data.Groups(g, k, v)) -> data.Definition {
-  data.grouped(groups)
+pub fn grouped(groups: rows.Groups(g, k, v)) -> rows.Definition {
+  rows.grouped(groups)
 }
 
 pub fn value(
-  table: data.Table(k, s),
+  table: rows.Table(k, s),
   key: fn(c) -> k,
   initial: s,
-) -> mapping.Rows(c, s, Nil, d) {
-  mapping.rows(
-    fn(cmd) { data.get(table, key(cmd)) },
-    fn(row) { #(option.unwrap(data.value(row), initial), Nil) },
-    fn(row, next, _) { [data.put(row, next)] },
+) -> rows.Mapping(c, s, Nil, d) {
+  rows.mapping(
+    fn(cmd) { rows.get(table, key(cmd)) },
+    fn(row) { #(option.unwrap(rows.value(row), initial), Nil) },
+    fn(row, next, _) { [rows.put(row, next)] },
   )
 }
 
-pub fn read(table: data.Table(k, v)) -> fn(k) -> data.Read(Option(v)) {
-  data.reader(table)
+pub fn read(table: rows.Table(k, v)) -> fn(k) -> rows.Read(Option(v)) {
+  rows.reader(table)
 }

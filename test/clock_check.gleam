@@ -3,10 +3,10 @@
 //// non-decreasing times close to `runtime.now`, work that is not yet due is
 //// refused as too early, and an outlet receiver gets the stamped time.
 
-import folio
 import folio/codec
 import folio/context
 import folio/error
+import folio/internal/engine
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -21,7 +21,7 @@ type Clocks {
   Clocks(
     definition: context.Definition,
     stamp: workflow.Address(#(String, Int), Int, Nil),
-    published: folio.Outlet(Int),
+    published: workflow.Outlet(Int),
   )
 }
 
@@ -44,7 +44,7 @@ fn clocks() -> Clocks {
     workflow.define(
       stamp,
       storage.value(turns, fn(c: #(String, Int)) { c.0 }, 0),
-      decide: fn(_, _, c, now) { folio.Accept(now, c) },
+      decide: fn(_, _, c, now) { workflow.Accept(now, c) },
       evolve: fn(n, _) { n + 1 },
       react: fn(_, c: #(String, Int), now) {
         case c.1 {
@@ -74,13 +74,13 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   outlet(db, app)
 }
 
-fn moment(db: runtime.Store(folio.Postgres), id: String) -> Int {
-  let assert Ok(Some(audit)) = folio.audit(db, id)
+fn moment(db: runtime.Store(runtime.Postgres), id: String) -> Int {
+  let assert Ok(Some(audit)) = runtime.audit(db, id)
   audit.time
 }
 
 // Each turn's answer is the time it saw, and its journal row records it.
-fn sequential(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
+fn sequential(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
   let assert Ok(before) = runtime.now(db)
   let ids =
     int.range(from: 0, to: 40, with: [], run: fn(acc, i) {
@@ -88,7 +88,7 @@ fn sequential(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
     })
     |> list.reverse
   list.each(ids, fn(id) {
-    let assert Ok(#(_, folio.Accepted(seen))) =
+    let assert Ok(#(_, runtime.Accepted(seen))) =
       runtime.submit(db, id, app.stamp, #("one", 0))
     let assert True = seen == moment(db, id)
   })
@@ -103,16 +103,16 @@ fn sequential(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
 }
 
 // A ticket for work armed a minute ahead is refused, and stays pending.
-fn too_early(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
-  let assert Ok(#(_, folio.Accepted(armed))) =
+fn too_early(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
+  let assert Ok(#(_, runtime.Accepted(armed))) =
     runtime.submit(db, "arm-early", app.stamp, #("early", 60_000))
   let assert Ok([]) = runtime.ready(db, 10)
-  let assert Ok([ticket]) = folio.upcoming(db, 10)
-  let assert True = folio.due_at(ticket) == armed + 60_000
+  let assert Ok([ticket]) = engine.upcoming(db, 10)
+  let assert True = runtime.due_at(ticket) == armed + 60_000
   let assert Error(error.TooEarly) = runtime.deliver(db, ticket)
-  let assert Ok([still]) = folio.upcoming(db, 10)
+  let assert Ok([still]) = engine.upcoming(db, 10)
   let assert True = still == ticket
-  let assert Ok(None) = runtime.audit_delivery(db, folio.work_id(ticket))
+  let assert Ok(None) = runtime.audit_delivery(db, runtime.work_id(ticket))
   io.println(
     "postgres: a ticket a minute from due was refused as too early and stayed pending",
   )
@@ -120,22 +120,22 @@ fn too_early(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
 
 // The receiver gets the time of the turn that forwards the message: after
 // the publishing turn, before the delivery's own recorded turn.
-fn outlet(db: runtime.Store(folio.Postgres), app: Clocks) -> Nil {
+fn outlet(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
   let received = process.new_subject()
   let assert Ok(db) =
     runtime.connect(db, app.published, fn(id, published, time) {
       process.send(received, #(id, published, time))
       Ok(Nil)
     })
-  let assert Ok(#(_, folio.Accepted(turn))) =
+  let assert Ok(#(_, runtime.Accepted(turn))) =
     runtime.submit(db, "publish", app.stamp, #("outlet", -1))
   let assert Ok([ticket]) = runtime.ready(db, 10)
-  let assert Ok(#(_, folio.Delivered("published", folio.Accepted("")))) =
+  let assert Ok(#(_, runtime.Recorded("published", runtime.Accepted("")))) =
     runtime.deliver(db, ticket)
   let assert Ok(#(_, published, time)) = process.receive(received, 1000)
   let assert True = published == turn
   let assert Ok(Some(delivery)) =
-    runtime.audit_delivery(db, folio.work_id(ticket))
+    runtime.audit_delivery(db, runtime.work_id(ticket))
   let assert True = turn <= time && time <= delivery.time
     as "the receiver got a time between the publishing and delivering turns"
   io.println(

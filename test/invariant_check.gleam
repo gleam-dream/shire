@@ -3,7 +3,6 @@
 //// of turns that pass alone but breach together, and the cost of a check.
 
 import crew.{type Crew}
-import folio
 import folio/error
 import folio/runtime
 import gleam/erlang/process
@@ -11,6 +10,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import pog
 import timing
 
@@ -18,23 +18,23 @@ import timing
 fn micros() -> Int
 
 fn scenario(s: runtime.Store(m), app: Crew) -> runtime.Store(m) {
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "open-a", app.open, #("a", 1))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "open-b", app.open, #("b", 1))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "ann", app.join, #("a", "ann"))
-  let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
+  let assert Ok(#(s, runtime.InvariantViolation("within_capacity"))) =
     runtime.submit(s, "bob", app.join, #("a", "bob"))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "move", app.move, #("ann", #("a", "b")))
-  let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
+  let assert Ok(#(s, runtime.InvariantViolation("within_capacity"))) =
     runtime.submit(s, "cid", app.join, #("b", "cid"))
-  let assert Ok(#(s, folio.Refused("not on shift"))) =
+  let assert Ok(#(s, runtime.Refused("not on shift"))) =
     runtime.submit(s, "nobody", app.leave, #("a", "nobody"))
-  let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
+  let assert Ok(#(s, runtime.InvariantViolation("within_capacity"))) =
     runtime.submit(s, "shrink", app.open, #("b", 0))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "note", app.note, #("k", "v"))
   let assert Ok(1) = runtime.inspect(s, app.staff("b"))
   let assert Ok(0) = runtime.inspect(s, app.staff("a"))
@@ -60,14 +60,14 @@ fn redeliver(work: fn() -> Result(a, error.Fault)) -> Result(a, error.Fault) {
 /// Every pair waits for one signal, then joins two people to the same
 /// shift of capacity one. Each join alone passes; together they breach.
 fn race(
-  store: runtime.Store(folio.Postgres),
+  store: runtime.Store(runtime.Postgres),
   app: Crew,
   tag: String,
   shifts: Int,
 ) -> #(Int, Int, Int) {
   let names = list.map(upto(shifts), fn(i) { tag <> int.to_string(i) })
   list.each(names, fn(shift) {
-    let assert Ok(#(_, folio.Accepted(Nil))) =
+    let assert Ok(#(_, runtime.Accepted(Nil))) =
       runtime.submit(store, "open-" <> shift, app.open, #(shift, 1))
   })
   let replies =
@@ -97,10 +97,10 @@ fn race(
       let assert Ok(Ok(#(_, outcome))) = process.receive(pair.1, 120_000)
       outcome
     })
-  let accepted = list.count(outcomes, fn(o) { o == folio.Accepted(Nil) })
+  let accepted = list.count(outcomes, fn(o) { o == runtime.Accepted(Nil) })
   let breached =
     list.count(outcomes, fn(o) {
-      o == folio.InvariantViolation("within_capacity")
+      o == runtime.InvariantViolation("within_capacity")
     })
   let overfilled =
     list.count(names, fn(shift) {
@@ -111,10 +111,10 @@ fn race(
 }
 
 fn per_turn(
-  store: runtime.Store(folio.Postgres),
+  store: runtime.Store(runtime.Postgres),
   label: String,
   turns: Int,
-  submit: fn(runtime.Store(folio.Postgres), String) -> Nil,
+  submit: fn(runtime.Store(runtime.Postgres), String) -> Nil,
 ) -> Int {
   let start = micros()
   list.each(upto(turns), fn(i) { submit(store, label <> int.to_string(i)) })
@@ -122,28 +122,28 @@ fn per_turn(
 }
 
 fn cost(
-  guarded: runtime.Store(folio.Postgres),
+  guarded: runtime.Store(runtime.Postgres),
   g: Crew,
-  plain: runtime.Store(folio.Postgres),
+  plain: runtime.Store(runtime.Postgres),
   c: Crew,
 ) {
   let turns = 300
   let joins = fn(app: Crew) {
     fn(store, id) {
-      let assert Ok(#(_, folio.Accepted(Nil))) =
+      let assert Ok(#(_, runtime.Accepted(Nil))) =
         runtime.submit(store, id, app.join, #("wide", id))
       Nil
     }
   }
   let notes = fn(app: Crew) {
     fn(store, id) {
-      let assert Ok(#(_, folio.Accepted(Nil))) =
+      let assert Ok(#(_, runtime.Accepted(Nil))) =
         runtime.submit(store, id, app.note, #(id, "v"))
       Nil
     }
   }
   list.each([#(guarded, g), #(plain, c)], fn(pair) {
-    let assert Ok(#(_, folio.Accepted(Nil))) =
+    let assert Ok(#(_, runtime.Accepted(Nil))) =
       runtime.submit(pair.0, "open-wide", { pair.1 }.open, #("wide", 1_000_000))
   })
   // Warm both paths before timing.
@@ -172,24 +172,24 @@ fn cost(
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let assert Ok(control) = crew.new("crew_control", False)
-  let assert Ok(store) = folio.postgres(app.definition, pool)
-  let assert Ok(plain) = folio.postgres(control.definition, pool)
+  let assert Ok(store) = installed.store(app.definition, pool)
+  let assert Ok(plain) = installed.store(control.definition, pool)
   let pg = scenario(store, app)
   let mem = scenario(runtime.memory(app.definition), app)
   list.each(audited, fn(id) {
     // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =
-      timing.untimed(folio.audit(pg, id))
-      == timing.untimed(folio.audit(mem, id))
+      timing.untimed(runtime.audit(pg, id))
+      == timing.untimed(runtime.audit(mem, id))
       as id
-    let assert Ok(folio.Reproduced) = folio.replay(pg, id)
+    let assert Ok(runtime.Reproduced) = runtime.replay(pg, id)
   })
   // A duplicate returns the recorded breach after the facts changed.
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(store, "leave-ann", app.leave, #("b", "ann"))
-  let assert Ok(#(_, folio.InvariantViolation("within_capacity"))) =
+  let assert Ok(#(_, runtime.InvariantViolation("within_capacity"))) =
     runtime.submit(store, "cid", app.join, #("b", "cid"))
-  let assert Ok(folio.Reproduced) = folio.replay(store, "cid")
+  let assert Ok(runtime.Reproduced) = runtime.replay(store, "cid")
   io.println(
     "postgres: invariant pass and breach audits matched memory and replayed; a duplicate returned the recorded breach",
   )

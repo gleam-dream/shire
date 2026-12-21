@@ -1,8 +1,11 @@
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
+import folio/mapping
 import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/list
 import gleam/option.{None, Some}
 import order_lines
@@ -11,7 +14,7 @@ pub fn child_cells_memory_test() -> Nil {
   let assert Ok(app) = order_lines.new("shop")
   let s = order_lines.scenario(runtime.memory(app.definition), app)
   list.each(order_lines.audited, fn(id) {
-    let assert Ok(folio.Reproduced) = folio.replay(s, id)
+    let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
   })
   Nil
 }
@@ -19,7 +22,7 @@ pub fn child_cells_memory_test() -> Nil {
 pub fn only_changed_rows_are_written_test() -> Nil {
   let assert Ok(app) = order_lines.new("shop")
   let s = runtime.memory(app.definition)
-  let assert Ok(#(s, folio.Accepted(2))) =
+  let assert Ok(#(s, runtime.Accepted(2))) =
     runtime.submit(
       s,
       "create",
@@ -44,17 +47,11 @@ pub fn only_changed_rows_are_written_test() -> Nil {
 
 /// Cells read in one attempt cannot authorize a write in another.
 pub fn stale_child_cells_test() -> Nil {
-  let ctx = folio.rootless("stale")
+  let ctx = context.new("stale")
   let table =
-    data.groups(
-      folio.space(ctx),
-      "lines",
-      codec.text,
-      codec.text,
-      codec.integer,
-    )
+    storage.groups(ctx, "lines", codec.text, codec.text, codec.integer)
   let ep =
-    folio.apart(
+    workflow.apart(
       ctx,
       "set",
       codec.text,
@@ -64,29 +61,33 @@ pub fn stale_child_cells_test() -> Nil {
       codec.unit,
     )
   let build = fn(load) {
-    let m =
-      folio.machine(
-        ep,
-        load,
-        fn(cells) { #(data.entries(cells), Nil) },
-        folio.rule(
-          fn(_, _, _, _) { folio.Accept(Nil, Nil) },
-          fn(rows, _) { rows },
-          fn(_, _, _) { [] },
+    let assert Ok(definition) =
+      ctx
+      |> context.storage([storage.grouped(table)])
+      |> context.workflow(
+        workflow.define(
+          ep,
+          mapping.rows(
+            load: load,
+            project: fn(cells) { #(data.entries(cells), Nil) },
+            save: fn(cells, _, _) { data.upsert(cells, [#("x", 1)]) },
+          ),
+          decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+          evolve: fn(rows, _) { rows },
+          react: fn(_, _, _) { [] },
         ),
-        fn(cells, _, _) { data.upsert(cells, [#("x", 1)]) },
       )
-    let assert Ok(program) = folio.build(ctx, [data.grouped(table)], [m])
-    folio.memory(program)
+      |> context.build
+    runtime.memory(definition)
   }
   let original = build(fn(g) { data.cells(data.within(table, g)) })
-  let assert Ok(#(_, folio.Accepted(Nil))) =
-    folio.submit(original, "first", ep, "g")
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
+    runtime.submit(original, "first", ep, "g")
   let assert Ok(cells) =
-    folio.inspect(original, data.cells(data.within(table, "g")))
+    runtime.inspect(original, data.cells(data.within(table, "g")))
   let later = build(fn(_) { data.yield(cells) })
   let assert Error(error.StaleWrite("lines")) =
-    folio.submit(later, "second", ep, "g")
-  let assert Ok(None) = folio.audit(later, "second")
+    runtime.submit(later, "second", ep, "g")
+  let assert Ok(None) = runtime.audit(later, "second")
   Nil
 }

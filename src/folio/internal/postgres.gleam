@@ -290,7 +290,7 @@ pub fn transact(
   pool: pog.Connection,
   schema: p.Schema,
   dispatch: p.Dispatch,
-  run: p.Run(extra),
+  run: p.Run,
 ) -> Result(p.Saved, Fault) {
   use <- queued(#(pool, schema.name, dispatch.owner))
   use tx, now <- sql.stamped(pool, schema)
@@ -317,7 +317,7 @@ pub fn transact(
   )
   case attempt {
     p.Replay(e) -> Ok(e)
-    p.Commit(e, check, _) -> {
+    p.Commit(e, check) -> {
       use e <- result.try(edits(tx, schema, e, check))
       let stored = ledger.save(e)
       use _ <- result.try(record(tx, stored))

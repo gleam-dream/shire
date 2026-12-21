@@ -1,16 +1,23 @@
-//// Backward compatibility fixture. Compile this unchanged with the
-//// pinned pre-production commit and this release in separate VMs. The
-//// baseline is seeded by `scripts/previous_seed.gleam`.
+//// Backward compatibility fixture: the contract of the pinned
+//// pre-production baseline, declared with this release's API. The
+//// baseline declares the same contract with its own API in
+//// `scripts/previous.gleam`, and `scripts/previous_seed.gleam` seeds it;
+//// the upgrade qualification opens what the baseline wrote with this
+//// definition.
 
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/mapping
+import folio/storage
+import folio/workflow
+import gleam/option
 
 pub fn definition() {
-  let ctx = folio.rooted("legacy", codec.text)
-  let sums = data.table(folio.space(ctx), "totals", codec.text, codec.integer)
+  let ctx = context.rooted("legacy", codec.text)
+  let sums = storage.table(ctx, "totals", codec.text, codec.integer)
   let ep =
-    folio.at(
+    workflow.at(
       ctx,
       "step",
       fn(c: #(String, Int)) { c.0 },
@@ -19,26 +26,31 @@ pub fn definition() {
       codec.text,
     )
   let m =
-    folio.single(
+    workflow.define(
       ep,
-      fn(c) { data.get(sums, c.0) },
-      0,
-      folio.rule(
-        fn(n, _, c: #(String, Int), _) {
-          case c.1 < 0 {
-            True -> folio.Refuse("negative")
-            False -> folio.Accept(n + 1, c)
-          }
-        },
-        fn(n, _) { n + 1 },
-        fn(_, c, t) {
-          case c.1 {
-            0 -> []
-            _ -> [folio.arm("next", t + 1, ep, #(c.0, c.1 - 1))]
-          }
-        },
+      mapping.rows(
+        load: fn(c: #(String, Int)) { data.get(sums, c.0) },
+        project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
+        save: fn(cell, n, _) { [data.put(cell, n)] },
       ),
+      decide: fn(n, _, c: #(String, Int), _) {
+        case c.1 < 0 {
+          True -> workflow.Refuse("negative")
+          False -> workflow.Accept(n + 1, c)
+        }
+      },
+      evolve: fn(n, _) { n + 1 },
+      react: fn(_, c, t) {
+        case c.1 {
+          0 -> []
+          _ -> [workflow.arm("next", t + 1, ep, #(c.0, c.1 - 1))]
+        }
+      },
     )
-  let assert Ok(p) = folio.build(ctx, [data.define(sums)], [m])
+  let assert Ok(p) =
+    ctx
+    |> context.storage([storage.define(sums)])
+    |> context.workflow(m)
+    |> context.build
   #(p, ep, sums)
 }

@@ -2,7 +2,6 @@
 //// ticks later, and the ring accepts with a count or refuses a muted key.
 //// Used by the memory tests and by `postgres_check`.
 
-import folio
 import folio/codec
 import folio/context
 import folio/data
@@ -25,7 +24,7 @@ pub type Alarm {
   )
 }
 
-pub fn new(name: String) -> Result(Alarm, folio.Problem) {
+pub fn new(name: String) -> Result(Alarm, context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let armed = storage.table(ctx, "armed", codec.text, codec.boolean)
   let rings = storage.table(ctx, "rings", codec.text, codec.integer)
@@ -37,7 +36,7 @@ pub fn new(name: String) -> Result(Alarm, folio.Problem) {
     workflow.define(
       set,
       storage.value(armed, fn(k) { k }, False),
-      decide: fn(_, _, k, _) { folio.Accept(Nil, k) },
+      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
       evolve: fn(_, _) { True },
       react: fn(_, k, t) { [workflow.arm("ring", t + 10, ring, k)] },
     )
@@ -47,8 +46,8 @@ pub fn new(name: String) -> Result(Alarm, folio.Problem) {
       storage.value(rings, fn(k) { k }, 0),
       decide: fn(n, _, k, _) {
         case string.starts_with(k, "quiet") {
-          True -> folio.Refuse(muted)
-          False -> folio.Accept(n + 1, 1)
+          True -> workflow.Refuse(muted)
+          False -> workflow.Accept(n + 1, 1)
         }
       },
       evolve: fn(n, d) { n + d },
