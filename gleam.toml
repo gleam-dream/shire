@@ -5,6 +5,9 @@ target = "erlang"
 gleam = ">= 1.19.0"
 internal_modules = ["folio/internal", "folio/internal/*"]
 
+[erlang]
+application_start_module = "folio_app"
+
 [dependencies]
 gleam_otp = ">= 1.3.0 and < 2.0.0"
 gleam_stdlib = ">= 1.3.0 and < 2.0.0"

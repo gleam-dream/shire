@@ -2,7 +2,9 @@
 %% VMs. No command payload or pool connection is sent to the queue manager.
 -module(folio_admission).
 -behaviour(gen_server).
--export([with_key/2, with_slot/2, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([start_link/0, with_key/2, with_slot/2, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 
 -record(lane, {limit, clean = 0, running = 0, queue = []}).
 
@@ -29,19 +31,26 @@ enter(Key, Work) ->
         busy -> {error,busy}
     end.
 
-acquire(Key,Token) ->
-    Server = case whereis(?MODULE) of
+%% The manager lives under the folio application's supervisor. Code that
+%% did not start the application starts it here, once. While the supervisor
+%% is restarting a crashed manager, admission is a transient busy fault.
+manager() ->
+    case whereis(?MODULE) of
         undefined ->
-            case gen_server:start({local,?MODULE},?MODULE,[],[]) of
-                {ok,P} -> P;
-                {error,{already_started,P}} -> P
-            end;
+            _ = application:ensure_all_started(folio),
+            whereis(?MODULE);
         P -> P
-    end,
-    try gen_server:call(Server,{take,Key,Token},5000) of
-        granted -> {ok,Server};
-        busy -> busy
-    catch exit:_ -> gen_server:cast(Server,{remove,Key,Token,neutral}), busy end.
+    end.
+
+acquire(Key,Token) ->
+    case manager() of
+        undefined -> busy;
+        Server ->
+            try gen_server:call(Server,{take,Key,Token},5000) of
+                granted -> {ok,Server};
+                busy -> busy
+            catch exit:_ -> gen_server:cast(Server,{remove,Key,Token,neutral}), busy end
+    end.
 
 init([]) -> {ok,{#{},#{}}}.
 

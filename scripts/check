@@ -52,6 +52,7 @@ gleam run -m postgres_check
   gleam run -m check
   gleam run -m deployment
   gleam run -m migrations
+  gleam run -m supervision
   gleam run -m catalog_checks
   gleam run -m handoff
   gleam run -m automatic
