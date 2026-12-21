@@ -14,12 +14,12 @@ import gleam/string
 
 fn opened(app: crew.Crew, cap: Int) -> runtime.Store(folio.Memory) {
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(runtime.memory(app.definition), "open-a", 0, app.open, #(
+    runtime.submit(runtime.memory(app.definition), "open-a", app.open, #(
       "a",
       cap,
     ))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "open-b", 0, app.open, #("b", cap))
+    runtime.submit(s, "open-b", app.open, #("b", cap))
   s
 }
 
@@ -32,9 +32,9 @@ pub fn pass_is_recorded_and_replayed_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 2)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
+    runtime.submit(s, "ann", app.join, #("a", "ann"))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "bob", 1, app.join, #("a", "bob"))
+    runtime.submit(s, "bob", app.join, #("a", "bob"))
   let assert Ok(2) = runtime.inspect(s, app.staff("a"))
   // The post-write observations are part of the trace: two staff seen.
   let assert True =
@@ -48,26 +48,26 @@ pub fn breach_is_durable_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 1)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
-  let assert Ok([_]) = runtime.ready(s, 1, 10)
+    runtime.submit(s, "ann", app.join, #("a", "ann"))
+  let assert Ok([_]) = runtime.ready(s, 10)
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "bob", 2, app.join, #("a", "bob"))
+    runtime.submit(s, "bob", app.join, #("a", "bob"))
   // Domain edits and effects were discarded: one row, one queued note.
   let assert Ok(1) = runtime.inspect(s, app.staff("a"))
-  let assert Ok([_]) = runtime.ready(s, 2, 10)
+  let assert Ok([_]) = runtime.ready(s, 10)
   let assert Ok(folio.Reproduced) = folio.replay(s, "bob")
   // The breach is recorded with its observations.
   let assert True = string.contains(trace(s, "bob"), "\"invariants\":")
   // A duplicate returns the same outcome, even once it would now pass.
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "raise", 3, app.open, #("a", 5))
+    runtime.submit(s, "raise", app.open, #("a", 5))
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "bob", 4, app.join, #("a", "bob"))
+    runtime.submit(s, "bob", app.join, #("a", "bob"))
   let assert Error(error.ReusedId) =
-    runtime.submit(s, "bob", 4, app.join, #("a", "cid"))
+    runtime.submit(s, "bob", app.join, #("a", "cid"))
   // A fresh ID is decided again against the new capacity.
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "bob-again", 5, app.join, #("a", "bob"))
+    runtime.submit(s, "bob-again", app.join, #("a", "bob"))
   let assert Ok(2) = runtime.inspect(s, app.staff("a"))
   Nil
 }
@@ -75,30 +75,30 @@ pub fn breach_is_durable_test() -> Nil {
 pub fn lowering_the_capacity_is_checked_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 2)
-  let assert Ok(#(s, _)) = runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
-  let assert Ok(#(s, _)) = runtime.submit(s, "bob", 1, app.join, #("a", "bob"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "ann", app.join, #("a", "ann"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "bob", app.join, #("a", "bob"))
   // The workflow writes only the shift row: guarded by key.
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "shrink", 2, app.open, #("a", 1))
+    runtime.submit(s, "shrink", app.open, #("a", 1))
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(s, "keep", 2, app.open, #("a", 2))
+    runtime.submit(s, "keep", app.open, #("a", 2))
   Nil
 }
 
 pub fn cross_root_apart_write_is_checked_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 1)
-  let assert Ok(#(s, _)) = runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
-  let assert Ok(#(s, _)) = runtime.submit(s, "bob", 1, app.join, #("b", "bob"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "ann", app.join, #("a", "ann"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "bob", app.join, #("b", "bob"))
   // Leaving a is fine, arriving on a full b is not: neither row moves.
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "move", 2, app.move, #("ann", #("a", "b")))
+    runtime.submit(s, "move", app.move, #("ann", #("a", "b")))
   let assert Ok(1) = runtime.inspect(s, app.staff("a"))
   let assert Ok(1) = runtime.inspect(s, app.staff("b"))
   let assert Ok(folio.Reproduced) = folio.replay(s, "move")
-  let assert Ok(#(s, _)) = runtime.submit(s, "go", 3, app.leave, #("b", "bob"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "go", app.leave, #("b", "bob"))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "move-2", 4, app.move, #("ann", #("a", "b")))
+    runtime.submit(s, "move-2", app.move, #("ann", #("a", "b")))
   // Both roots were checked on the post-write image, in root order.
   let assert Ok(#(_, checks)) =
     string.split_once(trace(s, "move-2"), "\"invariants\":")
@@ -115,17 +115,17 @@ pub fn breached_delivery_is_consumed_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 0)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "invite", 1, app.invite, #("a", "ann"))
-  let assert Ok([ticket]) = runtime.ready(s, 1, 10)
+    runtime.submit(s, "invite", app.invite, #("a", "ann"))
+  let assert Ok([ticket]) = runtime.ready(s, 10)
   let assert Ok(#(s, folio.Delivered("join", breach))) =
-    runtime.deliver(s, ticket, 1)
+    runtime.deliver(s, ticket)
   let assert folio.InvariantViolation("within_capacity") = breach
-  let assert Ok([]) = runtime.ready(s, 1, 10)
+  let assert Ok([]) = runtime.ready(s, 10)
   let assert Ok(0) = runtime.inspect(s, app.staff("a"))
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
   // Redelivery reuses the receipt.
   let assert Ok(#(_, folio.Delivered("join", again))) =
-    runtime.deliver(s, ticket, 2)
+    runtime.deliver(s, ticket)
   let assert True = again == breach
   Nil
 }
@@ -134,11 +134,11 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let s = opened(app, 0)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "note", 1, app.note, #("hello", "world"))
+    runtime.submit(s, "note", app.note, #("hello", "world"))
   let assert False = string.contains(trace(s, "note"), "invariants")
   // A refusal writes nothing, so it is not checked either.
   let assert Ok(#(s, folio.Refused("not on shift"))) =
-    runtime.submit(s, "leave", 1, app.leave, #("a", "nobody"))
+    runtime.submit(s, "leave", app.leave, #("a", "nobody"))
   let assert False = string.contains(trace(s, "leave"), "invariants")
   // A rule that panics if it is ever asked: only guarded writes ask it.
   let ctx = context.rooted("lazy", codec.text)
@@ -170,7 +170,7 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
     )
     |> context.build
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(runtime.memory(definition), "x", 0, put, "k")
+    runtime.submit(runtime.memory(definition), "x", put, "k")
   Nil
 }
 
@@ -178,9 +178,9 @@ pub fn negative_control_test() -> Nil {
   // The same forgetful workflows without the invariant overfill a shift.
   let assert Ok(app) = crew.new("crew", False)
   let s = opened(app, 1)
-  let assert Ok(#(s, _)) = runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "ann", app.join, #("a", "ann"))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "bob", 2, app.join, #("a", "bob"))
+    runtime.submit(s, "bob", app.join, #("a", "bob"))
   let assert Ok(2) = runtime.inspect(s, app.staff("a"))
   Nil
 }
@@ -304,10 +304,8 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
     |> context.invariant("strict_rule", always, fine, [storage.by_key(rows)])
     |> context.build
   let s = runtime.memory(definition)
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "ok", 0, put, "a")
-  let assert Error(error.Invalid("rows")) =
-    runtime.submit(s, "no", 0, put, "bad")
+  let assert Ok(#(s, folio.Accepted(Nil))) = runtime.submit(s, "ok", put, "a")
+  let assert Error(error.Invalid("rows")) = runtime.submit(s, "no", put, "bad")
   let assert Ok(None) = folio.audit(s, "no")
   Nil
 }

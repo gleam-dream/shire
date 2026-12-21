@@ -12,29 +12,30 @@ import gleam/io
 import gleam/list
 import gleam/string
 import pog
+import timing
 
 @external(erlang, "folio_test_ffi", "micros")
 fn micros() -> Int
 
 fn scenario(s: runtime.Store(m), app: Crew) -> runtime.Store(m) {
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "open-a", 0, app.open, #("a", 1))
+    runtime.submit(s, "open-a", app.open, #("a", 1))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "open-b", 0, app.open, #("b", 1))
+    runtime.submit(s, "open-b", app.open, #("b", 1))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "ann", 1, app.join, #("a", "ann"))
+    runtime.submit(s, "ann", app.join, #("a", "ann"))
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "bob", 2, app.join, #("a", "bob"))
+    runtime.submit(s, "bob", app.join, #("a", "bob"))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "move", 3, app.move, #("ann", #("a", "b")))
+    runtime.submit(s, "move", app.move, #("ann", #("a", "b")))
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "cid", 4, app.join, #("b", "cid"))
+    runtime.submit(s, "cid", app.join, #("b", "cid"))
   let assert Ok(#(s, folio.Refused("not on shift"))) =
-    runtime.submit(s, "nobody", 4, app.leave, #("a", "nobody"))
+    runtime.submit(s, "nobody", app.leave, #("a", "nobody"))
   let assert Ok(#(s, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(s, "shrink", 5, app.open, #("b", 0))
+    runtime.submit(s, "shrink", app.open, #("b", 0))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "note", 6, app.note, #("k", "v"))
+    runtime.submit(s, "note", app.note, #("k", "v"))
   let assert Ok(1) = runtime.inspect(s, app.staff("b"))
   let assert Ok(0) = runtime.inspect(s, app.staff("a"))
   s
@@ -67,7 +68,7 @@ fn race(
   let names = list.map(upto(shifts), fn(i) { tag <> int.to_string(i) })
   list.each(names, fn(shift) {
     let assert Ok(#(_, folio.Accepted(Nil))) =
-      runtime.submit(store, "open-" <> shift, 0, app.open, #(shift, 1))
+      runtime.submit(store, "open-" <> shift, app.open, #(shift, 1))
   })
   let replies =
     list.flat_map(names, fn(shift) {
@@ -82,7 +83,7 @@ fn race(
           process.send(
             reply,
             redeliver(fn() {
-              runtime.submit(store, id, 1, app.join, #(shift, person))
+              runtime.submit(store, id, app.join, #(shift, person))
             }),
           )
         })
@@ -113,10 +114,10 @@ fn per_turn(
   store: runtime.Store(folio.Postgres),
   label: String,
   turns: Int,
-  submit: fn(runtime.Store(folio.Postgres), String, Int) -> Nil,
+  submit: fn(runtime.Store(folio.Postgres), String) -> Nil,
 ) -> Int {
   let start = micros()
-  list.each(upto(turns), fn(i) { submit(store, label <> int.to_string(i), i) })
+  list.each(upto(turns), fn(i) { submit(store, label <> int.to_string(i)) })
   { micros() - start } / turns
 }
 
@@ -128,25 +129,22 @@ fn cost(
 ) {
   let turns = 300
   let joins = fn(app: Crew) {
-    fn(store, id, i) {
+    fn(store, id) {
       let assert Ok(#(_, folio.Accepted(Nil))) =
-        runtime.submit(store, id, i, app.join, #("wide", id))
+        runtime.submit(store, id, app.join, #("wide", id))
       Nil
     }
   }
   let notes = fn(app: Crew) {
-    fn(store, id, i) {
+    fn(store, id) {
       let assert Ok(#(_, folio.Accepted(Nil))) =
-        runtime.submit(store, id, i, app.note, #(id, "v"))
+        runtime.submit(store, id, app.note, #(id, "v"))
       Nil
     }
   }
   list.each([#(guarded, g), #(plain, c)], fn(pair) {
     let assert Ok(#(_, folio.Accepted(Nil))) =
-      runtime.submit(pair.0, "open-wide", 0, { pair.1 }.open, #(
-        "wide",
-        1_000_000,
-      ))
+      runtime.submit(pair.0, "open-wide", { pair.1 }.open, #("wide", 1_000_000))
   })
   // Warm both paths before timing.
   let _ = per_turn(guarded, "warm-join-", 50, joins(g))
@@ -179,14 +177,18 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let pg = scenario(store, app)
   let mem = scenario(runtime.memory(app.definition), app)
   list.each(audited, fn(id) {
-    let assert True = folio.audit(pg, id) == folio.audit(mem, id) as id
+    // PostgreSQL stamps its own time; everything else matches memory.
+    let assert True =
+      timing.untimed(folio.audit(pg, id))
+      == timing.untimed(folio.audit(mem, id))
+      as id
     let assert Ok(folio.Reproduced) = folio.replay(pg, id)
   })
   // A duplicate returns the recorded breach after the facts changed.
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(store, "leave-ann", 7, app.leave, #("b", "ann"))
+    runtime.submit(store, "leave-ann", app.leave, #("b", "ann"))
   let assert Ok(#(_, folio.InvariantViolation("within_capacity"))) =
-    runtime.submit(store, "cid", 8, app.join, #("b", "cid"))
+    runtime.submit(store, "cid", app.join, #("b", "cid"))
   let assert Ok(folio.Reproduced) = folio.replay(store, "cid")
   io.println(
     "postgres: invariant pass and breach audits matched memory and replayed; a duplicate returned the recorded breach",

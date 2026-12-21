@@ -77,13 +77,7 @@ pub type Envelope {
 }
 
 pub type Dispatch {
-  Dispatch(
-    id: String,
-    owner: String,
-    command: Envelope,
-    now: Int,
-    source: Option(Work),
-  )
+  Dispatch(id: String, owner: String, command: Envelope, source: Option(Work))
 }
 
 pub type Work {
@@ -121,11 +115,14 @@ pub type Entry {
   Entry(id: String, owner: String, message: Envelope, time: Int, batch: Batch)
 }
 
+/// `now` is the turn's time as the backend's clock gives it: PostgreSQL
+/// stamps it in the transaction; memory uses the store's explicit clock.
 pub type Session {
   Session(
     receipt: fn(String) -> Result(Option(Saved), Fault),
     take: fn(Work) -> Result(Nil, Fault),
     lookup: fn(Query) -> Result(Rows, Fault),
+    now: Int,
   )
 }
 

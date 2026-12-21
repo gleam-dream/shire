@@ -166,7 +166,6 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
     runtime.submit(
       s,
       "create",
-      0,
       app.edit,
       #("o", [
         #("a", Some(1)),
@@ -178,7 +177,6 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
     runtime.submit(
       s,
       "change",
-      1,
       app.edit,
       #("o", [
         #("a", Some(1)),
@@ -190,11 +188,11 @@ pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
   let assert Ok([#("a", 1), #("b", 5), #("d", 4)]) =
     runtime.inspect(s, data.all(data.within(app.lines, "o")))
   let assert Ok(#(s, folio.Refused("full"))) =
-    runtime.submit(s, "over", 2, app.add, #("o", "e"))
+    runtime.submit(s, "over", app.add, #("o", "e"))
   // A key written twice is refused, even when one write repeats the
   // loaded value or deletes the row.
   let twice = fn(changes) {
-    runtime.submit(s, "twice", 3, app.edit, #("o", changes))
+    runtime.submit(s, "twice", app.edit, #("o", changes))
   }
   let assert Error(error.DuplicateWrite("lines")) =
     twice([#("b", Some(6)), #("b", Some(7))])

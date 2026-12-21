@@ -13,21 +13,26 @@ import gleam/option.{Some}
 import gleam/order
 import gleam/otp/static_supervisor as supervisor
 import pog
+import timing
 
-// Submit both alarms at time 0 and deliver their rings at 10, in key order.
+// Submit both alarms, wait until their rings are due and deliver them, in
+// key order. `due` waits for the two rings: memory moves its clock ten ticks,
+// PostgreSQL polls until its own clock has passed the deadlines.
 fn scenario(
   s: runtime.Store(m),
   app: Alarm,
+  due: fn(runtime.Store(m)) -> #(runtime.Store(m), List(folio.Ticket)),
 ) -> #(runtime.Store(m), List(#(String, folio.Delivered))) {
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "loud", 0, app.set, "loud")
+    runtime.submit(s, "loud", app.set, "loud")
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "quiet", 0, app.set, "quiet")
-  let assert Ok(tickets) = runtime.ready(s, 10, 10)
+    runtime.submit(s, "quiet", app.set, "quiet")
+  let #(s, tickets) = due(s)
+  let assert [_, _] = tickets
   list.fold(tickets, #(s, []), fn(acc, ticket) {
-    let assert Ok(#(s, delivered)) = runtime.deliver(acc.0, ticket, 10)
+    let assert Ok(#(s, delivered)) = runtime.deliver(acc.0, ticket)
     // The receipt answers a redelivery, even once the facts have changed.
-    let assert Ok(#(s, again)) = runtime.deliver(s, ticket, 11)
+    let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
     let assert True = again == delivered
     #(s, [#(folio.work_id(ticket), delivered), ..acc.1])
   })
@@ -54,8 +59,13 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = alarm.new("alarm")
   let assert Ok(_) = runtime.migrate(app.definition, pool)
   let assert Ok(db) = runtime.open(app.definition, pool)
-  let #(_, on_pg) = scenario(db, app)
-  let #(mem, in_memory) = scenario(runtime.memory(app.definition), app)
+  let #(_, on_pg) = scenario(db, app, fn(s) { #(s, timing.ready(s, 2, 10)) })
+  let #(mem, in_memory) =
+    scenario(runtime.memory(app.definition), app, fn(s) {
+      let assert Ok(s) = runtime.at(s, 10)
+      let assert Ok(tickets) = runtime.ready(s, 10)
+      #(s, tickets)
+    })
   let outcomes = list.map(on_pg, fn(pair) { { pair.1 }.outcome })
   let assert True =
     list.sort(outcomes, by) == [folio.Accepted("1"), folio.Refused(alarm.muted)]
@@ -65,19 +75,20 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
     let assert True = theirs == delivered
     let assert Ok(Some(audit)) = runtime.audit_delivery(db, id)
     let assert True = audit.outcome == delivered.outcome
+    // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =
-      runtime.audit_delivery(db, id) == runtime.audit_delivery(mem, id)
+      timing.untimed(runtime.audit_delivery(db, id))
+      == timing.untimed(runtime.audit_delivery(mem, id))
   })
   io.println(
     "postgres: delivered deadlines returned their answer and refusal, redeliveries the receipt, and delivery audits matched memory",
   )
 
   // The supervised worker reports each outcome it recorded.
-  let assert Ok(t) = runtime.now(db)
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(db, "loud-later", t, app.set, "loud-later")
+    runtime.submit(db, "loud-later", app.set, "loud-later")
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(db, "quiet-later", t, app.set, "quiet-later")
+    runtime.submit(db, "quiet-later", app.set, "quiet-later")
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)

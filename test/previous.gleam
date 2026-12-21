@@ -1,11 +1,10 @@
 //// Backward compatibility fixture. Compile this unchanged with the
-//// pinned pre-production commit and this release in separate VMs.
+//// pinned pre-production commit and this release in separate VMs. The
+//// baseline is seeded by `scripts/previous_seed.gleam`.
 
 import folio
 import folio/codec
 import folio/data
-import gleam/io
-import postgres_check
 
 pub fn definition() {
   let ctx = folio.rooted("legacy", codec.text)
@@ -42,15 +41,4 @@ pub fn definition() {
     )
   let assert Ok(p) = folio.build(ctx, [data.define(sums)], [m])
   #(p, ep, sums)
-}
-
-pub fn main() {
-  let #(p, ep, _) = definition()
-  let assert Ok(db) = folio.postgres(p, postgres_check.connect())
-  let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(db, "start", 5, ep, #("x", 2))
-  let assert Ok(#(_, folio.Refused("negative"))) =
-    folio.submit(db, "negative", 5, ep, #("x", -1))
-  let assert Ok([_]) = folio.ready(db, 6, 1)
-  io.println("Previous engine committed an acceptance, refusal and timer")
 }

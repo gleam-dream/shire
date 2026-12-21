@@ -11,7 +11,7 @@ pub type State =
   folio.Store(folio.Memory)
 
 pub opaque type Request {
-  Request(id: String, run: fn(State, Int) -> Result(#(State, String), Fault))
+  Request(id: String, run: fn(State) -> Result(#(State, String), Fault))
 }
 
 pub fn request(
@@ -19,14 +19,8 @@ pub fn request(
   endpoint: folio.Endpoint(c, a, r),
   command: c,
 ) -> Request {
-  Request(id, fn(store, now) {
-    use #(next, answer) <- result.map(folio.submit(
-      store,
-      id,
-      now,
-      endpoint,
-      command,
-    ))
+  Request(id, fn(store) {
+    use #(next, answer) <- result.map(folio.submit(store, id, endpoint, command))
     #(next, string.inspect(answer))
   })
 }
@@ -68,46 +62,41 @@ pub type Run {
 
 fn deliver(
   store: State,
-  now: Int,
   ticket: folio.Ticket,
 ) -> Result(#(State, Observation), Fault) {
-  use #(next, delivered) <- result.map(folio.deliver(store, ticket, now))
+  use #(next, delivered) <- result.map(folio.deliver(store, ticket))
   #(next, Delivered(describe(ticket), delivered.outcome))
 }
 
-fn apply(
-  store: State,
-  now: Int,
-  action: Action,
-) -> Result(#(State, Observation), Fault) {
+fn apply(store: State, action: Action) -> Result(#(State, Observation), Fault) {
   case action {
     Advance(n) if n < 0 -> Error(error.Invalid("clock"))
     Advance(_) -> Ok(#(store, Advanced))
     Deliver(i) | Duplicate(i) if i < 0 -> Error(error.Obsolete)
     Deliver(i) | Duplicate(i) -> {
-      use tickets <- result.try(folio.ready(store, now, 1000))
+      use tickets <- result.try(folio.ready(store, 1000))
       use t <- result.try(
         list.first(list.drop(tickets, i))
         |> result.replace_error(error.Obsolete),
       )
       case action {
         Duplicate(_) -> {
-          use #(next, _) <- result.try(folio.deliver(store, t, now))
-          deliver(next, now, t)
+          use #(next, _) <- result.try(folio.deliver(store, t))
+          deliver(next, t)
         }
-        _ -> deliver(store, now, t)
+        _ -> deliver(store, t)
       }
     }
     Submit(r) -> {
-      use #(next, answer) <- result.map(r.run(store, now))
+      use #(next, answer) <- result.map(r.run(store))
       #(next, Answer(r.id, answer))
     }
     DropReply(r) -> {
-      use #(next, _) <- result.map(r.run(store, now))
+      use #(next, _) <- result.map(r.run(store))
       #(next, Lost(r.id))
     }
     Speculate(r) -> {
-      use #(_, answer) <- result.map(r.run(store, now))
+      use #(_, answer) <- result.map(r.run(store))
       #(store, Tentative(r.id, answer))
     }
   }
@@ -122,17 +111,21 @@ fn step(
     Advance(n) if n > 0 -> at + n
     _ -> at
   }
-  let #(next, observation) = case apply(store, now, action) {
+  use store <- result.try(folio.set_time(store, now))
+  let #(next, observation) = case apply(store, action) {
     Ok(pair) -> pair
     Error(e) -> #(store, Failed(e))
   }
-  use ready <- result.map(folio.ready(next, now, 1000))
+  use ready <- result.map(folio.ready(next, 1000))
   #(next, Frame(now, observation, list.map(ready, describe)))
 }
 
+/// Run a schedule from the store's clock. Each frame sets the clock to its
+/// time, so an `Advance` moves it forward and nothing moves it back.
 pub fn run(start: State, schedule: List(Action)) -> Result(Run, Fault) {
+  use clock <- result.try(folio.now(start))
   use #(end, _, frames) <- result.map(
-    list.try_fold(schedule, #(start, 0, []), fn(acc, action) {
+    list.try_fold(schedule, #(start, clock, []), fn(acc, action) {
       use #(store, frame) <- result.map(step(acc.0, acc.1, action))
       #(store, frame.time, [frame, ..acc.2])
     }),
@@ -142,14 +135,16 @@ pub fn run(start: State, schedule: List(Action)) -> Result(Run, Fault) {
 
 /// Explore at most budget actions, including abandoned branches, lost
 /// answers and duplicate submissions. Save the schedule to reproduce a run
-/// without relying on a particular version of the generator.
+/// without relying on a particular version of the generator. Exploration
+/// starts at the store's clock.
 pub fn explore(
   start: State,
   requests: List(Request),
   seed: Int,
   budget: Int,
 ) -> Result(Run, Fault) {
-  explore_loop(start, 0, requests, seed, budget, [], [])
+  use clock <- result.try(folio.now(start))
+  explore_loop(start, clock, requests, seed, budget, [], [])
 }
 
 fn explore_loop(
@@ -166,7 +161,7 @@ fn explore_loop(
     [frame, ..] -> frame.ready
     [] -> []
   }
-  use pending <- result.try(folio.ready(store, 9_223_372_036_854_775_807, 1))
+  use pending <- result.try(folio.upcoming(store, 1))
   case left <= 0, requests, pending {
     True, _, _ | _, [], [] ->
       Ok(Run(store, list.reverse(actions), list.reverse(frames)))

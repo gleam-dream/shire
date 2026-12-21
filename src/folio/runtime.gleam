@@ -22,30 +22,40 @@ import pog
 pub type Store(mode) =
   folio.Store(mode)
 
+/// A memory store, for tests and simulation. Its clock starts at 0 and
+/// moves only forward, with `at`.
 pub fn memory(definition: context.Definition) -> Store(folio.Memory) {
   folio.memory(definition)
 }
 
+/// Move a memory store's clock to `now`. An earlier time than its clock is
+/// `Invalid("time")`. A PostgreSQL store has no settable clock: the database
+/// stamps each turn with its own time, in Unix milliseconds.
+pub fn at(
+  store: Store(folio.Memory),
+  now: Int,
+) -> Result(Store(folio.Memory), Fault) {
+  folio.set_time(store, now)
+}
+
+/// The turn's time is the store's: a memory store's clock, or the database
+/// clock read in the turn's own transaction.
 pub fn submit(
   store: Store(m),
   id: String,
-  now: Int,
   address: workflow.Address(c, a, r),
   command: c,
 ) -> Result(#(Store(m), folio.Outcome(a, r)), Fault) {
-  folio.submit(store, id, now, address, command)
+  folio.submit(store, id, address, command)
 }
 
 pub fn inspect(store: Store(m), read: data.Read(a)) -> Result(a, Fault) {
   folio.inspect(store, read)
 }
 
-pub fn ready(
-  store: Store(m),
-  now: Int,
-  limit: Int,
-) -> Result(List(folio.Ticket), Fault) {
-  folio.ready(store, now, limit)
+/// Work due by the store's time, oldest first.
+pub fn ready(store: Store(m), limit: Int) -> Result(List(folio.Ticket), Fault) {
+  folio.ready(store, limit)
 }
 
 /// Returns the store and what the delivery recorded: the destination and
@@ -54,9 +64,8 @@ pub fn ready(
 pub fn deliver(
   store: Store(m),
   ticket: folio.Ticket,
-  now: Int,
 ) -> Result(#(Store(m), folio.Delivered), Fault) {
-  folio.deliver(store, ticket, now)
+  folio.deliver(store, ticket)
 }
 
 /// The recorded turn that consumed a work item, by its work ID. An audit is
@@ -163,16 +172,10 @@ pub fn resume(store: Store(folio.Postgres), id: String) -> Result(Nil, Fault) {
   }
 }
 
-/// The production clock is database Unix time in milliseconds.
-pub fn now(store: Store(folio.Postgres)) -> Result(Int, Fault) {
-  use tx <- folio.database(store)
-  use rows <- result.try(sql.query(
-    tx,
-    "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-    [],
-    d.at([0], d.int),
-  ))
-  list.first(rows) |> result.replace_error(error.Storage("clock"))
+/// The store's time: a memory store's clock, or the database clock in Unix
+/// milliseconds, the time PostgreSQL turns are stamped with.
+pub fn now(store: Store(m)) -> Result(Int, Fault) {
+  folio.now(store)
 }
 
 // Postpone an item after a transient fault without counting it towards
@@ -386,7 +389,7 @@ fn attempt(
 ) -> Result(Int, Fault) {
   let id = folio.work_id(ticket)
   let machine = folio.destination(ticket)
-  case safe_delivery(fn() { folio.deliver(store, ticket, t) }) {
+  case safe_delivery(fn() { folio.deliver(store, ticket) }) {
     Ok(#(_, delivered)) -> {
       let late = t - folio.due_at(ticket)
       safe_observe(observe, Processed(id, machine, late, delivered.outcome))

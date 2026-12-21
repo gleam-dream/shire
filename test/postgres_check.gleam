@@ -58,10 +58,10 @@ pub fn main() -> Nil {
     )
   let assert Ok(program) = folio.build(ctx, [data.define(tally)], [machine])
   let assert Ok(s) = folio.postgres(program, pool)
-  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", 42, inc, "x")
+  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", inc, "x")
   let assert Ok(s) = folio.postgres(program, pool)
-  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", 43, inc, "x")
-  let assert Ok(#(_, folio.Accepted(2))) = folio.submit(s, "two", 44, inc, "x")
+  let assert Ok(#(_, folio.Accepted(1))) = folio.submit(s, "one", inc, "x")
+  let assert Ok(#(_, folio.Accepted(2))) = folio.submit(s, "two", inc, "x")
   let assert Ok(folio.Reproduced) = folio.replay(s, "one")
   let assert Ok([#("x", 2)]) = folio.inspect(s, data.all(tally))
   let other =

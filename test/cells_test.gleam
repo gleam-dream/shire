@@ -23,7 +23,6 @@ pub fn only_changed_rows_are_written_test() -> Nil {
     runtime.submit(
       s,
       "create",
-      0,
       app.edit,
       #("o", [
         #("a", Some(1)),
@@ -82,12 +81,12 @@ pub fn stale_child_cells_test() -> Nil {
   }
   let original = build(fn(g) { data.cells(data.within(table, g)) })
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    folio.submit(original, "first", 1, ep, "g")
+    folio.submit(original, "first", ep, "g")
   let assert Ok(cells) =
     folio.inspect(original, data.cells(data.within(table, "g")))
   let later = build(fn(_) { data.yield(cells) })
   let assert Error(error.StaleWrite("lines")) =
-    folio.submit(later, "second", 2, ep, "g")
+    folio.submit(later, "second", ep, "g")
   let assert Ok(None) = folio.audit(later, "second")
   Nil
 }

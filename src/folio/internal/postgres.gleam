@@ -3,6 +3,7 @@ import folio/internal/ledger
 import folio/internal/protocol as p
 import folio/internal/records
 import folio/internal/sql.{type Tx, exec, query, quoted}
+import gleam/bool
 import gleam/dynamic/decode as d
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -137,6 +138,7 @@ pub fn due(
 }
 
 fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
+  use <- bool.guard(w.due > now, Error(error.TooEarly))
   use count <- result.try(exec(
     tx,
     "DELETE FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5 AND NOT paused AND available <= $6",
@@ -291,7 +293,7 @@ pub fn transact(
   run: p.Run(extra),
 ) -> Result(p.Saved, Fault) {
   use <- queued(#(pool, schema.name, dispatch.owner))
-  use tx <- sql.serial(pool, schema)
+  use tx, now <- sql.stamped(pool, schema)
   let load = fn(id) {
     use existing <- result.try(receipt(tx, id))
     case existing {
@@ -311,7 +313,7 @@ pub fn transact(
     }
   }
   use attempt <- result.try(
-    run(p.Session(load, take(tx, dispatch.now, _), lookup(tx, schema, _))),
+    run(p.Session(load, take(tx, now, _), lookup(tx, schema, _), now)),
   )
   case attempt {
     p.Replay(e) -> Ok(e)

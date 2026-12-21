@@ -13,6 +13,7 @@ import gleam/list
 import gleam/string
 import order_lines.{type Lines}
 import pog
+import timing
 
 fn redeliver(work: fn() -> Result(a, error.Fault)) -> Result(a, error.Fault) {
   case work() {
@@ -51,10 +52,7 @@ fn race(
           process.send(
             reply,
             redeliver(fn() {
-              runtime.submit(store, order <> "-" <> sku, 1, app.add, #(
-                order,
-                sku,
-              ))
+              runtime.submit(store, order <> "-" <> sku, app.add, #(order, sku))
             }),
           )
         })
@@ -91,7 +89,11 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let pg = order_lines.scenario(store, app)
   let mem = order_lines.scenario(runtime.memory(app.definition), app)
   list.each(order_lines.audited, fn(id) {
-    let assert True = folio.audit(pg, id) == folio.audit(mem, id) as id
+    // PostgreSQL stamps its own time; everything else matches memory.
+    let assert True =
+      timing.untimed(folio.audit(pg, id))
+      == timing.untimed(folio.audit(mem, id))
+      as id
     let assert Ok(folio.Reproduced) = folio.replay(pg, id)
   })
   io.println(

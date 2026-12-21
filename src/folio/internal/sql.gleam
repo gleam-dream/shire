@@ -120,9 +120,20 @@ pub fn serial(
   schema: p.Schema,
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx, generation <- scoped(pool, schema)
+  use tx, _ <- stamped(pool, schema)
+  run(tx)
+}
+
+/// Like `serial`, and also give the transaction's time: the database clock
+/// in Unix milliseconds, read in the same round trip as the engine fence.
+pub fn stamped(
+  pool: pog.Connection,
+  schema: p.Schema,
+  run: fn(Tx, Int) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  use tx, generation, now <- scoped(pool, schema)
   case generation == list.length(engine(resources(schema))) {
-    True -> run(tx)
+    True -> run(tx, now)
     False -> Error(error.SchemaChanged)
   }
 }
@@ -130,7 +141,7 @@ pub fn serial(
 fn scoped(
   pool: pog.Connection,
   schema: p.Schema,
-  run: fn(Tx, Int) -> Result(a, Fault),
+  run: fn(Tx, Int, Int) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use <- retry(5)
   use <- slot(#(pool, schema.name))
@@ -142,18 +153,23 @@ fn scoped(
   // while this statement runs.
   use rows <- result.try(prelude(tx, schema))
   case rows {
-    [generation] -> run(tx, generation)
+    [#(generation, now)] -> run(tx, generation, now)
     _ -> Error(error.Storage("prelude"))
   }
 }
 
-fn prelude(tx: Tx, schema: p.Schema) -> Result(List(Int), Fault) {
+fn prelude(tx: Tx, schema: p.Schema) -> Result(List(#(Int, Int)), Fault) {
   query(tx, "SELECT pg_catalog.set_config('lock_timeout','750ms',true),
       pg_catalog.set_config('statement_timeout','5s',true),
       pg_catalog.set_config('search_path',$1::text,true),
-      (SELECT pg_catalog.count(*) FROM " <> quoted(schema.name) <> ".folio_versions WHERE pg_catalog.starts_with(resource,'engine'))", [
+      (SELECT pg_catalog.count(*) FROM " <> quoted(schema.name) <> ".folio_versions WHERE pg_catalog.starts_with(resource,'engine')),
+      pg_catalog.floor(pg_catalog.date_part('epoch',pg_catalog.clock_timestamp())*1000)::bigint", [
     pog.text(quoted(schema.name) <> ",pg_temp"),
-  ], d.at([3], d.int))
+  ], {
+    use generation <- d.field(3, d.int)
+    use now <- d.field(4, d.int)
+    d.success(#(generation, now))
+  })
   |> result.map_error(fn(fault) {
     case fault {
       // Not installed, or dropped since opening.
@@ -611,7 +627,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 }
 
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use tx, _ <- scoped(pool, schema)
+  use tx, _, _ <- scoped(pool, schema)
   use _ <- result.try(catalog(tx, schema))
   use previous <- result.try(query(
     tx,

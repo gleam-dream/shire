@@ -58,12 +58,12 @@ pub fn transactional_memory_test() -> Nil {
   let assert Ok(program) = folio.build(ctx, [data.define(table)], [member])
   let initial = folio.memory(program)
   let assert Ok(#(store, folio.Accepted(1))) =
-    folio.submit(initial, "a", 1, add, "shoe")
+    folio.submit(initial, "a", add, "shoe")
   let assert Ok(#(store, folio.Accepted(1))) =
-    folio.submit(store, "a", 2, add, "shoe")
-  let assert Error(error.ReusedId) = folio.submit(store, "a", 2, add, "sock")
+    folio.submit(store, "a", add, "shoe")
+  let assert Error(error.ReusedId) = folio.submit(store, "a", add, "sock")
   let assert Ok(#(store, folio.Accepted(2))) =
-    folio.submit(store, "b", 3, add, "shoe")
+    folio.submit(store, "b", add, "shoe")
   let assert Ok([#("shoe", 2)]) = folio.inspect(store, data.all(table))
   let assert Ok([]) = folio.inspect(initial, data.all(table))
   Nil
@@ -93,16 +93,19 @@ pub fn journal_test() -> Nil {
       fn(_, _, _) { [] },
     )
   let assert Ok(program) = folio.build(ctx, [], [m])
-  let assert Ok(#(s, folio.Accepted(8))) =
-    folio.submit(folio.memory(program), "job", 3, ep, 5)
+  let assert Ok(s) = folio.set_time(folio.memory(program), 3)
+  let assert Ok(#(s, folio.Accepted(8))) = folio.submit(s, "job", ep, 5)
   let assert Ok(folio.Reproduced) = folio.replay(s, "job")
-  let assert Ok([ticket]) = folio.ready(s, 4, 1)
+  let assert Ok([]) = folio.ready(s, 1)
+  let assert Ok(s) = folio.set_time(s, 4)
+  let assert Ok([ticket]) = folio.ready(s, 1)
   let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
-    folio.deliver(s, ticket, 4)
+    folio.deliver(s, ticket)
   // A redelivery returns the receipt; deciding again would answer 11.
+  let assert Ok(s) = folio.set_time(s, 5)
   let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
-    folio.deliver(s, ticket, 5)
-  let assert Ok([_]) = folio.ready(s, 5, 5)
+    folio.deliver(s, ticket)
+  let assert Ok([_]) = folio.ready(s, 5)
   Nil
 }
 
@@ -139,7 +142,7 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
   let assert Ok(cell) = folio.inspect(original, data.get(table, "a"))
   let later = build(fn(_) { data.yield(cell) })
   let assert Error(error.StaleWrite("total")) =
-    folio.submit(later, "a", 1, ep, "a")
+    folio.submit(later, "a", ep, "a")
   Nil
 }
 
@@ -190,19 +193,18 @@ pub fn cross_context_and_slot_test() -> Nil {
   let assert Ok(p) = folio.build(ctx, [], [member])
   let store = folio.memory(p)
   let assert Error(error.Mismatch("post")) =
-    folio.submit(store, "id", 0, target, "x")
+    folio.submit(store, "id", target, "x")
   let assert Error(error.Mismatch("post")) =
-    folio.submit(store, "id", 0, local, "foreign")
+    folio.submit(store, "id", local, "foreign")
   let assert Error(error.DuplicateSlot("alarm")) =
-    folio.submit(store, "id", 0, local, "conflict")
-  let assert Ok(#(s, _)) = folio.submit(store, "id", 0, local, "ok")
-  let assert Ok([w]) = folio.ready(s, 0, 1)
-  let assert Error(error.Mismatch("labels")) =
-    folio.deliver(folio.memory(p), w, 0)
-  let assert Ok(batch) = folio.pump(s, 0, 1, option.None)
+    folio.submit(store, "id", local, "conflict")
+  let assert Ok(#(s, _)) = folio.submit(store, "id", local, "ok")
+  let assert Ok([w]) = folio.ready(s, 1)
+  let assert Error(error.Mismatch("labels")) = folio.deliver(folio.memory(p), w)
+  let assert Ok(batch) = folio.pump(s, 1, option.None)
   let assert [folio.Handled(_, _)] = batch.results
   let assert Ok(folio.Reproduced) = folio.replay_delivery(batch.store, w)
-  let assert Ok([_]) = folio.ready(batch.store, 0, 5)
+  let assert Ok([_]) = folio.ready(batch.store, 5)
   Nil
 }
 
@@ -263,9 +265,9 @@ pub fn ambiguity_and_codec_test() -> Nil {
   let assert Ok(program) = folio.build(ctx, [data.define(t)], [machine])
   let start = folio.memory(program)
   let assert Error(error.DuplicateWrite("value")) =
-    folio.submit(start, "msg", 1, ep, "x")
+    folio.submit(start, "msg", ep, "x")
   let assert Error(error.Invalid(_)) =
-    folio.submit(start, "msg", 1, ep, "a\u{0000}b")
+    folio.submit(start, "msg", ep, "a\u{0000}b")
   let assert Ok(option.None) = folio.audit(start, "msg")
   let assert Error(folio.InvalidName(_)) =
     folio.build(folio.rootless("x;drop"), [], [])
@@ -302,6 +304,6 @@ pub fn ambiguity_and_codec_test() -> Nil {
     )
   let assert Ok(program) = folio.build(ctx, [], [binding])
   let assert Error(error.Invalid("lossy")) =
-    folio.submit(folio.memory(program), "bad", 1, bad, 2)
+    folio.submit(folio.memory(program), "bad", bad, 2)
   Nil
 }

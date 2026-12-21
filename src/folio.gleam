@@ -643,8 +643,9 @@ pub type Memory
 
 pub type Postgres
 
+// A memory store carries its own clock; PostgreSQL stamps each turn.
 type Database {
-  Snapshot(mem.State)
+  Snapshot(mem.State, clock: Int)
   Pool(pog.Connection)
 }
 
@@ -668,8 +669,42 @@ pub opaque type Store(mode) {
   )
 }
 
+/// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program) -> Store(Memory) {
-  Store(program, Snapshot(mem.empty()), reference.new(), dict.new(), dict.new())
+  Store(
+    program,
+    Snapshot(mem.empty(), 0),
+    reference.new(),
+    dict.new(),
+    dict.new(),
+  )
+}
+
+/// Set a memory store's clock. Time never runs backwards: an earlier time
+/// than the store's clock, or one outside 0..2^63-1, is `Invalid("time")`.
+/// A PostgreSQL store has no settable clock; the database stamps each turn.
+pub fn set_time(
+  store: Store(Memory),
+  now: Int,
+) -> Result(Store(Memory), Fault) {
+  case store.db {
+    Snapshot(state, clock) if now >= clock ->
+      case p.time_ok(now) {
+        True -> Ok(Store(..store, db: Snapshot(state, now)))
+        False -> Error(error.Invalid("time"))
+      }
+    _ -> Error(error.Invalid("time"))
+  }
+}
+
+/// The store's time: a memory store's clock, or the database clock in Unix
+/// milliseconds.
+pub fn now(store: Store(mode)) -> Result(Int, Fault) {
+  case store.db {
+    Snapshot(_, clock) -> Ok(clock)
+    Pool(pool) ->
+      sql.stamped(pool, store.program.schema, fn(_, now) { Ok(now) })
+  }
 }
 
 pub opaque type Ticket {
@@ -702,22 +737,38 @@ pub fn instance_of(store: Store(mode), ticket: Ticket) -> String {
 
 /// Return a bounded page, oldest due time first. A ticket is tied to
 /// this open store. Fetch again after reopening a persistent store.
-pub fn ready(
-  store: Store(mode),
-  now: Int,
-  limit: Int,
-) -> Result(List(Ticket), Fault) {
-  page(store, now, limit, None)
+pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
+  page(store, limit, None)
+}
+
+/// Pending work due at any time, oldest first: what a schedule can reach by
+/// advancing a memory store's clock, or what a test can try to deliver
+/// early. Paused PostgreSQL work is left out.
+@internal
+pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
+  let end = 9_223_372_036_854_775_807
+  use rows <- result.map(case store.db {
+    Snapshot(state, _) -> Ok(mem.due(state, end, limit, -1, ""))
+    Pool(pool) ->
+      sql.serial(pool, store.program.schema, pg.due(
+        _,
+        machines(store.program),
+        end,
+        limit,
+        -1,
+        "",
+      ))
+  })
+  list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
 }
 
 @internal
 pub fn page(
   store: Store(mode),
-  now: Int,
   limit: Int,
   cursor: Option(Ticket),
 ) -> Result(List(Ticket), Fault) {
-  case cursor, p.time_ok(now) && limit > 0 && limit <= 1000 {
+  case cursor, limit > 0 && limit <= 1000 {
     Some(t), _ if t.lineage != store.lineage -> Error(error.Mismatch(t.context))
     _, False -> Error(error.Invalid("ready"))
     _, True -> {
@@ -726,16 +777,11 @@ pub fn page(
         Some(t) -> #(t.work.due, t.work.id)
       }
       use rows <- result.map(case store.db {
-        Snapshot(state) -> Ok(mem.due(state, now, limit, after, id))
+        Snapshot(state, clock) -> Ok(mem.due(state, clock, limit, after, id))
         Pool(pool) ->
-          sql.serial(pool, store.program.schema, pg.due(
-            _,
-            machines(store.program),
-            now,
-            limit,
-            after,
-            id,
-          ))
+          sql.stamped(pool, store.program.schema, fn(tx, now) {
+            pg.due(tx, machines(store.program), now, limit, after, id)
+          })
       })
       list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
     }
@@ -756,14 +802,13 @@ pub type Page(mode) {
 /// scan past failures, and restart at None after reaching the end.
 pub fn pump(
   store: Store(mode),
-  now: Int,
   limit: Int,
   cursor: Option(Ticket),
 ) -> Result(Page(mode), Fault) {
-  use tickets <- result.map(page(store, now, limit, cursor))
+  use tickets <- result.map(page(store, limit, cursor))
   let #(next, replies) =
     list.fold(tickets, #(store, []), fn(acc, w) {
-      case deliver(acc.0, w, now) {
+      case deliver(acc.0, w) {
         Ok(#(s, delivered)) -> #(s, [Handled(w, delivered), ..acc.1])
         Error(e) -> #(acc.0, [Deferred(w, e), ..acc.1])
       }
@@ -784,7 +829,7 @@ pub fn inspect(store: Store(mode), read: data.Read(a)) -> Result(a, Fault) {
     value
   }
   case store.db {
-    Snapshot(state) -> run(mem.lookup(state, _))
+    Snapshot(state, _) -> run(mem.lookup(state, _))
     Pool(pool) ->
       sql.serial(pool, store.program.schema, fn(tx) {
         run(pg.lookup(tx, store.program.schema, _))
@@ -820,7 +865,7 @@ fn attempt(
       let source =
         p.Source(reference.new(), program.schema.relations, session.lookup)
       let input =
-        Input(dispatch.id, dispatch.owner, dispatch.now, dispatch.command.body)
+        Input(dispatch.id, dispatch.owner, session.now, dispatch.command.body)
       use #(batch, continuation) <- result.try(member.prepare(
         source,
         input,
@@ -832,7 +877,7 @@ fn attempt(
           dispatch.id,
           dispatch.owner,
           dispatch.command,
-          dispatch.now,
+          session.now,
           batch,
         ),
         check,
@@ -915,43 +960,33 @@ fn execute(
   store: Store(mode),
   member: Member,
   id: String,
-  now: Int,
   message: p.Envelope,
   source: Option(p.Work),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
-  case p.time_ok(now) {
-    False -> Error(error.Invalid("time"))
-    True -> {
-      use owner <- result.try(member.owner(message.body))
-      let dispatch = p.Dispatch(id, owner, message, now, source)
-      let run = attempt(store.program, member, dispatch, _)
-      case store.db {
-        Pool(pool) -> {
-          use e <- result.map(pg.transact(
-            pool,
-            store.program.schema,
-            dispatch,
-            run,
-          ))
-          #(store, e)
+  use owner <- result.try(member.owner(message.body))
+  let dispatch = p.Dispatch(id, owner, message, source)
+  let run = attempt(store.program, member, dispatch, _)
+  case store.db {
+    Pool(pool) -> {
+      use e <- result.map(pg.transact(pool, store.program.schema, dispatch, run))
+      #(store, e)
+    }
+    Snapshot(state, clock) -> {
+      use #(state, entry, continuation) <- result.map(mem.transact(
+        state,
+        store.program.schema,
+        dispatch,
+        clock,
+        run,
+      ))
+      let updated = Store(..store, db: Snapshot(state, clock))
+      case continuation {
+        Some(Rebind(next, verify)) -> {
+          let program = Program(..store.program, members: next())
+          let checks = dict.insert(store.checks, id, verify)
+          #(Store(..updated, program: program, checks: checks), entry)
         }
-        Snapshot(state) -> {
-          use #(state, entry, continuation) <- result.map(mem.transact(
-            state,
-            store.program.schema,
-            dispatch,
-            run,
-          ))
-          let updated = Store(..store, db: Snapshot(state))
-          case continuation {
-            Some(Rebind(next, verify)) -> {
-              let program = Program(..store.program, members: next())
-              let checks = dict.insert(store.checks, id, verify)
-              #(Store(..updated, program: program, checks: checks), entry)
-            }
-            _ -> #(updated, entry)
-          }
-        }
+        _ -> #(updated, entry)
       }
     }
   }
@@ -975,7 +1010,6 @@ fn typed(
 pub fn submit(
   store: Store(mode),
   id: String,
-  now: Int,
   ep: Endpoint(c, a, r),
   command: c,
 ) -> Result(#(Store(mode), Outcome(a, r)), Fault) {
@@ -989,7 +1023,6 @@ pub fn submit(
         store,
         m,
         "input:" <> id,
-        now,
         p.Envelope(ep.id.name, body),
         None,
       ))
@@ -1023,24 +1056,26 @@ fn recorded_outcome(reply: p.Reply) -> Outcome(String, String) {
 pub fn deliver(
   store: Store(mode),
   ticket: Ticket,
-  now: Int,
 ) -> Result(#(Store(mode), Delivered), Fault) {
   let work = ticket.work
-  case ticket.lineage == store.lineage, now < work.due {
+  // PostgreSQL refuses early work against the stamped time in the turn.
+  let early = case store.db {
+    Snapshot(_, clock) -> clock < work.due
+    Pool(_) -> False
+  }
+  case ticket.lineage == store.lineage, early {
     False, _ -> Error(error.Mismatch(ticket.context))
     _, True -> Error(error.TooEarly)
     True, False -> {
       use m <- result.try(resolve(store.program, work.message.target))
-      use _ <- result.try(case m.id.external, p.time_ok(now) {
-        _, False -> Error(error.Invalid("time"))
-        False, _ -> Ok(Nil)
-        True, _ -> forward(store, work, now)
+      use _ <- result.try(case m.id.external {
+        False -> Ok(Nil)
+        True -> forward(store, work)
       })
       use #(next, saved) <- result.map(execute(
         store,
         m,
         work.id,
-        now,
         work.message,
         Some(work),
       ))
@@ -1073,7 +1108,7 @@ fn find_record(
   id: String,
 ) -> Result(Option(p.Saved), Fault) {
   case store.db {
-    Snapshot(s) -> Ok(mem.entry(s, id))
+    Snapshot(s, _) -> Ok(mem.entry(s, id))
     Pool(pool) -> sql.serial(pool, store.program.schema, pg.receipt(_, id))
   }
 }
@@ -1239,7 +1274,7 @@ pub fn database(
 ) -> Result(a, Fault) {
   case store.db {
     Pool(pool) -> sql.serial(pool, store.program.schema, run)
-    Snapshot(_) -> Error(error.Mismatch("postgres"))
+    Snapshot(_, _) -> Error(error.Mismatch("postgres"))
   }
 }
 
@@ -1305,22 +1340,26 @@ pub fn connected(store: Store(Postgres)) -> Bool {
   })
 }
 
-fn forward(store: Store(mode), work: p.Work, now: Int) -> Result(Nil, Fault) {
+fn forward(store: Store(mode), work: p.Work) -> Result(Nil, Fault) {
   let name = work.message.target
   case store.db, dict.get(store.sinks, name) {
     Pool(pool), Ok(send) -> {
       let schema = store.program.schema
-      use pending <- result.try(
-        sql.serial(pool, schema, pg.eligible(_, work, now)),
+      use #(pending, now) <- result.try(
+        sql.stamped(pool, schema, fn(tx, now) {
+          use pending <- result.map(pg.eligible(tx, work, now))
+          #(pending, now)
+        }),
       )
-      case pending {
-        True ->
+      case pending, now < work.due {
+        _, True -> Error(error.TooEarly)
+        True, False ->
           send(
             "folio:" <> schema.name <> ":" <> work.id,
             work.message.body,
             now,
           )
-        False -> {
+        False, False -> {
           use record <- result.try(find_record(store, work.id))
           case record {
             Some(r) if r.message == work.message -> Ok(Nil)

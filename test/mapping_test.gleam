@@ -46,18 +46,23 @@ pub fn native_timer_test() -> Nil {
     folio.native(ctx, Editing([]), [
       folio.projected(edit, rule, mapping.whole()),
     ])
+  let assert Ok(start) = folio.set_time(start, 1)
   let assert Ok(#(s, folio.Accepted(1))) =
-    folio.submit(start, "one", 1, edit, "first")
-  let assert Ok([ticket]) = folio.ready(s, 6, 10)
-  let assert Ok(#(done, _)) = folio.deliver(s, ticket, 6)
-  let assert Ok(#(done, _)) = folio.deliver(done, ticket, 7)
-  let assert Ok([]) = folio.ready(done, 100, 10)
+    folio.submit(start, "one", edit, "first")
+  let assert Ok([]) = folio.ready(s, 10)
+  let assert Ok(at_six) = folio.set_time(s, 6)
+  let assert Ok([ticket]) = folio.ready(at_six, 10)
+  let assert Ok(#(done, _)) = folio.deliver(at_six, ticket)
+  let assert Ok(done) = folio.set_time(done, 7)
+  let assert Ok(#(done, _)) = folio.deliver(done, ticket)
+  let assert Ok(done) = folio.set_time(done, 100)
+  let assert Ok([]) = folio.ready(done, 10)
   let assert Ok(#(done, folio.Refused("locked"))) =
-    folio.submit(done, "two", 8, edit, "second")
+    folio.submit(done, "two", edit, "second")
   let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(s, "two", 8, edit, "second")
+    folio.submit(s, "two", edit, "second")
   let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(done, "one", 9, edit, "first")
+    folio.submit(done, "one", edit, "first")
   let assert Ok(folio.Reproduced) = folio.replay_delivery(done, ticket)
   let assert Ok(folio.Reproduced) = folio.replay(done, "one")
   let assert Ok(folio.Reproduced) = folio.replay(done, "two")
@@ -127,10 +132,9 @@ pub fn invalid_column_values_test() -> Nil {
   let assert Ok(p) = folio.build(ctx, [data.define(values)], [m])
   let s = folio.memory(p)
   let assert Error(error.Invalid("amounts")) =
-    folio.submit(s, "id", 0, ep, 9_223_372_036_854_775_808)
+    folio.submit(s, "id", ep, 9_223_372_036_854_775_808)
   let assert Ok(option.None) = folio.audit(s, "id")
-  let assert Ok(#(s, _)) =
-    folio.submit(s, "id", 1, ep, -9_223_372_036_854_775_808)
+  let assert Ok(#(s, _)) = folio.submit(s, "id", ep, -9_223_372_036_854_775_808)
   let assert Ok([#("x", -9_223_372_036_854_775_808)]) =
     folio.inspect(s, data.all(values))
   Nil
@@ -187,10 +191,10 @@ pub fn enum_column_test() -> Nil {
   let assert Ok(program) = folio.build(ctx, [data.define(invoices)], [m])
   let store = folio.memory(program)
   let assert Ok(#(store, folio.Accepted(Nil))) =
-    folio.submit(store, "a", 0, ep, #("x", Paid))
+    folio.submit(store, "a", ep, #("x", Paid))
   let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
   // The column does not list Void, so the turn fails before it commits.
-  let assert Error(_) = folio.submit(store, "b", 0, ep, #("x", Void))
+  let assert Error(_) = folio.submit(store, "b", ep, #("x", Void))
   let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
   Nil
 }

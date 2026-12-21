@@ -112,6 +112,7 @@ pub fn transact(
   state: State,
   schema: p.Schema,
   request: p.Dispatch,
+  now: Int,
   run: p.Run(extra),
 ) -> Result(#(State, p.Saved, option.Option(extra)), Fault) {
   let session =
@@ -124,6 +125,7 @@ pub fn transact(
         }
       },
       lookup(state, _),
+      now,
     )
   use attempt <- result.try(run(session))
   case attempt {

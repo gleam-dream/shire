@@ -24,8 +24,8 @@ if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   # Only operate on the disposable, locally owned cluster started above.
   mkdir "$tmp/previous"
   git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
-  cp test/previous.gleam "$tmp/previous/test/"
-  (cd "$tmp/previous" && gleam run -m previous)
+  cp test/previous.gleam scripts/previous_seed.gleam "$tmp/previous/test/"
+  (cd "$tmp/previous" && gleam run -m previous_seed)
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
     -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
     -c "ANALYZE legacy.totals"
