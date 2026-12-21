@@ -445,9 +445,25 @@ is silent.** It does not see a fact that `load` missed, a mistake that `load` an
 `save` share, a write to a table `load` does not read, or a race.
 
 A race needs one concurrent test per shared rule: two turns that each fit but
-together break it, held between `load` and `save`.
-`examples/src/adversity_capacity.gleam` (7 seats, 40 guests) is the model. A pool
-of one connection turns a port that uses another connection into a fault.
+together break it. Hold one after its `load`, commit the other, then release the
+first. `race` in `examples/src/adversity_capacity.gleam` is the model.
+
+**On a small database such a test can pass although `load` reads a fact outside
+the turn.** PostgreSQL tracks a lookup in an index by page. Every turn looks its
+message ID up in the journal and adds its receipt there, and a small journal is
+one page, so any two concurrent turns conflict. One runs again, and its second
+load sees the other's commit. In a large journal they seldom conflict, and the
+rule breaks. Your own tables do the same where both turns look a row up and add
+one. So a race test needs:
+
+- a control: the same schedule over a `load` that reads the fact on another
+  connection. It must break the rule; until it does, the test proves nothing;
+- if the control holds the rule, a few thousand rows between the two turns' keys:
+  in the journal between their message IDs, and in your table between their rows;
+- the real port on the same data, which must run again and keep the rule.
+
+A crowd of concurrent turns does not replace the control. A pool of one
+connection turns a port that uses another connection into a fault.
 
 ## 7 · The turn
 
