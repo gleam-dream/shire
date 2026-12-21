@@ -118,12 +118,13 @@ import folio/storage
 pub fn bad(g:storage.Groups(String,String,Int)){
   storage.children(context.new("c"),"lines",parent:data.within(g,"a"),group_column:"order",key_column:"id",fields:columns.integer("n"))
 }' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Slice, String, Int)'
-accept 'children of a declared records table' 'import folio/columns
+accept 'whole records table in place of the slice' 'import folio/columns
 import folio/context
+import folio/data
 import folio/storage
-pub fn good(){
-  let #(c, orders) = storage.records(context.new("c"),"orders",key_column:"id",fields:columns.integer("total"))
-  storage.children(c,"lines",parent:orders,group_column:"order",key_column:"id",fields:columns.integer("n"))
+pub fn good(g:storage.Groups(String,String,Int),t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  let _ = data.within(g,"a")
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
 }'
 reject 'a slice as a references parent' 'import folio/codec
 import folio/context
