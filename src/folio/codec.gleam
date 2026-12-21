@@ -4,6 +4,7 @@ import gleam/bit_array
 import gleam/int
 import gleam/json
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -113,6 +114,137 @@ pub fn enum(cases: List(#(String, a))) -> Codec(a) {
       }
     },
     fn(tag) { list.key_find(cases, tag) },
+  )
+}
+
+/// A sequence of one codec's values, in order. The format is
+/// `list.<item format>`. Each element's encoding is written in base64url
+/// without padding and followed by `.`, so `[]` is the empty string, `[""]`
+/// is `.` and `["a", "b"]` with `text` is `YQ.Yg.`. An element its codec
+/// cannot round-trip makes the whole list fail to round-trip.
+pub fn list(item: Codec(a)) -> Codec(List(a)) {
+  Codec(
+    "list." <> item.format,
+    fn(values) {
+      string.concat(list.map(values, fn(v) { part(item.encode(v)) <> "." }))
+    },
+    fn(s) {
+      let parts = string.split(s, ".")
+      case list.reverse(parts) {
+        ["", ..elements] ->
+          list.try_map(list.reverse(elements), fn(element) {
+            use text <- result.try(parse(element))
+            item.decode(text)
+          })
+        _ -> Error(Nil)
+      }
+    },
+  )
+}
+
+/// An optional value. The format is `option.<item format>`. `None` is
+/// written `none` and `Some(x)` is written `some.` followed by the item's
+/// own encoding of `x`.
+pub fn option(item: Codec(a)) -> Codec(Option(a)) {
+  Codec(
+    "option." <> item.format,
+    fn(value) {
+      case value {
+        None -> "none"
+        Some(x) -> "some." <> item.encode(x)
+      }
+    },
+    fn(s) {
+      case s {
+        "none" -> Ok(None)
+        "some." <> body -> result.map(item.decode(body), Some)
+        _ -> Error(Nil)
+      }
+    },
+  )
+}
+
+/// One case of a custom type: a stable tag, the codec of its payload, and
+/// how to build the value from the payload. Declare each case once, list it
+/// with `case_of` and tag it in the encoder with `tag`.
+pub opaque type Variant(a, p) {
+  Variant(tag: String, payload: Codec(p), build: fn(p) -> a)
+}
+
+pub fn variant(
+  tag: String,
+  payload: Codec(p),
+  build: fn(p) -> a,
+) -> Variant(a, p) {
+  Variant(tag, payload, build)
+}
+
+/// A case without a payload.
+pub fn constant(tag: String, value: a) -> Variant(a, Nil) {
+  Variant(tag, unit, fn(_) { value })
+}
+
+/// A value as its encoder tagged it: the case's tag and the payload's
+/// encoding.
+pub opaque type Tagged(a) {
+  Tagged(tag: String, body: String)
+}
+
+pub fn tag(variant: Variant(a, p), payload: p) -> Tagged(a) {
+  Tagged(variant.tag, variant.payload.encode(payload))
+}
+
+/// A case as the decoder sees it, whatever its payload type.
+pub opaque type Case(a) {
+  Case(tag: String, format: String, decode: fn(String) -> Result(a, Nil))
+}
+
+pub fn case_of(variant: Variant(a, p)) -> Case(a) {
+  Case(variant.tag, variant.payload.format, fn(body) {
+    result.map(variant.payload.decode(body), variant.build)
+  })
+}
+
+/// A custom type whose cases carry payloads. The encoder is one exhaustive
+/// `case` that tags each value with its declared variant, so the compiler
+/// checks that every constructor is encoded; the decoder is derived from
+/// the listed cases, so no case is written twice.
+///
+/// The format is `variants.` followed by a JSON array of `[tag, payload
+/// format]` pairs in the listed order, so renaming, reordering, adding or
+/// removing a case, or changing a payload, changes the contract. A value is
+/// written as its tag, then `.` and the payload's encoding unless that is
+/// empty: `dot`, `circle.3`.
+///
+/// What the types cannot check is refused by the round-trip check before
+/// anything is written: a value tagged with a variant that is not listed,
+/// a tag that repeats an earlier one, and a tag containing `.`.
+pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
+  let described =
+    json.array(cases, fn(c) {
+      json.preprocessed_array([json.string(c.tag), json.string(c.format)])
+    })
+  Codec(
+    "variants." <> json.to_string(described),
+    fn(value) {
+      let Tagged(tag, body) = encode(value)
+      case list.any(cases, fn(c) { c.tag == tag }) {
+        False -> "\u{0000}"
+        True if body == "" -> tag
+        True -> tag <> "." <> body
+      }
+    },
+    fn(s) {
+      // An empty payload is written without the separator, so `tag.` is
+      // not a second spelling of `tag`.
+      use #(tag, body) <- result.try(case string.split_once(s, ".") {
+        Ok(#(_, "")) -> Error(Nil)
+        Ok(split) -> Ok(split)
+        Error(Nil) -> Ok(#(s, ""))
+      })
+      use c <- result.try(list.find(cases, fn(c) { c.tag == tag }))
+      c.decode(body)
+    },
   )
 }
 
