@@ -1,8 +1,10 @@
 //// The receivables domain and its one shared business rule: an account's
 //// open total never exceeds its credit limit. Pure; no Folio types.
 
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option}
 
 pub type Account {
   Account(limit: Int, credit: Int)
@@ -23,6 +25,25 @@ pub type Stage {
 
 pub type Invoice {
   Invoice(amount: Int, paid: Int, due: Int, status: Status, stage: Stage)
+}
+
+pub type Payment {
+  Payment(invoice: String, amount: Int, applied: Int)
+}
+
+/// An account with all its invoices and payments, by ID.
+pub type Book {
+  Book(
+    account: Account,
+    invoices: Dict(String, Invoice),
+    payments: Dict(String, Payment),
+  )
+}
+
+/// What a decision that can raise the open total, or lower the limit, must
+/// know: the account and what it owes now.
+pub type Standing {
+  Standing(account: Option(Account), open: Int)
 }
 
 /// Every business refusal of the ledger, shared by all workflows.
@@ -55,8 +76,8 @@ pub fn outstanding(invoice: Invoice) -> Int {
 }
 
 /// The account's open (unpaid) total over all of its invoices.
-pub fn open_total(invoices: List(Invoice)) -> Int {
-  list.fold(invoices, 0, fn(sum, invoice) { sum + outstanding(invoice) })
+pub fn open_total(book: Book) -> Int {
+  dict.values(book.invoices) |> list.map(outstanding) |> int.sum
 }
 
 /// The shared rule. Adding `extra` to the open total must stay within

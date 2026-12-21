@@ -1,14 +1,15 @@
-//// Durable formats: one codec per command, answer and refusal type, and
-//// the named columns of each record table. Each case is declared once;
-//// the encoders are exhaustive and the decoders are derived.
+//// Durable formats: one codec per command, answer and refusal type, each a
+//// first version, and the codecs of the state and facts kept for replay.
+//// Each case is declared once; the encoders are exhaustive and the decoders
+//// are derived.
 
 import folio/codec.{type Codec}
-import folio/columns.{type Fields}
 import ledger/policy.{
-  type Account, type Invoice, type Refusal, type Stage, Account, AccountExists,
-  Cancelled, Current, DuplicatePayment, InvalidAmount, InvalidLimit, Invoice,
-  InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep, OverLimit, Overdue,
-  Paid, PartiallyPaid, Reminded, Settled, UnknownAccount, UnknownInvoice,
+  type Account, type Invoice, type Refusal, type Stage, type Standing, Account,
+  AccountExists, Cancelled, Current, DuplicatePayment, InvalidAmount,
+  InvalidLimit, Invoice, InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep,
+  OverLimit, Overdue, Paid, PartiallyPaid, Reminded, Settled, Standing,
+  UnknownAccount, UnknownInvoice,
 }
 
 pub type CreditCommand {
@@ -28,7 +29,7 @@ pub type InvoiceAnswer {
   Released(amount: Int)
 }
 
-/// Reopen a cancelled invoice: the negative control's command.
+/// Reopen a cancelled invoice.
 pub type Reopen {
   Reopen(account: String, invoice: String)
 }
@@ -61,6 +62,7 @@ pub fn credit_command() -> Codec(CreditCommand) {
       SetLimit(a, n) -> codec.tag(limit, #(a, n))
     }
   })
+  |> codec.initial("ledger credit", _)
 }
 
 fn account_amount() -> Codec(#(String, Int)) {
@@ -86,6 +88,7 @@ pub fn invoice_command() -> Codec(InvoiceCommand) {
       Cancel(a, i) -> codec.tag(cancel, #(a, i))
     }
   })
+  |> codec.initial("ledger invoice", _)
 }
 
 pub fn invoice_answer() -> Codec(InvoiceAnswer) {
@@ -97,6 +100,7 @@ pub fn invoice_answer() -> Codec(InvoiceAnswer) {
       Released(n) -> codec.tag(released, n)
     }
   })
+  |> codec.initial("ledger invoice answer", _)
 }
 
 pub fn reopen() -> Codec(Reopen) {
@@ -105,6 +109,7 @@ pub fn reopen() -> Codec(Reopen) {
   codec.variants([codec.case_of(reopen)], fn(r: Reopen) {
     codec.tag(reopen, #(r.account, r.invoice))
   })
+  |> codec.initial("ledger reopen", _)
 }
 
 pub fn pay() -> Codec(Pay) {
@@ -115,6 +120,7 @@ pub fn pay() -> Codec(Pay) {
   codec.variants([codec.case_of(pay)], fn(p: Pay) {
     codec.tag(pay, #(#(p.account, p.invoice), #(p.payment, p.amount)))
   })
+  |> codec.initial("ledger pay", _)
 }
 
 pub fn receipt() -> Codec(Receipt) {
@@ -127,6 +133,7 @@ pub fn receipt() -> Codec(Receipt) {
   codec.variants([codec.case_of(receipt)], fn(r: Receipt) {
     codec.tag(receipt, #(r.applied, #(r.credited, r.settled)))
   })
+  |> codec.initial("ledger receipt", _)
 }
 
 pub fn collect() -> Codec(Collect) {
@@ -142,10 +149,17 @@ pub fn collect() -> Codec(Collect) {
   codec.variants([codec.case_of(collect)], fn(c: Collect) {
     codec.tag(collect, #(#(c.account, c.invoice), c.step))
   })
+  |> codec.initial("ledger collect", _)
 }
 
 pub fn stage() -> Codec(Stage) {
   codec.enum(stages)
+  |> codec.initial("ledger stage", _)
+}
+
+/// The answer of `credit` and `reopen`: cents.
+pub fn cents() -> Codec(Int) {
+  codec.initial("ledger cents", codec.integer)
 }
 
 const stages = [
@@ -208,50 +222,40 @@ pub fn refusal() -> Codec(Refusal) {
       }
     },
   )
+  |> codec.initial("ledger refusal", _)
 }
 
-pub fn account_fields() -> Fields(Account) {
-  columns.pair(columns.integer("limit_cents"), columns.integer("credit_cents"))
-  |> columns.map(fn(p) { Ok(Account(p.0, p.1)) }, fn(a: Account) {
-    #(a.limit, a.credit)
+/// The state and facts that receipts keep for replay.
+pub fn account() -> Codec(Account) {
+  codec.pair(codec.integer, codec.integer)
+  |> codec.map("ledger.account", fn(a: Account) { #(a.limit, a.credit) }, fn(p) {
+    Ok(Account(p.0, p.1))
   })
 }
 
-pub fn invoice_fields() -> Fields(Invoice) {
-  columns.pair(
-    columns.pair(columns.integer("amount_cents"), columns.integer("paid_cents")),
-    columns.pair(
-      columns.integer("due_at"),
-      columns.pair(
-        columns.enum("status", statuses),
-        columns.enum("stage", stages),
-      ),
+pub fn invoice() -> Codec(Invoice) {
+  codec.pair(
+    codec.pair(codec.integer, codec.integer),
+    codec.pair(
+      codec.integer,
+      codec.pair(codec.enum(statuses), codec.enum(stages)),
     ),
   )
-  |> columns.map(
+  |> codec.map(
+    "ledger.invoice",
+    fn(i: Invoice) { #(#(i.amount, i.paid), #(i.due, #(i.status, i.stage))) },
     fn(p) {
       let #(#(amount, paid), #(due, #(status, stage))) = p
       Ok(Invoice(amount, paid, due, status, stage))
     },
-    fn(i: Invoice) { #(#(i.amount, i.paid), #(i.due, #(i.status, i.stage))) },
   )
 }
 
-/// One recorded payment. The invoice is a plain field: a payment cannot be
-/// declared as a child of an invoice, which is itself a child table.
-pub type Payment {
-  Payment(invoice: String, amount: Int, applied: Int)
-}
-
-pub fn payment_fields() -> Fields(Payment) {
-  columns.pair(
-    columns.text("invoice_id"),
-    columns.pair(
-      columns.integer("amount_cents"),
-      columns.integer("applied_cents"),
-    ),
+pub fn standing() -> Codec(Standing) {
+  codec.pair(codec.option(account()), codec.integer)
+  |> codec.map(
+    "ledger.standing",
+    fn(s: Standing) { #(s.account, s.open) },
+    fn(p) { Ok(Standing(p.0, p.1)) },
   )
-  |> columns.map(fn(p) { Ok(Payment(p.0, p.1.0, p.1.1)) }, fn(p: Payment) {
-    #(p.invoice, #(p.amount, p.applied))
-  })
 }

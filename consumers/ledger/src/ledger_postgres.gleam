@@ -1,24 +1,34 @@
 //// PostgreSQL entry point: `FOLIO_SOCKET=<dir> gleam run -m ledger_postgres`
-//// (see run.sh). Migrates, opens, runs the scenario and compares its audit
-//// with memory, then checks the credit limit under concurrent issuing and
-//// the duplicate-submission contract.
+//// (see run.sh, which applies the migrations first). Opens, runs the scenario
+//// and compares its audits and its book with memory, then checks the credit
+//// limit under concurrency, with a control that breaks it, and the
+//// duplicate-submission contract.
 
 import folio/error
-import folio/port
+import folio/port.{type Postgres}
 import folio/runtime
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, Some}
 import gleam/otp/actor
+import gleam/result
 import gleam/string
-import ledger.{type Ledger}
-import ledger/policy.{type Refusal, OverLimit}
-import ledger/scenario
-import ledger/wire.{
-  Cancel, Issue, IssuedWithin, OpenAccount, Pay, Released, Reopen, SetLimit,
+import ledger.{type Ledger, Ports}
+import ledger/memory
+import ledger/policy.{
+  type Book, type Invoice, type Refusal, type Standing, OverLimit, Standing,
 }
+import ledger/postgres
+import ledger/scenario
+import ledger/sql
+import ledger/wire.{
+  type Reopen, Cancel, Issue, IssuedWithin, OpenAccount, Pay, Released, Reopen,
+  SetLimit,
+}
+import ledger_postgres/sql as fixture
 import pog
 
 @external(erlang, "ledger_ffi", "socket")
@@ -30,7 +40,7 @@ fn connect() -> process.Name(pog.Message) {
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
     |> pog.user("folio_test")
-    |> pog.database("postgres")
+    |> pog.database("ledger")
     |> pog.host(socket())
     |> pog.port(5432)
     |> pog.pool_size(16)
@@ -64,6 +74,16 @@ fn concurrently(jobs: List(fn() -> a)) -> List(a) {
     value
   })
 }
+
+type Store =
+  runtime.Store(Postgres)
+
+type App =
+  Ledger(Postgres)
+
+/// An account's book, read outside any turn.
+type Read =
+  fn(String) -> Option(Book)
 
 type Kind {
   Issued(Int)
@@ -103,7 +123,7 @@ fn count(kinds: List(Kind), keep: fn(Kind) -> Bool) -> Int {
 
 /// Many processes issue 100 against one account with limit 1000 at once.
 /// Exactly ten may commit and every other answer is a typed OverLimit.
-fn hot_account(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
+fn hot_account(store: Store, app: App, read: Read) -> Nil {
   let assert Ok(#(_, runtime.Accepted(1000))) =
     runtime.submit(store, "hot-open", app.credit, OpenAccount("hot", 1000))
   let n = 48
@@ -142,7 +162,7 @@ fn hot_account(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
   let busy = int.sum(list.map(results, fn(r) { r.3 }))
   let assert True = accepted == 10 && over == n - 10
     as { "accepted " <> int.to_string(accepted) }
-  let assert #(1000, 1000) = scenario.within_limit(store, app, "hot")
+  let assert #(1000, 1000) = scenario.within_limit(read("hot"))
   // Resubmitting each ID afterwards returns its original outcome.
   list.each(results, fn(r) {
     let assert True =
@@ -163,10 +183,7 @@ fn hot_account(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
 
 /// Issues, payments, cancellations and limit cuts race on one account.
 /// The open total stays within the final limit and is conserved.
-fn mixed_account(
-  store: runtime.Store(port.Postgres),
-  app: Ledger(mode),
-) -> Nil {
+fn mixed_account(store: Store, app: App, read: Read) -> Nil {
   let assert Ok(#(store, runtime.Accepted(1000))) =
     runtime.submit(store, "mix-open", app.credit, OpenAccount("mix", 1000))
   let seeded = ["s0", "s1", "s2", "s3", "s4", "s5"]
@@ -275,7 +292,7 @@ fn mixed_account(
         _ -> False
       }
     })
-  let #(open, final_limit) = scenario.within_limit(store, app, "mix")
+  let #(open, final_limit) = scenario.within_limit(read("mix"))
   let assert True = open == 600 + 100 * issued - paid - cancelled
     as "open total is not conserved"
   io.println(
@@ -296,7 +313,7 @@ fn mixed_account(
 
 /// Same ID and payload returns the original outcome, even after the facts
 /// changed; same ID with another payload or destination is rejected.
-fn duplicates(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
+fn duplicates(store: Store, app: App, read: Read) -> Nil {
   let assert Ok(#(s, runtime.Accepted(100))) =
     runtime.submit(store, "dup-open", app.credit, OpenAccount("dup", 100))
   let first = Issue("dup", "1", 100, 10)
@@ -312,18 +329,15 @@ fn duplicates(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
     runtime.submit(s, "dup-1", app.invoice, Issue("dup", "1", 50, 10))
   let assert Error(error.ReusedId) =
     runtime.submit(s, "dup-1", app.credit, SetLimit("dup", 500))
-  let assert #(100, 100) = scenario.within_limit(s, app, "dup")
+  let assert #(100, 100) = scenario.within_limit(read("dup"))
   io.println(
     "postgres: duplicate ID returned the original outcome; changed payload and destination were rejected with ReusedId",
   )
-  racing_duplicates(store, app)
+  racing_duplicates(store, app, read)
 }
 
 /// The same IDs submitted at the same moment from many processes.
-fn racing_duplicates(
-  store: runtime.Store(port.Postgres),
-  app: Ledger(mode),
-) -> Nil {
+fn racing_duplicates(store: Store, app: App, read: Read) -> Nil {
   let assert Ok(#(_, runtime.Accepted(1000))) =
     runtime.submit(store, "race-open", app.credit, OpenAccount("race", 1000))
   // Identical envelopes: one decision, one row, one answer for everybody.
@@ -428,27 +442,97 @@ fn racing_duplicates(
     })
     == 1
     as string.inspect(payments)
-  let assert Ok([#("P", _)]) = runtime.inspect(store, app.payments("race"))
-  let assert #(170, 1000) = scenario.within_limit(store, app, "race")
+  let assert Some(book) = read("race")
+  let assert ["P"] = dict.keys(book.payments)
+  let assert #(170, 1000) = scenario.within_limit(read("race"))
   io.println(
     "postgres: 12 racing identical submissions shared one outcome; 8 racing payloads under one ID -> 1 accepted, 7 ReusedId; a racing duplicate payment ID was refused once",
   )
 }
 
-/// The negative control on PostgreSQL. Serially, a forgetful reopen at the
-/// limit must be refused. Then the account has limit 1000, 800 open and
-/// four cancelled invoices of 100, and four forgetful reopens race
-/// eight issues of 100: only 200 of headroom exists. With the invariant
-/// exactly two turns commit and the total ends at the limit; every reopen
-/// that does not fit is an InvariantViolation, every issue that does not
-/// fit a typed OverLimit. Without it the reopens never check and all
-/// commit, so the same race ends over the limit.
+/// Money is an integer from the command to the column and back, also where a
+/// float would round it: 2^53 + 1 is the first that does not fit one.
+fn exact_money(store: Store, app: App, read: Read) -> Nil {
+  let limit = 9_007_199_254_740_995
+  let amount = 9_007_199_254_740_993
+  let assert Ok(#(s, runtime.Accepted(_))) =
+    runtime.submit(store, "big-open", app.credit, OpenAccount("big", limit))
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(2)))) =
+    runtime.submit(s, "big-1", app.invoice, Issue("big", "1", amount, 10))
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(1)))) =
+    runtime.submit(s, "big-2", app.invoice, Issue("big", "2", 1, 10))
+  let assert Ok(#(s, runtime.Refused(OverLimit(9_007_199_254_740_994, _)))) =
+    runtime.submit(s, "big-3", app.invoice, Issue("big", "3", 2, 10))
+  // A limit of 2^63 does not fit its column, so the turn records nothing.
+  let assert Error(error.Port(_)) =
+    runtime.submit(
+      s,
+      "big-limit",
+      app.credit,
+      SetLimit("big", 9_223_372_036_854_775_808),
+    )
+  let assert #(9_007_199_254_740_994, 9_007_199_254_740_995) =
+    scenario.within_limit(read("big"))
+  io.println(
+    "postgres: money past 2^53 stayed exact, and past 2^63 was refused",
+  )
+}
+
+/// Settled invoices cost a decision nothing: the open total reads the open
+/// ones only, so no history is too long.
+fn long_history(store: Store, app: App, read: Read, db: pog.Connection) -> Nil {
+  let assert Ok(#(s, runtime.Accepted(300))) =
+    runtime.submit(store, "old-open", app.credit, OpenAccount("old", 300))
+  let assert Ok(pog.Returned(count: 5000, ..)) =
+    fixture.add_history(db, "old", 5000)
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(200)))) =
+    runtime.submit(s, "old-1", app.invoice, Issue("old", "1", 100, 10))
+  let assert Ok(#(_, runtime.Refused(OverLimit(100, 300)))) =
+    runtime.submit(s, "old-2", app.invoice, Issue("old", "2", 201, 10))
+  let assert Some(book) = read("old")
+  let assert 5001 = dict.size(book.invoices)
+  io.println("postgres: an account with 5000 paid invoices still issues")
+}
+
+/// A `reopen` port's load: its own invoice and the account's standing.
+type Load =
+  fn(pog.Connection, Reopen) ->
+    Result(#(Option(Invoice), Standing), port.Failure)
+
+/// The control: it does not read the open total.
 fn forgetful(
-  store: runtime.Store(port.Postgres),
-  app: Ledger(mode),
-  tag: String,
-) -> #(#(Int, Int), Int, Int, Int, Int) {
-  let account = "fg-" <> tag
+  db: pog.Connection,
+  c: Reopen,
+) -> Result(#(Option(Invoice), Standing), port.Failure) {
+  use invoice <- result.try(postgres.invoice(db, c.account, c.invoice))
+  use account <- result.map(postgres.account(db, c.account))
+  #(invoice, Standing(account, open: 0))
+}
+
+/// The ledger with this load in its `reopen` port, on the same schema.
+fn reopening(pool: process.Name(pog.Message), load: Load) -> #(Store, App) {
+  let assert Ok(app) =
+    ledger.new(Ports(..postgres.ports(), reopen: postgres.reopen(load)))
+  let assert Ok(store) = runtime.open(app.definition, pool)
+  #(store, app)
+}
+
+/// What came of the reopens and issues of `crowd`.
+type Crowd {
+  Crowd(accepted: Int, reopens_over: Int, issues_over: Int, open: Int)
+}
+
+/// Serially first: with the account at its limit, `reopen` must not cross
+/// it. Then the account has limit 1000, 800 open and four cancelled invoices
+/// of 100, and four reopens race eight issues of 100, each on an invoice of
+/// its own: only 200 of headroom exists. Where every workflow loads the open
+/// total, exactly two commit and the rest are `OverLimit`.
+fn crowd(
+  store: Store,
+  app: App,
+  read: Read,
+  account: String,
+) -> #(runtime.Outcome(Int, Refusal), Crowd) {
   let assert Ok(#(_, runtime.Accepted(1000))) =
     runtime.submit(
       store,
@@ -456,58 +540,22 @@ fn forgetful(
       app.credit,
       OpenAccount(account, 1000),
     )
-  let seed = fn(id: String, cancel: Bool) {
-    let assert Ok(#(_, runtime.Accepted(IssuedWithin(_)))) =
-      runtime.submit(
-        store,
-        account <> "-" <> id,
-        app.invoice,
-        Issue(account, id, 100, 1_000_000),
-      )
-    case cancel {
-      False -> Nil
-      True -> {
-        let assert Ok(#(_, runtime.Accepted(Released(100)))) =
-          runtime.submit(
-            store,
-            account <> "-cancel-" <> id,
-            app.invoice,
-            Cancel(account, id),
-          )
-        Nil
-      }
-    }
-  }
-  list.each(["c1", "c2", "c3", "c4", "c5"], seed(_, True))
-  list.each(["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"], seed(_, False))
-  // Serially first: at the limit, a reopen would cross it.
-  let assert Ok(#(_, runtime.Accepted(IssuedWithin(0)))) =
+  list.each(["c1", "c2", "c3", "c4", "c5"], fn(id) {
+    issued(store, app, account, id, 100)
+    cancelled(store, app, account, id)
+  })
+  list.each(["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"], fn(id) {
+    issued(store, app, account, id, 100)
+  })
+  issued(store, app, account, "fill", 200)
+  let assert Ok(#(_, serial)) =
     runtime.submit(
-      store,
-      account <> "-fill",
-      app.invoice,
-      Issue(account, "fill", 200, 1_000_000),
-    )
-  let serial =
-    outcome(runtime.submit(
       store,
       account <> "-serial",
       app.reopen,
       Reopen(account, "c5"),
-    ))
-  let serial_open = scenario.open_total(store, app, account)
-  let serial_breach = case serial {
-    Ok(runtime.InvariantViolation("credit_limit")) -> 1
-    Ok(runtime.Accepted(100)) -> 0
-    other -> panic as string.inspect(other)
-  }
-  let assert Ok(#(_, runtime.Accepted(Released(200)))) =
-    runtime.submit(
-      store,
-      account <> "-unfill",
-      app.invoice,
-      Cancel(account, "fill"),
     )
+  cancelled(store, app, account, "fill")
   let reopen = fn(id: String) {
     fn() {
       redeliver(
@@ -521,7 +569,6 @@ fn forgetful(
         },
         0,
       ).0
-      |> outcome
       |> settle("reopen")
     }
   }
@@ -539,7 +586,6 @@ fn forgetful(
         },
         0,
       ).0
-      |> outcome
       |> settle("issue")
     }
   }
@@ -549,83 +595,253 @@ fn forgetful(
       int.range(from: 0, to: 8, with: [], run: fn(acc, i) { [issue(i), ..acc] }),
     ])
   let results = concurrently(jobs)
-  let accepted = list.count(results, string.ends_with(_, " accepted"))
-  let violations = list.count(results, fn(r) { r == "reopen violation" })
-  let over = list.count(results, fn(r) { r == "issue over_limit" })
-  let assert True = accepted + violations + over == 12
-    as string.inspect(results)
-  let open = scenario.open_total(store, app, account)
-  #(#(serial_breach, serial_open), accepted, violations, over, open)
+  let assert Some(book) = read(account)
+  #(
+    serial,
+    Crowd(
+      accepted: list.count(results, string.ends_with(_, " accepted")),
+      reopens_over: list.count(results, fn(r) { r == "reopen over_limit" }),
+      issues_over: list.count(results, fn(r) { r == "issue over_limit" }),
+      open: policy.open_total(book),
+    ),
+  )
+}
+
+fn issued(store, app: App, account: String, id: String, amount: Int) -> Nil {
+  let assert Ok(#(_, runtime.Accepted(IssuedWithin(_)))) =
+    runtime.submit(
+      store,
+      account <> "-" <> id,
+      app.invoice,
+      Issue(account, id, amount, 1_000_000),
+    )
+  Nil
+}
+
+fn cancelled(store, app: App, account: String, id: String) -> Nil {
+  let assert Ok(#(_, runtime.Accepted(Released(_)))) =
+    runtime.submit(
+      store,
+      account <> "-cancel-" <> id,
+      app.invoice,
+      Cancel(account, id),
+    )
+  Nil
 }
 
 /// Name what a racing reopen or issue was answered; anything else fails.
 fn settle(
-  result: Result(runtime.Outcome(a, Refusal), error.Fault),
+  result: Result(#(Store, runtime.Outcome(a, Refusal)), error.Fault),
   kind: String,
 ) -> String {
-  case result {
+  case outcome(result) {
     Ok(runtime.Accepted(_)) -> kind <> " accepted"
-    Ok(runtime.InvariantViolation("credit_limit")) -> kind <> " violation"
     Ok(runtime.Refused(OverLimit(_, 1000))) -> kind <> " over_limit"
     other -> panic as { kind <> ": " <> string.inspect(other) }
   }
 }
 
-fn negative_control(
-  store: runtime.Store(port.Postgres),
-  app: Ledger(mode),
-  plain: runtime.Store(port.Postgres),
-  control: Ledger(mode),
+/// A turn of the account that commits.
+type Rival =
+  fn(Store, App, String) -> Result(Nil, error.Fault)
+
+/// One reopen of 100, overtaken between its load and its save by another turn
+/// of the same account that commits. The account has 100 of headroom, so each
+/// fits alone and the two do not fit together. Returns the open totals that
+/// the reopen's loads saw, its outcome, and the account's open total and
+/// limit at the end. The store is not checked, because a check loads again.
+fn overtaken(
+  pool: process.Name(pog.Message),
+  load: Load,
+  read: Read,
+  account: String,
+  rival: Rival,
+) -> #(List(Int), runtime.Outcome(Int, Refusal), Int, Int) {
+  let #(store, app) = reopening(pool, postgres.load_reopen)
+  let assert Ok(#(_, runtime.Accepted(200))) =
+    runtime.submit(
+      store,
+      account <> "-open",
+      app.credit,
+      OpenAccount(account, 200),
+    )
+  list.each(["a", "b"], fn(id) {
+    issued(store, app, account, id, 100)
+    cancelled(store, app, account, id)
+  })
+  issued(store, app, account, "c", 100)
+  let seen = process.new_subject()
+  let #(slow_store, slow) =
+    reopening(pool, fn(db, c) {
+      use loaded <- result.map(load(db, c))
+      process.send(seen, { loaded.1 }.open)
+      // The rival has one message ID, so a second load repeats nothing.
+      let assert [Ok(Nil)] =
+        concurrently([
+          fn() { redeliver(fn() { rival(store, app, account) }, 0).0 },
+        ])
+      loaded
+    })
+  let #(result, _) =
+    redeliver(
+      fn() {
+        runtime.submit(
+          slow_store,
+          account <> "-reopen",
+          slow.reopen,
+          Reopen(account, "a"),
+        )
+      },
+      0,
+    )
+  let assert Ok(outcome) = outcome(result)
+  let assert Some(book) = read(account)
+  #(drain(seen), outcome, policy.open_total(book), book.account.limit)
+}
+
+fn drain(seen: process.Subject(a)) -> List(a) {
+  case process.receive(seen, 0) {
+    Ok(value) -> [value, ..drain(seen)]
+    Error(Nil) -> []
+  }
+}
+
+/// The three workflows that can break the limit, each as the turn that
+/// overtakes the reopen: one invoice issued, the limit cut to what is owed,
+/// and another invoice reopened.
+fn rivals() -> List(#(String, Rival)) {
+  [
+    #("issue", fn(store, app: App, account) {
+      let command = Issue(account, "d", 100, 1_000_000)
+      runtime.submit(store, account <> "-rival", app.invoice, command)
+      |> accepted
+    }),
+    #("limit", fn(store, app: App, account) {
+      let command = SetLimit(account, 100)
+      runtime.submit(store, account <> "-rival", app.credit, command)
+      |> accepted
+    }),
+    #("reopen", fn(store, app: App, account) {
+      let command = Reopen(account, "b")
+      runtime.submit(store, account <> "-rival", app.reopen, command)
+      |> accepted
+    }),
+  ]
+}
+
+fn accepted(
+  result: Result(#(Store, runtime.Outcome(a, Refusal)), error.Fault),
+) -> Result(Nil, error.Fault) {
+  use #(_, outcome) <- result.map(result)
+  let assert runtime.Accepted(_) = outcome
+  Nil
+}
+
+/// The accounts that the scheduled audit reports, with what they owe.
+fn audited(db: pog.Connection) -> List(#(String, Int)) {
+  let assert Ok(found) = sql.over_limit(db)
+  list.map(found.rows, fn(row) { #(row.id, row.open_cents) })
+}
+
+/// The limit holds because `reopen` loads the open total too. The control
+/// runs the same schedules over a port that does not, and breaks it.
+fn credit_limit(
+  pool: process.Name(pog.Message),
+  db: pog.Connection,
+  read: Read,
 ) -> Nil {
-  let #(serial, accepted, violations, over, open) =
-    forgetful(store, app, "guarded")
-  let assert True = serial == #(1, 1000) && accepted == 2 && open == 1000
-    as string.inspect(#(serial, accepted, violations, over, open))
-  // Nothing else may refuse a reopen: each one that lost is a violation.
-  let assert True = violations + over == 10
-  let assert #(1000, 1000) = scenario.within_limit(store, app, "fg-guarded")
+  let #(store, app) = reopening(pool, postgres.load_reopen)
+  let #(serial, crowded) = crowd(runtime.checked(store), app, read, "crowd")
+  let assert runtime.Refused(OverLimit(1000, 1000)) = serial
+  let assert Crowd(accepted: 2, open: 1000, ..) = crowded
+  let assert 10 = crowded.reopens_over + crowded.issues_over
   io.println(
-    "postgres: invariant: serial forgetful reopen -> InvariantViolation(credit_limit); 4 reopens racing 8 issues on 200 headroom -> accepted="
-    <> int.to_string(accepted)
-    <> " invariant_violation="
-    <> int.to_string(violations)
-    <> " over_limit="
-    <> int.to_string(over)
-    <> " open_total="
-    <> int.to_string(open)
-    <> " limit=1000",
+    "postgres: 4 reopens racing 8 issues on 200 headroom -> "
+    <> describe(crowded),
   )
-  let #(serial, accepted, violations, over, open) =
-    forgetful(plain, control, "control")
-  let assert True = serial == #(0, 1100) && violations == 0 && open > 1000
-    as string.inspect(#(serial, accepted, violations, over, open))
+  list.each(rivals(), fn(rival) {
+    let #(kind, rival) = rival
+    let account = "pair-" <> kind
+    let #(seen, outcome, open, limit) =
+      overtaken(pool, postgres.load_reopen, read, account, rival)
+    // The first attempt saw room and was not committed; a later one saw none.
+    let assert [100, _, ..] = seen
+    let assert True = outcome == runtime.Refused(OverLimit(open, limit))
+    let assert True = open == limit
+    Nil
+  })
   io.println(
-    "postgres: control without the invariant: serial forgetful reopen accepted (open_total=1100 limit=1000); same race -> accepted="
-    <> int.to_string(accepted)
-    <> " over_limit="
-    <> int.to_string(over)
-    <> " open_total="
-    <> int.to_string(open)
-    <> " limit=1000",
+    "postgres: a reopen overtaken after its load by a reopen, an issue or a limit cut ran again and was refused",
   )
+  let assert [] = audited(db)
+
+  let #(store, app) = reopening(pool, forgetful)
+  let #(serial, crowded) =
+    crowd(runtime.checked(store), app, read, "control-crowd")
+  let assert runtime.Accepted(100) = serial
+  let assert True = crowded.reopens_over == 0 && crowded.open > 1000
+    as string.inspect(crowded)
+  io.println(
+    "postgres: control, a reopen port that does not read the total: the same race -> "
+    <> describe(crowded),
+  )
+  let broken =
+    list.map(rivals(), fn(rival) {
+      let #(kind, rival) = rival
+      let account = "control-pair-" <> kind
+      let #(_, outcome, open, limit) =
+        overtaken(pool, forgetful, read, account, rival)
+      let assert True = outcome == runtime.Accepted(100) && open > limit
+      #(account, open)
+    })
+  let assert True = audited(db) == [#("control-crowd", crowded.open), ..broken]
+  io.println(
+    "postgres: the audit query found nothing before the control, and then its 4 accounts",
+  )
+}
+
+fn describe(crowd: Crowd) -> String {
+  "accepted="
+  <> int.to_string(crowd.accepted)
+  <> " reopens_over_limit="
+  <> int.to_string(crowd.reopens_over)
+  <> " issues_over_limit="
+  <> int.to_string(crowd.issues_over)
+  <> " open_total="
+  <> int.to_string(crowd.open)
+  <> " limit=1000"
 }
 
 pub fn main() -> Nil {
   let pool = connect()
-  let assert Ok(app) = ledger.new("ledger")
-  let assert Ok(Nil) = runtime.migrate(app.definition, pool)
-  let assert Ok(Nil) = runtime.migrate(app.definition, pool)
+  let db = pog.named_connection(pool)
+  let read = fn(account) {
+    let assert Ok(book) = postgres.book(db, account)
+    book
+  }
+  let assert Ok(app) = ledger.new(postgres.ports())
   let assert Ok(store) = runtime.open(app.definition, pool)
   // The invoices fall due a second after the scenario starts, so its
   // business turns all run first; memory runs it from the same base.
   let assert Ok(now) = runtime.now(store)
   let base = now + 1000
-  let pg = scenario.run(store, app, base, scenario.database())
-  let assert Ok(reference) = ledger.new("ledger")
+  let pg =
+    scenario.run(
+      store,
+      app,
+      fn(_, account) { read(account) },
+      base,
+      scenario.database(),
+    )
+  let assert Ok(reference) = ledger.new(memory.ports())
+  let books = fn(store, account) {
+    dict.get(runtime.data(store), account) |> option.from_result
+  }
   let mem =
     scenario.run(
-      runtime.memory(reference.definition, Nil),
+      runtime.memory(reference.definition, dict.new()),
       reference,
+      books,
       base,
       scenario.memory(),
     )
@@ -639,17 +855,18 @@ pub fn main() -> Nil {
       untimed(runtime.audit(pg, id)) == untimed(runtime.audit(mem, id))
       as id
   })
-  io.println("postgres: scenario passed and audits matched memory")
+  let assert True = read("acme") == books(mem, "acme")
+  io.println("postgres: scenario passed; audits and the book matched memory")
   // A second handle from a fresh definition opens the same schema.
-  let assert Ok(again) = ledger.new("ledger")
+  let assert Ok(again) = ledger.new(postgres.ports())
   let assert Ok(reopened) = runtime.open(again.definition, pool)
+  let reopened = runtime.checked(reopened)
   let assert Ok(runtime.Reproduced) = runtime.replay(reopened, "p-2")
-  hot_account(reopened, again)
-  mixed_account(reopened, again)
-  duplicates(reopened, again)
-  let assert Ok(control) = ledger.without_invariant("ledger_control")
-  let assert Ok(Nil) = runtime.migrate(control.definition, pool)
-  let assert Ok(plain) = runtime.open(control.definition, pool)
-  negative_control(reopened, again, plain, control)
+  hot_account(reopened, again, read)
+  mixed_account(reopened, again, read)
+  duplicates(reopened, again, read)
+  exact_money(reopened, again, read)
+  long_history(reopened, again, read, db)
+  credit_limit(pool, db, read)
   io.println("postgres: all checks passed")
 }

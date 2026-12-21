@@ -1,89 +1,80 @@
 //// One deterministic business scenario, run unchanged on the memory
 //// reference store and on PostgreSQL.
 
-import folio/codec
+import folio/codec.{type Codec}
 import folio/port
 import folio/runtime
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
+import gleam/string
 import ledger.{type Ledger}
 import ledger/policy.{
-  type Invoice, type Refusal, type Stage, Account, AccountExists, Cancelled,
-  Current, DuplicatePayment, NotOpen, Open, OutOfStep, OverLimit, Overdue, Paid,
-  PartiallyPaid, Reminded, Settled, UnknownAccount,
+  type Book, type Invoice, type Refusal, type Stage, Account, AccountExists,
+  Book, Cancelled, Current, DuplicatePayment, NotOpen, Open, OutOfStep,
+  OverLimit, Overdue, Paid, PartiallyPaid, Payment, Reminded, Settled,
+  UnknownAccount,
 }
 import ledger/wire.{
   Cancel, Collect, IssuedWithin, OpenAccount, Pay, Receipt, Released, Remind,
   SetLimit,
 }
 
-/// Every account's open total is within its limit.
-pub fn within_limit(
-  store: runtime.Store(m),
-  app: Ledger(mode),
-  account: String,
-) {
-  let assert Ok(Some(Account(limit, _))) =
-    runtime.inspect(store, app.account(account))
-  let open = open_total(store, app, account)
+/// An account's book as a store's backend holds it, outside any turn.
+pub type Reader(m) =
+  fn(runtime.Store(m), String) -> Option(Book)
+
+/// The account's open total and its limit, which it is within.
+pub fn within_limit(book: Option(Book)) -> #(Int, Int) {
+  let assert Some(book) = book
+  let open = policy.open_total(book)
+  let limit = book.account.limit
   let assert True = open <= limit
-    as { account <> " open " <> int.to_string(open) <> " > limit" }
+    as { "open " <> int.to_string(open) <> " > limit " <> int.to_string(limit) }
   #(open, limit)
 }
 
-pub fn open_total(
-  store: runtime.Store(m),
-  app: Ledger(mode),
-  account: String,
-) -> Int {
-  let assert Ok(rows) = runtime.inspect(store, app.invoices(account))
-  policy.open_total(list.map(rows, fn(row) { row.1 }))
-}
-
-pub fn invoice(
-  store: runtime.Store(m),
-  app: Ledger(mode),
-  account: String,
-  id: String,
-) -> Invoice {
-  let assert Ok(rows) = runtime.inspect(store, app.invoices(account))
-  let assert Ok(value) = list.key_find(rows, id)
+pub fn invoice(book: Option(Book), id: String) -> Invoice {
+  let assert Some(book) = book
+  let assert Ok(value) = dict.get(book.invoices, id)
   value
 }
 
 /// The persisted status and collection stage of each of the scenario's
 /// invoices, read back from the store. A delivery's reply says what the
 /// decision answered; this says what the turn saved.
-fn stages(
-  store: runtime.Store(m),
-  app: Ledger(mode),
-) -> List(#(policy.Status, Stage)) {
+fn stages(book: Option(Book)) -> List(#(policy.Status, Stage)) {
   list.map(["1", "2", "3"], fn(id) {
-    let value = invoice(store, app, "acme", id)
+    let value = invoice(book, id)
     #(value.status, value.stage)
   })
 }
 
-/// A collection outcome as the delivery recorded it, decoded with the
-/// collection address's own codecs.
+/// A recorded outcome, decoded with its address's own codecs.
+pub fn decoded(
+  outcome: runtime.Outcome(String, String),
+  answer: Codec(a),
+  refusal: Codec(r),
+) -> runtime.Outcome(a, r) {
+  case outcome {
+    runtime.Accepted(text) -> {
+      let assert Ok(value) = codec.decode(answer, text)
+      runtime.Accepted(value)
+    }
+    runtime.Refused(text) -> {
+      let assert Ok(reason) = codec.decode(refusal, text)
+      runtime.Refused(reason)
+    }
+    other -> panic as { "no ledger rule answers " <> string.inspect(other) }
+  }
+}
+
 pub fn collected(
   outcome: runtime.Outcome(String, String),
 ) -> runtime.Outcome(Stage, Refusal) {
-  case outcome {
-    runtime.Accepted(text) -> {
-      let assert Ok(stage) = codec.decode(wire.stage(), text)
-      runtime.Accepted(stage)
-    }
-    runtime.Refused(text) -> {
-      let assert Ok(reason) = codec.decode(wire.refusal(), text)
-      runtime.Refused(reason)
-    }
-    runtime.Owed -> runtime.Owed
-    runtime.ReferenceViolation(table) -> runtime.ReferenceViolation(table)
-    runtime.InvariantViolation(name) -> runtime.InvariantViolation(name)
-  }
+  decoded(outcome, wire.stage(), wire.refusal())
 }
 
 /// Deliver every due item, all of them collection deadlines, and return
@@ -109,7 +100,7 @@ pub type Clock(m) {
   Waited(until: fn(runtime.Store(m), Int) -> runtime.Store(m))
 }
 
-pub fn memory() -> Clock(port.Memory(Nil)) {
+pub fn memory() -> Clock(port.Memory(db)) {
   Stepped(fn(store, now) {
     let assert Ok(store) = runtime.at(store, now)
     store
@@ -146,13 +137,16 @@ fn wait(
 }
 
 /// The scenario's invoices fall due at `base` plus 100, 200 and 300, so a
-/// PostgreSQL run picks a base ahead of the database clock.
+/// PostgreSQL run picks a base ahead of the database clock. The store is
+/// checked: each save must load again as the evolved state.
 pub fn run(
   start: runtime.Store(m),
   app: Ledger(mode),
+  book: Reader(m),
   base: Int,
   clock: Clock(m),
 ) -> runtime.Store(m) {
+  let start = runtime.checked(start)
   let s = case clock {
     Stepped(at) -> at(start, base)
     Waited(_) -> start
@@ -198,8 +192,14 @@ pub fn run(
     runtime.submit(s, "p-3", app.payment, Pay("acme", "1", "p-3", 10))
   let assert Ok(#(s, runtime.Refused(DuplicatePayment))) =
     runtime.submit(s, "p-2-again", app.payment, Pay("acme", "2", "p-2", 10))
-  let assert Ok(Some(Account(1000, 50))) =
-    runtime.inspect(s, app.account("acme"))
+  let assert Some(Book(account: Account(1000, 50), payments:, ..)) =
+    book(s, "acme")
+  let assert True =
+    payments
+    == dict.from_list([
+      #("p-1", Payment("1", 150, 150)),
+      #("p-2", Payment("1", 300, 250)),
+    ])
   // Payment freed room under the limit for the third invoice.
   let assert Ok(#(s, runtime.Accepted(IssuedWithin(300)))) =
     runtime.submit(
@@ -215,27 +215,27 @@ pub fn run(
   // The deadline target is an ordinary address: an early call is refused.
   let assert Ok(#(s, runtime.Refused(OutOfStep))) =
     runtime.submit(s, "early", app.collection, Collect("acme", "2", Remind))
-  let assert #(500, 500) = within_limit(s, app, "acme")
+  let assert #(500, 500) = within_limit(book(s, "acme"))
 
   // Deadlines: invoice 1 is paid, 2 escalates, 3 was cancelled (disarmed).
   // After every stage, both what the delivery answered and what it saved.
   let assert Ok([]) = runtime.ready(s, 100)
   let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
-    stages(s, app)
+    stages(book(s, "acme"))
   let s = case clock {
     Stepped(at) -> {
       let assert Ok([]) = runtime.ready(at(s, base + 99), 100)
       let assert #(s, [runtime.Refused(Settled)]) =
         deliver_all(at(s, base + 100))
       let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
-        stages(s, app)
+        stages(book(s, "acme"))
       let assert #(s, [runtime.Accepted(Reminded)]) =
         deliver_all(at(s, base + 200))
       let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(s, app)
+        stages(book(s, "acme"))
       let assert #(s, []) = deliver_all(at(s, base + 300))
       let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(s, app)
+        stages(book(s, "acme"))
       let assert #(s, [runtime.Accepted(Overdue)]) =
         deliver_all(at(s, base + 200 + ledger.grace))
       s
@@ -247,13 +247,13 @@ pub fn run(
       let assert #(s, [runtime.Refused(Settled), runtime.Accepted(Reminded)]) =
         deliver_all(s)
       let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(s, app)
+        stages(book(s, "acme"))
       let assert #(s, [runtime.Accepted(Overdue)]) = deliver_all(s)
       s
     }
   }
   let assert [#(Paid, Current), #(Open, Overdue), #(Cancelled, Current)] =
-    stages(s, app)
+    stages(book(s, "acme"))
   let assert Ok([]) = runtime.ready(s, 100)
 
   // Recorded decisions reproduce under the current rules.
@@ -261,6 +261,6 @@ pub fn run(
     let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
     Nil
   })
-  let assert Ok(None) = runtime.inspect(s, app.account("ghost"))
+  let assert None = book(s, "ghost")
   s
 }
