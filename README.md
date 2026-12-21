@@ -1,118 +1,211 @@
 # Folio
 
-Folio is a Gleam library for the BEAM. Several machines can update the same facts in one PostgreSQL schema. A turn handles one command. Its decision, changed rows, receipt, outgoing work and deadlines commit together.
+Folio is a Gleam library for back-office systems on the BEAM and PostgreSQL.
+An application is a set of isolated contexts. Each context owns its tables
+and a set of workflows. Each workflow is a deterministic state machine: a
+pure decision over typed state and facts. One decision is a turn. A turn
+runs in one serializable PostgreSQL transaction that commits its row
+changes, its receipt, the work it queues and its deadlines together, or
+nothing.
 
-**Start with your own Gleam type.** A rule sees ordinary state and facts. A mapping reconstructs them and translates changes into the context's storage operations. The [mapping guide](MAPPINGS.md) runs the same billing decisions over a native Gleam model, normalized PostgreSQL tables and one JSON document per customer.
+The same definition also runs on an immutable in-memory store, for tests
+and deterministic simulation.
 
-For relational writes, reading a point gives you an opaque `Cell(value)`, including when the row is absent. The store checks that every edit came from the current turn. A range query gives facts only. The library supports named text, bigint and boolean fields in addition to simple key/value tables.
+Folio is pre-1.0. [RELEASE.md](RELEASE.md) lists what is done and what is
+missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 
-## Try it
+## Four concepts
 
-From the package directory, run `cd examples && gleam run -m quickstart`. The examples are a separate consumer of the public API. To use the library locally add `folio = { path = "../folio" }` under `[dependencies]` in a sibling project's `gleam.toml`.
+| Module | Concept |
+| --- | --- |
+| [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.build` seals it into a `Definition`. |
+| [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its rule (`define` with `decide`, `evolve`, `react`). Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
+| [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, and the single-value mapping `value`. |
+| [`folio/runtime`](src/folio/runtime.gleam) | `memory`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `now`, `prune_traces`). |
 
-The following complete program submits the same command twice. The stock count stays at one.
+Typed declarations and reads come from [`folio/codec`](src/folio/codec.gleam)
+(wire formats), [`folio/columns`](src/folio/columns.gleam) (typed SQL
+columns), [`folio/data`](src/folio/data.gleam) (reads and writes),
+[`folio/mapping`](src/folio/mapping.gleam) (state and rows) and
+[`folio/error`](src/folio/error.gleam) (faults).
+[`folio/simulation`](src/folio/simulation.gleam) schedules memory stores.
+
+The four modules do not stand alone yet. Decision and outcome constructors
+(`folio.Accept`, `folio.Refuse`, `folio.Accepted`, …), `folio.Problem`,
+`audit`, `replay` and native in-memory projections are in the older
+[`folio`](src/folio.gleam) module, which is still public. Whether it stays
+public in 1.0 is undecided.
+
+## Install
+
+There is no Hex package. Use a path or Git dependency in `gleam.toml`:
+
+```toml
+[dependencies]
+folio = { path = "../folio" }
+# or: folio = { git = "<repository URL>", ref = "<commit>" }
+```
+
+Folio needs Gleam 1.19 or later, Erlang/OTP and PostgreSQL. The gate uses
+Gleam 1.19.2, OTP 29 and PostgreSQL 17.11. Folio is an OTP application
+(`folio_app`), which Gleam starts before your `main`.
+
+No license has been chosen. The repository has no license file.
+
+## A first example
+
+[`examples/src/doc_readme.gleam`](examples/src/doc_readme.gleam) is this
+section as a runnable module. A request schedules one review for a key; a
+deadline ten ticks later counts it. A second request for the same key is
+refused.
 
 ```gleam
-import folio
-import folio/codec
-import folio/data
-
-pub fn main() -> Nil {
-  let ctx = folio.rooted("warehouse", codec.text)
-  let stock = data.table(folio.space(ctx), "stock", codec.text, codec.integer)
-  let receive =
-    folio.at(
+pub fn reminders(name: String) {
+  let ctx = context.rooted(name, codec.text)
+  let started = storage.table(ctx, "started", codec.text, codec.boolean)
+  let counts = storage.table(ctx, "counts", codec.text, codec.integer)
+  let remind =
+    workflow.at(
       ctx,
-      "receive",
-      fn(sku) { sku },
+      "remind",
+      fn(id) { id },
       codec.text,
       codec.integer,
       codec.unit,
     )
-  let rule =
-    folio.rule(
-      decide: fn(n, _, _, _) { folio.Accept(n + 1, 1) },
+  let start =
+    workflow.at(ctx, "start", fn(id) { id }, codec.text, codec.unit, codec.text)
+  let scheduling =
+    workflow.define(
+      start,
+      storage.value(started, fn(id) { id }, False),
+      decide: fn(active, _facts, id, _now) {
+        case active {
+          True -> folio.Refuse("already scheduled")
+          False -> folio.Accept(Nil, id)
+        }
+      },
+      evolve: fn(_, _) { True },
+      react: fn(_, id, now) { [workflow.arm("review", now + 10, remind, id)] },
+    )
+  let reminding =
+    workflow.define(
+      remind,
+      storage.value(counts, fn(id) { id }, 0),
+      decide: fn(n, _facts, _id, _now) { folio.Accept(n + 1, 1) },
       evolve: fn(n, delta) { n + delta },
       react: fn(_, _, _) { [] },
     )
-  let machine =
-    folio.single(receive, data.get(stock, _), initial: 0, rule: rule)
-  let assert Ok(program) = folio.build(ctx, [data.define(stock)], [machine])
-  let first = folio.memory(program)
-  let assert Ok(#(next, folio.Accepted(1))) =
-    folio.submit(first, "id", 1, receive, "shoe")
-  let assert Ok(#(last, folio.Accepted(1))) =
-    folio.submit(next, "id", 2, receive, "shoe")
-  let assert Ok([#("shoe", 1)]) = folio.inspect(last, data.all(stock))
+  let assert Ok(definition) =
+    ctx
+    |> context.storage([storage.define(started), storage.define(counts)])
+    |> context.workflow(scheduling)
+    |> context.workflow(reminding)
+    |> context.build
+  #(definition, start, storage.read(counts))
+}
+```
+
+`workflow.at(ctx, name, key, command, answer, reason)` takes a function
+from the command to the root key, then the codecs of the command, the
+accepted answer and the refusal. `decide(state, facts, command, now)`
+returns `Accept(answer, change)`, `Owe(change)` or `Refuse(reason)`. Only
+`Accept` and `Owe` run `evolve(state, change)` and then
+`react(next, change, now)`, which returns effects. `react` does not receive
+the command, so here the change carries the key.
+
+In memory, each call returns a new immutable store:
+
+```gleam
+let s = runtime.memory(definition)
+let assert Ok(#(s, folio.Accepted(Nil))) =
+  runtime.submit(s, "first", 0, start, "one")
+let assert Ok(#(s, folio.Refused("already scheduled"))) =
+  runtime.submit(s, "second", 1, start, "one")
+// The same ID and command returns the recorded outcome.
+let assert Ok(#(s, folio.Accepted(Nil))) =
+  runtime.submit(s, "first", 2, start, "one")
+let assert Ok([]) = runtime.ready(s, 9, 10)
+let assert Ok([due]) = runtime.ready(s, 10, 10)
+let assert Ok(s) = runtime.deliver(s, due, 10)
+let assert Ok(Some(1)) = runtime.inspect(s, count("one"))
+```
+
+On PostgreSQL, the application owns a supervised `pog` pool and passes its
+registered name. `migrate` is a deployment step under the schema owner.
+`open` checks the live schema and runs no DDL. `start` runs a supervised
+delivery worker that polls with database time:
+
+```gleam
+pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
+  let #(definition, start, count) = reminders("doc_readme")
+  // Deployment step, under the schema owner.
+  let assert Ok(Nil) = runtime.migrate(definition, pool)
+  // Application start: checks the live schema, runs no DDL.
+  let assert Ok(store) = runtime.open(definition, pool)
+  let assert Ok(runner) = runtime.start(store, 50)
+  // Deliveries use database time, so submit with it too.
+  let assert Ok(now) = runtime.now(store)
+  let assert Ok(#(_, folio.Accepted(Nil))) =
+    runtime.submit(store, "first", now, start, "one")
+  let delivered =
+    wait(fn() { runtime.inspect(store, count("one")) == Ok(Some(1)) }, 200)
+  let assert Ok(Nil) = runtime.stop(runner)
+  let assert True = delivered
   Nil
 }
 ```
 
-For PostgreSQL, start a supervised Pog pool and replace `folio.memory(program)` with the value returned by `folio.postgres(program, pool_name)`. Pass the registered name, keeping ownership and supervision of the pool in the application. Opening the store installs compatible additions in the named schema. See `examples/src/check.gleam` for test wiring. Use a dedicated schema, a trusted database role and UTF-8.
+The `let assert` lines keep the example short. A service handles each
+outcome and fault; [DESIGN.md](DESIGN.md#where-errors-are-caught) lists
+them with what the caller should do. [OPERATIONS.md](OPERATIONS.md) shows
+where the worker goes in an OTP tree and which grants the application role
+needs.
 
-Thread the returned store through calls on both backends. In memory it is an immutable snapshot. A previous snapshot is an independent branch. On PostgreSQL the handle refers to the same durable database. The assertions above keep the example short. A service should handle the outcomes and faults below.
+## Where to go next
 
-## Pick a machine shape
-
-- Use `projected` with `mapping.whole()` or `mapping.native` for a native in-memory context. Compose larger models with `mapping.focus`.
-- Use `mapped` with `mapping.rows` to decompose a model across relations or `mapping.document` to adapt a native projection to a keyed value.
-
-- Use `single` when one value evolves from an initial state.
-- Use `machine` when a rule needs several rows, a read-only projection, or a variable set of facts. The loader composes `Read` values. The projection gives plain state and facts to the rule. Persistence sees the original cells, evolved state and change.
-- Use `member` if the loader already returns a state and facts pair. Prefer `machine` to keep storage details entirely out of the decision.
-
-For example, a transfer can compose two reads in one load. The context can keep the table private and pass this function to machines that may transfer funds.
-
-```gleam
-fn legs(balances: data.Table(String, Int), from: String, to: String) {
-  use debit <- data.read(data.get(balances, from))
-  use credit <- data.read(data.get(balances, to))
-  data.yield(#(debit, credit))
-}
-```
-
-Use `data.reader(table)` for callers allowed to see a value without receiving a writable cell. Use `data.all(data.within(groups, key))` for the entire indexed group, including an empty group. Bound group sizes in the domain. Use `data.protect` only for an existing fact that another transaction must leave unchanged through commit.
-
-A rule has three functions. `decide(state, facts, command, now)` returns `Accept(answer, change)`, `Owe(change)` or `Refuse(reason)`. Only the first two call `evolve(state, change)` followed by `react(next, change, now)`. Call `folio.evaluate` to run these functions directly. It computes a proposal. The store still validates writes and constraints.
-
-## Handle outcomes
-
-| Result from submit | What the caller should do |
+| Read | For |
 | --- | --- |
-| `Ok(#(store, Accepted(answer)))` | Return the answer. |
-| `Ok(#(store, Owed))` | Report that the obligation was recorded. Model its settlement as domain work. |
-| `Ok(#(store, Refused(reason)))` or `ReferenceViolation(table)` | Return the durable refusal. A new business attempt needs a new ID. |
-| `Error(Busy)` | Back off and redeliver the same message. Bound the caller's own retry budget. |
-| `Error(Uncertain)` | A commit acknowledgement may have been lost. Reconcile by submitting the identical envelope under the original ID. |
-| `Error(ReusedId)` | Investigate an ID collision. Never change the original command on retry. |
-| Other faults | Inspect the named resource or SQL error. Keep the request unacknowledged pending repair. |
+| [DESIGN.md](DESIGN.md) | Transaction guarantees, the safety boundary, errors, isolation, migrations, delivery, known limitations |
+| [MAPPINGS.md](MAPPINGS.md) | Typed state over named columns, keyed values, JSON documents and native Gleam values |
+| [OPERATIONS.md](OPERATIONS.md) | Deployment, database roles, supervision, monitoring, quarantine, retention, backup, version changes |
+| [RESULTS.md](RESULTS.md) | What the local gate verifies, and one-machine measurements |
+| [RELEASE.md](RELEASE.md) | Status by area and what 1.0 still needs |
+| [PROPOSALS.md](PROPOSALS.md) | API changes under evaluation |
+| [pilot/](pilot/README.md) | A deployable command-line consumer with two workflows over one table |
+| [consumers/ledger/](consumers/ledger/FRICTION.md) | A receivables ledger and a report on where the API was hard to use |
 
-IDs are scoped to a context. The destination, canonical command and derived identity must agree. A duplicate with a later time returns the original result. Supply logical time as nonnegative signed 64-bit ticks in one application-defined unit. Keep time stable across retries if the original decision time matters. Encoded IDs, keys, group keys and slot names have a 512-byte limit. Use stable, reversible codecs and distinct format names.
+Scenarios in [`examples/src/`](examples/src/):
 
-## Deliver work
-
-Only committed work is visible. A host process calls `folio.pump(store, now, limit, cursor)` periodically, starting with `None`. Carry forward the returned store and cursor, inspect every `Deferred` item, and restart from `None` at the end of a scan. Choose a page size from 1 to 1,000. Each delivery commits independently. The lower-level `ready` and `deliver` functions allow custom scheduling. Re-fetch tickets when reopening a store.
-
-`send` queues a typed command. `arm` replaces a named deadline for the originating machine instance. `disarm` cancels it. An already fetched ticket can become obsolete. A deadline already processed has its own receipt. Concurrent workers may try the same ticket. No background process is started for you.
-
-Use durable intents and stable destination IDs across contexts. A call to another system needs an idempotent receiver or reconciliation. The payout example demonstrates the crash window between destination commit and sender acknowledgement.
-
-## Learn by scenario
-
-| Source in examples/src | Question answered |
+| Module | Shows |
 | --- | --- |
-| `billing.gleam` | How can different machines share one ADT, two relational tables or a customer document? |
-| `booking.gleam` | How do root, compound and independent identities share availability, renew deadlines and emit notices? |
-| `bank.gleam` | How do two machines update the same balances and enforce a unique alias? |
-| `links.gleam` | What if two references fail during delivery, or are written before their parent? |
-| `roster.gleam` | Can concurrent departures leave nobody on duty? |
-| `payout.gleam` | What if the receiver commits and the reply disappears? |
-| `faults.gleam`, `network.gleam`, `stress.gleam` | How do we force races, kill workers and sessions, and measure unrelated work? |
+| `reminders.gleam` | The four-module API; an additive second release |
+| `deployment.gleam` | `migrate` then `open` under a restricted role; old handles during an additive migration; the engine fence |
+| `migrations.gleam` | Concurrent migrations; a migration that fails part way |
+| `automatic.gleam`, `runtime_checks.gleam` | The supervised worker, quarantine, repair and resume |
+| `supervision.gleam` | The admission manager under the `folio` application supervisor |
+| `handoff.gleam` | An outlet to another context with a lost acknowledgement |
+| `recovery.gleam` | Restore with pending work, versioned commands, trace pruning |
+| `catalog_checks.gleam` | Catalog drift that `open` refuses |
+| `billing.gleam` | One decision over native values, named columns and documents |
+| `bank.gleam`, `booking.gleam`, `roster.gleam`, `links.gleam`, `payout.gleam` | Shared rows, empty groups, write skew, deferred references, lost replies |
+| `faults.gleam`, `network.gleam`, `stress.gleam`, `worker.gleam` | Forced races, killed sessions and holders, two VMs |
+| `overhead.gleam`, `sustained.gleam` | Measurements; run with `scripts/bench <module>` |
 
-Use `folio.audit` to inspect input and recorded facts. Use `folio.replay` or `replay_delivery` to compare the current rule to the recorded proposal. A database refusal returns `ConstraintDecision`. Replay never issues the proposed writes. For controlled time, lost replies and duplicate deliveries use `folio/simulation` with a memory store.
+Many scenario modules use the older `folio` API (`folio.postgres`,
+`folio.build`), which installs the schema on open. New code should use
+`context`, `workflow`, `storage` and `runtime`.
 
 ## Verify locally
 
-Run `gleam test` for the fast suite, `gleam docs build` for API documentation and `./scripts/check` for the full gate. The gate needs a non-root user, Bash, Gleam, OTP, rebar3 and PostgreSQL server utilities. It uses a pinned Nix shell if the tools are missing. It creates and cleans up a temporary socket-only database, including tests that intentionally terminate sessions in that database. No configured application database is needed.
-
-See DESIGN.md for guarantees and limits, and RESULTS.md for the reproducible workloads and timings.
+`gleam test` runs the unit tests. `scripts/check` is the full gate. It
+checks formatting, builds with warnings as errors, runs the unit tests and
+the compiler rejection probes (`scripts/rejections`), starts a disposable
+socket-only PostgreSQL cluster, runs the examples, the pilot and the ledger
+consumer against it, and deletes it. It needs a non-root user, Bash, Gleam,
+Erlang/OTP, rebar3 and the PostgreSQL server tools; if they are missing it
+re-runs itself in a pinned Nix shell. `scripts/qualify` runs the gate with an
+upgrade from the pre-production commit over a million-row table after an
+abrupt PostgreSQL stop, and 100,000 simulated roster schedules.
+`scripts/bench <module>` runs one example module against its own disposable
+cluster. None of these scripts touch an existing database.
