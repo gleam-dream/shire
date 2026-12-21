@@ -68,7 +68,7 @@ pub fn document_timer_test() -> Nil {
       ),
     )
     |> context.build
-  let assert Ok(start) = runtime.at(runtime.memory(definition), 1)
+  let assert Ok(start) = runtime.at(runtime.memory(definition, Nil), 1)
   let assert Ok(#(s, runtime.Accepted(1))) =
     runtime.submit(start, "one", edit, "first")
   let assert Ok([]) = runtime.ready(s, 10)
@@ -244,7 +244,7 @@ pub fn invalid_column_values_test() -> Nil {
       ),
     )
     |> context.build
-  let s = runtime.memory(p)
+  let s = runtime.memory(p, Nil)
   let assert Error(error.Invalid("amounts")) =
     runtime.submit(s, "id", ep, 9_223_372_036_854_775_808)
   let assert Ok(option.None) = runtime.audit(s, "id")
@@ -309,7 +309,7 @@ pub fn enum_column_test() -> Nil {
       ),
     )
     |> context.build
-  let store = runtime.memory(program)
+  let store = runtime.memory(program, Nil)
   let assert Ok(#(store, runtime.Accepted(Nil))) =
     runtime.submit(store, "a", ep, #("x", Paid))
   let assert Ok([#("x", Paid)]) = runtime.inspect(store, data.all(invoices))

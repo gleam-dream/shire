@@ -69,7 +69,7 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 Tried: a deterministic, replayable schedule of both contexts exchanging
 messages, with lost acknowledgements and reordering.
 
-- `runtime.connect` takes only `Store(runtime.Postgres)`. In memory, an
+- `runtime.connect` takes only `Store(port.Postgres)`. In memory, an
   outlet's ticket is ready but delivering it fails `Unbound` forever
   (`src/reservations_memory.gleam:173`, trace asserted at `:187` and `:189`;
   `src/reservations_memory.gleam:238` for `hold_commands`). In

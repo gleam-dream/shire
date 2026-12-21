@@ -68,7 +68,7 @@ pub fn reminders(name: String) {
 
 pub fn memory() -> Nil {
   let #(definition, start, count) = reminders("doc_readme")
-  let s = runtime.memory(definition)
+  let s = runtime.memory(definition, Nil)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "first", start, "one")
   let assert Ok(#(s, runtime.Refused("already scheduled"))) =

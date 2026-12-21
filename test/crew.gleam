@@ -13,9 +13,9 @@ import gleam/option.{type Option, None, Some}
 
 pub const invariant = "within_capacity"
 
-pub type Crew {
+pub type Crew(mode) {
   Crew(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     /// Open a shift, or change its capacity, without reading its staff.
     open: Address(#(String, Int), Nil, String),
     /// Put a person on a shift without counting who is already on it.
@@ -44,7 +44,7 @@ fn quiet(_, _, _) {
 
 /// With `guarded` False the same workflows run without the invariant: the
 /// negative control.
-pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
+pub fn new(name: String, guarded: Bool) -> Result(Crew(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, shifts) =
     storage.records(

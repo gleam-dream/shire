@@ -16,8 +16,18 @@ import installed
 import pog
 import timing
 
-pub fn check(pool: process.Name(pog.Message)) -> Nil {
-  family(pool)
+type Links(mode) {
+  Links(
+    program: context.Definition(mode),
+    request: workflow.Address(String, Nil, Nil),
+    create: workflow.Address(String, Nil, Nil),
+    users: storage.Table(storage.Whole(storage.Keyed), String, Nil),
+    tags: storage.Table(storage.Whole(storage.Keyed), String, String),
+    handles: storage.Table(storage.Whole(storage.Keyed), String, String),
+  )
+}
+
+fn links() -> Links(mode) {
   let ctx = context.rooted("links", codec.text)
   let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
   let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)
@@ -87,7 +97,13 @@ pub fn check(pool: process.Name(pog.Message)) -> Nil {
     |> context.workflow(producer)
     |> context.workflow(receiver)
     |> context.build
-  let assert Ok(db) = installed.store(p, pool)
+  Links(p, request, create, users, tags, handles)
+}
+
+pub fn check(pool: process.Name(pog.Message)) -> Nil {
+  family(pool)
+  let app = links()
+  let assert Ok(db) = installed.store(app.program, pool)
   // All work, due or future: the PostgreSQL backlog, and in memory what
   // a far later snapshot of the store would find ready.
   let backlog = fn(s) {
@@ -98,29 +114,18 @@ pub fn check(pool: process.Name(pog.Message)) -> Nil {
     let assert Ok(tickets) = runtime.ready(timing.at(s, 1_000_000_000), 100)
     list.length(tickets)
   }
-  run(db, timing.database(), backlog, request, create, users, tags, handles)
-  run(
-    runtime.memory(p),
-    timing.memory(),
-    snapshot,
-    request,
-    create,
-    users,
-    tags,
-    handles,
-  )
+  run(db, app, timing.database(), backlog)
+  let app = links()
+  run(runtime.memory(app.program, Nil), app, timing.memory(), snapshot)
 }
 
 fn run(
   start: runtime.Store(m),
+  app: Links(m),
   clock: timing.Clock(m),
   pending: fn(runtime.Store(m)) -> Int,
-  request,
-  create,
-  users,
-  tags,
-  handles,
 ) -> Nil {
+  let Links(_, request, create, users, tags, handles) = app
   let assert Error(error.Invalid("tags")) =
     runtime.submit(start, "bad", create, "oversize")
   let assert Ok(#(s, runtime.Accepted(Nil))) =
@@ -150,9 +155,30 @@ fn run(
   Nil
 }
 
+type Family(mode) {
+  Family(
+    program: context.Definition(mode),
+    // The same context with another shape of `children`.
+    drifted: context.Definition(mode),
+    change: workflow.Address(String, Nil, Nil),
+    parents: storage.Table(storage.Whole(storage.Record), String, String),
+    child: storage.Table(storage.Slice, String, Bool),
+  )
+}
+
 // Named-column links refer to the group key, while the original
 // key/value links refer to the value. Both are checked at end of turn.
 fn family(pool: process.Name(pog.Message)) -> Nil {
+  let app = related()
+  let assert Ok(db) = installed.store(app.program, pool)
+  check_family(db, app)
+  let memory = related()
+  check_family(runtime.memory(memory.program, Nil), memory)
+  let assert Error(error.SchemaChanged) = installed.store(app.drifted, pool)
+  Nil
+}
+
+fn related() -> Family(mode) {
   let ctx = context.rooted("family", codec.unit)
   let #(ctx, parents) =
     storage.records(
@@ -207,9 +233,6 @@ fn family(pool: process.Name(pog.Message)) -> Nil {
       react: fn(_, _, _) { [] },
     )
   let assert Ok(p) = ctx |> context.workflow(m) |> context.build
-  let assert Ok(db) = installed.store(p, pool)
-  check_family(db, ep, parents, child)
-  check_family(runtime.memory(p), ep, parents, child)
   let #(drift, _) =
     storage.children(
       base,
@@ -219,12 +242,12 @@ fn family(pool: process.Name(pog.Message)) -> Nil {
       key_column: "id",
       fields: columns.integer("active"),
     )
-  let assert Ok(changed) = drift |> context.workflow(m) |> context.build
-  let assert Error(error.SchemaChanged) = installed.store(changed, pool)
-  Nil
+  let assert Ok(drifted) = drift |> context.workflow(m) |> context.build
+  Family(p, drifted, ep, parents, child)
 }
 
-fn check_family(start: runtime.Store(m), ep, parents, child) -> Nil {
+fn check_family(start: runtime.Store(m), app: Family(m)) -> Nil {
+  let Family(change: ep, parents:, child:, ..) = app
   let assert Ok(#(s, runtime.ReferenceViolation("children"))) =
     runtime.submit(start, "a", ep, "orphan")
   let assert Ok(#(s, runtime.Accepted(Nil))) =

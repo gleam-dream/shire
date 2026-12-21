@@ -82,7 +82,7 @@ fn foreign_disarm() -> Nil {
       ),
     )
     |> context.build
-  let s = runtime.memory(definition)
+  let s = runtime.memory(definition, Nil)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "start", start, "a")
   let assert Ok(s) = runtime.at(s, 1)
@@ -97,7 +97,7 @@ fn foreign_disarm() -> Nil {
 /// recorded, and its turn is audited by work ID.
 fn delivery_outcome() -> Nil {
   let assert Ok(app) = ledger.new("probe_delivery")
-  let s = runtime.memory(app.definition)
+  let s = runtime.memory(app.definition, Nil)
   let assert Ok(#(s, _)) =
     runtime.submit(s, "open", app.credit, OpenAccount("a", 100))
   let assert Ok(#(s, _)) =
@@ -154,7 +154,7 @@ fn lossy_refusal() -> Nil {
     )
     |> context.build
   let assert Error(error.Invalid("probe.reason.v1")) =
-    runtime.submit(runtime.memory(definition), "x", address, "a")
+    runtime.submit(runtime.memory(definition, Nil), "x", address, "a")
   io.println("probe codec: a non-round-tripping refusal became Invalid fault")
 }
 
@@ -209,7 +209,7 @@ fn bounded_history() -> Nil {
       ),
     )
     |> context.build
-  let s = runtime.memory(definition)
+  let s = runtime.memory(definition, Nil)
   let assert Ok(#(s, _)) = runtime.submit(s, "1", add, #("p", "1"))
   let assert Ok(#(s, _)) = runtime.submit(s, "2", add, #("p", "2"))
   let assert Ok(#(s, _)) = runtime.submit(s, "3", add, #("p", "3"))

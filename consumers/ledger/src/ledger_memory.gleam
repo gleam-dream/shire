@@ -3,6 +3,7 @@
 //// deadline deliveries, and replays explored schedules on fresh stores.
 
 import folio/codec.{type Codec}
+import folio/port
 import folio/runtime
 import folio/simulation as sim
 import gleam/int
@@ -41,10 +42,10 @@ fn decoded(
   #(recorded.workflow, outcome)
 }
 
-fn fresh(app: Ledger) -> runtime.Store(runtime.Memory) {
+fn fresh(app: Ledger(port.Memory(Nil))) -> runtime.Store(port.Memory(Nil)) {
   let assert Ok(#(s, runtime.Accepted(300))) =
     runtime.submit(
-      runtime.memory(app.definition),
+      runtime.memory(app.definition, Nil),
       "open",
       app.credit,
       OpenAccount("acme", 300),
@@ -52,7 +53,7 @@ fn fresh(app: Ledger) -> runtime.Store(runtime.Memory) {
   s
 }
 
-fn requests(app: Ledger) -> List(sim.Request) {
+fn requests(app: Ledger(port.Memory(Nil))) -> List(sim.Request(Nil)) {
   [
     sim.request("a", app.invoice, Issue("acme", "a", 100, 5)),
     sim.request("b", app.invoice, Issue("acme", "b", 150, 8)),
@@ -69,7 +70,7 @@ fn requests(app: Ledger) -> List(sim.Request) {
 
 /// A hand-written schedule: the issue's reply is lost and it is retried,
 /// the due deadline is delivered twice, the overdue step fires after grace.
-fn fixed(app: Ledger) -> Nil {
+fn fixed(app: Ledger(port.Memory(Nil))) -> Nil {
   let issue = sim.request("x", app.invoice, Issue("acme", "x", 100, 10))
   let schedule = [
     sim.DropReply(issue),
@@ -128,10 +129,10 @@ fn fixed(app: Ledger) -> Nil {
 /// account's other invoices. Without the invariant it breaks the limit;
 /// with it the turn is refused durably and replays.
 fn forgetful_reopen() -> Nil {
-  let setup = fn(app: Ledger) {
+  let setup = fn(app: Ledger(port.Memory(Nil))) {
     let assert Ok(#(s, runtime.Accepted(300))) =
       runtime.submit(
-        runtime.memory(app.definition),
+        runtime.memory(app.definition, Nil),
         "open",
         app.credit,
         OpenAccount("acme", 300),
@@ -176,7 +177,7 @@ fn forgetful_reopen() -> Nil {
 pub fn main() -> Nil {
   let assert Ok(app) = ledger.new("ledger")
   let _ =
-    scenario.run(runtime.memory(app.definition), app, 0, scenario.memory())
+    scenario.run(runtime.memory(app.definition, Nil), app, 0, scenario.memory())
   io.println("memory: scenario passed")
   fixed(app)
   io.println("memory: fixed schedule replayed with identical trace")

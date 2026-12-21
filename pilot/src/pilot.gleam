@@ -9,6 +9,7 @@
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
 
 import folio/error.{type Fault}
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -97,7 +98,7 @@ fn connect(settings: Settings) -> Result(process.Name(pog.Message), String) {
 
 fn open(
   settings: Settings,
-) -> Result(#(Desk, runtime.Store(runtime.Postgres)), String) {
+) -> Result(#(Desk(port.Postgres), runtime.Store(port.Postgres)), String) {
   use pool <- result.try(connect(settings))
   use desk <- result.try(casedesk.app(settings.schema))
   runtime.open(desk.definition, pool)
@@ -323,7 +324,7 @@ fn ok(label: String, r: Result(a, Fault)) -> Result(a, String) {
 /// Deterministic logical-clock run of every rule, including a stale timer.
 pub fn memory_smoke() -> Result(Nil, String) {
   use d <- result.try(casedesk.app("casedesk_memory"))
-  let s = runtime.memory(d.definition)
+  let s = runtime.memory(d.definition, Nil)
   let open = casedesk.OpenCase("c1", 100)
   use #(s, first) <- result.try(ok(
     "open",
@@ -460,8 +461,8 @@ pub fn memory_smoke() -> Result(Nil, String) {
 }
 
 fn await_case(
-  store: runtime.Store(runtime.Postgres),
-  desk: Desk,
+  store: runtime.Store(port.Postgres),
+  desk: Desk(mode),
   id: String,
   status: casedesk.Status,
   attempts: Int,

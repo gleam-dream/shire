@@ -8,6 +8,7 @@
 //// fault injection (lost acknowledgements, a receiver that is not ready).
 
 import folio/error.{type Fault}
+import folio/port
 import folio/runtime.{type Store}
 import gleam/erlang/process
 import gleam/int
@@ -64,10 +65,10 @@ fn pool(name: String, database: String) -> process.Name(pog.Message) {
 /// Both services as the receivers see them: plain stores, no sinks.
 type World {
   World(
-    inv: Inventory,
-    ord: Orders,
-    stock: Store(runtime.Postgres),
-    book: Store(runtime.Postgres),
+    inv: Inventory(port.Postgres),
+    ord: Orders(port.Postgres),
+    stock: Store(port.Postgres),
+    book: Store(port.Postgres),
   )
 }
 

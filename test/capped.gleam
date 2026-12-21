@@ -32,9 +32,9 @@ pub type Writer {
   Writer(level: Int, owner: String, note: String, owes: Bool)
 }
 
-pub type Capped {
+pub type Capped(mode) {
   Capped(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     /// Set a root's level to the writer's level, and send its note.
     set: Address(String, Nil, String),
     /// Point an alias at the writer's owner, and send its note.
@@ -56,7 +56,7 @@ fn keep(_, _) {
 pub fn new(
   name: String,
   writer: fn() -> Writer,
-) -> Result(Capped, context.Problem) {
+) -> Result(Capped(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, levels) = storage.table(ctx, "levels", codec.text, codec.integer)
   let #(ctx, owners) = storage.table(ctx, "owners", codec.text, codec.text)

@@ -2,6 +2,7 @@
 //// reference store and on PostgreSQL.
 
 import folio/codec
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -19,7 +20,11 @@ import ledger/wire.{
 }
 
 /// Every account's open total is within its limit.
-pub fn within_limit(store: runtime.Store(m), app: Ledger, account: String) {
+pub fn within_limit(
+  store: runtime.Store(m),
+  app: Ledger(mode),
+  account: String,
+) {
   let assert Ok(Some(Account(limit, _))) =
     runtime.inspect(store, app.account(account))
   let open = open_total(store, app, account)
@@ -30,7 +35,7 @@ pub fn within_limit(store: runtime.Store(m), app: Ledger, account: String) {
 
 pub fn open_total(
   store: runtime.Store(m),
-  app: Ledger,
+  app: Ledger(mode),
   account: String,
 ) -> Int {
   let assert Ok(rows) = runtime.inspect(store, app.invoices(account))
@@ -39,7 +44,7 @@ pub fn open_total(
 
 pub fn invoice(
   store: runtime.Store(m),
-  app: Ledger,
+  app: Ledger(mode),
   account: String,
   id: String,
 ) -> Invoice {
@@ -53,7 +58,7 @@ pub fn invoice(
 /// decision answered; this says what the turn saved.
 fn stages(
   store: runtime.Store(m),
-  app: Ledger,
+  app: Ledger(mode),
 ) -> List(#(policy.Status, Stage)) {
   list.map(["1", "2", "3"], fn(id) {
     let value = invoice(store, app, "acme", id)
@@ -104,14 +109,14 @@ pub type Clock(m) {
   Waited(until: fn(runtime.Store(m), Int) -> runtime.Store(m))
 }
 
-pub fn memory() -> Clock(runtime.Memory) {
+pub fn memory() -> Clock(port.Memory(Nil)) {
   Stepped(fn(store, now) {
     let assert Ok(store) = runtime.at(store, now)
     store
   })
 }
 
-pub fn database() -> Clock(runtime.Postgres) {
+pub fn database() -> Clock(port.Postgres) {
   Waited(fn(store, until) {
     let assert Ok(now) = runtime.now(store)
     wait(store, until, monotonic_ms() + int.max(until - now, 0) + 5000)
@@ -144,7 +149,7 @@ fn wait(
 /// PostgreSQL run picks a base ahead of the database clock.
 pub fn run(
   start: runtime.Store(m),
-  app: Ledger,
+  app: Ledger(mode),
   base: Int,
   clock: Clock(m),
 ) -> runtime.Store(m) {

@@ -75,9 +75,9 @@ pub type OrderRefusal {
   Stale(sku: String)
 }
 
-pub type Orders {
+pub type Orders(mode) {
   Orders(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     order: Address(OrderCommand, OrderStatus, OrderRefusal),
     commands: workflow.Outlet(HoldCommand),
     read: fn(String) -> data.Read(Option(Order)),
@@ -138,7 +138,7 @@ fn line_fields() -> Fields(Line) {
   })
 }
 
-pub fn new(name: String) -> Result(Orders, context.Problem) {
+pub fn new(name: String) -> Result(Orders(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, orders) =
     storage.records(

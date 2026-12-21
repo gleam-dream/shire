@@ -110,13 +110,15 @@ fn validate(rows: Rows, relations: List(p.Relation)) -> Result(Nil, String) {
 
 pub fn transact(
   state: State,
+  data: mode,
   schema: p.Schema,
   request: p.Dispatch,
   now: Int,
-  run: p.Run,
-) -> Result(#(State, p.Saved), Fault) {
+  run: p.Run(mode),
+) -> Result(#(State, mode, p.Saved), Fault) {
   let session =
     p.Session(
+      data,
       fn(id) { Ok(option.from_result(dict.get(state.entries, id))) },
       fn(work) {
         case dict.get(state.pending, work.id) == Ok(work) {
@@ -129,8 +131,8 @@ pub fn transact(
     )
   use attempt <- result.try(run(session))
   case attempt {
-    p.Replay(entry) -> Ok(#(state, entry))
-    p.Commit(entry, check) -> {
+    p.Replay(entry) -> Ok(#(state, data, entry))
+    p.Commit(entry, check, data) -> {
       let changed = list.fold(entry.batch.writes, state.rows, apply)
       use #(rows, entry) <- result.map(
         case validate(changed, schema.relations), check {
@@ -157,6 +159,7 @@ pub fn transact(
       let entry = ledger.save(entry)
       #(
         State(rows, dict.insert(state.entries, entry.id, entry), pending),
+        data,
         entry,
       )
     }

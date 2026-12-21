@@ -21,6 +21,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -66,9 +67,9 @@ type Returned {
   Shutdown
 }
 
-type App {
+type App(mode) {
   App(
-    db: runtime.Store(runtime.Postgres),
+    db: runtime.Store(port.Postgres),
     step: workflow.Address(String, Nil, Nil),
     kick: workflow.Address(String, Nil, Nil),
   )
@@ -76,7 +77,7 @@ type App {
 
 /// `step(key)` runs `hook(key)` in its decision, inside the turn's
 /// transaction. `kick(key)` sends `step(key)` for the delivery worker.
-fn app(pool, schema: String, hook: fn(String) -> Nil) -> App {
+fn app(pool, schema: String, hook: fn(String) -> Nil) -> App(mode) {
   let ctx = context.rooted(schema, codec.text)
   let #(ctx, step) =
     workflow.at(
@@ -143,14 +144,14 @@ fn steps(admin: pog.Connection, schema: String) -> Int {
 }
 
 fn first_try(
-  app: App,
+  app: App(mode),
   id: String,
 ) -> Result(Result(runtime.Outcome(Nil, Nil), error.Fault), String) {
   outcome(fn() { runtime.submit(app.db, id, app.step, id) })
   |> result.map(result.map(_, fn(pair) { pair.1 }))
 }
 
-fn settle(app: App, id: String) -> Nil {
+fn settle(app: App(mode), id: String) -> Nil {
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     s.settle_for(
       fn() { runtime.submit(app.db, id, app.step, id) },

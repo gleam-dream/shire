@@ -13,15 +13,15 @@ import gleam/io
 import gleam/list
 import gleam/option.{None}
 
-pub type Roster {
+pub type Roster(mode) {
   Roster(
-    program: context.Definition,
+    program: context.Definition(mode),
     members: storage.Table(storage.Whole(storage.Keyed), String, Int),
     change: workflow.Address(#(String, Int), Nil, String),
   )
 }
 
-pub fn roster(name: String) -> Roster {
+pub fn roster(name: String) -> Roster(mode) {
   let ctx = context.new(name)
   let #(ctx, members) = storage.table(ctx, "roster", codec.text, codec.integer)
   let #(ctx, ep) =
@@ -74,7 +74,10 @@ fn decide(
   }
 }
 
-pub fn prepare(s: runtime.Store(mode), app: Roster) -> runtime.Store(mode) {
+pub fn prepare(
+  s: runtime.Store(mode),
+  app: Roster(mode),
+) -> runtime.Store(mode) {
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "first", app.change, #("a", 1))
   let assert Ok(#(s, runtime.Accepted(Nil))) =
@@ -96,11 +99,11 @@ pub fn qualify(count: Int) -> Nil {
     sim.request("late", app.change, #("c", 1)),
     sim.request("stay", app.change, #("c", 0)),
   ]
-  let start = prepare(runtime.memory(app.program), app)
+  let start = prepare(runtime.memory(app.program, Nil), app)
   list.each(list.index_map(list.repeat(Nil, count), fn(_, i) { i }), fn(seed) {
     let assert Ok(run) = sim.explore(start, requests, seed, 100)
     let assert Ok(replay) =
-      sim.run(prepare(runtime.memory(app.program), app), run.schedule)
+      sim.run(prepare(runtime.memory(app.program, Nil), app), run.schedule)
     let assert Ok(rows) = runtime.inspect(run.store, data.all(app.members))
     let assert True = int.sum(list.map(rows, fn(row) { row.1 })) >= 1
       as int.to_string(seed)

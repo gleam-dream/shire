@@ -13,6 +13,7 @@ import bank
 import check
 import folio/data
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -169,7 +170,7 @@ fn scalar(pool: pog.Connection, statement: String) -> Int {
   n
 }
 
-fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Int {
+fn drained(store: runtime.Store(port.Postgres), attempts: Int) -> Int {
   let assert Ok(runtime.Backlog(pending: pending, ..)) = runtime.backlog(store)
   case pending {
     0 -> 0

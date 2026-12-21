@@ -204,10 +204,16 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
     p.BrokenReference(table) -> #("reference", table)
     p.Breached(name) -> #("invariant", name)
   }
+  // The guard: `folio.turn` was set for the turn's own transaction only, so
+  // it is gone once a port has committed or rolled that transaction back.
+  // This is Folio's first write after the port, and every later one follows
+  // it. The turn's search_path went with the setting, so the name itself
+  // may resolve to nothing.
+  let ended = error.Port("the port ended the turn's transaction")
   use count <- result.try(
     exec(
       tx,
-      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::json) ON CONFLICT(id) DO NOTHING",
+      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) SELECT $1,$2,$3,$4,$5,$6,$7,$8::text::json WHERE current_setting('folio.turn',true)='on' ON CONFLICT(id) DO NOTHING",
       [
         pog.text(e.id),
         pog.text(e.owner),
@@ -218,11 +224,28 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
         pog.text(detail),
         pog.text(e.trace),
       ],
-    ),
+    )
+    |> result.map_error(fn(fault) {
+      case fault {
+        error.Storage("42P01") -> ended
+        other -> other
+      }
+    }),
   )
   case count {
     1 -> Ok(Nil)
-    _ -> sql.contend()
+    _ -> {
+      use inside <- result.try(query(
+        tx,
+        "SELECT coalesce(current_setting('folio.turn',true),'')='on'",
+        [],
+        d.at([0], d.bool),
+      ))
+      case inside {
+        [True] -> sql.contend()
+        _ -> Error(ended)
+      }
+    }
   }
 }
 
@@ -290,7 +313,8 @@ pub fn transact(
   pool: pog.Connection,
   schema: p.Schema,
   dispatch: p.Dispatch,
-  run: p.Run,
+  data: fn(pog.Connection) -> mode,
+  run: p.Run(mode),
 ) -> Result(p.Saved, Fault) {
   use <- queued(#(pool, schema.name, dispatch.owner))
   use tx, now <- sql.stamped(pool, schema)
@@ -302,8 +326,8 @@ pub fn transact(
         // Updating the instance row fences a waiter whose snapshot
         // predates the previous holder's commit, including on another VM.
         // The claim names the receipt this turn will write, by a key checked
-        // at commit: a transaction that commits before the receipt exists
-        // fails.
+        // at commit: a port that commits early, before the receipt exists,
+        // fails that commit.
         use _ <- result.map(
           exec(
             tx,
@@ -316,11 +340,17 @@ pub fn transact(
     }
   }
   use attempt <- result.try(
-    run(p.Session(load, take(tx, now, _), lookup(tx, schema, _), now)),
+    run(p.Session(
+      data(sql.connection(tx)),
+      load,
+      take(tx, now, _),
+      lookup(tx, schema, _),
+      now,
+    )),
   )
   case attempt {
     p.Replay(e) -> Ok(e)
-    p.Commit(e, check) -> {
+    p.Commit(e, check, _) -> {
       use e <- result.try(edits(tx, schema, e, check))
       let stored = ledger.save(e)
       use _ <- result.try(record(tx, stored))

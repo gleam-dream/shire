@@ -27,6 +27,14 @@ pub type Fault {
   /// diagnostic text, not a contract.
   Internal(reason: String)
   Constraint(String)
+  /// A written port broke its contract: a query gave an unexpected number of
+  /// rows or a value the driver cannot read, an integer does not fit its
+  /// column, the port ended the turn's transaction, or, under
+  /// `runtime.checked`, what it saved does not load as the evolved state.
+  /// The turn recorded nothing and its message ID is unused. A port that
+  /// ended the transaction may have committed later writes of its own. The
+  /// reason is diagnostic text, not a contract.
+  Port(reason: String)
   Corrupt(resource: String)
   Invalid(resource: String)
   Mismatch(resource: String)

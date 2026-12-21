@@ -53,9 +53,9 @@ pub fn reply(
 /// Each context stamps its own turn: no sender's clock is passed on.
 pub fn command(
   stock: Store(m),
-  inv: Inventory,
+  inv: Inventory(mode),
   book: Store(n),
-  ord: Orders,
+  ord: Orders(mode),
   id: String,
   command: HoldCommand,
 ) -> Result(
@@ -86,7 +86,7 @@ pub fn command(
 /// than an order carries no reference and is never published.
 pub fn event(
   book: Store(n),
-  ord: Orders,
+  ord: Orders(mode),
   id: String,
   event: HoldEvent,
 ) -> Result(

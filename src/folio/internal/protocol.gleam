@@ -103,7 +103,11 @@ pub type Reply {
 /// turn's own writes, so replay can answer each from the right snapshot.
 /// `rejected` is the proposal of a turn refused by a broken reference or a
 /// breached invariant, kept as evidence only: its writes are never applied
-/// and its effects never queued.
+/// and its effects never queued. `port` is what a written port's turn keeps
+/// for replay. A mapped turn has None there and keeps its reads and writes.
+///
+/// Temporary, with every row type above: `reads`, `writes`, `checks`,
+/// `rejected` and the mapped None leave with the table mappings (phase D).
 pub type Batch {
   Batch(
     reply: Reply,
@@ -112,7 +116,20 @@ pub type Batch {
     actions: List(Action),
     checks: List(Observation),
     rejected: Option(Proposal),
+    port: Option(Ported),
   )
+}
+
+/// The turn of a written port. `evidence` is kept only for a workflow whose
+/// port is `recorded`.
+pub type Ported {
+  Ported(revision: Int, evidence: Option(Evidence))
+}
+
+/// What a recorded port loaded and decided, as text. `formats` is the digest
+/// of the formats that wrote it. `after` is None for a refusal.
+pub type Evidence {
+  Evidence(formats: String, state: String, facts: String, after: Option(String))
 }
 
 /// What a decision proposed: its answer (`None` when it owed one), its
@@ -127,10 +144,13 @@ pub type Entry {
   Entry(id: String, owner: String, message: Envelope, time: Int, batch: Batch)
 }
 
-/// `now` is the turn's time as the backend's clock gives it: PostgreSQL
-/// stamps it in the transaction; memory uses the store's explicit clock.
-pub type Session {
+/// `data` is what a written port is given: the turn's own connection, or the
+/// application's value in memory. `now` is the turn's time as the backend's
+/// clock gives it: PostgreSQL stamps it in the transaction; memory uses the
+/// store's explicit clock.
+pub type Session(mode) {
   Session(
+    data: mode,
     receipt: fn(String) -> Result(Option(Saved), Fault),
     take: fn(Work) -> Result(Nil, Fault),
     lookup: fn(Query) -> Result(Rows, Fault),
@@ -138,11 +158,12 @@ pub type Session {
   )
 }
 
-pub type Attempt {
+pub type Attempt(mode) {
   Replay(Saved)
+  /// `data` is the session's data after the port's save.
   /// `check` is None when the turn writes no guarded row: the backend then
   /// runs no invariant read and needs no savepoint for one.
-  Commit(entry: Entry, check: Option(Check))
+  Commit(entry: Entry, check: Option(Check), data: mode)
 }
 
 /// The invariants a turn's writes can break, evaluated by the backend after
@@ -163,8 +184,8 @@ pub type Schema {
   )
 }
 
-pub type Run =
-  fn(Session) -> Result(Attempt, Fault)
+pub type Run(mode) =
+  fn(Session(mode)) -> Result(Attempt(mode), Fault)
 
 pub fn valid(s: String) -> Bool {
   !string.contains(s, "\u{0000}")
@@ -186,7 +207,13 @@ pub fn known(relations: List(Relation), relation: Relation) -> Bool {
 /// as the rejected proposal.
 pub fn blocked(e: Entry, table: String) -> Entry {
   let batch =
-    Batch(BrokenReference(table), e.batch.reads, [], [], [], Some(proposal(e)))
+    Batch(
+      ..e.batch,
+      reply: BrokenReference(table),
+      writes: [],
+      actions: [],
+      rejected: Some(proposal(e)),
+    )
   Entry(..e, batch: batch)
 }
 
@@ -197,12 +224,12 @@ pub fn conclude(e: Entry, verdict: Verdict) -> Entry {
     None -> Batch(..e.batch, checks: verdict.observations)
     Some(name) ->
       Batch(
-        Breached(name),
-        e.batch.reads,
-        [],
-        [],
-        verdict.observations,
-        Some(proposal(e)),
+        ..e.batch,
+        reply: Breached(name),
+        writes: [],
+        actions: [],
+        checks: verdict.observations,
+        rejected: Some(proposal(e)),
       )
   }
   Entry(..e, batch: batch)

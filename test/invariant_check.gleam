@@ -4,6 +4,7 @@
 
 import crew.{type Crew}
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -17,7 +18,7 @@ import timing
 @external(erlang, "folio_test_ffi", "micros")
 fn micros() -> Int
 
-fn scenario(s: runtime.Store(m), app: Crew) -> runtime.Store(m) {
+fn scenario(s: runtime.Store(m), app: Crew(mode)) -> runtime.Store(m) {
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "open-a", app.open, #("a", 1))
   let assert Ok(#(s, runtime.Accepted(Nil))) =
@@ -60,8 +61,8 @@ fn redeliver(work: fn() -> Result(a, error.Fault)) -> Result(a, error.Fault) {
 /// Every pair waits for one signal, then joins two people to the same
 /// shift of capacity one. Each join alone passes; together they breach.
 fn race(
-  store: runtime.Store(runtime.Postgres),
-  app: Crew,
+  store: runtime.Store(port.Postgres),
+  app: Crew(mode),
   tag: String,
   shifts: Int,
 ) -> #(Int, Int, Int) {
@@ -111,10 +112,10 @@ fn race(
 }
 
 fn per_turn(
-  store: runtime.Store(runtime.Postgres),
+  store: runtime.Store(port.Postgres),
   label: String,
   turns: Int,
-  submit: fn(runtime.Store(runtime.Postgres), String) -> Nil,
+  submit: fn(runtime.Store(port.Postgres), String) -> Nil,
 ) -> Int {
   let start = micros()
   list.each(upto(turns), fn(i) { submit(store, label <> int.to_string(i)) })
@@ -122,20 +123,20 @@ fn per_turn(
 }
 
 fn cost(
-  guarded: runtime.Store(runtime.Postgres),
-  g: Crew,
-  plain: runtime.Store(runtime.Postgres),
-  c: Crew,
+  guarded: runtime.Store(port.Postgres),
+  g: Crew(mode),
+  plain: runtime.Store(port.Postgres),
+  c: Crew(mode),
 ) {
   let turns = 300
-  let joins = fn(app: Crew) {
+  let joins = fn(app: Crew(mode)) {
     fn(store, id) {
       let assert Ok(#(_, runtime.Accepted(Nil))) =
         runtime.submit(store, id, app.join, #("wide", id))
       Nil
     }
   }
-  let notes = fn(app: Crew) {
+  let notes = fn(app: Crew(mode)) {
     fn(store, id) {
       let assert Ok(#(_, runtime.Accepted(Nil))) =
         runtime.submit(store, id, app.note, #(id, "v"))
@@ -175,7 +176,8 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(store) = installed.store(app.definition, pool)
   let assert Ok(plain) = installed.store(control.definition, pool)
   let pg = scenario(store, app)
-  let mem = scenario(runtime.memory(app.definition), app)
+  let assert Ok(twin) = crew.new("crew", True)
+  let mem = scenario(runtime.memory(twin.definition, Nil), twin)
   list.each(audited, fn(id) {
     // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =

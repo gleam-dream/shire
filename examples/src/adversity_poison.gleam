@@ -37,16 +37,16 @@ fn encode_lossy(n: Int) -> String {
   int.to_string(int.absolute_value(n))
 }
 
-type App {
+type App(mode) {
   App(
-    program: context.Definition,
+    program: context.Definition(mode),
     relay: workflow.Address(#(String, Int), Nil, Nil),
     credit: workflow.Address(#(String, Int), Int, Nil),
     totals: storage.Table(storage.Whole(storage.Keyed), String, Int),
   )
 }
 
-fn app(name: String) -> App {
+fn app(name: String) -> App(mode) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, totals) = storage.table(ctx, "totals", codec.text, codec.integer)
   let #(ctx, relay) =

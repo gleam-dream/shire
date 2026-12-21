@@ -26,7 +26,7 @@ pub fn main() -> Nil {
       react: fn(_, _, _) { [] },
     )
   let assert Ok(program) = ctx |> context.workflow(receiving) |> context.build
-  let first = runtime.memory(program)
+  let first = runtime.memory(program, Nil)
   let assert Ok(#(next, runtime.Accepted(1))) =
     runtime.submit(first, "id", receive, "shoe")
   let assert Ok(#(last, runtime.Accepted(1))) =

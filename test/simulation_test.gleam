@@ -38,7 +38,7 @@ pub fn seed_replay_test() -> Nil {
     )
     |> context.build
   let request = sim.request("clock", tick, 4)
-  let start = runtime.memory(program)
+  let start = runtime.memory(program, Nil)
   let script = [
     sim.Speculate(request),
     sim.DropReply(request),
@@ -52,7 +52,8 @@ pub fn seed_replay_test() -> Nil {
   let assert True = first.trace == second.trace
   list.each(list.index_map(list.repeat(Nil, 100), fn(_, i) { i }), fn(seed) {
     let assert Ok(trial) = sim.explore(start, [request, request], seed, 64)
-    let assert Ok(replayed) = sim.run(runtime.memory(program), trial.schedule)
+    let assert Ok(replayed) =
+      sim.run(runtime.memory(program, Nil), trial.schedule)
     let assert True = replayed.trace == trial.trace
     let assert Ok([#("a", 5)]) =
       runtime.inspect(replayed.store, data.all(count))

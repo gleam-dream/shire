@@ -7,6 +7,7 @@
 
 import capped.{type Capped, Writer}
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/erlang/process.{type Subject}
 import gleam/io
@@ -31,7 +32,7 @@ pub fn reopen(
   pool: process.Name(pog.Message),
   w: capped.Writer,
   calls: Subject(String),
-) -> #(Capped, runtime.Store(runtime.Postgres)) {
+) -> #(Capped(port.Postgres), runtime.Store(port.Postgres)) {
   let assert Ok(app) = capped.new(schema, writer(w))
   let assert Ok(s) = runtime.open(app.definition, pool)
   let assert Ok(s) =
@@ -62,7 +63,10 @@ pub fn rewrite(
 }
 
 /// Nothing was applied, armed or delivered by the refusals or by replay.
-pub fn untouched(app: Capped, s: runtime.Store(runtime.Postgres)) -> Nil {
+pub fn untouched(
+  app: Capped(port.Postgres),
+  s: runtime.Store(port.Postgres),
+) -> Nil {
   let assert Ok(None) = runtime.inspect(s, app.level("a"))
   let assert Ok(None) = runtime.inspect(s, app.alias_of("x"))
   let assert Ok([]) = runtime.inspect(s, app.notes)

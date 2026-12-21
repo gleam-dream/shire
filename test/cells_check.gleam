@@ -4,6 +4,7 @@
 
 import folio/data
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -33,8 +34,8 @@ fn upto(n: Int) -> List(Int) {
 /// different workflow instance. Returns accepted and refused counts and
 /// the orders left above capacity.
 fn race(
-  store: runtime.Store(runtime.Postgres),
-  app: Lines,
+  store: runtime.Store(port.Postgres),
+  app: Lines(mode),
   orders: Int,
   adds: Int,
 ) -> #(Int, Int, Int) {
@@ -87,7 +88,8 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = order_lines.new("shop")
   let assert Ok(store) = installed.store(app.definition, pool)
   let pg = order_lines.scenario(store, app)
-  let mem = order_lines.scenario(runtime.memory(app.definition), app)
+  let assert Ok(twin) = order_lines.new("shop")
+  let mem = order_lines.scenario(runtime.memory(twin.definition, Nil), twin)
   list.each(order_lines.audited, fn(id) {
     // PostgreSQL stamps its own time; everything else matches memory.
     let assert True =

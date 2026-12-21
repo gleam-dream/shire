@@ -5,6 +5,7 @@ import folio/codec
 import folio/columns
 import folio/context
 import folio/data
+import folio/port.{type Port}
 import folio/runtime
 import folio/simulation
 import folio/storage
@@ -43,13 +44,13 @@ pub type Payment =
 pub type Rename =
   #(String, #(String, String))
 
-pub type App {
+pub type App(mode) {
   App(
     issue: workflow.Address(Issue, Int, String),
     pay: workflow.Address(Payment, #(String, Int), String),
     rename: workflow.Address(Rename, Bool, String),
-    program: context.Definition,
-    documents: context.Definition,
+    program: context.Definition(mode),
+    documents: context.Definition(mode),
     balances: storage.Table(storage.Whole(storage.Record), String, Int),
     invoices: storage.Groups(String, String, Line),
   )
@@ -79,9 +80,9 @@ type Rules(c, s, d, a, r) {
 
 fn define(
   address: workflow.Address(c, a, r),
-  mapping: storage.Mapping(c, s, Nil, d),
+  mapping: Port(mode, c, s, Nil, d),
   rules: Rules(c, s, d, a, r),
-) -> workflow.Workflow {
+) -> workflow.Workflow(mode) {
   workflow.define(
     address,
     mapping,
@@ -205,7 +206,7 @@ fn document_codec() -> codec.Codec(Billing) {
   )
 }
 
-pub fn app(name: String) -> App {
+pub fn app(name: String) -> App(mode) {
   let ctx = context.rooted(name, codec.text)
   let pair = codec.pair(codec.text, codec.text)
   let amount = codec.pair(codec.text, codec.integer)
@@ -367,7 +368,7 @@ pub fn app(name: String) -> App {
   App(issue, pay, rename, program, documents, balances, invoices)
 }
 
-pub fn scenario(start: runtime.Store(m), a: App) -> runtime.Store(m) {
+pub fn scenario(start: runtime.Store(m), a: App(mode)) -> runtime.Store(m) {
   let cmd = #("acme", #("one", #("first", 120)))
   let assert Ok(#(s, runtime.Refused("missing"))) =
     runtime.submit(start, "absent", a.pay, #("acme", "one"))
@@ -405,8 +406,8 @@ pub fn scenario(start: runtime.Store(m), a: App) -> runtime.Store(m) {
 
 pub fn main() -> Nil {
   let a = app("demo")
-  let _ = scenario(runtime.memory(a.documents), a)
-  let _ = scenario(runtime.memory(a.program), a)
+  let _ = scenario(runtime.memory(a.documents, Nil), a)
+  let _ = scenario(runtime.memory(a.program, Nil), a)
   let calls = [
     simulation.request("issue", a.issue, #("c", #("1", #("a", 50)))),
     simulation.request("issue2", a.issue, #("c", #("2", #("b", 70)))),
@@ -416,9 +417,9 @@ pub fn main() -> Nil {
   ]
   list.each(list.index_map(list.repeat(Nil, 200), fn(_, i) { i }), fn(seed) {
     let assert Ok(run) =
-      simulation.explore(runtime.memory(a.documents), calls, seed, 60)
+      simulation.explore(runtime.memory(a.documents, Nil), calls, seed, 60)
     let assert Ok(other) =
-      simulation.run(runtime.memory(a.program), run.schedule)
+      simulation.run(runtime.memory(a.program, Nil), run.schedule)
     let assert True = run.trace == other.trace
     Nil
   })

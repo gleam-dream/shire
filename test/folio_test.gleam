@@ -69,7 +69,7 @@ pub fn dropped_table(name: String) {
 /// `Mismatch` and record nothing.
 pub fn dropped_declaration_test() -> Nil {
   let #(definition, count, kept, dropped) = dropped_table("dropping")
-  let store = runtime.memory(definition)
+  let store = runtime.memory(definition, Nil)
   let assert Error(error.Mismatch("dropped")) =
     runtime.submit(store, "one", count, "x")
   let assert Ok(option.None) = runtime.audit(store, "one")
@@ -108,7 +108,7 @@ pub fn transactional_memory_test() -> Nil {
       react: quiet,
     ))
     |> context.build
-  let initial = runtime.memory(definition)
+  let initial = runtime.memory(definition, Nil)
   let assert Ok(#(store, runtime.Accepted(1))) =
     runtime.submit(initial, "a", add, "shoe")
   let assert Ok(#(store, runtime.Accepted(1))) =
@@ -151,7 +151,7 @@ pub fn journal_test() -> Nil {
       ),
     )
     |> context.build
-  let assert Ok(s) = runtime.at(runtime.memory(definition), 3)
+  let assert Ok(s) = runtime.at(runtime.memory(definition, Nil), 3)
   let assert Ok(#(s, runtime.Accepted(8))) = runtime.submit(s, "job", ep, 5)
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "job")
   let assert Ok([]) = runtime.ready(s, 1)
@@ -195,7 +195,7 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
         react: quiet,
       ))
       |> context.build
-    runtime.memory(definition)
+    runtime.memory(definition, Nil)
   }
   let original = build(fn(k) { data.get(table, k) })
   let assert Ok(cell) = runtime.inspect(original, data.get(table, "a"))
@@ -252,7 +252,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let assert Error(context.ForeignDeclaration("post")) =
     other |> context.workflow(member) |> context.build
   let assert Ok(p) = ctx |> context.workflow(member) |> context.build
-  let store = runtime.memory(p)
+  let store = runtime.memory(p, Nil)
   let assert Error(error.Mismatch("post")) =
     runtime.submit(store, "id", target, "x")
   let assert Error(error.Mismatch("post")) =
@@ -262,7 +262,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let assert Ok(#(s, _)) = runtime.submit(store, "id", local, "ok")
   let assert Ok([w]) = runtime.ready(s, 1)
   let assert Error(error.Mismatch("labels")) =
-    runtime.deliver(runtime.memory(p), w)
+    runtime.deliver(runtime.memory(p, Nil), w)
   let assert Ok(#(s, runtime.Recorded("post", runtime.Accepted("")))) =
     runtime.deliver(s, w)
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, w)
@@ -330,7 +330,7 @@ pub fn ambiguity_and_codec_test() -> Nil {
       react: quiet,
     ))
     |> context.build
-  let start = runtime.memory(definition)
+  let start = runtime.memory(definition, Nil)
   let assert Error(error.DuplicateWrite("value")) =
     runtime.submit(start, "msg", ep, "x")
   let assert Error(error.Invalid(_)) =
@@ -371,11 +371,11 @@ pub fn ambiguity_and_codec_test() -> Nil {
     ))
     |> context.build
   let assert Error(error.Invalid("lossy")) =
-    runtime.submit(runtime.memory(definition), "bad", bad, 2)
+    runtime.submit(runtime.memory(definition, Nil), "bad", bad, 2)
   Nil
 }
 
-fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
+fn stamped() -> #(context.Definition(mode), workflow.Address(Int, Int, Nil)) {
   let ctx = context.new("stamps")
   let #(ctx, ep) =
     workflow.apart(
@@ -413,7 +413,7 @@ fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
 
 pub fn memory_clock_moves_only_forward_test() -> Nil {
   let #(definition, _) = stamped()
-  let store = runtime.memory(definition)
+  let store = runtime.memory(definition, Nil)
   let assert Ok(0) = runtime.now(store)
   let assert Ok(store) = runtime.at(store, 50)
   let assert Ok(store) = runtime.at(store, 50)
@@ -421,11 +421,11 @@ pub fn memory_clock_moves_only_forward_test() -> Nil {
   let assert Error(error.Invalid("time")) = runtime.at(store, 49)
   let assert Error(error.Invalid("time")) = runtime.at(store, -1)
   let assert Error(error.Invalid("time")) =
-    runtime.at(runtime.memory(definition), -1)
+    runtime.at(runtime.memory(definition, Nil), -1)
   let assert Ok(_) =
-    runtime.at(runtime.memory(definition), 9_223_372_036_854_775_807)
+    runtime.at(runtime.memory(definition, Nil), 9_223_372_036_854_775_807)
   let assert Error(error.Invalid("time")) =
-    runtime.at(runtime.memory(definition), 9_223_372_036_854_775_808)
+    runtime.at(runtime.memory(definition, Nil), 9_223_372_036_854_775_808)
   // A refused time leaves the clock where it was.
   let assert Ok(50) = runtime.now(store)
   Nil
@@ -433,7 +433,7 @@ pub fn memory_clock_moves_only_forward_test() -> Nil {
 
 pub fn turns_see_the_set_clock_test() -> Nil {
   let #(definition, ep) = stamped()
-  let assert Ok(store) = runtime.at(runtime.memory(definition), 1000)
+  let assert Ok(store) = runtime.at(runtime.memory(definition, Nil), 1000)
   let assert Ok(#(store, runtime.Accepted(1000))) =
     runtime.submit(store, "first", ep, 5)
   let assert Ok(Some(entry)) = runtime.audit(store, "first")
@@ -455,7 +455,7 @@ pub fn turns_see_the_set_clock_test() -> Nil {
 pub fn early_delivery_is_too_early_test() -> Nil {
   let #(definition, ep) = stamped()
   let assert Ok(#(store, _)) =
-    runtime.submit(runtime.memory(definition), "first", ep, 5)
+    runtime.submit(runtime.memory(definition, Nil), "first", ep, 5)
   let assert Ok(later) = runtime.at(store, 5)
   let assert Ok([ticket]) = runtime.ready(later, 10)
   // The same ticket, delivered from the store whose clock is still 0.

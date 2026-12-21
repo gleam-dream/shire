@@ -18,9 +18,9 @@ import pog
 type Award =
   #(String, Int)
 
-type Awards {
+type Awards(mode) {
   Awards(
-    program: context.Definition,
+    program: context.Definition(mode),
     awards: storage.Table(storage.Whole(storage.Keyed), String, Award),
     settled: storage.Table(storage.Whole(storage.Keyed), String, Nil),
     grant: workflow.Address(#(String, Award), Nil, String),
@@ -28,7 +28,7 @@ type Awards {
   )
 }
 
-fn awards(name: String) -> Awards {
+fn awards(name: String) -> Awards(mode) {
   let ctx = context.new(name)
   let body = codec.pair(codec.text, codec.integer)
   let #(ctx, awards) = storage.table(ctx, "awards", codec.text, body)
@@ -100,8 +100,8 @@ fn awards(name: String) -> Awards {
 fn forward(
   source: runtime.Store(m),
   receiver: runtime.Store(n),
-  a: Awards,
-  b: bank.Bank,
+  a: Awards(mode),
+  b: bank.Bank(mode),
   id: String,
 ) -> Result(#(runtime.Store(n), Int), String) {
   use award <- result.try(
@@ -125,8 +125,8 @@ fn forward(
 }
 
 fn scenario(
-  a: Awards,
-  b: bank.Bank,
+  a: Awards(mode),
+  b: bank.Bank(mode),
   source: runtime.Store(m),
   destination: runtime.Store(n),
 ) -> Nil {
@@ -149,7 +149,7 @@ fn scenario(
 pub fn memory() -> Nil {
   let a = awards("awards")
   let b = bank.bank("bank")
-  scenario(a, b, runtime.memory(a.program), runtime.memory(b.program))
+  scenario(a, b, runtime.memory(a.program, Nil), runtime.memory(b.program, Nil))
 }
 
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {

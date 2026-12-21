@@ -46,7 +46,8 @@ pub fn main() -> Nil {
   let b = billing.app("billing")
   let assert Ok(db) = installed.store(b.program, pool)
   let db = billing.scenario(db, b)
-  let reference = billing.scenario(runtime.memory(b.program), b)
+  let memory = billing.app("billing")
+  let reference = billing.scenario(runtime.memory(memory.program, Nil), memory)
   let assert True =
     timing.untimed(runtime.audit(db, "first"))
     == timing.untimed(runtime.audit(reference, "first"))
@@ -71,8 +72,13 @@ pub fn main() -> Nil {
   // Nothing is left, due or future: the cancelled hold's expiry was
   // disarmed, not merely not yet due.
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(actual)
+  let memory = booking.app("conference")
   let reference =
-    folio_examples.scenario(runtime.memory(app.program), app, timing.memory())
+    folio_examples.scenario(
+      runtime.memory(memory.program, Nil),
+      memory,
+      timing.memory(),
+    )
   // PostgreSQL stamps its own time; the audits match relative to it.
   let assert True =
     timing.untimed(runtime.audit(actual, "first"))
@@ -83,7 +89,8 @@ pub fn main() -> Nil {
   let accounts = bank.bank("accounts")
   let assert Ok(pg) = installed.store(accounts.program, pool)
   let actual = bank.scenario(pg, accounts)
-  let reference = bank.scenario(runtime.memory(accounts.program), accounts)
+  let memory = bank.bank("accounts")
+  let reference = bank.scenario(runtime.memory(memory.program, Nil), memory)
   let assert True =
     timing.untimed(runtime.audit(actual, "debit"))
     == timing.untimed(runtime.audit(reference, "debit"))

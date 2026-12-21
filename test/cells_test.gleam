@@ -11,7 +11,7 @@ import order_lines
 
 pub fn child_cells_memory_test() -> Nil {
   let assert Ok(app) = order_lines.new("shop")
-  let s = order_lines.scenario(runtime.memory(app.definition), app)
+  let s = order_lines.scenario(runtime.memory(app.definition, Nil), app)
   list.each(order_lines.audited, fn(id) {
     let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
   })
@@ -20,7 +20,7 @@ pub fn child_cells_memory_test() -> Nil {
 
 pub fn only_changed_rows_are_written_test() -> Nil {
   let assert Ok(app) = order_lines.new("shop")
-  let s = runtime.memory(app.definition)
+  let s = runtime.memory(app.definition, Nil)
   let assert Ok(#(s, runtime.Accepted(2))) =
     runtime.submit(
       s,
@@ -76,7 +76,7 @@ pub fn stale_child_cells_test() -> Nil {
         ),
       )
       |> context.build
-    runtime.memory(definition)
+    runtime.memory(definition, Nil)
   }
   let original = build(fn(g) { data.cells(data.within(table, g)) })
   let assert Ok(#(_, runtime.Accepted(Nil))) =

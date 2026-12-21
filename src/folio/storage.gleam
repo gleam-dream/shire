@@ -1,12 +1,19 @@
-//// Storage declarations and the common single-value projection. Declaring
-//// a table registers it: each declaration returns the builder it was
-//// declared on, with the table added, and the table.
+//// Temporary: table declarations and mappings that Folio reads and writes
+//// itself. `value`, `rows` and `document` each make a port for either
+//// backend, so a definition can hold mapped workflows beside ones with a
+//// written `folio/port` while they are converted. This module, `folio/data`
+//// and `folio/columns` leave when none is mapped.
+////
+//// Declaring a table registers it: each declaration returns the builder it
+//// was declared on, with the table added, and the table.
 
 import folio/codec.{type Codec}
 import folio/columns
 import folio/context.{type Builder}
 import folio/internal/engine
+import folio/internal/port
 import folio/internal/rows
+import folio/port.{type Port} as _
 import gleam/option
 
 /// A declared table, or one group of one. `kind` is `Whole(Keyed)`,
@@ -43,21 +50,21 @@ pub type Guard(root) =
   rows.Guard(root)
 
 pub fn table(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   key: Codec(k),
   value: Codec(v),
-) -> #(Builder(root), Table(Whole(Keyed), k, v)) {
+) -> #(Builder(root, mode), Table(Whole(Keyed), k, v)) {
   let table = rows.table(engine.space(builder), name, key, value)
   #(engine.declare(builder, rows.define(table)), table)
 }
 
 pub fn records(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   key_column key: String,
   fields fields: columns.Fields(v),
-) -> #(Builder(root), Table(Whole(Record), String, v)) {
+) -> #(Builder(root, mode), Table(Whole(Record), String, v)) {
   let table = rows.records(engine.space(builder), name, key, fields)
   #(engine.declare(builder, rows.define(table)), table)
 }
@@ -68,13 +75,13 @@ pub fn records(
 /// whole records table; `context.build` rejects one declared on another
 /// builder with `InvalidParent`.
 pub fn children(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   parent parent: Table(Whole(Record), String, p),
   group_column group: String,
   key_column key: String,
   fields fields: columns.Fields(v),
-) -> #(Builder(root), Groups(String, String, v)) {
+) -> #(Builder(root, mode), Groups(String, String, v)) {
   let groups =
     rows.children(engine.space(builder), name, group, parent, key, fields)
   #(engine.declare(builder, rows.grouped(groups)), groups)
@@ -83,12 +90,12 @@ pub fn children(
 /// A table whose key is in two parts, a group and a key within it. A group
 /// is an indexed range: `data.within` reads or writes one.
 pub fn groups(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   group: Codec(g),
   key: Codec(k),
   value: Codec(v),
-) -> #(Builder(root), Groups(g, k, v)) {
+) -> #(Builder(root, mode), Groups(g, k, v)) {
   let groups = rows.groups(engine.space(builder), name, group, key, value)
   #(engine.declare(builder, rows.grouped(groups)), groups)
 }
@@ -97,11 +104,11 @@ pub fn groups(
 /// key-value table of this context. Its key codec is inherited rather than
 /// supplied again.
 pub fn references(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   key: Codec(k),
   parent: Table(Whole(Keyed), v, t),
-) -> #(Builder(root), Table(Whole(Keyed), k, v)) {
+) -> #(Builder(root, mode), Table(Whole(Keyed), k, v)) {
   let table = rows.references(engine.space(builder), name, key, parent)
   #(engine.declare(builder, rows.define(table)), table)
 }
@@ -118,13 +125,6 @@ pub fn by_group(groups: Groups(g, k, v)) -> Guard(g) {
   rows.by_group(groups)
 }
 
-/// How a workflow's decision is read from and written to storage. `load`
-/// reads what the decision needs, and the mapping projects the decision's
-/// state and facts from it and saves the evolved state. The workflow never
-/// sees the rows.
-pub type Mapping(command, state, facts, change) =
-  rows.Mapping(command, state, facts, change)
-
 /// One value per key: the decision's state is the table's value at the
 /// command's key, `initial` when absent, and an accepted or owed decision
 /// writes the evolved state back.
@@ -132,12 +132,13 @@ pub fn value(
   table: Table(kind, k, s),
   key: fn(c) -> k,
   initial: s,
-) -> Mapping(c, s, Nil, d) {
+) -> Port(mode, c, s, Nil, d) {
   rows.mapping(
     fn(cmd) { rows.get(table, key(cmd)) },
     fn(row) { #(option.unwrap(rows.value(row), initial), Nil) },
     fn(row, next, _) { [rows.put(row, next)] },
   )
+  |> port.mapped
 }
 
 /// Reconstruct a decision's state from any bundle of reads. `save`
@@ -147,8 +148,9 @@ pub fn rows(
   load load: fn(c) -> rows.Read(bundle),
   project project: fn(bundle) -> #(s, f),
   save save: fn(bundle, s, d) -> List(rows.Write),
-) -> Mapping(c, s, f, d) {
+) -> Port(mode, c, s, f, d) {
   rows.mapping(load, project, save)
+  |> port.mapped
 }
 
 /// Store one aggregate as a single keyed document. Its table supplies the
@@ -162,7 +164,7 @@ pub fn document(
   initial initial: doc,
   project project: fn(doc, c) -> #(s, f),
   save save: fn(doc, c, s, d) -> doc,
-) -> Mapping(c, s, f, d) {
+) -> Port(mode, c, s, f, d) {
   rows.mapping(
     fn(cmd) {
       use cell <- rows.map(rows.get(table, key(cmd)))
@@ -174,4 +176,5 @@ pub fn document(
       [rows.put(cell, save(doc, cmd, next, change))]
     },
   )
+  |> port.mapped
 }

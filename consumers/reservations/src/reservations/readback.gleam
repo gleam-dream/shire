@@ -10,7 +10,7 @@ import reservations/orders.{type LineStatus, type Order, type Orders}
 /// Stock, confirmed and held for a SKU, asserting the stock rule.
 pub fn within_stock(
   store: Store(m),
-  inv: Inventory,
+  inv: Inventory(mode),
   sku: String,
 ) -> #(Int, Int, Int) {
   let assert Ok(Some(level)) = runtime.inspect(store, inv.sku(sku))
@@ -23,7 +23,7 @@ pub fn within_stock(
 
 pub fn hold(
   store: Store(m),
-  inv: Inventory,
+  inv: Inventory(mode),
   sku: String,
   id: String,
 ) -> Option(Hold) {
@@ -33,7 +33,7 @@ pub fn hold(
 
 pub fn holds(
   store: Store(m),
-  inv: Inventory,
+  inv: Inventory(mode),
   sku: String,
 ) -> List(#(String, Hold)) {
   let assert Ok(rows) = runtime.inspect(store, inv.holds(sku))
@@ -42,7 +42,7 @@ pub fn holds(
 
 pub fn line(
   store: Store(m),
-  ord: Orders,
+  ord: Orders(mode),
   order: String,
   sku: String,
 ) -> LineStatus {
@@ -51,7 +51,7 @@ pub fn line(
   l.status
 }
 
-pub fn order(store: Store(m), ord: Orders, id: String) -> Order {
+pub fn order(store: Store(m), ord: Orders(mode), id: String) -> Order {
   let assert Ok(Some(o)) = runtime.inspect(store, ord.read(id)) as id
   o
 }

@@ -19,7 +19,7 @@ import timing
 // PostgreSQL polls until its own clock has passed the deadlines.
 fn scenario(
   s: runtime.Store(m),
-  app: Alarm,
+  app: Alarm(mode),
   due: fn(runtime.Store(m)) -> #(runtime.Store(m), List(runtime.Ticket)),
 ) -> #(runtime.Store(m), List(#(String, runtime.Recorded))) {
   let assert Ok(#(s, runtime.Accepted(Nil))) =
@@ -59,8 +59,9 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(_) = runtime.migrate(app.definition, pool)
   let assert Ok(db) = runtime.open(app.definition, pool)
   let #(_, on_pg) = scenario(db, app, fn(s) { #(s, timing.ready(s, 2, 10)) })
+  let assert Ok(twin) = alarm.new("alarm")
   let #(mem, in_memory) =
-    scenario(runtime.memory(app.definition), app, fn(s) {
+    scenario(runtime.memory(twin.definition, Nil), twin, fn(s) {
       let assert Ok(s) = runtime.at(s, 10)
       let assert Ok(tickets) = runtime.ready(s, 10)
       #(s, tickets)

@@ -4,15 +4,19 @@ import folio/columns
 import folio/context
 import folio/data
 import folio/error
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
 import gleam/option.{None, Some}
 import gleam/string
 
-fn opened(app: crew.Crew, cap: Int) -> runtime.Store(runtime.Memory) {
+fn opened(
+  app: crew.Crew(port.Memory(Nil)),
+  cap: Int,
+) -> runtime.Store(port.Memory(Nil)) {
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(runtime.memory(app.definition), "open-a", app.open, #(
+    runtime.submit(runtime.memory(app.definition, Nil), "open-a", app.open, #(
       "a",
       cap,
     ))
@@ -175,7 +179,7 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
     )
     |> context.build
   let assert Ok(#(_, runtime.Accepted(Nil))) =
-    runtime.submit(runtime.memory(definition), "x", put, "k")
+    runtime.submit(runtime.memory(definition, Nil), "x", put, "k")
   Nil
 }
 
@@ -193,9 +197,9 @@ pub fn negative_control_test() -> Nil {
 fn shell(
   name: String,
 ) -> #(
-  context.Builder(context.Root(String)),
+  context.Builder(context.Root(String), port.Memory(Nil)),
   storage.Table(storage.Whole(storage.Record), String, String),
-  workflow.Workflow,
+  workflow.Workflow(port.Memory(Nil)),
 ) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, rows) =
@@ -317,7 +321,7 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
     )
     |> context.invariant("strict_rule", always, fine, [storage.by_key(rows)])
     |> context.build
-  let s = runtime.memory(definition)
+  let s = runtime.memory(definition, Nil)
   let assert Ok(#(s, runtime.Accepted(Nil))) = runtime.submit(s, "ok", put, "a")
   let assert Error(error.Invalid("rows")) = runtime.submit(s, "no", put, "bad")
   let assert Ok(None) = runtime.audit(s, "no")

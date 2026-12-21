@@ -14,6 +14,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -44,7 +45,7 @@ fn kill_caller() -> Nil
 
 type Source {
   Source(
-    db: runtime.Store(runtime.Postgres),
+    db: runtime.Store(port.Postgres),
     kick: workflow.Address(#(String, String), Nil, Nil),
     outlets: dict.Dict(String, workflow.Outlet(String)),
   )
@@ -101,11 +102,11 @@ fn publish(source: Source, outlet: String, key: String) -> Nil {
 }
 
 fn connect(
-  db: runtime.Store(runtime.Postgres),
+  db: runtime.Store(port.Postgres),
   source: Source,
   outlet: String,
   receiver: fn(String, String, Int) -> Result(Nil, error.Declined),
-) -> runtime.Store(runtime.Postgres) {
+) -> runtime.Store(port.Postgres) {
   let assert Ok(out) = dict.get(source.outlets, outlet)
   let assert Ok(db) = runtime.connect(db, out, receiver)
   db

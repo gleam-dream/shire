@@ -38,7 +38,7 @@ fn refused(admin, label: String, statements: List(String)) -> Nil {
   Nil
 }
 
-fn linked(schema: String) -> context.Definition {
+fn linked(schema: String) -> context.Definition(mode) {
   let ctx = context.rooted(schema, codec.text)
   let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
   let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)

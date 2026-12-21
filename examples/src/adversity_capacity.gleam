@@ -31,15 +31,15 @@ const events = 4
 
 const guests = 40
 
-pub type Seats {
+pub type Seats(mode) {
   Seats(
-    program: context.Definition,
+    program: context.Definition(mode),
     seat: workflow.Address(#(String, String), Int, String),
     taken: storage.Groups(String, String, Int),
   )
 }
 
-pub fn seats(name: String) -> Seats {
+pub fn seats(name: String) -> Seats(mode) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, taken) =
     storage.groups(ctx, "seats", codec.text, codec.text, codec.integer)

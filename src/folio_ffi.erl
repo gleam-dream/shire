@@ -1,5 +1,6 @@
 -module(folio_ffi).
--export([child_id/2, checkout_guard/1, contend/0, lose/0, attempt/1, driver/1]).
+-export([child_id/2, checkout_guard/1, contend/0, lose/0, attempt/1, driver/1,
+         digest/1, clock/0, watch/2, remember/1]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Parent, Index) ->
@@ -67,3 +68,45 @@ plumbing(M) ->
     lists:member(M, [erlang, prim_inet, inet, gen_tcp, ssl, gen, gen_server,
                      gen_statem, proc_lib, lists, maps, proplists, io_lib,
                      unicode, binary]).
+
+digest(Text) -> binary:encode_hex(crypto:hash(sha256, Text), lowercase).
+
+clock() -> erlang:monotonic_time(millisecond).
+
+%% Run a port's function: {returned, Result, FirstFailure}, or unreadable if
+%% the driver raised on a value. The first failure a port helper makes is
+%% kept in the process dictionary while the function runs, so a port that
+%% drops one cannot commit. Raised(FirstFailure, AssertedError) may throw to
+%% end the attempt; if it returns, the exception goes on unchanged.
+watch(Work, Raised) ->
+    Outer = put(folio_port_failure, none),
+    try Work() of
+        Result -> {returned, Result, get(folio_port_failure)}
+    catch
+        error:Reason:Stack ->
+            case unreadable(Stack) of
+                true -> unreadable;
+                false ->
+                    Raised(get(folio_port_failure), asserted(Reason)),
+                    erlang:raise(error, Reason, Stack)
+            end
+    after
+        put(folio_port_failure, Outer)
+    end.
+
+%% Outside a port's function nothing is kept.
+remember(Failure) ->
+    case get(folio_port_failure) of
+        none -> put(folio_port_failure, {some, Failure});
+        _ -> ok
+    end,
+    Failure.
+
+asserted(#{gleam_error := let_assert, value := {error, Error}}) -> {some, Error};
+asserted(_) -> none.
+
+%% pgo raises while it decodes a row whose type it cannot read, such as
+%% void, after it has read the rest of the answer. It returns the bare
+%% `badarg` of a parameter it cannot encode, which pog cannot convert.
+unreadable([{pog_ffi, convert_error, [badarg], _} | _]) -> true;
+unreadable(Stack) -> lists:keymember(pgo_protocol, 1, Stack).

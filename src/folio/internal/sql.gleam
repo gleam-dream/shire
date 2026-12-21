@@ -45,17 +45,42 @@ pub opaque type Tx {
   Tx(conn: pog.Connection)
 }
 
-fn classify(e: pog.QueryError) -> Fault {
+/// The turn's own connection, for a written port.
+pub fn connection(tx: Tx) -> pog.Connection {
+  tx.conn
+}
+
+/// What a query error means for the attempt it happened in.
+pub type Ending {
+  Contention
+  Loss
+  Refusal(Fault)
+}
+
+pub fn ending(e: pog.QueryError) -> Ending {
   case e {
     pog.PostgresqlError("40001", _, _)
     | pog.PostgresqlError("40P01", _, _)
-    | pog.PostgresqlError("55P03", _, _) -> contend()
+    | pog.PostgresqlError("55P03", _, _) -> Contention
     _ ->
       case connection_lost(e) {
-        True -> lose()
-        False -> refused(e)
+        True -> Loss
+        False -> Refusal(refused(e))
       }
   }
+}
+
+/// End the attempt for a retry, or give the fault that ends the turn.
+pub fn conclude(ending: Ending) -> Fault {
+  case ending {
+    Contention -> contend()
+    Loss -> lose()
+    Refusal(fault) -> fault
+  }
+}
+
+fn classify(e: pog.QueryError) -> Fault {
+  conclude(ending(e))
 }
 
 /// The connection is gone or going: the statement did not run, and
@@ -105,7 +130,31 @@ pub fn quoted(name: String) -> String {
 @external(erlang, "folio_ffi", "checkout_guard")
 fn checkout_guard(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
 
+/// How long the driver lets one checkout last before it closes the socket.
+const checkout_ms = 5000
+
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
+/// The driver reports a socket it closed at its checkout deadline like any
+/// other closed socket. A connection lost after that long is a turn that
+/// takes too long: running it again would only take as long again.
 fn transaction(
+  pool: pog.Connection,
+  work: fn(Tx) -> Result(a, Fault),
+) -> Attempt(a) {
+  let checkout = clock()
+  case connected(pool, work) {
+    Lost ->
+      case clock() - checkout >= checkout_ms {
+        True -> Done(Error(error.Storage("57014")))
+        False -> Lost
+      }
+    ended -> ended
+  }
+}
+
+fn connected(
   pool: pog.Connection,
   work: fn(Tx) -> Result(a, Fault),
 ) -> Attempt(a) {
@@ -221,7 +270,8 @@ fn prelude(tx: Tx, schema: p.Schema) -> Result(List(#(Int, Int)), Fault) {
       pg_catalog.set_config('statement_timeout','5s',true),
       pg_catalog.set_config('search_path',$1::text,true),
       (SELECT pg_catalog.count(*) FROM " <> quoted(schema.name) <> ".folio_versions WHERE pg_catalog.starts_with(resource,'engine')),
-      pg_catalog.floor(pg_catalog.date_part('epoch',pg_catalog.clock_timestamp())*1000)::bigint", [
+      pg_catalog.floor(pg_catalog.date_part('epoch',pg_catalog.clock_timestamp())*1000)::bigint,
+      pg_catalog.set_config('folio.turn','on',true)", [
     pog.text(quoted(schema.name) <> ",pg_temp"),
   ], {
     use generation <- d.field(3, d.int)

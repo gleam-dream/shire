@@ -14,12 +14,13 @@ import folio/internal/rows
 import gleam/result
 
 /// Declarations of one context, before `build` seals them.
-pub type Builder(root) =
-  engine.Builder(root)
+pub type Builder(root, mode) =
+  engine.Builder(root, mode)
 
-/// A sealed context: what a store opens.
-pub type Definition =
-  engine.Program
+/// A sealed context for one backend: what a store opens. `mode` is
+/// `port.Postgres` or `port.Memory(db)`, as its workflows' ports say.
+pub type Definition(mode) =
+  engine.Program(mode)
 
 /// The root of a rooted context: every address declared with `workflow.at`
 /// or `workflow.under` is keyed by it.
@@ -52,18 +53,29 @@ pub type Problem {
   Undefined(String)
 }
 
-pub fn new(name: String) -> Builder(Rootless) {
+pub fn new(name: String) -> Builder(Rootless, mode) {
   engine.new(name)
 }
 
-pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k)) {
+pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k), mode) {
   engine.rooted(name, key)
 }
 
 /// Register the workflow defined for one of this context's addresses.
 /// `build` rejects an address without one.
-pub fn workflow(builder: Builder(r), workflow: engine.Member) -> Builder(r) {
+pub fn workflow(
+  builder: Builder(r, mode),
+  workflow: engine.Member(mode),
+) -> Builder(r, mode) {
   engine.register(builder, workflow)
+}
+
+/// The revision of the rules and tables this definition is written for, 0
+/// unless set. Each receipt of a written port records it, and replay
+/// compares a receipt only at its own revision. Nothing compares it with the
+/// database yet.
+pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
+  engine.revision(builder, revision)
 }
 
 /// Declare a rule over shared rows once. After any turn whose edits touch a
@@ -73,18 +85,19 @@ pub fn workflow(builder: Builder(r), workflow: engine.Member) -> Builder(r) {
 /// domain edits and effects are discarded and its incoming work is
 /// consumed. `over` and `holds` must be pure. A table left out of `guards`
 /// is not checked; `build` rejects guards on undeclared tables or in
-/// another format than the root.
+/// another format than the root. Only table mappings edit guarded rows: a
+/// written port's turn checks no invariant.
 pub fn invariant(
-  builder: Builder(Root(k)),
+  builder: Builder(Root(k), mode),
   name name: String,
   over over: fn(k) -> rows.Read(a),
   holds holds: fn(a) -> Bool,
   guards guards: List(rows.Guard(k)),
-) -> Builder(Root(k)) {
+) -> Builder(Root(k), mode) {
   engine.invariant(builder, name, over, holds, guards)
 }
 
-pub fn build(builder: Builder(r)) -> Result(Definition, Problem) {
+pub fn build(builder: Builder(r, mode)) -> Result(Definition(mode), Problem) {
   engine.build(builder) |> result.map_error(problem)
 }
 

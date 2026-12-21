@@ -1,5 +1,6 @@
 import alarm
 import crew
+import folio/port
 import folio/runtime
 import folio/simulation as sim
 import gleam/option.{None, Some}
@@ -7,10 +8,10 @@ import gleam/option.{None, Some}
 fn armed(
   id: String,
   key: String,
-) -> #(runtime.Store(runtime.Memory), runtime.Ticket) {
+) -> #(runtime.Store(port.Memory(Nil)), runtime.Ticket) {
   let assert Ok(app) = alarm.new("alarm")
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(runtime.memory(app.definition), id, app.set, key)
+    runtime.submit(runtime.memory(app.definition, Nil), id, app.set, key)
   let assert Ok([]) = runtime.ready(s, 10)
   let s = at(s, 10)
   let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -18,9 +19,9 @@ fn armed(
 }
 
 fn at(
-  s: runtime.Store(runtime.Memory),
+  s: runtime.Store(port.Memory(Nil)),
   now: Int,
-) -> runtime.Store(runtime.Memory) {
+) -> runtime.Store(port.Memory(Nil)) {
   let assert Ok(s) = runtime.at(s, now)
   s
 }
@@ -43,7 +44,7 @@ pub fn refused_delivery_returns_its_refusal_test() -> Nil {
 
 pub fn redelivery_returns_the_original_outcome_test() -> Nil {
   let assert Ok(app) = alarm.new("alarm")
-  let s = runtime.memory(app.definition)
+  let s = runtime.memory(app.definition, Nil)
   let assert Ok(#(s, _)) = runtime.submit(s, "first", app.set, "loud")
   let s = at(s, 10)
   let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -84,7 +85,10 @@ pub fn delivery_audit_finds_the_outcome_test() -> Nil {
 pub fn breached_delivery_returns_the_invariant_test() -> Nil {
   let assert Ok(app) = crew.new("crew", True)
   let assert Ok(#(s, _)) =
-    runtime.submit(runtime.memory(app.definition), "open", app.open, #("a", 0))
+    runtime.submit(runtime.memory(app.definition, Nil), "open", app.open, #(
+      "a",
+      0,
+    ))
   let assert Ok(#(s, _)) =
     runtime.submit(at(s, 1), "invite", app.invite, #("a", "ann"))
   let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -96,7 +100,7 @@ pub fn breached_delivery_returns_the_invariant_test() -> Nil {
 
 pub fn simulation_observes_the_outcome_test() -> Nil {
   let assert Ok(app) = alarm.new("alarm")
-  let s = runtime.memory(app.definition)
+  let s = runtime.memory(app.definition, Nil)
   let assert Ok(run) =
     sim.run(s, [
       sim.Submit(sim.request("quiet", app.set, "quiet")),

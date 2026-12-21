@@ -59,9 +59,9 @@ pub fn admit(stock: Int, usage: Usage, extra: Int) -> Result(Int, Int) {
   }
 }
 
-pub type Inventory {
+pub type Inventory(mode) {
   Inventory(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     stock: Address(StockCommand, Int, StockRefusal),
     hold: Address(HoldCommand, HoldAnswer, HoldRefusal),
     events: workflow.Outlet(HoldEvent),
@@ -115,7 +115,7 @@ fn hold_fields() -> Fields(Hold) {
   )
 }
 
-pub fn new(name: String) -> Result(Inventory, context.Problem) {
+pub fn new(name: String) -> Result(Inventory(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, skus) =
     storage.records(ctx, "skus", key_column: "sku", fields: sku_fields())

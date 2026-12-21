@@ -129,7 +129,7 @@ In memory, each call returns a new immutable store, and `runtime.at` moves
 its clock:
 
 ```gleam
-let s = runtime.memory(definition)
+let s = runtime.memory(definition, Nil)
 let assert Ok(#(s, runtime.Accepted(Nil))) =
   runtime.submit(s, "first", start, "one")
 let assert Ok(#(s, runtime.Refused("already scheduled"))) =

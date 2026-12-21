@@ -4,6 +4,7 @@
 //// changes nothing, and a duplicate still returns the recorded outcome.
 
 import capped.{type Capped, Writer}
+import folio/port
 import folio/runtime
 import gleam/option.{None, Some}
 import gleam/string
@@ -14,9 +15,9 @@ fn writer() -> capped.Writer
 @external(erlang, "replay_test_ffi", "use_writer")
 fn use_writer(writer: capped.Writer) -> Nil
 
-fn fixture() -> #(Capped, runtime.Store(runtime.Memory)) {
+fn fixture() -> #(Capped(port.Memory(Nil)), runtime.Store(port.Memory(Nil))) {
   let assert Ok(app) = capped.new("capped", writer)
-  #(app, runtime.memory(app.definition))
+  #(app, runtime.memory(app.definition, Nil))
 }
 
 /// A breach recorded with the writer `first`, then replayed with the writer

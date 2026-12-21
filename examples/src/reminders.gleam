@@ -117,7 +117,7 @@ fn build(name: String, add_workflow: Bool) {
 
 pub fn main() -> Nil {
   let #(definition, start, read) = app("reminders")
-  let s = runtime.memory(definition)
+  let s = runtime.memory(definition, Nil)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "first", start, "one")
   let assert Ok(s) = runtime.at(s, 1)

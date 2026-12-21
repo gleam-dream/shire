@@ -5,6 +5,7 @@
 //// a deadline, never with a long sleep.
 
 import folio/error.{type Fault}
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -26,22 +27,22 @@ pub type Clock(m) {
   )
 }
 
-pub fn memory() -> Clock(runtime.Memory) {
+pub fn memory() -> Clock(port.Memory(Nil)) {
   Clock(set: at, ready: fn(store, _, limit) {
     let assert Ok(tickets) = runtime.ready(store, limit)
     tickets
   })
 }
 
-pub fn database() -> Clock(runtime.Postgres) {
+pub fn database() -> Clock(port.Postgres) {
   Clock(set: fn(store, _) { store }, ready: ready)
 }
 
 /// Move a memory store's clock forward.
 pub fn at(
-  store: runtime.Store(runtime.Memory),
+  store: runtime.Store(port.Memory(Nil)),
   now: Int,
-) -> runtime.Store(runtime.Memory) {
+) -> runtime.Store(port.Memory(Nil)) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }

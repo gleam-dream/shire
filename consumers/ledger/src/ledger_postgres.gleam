@@ -4,6 +4,7 @@
 //// the duplicate-submission contract.
 
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -102,7 +103,7 @@ fn count(kinds: List(Kind), keep: fn(Kind) -> Bool) -> Int {
 
 /// Many processes issue 100 against one account with limit 1000 at once.
 /// Exactly ten may commit and every other answer is a typed OverLimit.
-fn hot_account(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
+fn hot_account(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
   let assert Ok(#(_, runtime.Accepted(1000))) =
     runtime.submit(store, "hot-open", app.credit, OpenAccount("hot", 1000))
   let n = 48
@@ -162,7 +163,10 @@ fn hot_account(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
 
 /// Issues, payments, cancellations and limit cuts race on one account.
 /// The open total stays within the final limit and is conserved.
-fn mixed_account(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
+fn mixed_account(
+  store: runtime.Store(port.Postgres),
+  app: Ledger(mode),
+) -> Nil {
   let assert Ok(#(store, runtime.Accepted(1000))) =
     runtime.submit(store, "mix-open", app.credit, OpenAccount("mix", 1000))
   let seeded = ["s0", "s1", "s2", "s3", "s4", "s5"]
@@ -292,7 +296,7 @@ fn mixed_account(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
 
 /// Same ID and payload returns the original outcome, even after the facts
 /// changed; same ID with another payload or destination is rejected.
-fn duplicates(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
+fn duplicates(store: runtime.Store(port.Postgres), app: Ledger(mode)) -> Nil {
   let assert Ok(#(s, runtime.Accepted(100))) =
     runtime.submit(store, "dup-open", app.credit, OpenAccount("dup", 100))
   let first = Issue("dup", "1", 100, 10)
@@ -317,8 +321,8 @@ fn duplicates(store: runtime.Store(runtime.Postgres), app: Ledger) -> Nil {
 
 /// The same IDs submitted at the same moment from many processes.
 fn racing_duplicates(
-  store: runtime.Store(runtime.Postgres),
-  app: Ledger,
+  store: runtime.Store(port.Postgres),
+  app: Ledger(mode),
 ) -> Nil {
   let assert Ok(#(_, runtime.Accepted(1000))) =
     runtime.submit(store, "race-open", app.credit, OpenAccount("race", 1000))
@@ -440,8 +444,8 @@ fn racing_duplicates(
 /// fit a typed OverLimit. Without it the reopens never check and all
 /// commit, so the same race ends over the limit.
 fn forgetful(
-  store: runtime.Store(runtime.Postgres),
-  app: Ledger,
+  store: runtime.Store(port.Postgres),
+  app: Ledger(mode),
   tag: String,
 ) -> #(#(Int, Int), Int, Int, Int, Int) {
   let account = "fg-" <> tag
@@ -568,10 +572,10 @@ fn settle(
 }
 
 fn negative_control(
-  store: runtime.Store(runtime.Postgres),
-  app: Ledger,
-  plain: runtime.Store(runtime.Postgres),
-  control: Ledger,
+  store: runtime.Store(port.Postgres),
+  app: Ledger(mode),
+  plain: runtime.Store(port.Postgres),
+  control: Ledger(mode),
 ) -> Nil {
   let #(serial, accepted, violations, over, open) =
     forgetful(store, app, "guarded")
@@ -617,8 +621,14 @@ pub fn main() -> Nil {
   let assert Ok(now) = runtime.now(store)
   let base = now + 1000
   let pg = scenario.run(store, app, base, scenario.database())
+  let assert Ok(reference) = ledger.new("ledger")
   let mem =
-    scenario.run(runtime.memory(app.definition), app, base, scenario.memory())
+    scenario.run(
+      runtime.memory(reference.definition, Nil),
+      reference,
+      base,
+      scenario.memory(),
+    )
   // Only the turn time differs: PostgreSQL stamps its own.
   let untimed = fn(audit) {
     let assert Ok(Some(audit)) = audit

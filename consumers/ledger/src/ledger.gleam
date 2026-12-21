@@ -47,9 +47,9 @@ pub const grace = 1000
 /// Reading more than this many rows is a fault, not a refusal.
 pub const history_limit = 1000
 
-pub type Ledger {
+pub type Ledger(mode) {
   Ledger(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     credit: Address(CreditCommand, Int, Refusal),
     invoice: Address(InvoiceCommand, InvoiceAnswer, Refusal),
     payment: Address(Pay, Receipt, Refusal),
@@ -104,17 +104,22 @@ fn standing(
 }
 
 /// The ledger, with the credit limit declared as a context invariant.
-pub fn new(name: String) -> Result(Ledger, context.Problem) {
+pub fn new(name: String) -> Result(Ledger(mode), context.Problem) {
   assemble(name, True)
 }
 
 /// The same workflows without the invariant: the negative control, where
 /// only the workflows that remember to read `standing` keep the limit.
-pub fn without_invariant(name: String) -> Result(Ledger, context.Problem) {
+pub fn without_invariant(
+  name: String,
+) -> Result(Ledger(mode), context.Problem) {
   assemble(name, False)
 }
 
-fn assemble(name: String, guarded: Bool) -> Result(Ledger, context.Problem) {
+fn assemble(
+  name: String,
+  guarded: Bool,
+) -> Result(Ledger(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, accounts) =
     storage.records(

@@ -7,6 +7,7 @@ import folio/codec
 import folio/context
 import folio/error
 import folio/internal/engine
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -17,9 +18,9 @@ import gleam/list
 import gleam/option.{None, Some}
 import pog
 
-type Clocks {
+type Clocks(mode) {
   Clocks(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     stamp: workflow.Address(#(String, Int), Int, Nil),
     published: workflow.Outlet(Int),
   )
@@ -27,7 +28,7 @@ type Clocks {
 
 // The answer is the turn's time. A positive delay arms a follow-up that many
 // milliseconds after the turn; a negative one publishes the turn's time.
-fn clocks() -> Clocks {
+fn clocks() -> Clocks(mode) {
   let ctx = context.rooted("clocks", codec.text)
   let #(ctx, turns) = storage.table(ctx, "turns", codec.text, codec.integer)
   let #(ctx, published) = workflow.outlet(ctx, "published", codec.integer)
@@ -72,13 +73,13 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   outlet(db, app)
 }
 
-fn moment(db: runtime.Store(runtime.Postgres), id: String) -> Int {
+fn moment(db: runtime.Store(port.Postgres), id: String) -> Int {
   let assert Ok(Some(audit)) = runtime.audit(db, id)
   audit.time
 }
 
 // Each turn's answer is the time it saw, and its journal row records it.
-fn sequential(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
+fn sequential(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
   let assert Ok(before) = runtime.now(db)
   let ids =
     int.range(from: 0, to: 40, with: [], run: fn(acc, i) {
@@ -101,7 +102,7 @@ fn sequential(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
 }
 
 // A ticket for work armed a minute ahead is refused, and stays pending.
-fn too_early(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
+fn too_early(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
   let assert Ok(#(_, runtime.Accepted(armed))) =
     runtime.submit(db, "arm-early", app.stamp, #("early", 60_000))
   let assert Ok([]) = runtime.ready(db, 10)
@@ -118,7 +119,7 @@ fn too_early(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
 
 // The receiver gets the time of the turn that forwards the message: after
 // the publishing turn, before the delivery's own recorded turn.
-fn outlet(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
+fn outlet(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
   let received = process.new_subject()
   let assert Ok(db) =
     runtime.connect(db, app.published, fn(id, published, time) {

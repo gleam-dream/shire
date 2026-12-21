@@ -19,9 +19,9 @@ pub type Refusal {
   Absent
 }
 
-pub type App {
+pub type App(mode) {
   App(
-    program: context.Definition,
+    program: context.Definition(mode),
     room: workflow.Address(#(String, Int), Nil, Nil),
     booking: workflow.Address(Request, Nil, Refusal),
     notice: workflow.Address(String, Int, Nil),
@@ -81,13 +81,13 @@ fn refusal() -> codec.Codec(Refusal) {
 }
 
 /// Holds expire ten ticks after the turn that places or renews them.
-pub fn app(name: String) -> App {
+pub fn app(name: String) -> App(mode) {
   holding(name, 10)
 }
 
 /// Holds expire `hold` ticks after the turn: milliseconds on PostgreSQL,
 /// where the database stamps each turn.
-pub fn holding(name: String, hold: Int) -> App {
+pub fn holding(name: String, hold: Int) -> App(mode) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, rooms) = storage.table(ctx, "rooms", codec.text, codec.integer)
   let #(ctx, reservations) =

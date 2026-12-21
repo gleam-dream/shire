@@ -16,7 +16,7 @@ import reservations/inventory
 /// oversubscribed; the inventory rule still counts by stored status.
 fn time_cannot_run_backwards() -> Nil {
   let assert Ok(inv) = inventory.new("inventory")
-  let s = runtime.memory(inv.definition)
+  let s = runtime.memory(inv.definition, Nil)
   let assert Ok(#(s, runtime.Accepted(1))) =
     runtime.submit(s, "stock", inv.stock, SetStock("A", 1))
   let assert Ok(s) = runtime.at(s, 10)

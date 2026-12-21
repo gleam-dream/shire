@@ -12,6 +12,7 @@ import folio/codec
 import folio/context
 import folio/data
 import folio/error
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -288,7 +289,7 @@ fn source(pool, admin: pog.Connection, schema: String) {
 
 /// Run one worker with an observer for `ms`, then stop it. Returns how
 /// many `Unavailable` events the source poller raised.
-fn serve(db: runtime.Store(runtime.Postgres), ms: Int) -> Int {
+fn serve(db: runtime.Store(port.Postgres), ms: Int) -> Int {
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)

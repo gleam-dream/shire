@@ -19,7 +19,7 @@ import pog
 fn release(
   name: String,
   second: Bool,
-) -> #(context.Definition, workflow.Address(String, Int, Nil)) {
+) -> #(context.Definition(mode), workflow.Address(String, Int, Nil)) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, counts) = storage.table(ctx, "counts", codec.text, codec.integer)
   let #(ctx, bump) =

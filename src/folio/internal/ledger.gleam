@@ -1,10 +1,18 @@
-//// V1. Preserve the exact JSON text so replay can compare the complete
-//// proposed write set and outgoing work without executing either.
+//// The trace of a turn, as exact JSON text, so replay compares it without
+//// writing or sending anything.
 ////
-//// A refused turn's trace adds one key, last, to that format: `rejected`,
-//// the proposal the refusal discarded, versioned on its own. Records
-//// written before it existed keep their text and decode as before; they
-//// simply hold no rejected proposal.
+//// V2, a written port's turn, names itself with `v` and holds the revision
+//// it ran at. A recorded port adds the state and facts it loaded, a digest
+//// of the formats that wrote them, a digest of the state after (null for a
+//// refusal) and the outgoing work.
+////
+//// V1, a mapped turn, has no version key and holds the complete reads,
+//// proposed writes and outgoing work. A refused turn's trace adds one key,
+//// last, to that format: `rejected`, the proposal the refusal discarded,
+//// versioned on its own. Records written before it existed keep their text
+//// and decode as before; they simply hold no rejected proposal. Outlet
+//// forwards write V1 too. Everything for V1 here is temporary: it leaves
+//// with the table mappings (phase D).
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
@@ -70,6 +78,72 @@ fn action(a: p.Action) -> j.Json {
 const rejected_version = 1
 
 pub fn save(e: p.Entry) -> p.Saved {
+  let trace = case e.batch.port {
+    Some(ported) -> second(ported, e.batch.actions)
+    None -> first(e)
+  }
+  p.Saved(e.id, e.owner, e.message, e.time, e.batch.reply, trace)
+}
+
+fn second(ported: p.Ported, actions: List(p.Action)) -> String {
+  let kept = case ported.evidence {
+    None -> []
+    Some(evidence) -> [
+      #("formats", j.string(evidence.formats)),
+      #("state", j.string(evidence.state)),
+      #("facts", j.string(evidence.facts)),
+      #(
+        "after",
+        j.nullable(evidence.after, fn(after) { j.string(digest(after)) }),
+      ),
+      #("effects", j.array(actions, action)),
+    ]
+  }
+  [#("v", j.int(2)), #("revision", j.int(ported.revision)), ..kept]
+  |> j.object
+  |> j.to_string
+}
+
+/// A digest of the formats that write a recorded port's state and facts.
+@external(erlang, "folio_ffi", "digest")
+pub fn digest(text: String) -> String
+
+/// What a trace keeps for replay.
+pub type Kept {
+  /// V1: the reads and the proposal of a mapped turn.
+  Observed
+  /// A recorded port's state and facts, the digest of the formats that wrote
+  /// them, and the revision the turn ran at.
+  Loaded(revision: Int, formats: String, state: String, facts: String)
+  /// The port was not recorded, or a later release wrote the trace.
+  Nothing
+}
+
+pub fn kept(trace: String) -> Result(Kept, Fault) {
+  let loaded = {
+    use revision <- d.field("revision", d.int)
+    use formats <- d.optional_field("formats", None, d.map(d.string, Some))
+    case formats {
+      None -> d.success(Nothing)
+      Some(formats) -> {
+        use state <- d.field("state", d.string)
+        use facts <- d.field("facts", d.string)
+        d.success(Loaded(revision, formats, state, facts))
+      }
+    }
+  }
+  let decoder = {
+    use version <- d.optional_field("v", 1, d.int)
+    case version {
+      1 -> d.success(Observed)
+      2 -> loaded
+      _ -> d.success(Nothing)
+    }
+  }
+  j.parse(trace, decoder) |> result.replace_error(error.Corrupt("journal"))
+}
+
+fn first(e: p.Entry) -> String {
   // A turn that wrote no guarded row keeps the trace it always had.
   let checks = case e.batch.checks {
     [] -> []
@@ -91,15 +165,13 @@ pub fn save(e: p.Entry) -> p.Saved {
       ),
     ]
   }
-  let trace =
-    j.object([
-      #("reads", j.array(e.batch.reads, observation)),
-      #("writes", j.array(e.batch.writes, edit)),
-      #("effects", j.array(e.batch.actions, action)),
-      ..list.append(checks, rejected)
-    ])
-    |> j.to_string
-  p.Saved(e.id, e.owner, e.message, e.time, e.batch.reply, trace)
+  j.object([
+    #("reads", j.array(e.batch.reads, observation)),
+    #("writes", j.array(e.batch.writes, edit)),
+    #("effects", j.array(e.batch.actions, action)),
+    ..list.append(checks, rejected)
+  ])
+  |> j.to_string
 }
 
 fn pair() -> d.Decoder(#(String, String)) {

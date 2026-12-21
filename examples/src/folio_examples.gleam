@@ -2,6 +2,7 @@ import bank
 import booking
 import folio/data
 import folio/error
+import folio/port
 import folio/runtime
 import gleam/io
 import gleam/option.{None, Some}
@@ -13,10 +14,10 @@ pub fn main() -> Nil {
   roster.sweep()
   payout.memory()
   let ledger = bank.bank("payments")
-  let _ = bank.scenario(runtime.memory(ledger.program), ledger)
+  let _ = bank.scenario(runtime.memory(ledger.program, Nil), ledger)
   io.println("Transfer and foreign key conformance passed in memory")
   let app = booking.app("rooms")
-  let _ = scenario(runtime.memory(app.program), app, timing.memory())
+  let _ = scenario(runtime.memory(app.program, Nil), app, timing.memory())
   too_early(app)
   io.println("Booking conformance passed in memory")
 }
@@ -25,7 +26,7 @@ pub fn main() -> Nil {
 /// moves its clock, PostgreSQL waits for its own clock to pass the deadline.
 pub fn scenario(
   start: runtime.Store(mode),
-  app: booking.App,
+  app: booking.App(mode),
   clock: timing.Clock(mode),
 ) -> runtime.Store(mode) {
   let reserve = booking.Hold("blue", "a")
@@ -77,8 +78,8 @@ pub fn scenario(
 
 /// Delivering before the due time is refused. Only memory can hold a
 /// ticket before its due time: take it from a later snapshot.
-pub fn too_early(app: booking.App) -> Nil {
-  let s = timing.at(runtime.memory(app.program), 1)
+pub fn too_early(app: booking.App(port.Memory(Nil))) -> Nil {
+  let s = timing.at(runtime.memory(app.program, Nil), 1)
   let assert Ok(#(s, _)) = runtime.submit(s, "enable", app.room, #("blue", 1))
   let s = timing.at(s, 2)
   let assert Ok(#(s, runtime.Owed)) =

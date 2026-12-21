@@ -35,9 +35,9 @@ const hops = 1000
 
 const rows = 50_000
 
-type App {
+type App(mode) {
   App(
-    program: context.Definition,
+    program: context.Definition(mode),
     hop: workflow.Address(#(String, Int), Int, Nil),
     total: workflow.Address(String, Int, Nil),
     bounded: workflow.Address(String, Int, Nil),
@@ -46,7 +46,7 @@ type App {
   )
 }
 
-fn app(name: String) -> App {
+fn app(name: String) -> App(mode) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, steps) = storage.table(ctx, "steps", codec.text, codec.integer)
   let #(ctx, items) =
@@ -123,7 +123,7 @@ fn mb(bytes: Int) -> String {
   int.to_string(bytes / 1024) <> " KiB"
 }
 
-fn chain(admin: pog.Connection, app: App, db) -> String {
+fn chain(admin: pog.Connection, app: App(mode), db) -> String {
   let before = settled_memory()
   let began = s.millis()
   let assert Ok(run) = runtime.start(db, 1)
@@ -175,7 +175,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
   <> mb(after - before)
 }
 
-fn big_read(admin: pog.Connection, app: App, db) -> String {
+fn big_read(admin: pog.Connection, app: App(mode), db) -> String {
   s.sql(
     admin,
     "INSERT INTO adv_memory.items SELECT 'big', 'i'||lpad(g::text,6,'0'), '1' FROM generate_series(1,"

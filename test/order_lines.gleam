@@ -18,9 +18,9 @@ import gleam/string
 /// Lines an order may hold.
 pub const capacity = 3
 
-pub type Lines {
+pub type Lines(mode) {
   Lines(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     /// Set or delete (`None`) lines of an order, creating the order.
     edit: Address(#(String, List(#(String, Option(Int)))), Int, String),
     /// Add one line, keyed by order and line: concurrent adds to one order
@@ -73,7 +73,7 @@ fn save(
   [data.put(order, capacity), ..list.append(data.upsert(lines, set), deleted)]
 }
 
-pub fn new(name: String) -> Result(Lines, context.Problem) {
+pub fn new(name: String) -> Result(Lines(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, orders) =
     storage.records(
@@ -163,7 +163,7 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
 /// The same turns on any store: create lines, then change some, add one,
 /// delete one and leave one untouched, then the refusals no store may
 /// commit. Returns the store after the last committed turn.
-pub fn scenario(s: runtime.Store(m), app: Lines) -> runtime.Store(m) {
+pub fn scenario(s: runtime.Store(m), app: Lines(mode)) -> runtime.Store(m) {
   let assert Ok(#(s, runtime.Accepted(3))) =
     runtime.submit(
       s,

@@ -13,9 +13,9 @@ import gleam/string
 
 pub const muted = "muted"
 
-pub type Alarm {
+pub type Alarm(mode) {
   Alarm(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     /// Arm a ring for the key, due ten ticks after the turn.
     set: Address(String, Nil, String),
     /// Count a ring, or refuse it for a key that starts with `quiet`.
@@ -24,7 +24,7 @@ pub type Alarm {
   )
 }
 
-pub fn new(name: String) -> Result(Alarm, context.Problem) {
+pub fn new(name: String) -> Result(Alarm(mode), context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, armed) = storage.table(ctx, "armed", codec.text, codec.boolean)
   let #(ctx, rings) = storage.table(ctx, "rings", codec.text, codec.integer)

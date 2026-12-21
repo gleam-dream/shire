@@ -55,9 +55,9 @@ pub type Change {
   Escalate
 }
 
-pub type Desk {
+pub type Desk(mode) {
   Desk(
-    definition: context.Definition,
+    definition: context.Definition(mode),
     manage: Address(Command, Reply, Rejection),
     deadline: Address(Deadline, Nil, Rejection),
     case_of: fn(String) -> data.Read(Option(Case)),
@@ -197,7 +197,7 @@ fn valid(ms: Int) -> Bool {
 pub const absent = Case(New, 0, 0)
 
 /// Build the sealed definition. `name` is the context (PostgreSQL schema).
-pub fn app(name: String) -> Result(Desk, String) {
+pub fn app(name: String) -> Result(Desk(mode), String) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, cases) =
     storage.records(ctx, "cases", key_column: "case_id", fields: fields())

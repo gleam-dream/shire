@@ -9,9 +9,9 @@ import folio/storage
 import folio/workflow
 import gleam/option.{None, Some}
 
-pub type Bank {
+pub type Bank(mode) {
   Bank(
-    program: context.Definition,
+    program: context.Definition(mode),
     credit: workflow.Address(#(String, Int), Int, String),
     move: workflow.Address(#(String, #(String, Int)), Int, String),
     assign: workflow.Address(#(String, String), Nil, String),
@@ -20,7 +20,7 @@ pub type Bank {
   )
 }
 
-pub fn bank(name: String) -> Bank {
+pub fn bank(name: String) -> Bank(mode) {
   let ctx = context.new(name)
   let #(ctx, money) = storage.table(ctx, "balances", codec.text, codec.integer)
   let #(ctx, aliases) = storage.references(ctx, "aliases", codec.text, money)
@@ -139,7 +139,7 @@ fn decide(
   }
 }
 
-pub fn scenario(start: runtime.Store(m), app: Bank) -> runtime.Store(m) {
+pub fn scenario(start: runtime.Store(m), app: Bank(m)) -> runtime.Store(m) {
   let alias = #("merchant", "a")
   let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
     runtime.submit(start, "early", app.assign, alias)

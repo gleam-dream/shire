@@ -9,6 +9,9 @@ mkdir -p "$probe/src"
 cp examples/gleam.toml examples/manifest.toml "$probe/"
 sed -i.bak "s@path = \"..\"@path = \"$PWD\"@" "$probe/gleam.toml" "$probe/manifest.toml"
 cd "$probe"
+type_after() {
+  awk "/^$1 type:/{getline; getline; sub(/^ +/, \"\"); print; exit}" error.log
+}
 reject() {
   printf '%s\n' "$2" > src/invalid.gleam
   if gleam check > error.log 2>&1; then
@@ -17,8 +20,8 @@ reject() {
   fi
   grep -Fq "$3" error.log || { cat error.log >&2; exit 1; }
   if [ "$#" -ge 5 ]; then
-    expected=$(awk '/^Expected type:/{getline; getline; sub(/^ +/, ""); print; exit}' error.log)
-    found=$(awk '/^Found type:/{getline; getline; sub(/^ +/, ""); print; exit}' error.log)
+    expected=$(type_after Expected)
+    found=$(type_after Found)
     if [ "$expected" != "$4" ] || [ "$found" != "$5" ]; then
       echo "Rejected $1 for another reason" >&2
       cat error.log >&2
@@ -47,17 +50,20 @@ reject 'a write from a bare key' 'import folio/data
 pub fn bad(){data.put("x",4)}' 'Type mismatch' 'data.Cell(Int)' 'String'
 accept 'write through a cell' 'import folio/data
 pub fn good(cell:data.Cell(Int)){data.put(cell,4)}'
-reject 'SQL passed to the read interpreter' 'import folio/runtime
-pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
+reject 'SQL passed to the read interpreter' 'import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
 reject 'writes in a refusal' 'import folio/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
-reject 'a live database in simulation' 'import folio/runtime
+reject 'a live database in simulation' 'import folio/port
+import folio/runtime
 import folio/simulation
-pub fn bad(s:runtime.Store(runtime.Postgres)){simulation.run(s,[])}' 'Type mismatch'
+pub fn bad(s:runtime.Store(port.Postgres)){simulation.run(s,[])}' 'Type mismatch'
 reject 'an existing transaction as a pool' 'import folio/context
+import folio/port
 import folio/runtime
 import pog
-pub fn bad(d:context.Definition,tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
+pub fn bad(d:context.Definition(port.Postgres),tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
 reject 'a write through a read-only projection' 'import folio/data
 import folio/storage
 pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
@@ -65,11 +71,39 @@ pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
   use value <- data.read(read("x"))
   data.yield(data.put(value,1))
 }' 'Type mismatch'
-reject 'a mapping with the wrong decision state' 'import folio/storage
+# One client, wrong one way at a time: a port has its workflow's command,
+# state, facts and change, and every port of a definition has its backend.
+over_port() {
+  printf '%s\n' "import folio/context
+import folio/port
 import folio/workflow
-pub fn bad(a:workflow.Address(Int,Nil,Nil),m:storage.Mapping(Int,String,Nil,Nil)){
-  workflow.define(a,m,decide:fn(n:Int,_,_,_){workflow.Accept(Nil,n)},evolve:fn(n,_){n},react:fn(_,_,_){[]})
-}' 'Type mismatch'
+import gleam/int
+pub fn client(c:context.Builder(r,port.Postgres),a:workflow.Address(Int,Nil,Nil),p:port.Port($1)){
+  context.workflow(c,workflow.define(a,$2decide:fn(n:Int,_:Bool,_:Int,_){workflow.Accept(Nil,int.to_string(n))},evolve:fn(n,_:String){n},react:fn(_,_,_){[]}))
+}"
+}
+accept 'workflow over its port' "$(over_port 'port.Postgres,Int,Int,Bool,String' 'p,')"
+reject 'a workflow without a port' "$(over_port 'port.Postgres,Int,Int,Bool,String' '')" 'Incorrect arity'
+reject 'a port of another command' "$(over_port 'port.Postgres,String,Int,Bool,String' 'p,')" 'Type mismatch' 'port.Port(port.Postgres, Int, Int, Bool, String)' 'port.Port(port.Postgres, String, Int, Bool, String)'
+reject 'a port of another state' "$(over_port 'port.Postgres,Int,String,Bool,String' 'p,')" 'Type mismatch' 'String' 'Int'
+reject 'a port of other facts' "$(over_port 'port.Postgres,Int,Int,Int,String' 'p,')" 'Type mismatch' 'Int' 'Bool'
+reject 'a port of another change' "$(over_port 'port.Postgres,Int,Int,Bool,Int' 'p,')" 'Type mismatch' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, Int, Nil)' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, String, a)'
+reject 'a memory port in a PostgreSQL definition' "$(over_port 'port.Memory(Int),Int,Int,Bool,String' 'p,')" 'Type mismatch' 'workflow.Workflow(port.Postgres)' 'workflow.Workflow(port.Memory(Int))'
+reject 'a memory definition on PostgreSQL' 'import folio/context
+import folio/port
+import folio/runtime
+pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.open(d,pool)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
+reject 'a PostgreSQL definition in memory' 'import folio/context
+import folio/port
+import folio/runtime
+pub fn bad(d:context.Definition(port.Postgres)){runtime.memory(d,Nil)}' 'Type mismatch' 'context.Definition(port.Memory(Nil))' 'context.Definition(port.Postgres)'
+reject 'a memory store over another value' 'import folio/context
+import folio/port
+import folio/runtime
+pub fn bad(d:context.Definition(port.Memory(Int))){runtime.memory(d,"x")}' 'Type mismatch' 'Int' 'String'
+reject 'a failure made by hand' 'import folio/error
+import folio/port
+pub fn bad(){port.Failure(error.Busy)}' 'Unknown module value'
 reject 'an unfinished workflow address' 'import folio/context
 import folio/workflow
 pub fn bad(a:workflow.Address(Int,Nil,Nil)){
@@ -77,9 +111,10 @@ pub fn bad(a:workflow.Address(Int,Nil,Nil)){
 }' 'Type mismatch'
 reject 'an unsealed context' 'import folio/context
 import folio/runtime
-pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
-reject 'a clock set on a PostgreSQL store' 'import folio/runtime
-pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.at(s,1)}' 'Type mismatch'
+pub fn bad(){runtime.memory(context.new("c"),Nil)}' 'Type mismatch'
+reject 'a clock set on a PostgreSQL store' 'import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres)){runtime.at(s,1)}' 'Type mismatch'
 # A declaration returns the builder beside the table, so its result is not a
 # table until the pair is taken apart. Binding the builder to `_` compiles:
 # folio_test's dropped_declaration_test shows the run-time refusal.
@@ -90,7 +125,7 @@ import folio/storage
 pub fn bad(){
   let t = storage.table(context.new("c"),"t",codec.text,codec.text)
   data.get(t,"x")
-}' 'Type mismatch' 'storage.Table(a, String, b)' '#(context.Builder(context.Rootless), storage.Table(storage.Whole(storage.Keyed), String, String))'
+}' 'Type mismatch' 'storage.Table(a, String, b)' '#(context.Builder(context.Rootless, c), storage.Table(storage.Whole(storage.Keyed), String, String))'
 accept 'declaration taken apart' 'import folio/codec
 import folio/context
 import folio/data
@@ -154,8 +189,9 @@ pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module 
 reject 'an unchecked encoder read from a codec' 'import folio/codec
 pub fn bad(c:codec.Codec(Int)){c.encode(1)}' 'Unknown record field'
 reject 'a receiver answering with an engine fault' 'import folio/error
+import folio/port
 import folio/runtime
 import folio/workflow
-pub fn bad(s:runtime.Store(runtime.Postgres),o:workflow.Outlet(Int)){
+pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
   runtime.connect(s,o,fn(_,_,_){Error(error.SchemaChanged)})
 }' 'Type mismatch'

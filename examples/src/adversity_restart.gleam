@@ -15,6 +15,7 @@ import bank
 import check
 import folio/data
 import folio/error.{type Fault}
+import folio/port
 import folio/runtime
 import folio/workflow
 import gleam/dict
@@ -48,10 +49,10 @@ type Record {
 
 type Apps {
   Apps(
-    bank: bank.Bank,
-    money: runtime.Store(runtime.Postgres),
+    bank: bank.Bank(port.Postgres),
+    money: runtime.Store(port.Postgres),
     start: workflow.Address(String, Nil, String),
-    timers: runtime.Store(runtime.Postgres),
+    timers: runtime.Store(port.Postgres),
     read: fn(String) -> data.Read(option.Option(Int)),
   )
 }

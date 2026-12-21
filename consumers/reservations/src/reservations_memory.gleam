@@ -11,6 +11,7 @@
 
 import folio/codec
 import folio/error
+import folio/port
 import folio/runtime.{type Store}
 import folio/simulation as sim
 import gleam/int
@@ -27,10 +28,10 @@ import reservations/orders.{type Orders}
 import reservations/readback
 
 fn stocked(
-  inv: Inventory,
+  inv: Inventory(port.Memory(Nil)),
   levels: List(#(String, Int)),
-) -> Store(runtime.Memory) {
-  list.fold(levels, runtime.memory(inv.definition), fn(s, level) {
+) -> Store(port.Memory(Nil)) {
+  list.fold(levels, runtime.memory(inv.definition, Nil), fn(s, level) {
     let assert Ok(#(s, runtime.Accepted(_))) =
       runtime.submit(
         s,
@@ -42,7 +43,12 @@ fn stocked(
   })
 }
 
-fn status(store: Store(m), inv: Inventory, sku: String, hold: String) {
+fn status(
+  store: Store(m),
+  inv: Inventory(port.Memory(Nil)),
+  sku: String,
+  hold: String,
+) {
   let assert Some(h) = readback.hold(store, inv, sku, hold)
   h.status
 }
@@ -92,7 +98,7 @@ fn shown(recorded: runtime.Recorded) -> String {
 }
 
 /// Answers, and the outcomes of delivered hold deadlines.
-fn answers(run: sim.Run) -> List(String) {
+fn answers(run: sim.Run(Nil)) -> List(String) {
   list.filter_map(run.trace, fn(frame) {
     case frame.observation {
       sim.Answer(id, recorded) -> Ok(id <> " " <> shown(recorded))
@@ -106,7 +112,7 @@ fn answers(run: sim.Run) -> List(String) {
   })
 }
 
-fn fixed(inv: Inventory) -> Nil {
+fn fixed(inv: Inventory(port.Memory(Nil))) -> Nil {
   let req = fn(id, command) { sim.request(id, inv.hold, command) }
   let stock = fn(id, command) { sim.request(id, inv.stock, command) }
   let confirm1 = req("c1", Confirm("A", "h1"))
@@ -159,7 +165,7 @@ fn fixed(inv: Inventory) -> Nil {
   )
 }
 
-fn requests(inv: Inventory) -> List(sim.Request) {
+fn requests(inv: Inventory(port.Memory(Nil))) -> List(sim.Request(Nil)) {
   let place = fn(h, q, e) {
     sim.request("p-" <> h, inv.hold, Place("A", h, "", q, e))
   }
@@ -184,7 +190,7 @@ fn requests(inv: Inventory) -> List(sim.Request) {
   ]
 }
 
-fn explored(inv: Inventory) -> Nil {
+fn explored(inv: Inventory(port.Memory(Nil))) -> Nil {
   let seeds =
     int.range(from: 0, to: 300, with: [], run: fn(acc, i) { [i, ..acc] })
   let start = stocked(inv, [#("A", 6)])
@@ -218,7 +224,7 @@ fn explored(inv: Inventory) -> Nil {
 
 /// An expiry with a reference publishes to the outlet. In memory the
 /// outlet's ticket can never be delivered and stays ready forever.
-fn stuck_outlet(inv: Inventory) -> Nil {
+fn stuck_outlet(inv: Inventory(port.Memory(Nil))) -> Nil {
   let schedule = [
     sim.Submit(sim.request("p", inv.hold, Place("A", "h", "order-1", 1, 10))),
     sim.Advance(10),
@@ -243,11 +249,11 @@ fn stuck_outlet(inv: Inventory) -> Nil {
 }
 
 type Both {
-  Both(stock: Store(runtime.Memory), book: Store(runtime.Memory))
+  Both(stock: Store(port.Memory(Nil)), book: Store(port.Memory(Nil)))
 }
 
 /// Move a memory store's clock forward.
-fn at(store: Store(runtime.Memory), now: Int) -> Store(runtime.Memory) {
+fn at(store: Store(port.Memory(Nil)), now: Int) -> Store(port.Memory(Nil)) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }
@@ -256,8 +262,8 @@ fn at(store: Store(runtime.Memory), now: Int) -> Store(runtime.Memory) {
 /// and check the reply.
 fn carry(
   both: Both,
-  inv: Inventory,
-  ord: Orders,
+  inv: Inventory(port.Memory(Nil)),
+  ord: Orders(port.Memory(Nil)),
   id: String,
   command: contract.HoldCommand,
   now: Int,
@@ -277,11 +283,14 @@ fn carry(
   Both(stock, book)
 }
 
-fn handoff(inv: Inventory, ord: Orders) -> Nil {
+fn handoff(
+  inv: Inventory(port.Memory(Nil)),
+  ord: Orders(port.Memory(Nil)),
+) -> Nil {
   let both =
     Both(
       stocked(inv, [#("A", 10), #("B", 5), #("C", 1)]),
-      runtime.memory(ord.definition),
+      runtime.memory(ord.definition, Nil),
     )
   // An order whose second SKU is refused releases the first hold.
   let assert Ok(#(book, runtime.Accepted(orders.Pending))) =

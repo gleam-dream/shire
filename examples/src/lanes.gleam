@@ -6,6 +6,7 @@ import check
 import folio/codec
 import folio/context
 import folio/data
+import folio/port
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -33,7 +34,7 @@ fn scalar(pool: pog.Connection, statement: String) -> Int {
   n
 }
 
-fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Nil {
+fn drained(store: runtime.Store(port.Postgres), attempts: Int) -> Nil {
   let assert Ok(runtime.Backlog(pending: pending, ..)) = runtime.backlog(store)
   case pending, attempts {
     0, _ -> Nil
@@ -45,7 +46,7 @@ fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Nil {
   }
 }
 
-fn all_due(store: runtime.Store(runtime.Postgres), count: Int, attempts: Int) {
+fn all_due(store: runtime.Store(port.Postgres), count: Int, attempts: Int) {
   let assert Ok(runtime.Backlog(due: ready, ..)) = runtime.backlog(store)
   case ready >= count, attempts {
     True, _ -> Nil

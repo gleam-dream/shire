@@ -6,6 +6,7 @@ import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/protocol as p
 import folio/internal/sql
+import folio/port.{type Memory, type Postgres}
 import folio/workflow
 import gleam/bool
 import gleam/dict
@@ -24,14 +25,6 @@ import pog
 /// A store, in memory or on PostgreSQL. Both run the same turns.
 pub type Store(mode) =
   engine.Store(mode)
-
-/// A store held in memory, for tests and simulation.
-pub type Memory =
-  engine.Memory
-
-/// A store backed by PostgreSQL.
-pub type Postgres =
-  engine.Postgres
 
 /// What a submitted command, or a delivered one, came to.
 pub type Outcome(answer, refusal) {
@@ -76,16 +69,38 @@ pub fn id(ticket: Ticket) -> String {
   engine.work_id(ticket)
 }
 
-/// A memory store, for tests and simulation. Its clock starts at 0 and
-/// moves only forward, with `at`.
-pub fn memory(definition: context.Definition) -> Store(Memory) {
-  engine.memory(definition)
+/// A memory store, for tests and simulation. `db` is the value its ports
+/// load from and save to; a definition whose workflows are all mapped takes
+/// `Nil`. Its clock starts at 0 and moves only forward, with `at`.
+pub fn memory(
+  definition: context.Definition(Memory(db)),
+  db: db,
+) -> Store(Memory(db)) {
+  engine.memory(definition, db)
+}
+
+/// The application's value, as the store's turns have left it.
+pub fn data(store: Store(Memory(db))) -> db {
+  engine.data(store)
+}
+
+/// The same store, checking its ports: after each `save` the turn loads
+/// again and faults with `Port` unless the state is the evolved one. Wrap
+/// the store in every test that runs a port, on both backends; not in
+/// production, where it doubles the reads. It does not see a fact that
+/// `load` missed or read wrongly, a mistake that `load` and `save` share, a
+/// write to a table `load` does not read, or a race.
+pub fn checked(store: Store(m)) -> Store(m) {
+  engine.check_saves(store)
 }
 
 /// Move a memory store's clock to `now`. An earlier time than its clock is
 /// `Invalid("time")`. A PostgreSQL store has no settable clock: the database
 /// stamps each turn with its own time, in Unix milliseconds.
-pub fn at(store: Store(Memory), now: Int) -> Result(Store(Memory), Fault) {
+pub fn at(
+  store: Store(Memory(db)),
+  now: Int,
+) -> Result(Store(Memory(db)), Fault) {
   engine.set_time(store, now)
 }
 
@@ -121,6 +136,8 @@ fn recorded(saved: p.Saved) -> Recorded {
   Recorded(saved.message.target, outcome)
 }
 
+/// Read a mapped workflow's tables. Temporary, as `folio/data` is: an
+/// application queries its own tables, and `data` returns its memory value.
 pub fn inspect(store: Store(m), read: data.Read(a)) -> Result(a, Fault) {
   engine.inspect(store, read)
 }
@@ -141,9 +158,11 @@ pub fn deliver(
   #(next, recorded(saved))
 }
 
-/// A recorded turn. `command` is the command's encoded text and `trace`
-/// the reads the decision observed. An audit is sensitive application
-/// data, including the originally read values.
+/// A recorded turn. `command` is the command's encoded text. `trace` is the
+/// revision a written port's turn ran at, with the state and facts it loaded
+/// if the port is `recorded`; a mapped turn's holds the reads the decision
+/// observed. An audit is sensitive application data, including the
+/// originally read values.
 pub type Audit {
   Audit(
     recorded: Recorded,
@@ -182,7 +201,12 @@ pub fn audit_delivery(
   option.map(saved, audited)
 }
 
-/// How a recorded turn compares with the current rules. Replay recomputes
+/// How a recorded turn compares with the current rules. For a port that is
+/// `recorded`, replay recomputes the decision from the recorded command,
+/// time, state and facts, and compares its reply, its evolved state and its
+/// effects with the record.
+///
+/// For a mapped workflow, replay recomputes
 /// the decision from the recorded command, time and reads, compares its
 /// reply and its proposed writes and effects with the record, and only then
 /// lets the current invariants answer from the recorded post-write
@@ -199,7 +223,11 @@ pub type Replay {
   /// the recorded refusal: replay checks no foreign key against the current
   /// schema.
   ReferenceViolated(table: String)
-  /// The turn was refused by a broken reference or a breached invariant,
+  /// The turn's port was not `recorded`, or it ran at another revision or
+  /// with other state and facts formats, where other rules may rightly
+  /// decide differently, or before its workflow had a port.
+  ///
+  /// Or the turn was refused by a broken reference or a breached invariant,
   /// and its record does not keep the refused proposal in a version this
   /// release compares, as records written before it was kept do not. The
   /// current decision cannot be compared with it. Such a record still
@@ -235,7 +263,7 @@ pub fn replay_delivery(
 /// Run during deployment under the schema owner. Applies compatible
 /// additions under the context migration lock, including engine upgrades.
 pub fn migrate(
-  definition: context.Definition,
+  definition: context.Definition(mode),
   pool: process.Name(pog.Message),
 ) -> Result(Nil, Fault) {
   engine.migrate(definition, pool)
@@ -243,7 +271,7 @@ pub fn migrate(
 
 /// Check contracts and live schema, then open without DDL privileges.
 pub fn open(
-  definition: context.Definition,
+  definition: context.Definition(Postgres),
   pool: process.Name(pog.Message),
 ) -> Result(Store(Postgres), Fault) {
   engine.open(definition, pool)
@@ -609,6 +637,7 @@ fn handling(fault: Fault) -> Handling {
       Count("rejected " <> string.slice(reason, 0, 200))
     error.Corrupt(_) -> Count("corrupt")
     error.CallbackFailed -> Count("callback")
+    error.Port(reason) -> Count("port " <> string.slice(reason, 0, 200))
     error.MissingRow(_) -> Count("guard")
     error.Mismatch(_) -> Count("contract")
     error.Unbound(_)

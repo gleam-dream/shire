@@ -24,9 +24,9 @@ import gleam/string
 import installed
 import pog
 
-type Lease {
+type Lease(mode) {
   Lease(
-    program: context.Definition,
+    program: context.Definition(mode),
     lease: workflow.Address(#(String, Int), String, Nil),
     fire: workflow.Address(#(String, Int), Int, Nil),
     history: storage.Table(storage.Whole(storage.Keyed), String, String),
@@ -34,7 +34,7 @@ type Lease {
   )
 }
 
-fn app(name: String) -> Lease {
+fn app(name: String) -> Lease(mode) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, history) = storage.table(ctx, "lease", codec.text, codec.text)
   let #(ctx, fired) =
@@ -119,13 +119,13 @@ fn ticket(store: runtime.Store(m), id: String) -> runtime.Ticket {
   }
 }
 
-fn fired(store, app: Lease, key: String) -> List(#(Int, Int)) {
+fn fired(store, app: Lease(mode), key: String) -> List(#(Int, Int)) {
   let assert Ok(rows) =
     runtime.inspect(store, data.all(data.within(app.fired, key)))
   rows
 }
 
-fn lease(store, app: Lease, id: String, key: String, version: Int) {
+fn lease(store, app: Lease(mode), id: String, key: String, version: Int) {
   let assert Ok(#(_, runtime.Accepted(history))) =
     s.settle(
       fn() { runtime.submit(store, id, app.lease, #(key, version)) },

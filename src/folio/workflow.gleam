@@ -5,16 +5,16 @@
 import folio/codec.{type Codec}
 import folio/context.{type Builder, type Root}
 import folio/internal/engine
-import folio/storage
+import folio/port.{type Port}
 
 /// Where a command is sent: a workflow's name, how a command finds its
 /// instance, and the codecs of its command, answer and refusal.
 pub type Address(c, a, r) =
   engine.Endpoint(c, a, r)
 
-/// An address bound to its storage and rules, ready to register.
-pub type Workflow =
-  engine.Member
+/// An address bound to its port and rules, ready to register.
+pub type Workflow(mode) =
+  engine.Member(mode)
 
 /// Work a decision asks for once it commits: a command sent now or at a
 /// deadline, a deadline cancelled, or an intent published to an outlet.
@@ -36,58 +36,58 @@ pub type Decision(answer, change, refusal) {
 /// An address whose instance is the context's root: `key` finds the root
 /// of a command.
 pub fn at(
-  builder: Builder(Root(k)),
+  builder: Builder(Root(k), mode),
   name: String,
   key key: fn(c) -> k,
   command command: Codec(c),
   answer answer: Codec(a),
   refusal refusal: Codec(r),
-) -> #(Builder(Root(k)), Address(c, a, r)) {
+) -> #(Builder(Root(k), mode), Address(c, a, r)) {
   engine.at(builder, name, key, command, answer, refusal)
 }
 
 /// An address whose instance is a part under a root: `key` finds the root
 /// and the part of a command.
 pub fn under(
-  builder: Builder(Root(k)),
+  builder: Builder(Root(k), mode),
   name: String,
   part part: Codec(i),
   key key: fn(c) -> #(k, i),
   command command: Codec(c),
   answer answer: Codec(a),
   refusal refusal: Codec(r),
-) -> #(Builder(Root(k)), Address(c, a, r)) {
+) -> #(Builder(Root(k), mode), Address(c, a, r)) {
   engine.under(builder, name, part, key, command, answer, refusal)
 }
 
 /// An address whose instances stand apart from any root: `key` finds the
 /// instance of a command.
 pub fn apart(
-  builder: Builder(root),
+  builder: Builder(root, mode),
   name: String,
   identity identity: Codec(k),
   key key: fn(c) -> k,
   command command: Codec(c),
   answer answer: Codec(a),
   refusal refusal: Codec(r),
-) -> #(Builder(root), Address(c, a, r)) {
+) -> #(Builder(root, mode), Address(c, a, r)) {
   engine.apart(builder, name, identity, key, command, answer, refusal)
 }
 
-/// Bind an address to its storage and its pure rules. `decide` sees the
-/// state and facts the storage mapping loads, the command and the turn's
-/// time; `evolve` folds an accepted or owed change into the state; `react`
-/// lists the effects of the evolved state.
+/// Bind an address to its port and its pure rules. `decide` sees the state
+/// and facts the port loads, the command and the turn's time; `evolve` folds
+/// an accepted or owed change into the state; `react` lists the effects of
+/// the evolved state.
 pub fn define(
   address: Address(c, a, r),
-  storage: storage.Mapping(c, s, f, d),
+  port: Port(mode, c, s, f, d),
   decide decide: fn(s, f, c, Int) -> Decision(a, d, r),
   evolve evolve: fn(s, d) -> s,
   react react: fn(s, d, Int) -> List(Effect),
-) -> Workflow {
+) -> Workflow(mode) {
   engine.define(
     address,
-    storage,
+    port,
     fn(s, f, c, now) {
       case decide(s, f, c, now) {
         Accept(answer, change) -> engine.Chose(answer, change)
@@ -122,10 +122,10 @@ pub fn disarm(slot: String) -> Effect {
 /// Declares a typed destination outside this context, and registers it.
 /// Connect an idempotent receiver at runtime with `runtime.connect`.
 pub fn outlet(
-  builder: Builder(r),
+  builder: Builder(r, mode),
   name: String,
   command: Codec(c),
-) -> #(Builder(r), Outlet(c)) {
+) -> #(Builder(r, mode), Outlet(c)) {
   engine.outlet(builder, name, command)
 }
 
