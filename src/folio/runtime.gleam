@@ -244,8 +244,11 @@ pub fn supervised(
   observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
   supervision.worker(fn() {
-    case poll_ms >= 1 && poll_ms <= 60_000 {
-      False -> Error(actor.InitFailed("poll_ms must be between 1 and 60000"))
+    case folio.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
+      False ->
+        Error(actor.InitFailed(
+          "connect all outlets and set poll_ms between 1 and 60000",
+        ))
       True ->
         start_worker(fn(cursor) {
           case step(store, cursor, poll_ms, observe) {
@@ -271,6 +274,15 @@ pub fn start(
   store: Store(folio.Postgres),
   poll_ms: Int,
 ) -> actor.StartResult(Runner) {
+  use _ <- result.try(
+    case folio.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
+      True -> Ok(Nil)
+      False ->
+        Error(actor.InitFailed(
+          "connect all outlets and set poll_ms between 1 and 60000",
+        ))
+    },
+  )
   use started <- result.map(
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(supervised(store, poll_ms, fn(_) { Nil }))
@@ -284,4 +296,15 @@ fn stop_supervisor(pid: process.Pid) -> Result(Nil, Fault)
 
 pub fn stop(started: actor.Started(Runner)) -> Result(Nil, Fault) {
   stop_supervisor(started.data.supervisor)
+}
+
+/// The callback runs outside the database transaction. It must deduplicate
+/// by the supplied stable ID. Return Ok only after durable acknowledgement.
+/// A crash between acknowledgement and local commit can cause another call.
+pub fn connect(
+  store: Store(folio.Postgres),
+  outlet: folio.Outlet(c),
+  sink: fn(String, c, Int) -> Result(Nil, Fault),
+) -> Result(Store(folio.Postgres), Fault) {
+  folio.connect(store, outlet, sink)
 }

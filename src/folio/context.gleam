@@ -43,3 +43,7 @@ pub fn workflow(builder: Builder(r), workflow: folio.Member) -> Builder(r) {
 pub fn build(builder: Builder(r)) -> Result(Definition, folio.Problem) {
   folio.build(builder.scope, builder.tables, list.reverse(builder.workflows))
 }
+
+pub fn outlet(builder: Builder(r), destination: folio.Outlet(c)) -> Builder(r) {
+  workflow(builder, folio.route(destination))
+}

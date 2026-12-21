@@ -96,7 +96,13 @@ pub fn evaluate(
 }
 
 type Identity {
-  Identity(space: data.Space, name: String, token: Reference, shape: String)
+  Identity(
+    space: data.Space,
+    name: String,
+    token: Reference,
+    shape: String,
+    external: Bool,
+  )
 }
 
 pub opaque type Endpoint(c, a, r) {
@@ -124,7 +130,7 @@ fn endpoint(
       codec.pack(command.format, codec.pack(answer.format, reason.format)),
     )
   Endpoint(
-    Identity(ctx.space, name, reference.new(), signature),
+    Identity(ctx.space, name, reference.new(), signature, False),
     command,
     answer,
     reason,
@@ -575,7 +581,7 @@ pub fn postgres(
 ) -> Result(Store(Postgres), Fault) {
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.install(pool, program.schema))
-  Store(program, Pool(pool), reference.new(), dict.new())
+  Store(program, Pool(pool), reference.new(), dict.new(), dict.new())
 }
 
 pub opaque type Store(mode) {
@@ -583,12 +589,13 @@ pub opaque type Store(mode) {
     program: Program,
     db: Database,
     lineage: Reference,
+    sinks: dict.Dict(String, Sink),
     checks: dict.Dict(String, fn() -> Result(Bool, Fault)),
   )
 }
 
 pub fn memory(program: Program) -> Store(Memory) {
-  Store(program, Snapshot(mem.empty()), reference.new(), dict.new())
+  Store(program, Snapshot(mem.empty()), reference.new(), dict.new(), dict.new())
 }
 
 pub opaque type Ticket {
@@ -842,6 +849,11 @@ pub fn deliver(
     _, True -> Error(error.TooEarly)
     True, False -> {
       use m <- result.try(resolve(store.program, work.message.target))
+      use _ <- result.try(case m.id.external, p.time_ok(now) {
+        _, False -> Error(error.Invalid("time"))
+        False, _ -> Ok(Nil)
+        True, _ -> forward(store, work, now)
+      })
       use #(next, _) <- result.map(execute(
         store,
         m,
@@ -986,7 +998,7 @@ pub fn open(
 ) -> Result(Store(Postgres), Fault) {
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(pool, program.schema))
-  Store(program, Pool(pool), reference.new(), dict.new())
+  Store(program, Pool(pool), reference.new(), dict.new(), dict.new())
 }
 
 @internal
@@ -997,5 +1009,95 @@ pub fn database(
   case store.db {
     Pool(pool) -> sql.serial(pool, store.program.schema, run)
     Snapshot(_) -> Error(error.Mismatch("postgres"))
+  }
+}
+
+pub opaque type Outlet(c) {
+  Outlet(ep: Endpoint(c, Nil, Nil))
+}
+
+type Sink =
+  fn(String, String, Int) -> Result(Nil, Fault)
+
+@internal
+pub fn outlet(ctx: Context(r), name: String, command: Codec(c)) -> Outlet(c) {
+  let ep =
+    endpoint(
+      ctx,
+      name,
+      "outlet",
+      fn(_) { Ok("") },
+      command,
+      codec.unit,
+      codec.unit,
+    )
+  Outlet(Endpoint(..ep, id: Identity(..ep.id, external: True)))
+}
+
+@internal
+pub fn publish(outlet: Outlet(c), command: c) -> Effect {
+  send(outlet.ep, command)
+}
+
+@internal
+pub fn route(outlet: Outlet(c)) -> Member {
+  let ep = outlet.ep
+  Member(ep.id, owner(ep, _), fn(_, _, _) {
+    Ok(#(p.Batch(p.Yes(""), [], [], []), Relational))
+  })
+}
+
+@internal
+pub fn connect(
+  store: Store(Postgres),
+  outlet: Outlet(c),
+  sink: fn(String, c, Int) -> Result(Nil, Fault),
+) -> Result(Store(Postgres), Fault) {
+  let ep = outlet.ep
+  use member <- result.try(resolve(store.program, ep.id.name))
+  case member.id == ep.id && !dict.has_key(store.sinks, ep.id.name) {
+    False -> Error(error.Mismatch(ep.id.name))
+    True -> {
+      let forward = fn(id, body, time) {
+        use command <- result.try(decode(ep.command, body))
+        sink(id, command, time)
+      }
+      Ok(Store(..store, sinks: dict.insert(store.sinks, ep.id.name, forward)))
+    }
+  }
+}
+
+@internal
+pub fn connected(store: Store(Postgres)) -> Bool {
+  list.all(store.program.members, fn(m) {
+    !m.id.external || dict.has_key(store.sinks, m.id.name)
+  })
+}
+
+fn forward(store: Store(mode), work: p.Work, now: Int) -> Result(Nil, Fault) {
+  let name = work.message.target
+  case store.db, dict.get(store.sinks, name) {
+    Pool(pool), Ok(send) -> {
+      let schema = store.program.schema
+      use pending <- result.try(
+        sql.serial(pool, schema, pg.eligible(_, work, now)),
+      )
+      case pending {
+        True ->
+          send(
+            "folio:" <> schema.name <> ":" <> work.id,
+            work.message.body,
+            now,
+          )
+        False -> {
+          use record <- result.try(find_record(store, work.id))
+          case record {
+            Some(r) if r.message == work.message -> Ok(Nil)
+            _ -> Error(error.Obsolete)
+          }
+        }
+      }
+    }
+    _, _ -> Error(error.Unbound(name))
   }
 }

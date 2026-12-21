@@ -3,6 +3,7 @@
 
 pub type Fault {
   Busy
+  Unbound(name: String)
   CallbackFailed
   Uncertain
   Storage(String)

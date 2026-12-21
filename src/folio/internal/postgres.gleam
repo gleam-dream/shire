@@ -286,3 +286,15 @@ pub fn transact(
     }
   }
 }
+
+/// Confirm the delivery is still pending before calling an external sink.
+/// This read commits before any I/O. It is not an exclusive lease.
+pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {
+  use rows <- result.map(query(
+    tx,
+    "SELECT id FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5 AND NOT paused AND available <= $6",
+    list.append(params(work), [pog.int(now)]),
+    d.at([0], d.string),
+  ))
+  rows != []
+}

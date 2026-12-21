@@ -73,3 +73,18 @@ pub fn arm(
 pub fn disarm(slot: String) -> folio.Effect {
   folio.disarm(slot)
 }
+
+/// Declares a typed destination outside this context. Register the outlet
+/// on the context and connect an idempotent receiver at runtime.
+pub fn outlet(
+  ctx: Builder(r),
+  name: String,
+  command: Codec(c),
+) -> folio.Outlet(c) {
+  folio.outlet(context.scope(ctx), name, command)
+}
+
+/// Record an intent atomically. Only the runtime invokes the receiver.
+pub fn publish(outlet: folio.Outlet(c), command: c) -> folio.Effect {
+  folio.publish(outlet, command)
+}
