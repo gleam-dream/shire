@@ -133,3 +133,94 @@ pub fn check(condition: Bool, what: String) -> Nil {
 pub fn range(first: Int, last: Int) -> List(Int) {
   repeat(last - first + 1, fn(i) { first + i })
 }
+
+/// Like `pairs`, but retries for up to `timeout_ms` while the pool recovers
+/// stale connections, for example right after a database restart.
+pub fn pairs_eventually(
+  pool: pog.Connection,
+  statement: String,
+  timeout_ms: Int,
+) -> List(#(String, String)) {
+  let row = {
+    use a <- decode.field(0, decode.string)
+    use b <- decode.field(1, decode.string)
+    decode.success(#(a, b))
+  }
+  eventually(
+    fn() { pog.query(statement) |> pog.returning(row) |> pog.execute(pool) },
+    millis() + timeout_ms,
+  )
+}
+
+pub fn scalar_eventually(
+  pool: pog.Connection,
+  statement: String,
+  timeout_ms: Int,
+) -> Int {
+  let assert [n] =
+    eventually(
+      fn() {
+        pog.query(statement)
+        |> pog.returning(decode.at([0], decode.int))
+        |> pog.execute(pool)
+      },
+      millis() + timeout_ms,
+    )
+  n
+}
+
+fn eventually(
+  run: fn() -> Result(pog.Returned(a), pog.QueryError),
+  deadline: Int,
+) -> List(a) {
+  case run() {
+    Ok(pog.Returned(rows: rows, ..)) -> rows
+    Error(e) ->
+      case millis() > deadline {
+        True -> panic as { "query kept failing: " <> string.inspect(e) }
+        False -> {
+          process.sleep(50)
+          eventually(run, deadline)
+        }
+      }
+  }
+}
+
+/// Redeliver on transient faults until a deadline, for outages that last
+/// longer than a burst of conflicts, such as a database restart.
+pub fn settle_for(
+  work: fn() -> Result(a, error.Fault),
+  timeout_ms: Int,
+) -> Result(a, error.Fault) {
+  settle_until(work, millis() + timeout_ms)
+}
+
+fn settle_until(
+  work: fn() -> Result(a, error.Fault),
+  deadline: Int,
+) -> Result(a, error.Fault) {
+  case work() {
+    Error(fault) ->
+      case transient(fault) && millis() < deadline {
+        True -> {
+          process.sleep(25)
+          settle_until(work, deadline)
+        }
+        False -> Error(fault)
+      }
+    ok -> ok
+  }
+}
+
+pub fn sql_eventually(
+  pool: pog.Connection,
+  statement: String,
+  timeout_ms: Int,
+) {
+  let _ =
+    eventually(
+      fn() { pog.query(statement) |> pog.execute(pool) },
+      millis() + timeout_ms,
+    )
+  Nil
+}
