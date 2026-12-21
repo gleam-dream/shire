@@ -44,7 +44,8 @@ Status after review in production (2026-12-21):
 | 2 | Fixed: `storage.children` and `storage.grouped`; the ledger no longer reaches `context.scope`. |
 | 5 | Partly: `codec.enum` and `columns.enum` state each payload-free variant once; tagged variants with payloads remain hand-written. |
 | 11 | Fixed: `folio.build` reports `InvalidParent(<table>)`. Grandchild tables remain unsupported. |
-| 1, 3, 4, 6, 7, 8, 9, 10, 12 | Open; design work tracked in the production work log. |
+| 1 | Fixed: `context.invariant` declares `credit_limit` once, guarded by `storage.by_key(accounts)` and `storage.by_group(invoices)`. A deliberately forgetful `reopen` workflow is refused with `InvariantViolation("credit_limit")` serially and under concurrency; without the invariant it breaks the limit. |
+| 3, 4, 6, 7, 8, 9, 10, 12 | Open; design work tracked in the production work log. |
 
 ### 1. Unsafe: the cross-row invariant lives in each writer's loader, not in the context
 
@@ -57,8 +58,19 @@ compiles, passes every serial test, and breaks the limit both serially and
 under concurrency. Nothing ties a table's invariant to the turns that write
 that table.
 
-Proposal: a context-level invariant the runtime evaluates, inside the same
-transaction, after any turn whose writes touch the tables it reads:
+**Status: fixed** (P1). `src/ledger.gleam` declares the limit once with
+`context.invariant`. The runtime reads `standing` for every account a turn
+wrote, on that turn's post-write state inside its transaction, and a
+failure is the durable outcome `InvariantViolation("credit_limit")`.
+`credit` and `invoice` still read `standing` in their loaders, now only to
+answer with a typed `OverLimit` or the headroom. The negative control,
+`reopen`, reads only its own invoice: `ledger_memory` and `ledger_postgres`
+show it breaking the limit without the invariant (`ledger.without_invariant`)
+and refused with it, serially and racing eight issuers. Remaining risk: a
+table left out of `guards` is unchecked, now in one declaration.
+
+Proposal as filed: a context-level invariant the runtime evaluates, inside
+the same transaction, after any turn whose writes touch the tables it reads:
 
 ```gleam
 context.invariant(

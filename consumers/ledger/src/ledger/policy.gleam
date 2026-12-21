@@ -42,6 +42,8 @@ pub type Refusal {
   Settled
   /// A collection step that no longer matches the invoice's stage.
   OutOfStep
+  /// Only a cancelled invoice can be reopened.
+  NotCancelled
 }
 
 /// What is still owed on one invoice.

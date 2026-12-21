@@ -15,7 +15,9 @@ import gleam/string
 import ledger.{type Ledger}
 import ledger/policy.{type Refusal, OverLimit}
 import ledger/scenario
-import ledger/wire.{Cancel, Issue, IssuedWithin, OpenAccount, Pay, SetLimit}
+import ledger/wire.{
+  Cancel, Issue, IssuedWithin, OpenAccount, Pay, Released, Reopen, SetLimit,
+}
 import pog
 
 @external(erlang, "ledger_ffi", "socket")
@@ -441,6 +443,189 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   )
 }
 
+/// The negative control on PostgreSQL. Serially, a forgetful reopen at the
+/// limit must be refused. Then the account has limit 1000, 800 open and
+/// four cancelled invoices of 100, and four forgetful reopens race
+/// eight issues of 100: only 200 of headroom exists. With the invariant
+/// exactly two turns commit and the total ends at the limit; every reopen
+/// that does not fit is an InvariantViolation, every issue that does not
+/// fit a typed OverLimit. Without it the reopens never check and all
+/// commit, so the same race ends over the limit.
+fn forgetful(
+  store: runtime.Store(folio.Postgres),
+  app: Ledger,
+  tag: String,
+) -> #(#(Int, Int), Int, Int, Int, Int) {
+  let account = "fg-" <> tag
+  let assert Ok(#(_, folio.Accepted(1000))) =
+    runtime.submit(
+      store,
+      account <> "-open",
+      0,
+      app.credit,
+      OpenAccount(account, 1000),
+    )
+  let seed = fn(id: String, cancel: Bool) {
+    let assert Ok(#(_, folio.Accepted(IssuedWithin(_)))) =
+      runtime.submit(
+        store,
+        account <> "-" <> id,
+        1,
+        app.invoice,
+        Issue(account, id, 100, 1_000_000),
+      )
+    case cancel {
+      False -> Nil
+      True -> {
+        let assert Ok(#(_, folio.Accepted(Released(100)))) =
+          runtime.submit(
+            store,
+            account <> "-cancel-" <> id,
+            1,
+            app.invoice,
+            Cancel(account, id),
+          )
+        Nil
+      }
+    }
+  }
+  list.each(["c1", "c2", "c3", "c4", "c5"], seed(_, True))
+  list.each(["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"], seed(_, False))
+  // Serially first: at the limit, a reopen would cross it.
+  let assert Ok(#(_, folio.Accepted(IssuedWithin(0)))) =
+    runtime.submit(
+      store,
+      account <> "-fill",
+      2,
+      app.invoice,
+      Issue(account, "fill", 200, 1_000_000),
+    )
+  let serial =
+    outcome(runtime.submit(
+      store,
+      account <> "-serial",
+      3,
+      app.reopen,
+      Reopen(account, "c5"),
+    ))
+  let serial_open = scenario.open_total(store, app, account)
+  let serial_breach = case serial {
+    Ok(folio.InvariantViolation("credit_limit")) -> 1
+    Ok(folio.Accepted(100)) -> 0
+    other -> panic as string.inspect(other)
+  }
+  let assert Ok(#(_, folio.Accepted(Released(200)))) =
+    runtime.submit(
+      store,
+      account <> "-unfill",
+      4,
+      app.invoice,
+      Cancel(account, "fill"),
+    )
+  let reopen = fn(id: String) {
+    fn() {
+      redeliver(
+        fn() {
+          runtime.submit(
+            store,
+            account <> "-reopen-" <> id,
+            5,
+            app.reopen,
+            Reopen(account, id),
+          )
+        },
+        0,
+      ).0
+      |> outcome
+      |> settle("reopen")
+    }
+  }
+  let issue = fn(i: Int) {
+    fn() {
+      let id = "n" <> int.to_string(i)
+      redeliver(
+        fn() {
+          runtime.submit(
+            store,
+            account <> "-issue-" <> id,
+            5,
+            app.invoice,
+            Issue(account, id, 100, 1_000_000),
+          )
+        },
+        0,
+      ).0
+      |> outcome
+      |> settle("issue")
+    }
+  }
+  let jobs =
+    list.interleave([
+      list.map(["c1", "c2", "c3", "c4"], reopen),
+      int.range(from: 0, to: 8, with: [], run: fn(acc, i) { [issue(i), ..acc] }),
+    ])
+  let results = concurrently(jobs)
+  let accepted = list.count(results, string.ends_with(_, " accepted"))
+  let violations = list.count(results, fn(r) { r == "reopen violation" })
+  let over = list.count(results, fn(r) { r == "issue over_limit" })
+  let assert True = accepted + violations + over == 12
+    as string.inspect(results)
+  let open = scenario.open_total(store, app, account)
+  #(#(serial_breach, serial_open), accepted, violations, over, open)
+}
+
+/// Name what a racing reopen or issue was answered; anything else fails.
+fn settle(
+  result: Result(folio.Outcome(a, Refusal), error.Fault),
+  kind: String,
+) -> String {
+  case result {
+    Ok(folio.Accepted(_)) -> kind <> " accepted"
+    Ok(folio.InvariantViolation("credit_limit")) -> kind <> " violation"
+    Ok(folio.Refused(OverLimit(_, 1000))) -> kind <> " over_limit"
+    other -> panic as { kind <> ": " <> string.inspect(other) }
+  }
+}
+
+fn negative_control(
+  store: runtime.Store(folio.Postgres),
+  app: Ledger,
+  plain: runtime.Store(folio.Postgres),
+  control: Ledger,
+) -> Nil {
+  let #(serial, accepted, violations, over, open) =
+    forgetful(store, app, "guarded")
+  let assert True = serial == #(1, 1000) && accepted == 2 && open == 1000
+    as string.inspect(#(serial, accepted, violations, over, open))
+  // Nothing else may refuse a reopen: each one that lost is a violation.
+  let assert True = violations + over == 10
+  let assert #(1000, 1000) = scenario.within_limit(store, app, "fg-guarded")
+  io.println(
+    "postgres: invariant: serial forgetful reopen -> InvariantViolation(credit_limit); 4 reopens racing 8 issues on 200 headroom -> accepted="
+    <> int.to_string(accepted)
+    <> " invariant_violation="
+    <> int.to_string(violations)
+    <> " over_limit="
+    <> int.to_string(over)
+    <> " open_total="
+    <> int.to_string(open)
+    <> " limit=1000",
+  )
+  let #(serial, accepted, violations, over, open) =
+    forgetful(plain, control, "control")
+  let assert True = serial == #(0, 1100) && violations == 0 && open > 1000
+    as string.inspect(#(serial, accepted, violations, over, open))
+  io.println(
+    "postgres: control without the invariant: serial forgetful reopen accepted (open_total=1100 limit=1000); same race -> accepted="
+    <> int.to_string(accepted)
+    <> " over_limit="
+    <> int.to_string(over)
+    <> " open_total="
+    <> int.to_string(open)
+    <> " limit=1000",
+  )
+}
+
 pub fn main() -> Nil {
   let pool = connect()
   let assert Ok(app) = ledger.new("ledger")
@@ -460,5 +645,9 @@ pub fn main() -> Nil {
   hot_account(reopened, again)
   mixed_account(reopened, again)
   duplicates(reopened, again)
+  let assert Ok(control) = ledger.without_invariant("ledger_control")
+  let assert Ok(Nil) = runtime.migrate(control.definition, pool)
+  let assert Ok(plain) = runtime.open(control.definition, pool)
+  negative_control(reopened, again, plain, control)
   io.println("postgres: all checks passed")
 }

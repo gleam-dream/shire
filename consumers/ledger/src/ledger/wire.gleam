@@ -8,8 +8,8 @@ import gleam/result
 import ledger/policy.{
   type Account, type Invoice, type Refusal, type Stage, Account, AccountExists,
   Cancelled, Current, DuplicatePayment, InvalidAmount, InvalidLimit, Invoice,
-  InvoiceExists, NotOpen, Open, OutOfStep, OverLimit, Overdue, Paid,
-  PartiallyPaid, Reminded, Settled, UnknownAccount, UnknownInvoice,
+  InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep, OverLimit, Overdue,
+  Paid, PartiallyPaid, Reminded, Settled, UnknownAccount, UnknownInvoice,
 }
 
 pub type CreditCommand {
@@ -27,6 +27,11 @@ pub type InvoiceAnswer {
   IssuedWithin(headroom: Int)
   /// The amount a cancellation released from the open total.
   Released(amount: Int)
+}
+
+/// Reopen a cancelled invoice: the negative control's command.
+pub type Reopen {
+  Reopen(account: String, invoice: String)
 }
 
 pub type Pay {
@@ -124,6 +129,15 @@ pub fn invoice_answer() -> Codec(InvoiceAnswer) {
   )
 }
 
+pub fn reopen() -> Codec(Reopen) {
+  via(
+    codec.pair(codec.text, codec.text),
+    "ledger.reopen.v1",
+    fn(r: Reopen) { #(r.account, r.invoice) },
+    fn(t) { Ok(Reopen(t.0, t.1)) },
+  )
+}
+
 pub fn pay() -> Codec(Pay) {
   via(
     codec.pair(
@@ -213,6 +227,7 @@ pub fn refusal() -> Codec(Refusal) {
         DuplicatePayment -> #("duplicate_payment", #(0, 0))
         Settled -> #("settled", #(0, 0))
         OutOfStep -> #("out_of_step", #(0, 0))
+        NotCancelled -> #("not_cancelled", #(0, 0))
       }
     },
     fn(p) {
@@ -229,6 +244,7 @@ pub fn refusal() -> Codec(Refusal) {
         #("duplicate_payment", #(0, 0)) -> Ok(DuplicatePayment)
         #("settled", #(0, 0)) -> Ok(Settled)
         #("out_of_step", #(0, 0)) -> Ok(OutOfStep)
+        #("not_cancelled", #(0, 0)) -> Ok(NotCancelled)
         _ -> Error(Nil)
       }
     },

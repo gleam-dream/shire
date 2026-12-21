@@ -8,10 +8,16 @@
 //// - `payment` records payments (payments rows), settles invoices and turns
 ////   over-payment into account credit (invoices and accounts rows);
 //// - `collection` is the deadline target: reminder, then overdue
-////   (invoices rows).
+////   (invoices rows);
+//// - `reopen` reopens a cancelled invoice (invoices rows). It deliberately
+////   reads only its own invoice: the negative control for the invariant.
 ////
-//// The shared rule, `policy.admit`, is applied by `credit` and `invoice`
-//// over one shared read, `standing`, of the account and all its invoices.
+//// The shared rule, `policy.admit`, is declared once as the context
+//// invariant `credit_limit` over one read, `standing`, of the account and
+//// all its invoices. The runtime checks it after any turn that writes an
+//// account or one of its invoices, whatever the workflow. `credit` and
+//// `invoice` still read `standing` themselves, but only to answer with a
+//// typed `OverLimit` refusal or the remaining headroom.
 
 import folio
 import folio/codec
@@ -22,16 +28,18 @@ import folio/storage
 import folio/workflow.{type Address}
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import ledger/policy.{
   type Account, type Invoice, type Refusal, type Stage, Account, Cancelled,
-  Current, InvalidAmount, InvalidLimit, Invoice, InvoiceExists, NotOpen, Open,
-  OutOfStep, Overdue, Paid, PartiallyPaid, Reminded, Settled, UnknownAccount,
-  UnknownInvoice,
+  Current, InvalidAmount, InvalidLimit, Invoice, InvoiceExists, NotCancelled,
+  NotOpen, Open, OutOfStep, Overdue, Paid, PartiallyPaid, Reminded, Settled,
+  UnknownAccount, UnknownInvoice,
 }
 import ledger/wire.{
   type Collect, type CreditCommand, type InvoiceAnswer, type InvoiceCommand,
-  type Pay, type Payment, type Receipt, Cancel, Collect, Issue, IssuedWithin,
-  MarkOverdue, OpenAccount, Payment, Receipt, Released, Remind, SetLimit,
+  type Pay, type Payment, type Receipt, type Reopen, Cancel, Collect, Issue,
+  IssuedWithin, MarkOverdue, OpenAccount, Payment, Receipt, Released, Remind,
+  SetLimit,
 }
 
 /// Ticks between the reminder and the overdue escalation.
@@ -48,6 +56,7 @@ pub type Ledger {
     invoice: Address(InvoiceCommand, InvoiceAnswer, Refusal),
     payment: Address(Pay, Receipt, Refusal),
     collection: Address(Collect, Stage, Refusal),
+    reopen: Address(Reopen, Int, Refusal),
     account: fn(String) -> data.Read(Option(Account)),
     invoices: fn(String) -> data.Read(List(#(String, Invoice))),
     payments: fn(String) -> data.Read(List(#(String, Payment))),
@@ -78,6 +87,9 @@ pub type Escalation {
   Escalation(account: String, invoice: String, value: Invoice)
 }
 
+/// The name a breach of the credit limit is recorded under.
+pub const credit_limit = "credit_limit"
+
 /// The one read behind the shared rule: the account cell and the open
 /// total over every invoice of the account, observed as a predicate.
 fn standing(
@@ -93,7 +105,18 @@ fn standing(
   data.yield(#(cell, policy.open_total(list.map(rows, fn(row) { row.1 }))))
 }
 
+/// The ledger, with the credit limit declared as a context invariant.
 pub fn new(name: String) -> Result(Ledger, folio.Problem) {
+  assemble(name, True)
+}
+
+/// The same workflows without the invariant: the negative control, where
+/// only the workflows that remember to read `standing` keep the limit.
+pub fn without_invariant(name: String) -> Result(Ledger, folio.Problem) {
+  assemble(name, False)
+}
+
+fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
   let ctx = context.rooted(name, codec.text)
   let accounts =
     storage.records(ctx, "accounts", "account_id", wire.account_fields())
@@ -154,6 +177,17 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
       fn(c: Collect) { #(c.account, c.invoice) },
       wire.collect(),
       wire.stage(),
+      reason,
+    )
+
+  let reopen =
+    workflow.under(
+      ctx,
+      "reopen",
+      codec.text,
+      fn(c: Reopen) { #(c.account, c.invoice) },
+      wire.reopen(),
+      codec.integer,
       reason,
     )
 
@@ -281,6 +315,23 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
       },
     )
 
+  // Forgetful on purpose: it raises the open total without reading the
+  // account's other invoices, so only the invariant can refuse it.
+  let reopening =
+    workflow.define(
+      reopen,
+      mapping.rows(
+        load: fn(c: Reopen) {
+          data.get(data.within(invoices, c.account), c.invoice)
+        },
+        project: fn(cell) { #(data.value(cell), Nil) },
+        save: fn(cell, _, value: Invoice) { [data.put(cell, value)] },
+      ),
+      decide: decide_reopen,
+      evolve: fn(_, value) { Some(value) },
+      react: fn(_, _, _) { [] },
+    )
+
   let builder =
     ctx
     |> context.storage([
@@ -292,6 +343,28 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
     |> context.workflow(invoicing)
     |> context.workflow(paying)
     |> context.workflow(collecting)
+    |> context.workflow(reopening)
+  let builder = case guarded {
+    False -> builder
+    True ->
+      context.invariant(
+        builder,
+        name: credit_limit,
+        over: fn(account) {
+          use #(cell, open) <- data.map(standing(accounts, invoices, account))
+          #(data.value(cell), open)
+        },
+        holds: fn(seen) {
+          case seen {
+            #(Some(account), open) ->
+              result.is_ok(policy.admit(account.limit, open, 0))
+            // References already keep invoices under an existing account.
+            #(None, open) -> open == 0
+          }
+        },
+        guards: [storage.by_key(accounts), storage.by_group(invoices)],
+      )
+  }
   case context.build(builder) {
     Ok(definition) ->
       Ok(
@@ -301,6 +374,7 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
           invoice:,
           payment:,
           collection:,
+          reopen:,
           account: storage.read(accounts),
           invoices: fn(account) { data.all(data.within(invoices, account)) },
           payments: fn(account) { data.all(data.within(payments, account)) },
@@ -358,6 +432,19 @@ fn decide_invoice(
         Released(value.amount),
         Withdrawn(account, id, Invoice(..value, status: Cancelled)),
       )
+  }
+}
+
+fn decide_reopen(
+  current: Option(Invoice),
+  _: Nil,
+  _: Reopen,
+  _now: Int,
+) -> folio.Decision(Invoice, Int, Refusal) {
+  case current {
+    None -> folio.Refuse(UnknownInvoice)
+    Some(value) if value.status != Cancelled -> folio.Refuse(NotCancelled)
+    Some(value) -> folio.Accept(value.amount, Invoice(..value, status: Open))
   }
 }
 
