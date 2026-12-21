@@ -2,7 +2,8 @@
 -module(adversity_ffi).
 -export([env/1, millis/0, kill_admission/0, admission_alive/0,
          settled_memory/0, process_memory/1, supervisor_worker/1,
-         kill/1, write_marker/1, marker_exists/1]).
+         kill/1, write_marker/1, marker_exists/1,
+         count_retry/0, retries/0]).
 
 env(Name) ->
     list_to_binary(os:getenv(binary_to_list(Name), "")).
@@ -43,3 +44,17 @@ write_marker(Path) ->
     ok = file:write_file(Path, <<"1">>), nil.
 
 marker_exists(Path) -> filelib:is_regular(Path).
+
+%% Redeliveries on expected faults in this VM, counted by adversity_support.
+retry_counter() ->
+    case persistent_term:get(adversity_retries, undefined) of
+        undefined ->
+            C = counters:new(1, [atomics]),
+            persistent_term:put(adversity_retries, C),
+            C;
+        C -> C
+    end.
+
+count_retry() -> counters:add(retry_counter(), 1, 1), nil.
+
+retries() -> counters:get(retry_counter(), 1).

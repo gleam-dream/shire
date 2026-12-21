@@ -96,7 +96,11 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
     s.concurrent(
       list.map(requests, fn(r) {
         fn() {
-          s.settle(fn() { runtime.submit(store, id(r), app.seat, r) }, 40)
+          s.settle(
+            fn() { runtime.submit(store, id(r), app.seat, r) },
+            40,
+            s.Contention,
+          )
         }
       }),
       60_000,
@@ -184,6 +188,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
               s.settle(
                 fn() { runtime.submit(store, id, app.credit, #("hot", 1)) },
                 40,
+                s.Contention,
               )
                 |> result.map(fn(pair) { pair.1 }),
             )
@@ -248,4 +253,5 @@ pub fn main() -> Nil {
     <> int.to_string(calls)
     <> " calls from 48 submitters on one key applied 208 distinct IDs once with serial answers",
   )
+  s.report("Adversity capacity")
 }

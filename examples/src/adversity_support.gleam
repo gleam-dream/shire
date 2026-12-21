@@ -4,6 +4,8 @@
 import folio/error
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
+import gleam/io
 import gleam/list
 import gleam/string
 import pog
@@ -13,6 +15,23 @@ pub fn env(name: String) -> String
 
 @external(erlang, "adversity_ffi", "millis")
 pub fn millis() -> Int
+
+@external(erlang, "adversity_ffi", "count_retry")
+fn count_retry() -> Nil
+
+/// How many times this VM redelivered a request on an expected fault.
+@external(erlang, "adversity_ffi", "retries")
+pub fn retries() -> Int
+
+/// Print how many redeliveries the scenario needed.
+pub fn report(scenario: String) -> Nil {
+  io.println(
+    scenario
+    <> ": "
+    <> int.to_string(retries())
+    <> " redeliveries on expected faults, none on any other",
+  )
+}
 
 pub fn repeat(n: Int, f: fn(Int) -> a) -> List(a) {
   list.index_map(list.repeat(Nil, n), fn(_, i) { f(i) })
@@ -33,23 +52,39 @@ pub fn concurrent(jobs: List(fn() -> a), timeout: Int) -> List(a) {
   })
 }
 
-/// Redeliver the same request on transient faults only. Anything else is
-/// returned to the caller for assertion.
-/// Retry transient faults for a budget of `attempts` quarter-seconds. A
-/// count of quick retries is not a property: under a full gate on a busy
-/// machine hundreds of callers on one key can stay Busy for longer.
+/// The faults a scenario expects and redelivers on. Anything else is
+/// returned to the scenario, which asserts it, so an intermittent bug is
+/// not retried away.
+pub type Expected {
+  /// Callers racing for keys or lanes: a conflict that outlasted the
+  /// engine's own retries, or admission refused, surfaces as `Busy`.
+  Contention
+  /// The database restarting or dropping connections: `Busy`, `Uncertain`
+  /// for a commit whose acknowledgement was lost, and a statement refused
+  /// with a connection (08) or shutdown (57P) SQLSTATE.
+  Outage
+}
+
+pub fn expected(fault: error.Fault, kind: Expected) -> Bool {
+  case kind, fault {
+    _, error.Busy -> True
+    Outage, error.Uncertain -> True
+    Outage, error.Storage(code) ->
+      string.starts_with(code, "08") || string.starts_with(code, "57P")
+    _, _ -> False
+  }
+}
+
+/// Retry the faults `kind` expects for a budget of `attempts`
+/// quarter-seconds. A count of quick retries is not a property: under a
+/// full gate on a busy machine hundreds of callers on one key can stay Busy
+/// for longer.
 pub fn settle(
   work: fn() -> Result(a, error.Fault),
   attempts: Int,
+  kind: Expected,
 ) -> Result(a, error.Fault) {
-  settle_for(work, attempts * 250)
-}
-
-pub fn transient(fault: error.Fault) -> Bool {
-  case fault {
-    error.Busy | error.Uncertain | error.Storage(_) | error.Internal(_) -> True
-    _ -> False
-  }
+  settle_for(work, attempts * 250, kind)
 }
 
 pub fn until(probe: fn() -> Bool, timeout_ms: Int, what: String) -> Nil {
@@ -179,25 +214,28 @@ fn eventually(
   }
 }
 
-/// Redeliver on transient faults until a deadline, for outages that last
-/// longer than a burst of conflicts, such as a database restart.
+/// Redeliver on the faults `kind` expects until a deadline, for outages
+/// that last longer than a burst of conflicts, such as a database restart.
 pub fn settle_for(
   work: fn() -> Result(a, error.Fault),
   timeout_ms: Int,
+  kind: Expected,
 ) -> Result(a, error.Fault) {
-  settle_until(work, millis() + timeout_ms)
+  settle_until(work, millis() + timeout_ms, kind)
 }
 
 fn settle_until(
   work: fn() -> Result(a, error.Fault),
   deadline: Int,
+  kind: Expected,
 ) -> Result(a, error.Fault) {
   case work() {
     Error(fault) ->
-      case transient(fault) && millis() < deadline {
+      case expected(fault, kind) && millis() < deadline {
         True -> {
+          count_retry()
           process.sleep(25)
-          settle_until(work, deadline)
+          settle_until(work, deadline, kind)
         }
         False -> Error(fault)
       }

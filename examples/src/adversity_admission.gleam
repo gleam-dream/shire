@@ -125,6 +125,7 @@ pub fn main() -> Nil {
             s.settle_for(
               fn() { runtime.submit(store, pair.0, app.credit, #(key(w), 1)) },
               30_000,
+              s.Contention,
             )
           case pair.1 {
             Ok(#(_, runtime.Accepted(m))) ->
@@ -167,4 +168,5 @@ pub fn main() -> Nil {
     <> int.to_string(list.length(faults))
     <> " callers got Busy, none a wrong outcome; all settled once with serial answers after redelivery",
   )
+  s.report("Adversity admission")
 }

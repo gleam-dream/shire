@@ -85,6 +85,7 @@ fn contend(pool, role: String) -> Nil {
           describe(s.settle(
             fn() { runtime.submit(store, r.0, app.credit, r.1) },
             60,
+            s.Contention,
           )),
         )
       }
@@ -99,7 +100,7 @@ fn contend(pool, role: String) -> Nil {
           _ -> runtime.submit(store, id, app.move, #("dest", #("sink", 1)))
         }
       }
-      fn() { #(id, describe(s.settle(send, 60))) }
+      fn() { #(id, describe(s.settle(send, 60, s.Contention))) }
     })
   // Distinct guests from both VMs compete for one capacity.
   let places =
@@ -116,6 +117,7 @@ fn contend(pool, role: String) -> Nil {
               ))
             },
             60,
+            s.Contention,
           )),
         )
       }
@@ -300,4 +302,5 @@ pub fn main() -> Nil {
     "verify" -> verify(pool)
     _ -> panic as "run via scripts/check with FOLIO_ROLE"
   }
+  s.report("Adversity twin " <> s.env("FOLIO_ROLE"))
 }

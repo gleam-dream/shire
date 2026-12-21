@@ -127,7 +127,11 @@ fn fired(store, app: Lease, key: String) -> List(#(Int, Int)) {
 
 fn lease(store, app: Lease, id: String, key: String, version: Int) {
   let assert Ok(#(_, runtime.Accepted(history))) =
-    s.settle(fn() { runtime.submit(store, id, app.lease, #(key, version)) }, 40)
+    s.settle(
+      fn() { runtime.submit(store, id, app.lease, #(key, version)) },
+      40,
+      s.Contention,
+    )
   history
 }
 
@@ -213,7 +217,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       let #(k, t1) = pair
       fn() {
         let deliver = fn() {
-          s.settle(fn() { runtime.deliver(store, t1) }, 40)
+          s.settle(fn() { runtime.deliver(store, t1) }, 40, s.Contention)
           |> result_nil
         }
         let replies =
@@ -357,4 +361,5 @@ pub fn main() -> Nil {
     <> int.to_string(cancelled)
     <> " ending cancelled with nothing pending and no version firing twice",
   )
+  s.report("Adversity deadlines")
 }

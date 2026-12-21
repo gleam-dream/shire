@@ -264,7 +264,7 @@ pub fn main() -> Nil {
     }
   }
   // Acknowledged turns are durable with the acknowledged answer. Faults
-  // are transient only. Count what each fault meant in the journal.
+  // are only those an outage explains. Count what each meant in the journal.
   let #(acked, uncertain, committed_faults, lost) =
     list.fold(records, #(0, 0, 0, 0), fn(acc, r) {
       case r.result, recorded(r) {
@@ -275,7 +275,7 @@ pub fn main() -> Nil {
         Ok(_), Error(_) -> panic as { "acknowledged " <> r.id <> " is lost" }
         Error(fault), stored -> {
           s.check(
-            s.transient(fault),
+            s.expected(fault, s.Outage),
             r.id <> " failed with " <> string.inspect(fault),
           )
           let u = case fault {
@@ -307,7 +307,7 @@ pub fn main() -> Nil {
         fn() {
           list.map(lane, fn(r) {
             let assert Ok(answer) =
-              s.settle_for(fn() { call(apps, r.kind, r.id) }, 30_000)
+              s.settle_for(fn() { call(apps, r.kind, r.id) }, 30_000, s.Outage)
             case recorded(r) {
               Ok(stored) ->
                 s.check(answer == stored, "redelivered " <> r.id <> " differs")
@@ -326,6 +326,7 @@ pub fn main() -> Nil {
     s.settle_for(
       fn() { runtime.inspect(money, data.all(ledger.balances)) },
       15_000,
+      s.Outage,
     )
   list.each(balances, fn(row) {
     case string.starts_with(row.0, "r") {
@@ -422,7 +423,12 @@ pub fn main() -> Nil {
   )
   let drained = s.millis()
   list.each(timers_sent, fn(key) {
-    let seen = s.settle_for(fn() { runtime.inspect(timers, read(key)) }, 15_000)
+    let seen =
+      s.settle_for(
+        fn() { runtime.inspect(timers, read(key)) },
+        15_000,
+        s.Outage,
+      )
     s.check(
       seen == Ok(Some(1)),
       "deadline for "
@@ -476,4 +482,5 @@ pub fn main() -> Nil {
     <> int.to_string(list.length(timers_sent))
     <> " deadlines fired exactly once",
   )
+  s.report("Adversity restart")
 }

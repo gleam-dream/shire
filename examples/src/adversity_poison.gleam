@@ -141,6 +141,7 @@ pub fn main() -> Nil {
               ))
             },
             40,
+            s.Contention,
           )
         }
       }),
@@ -240,4 +241,5 @@ pub fn main() -> Nil {
     <> int.to_string(good)
     <> " concurrent relays delivered once; an unencodable effect aborted its turn with no receipt or outbox row; corrupt receipt and trace stopped only their own ID",
   )
+  s.report("Adversity poison")
 }
