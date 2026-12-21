@@ -240,3 +240,17 @@ applies the grants above. As `desk_app` it then:
 4. starts `serve 15`, sends SIGTERM once it prints `serving`, and expects
    `stopping (SIGTERM)` and `stopped` in its output;
 5. expects `inspect test-case` to show `status=resolved revision=3`.
+
+It then makes the package of a next release: a copy of the shipment with
+revision 2 compiled into it and the file that `folio/migration` writes. While
+an older `serve` runs, it:
+
+1. expects the new program to be refused before its `migrate`;
+2. migrates, and expects the running `serve`, a new `submit` and an old
+   `migrate` to be refused;
+3. sends the refused request id to the new program, which accepts it, and
+   opens a case with a deadline;
+4. rolls back, and expects the new program to be refused, the old one to
+   answer that request id, and the `serve` that ran throughout to deliver the
+   deadline;
+5. expects a rollback of the first release to be refused while cases exist.

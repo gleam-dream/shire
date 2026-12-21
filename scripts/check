@@ -174,6 +174,13 @@ SQL
     cat "$2"
     return 1
   }
+  refused() { # refused <reason> <command>: it fails, and says why
+    if "${@:2}" > "$tmp/refused.log" 2>&1; then
+      echo "unexpectedly succeeded: ${*:2}"
+      return 1
+    fi
+    grep "$1" "$tmp/refused.log" || { cat "$tmp/refused.log"; return 1; }
+  }
   first=$("$pilot" run submit same open test-case 100)
   [[ "$first" == accepted* && "$first" == "$("$pilot" run submit same open test-case 100)" ]]
   "$pilot" run serve 1
@@ -186,6 +193,48 @@ SQL
   grep '^stopped' "$tmp/serve.log"
   "$pilot" run inspect test-case | grep 'status=resolved revision=3'
   echo "Packaged pilot passed under the application role"
+  # The next release's package: this one with the module that names the
+  # revision compiled anew, and the file that `folio/migration` writes.
+  mkdir -p "$tmp/next/build"
+  cp -R build/erlang-shipment "$tmp/next/shipment"
+  cp -R src gleam.toml manifest.toml priv "$tmp/next/"
+  cp -Rp build/packages build/dev "$tmp/next/build/"
+  sed -i.bak "s@path = \"..\"@path = \"$(cd .. && pwd)\"@" "$tmp/next/gleam.toml" "$tmp/next/manifest.toml"
+  sed 's/context.revision(1)/context.revision(2)/' src/pilot/casedesk.gleam > "$tmp/next/src/pilot/casedesk.gleam"
+  (
+    cd "$tmp/next"
+    gleam build
+    gleam run -m folio/migration -- casedesk 2
+    cp build/dev/erlang/pilot/ebin/pilot@casedesk.beam shipment/pilot/ebin/
+    cp priv/migrations/*-release_casedesk_2.sql shipment/pilot/priv/migrations/
+  )
+  next="$tmp/next/shipment/entrypoint.sh"
+  other='the schema casedesk is missing or at another release than this program'
+  "$pilot" run submit before open next-case 600000 | grep '^accepted'
+  "$pilot" run serve 60 > "$tmp/old.log" 2>&1 & old=$!
+  logged '^serving' "$tmp/old.log"
+  "$next" run unreadable | grep '^unreadable 0'
+  refused "$other" "$next" run inspect
+  PGUSER=desk_owner "$next" run migrate
+  # The older program is refused, by the handle it holds and from a new start.
+  logged '^store unavailable fault=SchemaChanged' "$tmp/old.log"
+  refused "$other" "$pilot" run submit after resolve next-case
+  PGUSER=desk_owner refused 'release_casedesk_2' "$pilot" run migrate
+  "$next" run submit after resolve next-case | grep '^accepted'
+  "$next" run submit timed open timed-case 100 | grep '^accepted'
+  # Back again: the older program serves what the newer one recorded, and the
+  # server that ran throughout delivers the newer one's timer.
+  "$pilot" run unreadable | grep '^unreadable 0'
+  PGUSER=desk_owner "$next" run rollback
+  refused "$other" "$next" run submit later open later-case 100
+  "$pilot" run submit after resolve next-case | grep '^accepted'
+  "$pilot" run inspect next-case | grep 'status=resolved revision=2'
+  logged '^delivered' "$tmp/old.log"
+  "$pilot" run inspect timed-case | grep 'status=escalated revision=2'
+  PGUSER=desk_owner refused 'the case desk holds cases' "$pilot" run rollback
+  kill -TERM "$old"
+  wait "$old" || { cat "$tmp/old.log"; exit 1; }
+  echo "Packaged pilot: a release refused the older program, and its rollback served it again"
 )
 # An independent consumer with its own disposable cluster.
 consumers/ledger/run.sh
