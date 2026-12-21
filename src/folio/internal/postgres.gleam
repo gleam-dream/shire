@@ -111,17 +111,17 @@ pub fn due(
 ) -> Result(List(p.Work), Fault) {
   query(
     tx,
-    "SELECT id,due,machine,command,slot FROM folio_pending WHERE due <= $1 AND (due,id) > ($3,$4) ORDER BY due,id LIMIT $2",
+    "SELECT id,due,machine,command,slot FROM folio_pending WHERE NOT paused AND available <= $1 AND due <= $1 AND (due,id) > ($3,$4) ORDER BY due,id LIMIT $2",
     [pog.int(now), pog.int(limit), pog.int(after), pog.text(id)],
     work(),
   )
 }
 
-fn take(tx: Tx, w: p.Work) -> Result(Nil, Fault) {
+fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
   use count <- result.try(exec(
     tx,
-    "DELETE FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5",
-    params(w),
+    "DELETE FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5 AND NOT paused AND available <= $6",
+    list.append(params(w), [pog.int(now)]),
   ))
   case count {
     1 -> Ok(Nil)
@@ -136,7 +136,7 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
     p.Queue(w) ->
       exec(
         tx,
-        "INSERT INTO folio_pending(id,due,machine,command,slot) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,due=excluded.due,machine=excluded.machine,command=excluded.command",
+        "INSERT INTO folio_pending(id,due,machine,command,slot) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,due=excluded.due,machine=excluded.machine,command=excluded.command,available=0,paused=false,failures=0,reason=''",
         params(w),
       )
   }
@@ -273,7 +273,7 @@ pub fn transact(
     }
   }
   use attempt <- result.try(
-    run(p.Session(load, take(tx, _), lookup(tx, schema, _))),
+    run(p.Session(load, take(tx, dispatch.now, _), lookup(tx, schema, _))),
   )
   case attempt {
     p.Replay(e) -> Ok(e)

@@ -617,7 +617,8 @@ pub fn ready(
   page(store, now, limit, None)
 }
 
-fn page(
+@internal
+pub fn page(
   store: Store(mode),
   now: Int,
   limit: Int,
@@ -986,4 +987,15 @@ pub fn open(
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(pool, program.schema))
   Store(program, Pool(pool), reference.new(), dict.new())
+}
+
+@internal
+pub fn database(
+  store: Store(Postgres),
+  run: fn(sql.Tx) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  case store.db {
+    Pool(pool) -> sql.serial(pool, store.program.schema, run)
+    Snapshot(_) -> Error(error.Mismatch("postgres"))
+  }
 }
