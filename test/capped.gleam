@@ -1,7 +1,8 @@
 //// A fixture for replaying refused proposals. A context invariant caps
 //// each root's level at 10, and `aliases` references `owners`. Its writers
 //// ignore what they read and propose what `writer` returns: a level, an
-//// owner for an alias, and the text of one note sent as an effect. A test
+//// owner for an alias, and the text of one note, sent as two effects: a
+//// command to the `note` workflow and a publication to the `out` outlet. A test
 //// changes the writer between a turn and its replay, as a redeployment
 //// with changed decision code would. Used by `replay_test` in memory and by
 //// `replay_check` on PostgreSQL.
@@ -10,13 +11,13 @@ import folio/codec
 import folio/context
 import folio/data
 import folio/storage
-import folio/workflow.{type Address}
+import folio/workflow.{type Address, type Outlet}
 import gleam/option.{type Option}
 
 pub const cap = "cap"
 
 /// The traces 125af44, the release before refused proposals were kept,
-/// wrote for a breach by the writer `Writer(11, "ghost", _)` setting root
+/// wrote for a breach by the writer `Writer(11, "ghost", _, _)` setting root
 /// `a`, and for its alias `x` breaking the reference. Captured from that
 /// release.
 pub const breach_before =
@@ -25,9 +26,10 @@ pub const breach_before =
 pub const broken_before =
   "{\"reads\":[{\"table\":\"aliases\",\"group\":\"\",\"key\":\"x\",\"guard\":false,\"rows\":[]}],\"writes\":[],\"effects\":[]}"
 
-/// What every writer proposes.
+/// What every writer proposes. With `owes` its decision owes the answer
+/// instead of giving it, and proposes the same writes and effects.
 pub type Writer {
-  Writer(level: Int, owner: String, note: String)
+  Writer(level: Int, owner: String, note: String, owes: Bool)
 }
 
 pub type Capped {
@@ -39,6 +41,8 @@ pub type Capped {
     alias: Address(String, Nil, String),
     /// Record an owner an alias can name.
     own: Address(String, Nil, String),
+    /// Where every writer publishes its note.
+    out: Outlet(String),
     level: fn(String) -> data.Read(Option(Int)),
     alias_of: fn(String) -> data.Read(Option(String)),
     notes: data.Read(List(#(String, String))),
@@ -97,8 +101,17 @@ pub fn new(
       answer: codec.unit,
       refusal: codec.text,
     )
-  let proposes = fn(_, _, _, _) { workflow.Accept(Nil, writer()) }
-  let tells = fn(_, w: Writer, _) { [workflow.send(note, #(w.note, w.note))] }
+  let #(ctx, out) = workflow.outlet(ctx, "out", codec.text)
+  let proposes = fn(_, _, _, _) {
+    let w = writer()
+    case w.owes {
+      True -> workflow.Owe(w)
+      False -> workflow.Accept(Nil, w)
+    }
+  }
+  let tells = fn(_, w: Writer, _) {
+    [workflow.send(note, #(w.note, w.note)), workflow.publish(out, w.note)]
+  }
   let builder =
     ctx
     |> context.workflow(workflow.define(
@@ -163,6 +176,7 @@ pub fn new(
         set:,
         alias:,
         own:,
+        out:,
         level: data.reader(levels),
         alias_of: data.reader(aliases),
         notes: data.all(notes),

@@ -115,9 +115,12 @@ pub type Batch {
   )
 }
 
-/// What a decision proposed to write and to send.
+/// What a decision proposed: its answer (`None` when it owed one), its
+/// writes and its effects, in the order the turn would apply them. A
+/// refused proposal always writes: a turn without writes breaks no
+/// reference and runs no invariant.
 pub type Proposal {
-  Proposal(writes: List(Edit), actions: List(Action))
+  Proposal(answer: Option(String), writes: List(Edit), actions: List(Action))
 }
 
 pub type Entry {
@@ -206,7 +209,11 @@ pub fn conclude(e: Entry, verdict: Verdict) -> Entry {
 }
 
 fn proposal(e: Entry) -> Proposal {
-  Proposal(e.batch.writes, e.batch.actions)
+  let answer = case e.batch.reply {
+    Yes(body) -> Some(body)
+    _ -> None
+  }
+  Proposal(answer, e.batch.writes, e.batch.actions)
 }
 
 pub type Saved {

@@ -35,6 +35,11 @@ if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   (cd examples && gleam run -m qualify)
 fi
 gleam run -m postgres_check
+# Replay evidence survives a dump and restore of the schema it was recorded in.
+pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/replays.dump" postgres
+createdb -h "$tmp" -p 5432 -U folio_test replays_restored
+pg_restore -h "$tmp" -p 5432 -U folio_test -d replays_restored --exit-on-error "$tmp/replays.dump"
+gleam run -m replay_restored
 (
   cd examples
   gleam format --check src

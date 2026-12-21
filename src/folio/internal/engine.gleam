@@ -870,7 +870,7 @@ pub type Replayed {
   Broken(table: String)
   /// The turn was refused, and its record does not keep the proposal the
   /// refusal discarded, so the current decision cannot be compared with it.
-  Unverifiable
+  InsufficientEvidence
   Missing
 }
 
@@ -942,11 +942,11 @@ fn recorded(
 // could match the recorded refusal.
 fn reproduce(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
   use kept <- result.try(case e.reply {
-    p.BrokenReference(_) | p.Breached(_) -> ledger.kept_rejected(e.trace)
+    p.BrokenReference(_) | p.Breached(_) -> ledger.evidence(e.trace)
     _ -> Ok(True)
   })
   case kept {
-    False -> Ok(Unverifiable)
+    False -> Ok(InsufficientEvidence)
     True ->
       case decide_again(program, e) {
         Ok(replayed) -> Ok(replayed)
@@ -971,9 +971,11 @@ fn decide_again(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
   ))
   let entry = p.Entry(e.id, owner, e.message, e.time, batch)
   let matches = fn(candidate) { ledger.save(candidate) == e }
-  // First assume the recorded outcome. The record matches only if the
-  // decision made the same reads, reply and proposal, so the post-write
-  // observations describe the image this proposal would produce.
+  // Compare the current proposal with the record before any post-write
+  // observation is used: assume the recorded outcome, and the record
+  // matches only if the decision made the same reads and the same
+  // proposal (answer, writes and effects), so the recorded observations
+  // describe the image this proposal would produce.
   let assumed = case e.reply {
     p.BrokenReference(table) -> p.blocked(entry, table)
     p.Breached(name) -> p.conclude(entry, p.Verdict(checked, Some(name)))
@@ -981,7 +983,8 @@ fn decide_again(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
   }
   case matches(assumed), e.reply {
     False, _ -> Ok(Different)
-    // The same proposal on the same image breaks the same reference.
+    // Replay checks no foreign key: it reports the recorded refusal for
+    // the same proposal on the same recorded reads.
     True, p.BrokenReference(table) -> Ok(Broken(table))
     // The current invariants answer from those observations.
     True, _ -> {

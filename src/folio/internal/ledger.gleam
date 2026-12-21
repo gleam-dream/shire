@@ -84,6 +84,7 @@ pub fn save(e: p.Entry) -> p.Saved {
         "rejected",
         j.object([
           #("version", j.int(rejected_version)),
+          #("answer", j.nullable(proposal.answer, j.string)),
           #("writes", j.array(proposal.writes, edit)),
           #("effects", j.array(proposal.actions, action)),
         ]),
@@ -138,16 +139,50 @@ pub fn checks(trace: String) -> Result(List(p.Observation), Fault) {
 }
 
 /// Whether the trace keeps its refused proposal in a version this release
-/// can compare. Records written before refused proposals were kept do not.
-pub fn kept_rejected(trace: String) -> Result(Bool, Fault) {
+/// can compare. Records written before refused proposals were kept do not,
+/// nor do those a later release wrote in another version. Evidence of this
+/// version that does not decode is `Corrupt("journal")`.
+pub fn evidence(trace: String) -> Result(Bool, Fault) {
+  let kept = {
+    use version <- d.field("version", d.int)
+    case version == rejected_version {
+      False -> d.success(False)
+      True -> {
+        use _ <- d.field("answer", d.optional(d.string))
+        use _ <- d.field("writes", d.list(written()))
+        use _ <- d.field("effects", d.list(sent()))
+        d.success(True)
+      }
+    }
+  }
   let decoder = {
-    use version <- d.optional_field(
-      "rejected",
-      None,
-      d.optional(d.at(["version"], d.int)),
-    )
-    d.success(version == Some(rejected_version))
+    use kept <- d.optional_field("rejected", False, kept)
+    d.success(kept)
   }
   j.parse(trace, decoder)
   |> result.replace_error(error.Corrupt("journal"))
+}
+
+fn written() -> d.Decoder(Nil) {
+  use _ <- d.field("table", d.string)
+  use _ <- d.field("group", d.string)
+  use _ <- d.field("key", d.string)
+  use _ <- d.field("value", d.optional(d.string))
+  d.success(Nil)
+}
+
+fn sent() -> d.Decoder(Nil) {
+  let cancel = {
+    use _ <- d.field("cancel", d.string)
+    d.success(Nil)
+  }
+  let queue = {
+    use _ <- d.field("id", d.string)
+    use _ <- d.field("target", d.string)
+    use _ <- d.field("body", d.string)
+    use _ <- d.field("due", d.int)
+    use _ <- d.field("slot", d.optional(d.string))
+    d.success(Nil)
+  }
+  d.one_of(cancel, [queue])
 }

@@ -182,22 +182,28 @@ pub fn audit_delivery(
 }
 
 /// How a recorded turn compares with the current rules. Replay recomputes
-/// the decision from the recorded reads and compares its reply, its
-/// proposed writes and effects, and the recorded invariant observations.
-/// A refused turn's record keeps the proposal its refusal discarded, so a
-/// changed decision never matches the recorded refusal.
+/// the decision from the recorded command, time and reads, compares its
+/// reply and its proposed writes and effects with the record, and only then
+/// lets the current invariants answer from the recorded post-write
+/// observations. A refused turn's record keeps the proposal its refusal
+/// discarded, so a changed decision never matches the recorded refusal.
+/// Replay writes nothing, queues nothing and calls no receiver. A pruned
+/// trace is `Error(TraceExpired)`; evidence that does not decode is
+/// `Error(Corrupt("journal"))`.
 pub type Replay {
   Reproduced
   Diverged
-  /// The current decision proposes the same writes and effects as the
-  /// recorded turn, whose writes broke a reference into this table: the
-  /// current rules would record `ReferenceViolation(table)` again.
+  /// The turn recorded `ReferenceViolation(table)`, and the current
+  /// decision makes the same proposal on the recorded reads. This reports
+  /// the recorded refusal: replay checks no foreign key against the current
+  /// schema.
   ReferenceViolated(table: String)
   /// The turn was refused by a broken reference or a breached invariant,
-  /// and its record predates the kept proposal, so the current decision
-  /// cannot be compared with it. Such a record still audits and
-  /// deduplicates as before.
-  Unverifiable
+  /// and its record does not keep the refused proposal in a version this
+  /// release compares, as records written before it was kept do not. The
+  /// current decision cannot be compared with it. Such a record still
+  /// audits and deduplicates as before.
+  InsufficientEvidence
   NotRecorded
 }
 
@@ -206,7 +212,7 @@ fn replayed(replayed: engine.Replayed) -> Replay {
     engine.Same -> Reproduced
     engine.Different -> Diverged
     engine.Broken(table) -> ReferenceViolated(table)
-    engine.Unverifiable -> Unverifiable
+    engine.InsufficientEvidence -> InsufficientEvidence
     engine.Missing -> NotRecorded
   }
 }
@@ -696,6 +702,7 @@ pub fn connect(
 
 /// Administrative operation. Remove full read/write traces in a bounded
 /// batch, retaining the envelope, outcome and original ID for deduplication.
+/// A refused turn's kept proposal is part of its trace and goes with it.
 /// Use the database insertion time, never a caller-supplied logical tick.
 pub fn prune_traces(
   store: Store(Postgres),

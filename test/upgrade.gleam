@@ -54,7 +54,7 @@ fn refused_before_kept(pool) -> Nil {
     trace,
   ) = audit
   let assert True = trace == previous.broken_reference_trace as trace
-  let assert Ok(runtime.Unverifiable) = runtime.replay(db, "early")
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "early")
   let assert Ok(#(_, runtime.ReferenceViolation("aliases"))) =
     runtime.submit(db, "early", assign, #("x", "ghost"))
   let assert Error(error.ReusedId) =
@@ -65,6 +65,6 @@ fn refused_before_kept(pool) -> Nil {
   let assert Ok(runtime.ReferenceViolated("aliases")) =
     runtime.replay(db, "late")
   io.println(
-    "A broken reference the baseline recorded audited and deduplicated as before and replayed as unverifiable",
+    "A broken reference the baseline recorded audited and deduplicated as before and replayed as insufficient evidence",
   )
 }
