@@ -2,6 +2,8 @@
 
 import gleam/bit_array
 import gleam/int
+import gleam/json
+import gleam/list
 import gleam/result
 import gleam/string
 
@@ -94,6 +96,24 @@ fn decode_bool(s: String) -> Result(Bool, Nil) {
     "false" -> Ok(False)
     _ -> Error(Nil)
   }
+}
+
+/// A closed set of payload-free variants, each written once with its
+/// stable tag. The tags are part of the format, so renaming or adding one is
+/// a contract change. A value missing from the list cannot round-trip, so it
+/// is refused before it is written rather than stored ambiguously.
+pub fn enum(cases: List(#(String, a))) -> Codec(a) {
+  let tags = list.map(cases, fn(c) { c.0 })
+  Codec(
+    "enum." <> json.to_string(json.array(tags, json.string)),
+    fn(value) {
+      case list.find(cases, fn(c) { c.1 == value }) {
+        Ok(#(tag, _)) -> tag
+        Error(Nil) -> "\u{0000}"
+      }
+    },
+    fn(tag) { list.key_find(cases, tag) },
+  )
 }
 
 /// Versioned commands retain their original wire revision. Resubmitting an

@@ -135,3 +135,62 @@ pub fn invalid_column_values_test() -> Nil {
     folio.inspect(s, data.all(values))
   Nil
 }
+
+type Status {
+  Open
+  Paid
+  Void
+}
+
+pub fn enum_codec_test() -> Nil {
+  let status = codec.enum([#("open", Open), #("paid", Paid)])
+  let assert Ok("paid") = codec.verified(status, Paid)
+  let assert Ok(Open) = status.decode("open")
+  let assert Error(Nil) = status.decode("void")
+  // A variant left out of the list cannot be written.
+  let assert Error(Nil) = codec.verified(status, Void)
+  // Tags are part of the durable format.
+  let renamed = codec.enum([#("open", Open), #("settled", Paid)])
+  let assert True = status.format != renamed.format
+  Nil
+}
+
+pub fn enum_column_test() -> Nil {
+  let ctx = folio.rooted("enums", codec.text)
+  let space = folio.space(ctx)
+  let fields = columns.enum("status", [#("open", Open), #("paid", Paid)])
+  let invoices = data.records(space, "invoices", "id", fields)
+  let ep =
+    folio.at(
+      ctx,
+      "set",
+      fn(id: #(String, Status)) { id.0 },
+      codec.pair(
+        codec.text,
+        codec.enum([#("open", Open), #("paid", Paid), #("void", Void)]),
+      ),
+      codec.unit,
+      codec.unit,
+    )
+  let m =
+    folio.machine(
+      ep,
+      fn(cmd: #(String, Status)) { data.get(invoices, cmd.0) },
+      fn(cell) { #(cell, Nil) },
+      folio.rule(
+        fn(_, _, cmd: #(String, Status), _) { folio.Accept(Nil, cmd.1) },
+        fn(cell, _) { cell },
+        fn(_, _, _) { [] },
+      ),
+      fn(cell, _, status) { [data.put(cell, status)] },
+    )
+  let assert Ok(program) = folio.build(ctx, [data.define(invoices)], [m])
+  let store = folio.memory(program)
+  let assert Ok(#(store, folio.Accepted(Nil))) =
+    folio.submit(store, "a", 0, ep, #("x", Paid))
+  let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
+  // The column does not list Void, so the turn fails before it commits.
+  let assert Error(_) = folio.submit(store, "b", 0, ep, #("x", Void))
+  let assert Ok([#("x", Paid)]) = folio.inspect(store, data.all(invoices))
+  Nil
+}

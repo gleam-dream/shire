@@ -66,6 +66,23 @@ pub fn boolean(name: String) -> Fields(Bool) {
   )
 }
 
+/// A text column holding one of a closed set of payload-free variants,
+/// each written once with its stable tag. A value missing from the list
+/// cannot round-trip, so the write is refused before it commits.
+pub fn enum(name: String, cases: List(#(String, a))) -> Fields(a) {
+  scalar(
+    name,
+    p.Text,
+    fn(value) {
+      case list.find(cases, fn(c) { c.1 == value }) {
+        Ok(#(tag, _)) -> tag
+        Error(Nil) -> "\u{0000}"
+      }
+    },
+    fn(tag) { list.key_find(cases, tag) },
+  )
+}
+
 pub fn pair(left: Fields(a), right: Fields(b)) -> Fields(#(a, b)) {
   Fields(
     list.append(left.columns, right.columns),
