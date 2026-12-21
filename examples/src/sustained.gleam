@@ -3,7 +3,9 @@
 //// poller, all at once. Between windows every load process has exited, so
 //// the reported VM memory and process count are what the library keeps.
 //// Run on a disposable cluster: `scripts/bench sustained`.
-//// FOLIO_WINDOWS sets the number of windows (default 6), each 10 seconds.
+//// FOLIO_WINDOWS sets the number of windows (default 6) and FOLIO_WINDOW_MS
+//// their length (default 10 seconds). `scripts/check` runs one short window
+//// for its delivery evidence.
 
 import bank
 import check
@@ -14,7 +16,9 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option.{Some}
 import gleam/result
+import gleam/set
 import gleam/string
 import installed
 import reminders
@@ -31,10 +35,11 @@ fn processes() -> Int
 @external(erlang, "sustained_ffi", "windows")
 fn windows() -> Int
 
+@external(erlang, "sustained_ffi", "window_ms")
+fn window_ms() -> Int
+
 @external(erlang, "sustained_ffi", "collect")
 fn collect() -> Nil
-
-const window_ms = 10_000
 
 const hot_writers = 8
 
@@ -42,8 +47,10 @@ const spread_writers = 24
 
 const reminder_writers = 4
 
+/// One caller's window: the latency of every acknowledged submission, the
+/// Busy redeliveries, the submissions given up, and the IDs acknowledged.
 type Sample {
-  Sample(latencies: List(Int), busy: Int, gave_up: Int)
+  Sample(latencies: List(Int), busy: Int, gave_up: Int, done: List(String))
 }
 
 // Redeliver the same ID on Busy, as a caller would. Give up after twelve.
@@ -59,27 +66,38 @@ fn attempt(work: fn() -> Result(a, error.Fault), busy: Int) -> #(Bool, Int) {
   }
 }
 
-fn run_until(stop: Int, step: fn(Int) -> Result(a, error.Fault)) -> Sample {
-  loop(stop, step, 0, Sample([], 0, 0))
+// Submit under the IDs `name` gives each step, until `stop`.
+fn run_until(
+  stop: Int,
+  name: fn(Int) -> String,
+  step: fn(String) -> Result(a, error.Fault),
+) -> Sample {
+  loop(stop, name, step, 0, Sample([], 0, 0, []))
 }
 
 fn loop(
   stop: Int,
-  step: fn(Int) -> Result(a, error.Fault),
+  name: fn(Int) -> String,
+  step: fn(String) -> Result(a, error.Fault),
   i: Int,
   acc: Sample,
 ) -> Sample {
   case micros() >= stop {
     True -> acc
     False -> {
+      let id = name(i)
       let before = micros()
-      let #(ok, busy) = attempt(fn() { step(i) }, 0)
+      let #(ok, busy) = attempt(fn() { step(id) }, 0)
       let latency = micros() - before
       let acc = case ok {
-        True -> Sample([latency, ..acc.latencies], acc.busy + busy, acc.gave_up)
-        False -> Sample(acc.latencies, acc.busy + busy, acc.gave_up + 1)
+        True ->
+          Sample([latency, ..acc.latencies], acc.busy + busy, acc.gave_up, [
+            id,
+            ..acc.done
+          ])
+        False -> Sample(..acc, busy: acc.busy + busy, gave_up: acc.gave_up + 1)
       }
-      loop(stop, step, i + 1, acc)
+      loop(stop, name, step, i + 1, acc)
     }
   }
 }
@@ -93,14 +111,19 @@ fn spawn_all(jobs: List(fn() -> Sample)) -> List(process.Subject(Sample)) {
 }
 
 fn gather(replies: List(process.Subject(Sample))) -> Sample {
-  list.fold(replies, Sample([], 0, 0), fn(acc, reply) {
-    let assert Ok(s) = process.receive(reply, window_ms + 60_000)
-    Sample(
-      list.append(s.latencies, acc.latencies),
-      acc.busy + s.busy,
-      acc.gave_up + s.gave_up,
-    )
+  list.fold(replies, Sample([], 0, 0, []), fn(acc, reply) {
+    let assert Ok(s) = process.receive(reply, window_ms() + 60_000)
+    merge(acc, s)
   })
+}
+
+fn merge(acc: Sample, s: Sample) -> Sample {
+  Sample(
+    list.append(s.latencies, acc.latencies),
+    acc.busy + s.busy,
+    acc.gave_up + s.gave_up,
+    list.append(s.done, acc.done),
+  )
 }
 
 fn percentile(sorted: List(Int), pct: Int) -> Int {
@@ -147,7 +170,7 @@ pub fn main() {
   let pool = check.connect()
   let app = bank.bank("sustained")
   let assert Ok(money) = installed.store(app.program, pool)
-  let #(definition, start, _) = reminders.app("sustained_deadlines")
+  let #(definition, start, reminded) = reminders.app("sustained_deadlines")
   let assert Ok(Nil) = runtime.migrate(definition, pool)
   let assert Ok(deadlines) = runtime.open(definition, pool)
   let assert Ok(runner) = runtime.start(deadlines, 20)
@@ -165,20 +188,22 @@ pub fn main() {
     <> int.to_string(baseline_processes),
   )
   let totals =
-    list.fold(list.repeat(Nil, count), #(0, 0, 0, []), fn(acc, _) {
-      let #(window, hot_total, control_total, spread_totals) = acc
+    list.fold(list.repeat(Nil, count), #(0, 0, 0, [], [], 0), fn(acc, _) {
+      let #(window, hot_total, control_total, spread_totals, seeds, gave_up) =
+        acc
       let tag = int.to_string(window) <> ":"
-      let stop = micros() + window_ms * 1000
+      let stop = micros() + window_ms() * 1000
       let hot =
         spawn_all(
           list.index_map(list.repeat(Nil, hot_writers), fn(_, w) {
             fn() {
-              run_until(stop, fn(i) {
-                credit(
-                  "h" <> tag <> int.to_string(w) <> ":" <> int.to_string(i),
-                  "hot",
-                )
-              })
+              run_until(
+                stop,
+                fn(i) {
+                  "h" <> tag <> int.to_string(w) <> ":" <> int.to_string(i)
+                },
+                credit(_, "hot"),
+              )
             }
           }),
         )
@@ -186,12 +211,13 @@ pub fn main() {
         spawn_all(
           list.index_map(list.repeat(Nil, spread_writers), fn(_, w) {
             fn() {
-              run_until(stop, fn(i) {
-                credit(
-                  "s" <> tag <> int.to_string(w) <> ":" <> int.to_string(i),
-                  "k" <> int.to_string(w),
-                )
-              })
+              run_until(
+                stop,
+                fn(i) {
+                  "s" <> tag <> int.to_string(w) <> ":" <> int.to_string(i)
+                },
+                credit(_, "k" <> int.to_string(w)),
+              )
             }
           }),
         )
@@ -199,37 +225,42 @@ pub fn main() {
         spawn_all(
           list.index_map(list.repeat(Nil, reminder_writers), fn(_, w) {
             fn() {
-              run_until(stop, fn(i) {
-                let id =
+              run_until(
+                stop,
+                fn(i) {
                   "r" <> tag <> int.to_string(w) <> ":" <> int.to_string(i)
-                runtime.submit(deadlines, id, start, id)
-              })
+                },
+                fn(id) {
+                  use #(_, outcome) <- result.map(runtime.submit(
+                    deadlines,
+                    id,
+                    start,
+                    id,
+                  ))
+                  // Every seed is a new key, so each must be scheduled.
+                  let assert runtime.Accepted(Nil) = outcome
+                  Nil
+                },
+              )
             }
           }),
         )
       let control =
         spawn_all([
           fn() {
-            run_until(stop, fn(i) {
-              credit("c" <> tag <> int.to_string(i), "control")
-            })
+            run_until(stop, fn(i) { "c" <> tag <> int.to_string(i) }, credit(
+              _,
+              "control",
+            ))
           },
         ])
       let hot = gather(hot)
       let spread_samples =
         list.map(spread, fn(reply) {
-          let assert Ok(s) = process.receive(reply, window_ms + 60_000)
+          let assert Ok(s) = process.receive(reply, window_ms() + 60_000)
           s
         })
-      let spread = gather([])
-      let spread =
-        list.fold(spread_samples, spread, fn(acc, s) {
-          Sample(
-            list.append(s.latencies, acc.latencies),
-            acc.busy + s.busy,
-            acc.gave_up + s.gave_up,
-          )
-        })
+      let spread = list.fold(spread_samples, Sample([], 0, 0, []), merge)
       let timers = gather(timers)
       let control = gather(control)
       let assert Ok(runtime.Backlog(
@@ -247,7 +278,7 @@ pub fn main() {
       io.println(string.join(
         [
           "window=" <> int.to_string(window + 1),
-          "turns_per_s=" <> int.to_string(ops * 1000 / window_ms),
+          "turns_per_s=" <> int.to_string(ops * 1000 / window_ms()),
           summary("hot", hot),
           summary("spread", spread),
           summary("deadline_submits", timers),
@@ -270,9 +301,11 @@ pub fn main() {
         hot_total + list.length(hot.latencies),
         control_total + list.length(control.latencies),
         spread_totals,
+        list.append(timers.done, seeds),
+        gave_up + timers.gave_up,
       )
     })
-  let #(_, hot_total, control_total, spread_totals) = totals
+  let #(_, hot_total, control_total, spread_totals, seeds, gave_up) = totals
   // Every acknowledged credit is in the balance, and nothing else is.
   let assert Ok(rows) = runtime.inspect(money, data.all(app.balances))
   let balance = fn(key) { list.key_find(rows, key) |> result.unwrap(0) }
@@ -295,7 +328,37 @@ pub fn main() {
     <> int.to_string(left),
   )
   let assert 0 = left
+  // An empty queue is not proof of delivery: work never armed leaves it
+  // empty too. Every acknowledged seed armed exactly one reminder, whose
+  // own delivery receipt incremented that seed's key once.
+  let assert 0 = gave_up
+  let assert Ok([]) = runtime.quarantined(deadlines, 10)
+  let receipts =
+    list.map(seeds, fn(id) {
+      let assert Ok(Some(seeded)) = runtime.audit(deadlines, id)
+      let assert runtime.Recorded("start", runtime.Accepted(_)) =
+        seeded.recorded
+      let assert [_, after] =
+        string.split(seeded.trace, "\"effects\":[{\"id\":\"")
+        as { id <> " armed no reminder" }
+      let assert [work, ..] = string.split(after, "\"")
+      let assert Ok(Some(delivered)) = runtime.audit_delivery(deadlines, work)
+        as { id <> " reminder has no delivery receipt" }
+      let assert runtime.Recorded("reminder", runtime.Accepted("1")) =
+        delivered.recorded
+      let assert Ok(Some(1)) = runtime.inspect(deadlines, reminded(id))
+      work
+    })
+  let distinct = set.size(set.from_list(receipts))
+  let assert True = distinct == list.length(seeds) && distinct > 0
   io.println(
-    "Sustained load: every acknowledged turn is in the balances and every deadline was delivered",
+    "deadline_seeds="
+    <> int.to_string(list.length(seeds))
+    <> " distinct_reminder_receipts="
+    <> int.to_string(distinct)
+    <> " deadline_gave_up=0 quarantined=0",
+  )
+  io.println(
+    "Sustained load: every acknowledged turn is in the balances and every scheduled reminder was delivered once and counted once",
   )
 }
