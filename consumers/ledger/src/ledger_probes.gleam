@@ -226,10 +226,40 @@ fn bounded_history() -> Nil {
   )
 }
 
+/// F-unregistered: arming a deadline for an address that was never added
+/// to the builder compiles and builds; every turn that arms it faults.
+fn unregistered_target() -> Nil {
+  let ctx = context.rooted("probe_target", codec.text)
+  let rows = storage.table(ctx, "rows", codec.text, codec.integer)
+  let target =
+    workflow.at(ctx, "target", fn(c) { c }, codec.text, codec.unit, codec.unit)
+  let start =
+    workflow.at(ctx, "start", fn(c) { c }, codec.text, codec.unit, codec.unit)
+  let assert Ok(definition) =
+    ctx
+    |> context.storage([storage.define(rows)])
+    |> context.workflow(
+      workflow.define(
+        start,
+        storage.value(rows, fn(c) { c }, 0),
+        decide: fn(_, _, _, _) { folio.Accept(Nil, 1) },
+        evolve: fn(n, d) { n + d },
+        react: fn(_, _, t) { [workflow.arm("due", t + 1, target, "x")] },
+      ),
+    )
+    |> context.build
+  let assert Error(error.Mismatch("target")) =
+    runtime.submit(runtime.memory(definition), "x", 0, start, "a")
+  io.println(
+    "probe target: an unregistered deadline target built fine and faulted every turn",
+  )
+}
+
 pub fn main() -> Nil {
   grandchild()
   foreign_disarm()
   delivery_outcome()
   lossy_refusal()
   bounded_history()
+  unregistered_target()
 }
