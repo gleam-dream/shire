@@ -242,6 +242,11 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
     exec(tx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", []),
   )
   use _ <- result.try(exec(tx, "SET LOCAL lock_timeout='5s'", []))
+  // A role or database search_path must not resolve catalog lookups before
+  // the schema scope is applied.
+  use _ <- result.try(
+    exec(tx, "SET LOCAL search_path TO pg_catalog,pg_temp", []),
+  )
   use _ <- result.try(
     exec(tx, "SELECT pg_advisory_xact_lock(hashtextextended($1,879))::text", [
       pog.text(schema.name),
@@ -346,9 +351,15 @@ fn upgrade(tx: Tx, previous: List(#(String, String))) -> Result(Nil, Fault) {
   }
 }
 
-fn expected_table(r: p.Relation) -> #(String, String) {
+// Column signature: name:type, '?' when nullable, '/collation' for
+// collatable types, '=default', '+identity' and '!generated'. Domain fields
+// never carry defaults, identity or generation. Keys always collate "C".
+fn expected_table(r: p.Relation) -> #(String, String, List(String)) {
   case r.layout {
-    None -> #(r.name, "bucket:text,item:text,value:text|bucket,item")
+    None -> #(r.name, "bucket:text/C,item:text/C,value:text/C", [
+      "bucket",
+      "item",
+    ])
     Some(layout) -> {
       let keys = case layout.group {
         None -> [layout.key]
@@ -356,84 +367,183 @@ fn expected_table(r: p.Relation) -> #(String, String) {
       }
       let fields =
         list.append(
-          list.map(keys, fn(name) { name <> ":text" }),
-          list.map(layout.columns, fn(c) { c.name <> ":" <> p.sql_type(c.kind) }),
+          list.map(keys, fn(name) { name <> ":text/C" }),
+          list.map(layout.columns, fn(c) {
+            let kind = p.sql_type(c.kind)
+            c.name
+            <> ":"
+            <> kind
+            <> case kind {
+              "text" -> "/default"
+              _ -> ""
+            }
+          }),
         )
-      #(r.name, string.join(fields, ",") <> "|" <> string.join(keys, ","))
+      #(r.name, string.join(fields, ","), keys)
     }
   }
 }
 
 const system_tables = [
-  #("folio_versions", "version:bigint,resource:text,shape:text|version"),
-  #("folio_instances", "owner:text,revision:bigint|owner"),
+  #("folio_versions", "version:bigint+a,resource:text/C,shape:text/default", [
+    "version",
+  ]),
+  #("folio_instances", "owner:text/C,revision:bigint", ["owner"]),
   #(
     "folio_pending",
-    "id:text,due:bigint,machine:text,command:text,slot:text?,available:bigint,failures:integer,paused:boolean,reason:text|id",
+    "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text",
+    ["id"],
   ),
   #(
     "folio_journal",
-    "id:text,owner:text,machine:text,command:text,moment:bigint,result:text,detail:text,trace:json,recorded_at:timestamp with time zone|id",
+    "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp()",
+    ["id"],
   ),
 ]
+
+// Indexes that serve correctness or the engine's hot paths. Extra ordinary
+// indexes are allowed; extra unique ones change write semantics and are not.
+const system_indexes = [
+  #("folio_pending", "u|slot/C|btree"),
+  #("folio_versions", "u|resource/C|btree"),
+  #("folio_pending", "i|due,id/C|btree"),
+  #("folio_journal", "i|recorded_at,id/C|btree|partial"),
+]
+
+const system_constraints = [
+  #("folio_pending", "u|slot|"),
+  #("folio_versions", "u|resource|"),
+]
+
+fn sorted(items: List(#(String, String))) -> List(String) {
+  list.map(items, fn(i) { i.0 <> "|" <> i.1 })
+  |> list.sort(string.compare)
+}
 
 // Validate the actual storage contract in addition to the declaration log.
 // A renamed column, dropped key or missing link must fail before serving.
 fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   let args = [pog.text(schema.name)]
+  // Functions and operators in the Folio schema can win overload resolution
+  // over pg_catalog for unqualified engine SQL, so none are allowed there.
+  use shadows <- result.try(query(
+    tx,
+    "
+    SELECT (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace=ns.oid)
+      + (SELECT count(*) FROM pg_catalog.pg_operator WHERE oprnamespace=ns.oid)
+    FROM pg_catalog.pg_namespace ns WHERE ns.nspname=$1::text",
+    args,
+    d.at([0], d.int),
+  ))
   use found <- result.try(query(
     tx,
     "
     SELECT c.relname::text,
-      string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod)||
-        CASE WHEN a.attnotnull THEN '' ELSE '?' END,',' ORDER BY a.attnum) || '|' ||
-      coalesce((SELECT string_agg(k.attname,',' ORDER BY ord)
-        FROM pg_constraint pk, unnest(pk.conkey) WITH ORDINALITY x(n,ord)
-        JOIN pg_attribute k ON k.attrelid=c.oid AND k.attnum=x.n
-        WHERE pk.conrelid=c.oid AND pk.contype='p'),'')
-    FROM pg_class c JOIN pg_namespace ns ON c.relnamespace=ns.oid
-    JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+      string_agg(a.attname||':'||pg_catalog.format_type(a.atttypid,a.atttypmod)||
+        CASE WHEN a.attnotnull THEN '' ELSE '?' END||
+        coalesce('/'||co.collname,'')||
+        coalesce('='||pg_catalog.pg_get_expr(df.adbin,df.adrelid),'')||
+        CASE WHEN a.attidentity IN ('a','d') THEN '+'||a.attidentity::text ELSE '' END||
+        CASE WHEN a.attgenerated::text<>'' THEN '!'||a.attgenerated::text ELSE '' END,
+        ',' ORDER BY a.attnum)||
+      CASE WHEN c.relpersistence='p' THEN '' ELSE '|unlogged' END||
+      CASE WHEN c.relrowsecurity THEN '|rls' ELSE '' END
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace ns ON c.relnamespace=ns.oid
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+    LEFT JOIN pg_catalog.pg_collation co ON co.oid=a.attcollation
+    LEFT JOIN pg_catalog.pg_attrdef df ON df.adrelid=a.attrelid AND df.adnum=a.attnum
     WHERE ns.nspname=$1::text AND c.relkind='r'
-    GROUP BY c.oid,c.relname",
+    GROUP BY c.oid,c.relname,c.relpersistence,c.relrowsecurity",
     args,
     pair(),
   ))
-  let wanted =
-    list.append(system_tables, list.map(schema.relations, expected_table))
-  use links <- result.try(query(
+  use constraints <- result.try(query(
     tx,
     "
-    SELECT k.conname::text, c.relname||'|'||
-      (SELECT string_agg(a.attname,',' ORDER BY x.ord) FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
-       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n)
-      ||'|'||coalesce(t.relname::text,'')
-    FROM pg_constraint k JOIN pg_class c ON k.conrelid=c.oid
-    JOIN pg_namespace ns ON ns.oid=c.relnamespace
-    LEFT JOIN pg_class t ON t.oid=k.confrelid AND t.relnamespace=ns.oid
-    WHERE ns.nspname=$1::text AND k.convalidated AND
-      ((k.contype='f' AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
-        AND k.confkey=(SELECT conkey FROM pg_constraint WHERE conrelid=t.oid AND contype='p'))
-        OR (k.contype='u' AND NOT k.condeferrable))",
+    SELECT c.relname::text, k.contype::text||'|'||
+      coalesce((SELECT string_agg(a.attname,',' ORDER BY x.ord)
+        FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n),'')||'|'||
+      CASE WHEN k.contype<>'f' THEN ''
+        WHEN k.conname=('folio_fk_'||c.relname) AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
+          AND k.confmatchtype='s' AND k.confkey=(SELECT conkey FROM pg_catalog.pg_constraint
+            WHERE conrelid=t.oid AND contype='p') THEN t.relname::text
+        ELSE '?' END||
+      CASE WHEN k.convalidated AND (k.contype='f' OR NOT k.condeferrable) THEN '' ELSE '|unsafe' END
+    FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON k.conrelid=c.oid
+    JOIN pg_catalog.pg_namespace ns ON ns.oid=c.relnamespace
+    LEFT JOIN pg_catalog.pg_class t ON t.oid=k.confrelid AND t.relnamespace=ns.oid
+    WHERE ns.nspname=$1::text AND k.contype IN ('f','p','u','x')",
     args,
     pair(),
   ))
+  use indexes <- result.try(query(
+    tx,
+    "
+    SELECT c.relname::text,
+      CASE WHEN i.indisprimary THEN 'p' WHEN i.indisunique THEN 'u' ELSE 'i' END||'|'||
+      coalesce((SELECT string_agg(coalesce(a.attname::text,'?')||coalesce('/'||co.collname,'')||
+          CASE WHEN o.opcdefault THEN '' ELSE '#' END,',' ORDER BY x.ord)
+        FROM unnest(i.indkey::int2[],i.indcollation::oid[],i.indclass::oid[])
+          WITH ORDINALITY x(n,coll,cls,ord)
+        LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n AND x.n>0
+        LEFT JOIN pg_catalog.pg_collation co ON co.oid=x.coll
+        LEFT JOIN pg_catalog.pg_opclass o ON o.oid=x.cls),'')||'|'||m.amname||
+      CASE WHEN i.indpred IS NULL THEN '' ELSE '|partial' END||
+      CASE WHEN i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
+        THEN '' ELSE '|unusable' END||
+      CASE WHEN coalesce((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::bool,false)
+        THEN '|nulls' ELSE '' END
+    FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid=i.indrelid
+    JOIN pg_catalog.pg_namespace ns ON ns.oid=c.relnamespace
+    JOIN pg_catalog.pg_class ix ON ix.oid=i.indexrelid
+    JOIN pg_catalog.pg_am m ON m.oid=ix.relam
+    WHERE ns.nspname=$1::text",
+    args,
+    pair(),
+  ))
+  let tables =
+    list.append(system_tables, list.map(schema.relations, expected_table))
+  let names = list.map(tables, fn(t) { t.0 })
+  let owned = fn(rows: List(#(String, String))) {
+    list.filter(rows, fn(row) { list.contains(names, row.0) })
+  }
+  let keyed = fn(t: #(String, String, List(String))) {
+    let shown = case t.0 {
+      "folio_versions" -> t.2
+      _ -> list.map(t.2, fn(k) { k <> "/C" })
+    }
+    #(t.0, "p|" <> string.join(shown, ",") <> "|btree")
+  }
+  let unique = list.append(list.map(tables, keyed), system_indexes)
+  let children =
+    list.filter_map(schema.relations, fn(r) {
+      case r.parent, r.layout {
+        Some(_), None -> Ok(#(r.name, "i|bucket/C,value/C|btree"))
+        _, _ -> Error(Nil)
+      }
+    })
   let foreign =
     list.filter_map(schema.relations, fn(r) {
       case r.parent, r.layout {
         None, _ -> Error(Nil)
         Some(#(target, _)), Some(p.Layout(Some(group), _, _)) ->
-          Ok(#("folio_fk_" <> r.name, r.name <> "|" <> group <> "|" <> target))
-        Some(#(target, _)), _ ->
-          Ok(#("folio_fk_" <> r.name, r.name <> "|bucket,value|" <> target))
+          Ok(#(r.name, "f|" <> group <> "|" <> target))
+        Some(#(target, _)), _ -> Ok(#(r.name, "f|bucket,value|" <> target))
       }
     })
-  let unique = [
-    #("folio_pending_slot_key", "folio_pending|slot|"),
-    #("folio_versions_resource_key", "folio_versions|resource|"),
-  ]
+  let keys =
+    list.map(tables, fn(t) { #(t.0, "p|" <> string.join(t.2, ",") <> "|") })
+  let expected_constraints = list.flatten([keys, system_constraints, foreign])
+  let indexes = owned(indexes)
   case
-    list.all(wanted, fn(t) { list.contains(found, t) })
-    && list.all(list.append(unique, foreign), fn(f) { list.contains(links, f) })
+    shadows == [0]
+    && list.all(tables, fn(t) { list.contains(found, #(t.0, t.1)) })
+    && sorted(owned(constraints)) == sorted(expected_constraints)
+    && list.all(list.append(unique, children), list.contains(indexes, _))
+    && list.all(indexes, fn(i) {
+      string.starts_with(i.1, "i|") || list.contains(unique, i)
+    })
   {
     True -> Ok(Nil)
     False -> Error(error.SchemaChanged)
