@@ -1,0 +1,90 @@
+# Sourced by `scripts/rejections`: invalid clients of the table mappings. This
+# file goes with them.
+reject 'wrong row value' 'import folio/data
+pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
+reject 'a write to a whole table' 'import folio/data
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){data.put(t,4)}' 'Type mismatch'
+reject 'a write from a bare key' 'import folio/data
+pub fn bad(){data.put("x",4)}' 'Type mismatch' 'data.Cell(Int)' 'String'
+accept 'write through a cell' 'import folio/data
+pub fn good(cell:data.Cell(Int)){data.put(cell,4)}'
+reject 'SQL passed to the read interpreter' 'import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
+reject 'a write through a read-only projection' 'import folio/data
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
+  let read = data.reader(t)
+  use value <- data.read(read("x"))
+  data.yield(data.put(value,1))
+}' 'Type mismatch'
+# A declaration returns the builder beside the table, so its result is not a
+# table until the pair is taken apart. Binding the builder to `_` compiles:
+# declared_test's dropped_declaration_test shows the run-time refusal.
+reject 'a declaration result used as its table' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(){
+  let t = storage.table(context.new("c"),"t",codec.text,codec.text)
+  data.get(t,"x")
+}' 'Type mismatch' 'storage.Table(a, String, b)' '#(context.Builder(context.Rootless, c), storage.Table(storage.Whole(storage.Keyed), String, String))'
+accept 'declaration taken apart' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn good(){
+  let #(c, t) = storage.table(context.new("c"),"t",codec.text,codec.text)
+  #(c, data.get(t,"x"))
+}'
+reject 'a key-value table as a children parent' 'import folio/columns
+import folio/context
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Whole(storage.Keyed), String, Int)'
+accept 'records table as a children parent' 'import folio/columns
+import folio/context
+import folio/storage
+pub fn good(t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}'
+reject 'a slice as a children parent' 'import folio/columns
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.children(context.new("c"),"lines",parent:data.within(g,"a"),group_column:"order",key_column:"id",fields:columns.integer("n"))
+}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Slice, String, Int)'
+accept 'whole records table in place of the slice' 'import folio/columns
+import folio/context
+import folio/data
+import folio/storage
+pub fn good(g:storage.Groups(String,String,Int),t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  let _ = data.within(g,"a")
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}'
+reject 'a slice as a references parent' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.references(context.new("c"),"refs",codec.text,data.within(g,"a"))
+}' 'Type mismatch'
+reject 'a records table as a references parent' 'import folio/codec
+import folio/context
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  storage.references(context.new("c"),"refs",codec.text,t)
+}' 'Type mismatch'
+reject 'a slice as an invariant guard' 'import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.by_key(data.within(g,"a"))
+}' 'Type mismatch'
+reject 'cells of a whole table' 'import folio/data
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
+  data.cells(t)
+}' 'Type mismatch'

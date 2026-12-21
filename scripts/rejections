@@ -4,6 +4,7 @@
 # compiler reports, so a client that fails for another reason fails here.
 # A valid twin beside a case shows the same client compiles once corrected.
 set -eu
+root=$PWD
 probe="$1/client"
 mkdir -p "$probe/src" "$probe/build"
 # The packages the examples fetched, so that this asks Hex for nothing.
@@ -43,18 +44,22 @@ import folio/workflow
 pub fn bad(){workflow.at(context.new("shop"),"sale",fn(i){i},codec.integer,codec.unit,codec.unit)}' 'Rootless'
 reject 'wrong message type' 'import folio/workflow
 pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mismatch'
-reject 'wrong row value' 'import folio/data
-pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
-reject 'a write to a whole table' 'import folio/data
-import folio/storage
-pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){data.put(t,4)}' 'Type mismatch'
-reject 'a write from a bare key' 'import folio/data
-pub fn bad(){data.put("x",4)}' 'Type mismatch' 'data.Cell(Int)' 'String'
-accept 'write through a cell' 'import folio/data
-pub fn good(cell:data.Cell(Int)){data.put(cell,4)}'
-reject 'SQL passed to the read interpreter' 'import folio/port
-import folio/runtime
-pub fn bad(s:runtime.Store(port.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
+# A declaration returns the builder beside the address, so its result is not
+# an address until the pair is taken apart.
+reject 'a declaration result used as its address' 'import folio/codec
+import folio/context
+import folio/workflow
+pub fn bad(){
+  let sale = workflow.apart(context.new("shop"),"sale",codec.text,fn(k){k},codec.text,codec.unit,codec.unit)
+  workflow.send(sale,"x")
+}' 'Type mismatch' 'workflow.Address(String, a, b)' '#(context.Builder(context.Rootless, c), workflow.Address(String, Nil, Nil))'
+accept 'declaration taken apart' 'import folio/codec
+import folio/context
+import folio/workflow
+pub fn good(){
+  let #(shop, sale) = workflow.apart(context.new("shop"),"sale",codec.text,fn(k){k},codec.text,codec.unit,codec.unit)
+  #(shop, workflow.send(sale,"x"))
+}'
 reject 'writes in a refusal' 'import folio/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
 reject 'a live database in simulation' 'import folio/port
@@ -66,13 +71,6 @@ import folio/port
 import folio/runtime
 import pog
 pub fn bad(d:context.Definition(port.Postgres),tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
-reject 'a write through a read-only projection' 'import folio/data
-import folio/storage
-pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
-  let read = data.reader(t)
-  use value <- data.read(read("x"))
-  data.yield(data.put(value,1))
-}' 'Type mismatch'
 # One client, wrong one way at a time: a port has its workflow's command,
 # state, facts and change, and every port of a definition has its backend.
 over_port() {
@@ -91,6 +89,44 @@ reject 'a port of another state' "$(over_port 'port.Postgres,Int,String,Bool,Str
 reject 'a port of other facts' "$(over_port 'port.Postgres,Int,Int,Int,String' 'p,')" 'Type mismatch' 'Int' 'Bool'
 reject 'a port of another change' "$(over_port 'port.Postgres,Int,Int,Bool,Int' 'p,')" 'Type mismatch' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, Int, Nil)' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, String, a)'
 reject 'a memory port in a PostgreSQL definition' "$(over_port 'port.Memory(Int),Int,Int,Bool,String' 'p,')" 'Type mismatch' 'workflow.Workflow(port.Postgres)' 'workflow.Workflow(port.Memory(Int))'
+# One port, wrong one way at a time: its two functions agree on the state, and
+# only the helpers of `folio/port` make a failure.
+port_of() { # port_of <load's result> <the step's state> <save's result>
+  printf '%s\n' "import folio/port
+import folio/workflow
+import gleam/result
+import pog
+pub fn client(ask:fn(pog.Connection)->Result(pog.Returned(Int),pog.QueryError)){
+  port.postgres(load:fn(db,c:String){let found=ask(db) $1},save:fn(db,s:port.Step(String,$2,Nil)){let made=ask(db) $3})
+}"
+}
+loads='result.map(port.one(found),fn(n){#(n,c)})'
+saves='port.wrote(made,rows:1)'
+accept 'PostgreSQL port' "$(port_of "$loads" Int "$saves")"
+reject 'a save of another state than the load' "$(port_of "$loads" String "$saves")" 'Type mismatch' 'port.Step(String, Int, a)' 'port.Step(String, String, Nil)'
+reject 'a query error as the failure of a load' "$(port_of 'result.map(found,fn(n){#(n.count,c)})' Int "$saves")" 'Type mismatch' 'fn(pog.Connection, String) -> Result(#(Int, String), port.Failure)' 'fn(pog.Connection, String) -> Result(#(Int, String), pog.QueryError)'
+reject 'a query error as the failure of a save' "$(port_of "$loads" Int 'result.replace(made,Nil)')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, pog.QueryError)'
+reject 'a refusal from a save' "$(port_of "$loads" Int 'workflow.Refuse(Nil)')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> workflow.Decision(a, b, Nil)'
+reject 'a reason as the failure of a save' "$(port_of "$loads" Int 'Error("no")')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, String)'
+reject 'a PostgreSQL function in a memory port' 'import folio/port
+import pog
+pub fn bad(load:fn(pog.Connection,Int)->Result(#(Int,Nil),port.Failure),save:fn(pog.Connection,port.Step(Int,Int,Nil))->Result(Nil,port.Failure)){
+  port.memory(load,save)
+}' 'Type mismatch' 'fn(pog.Connection, Int) -> #(Int, a)' 'fn(pog.Connection, Int) -> Result(#(Int, Nil), port.Failure)'
+reject 'evidence in the format of another state' 'import folio/codec
+import folio/port
+pub fn bad(p:port.Port(port.Postgres,Int,Int,Nil,Nil)){port.recorded(p,state:codec.text,facts:codec.unit)}' 'Type mismatch' 'codec.Codec(Int)' 'codec.Codec(String)'
+reject 'the data of a PostgreSQL store' 'import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres)){runtime.data(s)}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
+reject 'a request to a memory store of another value' 'import folio/port
+import folio/runtime
+import folio/simulation
+pub fn bad(s:runtime.Store(port.Memory(Int)),r:simulation.Request(String)){simulation.run(s,[simulation.Submit(r)])}' 'Type mismatch' 'List(simulation.Action(Int))' 'List(simulation.Action(String))'
+reject 'the pending work of a memory definition' 'import folio/context
+import folio/port
+import folio/runtime
+pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.unreadable(d,pool)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
 reject 'a memory definition on PostgreSQL' 'import folio/context
 import folio/port
 import folio/runtime
@@ -117,75 +153,6 @@ pub fn bad(){runtime.memory(context.new("c"),Nil)}' 'Type mismatch'
 reject 'a clock set on a PostgreSQL store' 'import folio/port
 import folio/runtime
 pub fn bad(s:runtime.Store(port.Postgres)){runtime.at(s,1)}' 'Type mismatch'
-# A declaration returns the builder beside the table, so its result is not a
-# table until the pair is taken apart. Binding the builder to `_` compiles:
-# folio_test's dropped_declaration_test shows the run-time refusal.
-reject 'a declaration result used as its table' 'import folio/codec
-import folio/context
-import folio/data
-import folio/storage
-pub fn bad(){
-  let t = storage.table(context.new("c"),"t",codec.text,codec.text)
-  data.get(t,"x")
-}' 'Type mismatch' 'storage.Table(a, String, b)' '#(context.Builder(context.Rootless, c), storage.Table(storage.Whole(storage.Keyed), String, String))'
-accept 'declaration taken apart' 'import folio/codec
-import folio/context
-import folio/data
-import folio/storage
-pub fn good(){
-  let #(c, t) = storage.table(context.new("c"),"t",codec.text,codec.text)
-  #(c, data.get(t,"x"))
-}'
-reject 'a key-value table as a children parent' 'import folio/columns
-import folio/context
-import folio/storage
-pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
-  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
-}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Whole(storage.Keyed), String, Int)'
-accept 'records table as a children parent' 'import folio/columns
-import folio/context
-import folio/storage
-pub fn good(t:storage.Table(storage.Whole(storage.Record),String,Int)){
-  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
-}'
-reject 'a slice as a children parent' 'import folio/columns
-import folio/context
-import folio/data
-import folio/storage
-pub fn bad(g:storage.Groups(String,String,Int)){
-  storage.children(context.new("c"),"lines",parent:data.within(g,"a"),group_column:"order",key_column:"id",fields:columns.integer("n"))
-}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Slice, String, Int)'
-accept 'whole records table in place of the slice' 'import folio/columns
-import folio/context
-import folio/data
-import folio/storage
-pub fn good(g:storage.Groups(String,String,Int),t:storage.Table(storage.Whole(storage.Record),String,Int)){
-  let _ = data.within(g,"a")
-  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
-}'
-reject 'a slice as a references parent' 'import folio/codec
-import folio/context
-import folio/data
-import folio/storage
-pub fn bad(g:storage.Groups(String,String,Int)){
-  storage.references(context.new("c"),"refs",codec.text,data.within(g,"a"))
-}' 'Type mismatch'
-reject 'a records table as a references parent' 'import folio/codec
-import folio/context
-import folio/storage
-pub fn bad(t:storage.Table(storage.Whole(storage.Record),String,Int)){
-  storage.references(context.new("c"),"refs",codec.text,t)
-}' 'Type mismatch'
-reject 'a slice as an invariant guard' 'import folio/data
-import folio/storage
-pub fn bad(g:storage.Groups(String,String,Int)){
-  storage.by_key(data.within(g,"a"))
-}' 'Type mismatch'
-reject 'cells of a whole table' 'import folio/data
-import folio/storage
-pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
-  data.cells(t)
-}' 'Type mismatch'
 reject 'a codec constructed directly' 'import folio/codec
 pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module value'
 reject 'an unchecked encoder read from a codec' 'import folio/codec
@@ -197,3 +164,4 @@ import folio/workflow
 pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
   runtime.connect(s,o,fn(_,_,_){Error(error.SchemaChanged)})
 }' 'Type mismatch'
+. "$root/scripts/mapped_rejections"
