@@ -11,8 +11,10 @@ measurement modules, which are not assertions and vary between runs.
 `scripts/check` passes or fails as a whole. It formats and builds the
 library, the examples and the pilot with warnings as errors, then runs the
 items below in order. The last recorded run, on the machine described under
-[measurements](#one-off-measurements), passed in 32 seconds with warm build
-caches.
+[measurements](#one-off-measurements), passed in 71 seconds with warm build
+caches, twice in a row; `scripts/qualify` passed in 108 seconds. The gate
+grew from about 32 seconds as the adversity modules and both consumers
+joined it.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
