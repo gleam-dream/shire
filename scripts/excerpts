@@ -42,4 +42,7 @@ compare() { # compare <document> <file>...
 status=0
 compare README.md examples/src/loans.gleam examples/src/doc_readme.gleam \
   examples/src/loans/sql/loan.sql examples/priv/migrations/*-release_loans_1.sql
+compare OPERATIONS.md scripts/large_journal.sql scripts/check pilot/src/pilot.gleam
+compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.sql \
+  consumers/reservations/src/reservations/inventory/sql/take.sql
 exit "$status"
