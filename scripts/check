@@ -20,6 +20,20 @@ scripts/rejections "$tmp"
 export FOLIO_SOCKET="$tmp"
 initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
 pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
+  # Only operate on the disposable, locally owned cluster started above.
+  mkdir "$tmp/previous"
+  git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
+  cp test/previous.gleam "$tmp/previous/test/"
+  (cd "$tmp/previous" && gleam run -m previous)
+  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+    -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
+    -c "ANALYZE legacy.totals"
+  pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
+  pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+  gleam run -m upgrade
+  (cd examples && gleam run -m qualify)
+fi
 gleam run -m postgres_check
 (
   cd examples
