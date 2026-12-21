@@ -1,5 +1,12 @@
 //// The only SQL boundary. All identifiers come from a sealed declaration.
 //// User values, including encoded keys, are always parameters.
+////
+//// A turn's search path holds the context's schema, for the port's queries,
+//// and the application may have functions and operators there. PostgreSQL
+//// looks in `pg_catalog` first and takes an exact match, so every call in
+//// Folio's own statements must have exact argument types: cast a literal
+//// where the function has other types too, and a number to the type beside
+//// it. `test/crowded_check` finds a call that has not.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
@@ -326,11 +333,11 @@ fn fence(
   use rows <- result.map(
     query(
       tx,
-      "SELECT floor(date_part('epoch',clock_timestamp())*1000)::bigint,(SELECT relname::text='"
+      "SELECT floor(date_part('epoch'::text,clock_timestamp())*1000::float8)::bigint,(SELECT relname::text='"
         <> name
         <> "' FROM pg_catalog.pg_class WHERE oid='"
         <> view
-        <> "'::regclass)"
+        <> "'::regclass::oid)"
         <> columns
         <> " FROM "
         <> quoted(schema.name)
@@ -421,19 +428,18 @@ fn sorted(items: List(#(String, String))) -> List(String) {
 
 // Folio's own tables must be as this engine knows them: a renamed column or a
 // dropped key must fail before serving. The application's tables are its own.
+//
+// These queries leave the context's schema out of the search path, for the
+// rest of the transaction, so their calls need no exact argument types.
 fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
+  use _ <- result.try(
+    exec(
+      tx,
+      "SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',true)",
+      [],
+    ),
+  )
   let args = [pog.text(schema.name)]
-  // Functions and operators in the Folio schema can win overload resolution
-  // over pg_catalog for unqualified engine SQL, so none are allowed there.
-  use shadows <- result.try(query(
-    tx,
-    "
-    SELECT (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace=ns.oid)
-      + (SELECT count(*) FROM pg_catalog.pg_operator WHERE oprnamespace=ns.oid)
-    FROM pg_catalog.pg_namespace ns WHERE ns.nspname=$1::text",
-    args,
-    d.at([0], d.int),
-  ))
   use found <- result.try(query(
     tx,
     "
@@ -516,8 +522,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   let expected_indexes = list.append(keyed("/C", "|btree"), system_indexes)
   let indexes = owned(indexes)
   case
-    shadows == [0]
-    && list.all(system_tables, fn(t) { list.contains(found, #(t.0, t.1)) })
+    list.all(system_tables, fn(t) { list.contains(found, #(t.0, t.1)) })
     && sorted(owned(constraints)) == sorted(expected_constraints)
     && list.all(expected_indexes, list.contains(indexes, _))
     && list.all(indexes, fn(i) {
@@ -539,8 +544,9 @@ pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
 /// the revision this transaction already holds mean that the release's number
 /// was forgotten. A row of another revision is history, and is replaced.
 fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
+  let table = quoted(schema.name) <> ".folio_formats"
   use stored <- result.try(
-    query(tx, "SELECT workflow,revision,shape FROM folio_formats", [], {
+    query(tx, "SELECT workflow,revision,shape FROM " <> table, [], {
       use workflow <- d.field(0, d.string)
       use revision <- d.field(1, d.int)
       use shape <- d.field(2, d.string)
@@ -557,7 +563,9 @@ fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
     _ ->
       exec(
         tx,
-        "INSERT INTO folio_formats(workflow,revision,shape) VALUES ($1,$2,$3) ON CONFLICT(workflow) DO UPDATE SET revision=excluded.revision,shape=excluded.shape",
+        "INSERT INTO "
+          <> table
+          <> "(workflow,revision,shape) VALUES ($1,$2,$3) ON CONFLICT(workflow) DO UPDATE SET revision=excluded.revision,shape=excluded.shape",
         [pog.text(workflow), pog.int(schema.revision), pog.text(shape)],
       )
       |> result.replace(Nil)

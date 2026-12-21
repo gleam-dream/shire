@@ -1,0 +1,262 @@
+//// A context's schema that holds functions and operators, run by
+//// `postgres_check`: a trigger function of the application's own, and
+//// look-alikes of everything Folio's statements could call. PostgreSQL finds
+//// a call with exact argument types in `pg_catalog` first. One without them
+//// may choose a look-alike, and every look-alike fails.
+
+import folio/codec
+import folio/context
+import folio/error
+import folio/port.{type Port, type Postgres}
+import folio/runtime.{Accepted}
+import folio/workflow
+import gleam/dynamic/decode as d
+import gleam/erlang/process
+import gleam/io
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/otp/static_supervisor as supervisor
+import gleam/result
+import gleam/string
+import installed
+import pog
+
+const tables = [
+  "CREATE TABLE crowded.notes (
+    id text COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL, writes integer)",
+  "CREATE FUNCTION crowded.touch() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN NEW.writes := pg_catalog.pg_trigger_depth(); RETURN NEW; END $$",
+  "CREATE TRIGGER touched BEFORE INSERT OR UPDATE ON crowded.notes
+    FOR EACH ROW EXECUTE FUNCTION crowded.touch()",
+]
+
+/// The types an argument of Folio's calls could have or be cast to.
+const types = [
+  "smallint", "integer", "bigint", "numeric", "real", "double precision", "text",
+  "varchar", "name", "bpchar", "\"char\"", "boolean", "oid", "regclass", "json",
+  "jsonb", "timestamptz", "timestamp", "date", "interval", "anyelement",
+  "text[]", "smallint[]", "oid[]",
+]
+
+const operators = [
+  "=", "<>", "<", "<=", ">", ">=", "+", "-", "*", "/", "<<", "||", "->>",
+]
+
+const functions = [
+  "floor", "date_part", "extract", "current_setting", "set_config",
+  "statement_timestamp", "clock_timestamp", "now", "count", "min", "string_agg",
+  "unnest", "format_type", "pg_get_expr", "to_jsonb",
+]
+
+/// Make each name for every one and every two of the types.
+fn look_alikes(pool: process.Name(pog.Message)) -> Nil {
+  let fails =
+    " RETURNS boolean LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''a look-alike ran''; END'"
+  let function = fn(name, arguments) {
+    "CREATE FUNCTION crowded." <> name <> "(" <> arguments <> ")" <> fails
+  }
+  let all = fn(statements) {
+    installed.execute(
+      pool,
+      "DO $do$ BEGIN " <> string.join(statements, ";\n") <> "; END $do$",
+    )
+  }
+  // One that a call without arguments could reach.
+  all(list.map(functions, function(_, "inet DEFAULT NULL")))
+  use left <- list.each(types)
+  all(list.map(functions, function(_, left)))
+  use right <- list.each(types)
+  let both = left <> "," <> right
+  all([
+    function("look", both),
+    ..list.append(
+      list.map(functions, function(_, both)),
+      list.map(operators, fn(name) {
+        "CREATE OPERATOR crowded."
+        <> name
+        <> " (LEFTARG="
+        <> left
+        <> ",RIGHTARG="
+        <> right
+        <> ",FUNCTION=crowded.look)"
+      }),
+    )
+  ])
+}
+
+/// The state is a note's number.
+fn notes() -> Port(Postgres, String, Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, id) {
+      use n <- result.map(port.optional(
+        pog.query("SELECT n FROM crowded.notes WHERE id = $1")
+        |> pog.parameter(pog.text(id))
+        |> pog.returning(d.at([0], d.int))
+        |> pog.execute(db),
+      ))
+      #(option.unwrap(n, 0), Nil)
+    },
+    save: fn(db, s) {
+      use n <- result.try(port.bigint(s.after))
+      pog.query(
+        "INSERT INTO crowded.notes (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
+      )
+      |> pog.parameter(pog.text(s.command))
+      |> pog.parameter(pog.int(n))
+      |> pog.execute(db)
+      |> port.wrote(rows: 1)
+    },
+  )
+  |> port.recorded(state: codec.integer, facts: codec.unit)
+}
+
+pub fn run(pool: process.Name(pog.Message)) -> Nil {
+  installed.new(pool, "crowded", 1, tables)
+  look_alikes(pool)
+  // The control: this call has no exact match, and finds a look-alike.
+  let assert Error(pog.PostgresqlError(code: "P0001", ..)) =
+    pog.transaction(pog.named_connection(pool), fn(db) {
+      let run = fn(sql) { pog.query(sql) |> pog.execute(db) }
+      let assert Ok(_) = run("SET LOCAL search_path = crowded")
+      let assert Error(found) = run("SELECT date_part('epoch', now()) * 1000")
+      Error(found)
+    })
+    |> result.map_error(fn(e) {
+      let assert pog.TransactionRolledBack(found) = e
+      found
+    })
+
+  let ctx = context.new("crowded") |> context.revision(1)
+  let #(ctx, news) = workflow.outlet(ctx, "news", codec.text)
+  let address = fn(ctx, name) {
+    workflow.apart(
+      ctx,
+      name,
+      identity: codec.text,
+      key: fn(id) { id },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
+  }
+  let #(ctx, write) = address(ctx, "write")
+  let #(ctx, ring) = address(ctx, "ring")
+  let adds = fn(address, react) {
+    workflow.define(
+      address,
+      notes(),
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
+      evolve: fn(_, n) { n },
+      react:,
+    )
+  }
+  // The second write moves both deadlines. The last cancels one.
+  let writing =
+    adds(write, fn(s: port.Step(String, Int, Int), now) {
+      case s.after {
+        4 -> [workflow.disarm("later")]
+        _ -> [
+          workflow.arm(ring, s.command, slot: "later", due: now + 3_600_000),
+          workflow.arm(ring, s.command, slot: "soon", due: now),
+          workflow.publish(news, s.command),
+        ]
+      }
+    })
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(writing)
+    |> context.workflow(adds(ring, fn(_, _) { [] }))
+    |> context.build
+  let assert Ok(store) = runtime.open(definition, pool)
+  // The formats are stored by now, and the second open compares them.
+  let assert Ok(_) = runtime.open(definition, pool)
+  let calls = process.new_subject()
+  let assert Ok(s) =
+    runtime.connect(store, news, fn(_, _, _) {
+      let reply = process.new_subject()
+      process.send(calls, reply)
+      let assert Ok(answer) = process.receive(reply, 5000)
+      answer
+    })
+  let answer = fn(answers) {
+    use answer <- list.each(answers)
+    let assert Ok(reply) = process.receive(calls, 5000)
+    process.send(reply, answer)
+  }
+
+  let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")
+  let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")
+  let assert Error(error.ReusedId) = runtime.submit(s, "1", write, "b")
+  let assert Ok(#(_, Accepted(2))) = runtime.submit(s, "2", write, "a")
+  let assert Ok(due) = runtime.ready(s, 10)
+  let assert Ok(ticket) =
+    list.find(due, fn(t) { runtime.workflow(t) == "ring" })
+  let assert Ok(#(_, runtime.Recorded("ring", Accepted("3")))) =
+    runtime.deliver(s, ticket)
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "2")
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(Some(_)) = runtime.audit(s, "2")
+  let assert Ok(None) = runtime.audit(s, "none")
+  let assert Ok([]) = runtime.unreadable(definition, pool)
+  let assert Ok(#(_, Accepted(4))) = runtime.submit(s, "3", write, "a")
+  let assert Ok([4]) =
+    runtime.read(s, fn(db) {
+      pog.query("SELECT n FROM notes WHERE n >= 4")
+      |> pog.returning(d.at([0], d.int))
+      |> pog.execute(db)
+      |> port.rows
+    })
+  let assert 1 = installed.number(pool, "SELECT writes FROM crowded.notes")
+
+  // The worker postpones an item, then counts it until it is quarantined.
+  let assert Ok(worker) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(runtime.supervised(s, 5, fn(_) { Nil }))
+    |> supervisor.start
+  let later = error.RetryLater("later")
+  let no = error.Rejected("no")
+  answer([Error(later), Error(later)])
+  answer(list.repeat(Error(no), 6))
+  let quarantined =
+    settle(fn() {
+      let assert Ok(found) = runtime.quarantined(s, 10)
+      case found {
+        [_, _] -> Ok(found)
+        _ -> Error(Nil)
+      }
+    })
+  list.each(quarantined, fn(item) {
+    let assert runtime.Quarantined(workflow: "news", failures: 3, ..) = item
+    let assert Ok(Nil) = runtime.resume(s, item.id)
+  })
+  answer([Ok(Nil), Ok(Nil)])
+  let Nil =
+    settle(fn() {
+      case runtime.backlog(s) {
+        Ok(runtime.Backlog(0, 0, 0, None)) -> Ok(Nil)
+        _ -> Error(Nil)
+      }
+    })
+  process.unlink(worker.pid)
+  process.kill(worker.pid)
+  process.sleep(2)
+  let assert Ok(6) = runtime.prune_traces(s, 1, 100)
+  io.println(
+    "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Folio uses",
+  )
+}
+
+fn settle(probe: fn() -> Result(a, Nil)) -> a {
+  settling(probe, 250)
+}
+
+fn settling(probe: fn() -> Result(a, Nil), left: Int) -> a {
+  case probe() {
+    Ok(found) -> found
+    Error(Nil) -> {
+      let assert True = left > 0 as "still waiting after 5 s"
+      process.sleep(20)
+      settling(probe, left - 1)
+    }
+  }
+}

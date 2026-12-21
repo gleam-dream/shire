@@ -74,6 +74,9 @@ fn accepted(pool: process.Name(pog.Message)) -> Nil {
       "ALTER TABLE $s.own ADD COLUMN n bigint NOT NULL DEFAULT 0 UNIQUE",
       "ALTER TABLE $s.own RENAME COLUMN id TO name",
       "ALTER TABLE $s.own SET UNLOGGED",
+      // Its functions and operators, whatever their names.
+      "CREATE FUNCTION $s.statement_timestamp(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+      "CREATE OPERATOR $s.= (LEFTARG=text,RIGHTARG=text,FUNCTION=pg_catalog.textne)",
     ])
   let assert Ok(s) = runtime.open(definition, pool)
   let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(s, "id", count, 1)
@@ -137,13 +140,6 @@ const refused = [
   #("row_security", [
     "ALTER TABLE $s.folio_pending ENABLE ROW LEVEL SECURITY",
   ]),
-  // Overload shadowing through the scoped search_path
-  #("shadow_function", [
-    "CREATE FUNCTION $s.statement_timestamp(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'",
-  ]),
-  #("shadow_operator", [
-    "CREATE OPERATOR $s.= (LEFTARG=text,RIGHTARG=text,FUNCTION=pg_catalog.textne)",
-  ]),
   // The claim's foreign key
   #("renamed_fk", [
     "ALTER TABLE $s.folio_instances RENAME CONSTRAINT folio_turn_recorded TO other_name",
@@ -172,6 +168,6 @@ pub fn main() -> Nil {
     let assert Error(error.SchemaChanged) = answer as change.0
   })
   io.println(
-    "Startup refused collation, default, identity, uniqueness, index, link, durability and shadowing drift in Folio's tables, and accepted extra indexes and any change to the application's own",
+    "Startup refused collation, default, identity, uniqueness, index, link and durability drift in Folio's tables, and accepted extra indexes and any change to the application's own",
   )
 }

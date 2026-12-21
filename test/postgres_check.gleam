@@ -3,6 +3,7 @@
 
 import clock_check
 import crew_check
+import crowded_check
 import delivery_check
 import folio/codec
 import folio/context
@@ -34,6 +35,7 @@ pub fn main() -> Nil {
   replay_check.run(pool)
   unread_check.run(pool)
   read_check.run(pool, configured)
+  crowded_check.run(pool)
   port_check.run(pool, configured)
 }
 

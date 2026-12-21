@@ -298,7 +298,7 @@ pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
     tx,
     "
     SELECT count(*),count(*) FILTER (WHERE eligible),count(*) FILTER (WHERE paused),min(due) FILTER (WHERE eligible)
-    FROM (SELECT paused,due, NOT paused AND greatest(available,due) <= floor(extract(epoch from statement_timestamp())*1000)::bigint AS eligible FROM folio_pending) p",
+    FROM (SELECT paused,due, NOT paused AND greatest(available,due) <= floor(extract(epoch from statement_timestamp())*1000::numeric)::bigint AS eligible FROM folio_pending) p",
     [],
     decoder,
   ))
@@ -357,7 +357,7 @@ pub fn now(store: Store(m)) -> Result(Int, Fault) {
 // it, not from the poll that fetched the item: a receiver or a turn may
 // have taken longer than the delay itself.
 const failed_at =
-  "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS tick) clock"
+  "(SELECT floor(extract(epoch FROM clock_timestamp())*1000::numeric)::bigint AS tick) clock"
 
 // Postpone an item after a transient fault without counting it towards
 // quarantine. The delay grows with how late the item already is, so repeated
@@ -840,7 +840,7 @@ pub fn prune_traces(
         WITH batch AS (
           SELECT id FROM folio_journal
           WHERE trace::text <> 'null'
-            AND recorded_at < statement_timestamp() - $1::bigint * interval '1 millisecond'
+            AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
           ORDER BY recorded_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
         )
         UPDATE folio_journal j SET trace='null'::json FROM batch WHERE j.id=batch.id",

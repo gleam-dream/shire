@@ -149,7 +149,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   use count <- result.try(
     exec(
       tx,
-      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) SELECT $1,$2,$3,$4,$5,$6,$7,$8::text::json WHERE current_setting('folio.turn',true)='on' ON CONFLICT(id) DO NOTHING",
+      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) SELECT $1,$2,$3,$4,$5,$6,$7,$8::text::json WHERE current_setting('folio.turn'::text,true)='on' ON CONFLICT(id) DO NOTHING",
       [
         pog.text(e.id),
         pog.text(e.owner),
@@ -173,7 +173,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
     _ -> {
       use inside <- result.try(query(
         tx,
-        "SELECT coalesce(current_setting('folio.turn',true),'')='on'",
+        "SELECT coalesce(current_setting('folio.turn'::text,true),'')='on'",
         [],
         d.at([0], d.bool),
       ))
@@ -256,7 +256,7 @@ pub fn poll(
     tx,
     "SELECT id,due,machine,command,slot,tick
     FROM folio_pending CROSS JOIN
-      (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS tick) clock
+      (SELECT floor(extract(epoch FROM statement_timestamp())*1000::numeric)::bigint AS tick) clock
     WHERE NOT paused AND available<=tick AND due<=tick AND (due,id)>($1,$2)
       AND machine = ANY($4::text[])
     ORDER BY due,id LIMIT $3",
