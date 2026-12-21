@@ -60,7 +60,9 @@ pub fn main() -> Nil {
   billing.agreement(pool)
   billing.totals(pool)
   links.check(pool)
-  io.println("Deferred links and delivery refusals matched on both stores")
+  io.println(
+    "Links refused a missing owner and an owner's removal on both stores and under concurrency",
+  )
   payout.postgres(pool)
   installed.emptied(pool, "bank")
   io.println(

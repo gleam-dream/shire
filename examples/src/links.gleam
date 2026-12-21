@@ -1,43 +1,67 @@
-//// A receiver creates two links before their parent. On failure, the
-//// entire proposal disappears while the incoming ticket stays consumed.
+//// A user, and the tag and the handle that carry its name, each naming its
+//// owner. A link's owner must exist, and a user who owns another name's link
+//// stays: both are facts that a turn loads, with a foreign key behind them.
+//// Two turns that each fit and together leave a link without its owner meet
+//// in `raced`.
 
+import adversity_support as support
 import folio/codec
-import folio/columns
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Failure, type Memory, type Port, type Postgres}
 import folio/runtime
-import folio/storage
-import folio/workflow
+import folio/workflow.{type Address, Accept, Refuse}
+import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
-import gleam/string
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/set.{type Set}
 import installed
+import links/sql
 import pog
 import timing
+
+/// A new name, and the user its tag and handle belong to: itself, or one that
+/// exists.
+pub type Create =
+  #(String, String)
+
+/// What one name holds.
+pub type Held {
+  Held(user: Bool, tag: Option(String), handle: Option(String))
+}
+
+const nothing = Held(False, None, None)
 
 type Links(mode) {
   Links(
     program: context.Definition(mode),
-    request: workflow.Address(String, Nil, Nil),
-    create: workflow.Address(String, Nil, Nil),
-    users: storage.Table(storage.Whole(storage.Keyed), String, Nil),
-    tags: storage.Table(storage.Whole(storage.Keyed), String, String),
-    handles: storage.Table(storage.Whole(storage.Keyed), String, String),
+    request: Address(Create, Nil, Nil),
+    create: Address(Create, Nil, String),
+    remove: Address(String, Nil, String),
   )
 }
 
-fn links() -> Links(mode) {
-  let ctx = context.rooted("links", codec.text)
-  let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
-  let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)
-  let #(ctx, handles) = storage.references(ctx, "handles", codec.text, users)
+type Ports(mode) {
+  Ports(
+    request: Port(mode, Create, Nil, Nil, Create),
+    /// The fact: the owner is a user already. The change is the command.
+    create: Port(mode, Create, Held, Bool, Create),
+    /// The fact: another name's link belongs to this user.
+    remove: Port(mode, String, Held, Bool, Nil),
+  )
+}
+
+fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
+  let ctx = context.rooted("links", codec.text) |> context.revision(1)
+  let command = codec.pair(codec.text, codec.text)
   let #(ctx, request) =
     workflow.at(
       ctx,
       "request",
-      key: fn(k) { k },
-      command: codec.text,
+      key: fn(c: Create) { c.0 },
+      command:,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -45,221 +69,438 @@ fn links() -> Links(mode) {
     workflow.at(
       ctx,
       "create",
-      key: fn(k) { k },
+      key: fn(c: Create) { c.0 },
+      command:,
+      answer: codec.unit,
+      refusal: codec.text,
+    )
+  let #(ctx, remove) =
+    workflow.at(
+      ctx,
+      "remove",
+      key: fn(name) { name },
       command: codec.text,
       answer: codec.unit,
-      refusal: codec.unit,
+      refusal: codec.text,
     )
-  let producer =
-    workflow.define(
-      request,
-      storage.rows(
-        load: fn(_) { data.yield(#(Nil, Nil)) },
-        project: fn(loaded) { loaded },
-        save: fn(_, _, _) { [] },
-      ),
-      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-      evolve: fn(_, _) { Nil },
-      react: fn(_, k, _) { [workflow.send(create, k)] },
-    )
-  let receiver =
-    workflow.define(
-      create,
-      storage.rows(
-        load: fn(key) {
-          use tag <- data.read(data.get(tags, key))
-          use handle <- data.read(data.get(handles, key))
-          use user <- data.read(data.get(users, key))
-          data.yield(#(tag, handle, user))
-        },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(rows, _, k) {
-          let owner = case k {
-            "oversize" -> string.repeat("z", 513)
-            "missing" -> "unknown"
-            _ -> k
-          }
-          [
-            data.put(rows.0, owner),
-            data.put(rows.1, owner),
-            data.put(rows.2, Nil),
-          ]
-        },
-      ),
-      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-      evolve: fn(_, _) { Nil },
-      react: fn(_, k, t) {
-        [workflow.arm(request, k, slot: "followup", due: t + 1)]
+  let link = codec.option(codec.text)
+  let held =
+    codec.pair(codec.boolean, codec.pair(link, link))
+    |> codec.map(
+      format: "held-v1",
+      into: fn(held: Held) { #(held.user, #(held.tag, held.handle)) },
+      from: fn(parts) {
+        let #(user, #(tag, handle)) = parts
+        Ok(Held(user, tag, handle))
       },
     )
-  let assert Ok(p) =
+  let requesting =
+    workflow.define(
+      request,
+      ports.request,
+      decide: fn(_, _, c, _) { Accept(Nil, c) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, c, _) { [workflow.send(create, c)] },
+    )
+  let creating =
+    workflow.define(
+      create,
+      ports.create |> port.recorded(state: held, facts: codec.boolean),
+      decide: fn(held: Held, owner_exists, c: Create, _) {
+        case held == nothing, owner_exists || c.0 == c.1 {
+          False, _ -> Refuse("taken")
+          True, False -> Refuse("unknown owner")
+          True, True -> Accept(Nil, c)
+        }
+      },
+      evolve: fn(_, c) { Held(True, Some(c.1), Some(c.1)) },
+      react: fn(_, c, t) {
+        [workflow.arm(request, c, slot: "followup", due: t + 1)]
+      },
+    )
+  let removing =
+    workflow.define(
+      remove,
+      ports.remove |> port.recorded(state: held, facts: codec.boolean),
+      decide: fn(held: Held, owns_others, _, _) {
+        case held.user, owns_others {
+          False, _ -> Refuse("unknown user")
+          True, True -> Refuse("owns links")
+          True, False -> Accept(Nil, Nil)
+        }
+      },
+      evolve: fn(_, _) { nothing },
+      react: fn(_, _, _) { [] },
+    )
+  use program <- result.map(
     ctx
-    |> context.workflow(producer)
-    |> context.workflow(receiver)
-    |> context.build
-  Links(p, request, create, users, tags, handles)
+    |> context.workflow(requesting)
+    |> context.workflow(creating)
+    |> context.workflow(removing)
+    |> context.build,
+  )
+  Links(program, request, create, remove)
 }
 
+// --- memory ----------------------------------------------------------------
+
+type Names {
+  Names(
+    users: Set(String),
+    tags: Dict(String, String),
+    handles: Dict(String, String),
+  )
+}
+
+fn no_names() -> Names {
+  Names(set.new(), dict.new(), dict.new())
+}
+
+fn find(names: Names, name: String) -> Held {
+  Held(
+    user: set.contains(names.users, name),
+    tag: dict.get(names.tags, name) |> option.from_result,
+    handle: dict.get(names.handles, name) |> option.from_result,
+  )
+}
+
+fn owns_others(links: Dict(String, String), user: String) -> Bool {
+  dict.to_list(links)
+  |> list.any(fn(link) { link.0 != user && link.1 == user })
+}
+
+fn memory() -> Ports(Memory(Names)) {
+  Ports(
+    request: port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(names, _) {
+      names
+    }),
+    create: port.memory(
+      load: fn(names: Names, c: Create) {
+        #(find(names, c.0), set.contains(names.users, c.1))
+      },
+      save: fn(names, s) {
+        let #(name, owner) = s.change
+        Names(
+          users: set.insert(names.users, name),
+          tags: dict.insert(names.tags, name, owner),
+          handles: dict.insert(names.handles, name, owner),
+        )
+      },
+    ),
+    remove: port.memory(
+      load: fn(names: Names, name) {
+        #(
+          find(names, name),
+          owns_others(names.tags, name) || owns_others(names.handles, name),
+        )
+      },
+      save: fn(names, s) {
+        Names(
+          users: set.delete(names.users, s.command),
+          tags: dict.delete(names.tags, s.command),
+          handles: dict.delete(names.handles, s.command),
+        )
+      },
+    ),
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+/// How the two rules over other names' rows are read.
+type Facts {
+  Facts(
+    user_exists: fn(pog.Connection, String) -> Result(Bool, Failure),
+    owns_others: fn(pog.Connection, String) -> Result(Bool, Failure),
+  )
+}
+
+fn facts() -> Facts {
+  Facts(
+    user_exists: fn(db, user) {
+      port.one(sql.user_exists(db, user))
+      |> result.map(fn(row) { row.found })
+    },
+    owns_others: fn(db, user) {
+      port.one(sql.owns_others(db, user))
+      |> result.map(fn(row) { row.found })
+    },
+  )
+}
+
+fn postgres(facts: Facts) -> Ports(Postgres) {
+  let held = fn(db, name) {
+    use row <- result.map(port.one(sql.held(db, name)))
+    Held(row.user, row.tag, row.handle)
+  }
+  Ports(
+    request: port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
+      Ok(Nil)
+    }),
+    create: port.postgres(
+      load: fn(db, c: Create) {
+        use held <- result.try(held(db, c.0))
+        use owner <- result.map(facts.user_exists(db, c.1))
+        #(held, owner)
+      },
+      // The links come before the user they may name: their foreign keys are
+      // checked at commit.
+      save: fn(db, s) {
+        let #(name, owner) = s.change
+        use _ <- result.try(port.wrote(sql.put_tag(db, name, owner), rows: 1))
+        use _ <- result.try(port.wrote(sql.put_handle(db, name, owner), rows: 1))
+        port.wrote(sql.put_user(db, name), rows: 1)
+      },
+    ),
+    remove: port.postgres(
+      load: fn(db, name) {
+        use held <- result.try(held(db, name))
+        use owns <- result.map(facts.owns_others(db, name))
+        #(held, owns)
+      },
+      save: fn(db, s) {
+        use _ <- result.try(port.wrote(sql.remove_tag(db, s.command), rows: 1))
+        use _ <- result.try(port.wrote(
+          sql.remove_handle(db, s.command),
+          rows: 1,
+        ))
+        port.wrote(sql.remove_user(db, s.command), rows: 1)
+      },
+    ),
+  )
+}
+
+/// Everything the tables hold, outside any turn.
+fn stored(pool: process.Name(pog.Message)) -> Names {
+  let db = pog.named_connection(pool)
+  let assert Ok(users) = sql.users(db)
+  let assert Ok(tags) = sql.tags(db)
+  let assert Ok(handles) = sql.handles(db)
+  Names(
+    users: list.map(users.rows, fn(row) { row.id }) |> set.from_list,
+    tags: list.map(tags.rows, fn(row) { #(row.name, row.owner) })
+      |> dict.from_list,
+    handles: list.map(handles.rows, fn(row) { #(row.name, row.owner) })
+      |> dict.from_list,
+  )
+}
+
+// --- one scenario for both -------------------------------------------------
+
 pub fn check(pool: process.Name(pog.Message)) -> Nil {
-  family(pool)
-  let app = links()
-  let assert Ok(db) = installed.store(app.program, pool)
+  installed.emptied(pool, "links")
+  let assert Ok(app) = new(postgres(facts()))
   // All work, due or future: the PostgreSQL backlog, and in memory what
   // a far later snapshot of the store would find ready.
-  let backlog = fn(s) {
-    let assert Ok(runtime.Backlog(pending: n, ..)) = runtime.backlog(s)
-    n
-  }
-  let snapshot = fn(s) {
-    let assert Ok(tickets) = runtime.ready(timing.at(s, 1_000_000_000), 100)
-    list.length(tickets)
-  }
-  run(db, app, timing.database(), backlog)
-  let app = links()
-  run(runtime.memory(app.program, Nil), app, timing.memory(), snapshot)
+  run(
+    installed.open(app.program, pool),
+    app,
+    timing.database(),
+    fn(_) { stored(pool) },
+    fn(s) {
+      let assert Ok(runtime.Backlog(pending:, ..)) = runtime.backlog(s)
+      pending
+    },
+  )
+  let assert Ok(app) = new(memory())
+  run(
+    runtime.memory(app.program, no_names()),
+    app,
+    timing.memory(),
+    runtime.data,
+    fn(s) {
+      let assert Ok(tickets) = runtime.ready(timing.at(s, 1_000_000_000), 100)
+      list.length(tickets)
+    },
+  )
+  backstop(pool)
+  raced(pool)
 }
 
 fn run(
   start: runtime.Store(m),
   app: Links(m),
   clock: timing.Clock(m),
+  names: fn(runtime.Store(m)) -> Names,
   pending: fn(runtime.Store(m)) -> Int,
 ) -> Nil {
-  let Links(_, request, create, users, tags, handles) = app
-  let assert Error(error.Invalid("tags")) =
-    runtime.submit(start, "bad", create, "oversize")
+  let start = runtime.checked(start)
+  let Links(request:, create:, remove:, ..) = app
+  // Delivered from the queue, a link to a user who does not exist is refused
+  // for good: the ticket is consumed and nothing was written.
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(start, "queue", request, "missing")
+    runtime.submit(start, "queue", request, #("orphan", "nobody"))
   let assert Ok([ticket]) = runtime.ready(s, 1)
   let assert Ok(#(s, refused)) = runtime.deliver(s, ticket)
-  let assert runtime.Recorded(_, runtime.ReferenceViolation("handles")) =
+  let assert runtime.Recorded("create", runtime.Refused("unknown owner")) =
     refused
   let s = clock.set(s, 1)
   let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
   let assert True = again == refused
-  let assert Ok(runtime.ReferenceViolated("handles")) =
-    runtime.replay_delivery(s, ticket)
-  let assert Ok([]) = runtime.inspect(s, data.all(users))
-  let assert Ok([]) = runtime.inspect(s, data.all(handles))
-  let assert Ok([]) = runtime.inspect(s, data.all(tags))
-  // The violation discarded the follow-up too, not only its due copy.
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert True = names(s) == no_names()
+  // The refusal queued no follow-up either, due or not.
   let assert Ok([]) = runtime.ready(clock.set(s, 10), 10)
   let assert 0 = pending(s)
+  // A name may belong to the user its own turn creates.
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "linked", create, "user")
+    runtime.submit(s, "ana", create, #("ana", "ana"))
   let assert 1 = pending(s)
-  let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(handles))
-  let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(tags))
+  let ana = dict.from_list([#("ana", "ana")])
+  let assert True = names(s) == Names(set.from_list(["ana"]), ana, ana)
   // The follow-up is armed one tick after the turn.
   let assert [_] = clock.ready(clock.set(s, 2), 1, 10)
+  // A user stays while another name's links belong to it, and goes with its
+  // own.
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "shop", create, #("shop", "ana"))
+  let assert Ok(#(s, runtime.Refused("owns links"))) =
+    runtime.submit(s, "early", remove, "ana")
+  let both = dict.from_list([#("ana", "ana"), #("shop", "ana")])
+  let assert True =
+    names(s) == Names(set.from_list(["ana", "shop"]), both, both)
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "close", remove, "shop")
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "leave", remove, "ana")
+  let assert True = names(s) == no_names()
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "early")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "leave")
   Nil
 }
 
-type Family(mode) {
-  Family(
-    program: context.Definition(mode),
-    // The same context with another shape of `children`.
-    drifted: context.Definition(mode),
-    change: workflow.Address(String, Nil, Nil),
-    parents: storage.Table(storage.Whole(storage.Record), String, String),
-    child: storage.Table(storage.Slice, String, Bool),
-  )
-}
+// --- the foreign keys ------------------------------------------------------
 
-// Named-column links refer to the group key, while the original
-// key/value links refer to the value. Both are checked at end of turn.
-fn family(pool: process.Name(pog.Message)) -> Nil {
-  let app = related()
-  let assert Ok(db) = installed.store(app.program, pool)
-  check_family(db, app)
-  let memory = related()
-  check_family(runtime.memory(memory.program, Nil), memory)
-  let assert Error(error.SchemaChanged) = installed.store(app.drifted, pool)
-  Nil
-}
-
-fn related() -> Family(mode) {
-  let ctx = context.rooted("family", codec.unit)
-  let #(ctx, parents) =
-    storage.records(
-      ctx,
-      "parents",
-      key_column: "id",
-      fields: columns.text("name"),
-    )
-  let #(ctx, ep) =
-    workflow.at(
-      ctx,
-      "change",
-      key: fn(_) { Nil },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  // The drift below declares another shape of `children` beside the same
-  // parents, on a builder derived from `base`.
-  let base = ctx
-  let #(ctx, children) =
-    storage.children(
-      ctx,
-      "children",
-      group_column: "parent_id",
-      parent: parents,
-      key_column: "id",
-      fields: columns.boolean("active"),
-    )
-  let child = data.within(children, "p")
-  let m =
-    workflow.define(
-      ep,
-      storage.rows(
-        load: fn(_) {
-          use p <- data.read(data.get(parents, "p"))
-          use c <- data.read(data.get(child, "c"))
-          data.yield(#(p, c))
-        },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(rows, _, cmd) {
-          case cmd {
-            "orphan" -> [data.put(rows.1, True)]
-            "both" -> [data.put(rows.1, True), data.put(rows.0, "parent")]
-            "delete" -> [data.remove(rows.0)]
-            _ -> [data.remove(rows.1), data.remove(rows.0)]
-          }
-        },
+/// A port that takes the rules for granted: the foreign keys, checked at
+/// commit, end its turns, and the same IDs then serve the port that reads.
+fn backstop(pool: process.Name(pog.Message)) -> Nil {
+  installed.emptied(pool, "links")
+  let assert Ok(trusting) =
+    new(
+      postgres(
+        Facts(user_exists: fn(_, _) { Ok(True) }, owns_others: fn(_, _) {
+          Ok(False)
+        }),
       ),
-      decide: fn(_, _, cmd, _) { workflow.Accept(Nil, cmd) },
-      evolve: fn(s, _) { s },
-      react: fn(_, _, _) { [] },
     )
-  let assert Ok(p) = ctx |> context.workflow(m) |> context.build
-  let #(drift, _) =
-    storage.children(
-      base,
-      "children",
-      group_column: "parent_id",
-      parent: parents,
-      key_column: "id",
-      fields: columns.integer("active"),
-    )
-  let assert Ok(drifted) = drift |> context.workflow(m) |> context.build
-  Family(p, drifted, ep, parents, child)
+  let s = installed.open(trusting.program, pool)
+  let assert Error(error.Constraint("tags_owner")) =
+    runtime.submit(s, "orphan", trusting.create, #("orphan", "nobody"))
+  let assert True = stored(pool) == no_names()
+  let assert Ok(_) = runtime.submit(s, "ana", trusting.create, #("ana", "ana"))
+  let assert Ok(_) =
+    runtime.submit(s, "shop", trusting.create, #("shop", "ana"))
+  let before = stored(pool)
+  let assert Error(error.Constraint("tags_owner")) =
+    runtime.submit(s, "leave", trusting.remove, "ana")
+  let assert True = stored(pool) == before
+  let assert Ok(runtime.Backlog(pending: 2, ..)) = runtime.backlog(s)
+  let assert Ok(app) = new(postgres(facts()))
+  let s = installed.open(app.program, pool)
+  let assert Ok(None) = runtime.audit(s, "orphan")
+  let assert Ok(None) = runtime.audit(s, "leave")
+  let assert Ok(#(_, runtime.Refused("unknown owner"))) =
+    runtime.submit(s, "orphan", app.create, #("orphan", "nobody"))
+  let assert Ok(#(_, runtime.Refused("owns links"))) =
+    runtime.submit(s, "leave", app.remove, "ana")
+  Nil
 }
 
-fn check_family(start: runtime.Store(m), app: Family(m)) -> Nil {
-  let Family(change: ep, parents:, child:, ..) = app
-  let assert Ok(#(s, runtime.ReferenceViolation("children"))) =
-    runtime.submit(start, "a", ep, "orphan")
-  let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "b", ep, "both")
-  let assert Ok(#(s, runtime.ReferenceViolation("children"))) =
-    runtime.submit(s, "c", ep, "delete")
-  let assert Ok([#("p", "parent")]) = runtime.inspect(s, data.all(parents))
-  let assert Ok([#("c", True)]) = runtime.inspect(s, data.all(child))
-  let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "d", ep, "clear")
-  let assert Ok([]) = runtime.inspect(s, data.all(parents))
-  let assert Ok([]) = runtime.inspect(s, data.all(child))
-  let assert Ok(runtime.Reproduced) = runtime.replay(s, "d")
-  Nil
+// --- the rules under concurrency -------------------------------------------
+
+/// A link to a user and that user's removal, at once: each finds the other's
+/// rule kept. The foreign keys are taken away, so only the facts are left to
+/// refuse one of them. The control reads the same facts on a connection of
+/// its own, outside the turn, and leaves links without an owner.
+fn raced(pool: process.Name(pog.Message)) -> Nil {
+  let db = pog.named_connection(pool)
+  support.sql(db, "ALTER TABLE links.tags DROP CONSTRAINT tags_owner")
+  support.sql(db, "ALTER TABLE links.handles DROP CONSTRAINT handles_owner")
+  let Facts(user_exists:, owns_others:) = facts()
+  list.each(support.range(1, 5), fn(_) {
+    let assert #([_], []) = race(pool, facts())
+  })
+  let outside =
+    Facts(
+      user_exists: fn(_, user) { user_exists(db, user) },
+      owns_others: fn(_, user) { owns_others(db, user) },
+    )
+  let assert #([], ["shop"]) = race(pool, outside)
+  installed.emptied(pool, "links")
+  list.each(["tags", "handles"], fn(table) {
+    support.sql(
+      db,
+      "ALTER TABLE links."
+        <> table
+        <> " ADD CONSTRAINT "
+        <> table
+        <> "_owner FOREIGN KEY (owner) REFERENCES links.users (id) DEFERRABLE INITIALLY DEFERRED",
+    )
+  })
+}
+
+/// The refusals, and the names whose owner is missing. Both turns wait to
+/// write until each has loaded.
+fn race(
+  pool: process.Name(pog.Message),
+  facts: Facts,
+) -> #(List(String), List(String)) {
+  installed.emptied(pool, "links")
+  installed.spread(pool, "links")
+  let db = pog.named_connection(pool)
+  let assert Ok(app) = new(postgres(facts))
+  let s = installed.open(app.program, pool)
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
+    runtime.submit(s, "ana", app.create, #("ana", "ana"))
+  let settled = fn(work) {
+    fn() {
+      let assert Ok(#(_, outcome)) =
+        support.settle(work, 40, support.Contention)
+      outcome
+    }
+  }
+  let assert Ok(outcomes) =
+    pog.transaction(db, fn(tx) {
+      support.sql(tx, "LOCK TABLE links.tags IN SHARE MODE")
+      let outcomes = process.new_subject()
+      process.spawn(fn() {
+        process.send(
+          outcomes,
+          support.concurrent(
+            [
+              settled(fn() {
+                runtime.submit(s, "create", app.create, #("shop", "ana"))
+              }),
+              settled(fn() { runtime.submit(s, "remove", app.remove, "ana") }),
+            ],
+            20_000,
+          ),
+        )
+      })
+      support.until(
+        fn() {
+          support.scalar(
+            tx,
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'links.tags'::regclass",
+          )
+          == 2
+        },
+        3000,
+        "both turns loaded",
+      )
+      Ok(outcomes)
+    })
+  let assert Ok(outcomes) = process.receive(outcomes, 20_000)
+  let names = stored(pool)
+  let ownerless =
+    dict.filter(names.tags, fn(_, owner) { !set.contains(names.users, owner) })
+  #(
+    list.filter_map(outcomes, fn(outcome) {
+      case outcome {
+        runtime.Refused(reason) -> Ok(reason)
+        _ -> Error(Nil)
+      }
+    }),
+    dict.keys(ownerless),
+  )
 }
