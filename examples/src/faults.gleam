@@ -452,6 +452,10 @@ fn mapped_race(name: process.Name(pog.Message)) -> Nil {
     #(title, paid) == #("old", True) || #(title, paid) == #("new", False)
   let assert Ok([#("i", billing.Line("new", 120, billing.Paid))]) =
     folio.inspect(db, data.all(data.within(a.invoices, "c")))
+  let assert Ok(1) = folio.inspect(db, data.count(data.within(a.invoices, "c")))
+  let assert Ok(1) = folio.inspect(db, data.count(a.balances))
+  let assert Error(error.ReadLimit("invoices", 0)) =
+    folio.inspect(db, data.at_most(data.within(a.invoices, "c"), 0))
   let assert Ok([#("c", 0)]) = folio.inspect(db, data.all(a.balances))
   let assert 120 =
     scalar(

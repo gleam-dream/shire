@@ -51,7 +51,7 @@ pub fn lookup(tx: Tx, layout: p.Layout, q: p.Query) -> Result(p.Rows, Fault) {
       True -> " FOR SHARE"
       False -> ""
     })
-    p.Range(name, group) -> {
+    p.Range(name, group) | p.Count(name, group) -> {
       let filters = case layout.group {
         None -> []
         Some(field) -> [#(quoted(field), group)]
@@ -61,28 +61,38 @@ pub fn lookup(tx: Tx, layout: p.Layout, q: p.Query) -> Result(p.Rows, Fault) {
   }
   // Keep the wire tuple separate from the physical representation.
   let fields = list.map(layout.columns, fn(c) { quoted(c.name) <> "::text" })
-  let statement =
-    "SELECT "
-    <> quoted(layout.key)
-    <> ",array_to_json(ARRAY["
-    <> string.join(fields, ",")
-    <> "])::text FROM "
-    <> quoted(table)
-    <> predicate(filters)
-    <> suffix
+  let statement = case q {
+    p.Count(_, _) ->
+      "SELECT ''::text,count(*)::text FROM "
+      <> quoted(table)
+      <> predicate(filters)
+    _ ->
+      "SELECT "
+      <> quoted(layout.key)
+      <> ",array_to_json(ARRAY["
+      <> string.join(fields, ",")
+      <> "])::text FROM "
+      <> quoted(table)
+      <> predicate(filters)
+      <> suffix
+  }
   use rows <- result.try(sql.query(
     tx,
     statement,
     list.map(filters, fn(k) { pog.text(k.1) }),
     sql.pair(),
   ))
-  list.try_map(rows, fn(row) {
-    use parts <- result.map(result.replace_error(
-      columns.unpack(row.1),
-      error.Corrupt(table),
-    ))
-    #(row.0, columns.pack(parts))
-  })
+  case q {
+    p.Count(_, _) -> Ok(rows)
+    _ ->
+      list.try_map(rows, fn(row) {
+        use parts <- result.map(result.replace_error(
+          columns.unpack(row.1),
+          error.Corrupt(table),
+        ))
+        #(row.0, columns.pack(parts))
+      })
+  }
 }
 
 fn fields(

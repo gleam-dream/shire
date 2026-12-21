@@ -11,7 +11,16 @@ import gleam/result
 fn observation(o: p.Observation) -> j.Json {
   let #(table, group, key, guard) = case o.query {
     p.Point(row, b) -> #(row.table, row.group, Some(row.item), b)
-    p.Range(table, group) -> #(table, group, None, False)
+    p.Range(table, group) | p.Count(table, group) -> #(
+      table,
+      group,
+      None,
+      False,
+    )
+  }
+  let extra = case o.query {
+    p.Count(_, _) -> [#("count", j.bool(True))]
+    _ -> []
   }
   j.object([
     #("table", j.string(table)),
@@ -24,6 +33,7 @@ fn observation(o: p.Observation) -> j.Json {
         j.preprocessed_array([j.string(row.0), j.string(row.1)])
       }),
     ),
+    ..extra
   ])
 }
 
@@ -73,9 +83,11 @@ fn facts() -> d.Decoder(p.Observation) {
   use key <- d.field("key", d.optional(d.string))
   use guard <- d.field("guard", d.bool)
   use rows <- d.field("rows", d.list(pair()))
-  let q = case key {
-    None -> p.Range(table, group)
-    Some(k) -> p.Point(p.Location(table, group, k), guard)
+  use count <- d.optional_field("count", False, d.bool)
+  let q = case key, count {
+    None, True -> p.Count(table, group)
+    None, False -> p.Range(table, group)
+    Some(k), _ -> p.Point(p.Location(table, group, k), guard)
   }
   d.success(p.Observation(q, rows))
 }

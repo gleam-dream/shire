@@ -31,6 +31,16 @@ pub fn lookup(state: State, q: p.Query) -> Result(p.Rows, Fault) {
         Ok(v) -> Ok([#(row.item, v)])
         _ -> Ok([])
       }
+    p.Count(table, group) -> {
+      let n =
+        dict.fold(state.rows, 0, fn(n, row, _) {
+          case row.table == table && row.group == group {
+            True -> n + 1
+            False -> n
+          }
+        })
+      Ok([#("", int.to_string(n))])
+    }
     p.Range(table, group) ->
       Ok(
         state.rows

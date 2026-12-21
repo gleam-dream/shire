@@ -6,6 +6,7 @@ import folio/columns
 import folio/error.{type Fault}
 import folio/internal/protocol as p
 import gleam/erlang/reference.{type Reference}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
@@ -389,4 +390,29 @@ pub fn all(table: Table(k, v)) -> Read(List(#(k, v))) {
 /// receiving a cell it could use to propose a mutation.
 pub fn reader(table: Table(k, v)) -> fn(k) -> Read(Option(v)) {
   fn(key) { map(get(table, key), value) }
+}
+
+/// Observe a predicate's cardinality. No domain values are decoded or
+/// recorded in the journal. Empty groups are observed as zero.
+pub fn count(table: Table(k, v)) -> Read(Int) {
+  fetch(table, fn(name, group) { Ok(p.Count(name, group)) }, fn(_, _, rows) {
+    let fault = error.Corrupt(table.definition.relation.name)
+    case rows {
+      [#("", n)] -> result.replace_error(int.parse(n), fault)
+      _ -> Error(fault)
+    }
+  })
+}
+
+/// Read the entire group or fail without returning partial facts. Both
+/// operations run against one snapshot. Size-check before decoding rows.
+pub fn at_most(table: Table(k, v), limit: Int) -> Read(List(#(k, v))) {
+  use n <- read(count(table))
+  case limit >= 0 && n <= limit {
+    True -> all(table)
+    False ->
+      Read(fn(_, _) {
+        Error(error.ReadLimit(table.definition.relation.name, limit))
+      })
+  }
 }

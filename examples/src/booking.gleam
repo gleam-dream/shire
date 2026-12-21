@@ -146,8 +146,8 @@ pub fn app(name: String) -> App {
           Release(..) -> data.yield(#(cell, False, False))
           Hold(..) -> {
             use door <- data.read(data.protect(rooms, c.room))
-            use active <- data.read(data.all(group))
-            data.yield(#(cell, data.value(door) == Some(1), active != []))
+            use active <- data.read(data.count(group))
+            data.yield(#(cell, data.value(door) == Some(1), active > 0))
           }
         }
       },

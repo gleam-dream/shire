@@ -27,6 +27,9 @@ pub fn main() {
   let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(sums)("x"))
   let assert Ok(option.Some(1_000_000)) =
     runtime.inspect(db, data.reader(sums)("load1000000"))
+  let assert Ok(1_000_001) = runtime.inspect(db, data.count(sums))
+  let assert Error(error.ReadLimit("totals", 20)) =
+    runtime.inspect(db, data.at_most(sums, 20))
   let assert Ok([]) = runtime.ready(db, 12, 1)
   io.println(
     "Crash recovery and baseline migration retained both outcomes and resumed the timer on a million-row table",

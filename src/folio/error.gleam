@@ -12,6 +12,7 @@ pub type Fault {
   Corrupt(resource: String)
   Invalid(resource: String)
   Mismatch(resource: String)
+  ReadLimit(table: String, limit: Int)
   MissingGuard(table: String)
   StaleWrite(table: String)
   DuplicateWrite(table: String)

@@ -18,7 +18,7 @@ fn queued(
 pub fn lookup(tx: Tx, schema: p.Schema, q: p.Query) -> Result(p.Rows, Fault) {
   let table = case q {
     p.Point(row, _) -> row.table
-    p.Range(table, _) -> table
+    p.Range(table, _) | p.Count(table, _) -> table
   }
   use layout <- result.try(records.layout(schema, table))
   case layout {
@@ -44,6 +44,15 @@ fn default_lookup(tx: Tx, q: p.Query) -> Result(p.Rows, Fault) {
         sql.pair(),
       )
     }
+    p.Count(table, group) ->
+      query(
+        tx,
+        "SELECT ''::text,count(*)::text FROM "
+          <> quoted(table)
+          <> " WHERE bucket=$1",
+        [pog.text(group)],
+        sql.pair(),
+      )
     p.Range(table, group) ->
       query(
         tx,

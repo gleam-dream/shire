@@ -50,6 +50,7 @@ pub type Location {
 pub type Query {
   Point(row: Location, protect: Bool)
   Range(table: String, group: String)
+  Count(table: String, group: String)
 }
 
 pub type Rows =
