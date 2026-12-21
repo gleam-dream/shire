@@ -228,8 +228,8 @@ recorded turn of the same revision and formats is compared. At another
 revision other rules may rightly decide differently, so it is
 `InsufficientEvidence`, as is a turn whose port was not recorded and one
 recorded before its workflow had a written port. The recorded state makes the
-journal grow by its size on every turn. Nothing compares the revision with
-the database yet (phase B).
+journal grow by its size on every turn. `open` and every transaction compare
+the revision with the database ([the release fence](#the-release-fence)).
 
 **A mapped turn** keeps the trace it always had, without a version key, and
 the rest of this section is about it. The decision runs again on the recorded
@@ -273,9 +273,9 @@ same access, and `prune_traces` removes it with the trace (see
 | --- | --- | --- |
 | Gleam compiler | A workflow without a port, or with a port of another backend, command, state, facts or change. A definition opened on the other backend. Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. A declaration's result used as its table without taking the returned builder. A group, or the wrong kind of table, as a parent or an invariant guard. A codec built other than through `folio/codec`. An outlet receiver that answers with a `Fault` instead of `error.Declined`. Binding a declaration's builder to `_` does compile: a workflow, parent or guard declared on the dropped builder fails at build, and a table declared on it is not in the definition (input validation, below). | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 33 invalid clients, each for its diagnostic, and compiles five valid twins. |
 | Definition build (`context.build`) | `InvalidName`, `Duplicate`, `ForeignDeclaration` (a workflow whose address was declared on another builder: another context, or a builder value this one was not derived from), `Undefined` (an address declared with no workflow), `InvalidParent` (a parent table declared on another builder), `Empty`, and the invariant checks `Unguarded`, `UndeclaredGuard` and `GuardFormat`. | No definition. |
-| Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(sqlstate)`. | The whole migration rolls back, DDL included. |
-| Open (`runtime.open`) | Schema missing, a declared resource not recorded or recorded with another shape, an unknown engine resource, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
-| Every transaction of a handle | A newer engine installed, or the schema or `folio_versions` dropped: `SchemaChanged`. | Nothing recorded; the ID stays unused. |
+| Migration (`runtime.migrate`) | A declared table recorded with another shape, other formats at the same revision, a database at a later revision or another engine, or catalog drift: `SchemaChanged`. A DDL error: `Storage(sqlstate)`. | The whole migration rolls back, DDL included. |
+| Open (`runtime.open`) | Schema missing, a database at another revision or engine, other formats recorded at this revision, a declared table not recorded or recorded with another shape, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
+| Every transaction of a handle | A release or a newer engine was committed, or the schema dropped: `SchemaChanged`. A release not yet committed: a wait, then the answer or `Busy`. | Nothing recorded; the ID stays unused. |
 | Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; a due time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
 | Written port | See [Written ports](#written-ports): `Port(reason)`, `Constraint(name)`, `Storage(sqlstate)`, `Corrupt("sql row")`. | Folio records nothing and the ID stays unused. The port's own writes roll back too, unless it ended the transaction. |
 | Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingRow`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
@@ -342,12 +342,12 @@ written port's turn replaces steps 5 to 7 with its own `load`, then `decide`,
    retries. The rule never receives a pool or a transaction.
 2. Enter the lane for this pool and schema, then open a `SERIALIZABLE`
    transaction. One statement sets the lock timeout, the statement timeout
-   and the search path, marks the transaction as the turn's own (the setting
-   `folio.turn`), reads the engine generation, and reads the database
-   clock: the turn's `now`. A generation other than the handle's own is
-   `SchemaChanged`.
-3. Read the journal by ID. A matching receipt is returned without loading
-   any domain row; a mismatching one is `ReusedId`.
+   and the search path, and marks the transaction as the turn's own (the
+   setting `folio.turn`). It names no table, so it cannot wait.
+3. One statement holds [the release fence](#the-release-fence), reads the
+   database clock, which is the turn's `now`, and reads the journal by ID. A
+   matching receipt is returned without loading any domain row; a
+   mismatching one is `ReusedId`.
 4. For new work, claim the instance: insert or increment its revision, and name
    this turn's receipt in `turn`, a foreign key checked at COMMIT. This fences
    a waiter on another VM whose snapshot predates the previous turn. For a
@@ -438,10 +438,14 @@ name the definition declares.
 | Keyed table (`storage.table`, `storage.groups`, `storage.references`) | `bucket`, `item`, `value`, all text; primary key `(bucket, item)`. A standalone table uses an empty bucket. |
 | Records table (`storage.records`) | The named key column and one typed column per field: `text`, `bigint` or `boolean`. |
 | Child table (`storage.children`) | The group column, the key column and the fields; primary key `(group, key)`; the group column references the parent's key. |
-| `folio_versions` | The append-only history of recorded resources and their shapes. |
+| `folio_formats` | One row per workflow or outlet: its key kind and codec formats, and the revision they belong to. |
+| `folio_versions` | Only in a context that `runtime.migrate` installed: the append-only history of its tables' shapes, and four engine rows that make an older Folio refuse. |
 | `folio_instances` | One row per instance that has run a new turn: its revision, and `turn`, the receipt of its latest turn. It is null for an instance last claimed before the column existed. |
 | `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace (see [Replay](#replay)), and `recorded_at`. |
 | `folio_pending` | Queued commands and deadlines: due time, destination, command, optional slot, and the delivery worker's `available`, `failures`, `paused` and `reason`. |
+
+Two views hold no data; their names are the fence: `folio_engine_4`, and
+`folio_revision_<n>` for the release the database is at.
 
 `folio_turn_recorded` is the foreign key from `folio_instances.turn` to
 `folio_journal`, `DEFERRABLE INITIALLY DEFERRED`. Generated foreign keys are
@@ -468,35 +472,46 @@ API to delete receipts, instance rows or domain rows for erasure. See
 
 ## Migration and deployment
 
-`runtime.migrate(definition, pool)` is a deployment step run by the schema
-owner. In one `READ COMMITTED` transaction with a five-second lock timeout
-it:
+A context with written ports is installed and changed by its own migration
+files (`STORAGE.md`, sections 2.4 and 9). `runtime.migrate(definition, pool)`
+is for a context with mapped tables, and goes when the mappings go. It is a
+deployment step run by the schema owner. In one `READ COMMITTED` transaction
+with a five-second lock timeout it:
 
 1. takes a transaction-scoped advisory lock keyed by the schema name, so
    concurrent migrations of one schema run one after another;
 2. creates the schema and the engine tables if absent;
-3. reads `folio_versions` and refuses with `SchemaChanged` if a resource the
+3. reads `folio_versions` and refuses with `SchemaChanged` if a table the
    definition declares is recorded with another shape, or if an engine
    resource is unknown to this library;
-4. applies engine upgrades, creates new tables and their foreign keys, and
-   appends one row per new resource;
-5. checks the live catalog.
+4. applies engine upgrades, creates the formats table and the two views where
+   they are missing, and renames the view of an earlier revision to the
+   definition's own; a database at a later revision is refused;
+5. creates new tables and their foreign keys, and appends one row per new
+   resource;
+6. checks the live catalog, and each workflow's formats as `open` does.
 
 Any failure rolls back the whole transaction, DDL included.
 `examples/src/migrations.gleam` runs twelve concurrent migrations of one
-release, older and newer releases migrating together, and a release whose
-DDL fails part way.
+release, older and newer releases migrating together, a release whose DDL
+fails part way, and a move to a later revision.
 
 Resources are the engine parts (`engine`, `engine:delivery`,
-`engine:retention`, `engine:turn`), each table (`table:<name>`, shaped by its
-codec formats or columns and its parent) and each workflow or outlet
-(`machine:<name>`, shaped by its key kind and its codec formats). Migrations
-only append. Removing a table or workflow from a definition leaves it installed
-and recorded. Changing a shape is refused; use a new name.
+`engine:retention`, `engine:turn`) and each table (`table:<name>`, shaped by
+its codec formats or columns and its parent). Migrations only append. Removing
+a table from a definition leaves it installed and recorded. Changing a table's
+shape is refused; use a new name.
 
-`runtime.open(definition, pool)` runs no DDL. It checks the live catalog and
-that every declared resource is recorded with the same shape. The catalog
-check refuses:
+`runtime.open(definition, pool)` runs no DDL. It holds the release fence,
+checks the live catalog and that every declared table is recorded with the
+same shape, and compares each workflow's formats with its row in
+`folio_formats`. A row of the same revision must match. A missing row, or one
+of another revision, is written anew, so the application role needs `INSERT`
+and `UPDATE` there. `open` does not read pending work:
+`runtime.unreadable(definition, pool)` lists the items a definition cannot
+take, at any revision and without an open store.
+`examples/src/formats.gleam` changes a command, an answer, a refusal and a key
+format, each on its own. The catalog check refuses:
 
 - a missing table or column, or a column with another type, nullability,
   collation, default, identity or generation;
@@ -512,8 +527,8 @@ Extra non-unique indexes are accepted. Triggers, check constraints and
 grants are not checked. `examples/src/catalog_checks.gleam` covers each
 refusal.
 
-A definition serves any installation whose recorded resources include its
-own with the same shapes, and whose engine resources it knows exactly. So:
+A definition serves any installation at its revision and engine whose
+recorded tables include its own with the same shapes. So, within one revision:
 
 - a handle opened before an additive migration keeps serving every contract
   it declares;
@@ -523,20 +538,45 @@ own with the same shapes, and whose engine resources it knows exactly. So:
   the handle declares. Work for a workflow that only a newer release knows
   waits, visible in `backlog`, until a handle that declares it runs.
 
-Only the engine is fenced. The statement that sets each transaction's limits
-also counts the recorded engine resources. Once a newer library has
-installed another engine resource, every handle built for the older engine
-refuses every transaction with `SchemaChanged`, its delivery worker reports
-`Unavailable`, and nothing it refused is recorded. An engine change must
-therefore be a new engine resource, never a new shape of an existing one.
-Releases built before this fence, such as the 0.1 baseline, do not read the
-generation and are not fenced. `examples/src/deployment.gleam` runs all of
-this under a restricted application role.
+`examples/src/deployment.gleam` runs this under a restricted application role.
 
-Mixed-version deployments run old and new code side by side. A behaviour
-change under an unchanged contract is not detected. Keep rules compatible
-across the releases that overlap, and keep old decoders while queued work
-and retained receipts use them (see `codec.initial` and `codec.upgrade`).
+### The release fence
+
+A release that old code must not write beside raises `context.revision` and
+renames `folio_revision_<n>` in the transaction that changes the tables. A
+newer engine renames `folio_engine_4` in the same way. After the prelude, the
+first statement of every transaction of a handle selects from both views by
+the names the handle was built for. Three properties of PostgreSQL do the work:
+
+- Names are looked up in the current catalog. A missing one is
+  `SchemaChanged`, before anything is loaded or taken.
+- Reading a view locks its name until the transaction ends. A rename waits
+  for transactions in flight, and a transaction waits for a rename that is
+  not committed. The lock timeout is already set, so that wait is contention:
+  another attempt, then `Busy`, which a worker does not count as a failure.
+- The prelude took the snapshot, which can be older than a release committed
+  since. The statement also reads the name from `pg_class` as data, which
+  follows the snapshot. If the snapshot does not hold it, the transaction
+  would read the previous release's rows, so it runs again.
+
+A turn, `audit`, `replay` and an outlet's look for an earlier receipt read the
+receipt in that same statement. `ready`, `now` and an outlet's check that an
+item is due take its clock. `upcoming`, `inspect`, `backlog`, `quarantined`,
+`resume`, `prune_traces`, `open`, the worker's page and its count of a failure
+run it before their own statement. `unreadable` is asked across revisions, so
+it reads only the engine's name.
+
+`examples/src/upgrade_safety.gleam` and `release_fence.gleam` run releases up
+and down against open handles, workers, prefetched tickets and turns in
+flight. They include a release that rolls back, one that stalls, and one that
+commits between a turn's snapshot and its fence. Releases built before the
+fence, such as the 0.1 baseline, do not read it; stop them first.
+
+Code of one revision runs side by side during a deployment. A behaviour
+change under an unchanged revision and unchanged formats is not detected.
+Keep rules compatible across the releases that overlap, or raise the revision,
+and keep old decoders while queued work and retained receipts use them (see
+`codec.initial` and `codec.upgrade`).
 
 ## Delivery
 
@@ -656,9 +696,8 @@ The store owns time; no caller passes it. Time is a nonnegative 64-bit
 integer.
 
 - **PostgreSQL** stamps each turn with the database clock in Unix
-  milliseconds (`clock_timestamp()`), read by the transaction's first
-  statement together with the engine fence, so it costs no extra round
-  trip. That time is the decision's `now`, the receipt's time, the base
+  milliseconds (`clock_timestamp()`), read by the statement that holds the
+  release fence, so it costs no extra round trip. That time is the decision's `now`, the receipt's time, the base
   for every `send` and for due times a rule computes from `now`, and the
   bound for which work is due: `ready` and the worker select items
   due by it, and taking an item that is not yet due is `TooEarly` inside

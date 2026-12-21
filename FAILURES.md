@@ -36,6 +36,21 @@ This matrix maps adversarial scenarios to the properties Folio claims and to the
 - New executable evidence covers all 10, in 9 modules wired into `scripts/check`: `adversity_capacity`, `adversity_deadlines`, `adversity_admission`, `adversity_poison`, `adversity_shutdown`, `adversity_observers`, `adversity_memory`, `adversity_twin` (4 roles, 3 VMs in total) and `adversity_restart`.
 - Each row still has a stated gap. The main ones are failover, partitions, `synchronous_commit=off`, more than two VMs, and the lack of an API to discard an unrecoverable queued payload.
 
+## Releases
+
+What a release does to the nodes that still run the older one. The tests use written ports, whose own SQL is written for one revision, and change the application's tables in the same transaction as the fence's name. "Without" names the part of the fence whose removal made that case fail, each part removed alone in a copy of the engine.
+
+| Scenario | At risk | Evidence | Without |
+| --- | --- | --- | --- |
+| Open handles, a worker and prefetched tickets of the older release, up and down | P2, P4 | `upgrade_safety`: every call is `SchemaChanged`, IDs and tickets stay unused, no receiver is called, the worker counts no failure, and the other release then takes the same IDs and tickets once. A release that fails part way changes nothing. | the names |
+| A turn in flight when the release starts | P4 | `upgrade_safety`: the rename waits, and the copied table holds the turn's row. | the names |
+| A turn that meets a release not yet committed | P3 | `upgrade_safety`: served after a rollback, `Busy` during a stall, `SchemaChanged` after a commit. | the names; also with the names read before the lock timeout is set |
+| A release committed between a turn's snapshot and its fence | P1 | `release_fence`: held at exactly that point, the turn runs again on the release's data; and 12 callers on two revisions while the name flips for 3 s, none served on the other revision's data. | the names; the snapshot check |
+| A name held for 7 s, 2 pools of 16 connections, 64 callers and a worker | P3, P5 | `release_fence`: only `Busy`, no connection left behind, no failure counted, the item then delivered. | the names; also with the names read before the lock timeout is set |
+| Two releases to one number | P4 | `release_fence`: the second fails whole. | not part of the fence: the rename itself fails |
+
+Gap: a stall was held for 7 s in the gate; the 40 s case ran only in the design's prototype. Both releases ran on one host.
+
 ## Findings
 
 These modules found no Folio library bug, and there is therefore no `adversity_bug_*` module. Every property held in every run of the scenarios in this matrix. That statement covers only these scenarios: the independent review of `125af44` reproduced failures outside them, among them mixed-version writers bypassing a newer invariant or reference, replay reporting `Reproduced` for a changed proposal, and one throwing decoder stalling a delivery page (see `RELEASE.md`). The redelivery helpers retry only the faults each scenario expects (`Contention`: `Busy`; `Outage`: `Busy`, `Uncertain`, SQLSTATE classes 08 and 57P), so any other fault fails the run instead of being retried away.

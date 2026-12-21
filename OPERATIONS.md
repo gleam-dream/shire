@@ -7,6 +7,11 @@ real deployment yet; see [RELEASE.md](RELEASE.md).
 
 ## Deployment: migrate, then open
 
+This section is for a context with mapped tables, which `runtime.migrate`
+installs. A context with written ports is installed by its migration files
+(`STORAGE.md`, section 9) and never calls `migrate`. `open`, the release fence
+and the grants on Folio's tables are the same for both.
+
 Each release has two steps.
 
 1. **Migrate**, as the schema owner, during deployment:
@@ -18,15 +23,16 @@ Each release has two steps.
    DDL included.
 2. **Open**, as the application role, at start:
    `runtime.open(definition, pool)`. It runs no DDL. It refuses with
-   `SchemaChanged` unless the live catalog and the recorded resources match
-   the definition (`examples/src/deployment.gleam`,
-   `examples/src/catalog_checks.gleam`).
+   `SchemaChanged` unless the live catalog, the recorded tables and formats
+   and the database's revision match the definition
+   (`examples/src/deployment.gleam`, `examples/src/catalog_checks.gleam`).
 
 Use a dedicated schema per context, UTF-8, and a database role you trust.
 
 ### Rolling deploys
 
-For a release that only adds tables, workflows or outlets:
+For a release that only adds tables, workflows or outlets and keeps
+`context.revision`:
 
 1. Migrate the new definition while old instances keep running. Old handles
    keep serving every contract they declare.
@@ -38,21 +44,43 @@ For a release that only adds tables, workflows or outlets:
 
 To roll back, deploy the older release. Its definition is a subset of the
 installation, so it opens; migrating it again changes nothing. No schema
-rollback exists or is needed. Work queued for workflows only the newer
+rollback is needed. Work queued for workflows only the newer
 release declares stays pending until the newer release runs again.
 
 A release that removes a workflow leaves it recorded. Pending work for it
 then waits forever, because no handle declares it. Drain that work before
 removing the workflow.
 
-A Folio upgrade that installs a new engine resource is different. Once it is
-migrated, every running handle built with the older Folio refuses every
-transaction with `SchemaChanged`, and the older release can no longer open
-the schema. Plan that upgrade as a stop of all old instances, and do not
-expect to roll the library back afterwards. The engine resources today are
-`engine`, `engine:delivery`, `engine:retention` and `engine:turn`. Releases built before
-the fence existed, such as the 0.1 baseline, are not fenced; stop them before
-migrating.
+A Folio upgrade that installs a new engine is different. Once it is migrated,
+every running handle built with the older Folio refuses every transaction with
+`SchemaChanged`, and the older release can no longer open the schema. Plan that
+upgrade as a stop of all old instances. Releases built before the fence
+existed, such as the 0.1 baseline, are not fenced; stop them before migrating.
+
+### Releases that raise the revision
+
+Raise `context.revision` when old code must not write beside the new. The
+release's migration renames the view `folio_revision_<n>`, in the transaction
+that changes the tables. From its commit, every handle of the old revision gets
+`SchemaChanged` from every call, its worker reports `Unavailable(SchemaChanged)`,
+and nothing it refused is recorded: resubmit the same IDs to the new release.
+Its pending work stays for the new release's workers.
+
+- Before the release, ask the new code for
+  `runtime.unreadable(definition, pool)`. It lists the ID and workflow of each
+  pending item the new code could not take, and works before the release. Ask
+  again once the old nodes have stopped. Before a down, ask the old code the
+  same way. It reads all pending work, in pages of 500.
+- The rename waits for transactions in flight, and new ones wait behind it.
+  Callers get `Busy` while that lasts, and workers count no failure. Set a
+  short `lock_timeout` in the migration and run it again if it expires. A
+  caller can wait long for its `Busy`: up to five attempts, each of 750 ms
+  plus its admission.
+- A release that rolls back changes nothing: waiting calls are then served.
+- To go back, run the release's down and deploy the older code.
+
+`examples/src/upgrade_safety.gleam` and `examples/src/release_fence.gleam` run
+these cases, the second with a name held for 7 seconds.
 
 ### Locks during migration
 
@@ -60,7 +88,8 @@ The migration transaction uses a five-second lock timeout. Creating a new
 table takes no lock on existing tables. Adding a child table whose parent
 already exists adds a foreign key, and PostgreSQL then blocks writes to the
 parent until the migration commits. Engine upgrades alter Folio's own
-tables and need exclusive locks on them. Under load, a migration that cannot
+tables and need exclusive locks on them. Raising the revision renames a view
+that every transaction reads, so it waits for the running ones. Under load, a migration that cannot
 take its locks retries a few times and then returns `Busy`; run it again.
 
 ## Database roles
@@ -77,6 +106,7 @@ GRANT USAGE ON SCHEMA pilot TO pilot_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA pilot TO pilot_app;
 GRANT INSERT, UPDATE, DELETE ON pilot.counts,pilot.started,pilot.folio_instances,pilot.folio_pending TO pilot_app;
 GRANT INSERT ON pilot.folio_journal TO pilot_app;
+GRANT INSERT, UPDATE ON pilot.folio_formats TO pilot_app;
 ```
 
 and for the pilot's case desk in [`scripts/check`](scripts/check):
@@ -89,14 +119,18 @@ GRANT INSERT, UPDATE, DELETE ON casedesk.cases, casedesk.folio_instances, casede
 GRANT INSERT ON casedesk.folio_journal TO desk_app;
 ```
 
-- `SELECT` on every table covers reads, receipts and `folio_versions`, which
-  the application role only reads.
+- `SELECT` on every table covers reads and receipts, `folio_versions`, which
+  the application role only reads, and the two views of the release fence. A
+  grant on a view survives its renaming.
+- `INSERT, UPDATE` on `folio_formats`: the first `open` at a revision records
+  each workflow's formats. The desk above opens without it only because
+  `migrate` recorded them for the owner.
 - `INSERT, UPDATE, DELETE` on the domain tables, `folio_instances` and
   `folio_pending` covers turns, delivery, failure counting and `resume`.
 - `INSERT` alone on `folio_journal`: receipts are never changed by turns.
 - `runtime.prune_traces` updates `folio_journal`, so the application role
   above cannot run it. Run it as the owner or a separate maintenance role
-  with `UPDATE` on `folio_journal`. (Not exercised by a test.)
+  with `UPDATE` on `folio_journal` (`examples/src/release_fence.gleam`).
 - `GRANT … ON ALL TABLES` covers only tables that exist when it runs. After
   a migration that adds tables, grant on them before instances that use them
   start, or set default privileges for the owner. (Not exercised by a test.)
@@ -195,7 +229,7 @@ which a worker counts as a failure.
 | Unknown commit | `Uncertain`: the connection failed while COMMIT was outstanding | Resubmit the identical command under the same ID; the receipt answers whether it committed. |
 | Receiver asked to retry | `Delayed(id, workflow, Unacknowledged(RetryLater(reason)))`; not counted | Nothing, unless it repeats for long: then look at the destination. |
 | Receiver rejected, or the item failed deterministically | `Delayed(…)` with the fault, then quarantine with a reason after three counted failures | Repair, then `runtime.resume(store, id)` (see [Quarantine and repair](#quarantine-and-repair)). |
-| Local schema incompatibility | `SchemaChanged` from every transaction of the handle; `Unavailable(SchemaChanged)` from the worker | Stop using the handle and reopen with a matching definition (see [On SchemaChanged](#on-schemachanged)). |
+| A release was committed, or the schema does not match | `SchemaChanged` from every transaction of the handle; `Unavailable(SchemaChanged)` from the worker | Stop using the handle and reopen with a matching definition (see [On SchemaChanged](#on-schemachanged)). |
 
 Each transaction has a 750 ms lock timeout and a five-second statement
 timeout. [RESULTS.md](RESULTS.md) has one-machine measurements of latency
@@ -391,15 +425,29 @@ After a restore:
 
 ## Version evolution
 
-Recorded shapes include every codec format, so changing a command, answer,
-refusal or table codec is refused at `migrate` and `open`. Plan for change
-when you write the first version:
+A mapped table's codec formats are part of its shape, and changing one is
+refused at `migrate` and `open`. The formats of a workflow's key, command,
+answer and refusal are recorded with the revision: changing one is refused at
+the same revision and accepted at a new one. What the new code then finds
+depends on what changed (`examples/src/formats.gleam`):
+
+| Changed | An old ID, submitted again | Work already pending |
+| --- | --- | --- |
+| Command, wrapped by `codec.initial` from the start, then `codec.upgrade` | its old outcome | delivered |
+| Command, to a codec that converts or does not read the old text | `ReusedId` | `Corrupt`, counted, paused at the third failure; listed by `unreadable` |
+| Answer or refusal, which the new codec does not read | `Corrupt` | delivered |
+| Answer or refusal, which the new codec reads as something else | a wrong answer, undetected | delivered |
+| Key | `ReusedId` | delivered, but to another instance: the old timer is neither replaced nor cancelled |
+
+`audit` returns the old receipts in every case. For a command that was never
+wrapped, write a `codec.custom` whose type remembers which form it read and
+writes that form back. Plan for change when you write the first version:
 
 1. Wrap a command codec that may change in `codec.initial(family, codec)`
    from the start. Its format is fixed by the family and the first codec.
 2. When the command changes, replace it with
    `codec.upgrade(family, old, next)`. The recorded format is the same, so
-   the address keeps its contract. The command type becomes
+   `open` accepts it at the same revision. The command type becomes
    `codec.Revision(old, new)`: old queued commands and receipts decode as
    `Previous(_)`, new ones are `Current(_)`.
 3. Deploy the upgraded decoder to every instance before any instance
@@ -424,8 +472,9 @@ supported, and Folio provides no data migration between tables.
 | Where | Likely cause | Action |
 | --- | --- | --- |
 | `open`, on a new schema | Not migrated | Run `migrate` with this definition as the owner. |
-| `open` after a release change | The definition declares a resource the installation lacks | Run `migrate` with this definition. |
-| `open` or `migrate` | A declared name is recorded with another shape: a codec format, column list, key kind or parent changed | Restore the original declaration, or use a new name for the new shape. |
-| `open` or `migrate` | The installation has an engine resource this library does not know | Upgrade Folio in this release. |
+| `open` after a release change | The definition declares a table the installation lacks, or a later revision | Run the release's migration. |
+| `open` or `migrate` | The database is at a later revision, or a newer Folio's engine is installed | Deploy the newer release, or run its down first. |
+| `open` or `migrate` | A mapped table is recorded with another shape: a codec format, column list or parent changed | Restore the original declaration, or use a new name for the new shape. |
+| `open` or `migrate` | A workflow's key, command, answer or refusal format changed at the same revision (compare `folio_formats`) | Restore the format, or raise `context.revision` and release it. |
 | `open` or `migrate` | Catalog drift: a changed column, constraint, unique index, persistence, row-level security, or a function or operator in the schema | Compare with the generated tables ([DESIGN.md](DESIGN.md#migration-and-deployment)) and undo the manual change. |
-| Any call on a running handle | A newer engine was migrated, or the schema or `folio_versions` was dropped | Stop this instance and deploy a release built with the newer Folio. Refused submissions left their IDs unused; resubmit them there. The worker reports `Unavailable(SchemaChanged)` and backs off. |
+| Any call on a running handle | A release raised the revision, a newer engine was migrated, or the schema was dropped | Stop this instance and deploy the release that matches the database. Refused submissions left their IDs unused; resubmit them there. The worker reports `Unavailable(SchemaChanged)` and backs off. |
