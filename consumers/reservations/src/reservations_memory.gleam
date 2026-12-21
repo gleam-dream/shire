@@ -80,8 +80,6 @@ fn typed(
       runtime.Refused(reason)
     }
     runtime.Owed -> runtime.Owed
-    runtime.ReferenceViolation(table) -> runtime.ReferenceViolation(table)
-    runtime.InvariantViolation(name) -> runtime.InvariantViolation(name)
   }
 }
 

@@ -13,6 +13,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import installed
 import pog
@@ -138,7 +139,72 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(_) = process.receive(calls, 0)
   let assert Error(Nil) = process.receive(calls, 0)
   let assert Ok(Reproduced) = runtime.replay(s, "fresh")
+  foreign_results(pool, lowered, s)
   io.println(
     "postgres: replay of refused turns under seven reopened rules wrote nothing, queued nothing and called no receiver; duplicates kept their outcome; damaged evidence was corrupt, and a trace from before ports had insufficient evidence",
+  )
+}
+
+/// What a turn came to, as an older release recorded it.
+fn recorded_as(
+  pool: process.Name(pog.Message),
+  id: String,
+  result: String,
+  detail: String,
+) -> Nil {
+  let assert Ok(pog.Returned(1, _)) =
+    pog.query(
+      "UPDATE replays.folio_journal SET result=$2, detail=$3, trace=$4::text::json WHERE id=$1",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.parameter(pog.text(result))
+    |> pog.parameter(pog.text(detail))
+    |> pog.parameter(pog.text(capped.breach_before))
+    |> pog.execute(pog.named_connection(pool))
+  Nil
+}
+
+/// Older releases recorded a broken reference and a breached invariant, which
+/// no turn comes to any more. Such a receipt is a fault for whoever asks, and
+/// it still keeps its ID: the turn does not run again.
+fn foreign_results(
+  pool: process.Name(pog.Message),
+  app: Capped(Postgres),
+  s: runtime.Store(Postgres),
+) -> Nil {
+  let rows = fn() {
+    installed.number(
+      pool,
+      "SELECT (SELECT count(*) FROM replays.levels) * 1000000 + (SELECT count(*) FROM replays.owners) * 10000 + (SELECT count(*) FROM replays.folio_pending) * 100 + (SELECT count(*) FROM replays.folio_journal)",
+    )
+  }
+  let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "owner", app.own, "o")
+  let before = rows()
+  recorded_as(pool, "input:owner", "reference", "aliases")
+  let broken = Error(error.Corrupt("reference aliases"))
+  let assert True = runtime.audit(s, "owner") |> result.replace(Nil) == broken
+  let assert True =
+    runtime.submit(s, "owner", app.own, "o") |> result.replace(Nil) == broken
+  // It is still another command's ID, and an older release's trace.
+  let assert Error(error.ReusedId) = runtime.submit(s, "owner", app.own, "p")
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "owner")
+  let assert True = rows() == before
+
+  let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "again", app.set, "z")
+  let assert Ok([ticket, ..]) = runtime.ready(s, 10)
+  let assert Ok(_) = runtime.deliver(s, ticket)
+  let before = rows()
+  recorded_as(pool, runtime.id(ticket), "invariant", "cap")
+  let breached = Error(error.Corrupt("invariant cap"))
+  let assert True =
+    runtime.audit_delivery(s, runtime.id(ticket)) |> result.replace(Nil)
+    == breached
+  let assert True =
+    runtime.deliver(s, ticket) |> result.replace(Nil) == breached
+  let assert Ok(runtime.InsufficientEvidence) =
+    runtime.replay_delivery(s, ticket)
+  let assert True = rows() == before
+  io.println(
+    "postgres: a broken reference and a breached invariant of an older release were corrupt to audit and to redeliver, kept their IDs, and ran nothing",
   )
 }

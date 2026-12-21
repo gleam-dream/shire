@@ -27,7 +27,7 @@ pub type Fault {
   /// diagnostic text, not a contract.
   Internal(reason: String)
   Constraint(String)
-  /// A written port broke its contract: a query gave an unexpected number of
+  /// A port broke its contract: a query gave an unexpected number of
   /// rows or a value the driver cannot read, an integer does not fit its
   /// column, the port ended the turn's transaction, or, under
   /// `runtime.checked`, what it saved does not load as the evolved state.
@@ -38,11 +38,6 @@ pub type Fault {
   Corrupt(resource: String)
   Invalid(resource: String)
   Mismatch(resource: String)
-  ReadLimit(table: String, limit: Int)
-  /// A protected read found no row where the write it guards needs one.
-  MissingRow(table: String)
-  StaleWrite(table: String)
-  DuplicateWrite(table: String)
   DuplicateSlot(slot: String)
   ReusedId
   Obsolete

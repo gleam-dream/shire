@@ -90,21 +90,19 @@ fn saved() -> d.Decoder(p.Saved) {
   use owner <- d.field(3, d.string)
   use target <- d.field(4, d.string)
   use command <- d.field(5, d.string)
-  use now <- d.field(6, d.int)
+  use time <- d.field(6, d.int)
   use result <- d.field(7, d.string)
   use detail <- d.field(8, d.string)
   use trace <- d.field(9, d.string)
-  let record = fn(reply) {
-    p.Saved(id, owner, p.Envelope(target, command), now, reply, trace)
-  }
-  case result {
-    "ok" -> d.success(record(p.Yes(detail)))
-    "owe" -> d.success(record(p.Later))
-    "no" -> d.success(record(p.No(detail)))
-    "reference" -> d.success(record(p.BrokenReference(detail)))
-    "invariant" -> d.success(record(p.Breached(detail)))
-    _ -> d.failure(record(p.Later), "result tag")
-  }
+  d.success(p.Saved(
+    id:,
+    owner:,
+    message: p.Envelope(target, command),
+    time:,
+    result:,
+    detail:,
+    trace:,
+  ))
 }
 
 /// A transaction that starts with a receipt, looked up by ID in the statement
@@ -142,13 +140,6 @@ pub fn receipt(
 }
 
 fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
-  let #(tag, detail) = case e.reply {
-    p.Yes(body) -> #("ok", body)
-    p.No(body) -> #("no", body)
-    p.Later -> #("owe", "")
-    p.BrokenReference(table) -> #("reference", table)
-    p.Breached(name) -> #("invariant", name)
-  }
   // The guard: `folio.turn` was set for the turn's own transaction only, so
   // it is gone once a port has committed or rolled that transaction back.
   // This is Folio's first write after the port, and every later one follows
@@ -165,8 +156,8 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
         pog.text(e.message.target),
         pog.text(e.message.body),
         pog.int(e.time),
-        pog.text(tag),
-        pog.text(detail),
+        pog.text(e.result),
+        pog.text(e.detail),
         pog.text(e.trace),
       ],
     )

@@ -167,24 +167,24 @@ fn baseline(pool: process.Name(pog.Message)) -> Nil {
   )
 }
 
-/// A broken reference the baseline recorded. The engine no longer records
-/// one, and this receipt keeps it.
+/// A broken reference the baseline recorded. No turn comes to one any more, so
+/// its receipt is a fault to read. It still keeps its ID and its trace.
 fn broken_reference(pool: process.Name(pog.Message)) -> Nil {
   let #(definition, assign) = previous.linked()
   installed.adopt(pool, "legacy_links")
   installed.release(pool, "legacy_links", 1, previous.links)
   let db = runtime.checked(installed.open(definition, pool))
-  let assert Ok(Some(audit)) = runtime.audit(db, "early")
-  let assert runtime.Audit(
-    runtime.Recorded("assign", runtime.ReferenceViolation("aliases")),
-    _,
-    _,
-    5,
-    trace,
-  ) = audit
-  let assert True = trace == previous.broken_reference_trace as trace
+  let assert Error(error.Corrupt("reference aliases")) =
+    runtime.audit(db, "early")
+  let assert 1 =
+    installed.number(
+      pool,
+      "SELECT count(*) FROM legacy_links.folio_journal WHERE id = 'input:early' AND moment = 5 AND trace::text = '"
+        <> previous.broken_reference_trace
+        <> "'",
+    )
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "early")
-  let assert Ok(#(_, runtime.ReferenceViolation("aliases"))) =
+  let assert Error(error.Corrupt("reference aliases")) =
     runtime.submit(db, "early", assign, #("x", "ghost"))
   let assert Error(error.ReusedId) =
     runtime.submit(db, "early", assign, #("x", "other"))
@@ -193,7 +193,7 @@ fn broken_reference(pool: process.Name(pog.Message)) -> Nil {
     runtime.submit(db, "late", assign, #("y", "ghost"))
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "late")
   io.println(
-    "A broken reference 0.1 recorded audited and deduplicated after the adoption, and the same command is refused now",
+    "A broken reference 0.1 recorded was corrupt to audit and to submit again after the adoption, kept its ID, and the same command is refused now",
   )
 }
 

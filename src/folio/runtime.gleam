@@ -30,14 +30,6 @@ pub type Outcome(answer, refusal) {
   Accepted(answer)
   Owed
   Refused(refusal)
-  /// A write named a parent row that does not exist. The domain edits and
-  /// effects were discarded, the incoming work was consumed and the receipt
-  /// records the table.
-  ReferenceViolation(table: String)
-  /// A context invariant failed on the turn's post-write image. Like a
-  /// broken reference, the domain edits and effects were discarded, the
-  /// incoming work was consumed and the receipt records the name.
-  InvariantViolation(invariant: String)
 }
 
 /// What a turn recorded: the workflow that took it and its outcome. Each
@@ -111,25 +103,23 @@ pub fn submit(
   command: c,
 ) -> Result(#(Store(m), Outcome(a, r)), Fault) {
   use #(next, saved) <- result.try(engine.submit(store, id, address, command))
-  use outcome <- result.map(case saved.reply {
+  use reply <- result.try(p.reply(saved))
+  use outcome <- result.map(case reply {
     p.Yes(v) ->
       result.map(engine.decode(engine.answer_codec(address), v), Accepted)
     p.No(v) ->
       result.map(engine.decode(engine.refusal_codec(address), v), Refused)
     p.Later -> Ok(Owed)
-    p.BrokenReference(table) -> Ok(ReferenceViolation(table))
-    p.Breached(name) -> Ok(InvariantViolation(name))
   })
   #(next, outcome)
 }
 
-fn recorded(saved: p.Saved) -> Recorded {
-  let outcome = case saved.reply {
+fn recorded(saved: p.Saved) -> Result(Recorded, Fault) {
+  use reply <- result.map(p.reply(saved))
+  let outcome = case reply {
     p.Yes(answer) -> Accepted(answer)
     p.Later -> Owed
     p.No(reason) -> Refused(reason)
-    p.BrokenReference(table) -> ReferenceViolation(table)
-    p.Breached(name) -> InvariantViolation(name)
   }
   Recorded(saved.message.target, outcome)
 }
@@ -146,8 +136,9 @@ pub fn deliver(
   store: Store(m),
   ticket: Ticket,
 ) -> Result(#(Store(m), Recorded), Fault) {
-  use #(next, saved) <- result.map(engine.deliver(store, ticket))
-  #(next, recorded(saved))
+  use #(next, saved) <- result.try(engine.deliver(store, ticket))
+  use recorded <- result.map(recorded(saved))
+  #(next, recorded)
 }
 
 /// A recorded turn. `command` is the command's encoded text. `trace` is the
@@ -163,20 +154,25 @@ pub type Audit {
   )
 }
 
-fn audited(saved: p.Saved) -> Audit {
-  Audit(
-    recorded(saved),
-    saved.owner,
-    saved.message.body,
-    saved.time,
-    saved.trace,
-  )
+fn audited(found: Option(p.Saved)) -> Result(Option(Audit), Fault) {
+  case found {
+    None -> Ok(None)
+    Some(saved) -> {
+      use recorded <- result.map(recorded(saved))
+      Some(Audit(
+        recorded,
+        saved.owner,
+        saved.message.body,
+        saved.time,
+        saved.trace,
+      ))
+    }
+  }
 }
 
 /// The recorded turn of a submission, by its message ID.
 pub fn audit(store: Store(m), id: String) -> Result(Option(Audit), Fault) {
-  use saved <- result.map(engine.audit(store, id))
-  option.map(saved, audited)
+  result.try(engine.audit(store, id), audited)
 }
 
 /// The recorded turn that consumed a work item, by its work ID (`id`
@@ -187,8 +183,7 @@ pub fn audit_delivery(
   store: Store(m),
   id: String,
 ) -> Result(Option(Audit), Fault) {
-  use saved <- result.map(engine.audit_delivery(store, id))
-  option.map(saved, audited)
+  result.try(engine.audit_delivery(store, id), audited)
 }
 
 /// How a recorded turn compares with the current rules. For a port that is
@@ -620,15 +615,11 @@ fn handling(fault: Fault) -> Handling {
     error.Corrupt(_) -> Count("corrupt")
     error.CallbackFailed -> Count("callback")
     error.Port(reason) -> Count("port " <> string.slice(reason, 0, 200))
-    error.MissingRow(_) -> Count("guard")
     error.Mismatch(_) -> Count("contract")
     error.Unbound(_)
     | error.TraceExpired
     | error.Constraint(_)
     | error.Invalid(_)
-    | error.ReadLimit(..)
-    | error.StaleWrite(_)
-    | error.DuplicateWrite(_)
     | error.DuplicateSlot(_)
     | error.ReusedId
     | error.TooEarly -> Count("invalid")
@@ -644,11 +635,20 @@ fn attempt(
 ) -> Result(Next, Fault) {
   let id = engine.work_id(ticket)
   let workflow = engine.destination(ticket)
-  case safe_delivery(fn() { engine.deliver(store, ticket) }) {
-    Ok(#(_, saved)) -> {
-      let late = saved.time - engine.due(ticket)
-      let delivered = recorded(saved)
-      hooks.emit(Processed(id, workflow, late, delivered.outcome))
+  let delivery =
+    safe_delivery(fn() {
+      use #(_, saved) <- result.try(engine.deliver(store, ticket))
+      use delivered <- result.map(recorded(saved))
+      Processed(
+        id:,
+        workflow:,
+        late_ms: saved.time - engine.due(ticket),
+        outcome: delivered.outcome,
+      )
+    })
+  case delivery {
+    Ok(processed) -> {
+      hooks.emit(processed)
       Ok(Continue)
     }
     Error(fault) ->

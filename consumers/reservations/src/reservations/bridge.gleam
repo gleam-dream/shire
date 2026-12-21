@@ -41,10 +41,7 @@ pub fn reply(
     Cancel(..), runtime.Accepted(_) | Cancel(..), runtime.Refused(_) ->
       Ok(orders.CancelDone)
     Expire(..), _ -> Error(error.Invalid("orders never send expire"))
-    _, runtime.Owed
-    | _, runtime.ReferenceViolation(_)
-    | _, runtime.InvariantViolation(_)
-    -> Error(error.Invalid("unexpected inventory outcome"))
+    _, runtime.Owed -> Error(error.Invalid("unexpected inventory outcome"))
   }
 }
 

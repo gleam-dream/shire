@@ -60,8 +60,6 @@ fn describe(outcome: runtime.Outcome(a, r), show: fn(a) -> String) -> String {
     runtime.Accepted(a) -> "ok:" <> show(a)
     runtime.Refused(r) -> "no:" <> string.inspect(r)
     runtime.Owed -> "owe"
-    runtime.ReferenceViolation(t) -> "reference:" <> t
-    runtime.InvariantViolation(name) -> "invariant:" <> name
   }
 }
 

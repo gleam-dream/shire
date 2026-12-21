@@ -671,22 +671,19 @@ fn attempt(
         )
       use #(turn, data) <- result.map(member.run(session.data, input, check))
       p.Commit(
-        saved(dispatch.id, dispatch.owner, dispatch.command, session.now, turn),
+        p.receipt(
+          dispatch.id,
+          dispatch.owner,
+          dispatch.command,
+          session.now,
+          turn.reply,
+          turn.trace,
+        ),
         turn.actions,
         data,
       )
     }
   }
-}
-
-fn saved(
-  id: String,
-  owner: String,
-  message: p.Envelope,
-  time: Int,
-  turn: Turn,
-) -> p.Saved {
-  p.Saved(id, owner, message, time, turn.reply, turn.trace)
 }
 
 fn input(
@@ -736,7 +733,7 @@ fn execute(
 
 /// Idempotency is scoped to the whole context. The same ID with a different
 /// command or destination fails even if the two endpoints share a key.
-/// Returns the recorded turn; its reply holds the answer or refusal as the
+/// Returns the recorded turn, which holds the answer or refusal as the
 /// endpoint's encoded text.
 pub fn submit(
   store: Store(mode),
@@ -864,7 +861,10 @@ fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
       case turn {
         None -> InsufficientEvidence
         Some(turn) ->
-          case saved(e.id, owner, e.message, e.time, turn) == e {
+          case
+            p.receipt(e.id, owner, e.message, e.time, turn.reply, turn.trace)
+            == e
+          {
             True -> Same
             False -> Different
           }

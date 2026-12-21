@@ -25,9 +25,6 @@ pub type Reply {
   Yes(String)
   Later
   No(String)
-  BrokenReference(String)
-  /// A context invariant, by name, failed on the turn's post-write image.
-  Breached(String)
 }
 
 /// `receipt` gives the turn already recorded for this dispatch, or claims the
@@ -59,16 +56,44 @@ pub type Schema {
   Schema(name: String, contracts: List(#(String, String)), revision: Int)
 }
 
-/// A receipt.
+/// A receipt. `result` and `detail` are the reply as the journal keeps it.
 pub type Saved {
   Saved(
     id: String,
     owner: String,
     message: Envelope,
     time: Int,
-    reply: Reply,
+    result: String,
+    detail: String,
     trace: String,
   )
+}
+
+pub fn receipt(
+  id: String,
+  owner: String,
+  message: Envelope,
+  time: Int,
+  reply: Reply,
+  trace: String,
+) -> Saved {
+  let #(result, detail) = case reply {
+    Yes(body) -> #("ok", body)
+    Later -> #("owe", "")
+    No(body) -> #("no", body)
+  }
+  Saved(id, owner, message, time, result, detail, trace)
+}
+
+/// Older releases recorded results that no turn comes to any more:
+/// `reference` with a table and `invariant` with a name.
+pub fn reply(saved: Saved) -> Result(Reply, Fault) {
+  case saved.result {
+    "ok" -> Ok(Yes(saved.detail))
+    "owe" -> Ok(Later)
+    "no" -> Ok(No(saved.detail))
+    other -> Error(error.Corrupt(other <> " " <> saved.detail))
+  }
 }
 
 pub fn bounded(s: String) -> Bool {

@@ -298,8 +298,6 @@ fn show(
     runtime.Accepted(a) -> "accepted" <> answer(a)
     runtime.Owed -> "owed"
     runtime.Refused(r) -> "refused " <> casedesk.rejection_name(r)
-    runtime.ReferenceViolation(t) -> "reference_violation " <> t
-    runtime.InvariantViolation(name) -> "invariant_violation " <> name
   }
 }
 
