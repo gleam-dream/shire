@@ -1,9 +1,10 @@
 //// Slow, raising and hanging observers.
 ////
-//// An observer runs on the delivery worker between deliveries. A raising
-//// observer must not stop or restart delivery, a slow one only slows its
-//// own worker, and a worker stuck in its observer must not hold back a
-//// second worker. In every case each item is applied exactly once.
+//// An observer runs in a process of its own, fed by the worker. A raising
+//// observer must not stop or restart delivery, a slow one sees every event
+//// late but slows no delivery, and a worker whose observer hangs must not
+//// hold back a second worker. In every case each item is applied exactly
+//// once.
 
 import adversity_support as s
 import check
@@ -27,6 +28,19 @@ fn submit_batch(db, start, prefix: String, n: Int) -> List(String) {
 
 fn delivered_once(db, read, keys: List(String)) -> Bool {
   list.all(keys, fn(key) { runtime.inspect(db, read(key)) == Ok(Some(1)) })
+}
+
+fn observed(
+  events: process.Subject(runtime.Event),
+  n: Int,
+  want: Int,
+  deadline: Int,
+) -> Int {
+  case n >= want, process.receive(events, int.max(0, deadline - s.millis())) {
+    True, _ -> n + drain(events, 0)
+    False, Ok(_) -> observed(events, n + 1, want, deadline)
+    False, Error(_) -> n
+  }
 }
 
 fn drain(events: process.Subject(a), n: Int) -> Int {
@@ -58,7 +72,8 @@ pub fn main() -> Nil {
     |> supervisor.start
   s.until(fn() { delivered_once(db, read, first) }, 20_000, "slow observer")
   let slow_ms = s.millis() - began
-  let seen = drain(events, 0)
+  // The observer runs behind the worker: wait for it to catch up.
+  let seen = observed(events, 0, 60, s.millis() + 10_000)
   s.check(seen >= 60, "every delivery was observed")
   s.check(process.is_alive(tree.pid), "raising observer did not stop it")
   process.unlink(tree.pid)

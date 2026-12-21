@@ -1095,6 +1095,17 @@ pub fn connected(store: Store(Postgres)) -> Bool {
   })
 }
 
+/// How long a receiver may take. A call still running then is killed and
+/// treated as `Uncertain`: its late answer is never read, and the item is
+/// postponed and offered again under the same ID.
+const receiver_ms = 5000
+
+@external(erlang, "folio_poller", "call_within")
+fn call_within(
+  work: fn() -> Result(Nil, Fault),
+  ms: Int,
+) -> Result(Result(Nil, Fault), Nil)
+
 fn forward(store: Store(mode), work: p.Work) -> Result(Nil, Fault) {
   let name = work.message.target
   case store.db, dict.get(store.sinks, name) {
@@ -1108,12 +1119,16 @@ fn forward(store: Store(mode), work: p.Work) -> Result(Nil, Fault) {
       )
       case pending, now < work.due {
         _, True -> Error(error.TooEarly)
-        True, False ->
-          send(
-            "folio:" <> schema.name <> ":" <> work.id,
-            work.message.body,
-            now,
-          )
+        True, False -> {
+          let id = "folio:" <> schema.name <> ":" <> work.id
+          case
+            call_within(fn() { send(id, work.message.body, now) }, receiver_ms)
+          {
+            Ok(answer) -> answer
+            // The call may have acted: the next attempt uses the same ID.
+            Error(Nil) -> Error(error.Uncertain)
+          }
+        }
         False, False -> {
           use record <- result.try(find_record(store, work.id))
           case record {

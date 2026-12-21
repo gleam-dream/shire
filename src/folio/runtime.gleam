@@ -7,6 +7,7 @@ import folio/internal/engine
 import folio/internal/protocol as p
 import folio/internal/sql
 import folio/workflow
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -396,8 +397,11 @@ fn failed(
 @external(erlang, "folio_poller", "safe_delivery")
 fn safe_delivery(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
 
-@external(erlang, "folio_poller", "safe_observe")
-fn safe_observe(observe: fn(Event) -> Nil, event: Event) -> Nil
+// What a page gets from its worker: where to send events, and whether the
+// worker is stopping, in which case no new poll or item starts.
+type Hooks {
+  Hooks(emit: fn(Event) -> Nil, halted: fn() -> Bool)
+}
 
 @external(erlang, "folio_poller", "protect")
 fn protect(work: fn() -> a) -> Result(a, Nil)
@@ -417,6 +421,9 @@ pub type Event {
   )
   Delayed(id: String, workflow: String, fault: Fault)
   Unavailable(Fault)
+  /// This many earlier events were dropped because the observer fell 256
+  /// events behind.
+  Dropped(events: Int)
 }
 
 // Tickets per page query. Bounds page staleness and the unstarted tail
@@ -444,11 +451,12 @@ fn step(
   store: Store(Postgres),
   poll: Poll,
   idle: Int,
-  observe: fn(Event) -> Nil,
+  hooks: Hooks,
 ) -> Result(#(Poll, Int), Fault) {
+  use <- bool.guard(hooks.halted(), Ok(#(poll, idle)))
   case poll.batch {
     [_, ..] as page -> {
-      use delay <- result.map(deliver_page(store, page, idle, observe))
+      use delay <- result.map(deliver_page(store, page, idle, hooks))
       #(Poll(..poll, batch: [], pass: poll.pass + list.length(page)), delay)
     }
     [] -> {
@@ -486,12 +494,12 @@ fn deliver_page(
   store: Store(Postgres),
   page: List(#(Int, Ticket)),
   idle: Int,
-  observe: fn(Event) -> Nil,
+  hooks: Hooks,
 ) -> Result(Int, Fault) {
   lanes(store, page)
   |> list.map(fn(lane) {
     fn() {
-      case protect(fn() { run_lane(store, lane, idle, observe) }) {
+      case protect(fn() { run_lane(store, lane, idle, hooks) }) {
         Ok(outcome) -> outcome
         Error(Nil) -> Error(error.Internal("delivery lane"))
       }
@@ -515,14 +523,16 @@ fn run_lane(
   store: Store(Postgres),
   lane: List(#(Int, Ticket)),
   idle: Int,
-  observe: fn(Event) -> Nil,
+  hooks: Hooks,
 ) -> Result(Int, Fault) {
-  case lane {
-    [] -> Ok(0)
-    [#(t, ticket), ..rest] -> {
-      use next <- result.try(attempt(store, ticket, t, idle, observe))
+  case lane, hooks.halted() {
+    [], _ -> Ok(0)
+    // A stopping worker starts no further item; the rest stays pending.
+    _, True -> Ok(0)
+    [#(t, ticket), ..rest], False -> {
+      use next <- result.try(attempt(store, ticket, t, idle, hooks))
       case next {
-        Continue -> run_lane(store, rest, idle, observe)
+        Continue -> run_lane(store, rest, idle, hooks)
         Stop(delay) -> Ok(delay)
       }
     }
@@ -619,7 +629,7 @@ fn attempt(
   ticket: Ticket,
   t: Int,
   idle: Int,
-  observe: fn(Event) -> Nil,
+  hooks: Hooks,
 ) -> Result(Next, Fault) {
   let id = engine.work_id(ticket)
   let workflow = engine.destination(ticket)
@@ -627,23 +637,23 @@ fn attempt(
     Ok(#(_, saved)) -> {
       let late = saved.time - engine.due(ticket)
       let delivered = recorded(saved)
-      safe_observe(observe, Processed(id, workflow, late, delivered.outcome))
+      hooks.emit(Processed(id, workflow, late, delivered.outcome))
       Ok(Continue)
     }
     Error(fault) ->
       case handling(fault) {
         Skip -> Ok(Continue)
         Halt -> {
-          safe_observe(observe, Delayed(id, workflow, fault))
+          hooks.emit(Delayed(id, workflow, fault))
           Error(fault)
         }
         Postpone -> {
-          safe_observe(observe, Delayed(id, workflow, fault))
+          hooks.emit(Delayed(id, workflow, fault))
           postpone(store, ticket, t, idle)
         }
         // Back off, then pause the item, so later work keeps flowing.
         Count(reason) -> {
-          safe_observe(observe, Delayed(id, workflow, fault))
+          hooks.emit(Delayed(id, workflow, fault))
           result.replace(failed(store, ticket, t, reason), Stop(0))
         }
       }
@@ -668,16 +678,16 @@ fn turn(
   store: Store(Postgres),
   poll: Poll,
   poll_ms: Int,
-  observe: fn(Event) -> Nil,
+  hooks: Hooks,
 ) -> #(Poll, Int) {
-  let outcome = case protect(fn() { step(store, poll, poll_ms, observe) }) {
+  let outcome = case protect(fn() { step(store, poll, poll_ms, hooks) }) {
     Ok(outcome) -> outcome
     Error(Nil) -> Error(error.Internal("poller"))
   }
   case outcome {
     Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
     Error(fault) -> {
-      safe_observe(observe, Unavailable(fault))
+      hooks.emit(Unavailable(fault))
       // Capped exponential backoff while polling keeps failing.
       let errors = int.min(poll.errors + 1, 10)
       let backoff = poll_ms * int.bitwise_shift_left(1, errors - 1)
@@ -692,16 +702,23 @@ fn turn(
 @external(erlang, "folio_poller", "start")
 fn start_worker(
   initial: Poll,
-  tick: fn(Poll) -> #(Poll, Int),
+  observe: fn(Event) -> Nil,
+  tick: fn(Poll, fn(Event) -> Nil, fn() -> Bool) -> #(Poll, Int),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
 /// Each poll delivers its page in concurrent lanes, one per workflow
 /// instance; within a page an instance sees its items one at a time in due
-/// order. Transient faults postpone an item without counting it; other
-/// faults count towards quarantine.
-/// Observer exceptions are contained and ignored, but keep the observer
-/// fast and safe to call from several lanes at once.
+/// order, and a lane stops at its first fault. Transient faults postpone an
+/// item without counting it; other faults count towards quarantine.
+///
+/// The observer runs in a process of its own, one event at a time, so it
+/// never holds a delivery. Its exceptions are ignored. If 256 events are
+/// waiting for it, further events are dropped and counted, and it gets
+/// `Dropped(n)` before its next event.
+///
+/// On shutdown the worker starts no new poll or item, waits up to 8 s for
+/// the current page and then kills it; unfinished work stays pending.
 pub fn supervised(
   store: Store(Postgres),
   poll_ms: Int,
@@ -714,7 +731,9 @@ pub fn supervised(
           "connect all outlets and set poll_ms between 1 and 60000",
         ))
       True ->
-        start_worker(fresh, fn(poll) { turn(store, poll, poll_ms, observe) })
+        start_worker(fresh, observe, fn(poll, emit, halted) {
+          turn(store, poll, poll_ms, Hooks(emit, halted))
+        })
     }
   })
   |> supervision.timeout(10_000)

@@ -22,6 +22,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option
 import gleam/otp/static_supervisor as supervisor
 import pog
 
@@ -36,6 +37,9 @@ fn count(key: String) -> Int
 
 @external(erlang, "delivery_isolation_ffi", "stop")
 fn stop_tree(pid: process.Pid) -> Nil
+
+@external(erlang, "delivery_isolation_ffi", "kill_caller")
+fn kill_caller() -> Nil
 
 type Source {
   Source(
@@ -303,31 +307,32 @@ fn timing(pool, admin: pog.Connection) -> Nil {
   )
 }
 
-/// R6: an observer that never returns is abandoned, and the abandoned call
-/// cannot act afterwards.
+/// R6: an observer that never returns holds no delivery. Its events queue
+/// up to a bound; the rest are dropped and counted, and it is told how many
+/// once it runs again.
 fn hung_observer(pool, admin: pog.Connection) -> Nil {
   let schema = "pages_observer"
+  let total = 300
   let source = source(pool, schema, ["out"])
-  let keys = s.range(1, 20) |> list.map(int.to_string)
-  // One outlet lane over two pages.
-  list.each(keys, fn(k) { publish(source, "out", k) })
+  list.each(s.range(1, total), fn(i) {
+    publish(source, "out", int.to_string(i))
+  })
   let db = connect(source.db, source, "out", fn(_, _, _) { Ok(Nil) })
   let hung = process.new_subject()
-  let late = process.new_subject()
-  let seen = process.new_subject()
+  let dropped = process.new_subject()
   let observe = fn(event) {
     case event {
       runtime.Processed(..) ->
         case bump("observer:processed") {
+          // Hangs until the test wakes it.
           1 -> {
             let wake = process.new_subject()
-            process.send(hung, #(process.self(), wake))
-            // Never returns unless woken; if woken, it tries to act.
+            process.send(hung, wake)
             process.receive_forever(wake)
-            process.send(late, Nil)
           }
-          _ -> process.send(seen, Nil)
+          _ -> Nil
         }
+      runtime.Dropped(n) -> process.send(dropped, n)
       _ -> Nil
     }
   }
@@ -338,29 +343,304 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
     |> supervisor.start
   s.until(
     fn() { pending(admin, schema) == 0 },
-    10_000,
-    "work beyond a page held by a non-returning observer was delivered",
+    20_000,
+    "one worker delivered every item while its observer hung",
   )
   let drained_ms = s.millis() - began
-  let assert Ok(#(caller, wake)) = process.receive(hung, 0)
-  s.until(
-    fn() { !process.is_alive(caller) },
-    5000,
-    "the abandoned observer call was ended",
-  )
+  s.check(count("observer:processed") == 1, "the observer was still hung")
+  let assert Ok(wake) = process.receive(hung, 0)
   process.send(wake, Nil)
-  case process.receive(late, 300) {
-    Ok(_) -> panic as "an abandoned observer call acted after it was abandoned"
-    Error(Nil) -> Nil
-  }
+  let assert Ok(lost) = process.receive(dropped, 5000)
+  s.until(
+    fn() { count("observer:processed") + lost == total },
+    5000,
+    "every event was either observed or counted as dropped",
+  )
   process.unlink(tree.pid)
   stop_tree(tree.pid)
-  s.check(receipts(admin, schema, "out") == 20, "one receipt per item")
+  s.check(lost > 0, "events beyond the bound were dropped")
+  s.check(receipts(admin, schema, "out") == total, "one receipt per item")
   io.println(
-    "Pages: with one observer call that never returns, one worker drained 20 items over two pages in "
+    "Pages: with its observer hung, one worker delivered "
+    <> int.to_string(total)
+    <> " items in "
     <> int.to_string(drained_ms)
-    <> " ms and the abandoned call was ended",
+    <> " ms; once woken the observer saw "
+    <> int.to_string(count("observer:processed"))
+    <> " events and Dropped("
+    <> int.to_string(lost)
+    <> ")",
   )
+}
+
+/// R6: a receiver call that outlives its deadline is ended and treated as
+/// uncertain: its late success acknowledges nothing, and the item is
+/// offered again under the same ID.
+fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_deadline"
+  let source = source(pool, schema, ["out"])
+  publish(source, "out", "x")
+  let ids = process.new_subject()
+  let late = process.new_subject()
+  let db =
+    connect(source.db, source, "out", fn(id, _, _) {
+      process.send(ids, id)
+      case bump("deadline:calls") {
+        1 -> {
+          process.sleep(6000)
+          process.send(late, Nil)
+          Ok(Nil)
+        }
+        _ -> Ok(Nil)
+      }
+    })
+  let faults = process.new_subject()
+  let assert Ok(tree) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(
+      runtime.supervised(db, 10, fn(event) {
+        case event {
+          runtime.Delayed(fault: fault, ..) -> process.send(faults, fault)
+          _ -> Nil
+        }
+      }),
+    )
+    |> supervisor.start
+  s.until(
+    fn() { pending(admin, schema) == 0 },
+    15_000,
+    "the item was delivered after its first call timed out",
+  )
+  process.unlink(tree.pid)
+  stop_tree(tree.pid)
+  let assert Ok(error.Uncertain) = process.receive(faults, 0)
+  case process.receive(late, 1500) {
+    Ok(_) -> panic as "the expired receiver call went on after its deadline"
+    Error(Nil) -> Nil
+  }
+  let calls = collect(ids)
+  s.check(list.length(calls) == 2, "called twice")
+  s.check(list.length(list.unique(calls)) == 1, "under one stable ID")
+  s.check(receipts(admin, schema, "out") == 1, "one receipt")
+  io.println(
+    "Pages: a receiver call past its 5 s deadline was ended as Uncertain and the item delivered on the next call under the same ID",
+  )
+}
+
+/// R6: a stopping worker starts no further item; it finishes the call in
+/// flight and leaves the rest pending.
+fn bounded_stop(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_bounded_stop"
+  let source = source(pool, schema, ["out"])
+  list.each(["a", "b", "c"], fn(k) { publish(source, "out", k) })
+  let entered = process.new_subject()
+  let db =
+    connect(source.db, source, "out", fn(_, k, _) {
+      process.send(entered, k)
+      process.sleep(1500)
+      Ok(Nil)
+    })
+  let assert Ok(runner) = runtime.start(db, 10)
+  let assert Ok("a") = process.receive(entered, 10_000)
+  let began = s.millis()
+  let assert Ok(Nil) = runtime.stop(runner.data)
+  let stop_ms = s.millis() - began
+  s.check(
+    stop_ms < 2500,
+    "stop waited for the call in flight only: " <> int.to_string(stop_ms),
+  )
+  s.check(receipts(admin, schema, "out") == 1, "the call in flight committed")
+  s.check(pending(admin, schema) == 2, "the rest stayed pending")
+  io.println(
+    "Pages: stop returned in "
+    <> int.to_string(stop_ms)
+    <> " ms after the call in flight, leaving the lane's other two items pending",
+  )
+}
+
+/// R6: two workers that fetched the same ticket count its failure once.
+fn twin_failure(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_twin"
+  let source = source(pool, schema, ["out"])
+  publish(source, "out", "x")
+  let db =
+    connect(source.db, source, "out", fn(_, _, _) {
+      // The first two calls wait for each other; later ones for the test.
+      case bump("twin:calls") {
+        n if n <= 2 -> {
+          wait(fn() { count("twin:calls") >= 2 }, 3000)
+          case count("twin:calls") >= 2 {
+            True -> {
+              let _ = bump("twin:overlap")
+              Nil
+            }
+            False -> Nil
+          }
+        }
+        _ -> wait(fn() { count("twin:open") == 1 }, 3000)
+      }
+      let _ = bump("twin:returned")
+      Error(error.Rejected("refused"))
+    })
+  let assert Ok(first) = runtime.start(db, 10)
+  let assert Ok(second) = runtime.start(db, 10)
+  s.until(fn() { count("twin:returned") >= 2 }, 10_000, "both workers called")
+  // A third call, if any, is held by the test, so the count is settled.
+  process.sleep(300)
+  let failures =
+    s.scalar(admin, "SELECT failures FROM " <> schema <> ".folio_pending")
+  let _ = bump("twin:open")
+  s.until(
+    fn() {
+      s.scalar(
+        admin,
+        "SELECT count(*) FROM " <> schema <> ".folio_pending WHERE paused",
+      )
+      == 1
+    },
+    10_000,
+    "the item was quarantined",
+  )
+  let assert Ok(Nil) = runtime.stop(first.data)
+  let assert Ok(Nil) = runtime.stop(second.data)
+  s.check(count("twin:overlap") == 2, "both workers held the ticket at once")
+  s.check(
+    failures == 1,
+    "two workers' failures of one fetch counted once: "
+      <> int.to_string(failures),
+  )
+  let assert Ok([runtime.Quarantined(failures: 3, ..)]) =
+    runtime.quarantined(source.db, 10)
+  io.println(
+    "Pages: two workers that failed the same ticket together counted it once; it was quarantined after 3 counted failures and "
+    <> int.to_string(count("twin:calls"))
+    <> " calls",
+  )
+}
+
+/// R6: work replaced while its receiver is blocked is not acknowledged by
+/// that receiver's late answer. The replacement is a fixture: the pending
+/// row is renamed to a new work ID, as a renewal does.
+fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_renewal"
+  let source = source(pool, schema, ["out"])
+  publish(source, "out", "x")
+  let assert [old] =
+    s.texts(admin, "SELECT id FROM " <> schema <> ".folio_pending")
+  let entered = process.new_subject()
+  let ids = process.new_subject()
+  let db =
+    connect(source.db, source, "out", fn(id, _, _) {
+      process.send(ids, id)
+      case bump("renewal:calls") {
+        1 -> {
+          let gate = process.new_subject()
+          process.send(entered, gate)
+          let assert Ok(Nil) = process.receive(gate, 4000)
+          Ok(Nil)
+        }
+        _ -> Ok(Nil)
+      }
+    })
+  let assert Ok(runner) = runtime.start(db, 10)
+  let assert Ok(gate) = process.receive(entered, 10_000)
+  s.sql(
+    admin,
+    "UPDATE "
+      <> schema
+      <> ".folio_pending SET id='work:renewed' WHERE id='"
+      <> old
+      <> "'",
+  )
+  process.send(gate, Nil)
+  s.until(
+    fn() { pending(admin, schema) == 0 },
+    10_000,
+    "the replacement was delivered",
+  )
+  let assert Ok(Nil) = runtime.stop(runner.data)
+  let assert Ok(option.None) = runtime.audit_delivery(source.db, old)
+  let assert Ok(option.Some(_)) =
+    runtime.audit_delivery(source.db, "work:renewed")
+  let assert [first, second] = collect(ids)
+  s.check(first == "folio:" <> schema <> ":" <> old, "first call, old ID")
+  s.check(
+    second == "folio:" <> schema <> ":work:renewed",
+    "replacement, its ID",
+  )
+  io.println(
+    "Pages: a receiver's answer for replaced work acknowledged nothing; the replacement was offered under its own ID and recorded once",
+  )
+}
+
+/// R6: a lane that dies before answering ends its page without stopping
+/// the worker; its item stays pending and is delivered later.
+fn dead_lane(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_dead_lane"
+  let source = source(pool, schema, ["out"])
+  publish(source, "out", "x")
+  let ids = process.new_subject()
+  let db =
+    connect(source.db, source, "out", fn(id, _, _) {
+      process.send(ids, id)
+      case bump("dead:calls") {
+        1 -> kill_caller()
+        _ -> Nil
+      }
+      Ok(Nil)
+    })
+  let faults = process.new_subject()
+  let assert Ok(tree) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(
+      runtime.supervised(db, 10, fn(event) {
+        case event {
+          runtime.Unavailable(fault) -> process.send(faults, fault)
+          _ -> Nil
+        }
+      }),
+    )
+    |> supervisor.start
+  s.until(
+    fn() { pending(admin, schema) == 0 },
+    10_000,
+    "the item of a dead lane was delivered later",
+  )
+  let assert Ok(error.Internal("delivery page")) = process.receive(faults, 0)
+  s.check(process.is_alive(tree.pid), "the worker's supervisor kept running")
+  process.unlink(tree.pid)
+  stop_tree(tree.pid)
+  let calls = collect(ids)
+  s.check(
+    list.length(calls) == 2 && list.length(list.unique(calls)) == 1,
+    "called again under the same ID",
+  )
+  s.check(receipts(admin, schema, "out") == 1, "one receipt")
+  io.println(
+    "Pages: a lane killed before answering ended its page; the worker reported it and delivered the item on the next page under the same ID",
+  )
+}
+
+fn wait(probe: fn() -> Bool, ms: Int) -> Nil {
+  let deadline = s.millis() + ms
+  wait_until(probe, deadline)
+}
+
+fn wait_until(probe: fn() -> Bool, deadline: Int) -> Nil {
+  case probe() || s.millis() > deadline {
+    True -> Nil
+    False -> {
+      process.sleep(5)
+      wait_until(probe, deadline)
+    }
+  }
+}
+
+fn collect(subject: process.Subject(a)) -> List(a) {
+  case process.receive(subject, 0) {
+    Ok(item) -> [item, ..collect(subject)]
+    Error(_) -> []
+  }
 }
 
 pub fn main() -> Nil {
@@ -371,4 +651,9 @@ pub fn main() -> Nil {
   barrier_on_stop(pool, admin)
   timing(pool, admin)
   hung_observer(pool, admin)
+  receiver_deadline(pool, admin)
+  bounded_stop(pool, admin)
+  twin_failure(pool, admin)
+  renewed_while_blocked(pool, admin)
+  dead_lane(pool, admin)
 }

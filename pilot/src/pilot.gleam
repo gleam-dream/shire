@@ -153,6 +153,8 @@ fn observe(event: runtime.Event) -> Nil {
       )
     runtime.Unavailable(f) ->
       io.println_error("store unavailable fault=" <> string.inspect(f))
+    runtime.Dropped(n) ->
+      io.println_error("dropped events=" <> int.to_string(n))
   }
 }
 

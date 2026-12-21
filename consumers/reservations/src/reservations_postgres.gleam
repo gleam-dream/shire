@@ -203,6 +203,7 @@ fn observe(event: runtime.Event) -> Nil {
       note("delayed:" <> workflow <> ":" <> string.inspect(fault))
     runtime.Unavailable(fault) -> note("unavailable:" <> string.inspect(fault))
     runtime.Processed(..) -> Nil
+    runtime.Dropped(n) -> note("dropped:" <> int.to_string(n))
   }
 }
 
