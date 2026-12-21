@@ -62,3 +62,66 @@ ON CONFLICT (name) DO UPDATE SET last = excluded.last
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
+
+/// A row you get from running the `queued` query
+/// defined in `./src/lanes/sql/queued.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type QueuedRow {
+  QueuedRow(id: String, command: String)
+}
+
+/// The items in the queue.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn queued(
+  db: pog.Connection,
+) -> Result(pog.Returned(QueuedRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use command <- decode.field(1, decode.string)
+    decode.success(QueuedRow(id:, command:))
+  }
+
+  "-- The items in the queue.
+SELECT id, command FROM lanes.folio_pending
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `refused` query
+/// defined in `./src/lanes/sql/refused.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type RefusedRow {
+  RefusedRow(command: String)
+}
+
+/// The items that arrived after a later one of their instance.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn refused(
+  db: pog.Connection,
+) -> Result(pog.Returned(RefusedRow), pog.QueryError) {
+  let decoder = {
+    use command <- decode.field(0, decode.string)
+    decode.success(RefusedRow(command:))
+  }
+
+  "-- The items that arrived after a later one of their instance.
+SELECT command FROM lanes.folio_journal WHERE machine = 'log' AND result <> 'ok'
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}

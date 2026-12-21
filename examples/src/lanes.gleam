@@ -1,6 +1,8 @@
 //// The poller delivers a page in concurrent lanes, one per workflow
-//// instance. Each instance must still see its own work strictly in due
-//// order: an item that arrives after a later one is refused and recorded.
+//// instance. Each instance must still see its own work in due order: an item
+//// that arrives after a later one is refused and recorded. The one exception
+//// is what DESIGN.md states: a later item can overtake one that was
+//// postponed, as every item is that finds the database busy.
 
 import check
 import folio/codec
@@ -8,13 +10,15 @@ import folio/context
 import folio/port
 import folio/runtime
 import folio/workflow
-import gleam/dynamic/decode
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/otp/static_supervisor as supervisor
 import gleam/result
+import gleam/string
 import installed
 import lanes/sql
 import pog
@@ -24,16 +28,11 @@ const instances = 12
 
 const items = 40
 
+@external(erlang, "delivery_isolation_ffi", "stop")
+fn stop_tree(pid: process.Pid) -> Nil
+
 fn upto(n: Int) -> List(Int) {
   list.index_map(list.repeat(Nil, n), fn(_, i) { i + 1 })
-}
-
-fn scalar(pool: pog.Connection, statement: String) -> Int {
-  let assert Ok(pog.Returned(_, [n])) =
-    pog.query(statement)
-    |> pog.returning(decode.at([0], decode.int))
-    |> pog.execute(pool)
-  n
 }
 
 fn drained(store: runtime.Store(port.Postgres), attempts: Int) -> Nil {
@@ -86,7 +85,7 @@ pub fn main() {
       ctx,
       "log",
       key: fn(c: #(String, Int)) { c.0 },
-      command: codec.pair(codec.text, codec.integer),
+      command: item(),
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -143,22 +142,67 @@ pub fn main() {
   // Every item is due within 40 ms of its seed turn. Start the worker once
   // all are due, so its pages hold many lanes at once.
   all_due(store, instances * items, 400)
-  let assert Ok(runner) = runtime.start(store, 5)
+  let assert Ok(pog.Returned(rows: queued, ..)) = sql.queued(pool)
+  let queued =
+    dict.from_list(list.map(queued, fn(q) { #(q.id, read(q.command)) }))
+  let events = process.new_subject()
+  let assert Ok(worker) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(runtime.supervised(store, 5, process.send(events, _)))
+    |> supervisor.start
   drained(store, 400)
-  let assert Ok(Nil) = runtime.stop(runner.data)
-  list.each(upto(instances), fn(n) {
-    let k = "k" <> int.to_string(n)
-    let assert Ok(pog.Returned(rows: [final], ..)) = sql.last(pool, k)
-    let assert True = final.last == items
+  stop_tree(worker.pid)
+  let delayed =
+    list.filter_map(received(events, []), fn(event) {
+      case event {
+        runtime.Delayed(id:, ..) -> dict.get(queued, id)
+        runtime.Processed(..) -> Error(Nil)
+        runtime.Unavailable(_) | runtime.Dropped(_) ->
+          panic as string.inspect(event)
+      }
+    })
+  let assert Ok(pog.Returned(rows: refused, ..)) = sql.refused(pool)
+  list.each(refused, fn(r) {
+    let #(instance, n) = read(r.command)
+    let assert True = list.any(delayed, fn(d) { d.0 == instance && d.1 < n })
+      as r.command
   })
-  let assert 0 =
-    scalar(
-      pool,
-      "SELECT count(*) FROM lanes.folio_journal WHERE machine='log' AND result<>'ok'",
-    )
+  let steady =
+    upto(instances)
+    |> list.map(fn(n) { "k" <> int.to_string(n) })
+    |> list.filter(fn(k) { !list.any(delayed, fn(d) { d.0 == k }) })
+  let assert True = steady != [] as "every instance had an item postponed"
+  list.each(steady, fn(k) {
+    let assert Ok(pog.Returned(rows: [final], ..)) = sql.last(pool, k)
+    let assert True = final.last == items as k
+  })
   io.println(
     "Concurrent lanes delivered "
     <> int.to_string(instances * items)
-    <> " items with every instance in strict due order",
+    <> " items, each instance in due order; "
+    <> int.to_string(list.length(delayed))
+    <> " were postponed and "
+    <> int.to_string(list.length(refused))
+    <> " overtook one of them",
   )
+}
+
+/// An instance and a number.
+fn item() -> codec.Codec(#(String, Int)) {
+  codec.pair(codec.text, codec.integer)
+}
+
+fn read(command: String) -> #(String, Int) {
+  let assert Ok(item) = codec.decode(item(), command)
+  item
+}
+
+fn received(
+  events: process.Subject(runtime.Event),
+  all: List(runtime.Event),
+) -> List(runtime.Event) {
+  case process.receive(events, 0) {
+    Ok(event) -> received(events, [event, ..all])
+    Error(Nil) -> all
+  }
 }
