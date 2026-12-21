@@ -74,6 +74,16 @@ filtered column.
 
 ## P3. Deliveries return their outcome
 
+**Status: implemented.** `runtime.deliver` and `folio.deliver` return
+`Ok(#(store, folio.Delivered(destination, outcome)))` with `outcome` a
+`folio.Outcome(String, String)` of the recorded answer or refusal text; a
+redelivery returns the outcome recorded first. `runtime.audit_delivery`
+and `folio.audit_delivery(store, id)` take the work ID rather than a
+ticket, because a ticket is tied to one open store and the ID is what
+worker events, quarantine listings and logs carry. `Audit` gains
+`outcome`, and the worker's `Processed` event, `folio.Handled` and the
+simulator's `Delivered` carry it too. See DESIGN.md, "Delivery".
+
 `runtime.deliver` returns `Ok(store)` whether the target accepted or refused,
 and `audit` cannot find a delivery. Return the outcome as recorded text with
 the destination, and add `audit_delivery(store, ticket)`.

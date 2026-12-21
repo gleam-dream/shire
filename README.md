@@ -21,7 +21,7 @@ missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 | [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.build` seals it into a `Definition`. |
 | [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its rule (`define` with `decide`, `evolve`, `react`). Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
 | [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, and the single-value mapping `value`. |
-| [`folio/runtime`](src/folio/runtime.gleam) | `memory`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `now`, `prune_traces`). |
+| [`folio/runtime`](src/folio/runtime.gleam) | `memory`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit_delivery`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `now`, `prune_traces`). |
 
 Typed declarations and reads come from [`folio/codec`](src/folio/codec.gleam)
 (wire formats), [`folio/columns`](src/folio/columns.gleam) (typed SQL

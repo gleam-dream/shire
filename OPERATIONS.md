@@ -177,7 +177,8 @@ under these limits.
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all items, including paused and future ones, for every workflow in the schema), `due` (eligible now), `paused`, `oldest_due` | `due` or `now - oldest_due` growing: delivery is falling behind. `paused > 0`: quarantined work. |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, destination, due time, failure count and reason; no payload | Any entry. |
-| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, machine, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, machine, late_ms)` lateness. |
+| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, machine, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, machine, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
+| Delivered turns | `runtime.audit_delivery(store, id)` with the ID from an event or `quarantined` | What a delivered item's turn read, wrote and recorded, including its outcome. Sensitive application data. |
 | Callers | Your own counters of `Busy`, `Uncertain` and other faults | A sustained `Busy` rate. |
 | Clock | `runtime.now(store)` | Use it as `now` for submissions, so due times and the worker share one clock. |
 

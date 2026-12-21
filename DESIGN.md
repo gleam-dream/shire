@@ -135,7 +135,7 @@ the rows in its own load; the invariant catches the workflow that forgot.
 | Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | Up to five attempts, then `Busy`. |
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
-| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Already consumed, replaced, cancelled or quarantined: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. |
+| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Delivered(destination, outcome)))`, its refusals durable as for `submit`. |
 | Replay | The trace was pruned: `TraceExpired`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
@@ -155,6 +155,12 @@ What a caller should do with each result of `submit`:
 | `Error(ReusedId)` | Investigate the ID collision. Never change the command on retry. |
 | `Error(SchemaChanged)` | Stop using this handle. See [OPERATIONS.md](OPERATIONS.md#on-schemachanged). |
 | Any other `Error` | Keep the request unacknowledged and repair the named resource or data. |
+
+`deliver` returns the same outcomes as encoded text, inside
+`Ok(#(store, Delivered(destination, outcome)))`. A refusal, a reference
+violation and an invariant violation consume the item: it is not
+retried. Of its faults, `TooEarly` and `Obsolete` need no action; the
+worker's handling of the others is in [Delivery](#delivery).
 
 The type is [`folio/error.Fault`](src/folio/error.gleam). `Conflict` is
 internal to an attempt; callers see `Busy` instead.
@@ -379,6 +385,20 @@ it commits, the item is quarantined, or a later turn replaces or cancels it.
 There is no ordering guarantee between items; the worker reads them by due
 time and ID.
 
+A delivery's turn is recorded like a submission's, under the work item ID,
+and a refusal is as durable there as anywhere. `runtime.deliver` returns
+the store with `folio.Delivered(destination, outcome)`. The outcome is a
+`folio.Outcome(String, String)`: a ticket does not carry the destination's
+answer and refusal types, so they are its encoded text (`Accepted(text)`,
+`Owed`, `Refused(text)`, `ReferenceViolation(table)`,
+`InvariantViolation(name)`; an outlet item is `Accepted("")`). A redelivery
+returns the outcome recorded first. `runtime.audit_delivery(store, id)`
+finds the turn by the work item ID, which outlives the ticket and its store
+handle and appears in worker events and quarantine listings; `audit` finds
+only submissions. Both audits carry the recorded outcome. The worker's
+`Processed` event, `folio.pump` and the simulator's `Delivered` frame carry
+the outcome too.
+
 The delivery worker ([`runtime.gleam`](src/folio/runtime.gleam),
 [`folio_poller.erl`](src/folio_poller.erl)) selects items with database
 time in Unix milliseconds, in pages of 16, and returns to the oldest due
@@ -472,8 +492,8 @@ each turn:
 - Deadline slots belong to the instance that armed them
   ([PROPOSALS.md](PROPOSALS.md) P4). Deadline targets are ordinary addresses
   that any caller can submit to.
-- `runtime.deliver` does not return the outcome, and `audit` does not find
-  deliveries ([PROPOSALS.md](PROPOSALS.md) P3).
+- A delivery's outcome is encoded text; decoding it with the
+  destination's codecs is left to the caller.
 - `codec.upgrade` expresses one revision after `codec.initial`. How to add a
   third revision is not settled.
 - There are no transactions across contexts or schemas. Outlets are at least
