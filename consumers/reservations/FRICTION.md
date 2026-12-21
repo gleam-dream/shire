@@ -48,9 +48,10 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   whose second SKU is refused releases the first hold; five lost
   acknowledgements after the receiver committed are redelivered under the
   same ID, each returns the outcome first recorded, and nothing is held
-  twice. A hold that lapses between the two confirmations fails the order,
-  releases the confirmed line, and the late confirmation is answered
-  `Stale`; a hold request delivered after its expiry is refused; a grant
+  twice. A hold that lapses between the two confirmations fails the order and
+  releases the confirmed line. Orders learns it from inventory's event and from
+  the refused confirmation: whichever comes second is answered `Stale`, and
+  both orders are run. A hold request delivered after its expiry is refused; a grant
   that arrives after its order failed is released at once.
 - **Durability.** Fresh definitions reopen both schemas; every order, line
   and hold reads back as expected, nothing is due or quarantined, and
@@ -76,8 +77,9 @@ fault: the caller gets no durable answer, and a message carrying it would be
 counted and quarantined. The memory port has no column, so neither
 `checked` nor a simulation shows it.
 
-Proposal: say beside `port.bigint` that `decide` must bound every number a
-command brings, and offer the bound as a plain predicate it can call.
+The documentation of `port.bigint` now says that `decide` must bound every
+number a command brings. Proposal: offer the bound as a plain predicate it can
+call.
 
 ### W2. Unsafe: `checked` does not see the counter
 
@@ -85,9 +87,8 @@ command brings, and offer the bound as a plain predicate it can call.
 a `save` that forgets to move it still loads the evolved state, and
 `runtime.checked` is satisfied. Removing that statement was found by the
 shared scenario, at the first placement that should have been refused. The
-documentation of `checked` says it does not cover a table `load` does not
-read; here `load` does read the row, but as a fact. The rule for an author:
-whatever `save` writes beside the state needs a test and an audit of its own.
+documentation of `checked` now says so: whatever `save` writes beside the state
+needs a test and an audit of its own.
 
 ### W3. Fine, with one caveat: `checked` found a wrong `evolve`
 
@@ -113,17 +114,12 @@ fn(skus, c) { … })` the compiler does not know the type of `skus`, even when
 the enclosing function declares its result, so every callback that reads a
 field spells out its parameter.
 
-### W6. Awkward: a query shared by a turn and a screen can only fail with an opaque value
+### W6. Fixed: a query shared by a turn and a screen could only fail with an opaque value
 
 `load` and the application's own read of an order want the same function
-(`read` in `orders.gleam`). `port.rows` and the others do work outside a
-turn, on `pog.named_connection(pool)`, but their error is `port.Failure`,
-which a caller cannot take apart or turn into a `Fault`. A service that wants
-to answer "try later" or "not found" from such a read has to write the
-decoding twice. Nothing in the documentation says whether the helpers may be
-used outside a turn.
-
-Proposal: state that they may, and give `Failure` a function to `Fault`.
+(`read` in `orders.gleam`). `runtime.read` runs it outside a turn and answers
+with a `Fault`, as a turn does. `inventory.stored` reads the SKU's row and its
+holds in two queries, and they now agree with each other.
 
 ### W7. Awkward: two contexts of one project in two databases
 
@@ -282,8 +278,8 @@ forgets the counter itself.
 - **Deduplication.** Submitting under the outlet's ID is enough for the
   receiver to deduplicate, including after its own state changed.
 - **Compensation** is ordinary decision logic (`fail` in `orders.gleam`). The
-  messages to send, and the hold's name, travel inside the change
-  (`HoldChange`, `Change`), because `react` sees no command.
+  change of an order lists the messages to send, because the decision knows
+  which lines still hold stock.
 - **Delivered deadlines.** `Expire` is a public address and must check the
   time again. `runtime.deliver` and the simulator return what a delivery
   recorded, so the memory runs assert it, decoded with the hold's codecs; a

@@ -128,16 +128,11 @@ Issue(..), None, None -> panic as "issue without standing"
 Loading the standing for `Cancel` too would avoid the case, and would make
 cancellations conflict with every issue on the account.
 
-### 7. Repetitive: `react` does not see the command
+### 7. Repetitive: every `evolve` only wraps the change in `Some`
 
-`Issued`, `Escalation` and `Reopened` carry the account and invoice IDs only
-for `react`. `save` does not need them, because its `Step` has the command. When
-`reopen` began to arm a deadline, its change had to grow from an `Invoice` to
-the record `Reopened`, and with it the type of the port on both backends.
-
-Every `evolve` here only wraps the change in `Some`. The ports save from
-`change`, not from `after`: the state is an `Option`, and `after` would add a
-`None` case that no decision makes.
+The change of the three invoice workflows is the next invoice. The ports save
+from `change`, not from `after`: the state is an `Option`, and `after` would add
+a `None` case that no decision makes.
 
 ### 9. Unsafe: deadline targets are public addresses
 
@@ -152,32 +147,13 @@ A turn that was retried looks like any other. The checks count the serialization
 failures in the server log, and the overtaken reopen reports each load by a
 message from inside the port.
 
-### 13. A port cannot be wrapped in a test
-
-To hold a turn between `load` and `save`, or to replace a `load`, a test needs
-the port's two functions. A `Port` does not give them back. The application
-therefore exports `postgres.reopen(load)` and `postgres.load_reopen`, which only
-the checks use:
-
-```gleam
-postgres.reopen(fn(db, c) {
-  use loaded <- result.map(postgres.load_reopen(db, c))
-  rival()
-  loaded
-})
-```
-
-STORAGE.md asks for one such test per shared rule, so every consumer needs this.
-Proposal: `port.loaded(port, fn(command, state, facts) -> Nil)`, called after
-each load.
-
 ### 14. Repetitive: one record is described many times
 
 An invoice is now a Gleam type, a table, two Squirrel row types (`InvoiceRow`
 and `InvoicesRow`), a decoder for each, the arguments of `put_invoice`, and a
 codec. The codec exists only because `port.recorded` needs one for the state
-and the facts: about 45 lines for the replay of five workflows. Column mappings
-described it once.
+and the facts: about 45 lines for the replay of five workflows. A mapping
+could describe it once, and Folio leaves that to the application.
 
 ### 15. Unsafe: the arguments of a generated insert have no names
 
@@ -201,8 +177,8 @@ stores, is what keeps them equal.
 ### 18. An inline port needs annotations
 
 The compiler does not carry the types of the `Ports` record into a port written
-in place. `s.change.value` did not compile until `save` was written as
-`fn(db, s: Step(InvoiceCommand, Option(Invoice), InvoiceChange))`.
+in place. `s.change.amount` did not compile until `save` was written as
+`fn(db, s: Step(InvoiceCommand, Option(Invoice), Invoice))`.
 
 ## Fixed findings
 
@@ -211,9 +187,11 @@ in place. `s.change.value` did not compile until `save` was written as
 | 2. Child tables needed an internal function | the application writes its own tables |
 | 5. Codecs repeated each variant | `codec.variants` declares it once. A codec that loses information is still found only when a value is written (*probe*) |
 | 6. The open total read the whole history | see above |
+| 7. `react` did not see the command, so three changes repeated its IDs | `react` is given the step that `save` is given, and those changes are the next `Invoice` |
 | 8. A delivery hid its outcome | `runtime.deliver` returns it, and `runtime.audit_delivery` finds it (*probe*) |
 | 10. An address without a workflow built | `context.build` answers `Undefined` (*probe*). An address of another definition is still found only in the turn |
 | 11. Payments could not reference invoices | see above |
+| 13. A port could not be wrapped in a test | a test builds its own port from functions that the application exports, as STORAGE.md says: `postgres.reopen(load)` and `postgres.load_reopen` |
 
 ## Rules that are the application's
 
