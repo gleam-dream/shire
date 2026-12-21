@@ -279,12 +279,25 @@ pub fn migrate(
 /// `SchemaChanged`. The first `open` at a revision records the formats of its
 /// commands, answers and refusals; a later one with other formats at the same
 /// revision is refused, because the new number was forgotten. Pending work is
-/// not read.
+/// not read: ask `unreadable`.
 pub fn open(
   definition: context.Definition(Postgres),
   pool: process.Name(pog.Message),
 ) -> Result(Store(Postgres), Fault) {
   engine.open(definition, pool)
+}
+
+/// The ID and workflow of each pending item that this definition's codecs
+/// cannot read back exactly, or whose workflow it does not declare. The
+/// definition needs no open store and the database may be at any revision:
+/// ask the new code before a release and the old code before its down, and
+/// again once the other nodes have stopped. A worker counts such an item as a
+/// failure and pauses it, and `resume` releases it after a repair.
+pub fn unreadable(
+  definition: context.Definition(Postgres),
+  pool: process.Name(pog.Message),
+) -> Result(List(#(String, String)), Fault) {
+  engine.unreadable(definition, pool)
 }
 
 pub type Backlog {

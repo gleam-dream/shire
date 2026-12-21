@@ -11,6 +11,7 @@ import postgres_check
 pub fn main() -> Nil {
   let pool = postgres_check.connect()
   let assert Ok(app) = alarm.new("alarms")
+  let assert Ok([]) = runtime.unreadable(app.definition, pool)
   let assert Ok(s) = runtime.open(app.definition, pool)
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(s, "loud", app.set, "loud")

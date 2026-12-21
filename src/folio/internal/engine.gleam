@@ -1230,6 +1230,45 @@ pub fn open(
   Store(program, db, reference.new(), dict.new(), False)
 }
 
+/// The pending items, of any workflow, that this definition could not take.
+pub fn unreadable(
+  program: Program(Postgres),
+  name: process.Name(pog.Message),
+) -> Result(List(#(String, String)), Fault) {
+  unreadable_after(program, pog.named_connection(name), "", [])
+}
+
+fn unreadable_after(
+  program: Program(Postgres),
+  pool: pog.Connection,
+  after: String,
+  found: List(#(String, String)),
+) -> Result(List(#(String, String)), Fault) {
+  use page <- result.try(sql.waiting(pool, program.schema, after))
+  let found =
+    list.fold(page, found, fn(found, item) {
+      let #(id, workflow, command) = item
+      // Reading a command runs the application's codec and key function. One
+      // that raises cannot read the item, as in a delivery.
+      let read =
+        protect(fn() {
+          use member <- result.try(resolve(program, workflow))
+          member.owner(command)
+        })
+      case read {
+        Ok(Ok(_)) -> found
+        Ok(Error(_)) | Error(Nil) -> [#(id, workflow), ..found]
+      }
+    })
+  case list.last(page) {
+    Ok(#(id, _, _)) -> unreadable_after(program, pool, id, found)
+    Error(Nil) -> Ok(list.reverse(found))
+  }
+}
+
+@external(erlang, "folio_poller", "protect")
+fn protect(work: fn() -> a) -> Result(a, Nil)
+
 pub fn database(
   store: Store(Postgres),
   run: fn(sql.Tx) -> Result(a, Fault),

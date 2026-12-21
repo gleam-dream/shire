@@ -901,3 +901,30 @@ fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
       |> result.replace(Nil)
   }
 }
+
+/// A page of pending work after this ID: ID, workflow and command. It is
+/// asked by code of another revision than the database's, so it checks the
+/// engine's name only.
+pub fn waiting(
+  pool: pog.Connection,
+  schema: p.Schema,
+  after: String,
+) -> Result(List(#(String, String, String)), Fault) {
+  use <- retry(5)
+  use tx <- transaction(pool)
+  use _ <- result.try(prelude(tx, schema))
+  query(
+    tx,
+    "SELECT id,machine,command FROM "
+      <> engine_view
+      <> " CROSS JOIN folio_pending WHERE id>$1 ORDER BY id LIMIT 500",
+    [pog.text(after)],
+    {
+      use id <- d.field(0, d.string)
+      use workflow <- d.field(1, d.string)
+      use command <- d.field(2, d.string)
+      d.success(#(id, workflow, command))
+    },
+  )
+  |> result.map_error(absent)
+}
