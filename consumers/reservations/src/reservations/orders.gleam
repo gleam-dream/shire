@@ -17,12 +17,9 @@ import folio/data
 import folio/mapping
 import folio/storage
 import folio/workflow.{type Address}
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import reservations/contract.{type HoldCommand}
-import reservations/wire
 
 pub type OrderStatus {
   Pending
@@ -100,7 +97,7 @@ pub type Change {
 }
 
 type Bundle {
-  Bundle(order: data.Cell(Order), lines: List(#(String, data.Cell(Line))))
+  Bundle(order: data.Cell(Order), lines: data.Cells(String, Line))
 }
 
 const order_statuses = [
@@ -143,22 +140,6 @@ fn line_fields() -> Fields(Line) {
   })
 }
 
-/// Cells for a list of keys known only at load time. Folio has no
-/// traversal for reads, so it is written by hand.
-fn cells(
-  table: data.Table(String, v),
-  keys: List(String),
-) -> data.Read(List(#(String, data.Cell(v)))) {
-  case keys {
-    [] -> data.yield([])
-    [key, ..rest] -> {
-      use cell <- data.read(data.get(table, key))
-      use others <- data.read(cells(table, rest))
-      data.yield([#(key, cell), ..others])
-    }
-  }
-}
-
 pub fn new(name: String) -> Result(Orders, folio.Problem) {
   let ctx = context.rooted(name, codec.text)
   let orders = storage.records(ctx, "orders", "order_id", order_fields())
@@ -181,36 +162,17 @@ pub fn new(name: String) -> Result(Orders, folio.Problem) {
       mapping.rows(
         load: fn(c: OrderCommand) {
           use order_cell <- data.read(data.get(orders, c.order))
-          let group = data.within(lines, c.order)
-          use keys <- data.read(case c {
-            PlaceOrder(lines:, ..) ->
-              data.yield(list.unique(list.map(lines, fn(l) { l.0 })))
-            Reply(..) -> {
-              use rows <- data.map(data.all(group))
-              list.map(rows, fn(row) { row.0 })
-            }
-          })
-          use line_cells <- data.map(cells(group, keys))
+          use line_cells <- data.map(data.cells(data.within(lines, c.order)))
           Bundle(order_cell, line_cells)
         },
         project: fn(b: Bundle) {
-          let present =
-            list.filter_map(b.lines, fn(pair) {
-              option.to_result(data.value(pair.1), Nil)
-              |> result.map(fn(line) { #(pair.0, line) })
-            })
-          #(View(data.value(b.order), present), Nil)
+          #(View(data.value(b.order), data.entries(b.lines)), Nil)
         },
         save: fn(b: Bundle, _, change: Change) {
-          let line_writes =
-            list.map(change.lines, fn(pair) {
-              case list.key_find(b.lines, pair.0) {
-                Ok(cell) -> data.put(cell, pair.1)
-                // Every changed line was loaded; the types cannot say so.
-                Error(Nil) -> panic as "changed line was not loaded"
-              }
-            })
-          [data.put(b.order, change.order), ..line_writes]
+          [
+            data.put(b.order, change.order),
+            ..data.upsert(b.lines, change.lines)
+          ]
         },
       ),
       decide: fn(view: View, _, command, now) { decide(view, command, now) },
@@ -387,88 +349,88 @@ fn fail(
   )
 }
 
-fn reply_parts(reply: HoldReply) -> List(String) {
-  case reply {
-    Granted -> ["granted", ""]
-    Rejected(reason) -> ["rejected", reason]
-    Expired -> ["expired", ""]
-    ConfirmAccepted -> ["confirmed", ""]
-    ConfirmRejected(reason) -> ["confirm_rejected", reason]
-    CancelDone -> ["released", ""]
-  }
-}
-
-fn reply_from(tag: String, reason: String) -> Result(HoldReply, Nil) {
-  case tag, reason {
-    "granted", "" -> Ok(Granted)
-    "rejected", reason -> Ok(Rejected(reason))
-    "expired", "" -> Ok(Expired)
-    "confirmed", "" -> Ok(ConfirmAccepted)
-    "confirm_rejected", reason -> Ok(ConfirmRejected(reason))
-    "released", "" -> Ok(CancelDone)
-    _, _ -> Error(Nil)
-  }
-}
-
-fn line_codec() -> Codec(#(String, Int)) {
-  codec.pair(codec.text, codec.integer)
-}
-
-pub fn order_command() -> Codec(OrderCommand) {
-  let lines = wire.list(line_codec())
-  wire.fields(
-    "orders.order.v1",
-    fn(c) {
-      case c {
-        PlaceOrder(order, customer, items, expires_at) -> [
-          "place",
-          order,
-          customer,
-          lines.encode(items),
-          int.to_string(expires_at),
-        ]
-        Reply(order, sku, reply) -> ["reply", order, sku, ..reply_parts(reply)]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["place", order, customer, items, expires_at] -> {
-          use items <- result.try(lines.decode(items))
-          use expires_at <- result.map(wire.int(expires_at))
-          PlaceOrder(order, customer, items, expires_at)
-        }
-        ["reply", order, sku, tag, reason] -> {
-          use reply <- result.map(reply_from(tag, reason))
-          Reply(order, sku, reply)
-        }
-        _ -> Error(Nil)
+fn hold_reply() -> Codec(HoldReply) {
+  let granted = codec.constant("granted", Granted)
+  let rejected = codec.variant("rejected", codec.text, Rejected)
+  let expired = codec.constant("expired", Expired)
+  let confirmed = codec.constant("confirmed", ConfirmAccepted)
+  let unconfirmed =
+    codec.variant("confirm_rejected", codec.text, ConfirmRejected)
+  let released = codec.constant("released", CancelDone)
+  codec.variants(
+    [
+      codec.case_of(granted),
+      codec.case_of(rejected),
+      codec.case_of(expired),
+      codec.case_of(confirmed),
+      codec.case_of(unconfirmed),
+      codec.case_of(released),
+    ],
+    fn(r) {
+      case r {
+        Granted -> codec.tag(granted, Nil)
+        Rejected(reason) -> codec.tag(rejected, reason)
+        Expired -> codec.tag(expired, Nil)
+        ConfirmAccepted -> codec.tag(confirmed, Nil)
+        ConfirmRejected(reason) -> codec.tag(unconfirmed, reason)
+        CancelDone -> codec.tag(released, Nil)
       }
     },
   )
 }
 
+pub fn order_command() -> Codec(OrderCommand) {
+  let place =
+    codec.variant(
+      "place",
+      codec.pair(
+        codec.pair(codec.text, codec.text),
+        codec.pair(
+          codec.list(codec.pair(codec.text, codec.integer)),
+          codec.integer,
+        ),
+      ),
+      fn(p) { PlaceOrder(p.0.0, p.0.1, p.1.0, p.1.1) },
+    )
+  let reply =
+    codec.variant(
+      "reply",
+      codec.pair(codec.pair(codec.text, codec.text), hold_reply()),
+      fn(p) { Reply(p.0.0, p.0.1, p.1) },
+    )
+  codec.variants([codec.case_of(place), codec.case_of(reply)], fn(c) {
+    case c {
+      PlaceOrder(order, customer, items, expires_at) ->
+        codec.tag(place, #(#(order, customer), #(items, expires_at)))
+      Reply(order, sku, answer) -> codec.tag(reply, #(#(order, sku), answer))
+    }
+  })
+}
+
 pub fn order_refusal() -> Codec(OrderRefusal) {
-  wire.fields(
-    "orders.refusal.v1",
+  let exists = codec.constant("exists", OrderExists)
+  let unknown = codec.constant("unknown", UnknownOrder)
+  let empty = codec.constant("empty", EmptyOrder)
+  let invalid = codec.variant("invalid_line", codec.text, InvalidLine)
+  let duplicate = codec.variant("duplicate_line", codec.text, DuplicateLine)
+  let stale = codec.variant("stale", codec.text, Stale)
+  codec.variants(
+    [
+      codec.case_of(exists),
+      codec.case_of(unknown),
+      codec.case_of(empty),
+      codec.case_of(invalid),
+      codec.case_of(duplicate),
+      codec.case_of(stale),
+    ],
     fn(r) {
       case r {
-        OrderExists -> ["exists", ""]
-        UnknownOrder -> ["unknown", ""]
-        EmptyOrder -> ["empty", ""]
-        InvalidLine(sku) -> ["invalid_line", sku]
-        DuplicateLine(sku) -> ["duplicate_line", sku]
-        Stale(sku) -> ["stale", sku]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["exists", ""] -> Ok(OrderExists)
-        ["unknown", ""] -> Ok(UnknownOrder)
-        ["empty", ""] -> Ok(EmptyOrder)
-        ["invalid_line", sku] -> Ok(InvalidLine(sku))
-        ["duplicate_line", sku] -> Ok(DuplicateLine(sku))
-        ["stale", sku] -> Ok(Stale(sku))
-        _ -> Error(Nil)
+        OrderExists -> codec.tag(exists, Nil)
+        UnknownOrder -> codec.tag(unknown, Nil)
+        EmptyOrder -> codec.tag(empty, Nil)
+        InvalidLine(sku) -> codec.tag(invalid, sku)
+        DuplicateLine(sku) -> codec.tag(duplicate, sku)
+        Stale(sku) -> codec.tag(stale, sku)
       }
     },
   )

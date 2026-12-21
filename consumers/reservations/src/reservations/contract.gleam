@@ -5,8 +5,6 @@
 //// each other.
 
 import folio/codec.{type Codec}
-import gleam/int
-import reservations/wire
 
 pub type HoldStatus {
   Held
@@ -86,76 +84,59 @@ pub fn status_tag(status: HoldStatus) -> String {
   }
 }
 
-fn status_from(tag: String) -> Result(HoldStatus, Nil) {
-  case tag {
-    "held" -> Ok(Held)
-    "confirmed" -> Ok(Confirmed)
-    "released" -> Ok(Released)
-    "expired" -> Ok(Expired)
-    _ -> Error(Nil)
-  }
+fn sku_hold() -> Codec(#(String, String)) {
+  codec.pair(codec.text, codec.text)
+}
+
+fn status() -> Codec(HoldStatus) {
+  codec.enum(hold_statuses)
 }
 
 pub fn hold_command() -> Codec(HoldCommand) {
-  wire.fields(
-    "inventory.hold.v1",
+  let place =
+    codec.variant(
+      "place",
+      codec.pair(
+        sku_hold(),
+        codec.pair(codec.text, codec.pair(codec.integer, codec.integer)),
+      ),
+      fn(p) { Place(p.0.0, p.0.1, p.1.0, p.1.1.0, p.1.1.1) },
+    )
+  let confirm =
+    codec.variant("confirm", sku_hold(), fn(p) { Confirm(p.0, p.1) })
+  let cancel = codec.variant("cancel", sku_hold(), fn(p) { Cancel(p.0, p.1) })
+  let expire = codec.variant("expire", sku_hold(), fn(p) { Expire(p.0, p.1) })
+  codec.variants(
+    [
+      codec.case_of(place),
+      codec.case_of(confirm),
+      codec.case_of(cancel),
+      codec.case_of(expire),
+    ],
     fn(c) {
       case c {
-        Place(sku, hold, reference, quantity, expires_at) -> [
-          "place",
-          sku,
-          hold,
-          reference,
-          int.to_string(quantity),
-          int.to_string(expires_at),
-        ]
-        Confirm(sku, hold) -> ["confirm", sku, hold]
-        Cancel(sku, hold) -> ["cancel", sku, hold]
-        Expire(sku, hold) -> ["expire", sku, hold]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["place", sku, hold, reference, quantity, expires_at] -> {
-          case wire.int(quantity), wire.int(expires_at) {
-            Ok(q), Ok(e) -> Ok(Place(sku, hold, reference, q, e))
-            _, _ -> Error(Nil)
-          }
-        }
-        ["confirm", sku, hold] -> Ok(Confirm(sku, hold))
-        ["cancel", sku, hold] -> Ok(Cancel(sku, hold))
-        ["expire", sku, hold] -> Ok(Expire(sku, hold))
-        _ -> Error(Nil)
+        Place(sku, hold, reference, quantity, expires_at) ->
+          codec.tag(place, #(
+            #(sku, hold),
+            #(reference, #(quantity, expires_at)),
+          ))
+        Confirm(sku, hold) -> codec.tag(confirm, #(sku, hold))
+        Cancel(sku, hold) -> codec.tag(cancel, #(sku, hold))
+        Expire(sku, hold) -> codec.tag(expire, #(sku, hold))
       }
     },
   )
 }
 
 pub fn hold_answer() -> Codec(HoldAnswer) {
-  wire.fields(
-    "inventory.hold-answer.v1",
-    fn(a) {
-      case a {
-        Placed(available) -> ["placed", int.to_string(available)]
-        Now(status) -> ["now", status_tag(status)]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["placed", n] ->
-          case wire.int(n) {
-            Ok(n) -> Ok(Placed(n))
-            Error(Nil) -> Error(Nil)
-          }
-        ["now", tag] ->
-          case status_from(tag) {
-            Ok(status) -> Ok(Now(status))
-            Error(Nil) -> Error(Nil)
-          }
-        _ -> Error(Nil)
-      }
-    },
-  )
+  let placed = codec.variant("placed", codec.integer, Placed)
+  let now = codec.variant("now", status(), Now)
+  codec.variants([codec.case_of(placed), codec.case_of(now)], fn(a) {
+    case a {
+      Placed(available) -> codec.tag(placed, available)
+      Now(status) -> codec.tag(now, status)
+    }
+  })
 }
 
 pub fn refusal_tag(refusal: HoldRefusal) -> String {
@@ -173,115 +154,85 @@ pub fn refusal_tag(refusal: HoldRefusal) -> String {
 }
 
 pub fn hold_refusal() -> Codec(HoldRefusal) {
-  wire.fields(
-    "inventory.hold-refusal.v1",
+  let oversubscribed =
+    codec.variant(
+      "oversubscribed",
+      codec.pair(codec.integer, codec.integer),
+      fn(p) { Oversubscribed(p.0, p.1) },
+    )
+  let not_held = codec.variant("not_held", status(), NotHeld)
+  let unknown_sku = codec.constant("unknown_sku", UnknownSku)
+  let unknown_hold = codec.constant("unknown_hold", UnknownHold)
+  let hold_exists = codec.constant("hold_exists", HoldExists)
+  let invalid_quantity = codec.constant("invalid_quantity", InvalidQuantity)
+  let already_expired = codec.constant("already_expired", AlreadyExpired)
+  let lapsed = codec.constant("lapsed", Lapsed)
+  let not_yet_due = codec.constant("not_yet_due", NotYetDue)
+  codec.variants(
+    [
+      codec.case_of(oversubscribed),
+      codec.case_of(not_held),
+      codec.case_of(unknown_sku),
+      codec.case_of(unknown_hold),
+      codec.case_of(hold_exists),
+      codec.case_of(invalid_quantity),
+      codec.case_of(already_expired),
+      codec.case_of(lapsed),
+      codec.case_of(not_yet_due),
+    ],
     fn(r) {
       case r {
-        Oversubscribed(requested, available) -> [
-          "oversubscribed",
-          int.to_string(requested),
-          int.to_string(available),
-        ]
-        NotHeld(status) -> ["not_held", status_tag(status)]
-        UnknownSku -> ["unknown_sku"]
-        UnknownHold -> ["unknown_hold"]
-        HoldExists -> ["hold_exists"]
-        InvalidQuantity -> ["invalid_quantity"]
-        AlreadyExpired -> ["already_expired"]
-        Lapsed -> ["lapsed"]
-        NotYetDue -> ["not_yet_due"]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["oversubscribed", requested, available] ->
-          case wire.int(requested), wire.int(available) {
-            Ok(r), Ok(a) -> Ok(Oversubscribed(r, a))
-            _, _ -> Error(Nil)
-          }
-        ["not_held", tag] ->
-          case status_from(tag) {
-            Ok(status) -> Ok(NotHeld(status))
-            Error(Nil) -> Error(Nil)
-          }
-        ["unknown_sku"] -> Ok(UnknownSku)
-        ["unknown_hold"] -> Ok(UnknownHold)
-        ["hold_exists"] -> Ok(HoldExists)
-        ["invalid_quantity"] -> Ok(InvalidQuantity)
-        ["already_expired"] -> Ok(AlreadyExpired)
-        ["lapsed"] -> Ok(Lapsed)
-        ["not_yet_due"] -> Ok(NotYetDue)
-        _ -> Error(Nil)
+        Oversubscribed(requested, available) ->
+          codec.tag(oversubscribed, #(requested, available))
+        NotHeld(status) -> codec.tag(not_held, status)
+        UnknownSku -> codec.tag(unknown_sku, Nil)
+        UnknownHold -> codec.tag(unknown_hold, Nil)
+        HoldExists -> codec.tag(hold_exists, Nil)
+        InvalidQuantity -> codec.tag(invalid_quantity, Nil)
+        AlreadyExpired -> codec.tag(already_expired, Nil)
+        Lapsed -> codec.tag(lapsed, Nil)
+        NotYetDue -> codec.tag(not_yet_due, Nil)
       }
     },
   )
 }
 
 pub fn stock_command() -> Codec(StockCommand) {
-  wire.fields(
-    "inventory.stock.v1",
-    fn(c) {
-      case c {
-        Restock(sku, quantity) -> ["restock", sku, int.to_string(quantity)]
-        SetStock(sku, stock) -> ["set", sku, int.to_string(stock)]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["restock", sku, n] ->
-          case wire.int(n) {
-            Ok(n) -> Ok(Restock(sku, n))
-            Error(Nil) -> Error(Nil)
-          }
-        ["set", sku, n] ->
-          case wire.int(n) {
-            Ok(n) -> Ok(SetStock(sku, n))
-            Error(Nil) -> Error(Nil)
-          }
-        _ -> Error(Nil)
-      }
-    },
-  )
+  let sku_count = codec.pair(codec.text, codec.integer)
+  let restock = codec.variant("restock", sku_count, fn(p) { Restock(p.0, p.1) })
+  let set = codec.variant("set", sku_count, fn(p) { SetStock(p.0, p.1) })
+  codec.variants([codec.case_of(restock), codec.case_of(set)], fn(c) {
+    case c {
+      Restock(sku, quantity) -> codec.tag(restock, #(sku, quantity))
+      SetStock(sku, stock) -> codec.tag(set, #(sku, stock))
+    }
+  })
 }
 
 pub fn stock_refusal() -> Codec(StockRefusal) {
-  wire.fields(
-    "inventory.stock-refusal.v1",
+  let invalid = codec.constant("invalid", InvalidStock)
+  let confirmed =
+    codec.variant("below_confirmed", codec.integer, BelowConfirmed)
+  let committed =
+    codec.variant("below_committed", codec.integer, BelowCommitted)
+  codec.variants(
+    [codec.case_of(invalid), codec.case_of(confirmed), codec.case_of(committed)],
     fn(r) {
       case r {
-        InvalidStock -> ["invalid"]
-        BelowConfirmed(n) -> ["below_confirmed", int.to_string(n)]
-        BelowCommitted(n) -> ["below_committed", int.to_string(n)]
-      }
-    },
-    fn(parts) {
-      case parts {
-        ["invalid"] -> Ok(InvalidStock)
-        ["below_confirmed", n] ->
-          case wire.int(n) {
-            Ok(n) -> Ok(BelowConfirmed(n))
-            Error(Nil) -> Error(Nil)
-          }
-        ["below_committed", n] ->
-          case wire.int(n) {
-            Ok(n) -> Ok(BelowCommitted(n))
-            Error(Nil) -> Error(Nil)
-          }
-        _ -> Error(Nil)
+        InvalidStock -> codec.tag(invalid, Nil)
+        BelowConfirmed(n) -> codec.tag(confirmed, n)
+        BelowCommitted(n) -> codec.tag(committed, n)
       }
     },
   )
 }
 
 pub fn hold_event() -> Codec(HoldEvent) {
-  wire.fields(
-    "inventory.hold-event.v1",
-    fn(e: HoldEvent) { ["lapsed", e.sku, e.hold, e.reference] },
-    fn(parts) {
-      case parts {
-        ["lapsed", sku, hold, reference] -> Ok(HoldLapsed(sku, hold, reference))
-        _ -> Error(Nil)
-      }
-    },
-  )
+  let lapsed =
+    codec.variant("lapsed", codec.pair(sku_hold(), codec.text), fn(p) {
+      HoldLapsed(p.0.0, p.0.1, p.1)
+    })
+  codec.variants([codec.case_of(lapsed)], fn(e: HoldEvent) {
+    codec.tag(lapsed, #(#(e.sku, e.hold), e.reference))
+  })
 }
