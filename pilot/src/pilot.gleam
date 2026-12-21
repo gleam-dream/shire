@@ -1,6 +1,8 @@
 //// Command line for the case review pilot. See README.md for operation.
 ////
-////   migrate                          install/upgrade schema (owner role)
+////   migrate                          apply this program's migrations (owner role)
+////   rollback                         undo the last migration (owner role)
+////   unreadable                       pending work this program cannot read
 ////   serve [seconds]                  supervised pool + delivery worker
 ////   submit <request-id> open <case> <sla_ms>
 ////   submit <request-id> extend <case> <extra_ms>
@@ -8,9 +10,12 @@
 ////   inspect [case]                   case state, backlog, quarantine
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
 
+import cigogne
+import cigogne/config as cigogne_config
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -42,6 +47,8 @@ fn unique() -> String
 
 const usage =
   "usage: pilot migrate
+       pilot rollback
+       pilot unreadable
        pilot serve [seconds]
        pilot submit <request-id> open <case> <sla_ms>
        pilot submit <request-id> extend <case> <extra_ms>
@@ -52,6 +59,8 @@ const usage =
 pub fn main() -> Nil {
   let outcome = case args() {
     ["migrate"] -> with_settings(migrate)
+    ["rollback"] -> with_settings(rollback)
+    ["unreadable"] -> with_settings(unreadable)
     ["serve"] -> with_settings(serve(_, 0))
     ["serve", secs] ->
       case int.parse(secs) {
@@ -96,36 +105,109 @@ fn connect(settings: Settings) -> Result(process.Name(pog.Message), String) {
   }
 }
 
-fn open(
-  settings: Settings,
-) -> Result(#(Desk(port.Postgres), runtime.Store(port.Postgres)), String) {
+type Opened {
+  Opened(
+    desk: Desk(port.Postgres),
+    store: runtime.Store(port.Postgres),
+    pool: process.Name(pog.Message),
+  )
+}
+
+fn open(settings: Settings) -> Result(Opened, String) {
   use pool <- result.try(connect(settings))
-  use desk <- result.try(casedesk.app(settings.schema))
-  runtime.open(desk.definition, pool)
-  |> result.map(fn(store) { #(desk, store) })
-  |> result.map_error(fn(f) {
-    case f {
-      error.SchemaChanged ->
-        "schema "
-        <> settings.schema
-        <> " missing or drifted; run `migrate` as the schema owner"
-      _ -> fault("open")(f)
-    }
-  })
+  open_on(pool)
+}
+
+fn open_on(pool: process.Name(pog.Message)) -> Result(Opened, String) {
+  use desk <- result.try(casedesk.app(casedesk.postgres()))
+  case runtime.open(desk.definition, pool) {
+    Ok(store) -> Ok(Opened(desk, store, pool))
+    Error(f) -> Error(refused(f))
+  }
+}
+
+/// Why the store did not open.
+fn refused(f: Fault) -> String {
+  case f {
+    error.SchemaChanged ->
+      "the schema casedesk is missing or at another release than this program; a newer program's `migrate`, run as the schema owner, brings it forward"
+    _ -> fault("open")(f)
+  }
+}
+
+/// Read outside any turn: unlike the store's own calls, it does not check
+/// that the schema is still at this program's release.
+fn case_of(
+  opened: Opened,
+  id: String,
+) -> Result(Option(casedesk.Case), String) {
+  casedesk.find(pog.named_connection(opened.pool), id)
+  |> result.map_error(fn(f) { "read failed: " <> string.inspect(f) })
 }
 
 // ---------------------------------------------------------------- migrate
 
+/// Cigogne over the files in this program's own `priv/migrations`, which a
+/// shipment carries.
+fn migrations(
+  pool: process.Name(pog.Message),
+) -> Result(cigogne.MigrationEngine, String) {
+  cigogne_config.Config(
+    ..cigogne_config.default_config,
+    database: cigogne_config.ConnectionDbConfig(pog.named_connection(pool)),
+    migrations: cigogne_config.MigrationsConfig(
+      ..cigogne_config.default_migrations_config,
+      application_name: "pilot",
+    ),
+  )
+  |> cigogne.create_engine
+  |> migrating("reading the migrations")
+}
+
+fn migrating(
+  result: Result(a, cigogne.CigogneError),
+  step: String,
+) -> Result(a, String) {
+  use e <- result.map_error(result)
+  cigogne.print_error(e)
+  step <> " failed"
+}
+
+/// Each file is applied in its own transaction, which the driver ends after
+/// five seconds. Opening the store then checks that the files and the code
+/// are of one release.
 fn migrate(settings: Settings) -> Result(Nil, String) {
   use pool <- result.try(connect(settings))
-  use desk <- result.try(casedesk.app(settings.schema))
+  use engine <- result.try(migrations(pool))
   use _ <- result.try(
-    runtime.migrate(desk.definition, pool) |> result.map_error(fault("migrate")),
+    cigogne.get_unapplied_migrations(engine)
+    |> list.try_each(fn(file) { cigogne.apply_migrations(engine, [file]) })
+    |> migrating("migrate"),
   )
-  use _ <- result.map(
-    runtime.open(desk.definition, pool) |> result.map_error(fault("verify")),
-  )
+  use _ <- result.map(open_on(pool))
   io.println("migrated and verified " <> config.describe(settings))
+}
+
+fn rollback(settings: Settings) -> Result(Nil, String) {
+  use pool <- result.try(connect(settings))
+  use engine <- result.try(migrations(pool))
+  use _ <- result.map(cigogne.rollback(engine) |> migrating("rollback"))
+  io.println("rolled back one migration " <> config.describe(settings))
+}
+
+/// Works at any release of the schema: run the new program's before
+/// `migrate`, and the old program's before `rollback`.
+fn unreadable(settings: Settings) -> Result(Nil, String) {
+  use pool <- result.try(connect(settings))
+  use desk <- result.try(casedesk.app(casedesk.postgres()))
+  use items <- result.map(
+    runtime.unreadable(desk.definition, pool)
+    |> result.map_error(fault("unreadable")),
+  )
+  io.println("unreadable " <> int.to_string(list.length(items)))
+  list.each(items, fn(item) {
+    io.println("unreadable id=" <> item.0 <> " to=" <> item.1)
+  })
 }
 
 // ------------------------------------------------------------------ serve
@@ -165,13 +247,13 @@ pub fn start_tree(
   settings: Settings,
 ) -> Result(actor.Started(supervisor.Supervisor), String) {
   let name = process.new_name("pilot_serve_pool")
-  use desk <- result.try(casedesk.app(settings.schema))
+  use desk <- result.try(casedesk.app(casedesk.postgres()))
   let worker =
     supervision.worker(fn() {
       case runtime.open(desk.definition, name) {
         Ok(store) ->
           runtime.supervised(store, settings.poll_ms, observe).start()
-        Error(f) -> Error(actor.InitFailed(fault("open")(f)))
+        Error(f) -> Error(actor.InitFailed(refused(f)))
       }
     })
     |> supervision.timeout(10_000)
@@ -229,7 +311,7 @@ fn reply(r: casedesk.Reply) -> String {
 }
 
 fn submit(settings: Settings, request: String, rest: List(String)) {
-  use #(desk, store) <- result.try(open(settings))
+  use Opened(desk:, store:, ..) <- result.try(open(settings))
   let sent = case rest {
     ["open", id, sla] -> {
       use sla <- result.try(parse_ms(sla))
@@ -256,14 +338,12 @@ fn submit(settings: Settings, request: String, rest: List(String)) {
 // ---------------------------------------------------------------- inspect
 
 fn inspect(settings: Settings, id: Option(String)) -> Result(Nil, String) {
-  use #(desk, store) <- result.try(open(settings))
+  use opened <- result.try(open(settings))
+  let store = opened.store
   use _ <- result.try(case id {
     None -> Ok(Nil)
     Some(id) -> {
-      use found <- result.map(
-        runtime.inspect(store, desk.case_of(id))
-        |> result.map_error(fault("inspect")),
-      )
+      use found <- result.map(case_of(opened, id))
       io.println(case found {
         Some(c) -> "case " <> id <> " " <> casedesk.describe(c)
         None -> "case " <> id <> " not found"
@@ -323,8 +403,8 @@ fn ok(label: String, r: Result(a, Fault)) -> Result(a, String) {
 
 /// Deterministic logical-clock run of every rule, including a stale timer.
 pub fn memory_smoke() -> Result(Nil, String) {
-  use d <- result.try(casedesk.app("casedesk_memory"))
-  let s = runtime.memory(d.definition, Nil)
+  use d <- result.try(casedesk.app(casedesk.memory()))
+  let s = runtime.memory(d.definition, dict.new()) |> runtime.checked
   let open = casedesk.OpenCase("c1", 100)
   use #(s, first) <- result.try(ok(
     "open",
@@ -378,11 +458,10 @@ pub fn memory_smoke() -> Result(Nil, String) {
       expect("stale ticket", runtime.deliver(s, t), Error(error.Obsolete))
     }),
   )
-  use c <- result.try(ok("read", runtime.inspect(s, d.case_of("c1"))))
   use _ <- result.try(expect(
     "stale ticket ignored",
-    c,
-    Some(casedesk.Case(casedesk.Open, 2, 150)),
+    dict.get(runtime.data(s), "c1"),
+    Ok(casedesk.Case(casedesk.Open, 2, 150)),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 120)))
   use #(s, stale) <- result.try(ok(
@@ -401,11 +480,10 @@ pub fn memory_smoke() -> Result(Nil, String) {
       ok("deliver", runtime.deliver(s, t) |> result.map(fn(r) { r.0 }))
     }),
   )
-  use c <- result.try(ok("read", runtime.inspect(s, d.case_of("c1"))))
   use _ <- result.try(expect(
     "escalated",
-    c,
-    Some(casedesk.Case(casedesk.Escalated, 3, 150)),
+    dict.get(runtime.data(s), "c1"),
+    Ok(casedesk.Case(casedesk.Escalated, 3, 150)),
   ))
   // The clock only moves forward: c2 opens at 150, due at 250.
   use #(s, opened) <- result.try(ok(
@@ -461,13 +539,12 @@ pub fn memory_smoke() -> Result(Nil, String) {
 }
 
 fn await_case(
-  store: runtime.Store(port.Postgres),
-  desk: Desk(mode),
+  opened: Opened,
   id: String,
   status: casedesk.Status,
   attempts: Int,
 ) -> Result(Nil, String) {
-  use found <- result.try(ok("poll", runtime.inspect(store, desk.case_of(id))))
+  use found <- result.try(case_of(opened, id))
   case found, attempts {
     Some(c), _ if c.status == status -> Ok(Nil)
     _, 0 ->
@@ -481,22 +558,24 @@ fn await_case(
       )
     _, _ -> {
       process.sleep(100)
-      await_case(store, desk, id, status, attempts - 1)
+      await_case(opened, id, status, attempts - 1)
     }
   }
 }
 
-/// Uses `<PILOT_SCHEMA>_smoke` so serve data is never touched.
+/// Uses the database `<PGDATABASE>_smoke` so serve data is never touched.
 fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   let settings =
     config.Settings(
       ..settings,
-      schema: settings.schema <> "_smoke",
+      database: settings.database <> "_smoke",
       poll_ms: 50,
     )
   use _ <- result.try(migrate(settings))
   use _ <- result.try(migrate(settings))
-  use #(d, store) <- result.try(open(settings))
+  use opened <- result.try(open(settings))
+  let d = opened.desk
+  let store = runtime.checked(opened.store)
   use before <- result.try(ok("clock", runtime.now(store)))
   let run = unique()
   let a = run <> "-a"
@@ -561,17 +640,17 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
     runtime.Accepted(casedesk.ClosedCase),
   ))
   use started <- result.try(start_tree(settings))
-  let waited = await_case(store, d, a, casedesk.Escalated, 100)
+  let waited = await_case(opened, a, casedesk.Escalated, 100)
   let stopped = stop_supervisor(started.pid)
   use _ <- result.try(waited)
   use _ <- result.try(expect("graceful stop", stopped, Ok(Nil)))
-  use bc <- result.try(ok("read b", runtime.inspect(store, d.case_of(b))))
+  use bc <- result.try(case_of(opened, b))
   use _ <- result.try(expect(
     "b untouched",
     bc,
     Some(casedesk.Case(casedesk.Open, 2, b_due)),
   ))
-  use cc <- result.try(ok("read c", runtime.inspect(store, d.case_of(c))))
+  use cc <- result.try(case_of(opened, c))
   use _ <- result.try(expect(
     "c resolved",
     option.map(cc, fn(x) { x.status }),
@@ -582,8 +661,8 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   use q <- result.try(ok("quarantined", runtime.quarantined(store, 10)))
   use _ <- result.map(expect("quarantine", q, []))
   io.println(
-    "smoke postgres: ok schema="
-    <> settings.schema
+    "smoke postgres: ok database="
+    <> settings.database
     <> " quarantined="
     <> int.to_string(list.length(q)),
   )

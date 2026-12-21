@@ -15,7 +15,6 @@ pub type Settings {
     database: String,
     user: String,
     password: option.Option(String),
-    schema: String,
     pool_size: Int,
     poll_ms: Int,
   )
@@ -70,7 +69,6 @@ pub fn load() -> Result(Settings, String) {
     database: text("PGDATABASE", "postgres"),
     user: text("PGUSER", "folio_test"),
     password:,
-    schema: text("PILOT_SCHEMA", "casedesk"),
     pool_size:,
     poll_ms:,
   ))
@@ -99,6 +97,4 @@ pub fn describe(s: Settings) -> String {
   <> s.database
   <> " user="
   <> s.user
-  <> " schema="
-  <> s.schema
 }

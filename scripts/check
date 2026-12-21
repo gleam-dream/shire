@@ -143,32 +143,44 @@ gleam run -m replay_restored
 (
   cd pilot
   unset PGPASSWORD
-  export PGPORT=5432 PGDATABASE=postgres PGUSER=folio_test PILOT_SCHEMA=casedesk PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
+  export PGPORT=5432 PGDATABASE=casedesk PGUSER=desk_owner PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
   gleam format --check src
   gleam build --warnings-as-errors
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+    -c "CREATE ROLE desk_owner LOGIN" -c "CREATE ROLE desk_app LOGIN" \
+    -c "CREATE DATABASE casedesk OWNER desk_owner" -c "CREATE DATABASE casedesk_smoke OWNER desk_owner"
   gleam run -- smoke
   gleam export erlang-shipment
   pilot=./build/erlang-shipment/entrypoint.sh
+  # The packaged files, up, all the way down and up again.
   "$pilot" run migrate
-  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres <<'SQL'
-CREATE ROLE desk_app LOGIN;
+  "$pilot" run rollback
+  "$pilot" run rollback
+  "$pilot" run migrate
+  psql -X -v ON_ERROR_STOP=1 -h "$tmp" <<'SQL'
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA casedesk TO desk_app;
-GRANT INSERT, UPDATE, DELETE ON casedesk.cases, casedesk.folio_instances, casedesk.folio_pending TO desk_app;
-GRANT INSERT ON casedesk.folio_journal TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats TO desk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 SQL
   export PGUSER=desk_app
+  logged() { # logged <text> <log>: a server writes the text within 20 seconds
+    for _ in {1..400}; do
+      if grep -q "$1" "$2"; then return; fi
+      sleep 0.05
+    done
+    cat "$2"
+    return 1
+  }
   first=$("$pilot" run submit same open test-case 100)
   [[ "$first" == accepted* && "$first" == "$("$pilot" run submit same open test-case 100)" ]]
   "$pilot" run serve 1
   "$pilot" run inspect test-case | grep 'status=escalated revision=2'
   "$pilot" run submit next resolve test-case | grep '^accepted'
   "$pilot" run serve 15 > "$tmp/serve.log" 2>&1 & server=$!
-  for _ in {1..100}; do
-    if grep -q '^serving' "$tmp/serve.log"; then break; fi
-    sleep 0.05
-  done
-  if grep -q '^serving' "$tmp/serve.log"; then kill -TERM "$server"; fi
+  if logged '^serving' "$tmp/serve.log"; then kill -TERM "$server"; fi
   wait "$server" || { cat "$tmp/serve.log"; exit 1; }
   grep 'stopping (SIGTERM)' "$tmp/serve.log"
   grep '^stopped' "$tmp/serve.log"

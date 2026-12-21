@@ -1,20 +1,21 @@
-//// A case review queue. Two workflows share one `cases` record per case:
-//// open, extend and resolve are operator commands; `deadline` is the
+//// A case review queue. Two workflows share one row of `casedesk.cases` per
+//// case: open, extend and resolve are operator commands; `deadline` is the
 //// durable SLA timer. Every timer carries the case revision it was armed
 //// for, so a stale or duplicated timer is refused instead of escalating.
 
 import folio/codec.{type Codec}
-import folio/columns
 import folio/context
-import folio/data
-import folio/storage
-import folio/workflow.{type Address}
+import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/workflow.{type Address, Accept, Refuse}
+import gleam/dict.{type Dict}
 import gleam/int
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
+import pilot/sql
+import pog
 
 pub type Status {
-  New
   Open
   Escalated
   Resolved
@@ -48,11 +49,18 @@ pub type Rejection {
   StaleTimer
 }
 
+/// What an accepted command makes of its case. The state is the case, or
+/// `None` before it is opened.
 pub type Change {
-  Opened(case_id: String, due: Int)
-  Extended(case_id: String, revision: Int, due: Int)
-  Closed(case_id: String)
-  Escalate
+  Change(case_id: String, next: Case)
+}
+
+/// How a workflow reaches the case its command names.
+pub type CasePort(mode, command) =
+  Port(mode, command, Option(Case), Nil, Change)
+
+pub type Ports(mode) {
+  Ports(manage: CasePort(mode, Command), deadline: CasePort(mode, Deadline))
 }
 
 pub type Desk(mode) {
@@ -60,7 +68,6 @@ pub type Desk(mode) {
     definition: context.Definition(mode),
     manage: Address(Command, Reply, Rejection),
     deadline: Address(Deadline, Nil, Rejection),
-    case_of: fn(String) -> data.Read(Option(Case)),
   )
 }
 
@@ -69,7 +76,6 @@ pub const max_duration_ms = 2_592_000_000
 
 pub fn status_name(status: Status) -> String {
   case status {
-    New -> "new"
     Open -> "open"
     Escalated -> "escalated"
     Resolved -> "resolved"
@@ -78,7 +84,6 @@ pub fn status_name(status: Status) -> String {
 
 fn parse_status(s: String) -> Result(Status, Nil) {
   case s {
-    "new" -> Ok(New)
     "open" -> Ok(Open)
     "escalated" -> Ok(Escalated)
     "resolved" -> Ok(Resolved)
@@ -127,20 +132,15 @@ fn text_int(
   })
 }
 
-fn fields() {
-  columns.pair(
-    columns.text("status"),
-    columns.pair(columns.integer("revision"), columns.integer("due_ms")),
-  )
-  |> columns.map(
-    fn(p) {
-      use status <- result.try(parse_status(p.0))
-      case status != New && p.1.0 > 0 {
-        True -> Ok(Case(status, p.1.0, p.1.1))
-        False -> Error(Nil)
-      }
-    },
+fn case_codec() -> Codec(Case) {
+  via(
+    codec.pair(codec.text, codec.pair(codec.integer, codec.integer)),
+    "casedesk.case.v1",
     fn(c: Case) { #(status_name(c.status), #(c.revision, c.due)) },
+    fn(p) {
+      use status <- result.map(parse_status(p.0))
+      Case(status, p.1.0, p.1.1)
+    },
   )
 }
 
@@ -194,116 +194,184 @@ fn valid(ms: Int) -> Bool {
   ms >= 1 && ms <= max_duration_ms
 }
 
-pub const absent = Case(New, 0, 0)
-
-/// Build the sealed definition. `name` is the context (PostgreSQL schema).
-pub fn app(name: String) -> Result(Desk(mode), String) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, cases) =
-    storage.records(ctx, "cases", key_column: "case_id", fields: fields())
-  let reason = rejection_codec()
-  let key = fn(c: Command) { c.case_id }
+/// Build the definition over one backend's ports. Its name is the PostgreSQL
+/// schema, and its revision the release of the tables in `priv/migrations`.
+/// Both workflows keep evidence for replay.
+pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
+  let ctx = context.rooted("casedesk", codec.text) |> context.revision(1)
+  let refusal = codec.initial("casedesk.rejection", rejection_codec())
   let #(ctx, manage) =
     workflow.at(
       ctx,
       "manage",
-      key: key,
-      command: command_codec(),
-      answer: reply_codec(),
-      refusal: reason,
+      key: fn(c: Command) { c.case_id },
+      command: codec.initial("casedesk.command", command_codec()),
+      answer: codec.initial("casedesk.reply", reply_codec()),
+      refusal:,
     )
   let #(ctx, deadline) =
     workflow.at(
       ctx,
       "deadline",
       key: fn(c: Deadline) { c.case_id },
-      command: text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
-        #(c.case_id, c.revision)
-      }),
-      answer: codec.unit,
-      refusal: reason,
+      command: codec.initial(
+        "casedesk.deadline",
+        text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
+          #(c.case_id, c.revision)
+        }),
+      ),
+      answer: codec.initial("casedesk.deadline.reply", codec.unit),
+      refusal:,
     )
 
-  let evolve = fn(s: Case, change: Change) -> Case {
-    case change {
-      Opened(_, due) -> Case(Open, 1, due)
-      Extended(_, revision, due) -> Case(Open, revision, due)
-      Closed(_) -> Case(..s, status: Resolved, revision: s.revision + 1)
-      Escalate -> Case(..s, status: Escalated, revision: s.revision + 1)
-    }
-  }
-  let react = fn(next: Case, change: Change, _now: Int) {
-    case change {
-      Opened(id, due) | Extended(id, _, due) -> [
+  let evolve = fn(_, change: Change) { Some(change.next) }
+  let react = fn(_, change: Change, _now) {
+    let Change(id, next) = change
+    case next.status {
+      Open -> [
         workflow.arm(
           deadline,
           Deadline(id, next.revision),
           slot: "sla",
-          due: due,
+          due: next.due,
         ),
       ]
-      Closed(_) -> [workflow.disarm("sla")]
-      Escalate -> []
+      Resolved -> [workflow.disarm("sla")]
+      Escalated -> []
     }
   }
 
   let managing =
     workflow.define(
       manage,
-      storage.value(cases, key, absent),
-      decide: fn(s: Case, _, cmd, now) {
-        case cmd {
-          OpenCase(id, ms) ->
-            case s.status, valid(ms) {
-              New, True ->
-                workflow.Accept(Scheduled(now + ms), Opened(id, now + ms))
-              New, False -> workflow.Refuse(InvalidDuration)
-              _, _ -> workflow.Refuse(AlreadyExists)
+      evidence(ports.manage),
+      decide: fn(found, _, command, now) {
+        case command, found {
+          OpenCase(id, ms), None ->
+            case valid(ms) {
+              True ->
+                Accept(Scheduled(now + ms), Change(id, Case(Open, 1, now + ms)))
+              False -> Refuse(InvalidDuration)
             }
-          Extend(id, ms) ->
-            case s.status, valid(ms) {
-              New, _ -> workflow.Refuse(UnknownCase)
-              Open, True ->
-                workflow.Accept(
-                  Scheduled(s.due + ms),
-                  Extended(id, s.revision + 1, s.due + ms),
+          OpenCase(..), Some(_) -> Refuse(AlreadyExists)
+          Extend(id, ms), Some(Case(Open, revision, due)) ->
+            case valid(ms) {
+              True ->
+                Accept(
+                  Scheduled(due + ms),
+                  Change(id, Case(Open, revision + 1, due + ms)),
                 )
-              Open, False -> workflow.Refuse(InvalidDuration)
-              _, _ -> workflow.Refuse(NotOpen)
+              False -> Refuse(InvalidDuration)
             }
-          Resolve(id) ->
-            case s.status {
-              New -> workflow.Refuse(UnknownCase)
-              Resolved -> workflow.Refuse(NotOpen)
-              Open | Escalated -> workflow.Accept(ClosedCase, Closed(id))
-            }
+          Extend(..), None | Resolve(_), None -> Refuse(UnknownCase)
+          Extend(..), Some(_) | Resolve(_), Some(Case(status: Resolved, ..)) ->
+            Refuse(NotOpen)
+          Resolve(id), Some(Case(_, revision, due)) ->
+            Accept(ClosedCase, Change(id, Case(Resolved, revision + 1, due)))
         }
       },
-      evolve: evolve,
-      react: react,
+      evolve:,
+      react:,
     )
   let expiring =
     workflow.define(
       deadline,
-      storage.value(cases, fn(c: Deadline) { c.case_id }, absent),
-      decide: fn(s: Case, _, c: Deadline, now) {
-        case s.status == Open && s.revision == c.revision && now >= s.due {
-          True -> workflow.Accept(Nil, Escalate)
-          False -> workflow.Refuse(StaleTimer)
+      evidence(ports.deadline),
+      decide: fn(found, _, timer: Deadline, now) {
+        case found {
+          Some(Case(Open, revision, due))
+            if revision == timer.revision && now >= due
+          ->
+            Accept(
+              Nil,
+              Change(timer.case_id, Case(Escalated, revision + 1, due)),
+            )
+          _ -> Refuse(StaleTimer)
         }
       },
-      evolve: evolve,
-      react: react,
+      evolve:,
+      react:,
     )
 
-  use definition <- result.map(
-    ctx
-    |> context.workflow(managing)
-    |> context.workflow(expiring)
-    |> context.build
-    |> result.replace_error("invalid case desk definition or PILOT_SCHEMA"),
+  ctx
+  |> context.workflow(managing)
+  |> context.workflow(expiring)
+  |> context.build
+  |> result.map(Desk(_, manage, deadline))
+  |> result.map_error(fn(problem) {
+    "invalid case desk definition: " <> string.inspect(problem)
+  })
+}
+
+fn evidence(port: CasePort(mode, command)) -> CasePort(mode, command) {
+  port.recorded(port, state: codec.option(case_codec()), facts: codec.unit)
+}
+
+// --- memory ----------------------------------------------------------------
+
+/// The cases by their ids.
+pub type Cases =
+  Dict(String, Case)
+
+pub fn memory() -> Ports(Memory(Cases)) {
+  Ports(
+    manage: in_memory(fn(c: Command) { c.case_id }),
+    deadline: in_memory(fn(c: Deadline) { c.case_id }),
   )
-  Desk(definition, manage, deadline, data.reader(cases))
+}
+
+fn in_memory(
+  case_id: fn(command) -> String,
+) -> CasePort(Memory(Cases), command) {
+  port.memory(
+    load: fn(cases, command) {
+      #(dict.get(cases, case_id(command)) |> option.from_result, Nil)
+    },
+    save: fn(cases, s) {
+      let Change(id, next) = s.change
+      dict.insert(cases, id, next)
+    },
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+pub fn postgres() -> Ports(Postgres) {
+  Ports(
+    manage: in_postgres(fn(c: Command) { c.case_id }),
+    deadline: in_postgres(fn(c: Deadline) { c.case_id }),
+  )
+}
+
+fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
+  port.postgres(
+    load: fn(db, command) {
+      use found <- result.map(find(db, case_id(command)))
+      #(found, Nil)
+    },
+    save: fn(db, s) {
+      let Change(id, Case(status, revision, due)) = s.change
+      use revision <- result.try(port.bigint(revision))
+      use due <- result.try(port.bigint(due))
+      port.wrote(
+        sql.put_case(db, id, status_name(status), revision, due),
+        rows: 1,
+      )
+    },
+  )
+}
+
+/// The case, inside a turn or outside one.
+pub fn find(db: pog.Connection, id: String) -> Result(Option(Case), Failure) {
+  use row <- result.try(port.optional(sql.find_case(db, id)))
+  case row {
+    None -> Ok(None)
+    Some(row) ->
+      case parse_status(row.status) {
+        Ok(status) -> Ok(Some(Case(status, row.revision, row.due_ms)))
+        Error(Nil) -> Error(port.unexpected("case status " <> row.status))
+      }
+  }
 }
 
 pub fn describe(c: Case) -> String {

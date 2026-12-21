@@ -1,19 +1,24 @@
 # Folio pilot: case review desk
 
 A deployable command-line consumer of Folio's public API
-(`folio/context`, `folio/workflow`, `folio/storage`, `folio/runtime`,
-`folio/columns`, `folio/codec`, `folio/data`; there is no root `folio`
-module). It performs no external
-actions: its only side effects are rows in its own PostgreSQL schema. No
-deployment of it is recorded in this repository.
+(`folio/context`, `folio/workflow`, `folio/port`, `folio/runtime`,
+`folio/codec`; there is no root `folio` module). It performs no external
+actions: its only side effects are rows in its own PostgreSQL schema,
+`casedesk`, and Cigogne's record of applied migrations. No deployment of it
+is recorded in this repository.
 
 ## Model
 
-[`src/pilot/casedesk.gleam`](src/pilot/casedesk.gleam) declares one records
-table and two workflows over it, both rooted on the case id.
+[`src/pilot/casedesk.gleam`](src/pilot/casedesk.gleam) declares two
+workflows over one case, both rooted on the case id, and their ports: one set
+for PostgreSQL, one for memory.
 
-`cases` has one row per case: `case_id` (key), `status` (`open`,
-`escalated`, `resolved`), `revision` and `due_ms`.
+`casedesk.cases` has one row per case: `case_id` (key), `status` (`open`,
+`escalated`, `resolved`), `revision` and `due_ms`. The files in
+[`priv/migrations`](priv/migrations) create it and Folio's own tables, and a
+shipment carries them. The queries are the files in
+[`src/pilot/sql`](src/pilot/sql); after changing one, or a migration, run
+`scripts/generate pilot` from the repository's root.
 
 | Workflow | Command | Accepted answer | Refusals |
 | --- | --- | --- | --- |
@@ -47,24 +52,46 @@ table and two workflows over it, both rooted on the case id.
 | `FOLIO_SOCKET` | unset | Unix socket directory; overrides `PGHOST` |
 | `PGHOST` | `localhost` | A host not starting with `/` uses verified TLS |
 | `PGPORT` | `5432` | 1..65535 |
-| `PGDATABASE` | `postgres` | |
+| `PGDATABASE` | `postgres` | One installation per database |
 | `PGUSER` | `folio_test` | |
 | `PGPASSWORD` | unset | Optional; never printed |
-| `PILOT_SCHEMA` | `casedesk` | Context and schema name |
 | `PILOT_POOL_SIZE` | `8` | 1..100 |
 | `PILOT_POLL_MS` | `200` | Delivery worker idle poll, 1..60000 |
 
-Run `migrate` as the schema owner. `serve`, `submit` and `inspect` run as a
-restricted role. The gate creates it after `migrate` with these grants
-([`scripts/check`](../scripts/check)):
+The schema is always `casedesk`, because the migrations and queries name it.
+A second installation needs a second database.
+
+## Roles
+
+Run `migrate` and `rollback` as the schema owner. The owner creates the
+schema, and Cigogne's table `public._migrations`; a role that owns the
+database can do both:
 
 ```sql
+CREATE ROLE desk_owner LOGIN;
 CREATE ROLE desk_app LOGIN;
-GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA casedesk TO desk_app;
-GRANT INSERT, UPDATE, DELETE ON casedesk.cases, casedesk.folio_instances, casedesk.folio_pending TO desk_app;
-GRANT INSERT ON casedesk.folio_journal TO desk_app;
+CREATE DATABASE casedesk OWNER desk_owner;
 ```
+
+`serve`, `submit`, `inspect` and `unreadable` run as a restricted role. After
+the first `migrate`, the owner grants it:
+
+```sql
+GRANT USAGE ON SCHEMA casedesk TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats TO desk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
+```
+
+- The two views say which engine and which release the schema is at. Every
+  transaction reads them. A release renames `folio_revision_1`, and the grant
+  stays on the renamed view.
+- `folio_formats` is written when a program opens the store at a release whose
+  message formats are not recorded yet. `migrate` records them as the owner,
+  but after a `rollback` the older program records its own as `desk_app`.
+- A release that adds a table needs a grant on it before its programs start.
 
 ## Commands (run from `pilot/`)
 
@@ -72,8 +99,8 @@ GRANT INSERT ON casedesk.folio_journal TO desk_app;
 export FOLIO_SOCKET=/path/to/socket/dir   # port 5432, database postgres, user folio_test
 
 gleam run -- smoke memory                  # no database needed
-gleam run -- smoke                         # memory, then PostgreSQL in schema casedesk_smoke
-gleam run -- migrate                       # install or upgrade, then verify, schema casedesk
+gleam run -- smoke                         # memory, then PostgreSQL in database postgres_smoke
+gleam run -- migrate                       # apply the migrations, then verify
 gleam run -- submit req-1 open case-42 60000
 gleam run -- submit req-1 open case-42 60000   # same output: the recorded outcome
 gleam run -- submit req-2 extend case-42 30000
@@ -82,12 +109,21 @@ gleam run -- serve 5                       # run the worker for 5 s, then stop
 gleam run -- serve                         # run until SIGTERM
 gleam run -- submit req-3 resolve case-42
 gleam run -- inspect                       # backlog and quarantine only
+gleam run -- unreadable                    # pending work this program cannot read
+gleam run -- rollback                      # undo the last migration
 ```
 
 `submit` prints `accepted due_ms=<n>`, `accepted`, or `refused <reason>`,
 followed by `request=<id>`. `inspect` prints `case <id> status=… revision=…
 due_ms=…`, then `backlog pending=… due=… quarantined=… oldest_due_ms=…`,
-then one line per quarantined item.
+then one line per quarantined item. The case comes from the application's own
+query, the rest from Folio.
+
+`migrate` applies each file that the database does not have, in a transaction
+of its own, and then opens the store, so it fails if the program and its files
+are not of one release. Running it again changes nothing. `rollback` undoes
+the last applied file. `unreadable` prints `unreadable <n>`, then one line per
+item.
 
 Exit status is `0` on success, including business refusals, and `1` on
 faults, configuration errors and usage errors.
@@ -97,13 +133,15 @@ idempotent repeat, a reused id, a duplicate case, a timer fetched before an
 extension (then `Obsolete`), a stale timer, escalation, resolve disarming
 the timer, and invalid durations.
 
-`smoke` then uses the schema `<PILOT_SCHEMA>_smoke`: it migrates twice,
+`smoke` then uses the database `<PGDATABASE>_smoke`, which must exist, so it
+never touches the cases of an installation. It migrates twice,
 opens case A with a 300 ms SLA and repeats the request, opens case B and
 extends it by ten minutes, submits a stale deadline for B directly, opens
 and resolves case C, starts the same supervision tree as `serve`, waits for
 A to escalate, stops, checks that B and C are unchanged, replays the first
 request and checks that nothing is quarantined. Case ids are unique per run,
-so it can run again against the same database.
+so it can run again against the same database. Both parts load each state
+again after it is saved (`runtime.checked`).
 
 ## Service lifecycle
 
@@ -122,23 +160,10 @@ The worker prints `delivered id=… to=… late_ms=…` for each delivery,
 failing is quarantined; `inspect` lists it. The CLI has no command to resume
 it; call `runtime.resume` (see [OPERATIONS.md](../OPERATIONS.md#quarantine-and-repair)).
 
-## What the gate checks
+## Install, release and roll back
 
-The pilot section of [`scripts/check`](../scripts/check) checks formatting,
-builds with warnings as errors, runs `smoke`, exports an Erlang shipment,
-runs `migrate` from it as the owner, and creates `desk_app` with the grants
-above. As `desk_app` it then:
-
-1. submits `open test-case 100` twice under one request id and expects
-   identical `accepted` output;
-2. runs `serve 1` and expects `inspect test-case` to show
-   `status=escalated revision=2`;
-3. resolves the case;
-4. starts `serve 15`, sends SIGTERM once it prints `serving`, and expects
-   `stopping (SIGTERM)` and `stopped` in its output;
-5. expects `inspect test-case` to show `status=resolved revision=3`.
-
-## Erlang shipment
+An Erlang shipment is the whole program with its migrations. The host needs
+Erlang, and no Gleam project:
 
 ```sh
 gleam export erlang-shipment
@@ -148,3 +173,70 @@ build/erlang-shipment/entrypoint.sh run serve
 
 Arguments after `run` reach the CLI unchanged. Configuration is the same
 environment variables.
+
+**To install**, create the roles and the database, run `migrate` as the owner,
+grant, then start `serve` as the application role.
+
+**To release**, keep the older package: a rollback starts it again. With `new`
+and `old` for the two packages' `entrypoint.sh`:
+
+1. Run `new run unreadable` as the application role. If it does not print
+   `unreadable 0`, the new program lost the format of the pending work it
+   lists: do not go on.
+2. Run `new run migrate` as the owner. It waits for turns in flight. If a file
+   cannot get a lock within two seconds it fails whole; run `migrate` again.
+3. Start `new run serve` and stop the old one.
+
+If the release raises the revision (`context.revision` in `casedesk.gleam`),
+the old program is refused from step 2 on:
+
+- `submit` and `inspect` exit with `1` and `the schema casedesk is missing or
+  at another release than this program`.
+- A running `serve` stays up and prints `store unavailable
+  fault=SchemaChanged`. It tries again after pauses that double, up to 30
+  seconds.
+- Nothing it refused is recorded, so send the same request ids to the new
+  program. Deadlines wait in PostgreSQL.
+- An old `migrate` is refused too, because it lacks the newer file.
+
+**To roll back**, use the newer package, because only it holds the file to
+undo:
+
+1. Stop `new run serve`.
+2. Run `old run unreadable` as the application role, for work the new program
+   queued.
+3. Run `new run rollback` as the owner. It undoes one file; repeat it for a
+   release of several.
+4. Start `old run serve`. One that kept running serves again by itself, after
+   its pause.
+
+Receipts, cases and deadlines of the newer program stay, and the older one
+answers a repeated request id from them. What a release's own tables held is
+kept only if its file copies it back.
+
+Rolling back the first release removes the case desk. Its file refuses while
+`casedesk.cases` holds a case.
+
+**Back up** the whole database. `public._migrations` is outside the schema, and
+without it `migrate` starts from the first file and fails on the tables that
+exist ([STORAGE.md](../STORAGE.md), section 5.5).
+
+**To write a release**, run `gleam run -m folio/migration -- casedesk 2` in this
+folder, add its changes under the marked lines, and set `context.revision(2)`.
+
+## What the gate checks
+
+The pilot section of [`scripts/check`](../scripts/check) checks formatting and
+builds with warnings as errors. It creates the roles and databases and runs
+`smoke` as `desk_owner`. It exports an Erlang shipment and, with it, runs
+`migrate`, `rollback` until nothing is applied, and `migrate` again, then
+applies the grants above. As `desk_app` it then:
+
+1. submits `open test-case 100` twice under one request id and expects
+   identical `accepted` output;
+2. runs `serve 1` and expects `inspect test-case` to show
+   `status=escalated revision=2`;
+3. resolves the case;
+4. starts `serve 15`, sends SIGTERM once it prints `serving`, and expects
+   `stopping (SIGTERM)` and `stopped` in its output;
+5. expects `inspect test-case` to show `status=resolved revision=3`.
