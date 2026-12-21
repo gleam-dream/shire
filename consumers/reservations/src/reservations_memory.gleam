@@ -24,6 +24,7 @@ import reservations/contract.{
 }
 import reservations/inventory.{type Inventory}
 import reservations/orders.{type Orders}
+import reservations/readback
 
 fn stocked(
   inv: Inventory,
@@ -42,23 +43,8 @@ fn stocked(
   })
 }
 
-/// Stock never falls below confirmed plus held, read back from the store.
-pub fn within_stock(
-  store: Store(m),
-  inv: Inventory,
-  sku: String,
-) -> #(Int, Int, Int) {
-  let assert Ok(Some(level)) = runtime.inspect(store, inv.sku(sku))
-  let assert Ok(rows) = runtime.inspect(store, inv.holds(sku))
-  let used = inventory.usage(list.map(rows, fn(r) { r.1 }))
-  let assert Ok(_) = inventory.admit(level.stock, used, 0)
-    as { sku <> " oversubscribed: " <> string.inspect(#(level, used)) }
-  #(level.stock, used.confirmed, used.held)
-}
-
-fn hold_status(store: Store(m), inv: Inventory, sku: String, hold: String) {
-  let assert Ok(rows) = runtime.inspect(store, inv.holds(sku))
-  let assert Ok(h) = list.key_find(rows, hold) as { sku <> "/" <> hold }
+fn status(store: Store(m), inv: Inventory, sku: String, hold: String) {
+  let assert Some(h) = readback.hold(store, inv, sku, hold)
   h.status
 }
 
@@ -119,7 +105,7 @@ fn fixed(inv: Inventory) -> Nil {
     as string.inspect(answers(run))
   // After the duplicate delivery and the disarmed deadline nothing is due.
   let assert Ok(sim.Frame(150, _, [])) = list.last(run.trace)
-  let assert #(5, 5, 0) = within_stock(run.store, inv, "A")
+  let assert #(5, 5, 0) = readback.within_stock(run.store, inv, "A")
   io.println(
     "memory: fixed inventory schedule (oversubscription refused, lost reply, confirm vs expiry both ways, duplicate deadline) replayed with identical trace",
   )
@@ -159,7 +145,7 @@ fn explored(inv: Inventory) -> Nil {
       let assert Ok(run) = sim.explore(start, requests(inv), seed, 80)
       let assert Ok(replay) = sim.run(start, run.schedule)
       let assert True = run.trace == replay.trace as int.to_string(seed)
-      let _ = within_stock(run.store, inv, "A")
+      let _ = readback.within_stock(run.store, inv, "A")
       let refused =
         list.count(answers(run), fn(a) { string.contains(a, "Oversubscribed") })
       let expired =
@@ -229,17 +215,6 @@ fn carry(
   Both(stock, book)
 }
 
-fn line(store: Store(m), ord: Orders, order: String, sku: String) {
-  let assert Ok(rows) = runtime.inspect(store, ord.lines(order))
-  let assert Ok(l) = list.key_find(rows, sku) as { order <> "/" <> sku }
-  l.status
-}
-
-fn order_status(store: Store(m), ord: Orders, order: String) {
-  let assert Ok(Some(o)) = runtime.inspect(store, ord.read(order))
-  o.status
-}
-
 fn handoff(inv: Inventory, ord: Orders) -> Nil {
   let both =
     Both(
@@ -283,7 +258,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       2,
       folio.Accepted(orders.Failed),
     )
-  let assert orders.Releasing = line(both.book, ord, "o2", "A")
+  let assert orders.Releasing = readback.line(both.book, ord, "o2", "A")
   let both =
     carry(
       both,
@@ -306,12 +281,12 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       4,
       folio.Accepted(orders.Pending),
     )
-  let assert orders.Released = line(both.book, ord, "o2", "A")
-  let assert orders.Refused = line(both.book, ord, "o2", "C")
-  let assert contract.Released = hold_status(both.stock, inv, "A", "o2")
+  let assert orders.Released = readback.line(both.book, ord, "o2", "A")
+  let assert orders.Refused = readback.line(both.book, ord, "o2", "C")
+  let assert contract.Released = status(both.stock, inv, "A", "o2")
   let assert Ok(rows) = runtime.inspect(both.stock, inv.holds("C"))
   let assert [] = rows
-  let assert #(10, 0, 0) = within_stock(both.stock, inv, "A")
+  let assert #(10, 0, 0) = readback.within_stock(both.stock, inv, "A")
 
   // A hold lapses between the two confirmations; the late confirmation is
   // stale and the confirmed line is released.
@@ -356,7 +331,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
     )
   let assert Ok([deadline]) = runtime.ready(both.stock, 50, 10)
   let assert Ok(stock) = runtime.deliver(both.stock, deadline, 50)
-  let assert contract.Expired = hold_status(stock, inv, "B", "o4")
+  let assert contract.Expired = status(stock, inv, "B", "o4")
   let assert Ok([event]) = runtime.ready(stock, 50, 10)
   let assert "hold_events" = folio.destination(event)
   let assert Ok(#(book, folio.Accepted(orders.Failed))) =
@@ -382,12 +357,12 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       61,
       folio.Accepted(orders.Failed),
     )
-  let assert orders.Failed = order_status(both.book, ord, "o4")
-  let assert orders.Released = line(both.book, ord, "o4", "A")
-  let assert orders.Lapsed = line(both.book, ord, "o4", "B")
-  let assert contract.Released = hold_status(both.stock, inv, "A", "o4")
-  let assert #(10, 0, 0) = within_stock(both.stock, inv, "A")
-  let assert #(5, 0, 0) = within_stock(both.stock, inv, "B")
+  let assert orders.Failed = readback.order(both.book, ord, "o4").status
+  let assert orders.Released = readback.line(both.book, ord, "o4", "A")
+  let assert orders.Lapsed = readback.line(both.book, ord, "o4", "B")
+  let assert contract.Released = status(both.stock, inv, "A", "o4")
+  let assert #(10, 0, 0) = readback.within_stock(both.stock, inv, "A")
+  let assert #(5, 0, 0) = readback.within_stock(both.stock, inv, "B")
   io.println(
     "memory: hand-carried handoff: refused second SKU released the first, redelivered command deduplicated, late confirmation after expiry was stale and the confirmed line released",
   )

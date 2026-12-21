@@ -1,5 +1,5 @@
 -module(reservations_ffi).
--export([socket/0, counters/0, bump/1, count/1]).
+-export([socket/0, counters/0, bump/1, count/1, remember/2]).
 
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET", "")).
 
@@ -19,3 +19,9 @@ count(Key) ->
         [{_, N}] -> N;
         [] -> 0
     end.
+
+%% Keep the first value stored under a key and return it.
+remember(Key, Value) ->
+    ets:insert_new(reservations_counters, {{first, Key}, Value}),
+    [{_, First}] = ets:lookup(reservations_counters, {first, Key}),
+    First.
