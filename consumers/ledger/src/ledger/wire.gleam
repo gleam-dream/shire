@@ -1,10 +1,9 @@
 //// Durable formats: one codec per command, answer and refusal type, and
-//// the named columns of each record table. Everything here is hand-written
-//// translation between application types and Folio's string codecs.
+//// the named columns of each record table. Each case is declared once;
+//// the encoders are exhaustive and the decoders are derived.
 
 import folio/codec.{type Codec}
 import folio/columns.{type Fields}
-import gleam/result
 import ledger/policy.{
   type Account, type Invoice, type Refusal, type Stage, Account, AccountExists,
   Cancelled, Current, DuplicatePayment, InvalidAmount, InvalidLimit, Invoice,
@@ -51,150 +50,98 @@ pub type Collect {
   Collect(account: String, invoice: String, step: Step)
 }
 
-/// Derive a codec with its own durable format name from a base codec.
-fn via(
-  base: Codec(b),
-  format: String,
-  into: fn(a) -> b,
-  from: fn(b) -> Result(a, Nil),
-) -> Codec(a) {
-  codec.Codec(format, fn(a) { base.encode(into(a)) }, fn(s) {
-    result.try(base.decode(s), from)
+pub fn credit_command() -> Codec(CreditCommand) {
+  let open =
+    codec.variant("open", account_amount(), fn(p) { OpenAccount(p.0, p.1) })
+  let limit =
+    codec.variant("limit", account_amount(), fn(p) { SetLimit(p.0, p.1) })
+  codec.variants([codec.case_of(open), codec.case_of(limit)], fn(c) {
+    case c {
+      OpenAccount(a, n) -> codec.tag(open, #(a, n))
+      SetLimit(a, n) -> codec.tag(limit, #(a, n))
+    }
   })
 }
 
-pub fn credit_command() -> Codec(CreditCommand) {
-  via(
-    codec.pair(codec.text, codec.pair(codec.text, codec.integer)),
-    "ledger.credit.v1",
-    fn(c) {
-      case c {
-        OpenAccount(a, limit) -> #("open", #(a, limit))
-        SetLimit(a, limit) -> #("limit", #(a, limit))
-      }
-    },
-    fn(p) {
-      case p {
-        #("open", #(a, limit)) -> Ok(OpenAccount(a, limit))
-        #("limit", #(a, limit)) -> Ok(SetLimit(a, limit))
-        _ -> Error(Nil)
-      }
-    },
-  )
+fn account_amount() -> Codec(#(String, Int)) {
+  codec.pair(codec.text, codec.integer)
+}
+
+fn account_invoice() -> Codec(#(String, String)) {
+  codec.pair(codec.text, codec.text)
 }
 
 pub fn invoice_command() -> Codec(InvoiceCommand) {
-  via(
-    codec.pair(
-      codec.text,
-      codec.pair(
-        codec.text,
-        codec.pair(codec.text, codec.pair(codec.integer, codec.integer)),
-      ),
-    ),
-    "ledger.invoice.v1",
-    fn(c) {
-      case c {
-        Issue(a, i, amount, due) -> #("issue", #(a, #(i, #(amount, due))))
-        Cancel(a, i) -> #("cancel", #(a, #(i, #(0, 0))))
-      }
-    },
-    fn(p) {
-      case p {
-        #("issue", #(a, #(i, #(amount, due)))) -> Ok(Issue(a, i, amount, due))
-        #("cancel", #(a, #(i, #(0, 0)))) -> Ok(Cancel(a, i))
-        _ -> Error(Nil)
-      }
-    },
-  )
+  let issue =
+    codec.variant(
+      "issue",
+      codec.pair(account_invoice(), codec.pair(codec.integer, codec.integer)),
+      fn(p) { Issue(p.0.0, p.0.1, p.1.0, p.1.1) },
+    )
+  let cancel =
+    codec.variant("cancel", account_invoice(), fn(p) { Cancel(p.0, p.1) })
+  codec.variants([codec.case_of(issue), codec.case_of(cancel)], fn(c) {
+    case c {
+      Issue(a, i, amount, due) -> codec.tag(issue, #(#(a, i), #(amount, due)))
+      Cancel(a, i) -> codec.tag(cancel, #(a, i))
+    }
+  })
 }
 
 pub fn invoice_answer() -> Codec(InvoiceAnswer) {
-  via(
-    codec.pair(codec.text, codec.integer),
-    "ledger.invoice-answer.v1",
-    fn(a) {
-      case a {
-        IssuedWithin(n) -> #("issued", n)
-        Released(n) -> #("released", n)
-      }
-    },
-    fn(p) {
-      case p {
-        #("issued", n) -> Ok(IssuedWithin(n))
-        #("released", n) -> Ok(Released(n))
-        _ -> Error(Nil)
-      }
-    },
-  )
+  let issued = codec.variant("issued", codec.integer, IssuedWithin)
+  let released = codec.variant("released", codec.integer, Released)
+  codec.variants([codec.case_of(issued), codec.case_of(released)], fn(a) {
+    case a {
+      IssuedWithin(n) -> codec.tag(issued, n)
+      Released(n) -> codec.tag(released, n)
+    }
+  })
 }
 
 pub fn reopen() -> Codec(Reopen) {
-  via(
-    codec.pair(codec.text, codec.text),
-    "ledger.reopen.v1",
-    fn(r: Reopen) { #(r.account, r.invoice) },
-    fn(t) { Ok(Reopen(t.0, t.1)) },
-  )
+  let reopen =
+    codec.variant("reopen", account_invoice(), fn(p) { Reopen(p.0, p.1) })
+  codec.variants([codec.case_of(reopen)], fn(r: Reopen) {
+    codec.tag(reopen, #(r.account, r.invoice))
+  })
 }
 
 pub fn pay() -> Codec(Pay) {
-  via(
-    codec.pair(
-      codec.text,
-      codec.pair(codec.text, codec.pair(codec.text, codec.integer)),
-    ),
-    "ledger.pay.v1",
-    fn(p: Pay) { #(p.account, #(p.invoice, #(p.payment, p.amount))) },
-    fn(t) {
-      let #(a, #(i, #(p, n))) = t
-      Ok(Pay(a, i, p, n))
-    },
-  )
+  let pay =
+    codec.variant("pay", codec.pair(account_invoice(), account_amount()), fn(p) {
+      Pay(p.0.0, p.0.1, p.1.0, p.1.1)
+    })
+  codec.variants([codec.case_of(pay)], fn(p: Pay) {
+    codec.tag(pay, #(#(p.account, p.invoice), #(p.payment, p.amount)))
+  })
 }
 
 pub fn receipt() -> Codec(Receipt) {
-  via(
-    codec.pair(codec.integer, codec.pair(codec.integer, codec.boolean)),
-    "ledger.receipt.v1",
-    fn(r: Receipt) { #(r.applied, #(r.credited, r.settled)) },
-    fn(t) { Ok(Receipt(t.0, t.1.0, t.1.1)) },
-  )
-}
-
-pub fn step_name(step: Step) -> String {
-  case step {
-    Remind -> "remind"
-    MarkOverdue -> "overdue"
-  }
-}
-
-fn parse_step(s: String) -> Result(Step, Nil) {
-  case s {
-    "remind" -> Ok(Remind)
-    "overdue" -> Ok(MarkOverdue)
-    _ -> Error(Nil)
-  }
+  let receipt =
+    codec.variant(
+      "receipt",
+      codec.pair(codec.integer, codec.pair(codec.integer, codec.boolean)),
+      fn(p) { Receipt(p.0, p.1.0, p.1.1) },
+    )
+  codec.variants([codec.case_of(receipt)], fn(r: Receipt) {
+    codec.tag(receipt, #(r.applied, #(r.credited, r.settled)))
+  })
 }
 
 pub fn collect() -> Codec(Collect) {
-  via(
-    codec.pair(codec.text, codec.pair(codec.text, codec.text)),
-    "ledger.collect.v1",
-    fn(c: Collect) { #(c.account, #(c.invoice, step_name(c.step))) },
-    fn(t) {
-      use step <- result.map(parse_step(t.1.1))
-      Collect(t.0, t.1.0, step)
-    },
-  )
-}
-
-pub fn stage_name(stage: Stage) -> String {
-  case stage {
-    Current -> "current"
-    Reminded -> "reminded"
-    Overdue -> "overdue"
-  }
+  let collect =
+    codec.variant(
+      "collect",
+      codec.pair(
+        account_invoice(),
+        codec.enum([#("remind", Remind), #("overdue", MarkOverdue)]),
+      ),
+      fn(p) { Collect(p.0.0, p.0.1, p.1) },
+    )
+  codec.variants([codec.case_of(collect)], fn(c: Collect) {
+    codec.tag(collect, #(#(c.account, c.invoice), c.step))
+  })
 }
 
 pub fn stage() -> Codec(Stage) {
@@ -209,43 +156,55 @@ const stages = [
 
 const statuses = [#("open", Open), #("paid", Paid), #("cancelled", Cancelled)]
 
+/// Every refusal but one carries no payload.
 pub fn refusal() -> Codec(Refusal) {
-  via(
-    codec.pair(codec.text, codec.pair(codec.integer, codec.integer)),
-    "ledger.refusal.v1",
+  let over_limit =
+    codec.variant("over_limit", codec.pair(codec.integer, codec.integer), fn(p) {
+      OverLimit(p.0, p.1)
+    })
+  let unknown_account = codec.constant("unknown_account", UnknownAccount)
+  let account_exists = codec.constant("account_exists", AccountExists)
+  let invalid_limit = codec.constant("invalid_limit", InvalidLimit)
+  let invoice_exists = codec.constant("invoice_exists", InvoiceExists)
+  let unknown_invoice = codec.constant("unknown_invoice", UnknownInvoice)
+  let invalid_amount = codec.constant("invalid_amount", InvalidAmount)
+  let not_open = codec.constant("not_open", NotOpen)
+  let partially_paid = codec.constant("partially_paid", PartiallyPaid)
+  let duplicate = codec.constant("duplicate_payment", DuplicatePayment)
+  let settled = codec.constant("settled", Settled)
+  let out_of_step = codec.constant("out_of_step", OutOfStep)
+  let not_cancelled = codec.constant("not_cancelled", NotCancelled)
+  codec.variants(
+    [
+      codec.case_of(over_limit),
+      codec.case_of(unknown_account),
+      codec.case_of(account_exists),
+      codec.case_of(invalid_limit),
+      codec.case_of(invoice_exists),
+      codec.case_of(unknown_invoice),
+      codec.case_of(invalid_amount),
+      codec.case_of(not_open),
+      codec.case_of(partially_paid),
+      codec.case_of(duplicate),
+      codec.case_of(settled),
+      codec.case_of(out_of_step),
+      codec.case_of(not_cancelled),
+    ],
     fn(r) {
       case r {
-        OverLimit(open, limit) -> #("over_limit", #(open, limit))
-        UnknownAccount -> #("unknown_account", #(0, 0))
-        AccountExists -> #("account_exists", #(0, 0))
-        InvalidLimit -> #("invalid_limit", #(0, 0))
-        InvoiceExists -> #("invoice_exists", #(0, 0))
-        UnknownInvoice -> #("unknown_invoice", #(0, 0))
-        InvalidAmount -> #("invalid_amount", #(0, 0))
-        NotOpen -> #("not_open", #(0, 0))
-        PartiallyPaid -> #("partially_paid", #(0, 0))
-        DuplicatePayment -> #("duplicate_payment", #(0, 0))
-        Settled -> #("settled", #(0, 0))
-        OutOfStep -> #("out_of_step", #(0, 0))
-        NotCancelled -> #("not_cancelled", #(0, 0))
-      }
-    },
-    fn(p) {
-      case p {
-        #("over_limit", #(open, limit)) -> Ok(OverLimit(open, limit))
-        #("unknown_account", #(0, 0)) -> Ok(UnknownAccount)
-        #("account_exists", #(0, 0)) -> Ok(AccountExists)
-        #("invalid_limit", #(0, 0)) -> Ok(InvalidLimit)
-        #("invoice_exists", #(0, 0)) -> Ok(InvoiceExists)
-        #("unknown_invoice", #(0, 0)) -> Ok(UnknownInvoice)
-        #("invalid_amount", #(0, 0)) -> Ok(InvalidAmount)
-        #("not_open", #(0, 0)) -> Ok(NotOpen)
-        #("partially_paid", #(0, 0)) -> Ok(PartiallyPaid)
-        #("duplicate_payment", #(0, 0)) -> Ok(DuplicatePayment)
-        #("settled", #(0, 0)) -> Ok(Settled)
-        #("out_of_step", #(0, 0)) -> Ok(OutOfStep)
-        #("not_cancelled", #(0, 0)) -> Ok(NotCancelled)
-        _ -> Error(Nil)
+        OverLimit(open, limit) -> codec.tag(over_limit, #(open, limit))
+        UnknownAccount -> codec.tag(unknown_account, Nil)
+        AccountExists -> codec.tag(account_exists, Nil)
+        InvalidLimit -> codec.tag(invalid_limit, Nil)
+        InvoiceExists -> codec.tag(invoice_exists, Nil)
+        UnknownInvoice -> codec.tag(unknown_invoice, Nil)
+        InvalidAmount -> codec.tag(invalid_amount, Nil)
+        NotOpen -> codec.tag(not_open, Nil)
+        PartiallyPaid -> codec.tag(partially_paid, Nil)
+        DuplicatePayment -> codec.tag(duplicate, Nil)
+        Settled -> codec.tag(settled, Nil)
+        OutOfStep -> codec.tag(out_of_step, Nil)
+        NotCancelled -> codec.tag(not_cancelled, Nil)
       }
     },
   )
