@@ -26,6 +26,29 @@ such as `data.reader(table)` or a function that loads two transfer legs. A
 module that receives only a reader sees plain values. A module that receives
 a table can load, and through the cell propose a write to, any row of it.
 
+### How a workflow reaches its data
+
+`workflow.define` takes a [`Port`](src/folio/port.gleam) for the
+definition's backend. There are two ways to make one:
+
+- **A written port.** `port.postgres(load:, save:)` is given the turn's own
+  connection and reads and writes tables the application owns.
+  `port.memory(load:, save:)` does the same over a value of the
+  application's own type. `load` returns the state the workflow changes and
+  the facts it only reads; `save` is given the command, the state before,
+  the change and the state after. See [Written ports](#written-ports).
+- **A table mapping** (`storage.value`, `storage.rows`,
+  `storage.document`), over tables declared in the context, which Folio
+  creates, reads and writes. **This form is temporary.** It is kept so that
+  workflows can be converted one at a time, and a definition can hold both
+  kinds. It leaves with `folio/storage`, `folio/data` and `folio/columns`,
+  context invariants, generated references, `runtime.migrate` and
+  `runtime.inspect` (phase D of [STORAGE.md](STORAGE.md)). Everything below
+  about declared tables, cells, invariants and generated foreign keys is
+  about mapped workflows only.
+
+`examples/src/bank.gleam` is a written example with both ports.
+
 ## Transaction guarantees
 
 A turn is one call to `runtime.submit` or one delivery of queued work. On
@@ -33,9 +56,10 @@ PostgreSQL ([`internal/postgres.gleam`](src/folio/internal/postgres.gleam),
 [`internal/sql.gleam`](src/folio/internal/sql.gleam)) a committed turn
 guarantees:
 
-- **Atomicity.** The domain edits, the receipt with its trace, the instance
-  revision, the consumption of the incoming work item, and every queued,
-  replaced or cancelled work item commit in one transaction, or none does.
+- **Atomicity.** The domain edits or the port's writes, the receipt with its
+  trace, the instance revision, the consumption of the incoming work item, and
+  every queued, replaced or cancelled work item commit in one transaction, or
+  none does.
 - **Serializability.** The transaction runs at `SERIALIZABLE`. Every read the
   decision used, including absent rows, empty groups and counts, is part of
   it. Committed turns have a serial order consistent with what each one
@@ -55,11 +79,10 @@ guarantees:
   proposal as evidence; it is never applied or delivered.
 - **Faults commit nothing.** Every other error rolls back. The message ID
   stays unused, except after `Uncertain`, where the commit may have happened.
-- **Replay.** The receipt's trace holds every read and its result, and the
-  proposed writes and effects, applied or refused. `replay` recomputes the
-  decision from those recorded reads, never from present rows, and compares
-  the complete result, a refused proposal included. See
-  [Replay](#replay).
+- **Replay.** The receipt of a `recorded` port holds the state and facts it
+  loaded, and that of a mapped turn every read and its result. `replay`
+  recomputes the decision from those, never from present rows, and compares
+  the complete result. See [Replay](#replay).
 - **Stamped time.** The database gives the turn its time (see
   [Time](#time)). The decision sees it as `now` and the receipt records it.
   The delivery worker selects a page of due items in a read transaction of
@@ -78,8 +101,10 @@ concurrency, retries, admission or quarantine.
 
 These guarantees hold for cooperative code. Folio cannot check that:
 
-- callbacks are pure. Do not perform I/O, read the clock, draw random
-  numbers or keep hidden caches in a load, projection, rule, save or codec.
+- callbacks are pure, except that a written port reads and writes through
+  the connection it is given. Otherwise do not perform I/O, read the clock,
+  draw random numbers or keep hidden caches in a load, projection, rule,
+  save or codec.
   Folio runs them again on every retry and on replay. Use command fields,
   transactional reads and the turn's `now`.
 - nothing else writes the schema. Keep other writers out, restrict roles
@@ -93,17 +118,75 @@ These guarantees hold for cooperative code. Folio cannot check that:
   shapes are compared.
 - an external system honours an idempotency key.
 
+### Written ports
+
+On PostgreSQL a port runs inside the turn's transaction, on its connection
+([`internal/port.gleam`](src/folio/internal/port.gleam)). `load` and `save`
+may run several times for one turn. A duplicate never loads, and a refusal
+never saves. The rules for a port's author are in the documentation of
+[`folio/port`](src/folio/port.gleam).
+
+What a port's failure becomes:
+
+| What happened in a port | Result |
+| --- | --- |
+| 40001, 40P01 or 55P03 | The attempt is retried; then `Busy`. |
+| The same behind a `let assert`, or before another exception | The same: Folio recognises the error. |
+| A lost connection | Retried; then `Busy`. While COMMIT is outstanding, `Uncertain`. |
+| The turn holds its connection for five seconds, when the driver closes it | `Storage("57014")`, not retried. The driver reports it like any closed socket; Folio tells them apart by the time since checkout. |
+| A constraint, checked at once or at COMMIT | `Constraint(name)`. The message ID stays unused. |
+| Another SQLSTATE | `Storage(sqlstate)` |
+| A wrong number of rows, an integer out of range, a value the driver cannot read or write, a parameter PostgreSQL does not expect | `Port(reason)` |
+| A row that does not decode | `Corrupt("sql row")` |
+| Any other exception | Rolls back; `submit` raises it to its caller, the worker counts `CallbackFailed`. |
+| A failure that `rows`, `optional`, `one`, `wrote`, `bigint` or `integer` made and the port dropped | The turn ends with that failure all the same. |
+| A raw query error that the port dropped | The aborted transaction refuses the next statement: `Storage("25P02")`. |
+
+`save` cannot refuse; `decide` refuses, from what `load` returned. A
+constraint is a backstop. The driver silently wraps an integer that does not
+fit its column, so every integer parameter goes through `port.bigint` or
+`port.integer`.
+
+What the transaction does not protect:
+
+| Mistake in a port | Outcome |
+| --- | --- |
+| It commits early, with a nested `pog.transaction` | That commit fails: the claim names a receipt that does not exist yet, by a deferred foreign key. The turn ends with `Port(reason)`. |
+| It rolls back early in a nested transaction | The receipt is not inserted, because the setting that marks the turn's transaction is gone. The turn ends with `Port(reason)`. |
+| It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`. |
+| It decides on a fact `load` did not read | Not detected, except by a concurrent test. |
+| `save` writes something other than the evolved state | Silent. `runtime.checked` finds it. |
+
+In both nested cases the turn's transaction is over, so **the port's own
+later writes commit by themselves and stay**. Folio's part is safe: no
+receipt, claim or pending row is left, and a taken ticket is still pending.
+
+`runtime.checked(store)` loads again after each `save`, in the same turn, and
+ends the turn with `Port(reason)` unless the state equals the evolved one. It
+is for tests: it doubles the reads. It does not see a fact that `load` read
+wrongly, a mistake that `load` and `save` share, a write to a table `load`
+does not read, or a race.
+
+While both forms exist, a written port's turn checks no context invariant and
+no generated reference, whatever tables it writes: those see only the edits of
+mapped turns.
+
+`test/port_check.gleam` covers each row of the first table and the nested,
+other-connection and wrong-save rows of the second. The loss of a connection
+while COMMIT is outstanding is covered for mapped turns, which share that
+code (`examples/src/faults.gleam`).
+
 ### Context invariants
 
-A rooted context can declare a rule over shared rows once, with
-`context.invariant`: a name, a read of one root (`over`), a pure check
-(`holds`) and guards naming the tables that can break it.
-`storage.by_key(table)` guards rows whose key is the root;
-`storage.by_group(groups)` guards rows whose group is the root. A guard's
-type carries the root's key type, and `context.build` rejects an invariant
-without guards (`Unguarded`), a guard on a table the context does not
-declare (`UndeclaredGuard`), or a guarded key or group stored in another
-format than the root (`GuardFormat`).
+Temporary, with the table mappings. A rooted context can declare a rule over
+shared rows once, with `context.invariant`: a name, a read of one root
+(`over`), a pure check (`holds`) and guards naming the tables that can break
+it. `storage.by_key(table)` guards rows whose key is the root;
+`storage.by_group(groups)` guards rows whose group is the root. A guard's type
+carries the root's key type, and `context.build` rejects an invariant without
+guards (`Unguarded`), a guard on a table the context does not declare
+(`UndeclaredGuard`), or a guarded key or group stored in another format than
+the root (`GuardFormat`).
 
 After an accepted or owed decision, the runtime collects the distinct roots
 of every edit to a guarded row, whatever workflow made it, so `apart` and
@@ -133,9 +216,25 @@ the rows in its own load; the invariant catches the workflow that forgot.
 
 `runtime.replay` and `replay_delivery` compare the current definition with
 a recorded turn. They read no live row, write nothing, queue nothing and
-call no receiver. The decision runs again on the recorded command, time
-and reads. A read the trace does not hold, another reply, or another
-proposal of writes and effects is `Diverged`.
+call no receiver.
+
+**A written port's turn** has a trace of version 2: `{"v":2,"revision":N}`,
+where N is the definition's `context.revision`, 0 unless set. A port that is
+`recorded(state:, facts:)` adds a digest of those two formats, the state and
+the facts as loaded, a digest of the state after (null for a refusal) and the
+effects. Its decision runs again on the recorded command, time, state and
+facts; another reply, evolved state or list of effects is `Diverged`. Only a
+recorded turn of the same revision and formats is compared. At another
+revision other rules may rightly decide differently, so it is
+`InsufficientEvidence`, as is a turn whose port was not recorded and one
+recorded before its workflow had a written port. The recorded state makes the
+journal grow by its size on every turn. Nothing compares the revision with
+the database yet (phase B).
+
+**A mapped turn** keeps the trace it always had, without a version key, and
+the rest of this section is about it. The decision runs again on the recorded
+command, time and reads. A read the trace does not hold, another reply, or
+another proposal of writes and effects is `Diverged`.
 
 A refused turn's proposal is part of what is compared. A broken reference
 or a breached invariant discards the proposal: its answer (or that it was
@@ -172,12 +271,13 @@ same access, and `prune_traces` removes it with the trace (see
 
 | Boundary | Examples | Consequence |
 | --- | --- | --- |
-| Gleam compiler | Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. A declaration's result used as its table without taking the returned builder. A group, or the wrong kind of table, as a parent or an invariant guard. A codec built other than through `folio/codec`. An outlet receiver that answers with a `Fault` instead of `error.Declined`. Binding a declaration's builder to `_` does compile: a workflow, parent or guard declared on the dropped builder fails at build, and a table declared on it is not in the definition (input validation, below). | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 24 invalid clients, each for its diagnostic, and compiles four valid twins. |
+| Gleam compiler | A workflow without a port, or with a port of another backend, command, state, facts or change. A definition opened on the other backend. Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. A declaration's result used as its table without taking the returned builder. A group, or the wrong kind of table, as a parent or an invariant guard. A codec built other than through `folio/codec`. An outlet receiver that answers with a `Fault` instead of `error.Declined`. Binding a declaration's builder to `_` does compile: a workflow, parent or guard declared on the dropped builder fails at build, and a table declared on it is not in the definition (input validation, below). | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 33 invalid clients, each for its diagnostic, and compiles five valid twins. |
 | Definition build (`context.build`) | `InvalidName`, `Duplicate`, `ForeignDeclaration` (a workflow whose address was declared on another builder: another context, or a builder value this one was not derived from), `Undefined` (an address declared with no workflow), `InvalidParent` (a parent table declared on another builder), `Empty`, and the invariant checks `Unguarded`, `UndeclaredGuard` and `GuardFormat`. | No definition. |
 | Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(sqlstate)`. | The whole migration rolls back, DDL included. |
 | Open (`runtime.open`) | Schema missing, a declared resource not recorded or recorded with another shape, an unknown engine resource, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
 | Every transaction of a handle | A newer engine installed, or the schema or `folio_versions` dropped: `SchemaChanged`. | Nothing recorded; the ID stays unused. |
 | Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; a due time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
+| Written port | See [Written ports](#written-ports): `Port(reason)`, `Constraint(name)`, `Storage(sqlstate)`, `Corrupt("sql row")`. | Folio records nothing and the ID stays unused. The port's own writes roll back too, unless it ended the transaction. |
 | Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingRow`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
 | Decision | The rule returns `Refuse(reason)`. | `Refused(reason)` is durable. |
 | Constraint check | A generated foreign key fails. | `ReferenceViolation(table)` is durable; domain edits and effects are discarded; incoming work is consumed. |
@@ -187,15 +287,16 @@ same access, and `prune_traces` removes it with the trace (see
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | The connection fails, by an error or a driver exception, while COMMIT is outstanding. | `Uncertain`. |
 | Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A receiver that did not acknowledge: `Unacknowledged(declined)`, carrying its own answer. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
-| Replay | The trace was pruned: `TraceExpired`. Kept refused proposal does not decode: `Corrupt("journal")`. A refused turn's record without a kept proposal: `Ok(InsufficientEvidence)`. | The receipt still deduplicates. |
+| Replay | The trace was pruned: `TraceExpired`. Kept refused proposal does not decode: `Corrupt("journal")`. A refused mapped turn's record without a kept proposal, or a written port's turn that was not recorded or ran at another revision or in other formats: `Ok(InsufficientEvidence)`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
 for a missing privilege or `Storage("57014")` when a statement exceeds the
-five-second statement timeout. `Internal(reason)` is a failure of the
-engine's own, such as a statement it built with parameters PostgreSQL
-refused or a row it wrote that it cannot read back; its reason is
-diagnostic text, not a contract. A panic in application code during `submit`
-is not converted to a fault; it reaches the caller and nothing commits.
+five-second statement timeout or a turn holds its connection that long.
+`Internal(reason)` is a failure of the engine's own, such as a statement it
+built with parameters PostgreSQL refused or a row it wrote that it cannot read
+back; its reason is diagnostic text, not a contract. A panic in application
+code during `submit` is not converted to a fault; it reaches the caller and
+nothing commits.
 
 What a caller should do with each result of `submit`:
 
@@ -231,7 +332,9 @@ schema name and the recorded shapes are the contract.
 ## A turn in detail
 
 The steps below are PostgreSQL. The memory store runs the same preparation,
-validation and receipt code over a dictionary, without steps 1 and 2.
+validation and receipt code over a dictionary, without steps 1 and 2. A
+written port's turn replaces steps 5 to 7 with its own `load`, then `decide`,
+`evolve` and `react`, then, unless refused, its own `save`.
 
 1. Check that the address is registered in this definition and the ID is
    valid. Encode the command, verify that it round-trips, and derive the
@@ -239,15 +342,17 @@ validation and receipt code over a dictionary, without steps 1 and 2.
    retries. The rule never receives a pool or a transaction.
 2. Enter the lane for this pool and schema, then open a `SERIALIZABLE`
    transaction. One statement sets the lock timeout, the statement timeout
-   and the search path, reads the engine generation, and reads the database
+   and the search path, marks the transaction as the turn's own (the setting
+   `folio.turn`), reads the engine generation, and reads the database
    clock: the turn's `now`. A generation other than the handle's own is
    `SchemaChanged`.
 3. Read the journal by ID. A matching receipt is returned without loading
    any domain row; a mismatching one is `ReusedId`.
-4. For new work, insert or increment the instance revision. This fences a
-   waiter on another VM whose snapshot predates the previous turn. For a
-   delivery, an item due after `now` is `TooEarly`; otherwise delete the
-   exact pending item in the same transaction; if it is gone, replaced or
+4. For new work, claim the instance: insert or increment its revision, and name
+   this turn's receipt in `turn`, a foreign key checked at COMMIT. This fences
+   a waiter on another VM whose snapshot predates the previous turn. For a
+   delivery, an item due after `now` is `TooEarly`; otherwise delete the exact
+   pending item in the same transaction; if it is gone, replaced or
    quarantined, the delivery is `Obsolete`.
 5. Run the loader's reads and record each observation. Project them into
    plain state and facts. Run `decide`, then `evolve` and `react`. They are
@@ -264,7 +369,9 @@ validation and receipt code over a dictionary, without steps 1 and 2.
    are faults. Then each invariant guarding an edited row reads the
    post-write state; a breach rolls back to the same savepoint and records
    `InvariantViolation(name)`, keeping the proposal and the observations.
-8. Insert the receipt and trace. Queue work, replace the work in each armed
+8. Insert the receipt and trace, but only if the transaction is still marked
+   as the turn's own. It is Folio's first write after a port, and every later
+   one follows it. Queue work, replace the work in each armed
    slot, and delete each disarmed slot. Commit. A duplicate racing on another
    instance cannot commit a second receipt for the same ID: the insert finds
    the row, the attempt retries and step 3 returns the receipt.
@@ -311,14 +418,20 @@ A transaction sets a 750 ms lock timeout and a five-second statement
 timeout. A conflict allows five attempts in total, with random sleeps of
 under 20 ms between them, and recomputes the decision on new reads each
 time, as [PostgreSQL recommends](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html).
-There is no end-to-end deadline. Guards, other locks, database failures and
+The driver closes a connection that one attempt has held for five seconds, and
+the turn then ends with `Storage("57014")`. There is no other end-to-end
+deadline. Guards, other locks, database failures and
 overload can delay or reject a turn. Back off on `Busy`.
 
 ## Storage and operations
 
 Folio creates and checks every table in the context's schema
 ([`internal/sql.gleam`](src/folio/internal/sql.gleam)). Key columns are
-`text COLLATE "C"`. All columns are `NOT NULL`.
+`text COLLATE "C"`. All columns are `NOT NULL`, except the slot of a pending
+item and the turn of an instance. The application creates the tables of its
+written ports itself, in this schema or another; Folio does not check them,
+except that this schema holds no function or operator and no table under a
+name the definition declares.
 
 | Table | Contents |
 | --- | --- |
@@ -326,14 +439,15 @@ Folio creates and checks every table in the context's schema
 | Records table (`storage.records`) | The named key column and one typed column per field: `text`, `bigint` or `boolean`. |
 | Child table (`storage.children`) | The group column, the key column and the fields; primary key `(group, key)`; the group column references the parent's key. |
 | `folio_versions` | The append-only history of recorded resources and their shapes. |
-| `folio_instances` | One revision row per instance that has run a new turn. |
-| `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace of reads, edits and effects (and of a refused proposal), and `recorded_at`. |
+| `folio_instances` | One row per instance that has run a new turn: its revision, and `turn`, the receipt of its latest turn. It is null for an instance last claimed before the column existed. |
+| `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace (see [Replay](#replay)), and `recorded_at`. |
 | `folio_pending` | Queued commands and deadlines: due time, destination, command, optional slot, and the delivery worker's `available`, `failures`, `paused` and `reason`. |
 
-Generated foreign keys are named `folio_fk_<table>` and are
-`DEFERRABLE INITIALLY DEFERRED`, so a turn can write a child before its
-parent. A keyed `references` table links its value to the parent's key and
-gets an index on it.
+`folio_turn_recorded` is the foreign key from `folio_instances.turn` to
+`folio_journal`, `DEFERRABLE INITIALLY DEFERRED`. Generated foreign keys are
+named `folio_fk_<table>` and are deferred the same way, so a turn can write a
+child before its parent. A keyed `references` table links its value to the
+parent's key and gets an index on it.
 
 The read language is closed: `data.get` (a point), `data.protect` (a point
 held `FOR SHARE`), `data.all` (a whole group, or a whole table), `data.cells`
@@ -374,11 +488,11 @@ release, older and newer releases migrating together, and a release whose
 DDL fails part way.
 
 Resources are the engine parts (`engine`, `engine:delivery`,
-`engine:retention`), each table (`table:<name>`, shaped by its codec formats
-or columns and its parent) and each workflow or outlet (`machine:<name>`,
-shaped by its key kind and its codec formats). Migrations only append.
-Removing a table or workflow from a definition leaves it installed and
-recorded. Changing a shape is refused; use a new name.
+`engine:retention`, `engine:turn`), each table (`table:<name>`, shaped by its
+codec formats or columns and its parent) and each workflow or outlet
+(`machine:<name>`, shaped by its key kind and its codec formats). Migrations
+only append. Removing a table or workflow from a definition leaves it installed
+and recorded. Changing a shape is refused; use a new name.
 
 `runtime.open(definition, pool)` runs no DDL. It checks the live catalog and
 that every declared resource is recorded with the same shape. The catalog
@@ -500,6 +614,7 @@ called again as soon as it returns. Faults are handled by kind:
 | `Unacknowledged(RetryLater(_))`: the receiver asked to be called later | Postponed the same way; not counted. |
 | `Unacknowledged(Rejected(reason))`: the receiver rejected the item | Counted with reason `rejected <reason>`, at most 200 characters of it. |
 | Any other `Storage(sqlstate)`, such as a missing privilege or a statement timeout, or `Internal(reason)` | Counted with reason `storage <sqlstate>` or `storage <reason>`. |
+| `Port(reason)` | Counted with reason `port <reason>`, at most 200 characters of it. |
 | `Obsolete` | Skipped. |
 | `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
 | Anything else | Counted. The item becomes available again 100 ms, then 200 ms, after the failure; the third counted failure pauses it with a reason: `corrupt`, `callback` (an exception in a decoder, key function, rule or receiver), `guard` (a `MissingRow`), `contract` or `invalid`. Two workers that fail the same fetched item count it once. |
@@ -569,13 +684,15 @@ later time than the next and could oversubscribe.
 
 ## What Gleam's types cannot check
 
-The compiler rejects wrong command, key, value and change types, writes
-through a reader, and mixing memory-only and PostgreSQL-only operations. The
-rest is checked when the definition is built, when the store opens, or on
-each turn:
+The compiler rejects a port of the wrong backend or types, wrong command, key,
+value and change types, writes through a reader, and mixing memory-only and
+PostgreSQL-only operations. The rest is checked when the definition is built,
+when the store opens, or on each turn:
 
 - **Purity and determinism.** Gleam has no effect types. Folio cannot detect
   I/O in a callback; it reruns callbacks on retry and replay.
+- **What a port does with its connection.** See
+  [Written ports](#written-ports).
 - **Linear use of cells.** A cell could outlive its attempt. Each write is
   checked against the attempt that read it (`StaleWrite`, `DuplicateWrite`).
 - **Codec totality.** A codec is opaque, but `codec.custom` still takes a

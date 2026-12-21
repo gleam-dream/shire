@@ -8,6 +8,10 @@ where it differs from the proposal. Sections 1 and 2 are kept as the record
 of the surface before the cut; their file and line references are to that
 code.
 
+**Since then: written ports.** [STORAGE.md](STORAGE.md) replaces declared
+tables with a port per workflow. Its first phase is built and changes this
+surface as section 5 lists. Sections 3 and 4 describe the surface before it.
+
 A review of Folio's public API ahead of 1.0, at commit `a3a25c6`. It lists
 what is public today and who uses it, the problems with that surface, a
 proposed 1.0 surface with the migration each change implies for the code in
@@ -1027,3 +1031,30 @@ parameter order (C11, C12); `runtime.stop(runner)` (C14); and the
 simulation renames (`Scheduled`, `Redeliver`, no `State`). One thing is deliberately kept: `submit` returns
 the store on PostgreSQL too (ledger finding 12), because one contract for
 both backends is the point of the memory store.
+
+## 5. Written ports (phase A of STORAGE.md)
+
+Both ways to reach data exist side by side until every workflow has a written
+port.
+
+| Module | Change |
+| --- | --- |
+| `folio/port` (new) | `Port(mode, command, state, facts, change)`, `Step`, `Failure`, `Memory(db)`, `Postgres`; `memory`, `postgres`, `recorded`; for a query's result `rows`, `optional`, `one`, `wrote`; `bigint`, `integer`; `unexpected` |
+| `folio/workflow` | `define` takes a `Port` where it took a `storage.Mapping`. `Workflow(mode)` |
+| `folio/context` | `Builder(root, mode)`, `Definition(mode)`. New `revision`, recorded in the receipts of written ports and compared by replay; nothing compares it with the database yet |
+| `folio/runtime` | `Memory` and `Postgres` moved to `folio/port`. `memory(definition, db)`; `Nil` when every workflow is mapped. New `data` and `checked`. `open` takes a `Definition(Postgres)`. `InsufficientEvidence` also answers for a written port's turn that was not recorded, or ran at another revision or in other formats |
+| `folio/simulation` | `Request`, `Action` and `Run` gain the `db` type parameter |
+| `folio/error` | New `Port(reason)` |
+| `folio/storage` | `value`, `rows` and `document` return a `Port` for either backend. The alias `Mapping` is gone |
+
+A definition is built for one backend: the mode is in its type, and an
+address belongs to the definition it was built with. A scenario shared by two
+backends therefore takes the built record as an argument, and the program
+builds that record once for each.
+
+**Temporary**, until phase D removes them: `folio/storage`, `folio/data`,
+`folio/columns`, `context.invariant` and its four problems, `runtime.migrate`,
+`runtime.inspect`, the outcomes `ReferenceViolation` and `InvariantViolation`
+with `Replay.ReferenceViolated`, and the faults `ReadLimit`, `MissingRow`,
+`StaleWrite` and `DuplicateWrite`. The packages in `examples`, `pilot` and
+`consumers` still use them, except `examples/src/bank.gleam`.

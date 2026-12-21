@@ -251,7 +251,8 @@ an exception in a receiver, a decoder, a key function or a rule, a missing
 protected row (`MissingRow`, reason `guard`), a contract mismatch, invalid
 input, a receiver's rejection (reason `rejected <its reason>`), or a
 `Storage` or `Internal` fault that is not transient (reason
-`storage <text>`). After the first and second counted failures the item
+`storage <text>`), or a written port that broke its contract (reason
+`port <text>`). After the first and second counted failures the item
 waits 100 ms and then 200 ms; the third pauses it. Otherwise the reason is
 one of `corrupt`, `callback`, `guard`, `contract` or `invalid`. Transient
 faults (`Busy`, `Uncertain`, and `Storage` of a connection, resource,
