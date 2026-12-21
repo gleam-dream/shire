@@ -29,7 +29,7 @@ pub fn report(scenario: String) -> Nil {
     scenario
     <> ": "
     <> int.to_string(retries())
-    <> " redeliveries on expected faults, none on any other",
+    <> " redeliveries on expected faults",
   )
 }
 
