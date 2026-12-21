@@ -1,5 +1,6 @@
 //// A typed address can be shared before the workflow is defined, including
-//// in cycles. Only a complete definition can be registered.
+//// in cycles. Declaring an address registers it on the builder it returns;
+//// `context.build` rejects an address with no workflow defined for it.
 
 import folio/codec.{type Codec}
 import folio/context.{type Builder, type Root}
@@ -39,7 +40,7 @@ pub fn at(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Address(c, a, r) {
+) -> #(Builder(Root(k)), Address(c, a, r)) {
   engine.at(builder, name, key, command, answer, reason)
 }
 
@@ -51,7 +52,7 @@ pub fn under(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Address(c, a, r) {
+) -> #(Builder(Root(k)), Address(c, a, r)) {
   engine.under(builder, name, part, key, command, answer, reason)
 }
 
@@ -63,7 +64,7 @@ pub fn apart(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Address(c, a, r) {
+) -> #(Builder(root), Address(c, a, r)) {
   engine.apart(builder, name, identity, key, command, answer, reason)
 }
 
@@ -105,13 +106,13 @@ pub fn disarm(slot: String) -> Effect {
   engine.disarm(slot)
 }
 
-/// Declares a typed destination outside this context. Register the outlet
-/// on the context and connect an idempotent receiver at runtime.
+/// Declares a typed destination outside this context, and registers it.
+/// Connect an idempotent receiver at runtime with `runtime.connect`.
 pub fn outlet(
   builder: Builder(r),
   name: String,
   command: Codec(c),
-) -> Outlet(c) {
+) -> #(Builder(r), Outlet(c)) {
   engine.outlet(builder, name, command)
 }
 

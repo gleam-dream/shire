@@ -29,9 +29,9 @@ type Clocks {
 // milliseconds after the turn; a negative one publishes the turn's time.
 fn clocks() -> Clocks {
   let ctx = context.rooted("clocks", codec.text)
-  let turns = storage.table(ctx, "turns", codec.text, codec.integer)
-  let published = workflow.outlet(ctx, "published", codec.integer)
-  let stamp =
+  let #(ctx, turns) = storage.table(ctx, "turns", codec.text, codec.integer)
+  let #(ctx, published) = workflow.outlet(ctx, "published", codec.integer)
+  let #(ctx, stamp) =
     workflow.at(
       ctx,
       "stamp",
@@ -58,9 +58,7 @@ fn clocks() -> Clocks {
     )
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(turns)])
     |> context.workflow(stamping)
-    |> context.outlet(published)
     |> context.build
   Clocks(definition, stamp, published)
 }

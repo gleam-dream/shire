@@ -47,9 +47,9 @@ fn quiet(_, _, _) {
 /// negative control.
 pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
   let ctx = context.rooted(name, codec.text)
-  let shifts =
+  let #(ctx, shifts) =
     storage.records(ctx, "shifts", "shift_id", columns.integer("cap"))
-  let staff =
+  let #(ctx, staff) =
     storage.children(
       ctx,
       "staff",
@@ -58,9 +58,9 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       "person",
       columns.text("role"),
     )
-  let notes = storage.table(ctx, "notes", codec.text, codec.text)
+  let #(ctx, notes) = storage.table(ctx, "notes", codec.text, codec.text)
   let pair = codec.pair(codec.text, codec.text)
-  let open =
+  let #(ctx, open) =
     workflow.at(
       ctx,
       "open",
@@ -69,7 +69,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       codec.unit,
       codec.text,
     )
-  let join =
+  let #(ctx, join) =
     workflow.under(
       ctx,
       "join",
@@ -79,7 +79,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       codec.unit,
       codec.text,
     )
-  let leave =
+  let #(ctx, leave) =
     workflow.under(
       ctx,
       "leave",
@@ -89,7 +89,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       codec.unit,
       codec.text,
     )
-  let move =
+  let #(ctx, move) =
     workflow.apart(
       ctx,
       "move",
@@ -99,7 +99,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       codec.unit,
       codec.text,
     )
-  let invite =
+  let #(ctx, invite) =
     workflow.apart(
       ctx,
       "invite",
@@ -109,7 +109,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
       codec.unit,
       codec.text,
     )
-  let note =
+  let #(ctx, note) =
     workflow.apart(
       ctx,
       "note",
@@ -124,11 +124,6 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
   }
   let builder =
     ctx
-    |> context.storage([
-      storage.define(shifts),
-      storage.grouped(staff),
-      storage.define(notes),
-    ])
     |> context.workflow(workflow.define(
       open,
       mapping.rows(

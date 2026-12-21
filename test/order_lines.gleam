@@ -76,9 +76,9 @@ fn save(
 
 pub fn new(name: String) -> Result(Lines, context.Problem) {
   let ctx = context.rooted(name, codec.text)
-  let orders =
+  let #(ctx, orders) =
     storage.records(ctx, "orders", "order_id", columns.integer("cap"))
-  let lines =
+  let #(ctx, lines) =
     storage.children(
       ctx,
       "lines",
@@ -87,7 +87,7 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
       "sku",
       columns.integer("quantity"),
     )
-  let edit =
+  let #(ctx, edit) =
     workflow.at(
       ctx,
       "edit",
@@ -99,7 +99,7 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
       codec.integer,
       codec.text,
     )
-  let add =
+  let #(ctx, add) =
     workflow.under(
       ctx,
       "add",
@@ -116,7 +116,6 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
   }
   let builder =
     ctx
-    |> context.storage([storage.define(orders), storage.grouped(lines)])
     |> context.workflow(
       workflow.define(
         edit,

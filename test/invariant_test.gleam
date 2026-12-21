@@ -141,13 +141,12 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
   let assert False = string.contains(trace(s, "leave"), "invariants")
   // A rule that panics if it is ever asked: only guarded writes ask it.
   let ctx = context.rooted("lazy", codec.text)
-  let rows = storage.records(ctx, "rows", "id", columns.text("v"))
-  let other = storage.table(ctx, "other", codec.text, codec.text)
-  let put =
+  let #(ctx, rows) = storage.records(ctx, "rows", "id", columns.text("v"))
+  let #(ctx, other) = storage.table(ctx, "other", codec.text, codec.text)
+  let #(ctx, put) =
     workflow.at(ctx, "put", fn(k) { k }, codec.text, codec.unit, codec.unit)
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(rows), storage.define(other)])
     |> context.workflow(
       workflow.define(
         put,
@@ -192,8 +191,8 @@ fn shell(
   workflow.Workflow,
 ) {
   let ctx = context.rooted(name, codec.text)
-  let rows = storage.records(ctx, "rows", "id", columns.text("v"))
-  let put =
+  let #(ctx, rows) = storage.records(ctx, "rows", "id", columns.text("v"))
+  let #(ctx, put) =
     workflow.at(ctx, "put", fn(k) { k }, codec.text, codec.unit, codec.unit)
   let member =
     workflow.define(
@@ -207,7 +206,7 @@ fn shell(
       evolve: fn(_, _) { Nil },
       react: fn(_, _, _) { [] },
     )
-  #(ctx |> context.storage([storage.define(rows)]), rows, member)
+  #(ctx, rows, member)
 }
 
 fn always(_) {
@@ -225,8 +224,8 @@ pub fn build_rejections_test() -> Nil {
     ctx
     |> context.invariant("empty", always, fine, [])
     |> context.build
-  // A table of this context that was never declared.
-  let stray = storage.records(ctx, "stray", "id", columns.text("v"))
+  // A table declared on a builder value this one does not derive from.
+  let #(_, stray) = storage.records(ctx, "stray", "id", columns.text("v"))
   let assert Error(context.UndeclaredGuard("stray_rule", "stray")) =
     ctx
     |> context.invariant("stray_rule", always, fine, [storage.by_key(stray)])
@@ -241,10 +240,9 @@ pub fn build_rejections_test() -> Nil {
   // Same Gleam type, another durable format than the root's.
   let shouty =
     codec.Codec("shouty", string.uppercase, fn(s) { Ok(string.lowercase(s)) })
-  let loud = storage.table(ctx, "loud", shouty, codec.text)
+  let #(ctx, loud) = storage.table(ctx, "loud", shouty, codec.text)
   let assert Error(context.GuardFormat("loud_rule", "loud")) =
     ctx
-    |> context.storage([storage.define(loud)])
     |> context.invariant("loud_rule", always, fine, [storage.by_key(loud)])
     |> context.build
   let assert Error(context.Duplicate("twice")) =
@@ -273,8 +271,8 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
       }
     })
   let ctx = context.rooted("strict", strict)
-  let rows = storage.table(ctx, "rows", codec.text, codec.text)
-  let put =
+  let #(ctx, rows) = storage.table(ctx, "rows", codec.text, codec.text)
+  let #(ctx, put) =
     workflow.apart(
       ctx,
       "put",
@@ -286,7 +284,6 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
     )
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(rows)])
     |> context.workflow(
       workflow.define(
         put,

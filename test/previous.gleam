@@ -15,8 +15,8 @@ import gleam/option
 
 pub fn definition() {
   let ctx = context.rooted("legacy", codec.text)
-  let sums = storage.table(ctx, "totals", codec.text, codec.integer)
-  let ep =
+  let #(ctx, sums) = storage.table(ctx, "totals", codec.text, codec.integer)
+  let #(ctx, ep) =
     workflow.at(
       ctx,
       "step",
@@ -49,7 +49,6 @@ pub fn definition() {
     )
   let assert Ok(p) =
     ctx
-    |> context.storage([storage.define(sums)])
     |> context.workflow(m)
     |> context.build
   #(p, ep, sums)

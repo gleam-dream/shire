@@ -57,3 +57,11 @@ import folio/runtime
 pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
 reject 'a clock set on a PostgreSQL store' 'import folio/runtime
 pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.at(s,1)}' 'Type mismatch'
+reject 'a declaration whose registering builder is ignored' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(){
+  let t = storage.table(context.new("c"),"t",codec.text,codec.text)
+  data.get(t,"x")
+}' 'Type mismatch'

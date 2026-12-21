@@ -20,22 +20,19 @@ fn quiet(_, _, _) {
 
 pub fn duplicate_declaration_test() -> Nil {
   let ctx = context.new("warehouse")
-  let sizes = storage.table(ctx, "stock", codec.text, codec.integer)
-  let assert Error(context.Duplicate("stock")) =
-    ctx
-    |> context.storage([storage.define(sizes), storage.define(sizes)])
-    |> context.build
+  let #(ctx, _) = storage.table(ctx, "stock", codec.text, codec.integer)
+  let #(ctx, _) = storage.table(ctx, "stock", codec.text, codec.text)
+  let assert Error(context.Duplicate("stock")) = context.build(ctx)
   Nil
 }
 
 pub fn transactional_memory_test() -> Nil {
   let ctx = context.rooted("stockroom", codec.text)
-  let table = storage.table(ctx, "stock", codec.text, codec.integer)
-  let add =
+  let #(ctx, table) = storage.table(ctx, "stock", codec.text, codec.integer)
+  let #(ctx, add) =
     workflow.at(ctx, "add", fn(k) { k }, codec.text, codec.integer, codec.unit)
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(table)])
     |> context.workflow(workflow.define(
       add,
       mapping.rows(
@@ -66,7 +63,7 @@ pub fn transactional_memory_test() -> Nil {
 
 pub fn journal_test() -> Nil {
   let ctx = context.new("audit")
-  let ep =
+  let #(ctx, ep) =
     workflow.apart(
       ctx,
       "timer",
@@ -110,8 +107,8 @@ pub fn journal_test() -> Nil {
 
 pub fn snapshot_cannot_authorize_test() -> Nil {
   let ctx = context.new("accounts")
-  let table = storage.table(ctx, "total", codec.text, codec.integer)
-  let ep =
+  let #(ctx, table) = storage.table(ctx, "total", codec.text, codec.integer)
+  let #(ctx, ep) =
     workflow.apart(
       ctx,
       "increment",
@@ -124,7 +121,6 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
   let build = fn(load) {
     let assert Ok(definition) =
       ctx
-      |> context.storage([storage.define(table)])
       |> context.workflow(workflow.define(
         ep,
         mapping.rows(
@@ -150,7 +146,7 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
 pub fn cross_context_and_slot_test() -> Nil {
   let ctx = context.new("labels")
   let other = context.new("labels")
-  let target =
+  let #(other, target) =
     workflow.apart(
       other,
       "post",
@@ -160,7 +156,7 @@ pub fn cross_context_and_slot_test() -> Nil {
       codec.unit,
       codec.unit,
     )
-  let local =
+  let #(ctx, local) =
     workflow.apart(
       ctx,
       "post",
@@ -191,7 +187,7 @@ pub fn cross_context_and_slot_test() -> Nil {
         }
       },
     )
-  let assert Error(context.WrongSpace("post")) =
+  let assert Error(context.ForeignDeclaration("post")) =
     other |> context.workflow(member) |> context.build
   let assert Ok(p) = ctx |> context.workflow(member) |> context.build
   let store = runtime.memory(p)
@@ -214,7 +210,7 @@ pub fn cross_context_and_slot_test() -> Nil {
 
 pub fn absent_pool_test() -> Nil {
   let ctx = context.new("unstarted")
-  let inbox =
+  let #(ctx, inbox) =
     workflow.apart(
       ctx,
       "inbox",
@@ -247,8 +243,8 @@ pub fn absent_pool_test() -> Nil {
 
 pub fn ambiguity_and_codec_test() -> Nil {
   let ctx = context.new("safe")
-  let t = storage.table(ctx, "value", codec.text, codec.integer)
-  let ep =
+  let #(ctx, t) = storage.table(ctx, "value", codec.text, codec.integer)
+  let #(ctx, ep) =
     workflow.apart(
       ctx,
       "update",
@@ -260,7 +256,6 @@ pub fn ambiguity_and_codec_test() -> Nil {
     )
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(t)])
     |> context.workflow(workflow.define(
       ep,
       mapping.rows(
@@ -281,14 +276,14 @@ pub fn ambiguity_and_codec_test() -> Nil {
   let assert Ok(option.None) = runtime.audit(start, "msg")
   let assert Error(context.InvalidName(_)) =
     context.build(context.new("x;drop"))
-  let elsewhere =
+  let #(_, elsewhere) =
     storage.table(context.new("safe"), "value", codec.text, codec.integer)
   let assert Error(error.Mismatch("value")) =
     runtime.inspect(start, data.get(elsewhere, "x"))
   let lossy = codec.Codec("lossy", fn(_: Int) { "1" }, fn(_) { Ok(1) })
-  let bad =
+  let #(ctx, bad) =
     workflow.apart(
-      ctx,
+      context.new("safe"),
       "bad",
       codec.integer,
       fn(n) { n },
@@ -317,7 +312,7 @@ pub fn ambiguity_and_codec_test() -> Nil {
 
 fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
   let ctx = context.new("stamps")
-  let ep =
+  let #(ctx, ep) =
     workflow.apart(
       ctx,
       "stamp",

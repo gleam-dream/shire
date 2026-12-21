@@ -1,4 +1,6 @@
-//// Storage declarations and the common single-value projection.
+//// Storage declarations and the common single-value projection. Declaring
+//// a table registers it: each declaration returns the builder it was
+//// declared on, with the table added, and the table.
 
 import folio/codec.{type Codec}
 import folio/columns
@@ -12,8 +14,9 @@ pub fn table(
   name: String,
   key: Codec(k),
   value: Codec(v),
-) -> rows.Table(k, v) {
-  rows.table(engine.space(builder), name, key, value)
+) -> #(Builder(root), rows.Table(k, v)) {
+  let table = rows.table(engine.space(builder), name, key, value)
+  #(engine.declare(builder, rows.define(table)), table)
 }
 
 pub fn records(
@@ -21,8 +24,9 @@ pub fn records(
   name: String,
   key: String,
   fields: columns.Fields(v),
-) -> rows.Table(String, v) {
-  rows.records(engine.space(builder), name, key, fields)
+) -> #(Builder(root), rows.Table(String, v)) {
+  let table = rows.records(engine.space(builder), name, key, fields)
+  #(engine.declare(builder, rows.define(table)), table)
 }
 
 /// Rows grouped under a records table's key. The group column is a
@@ -37,8 +41,10 @@ pub fn children(
   parent: rows.Table(String, p),
   key: String,
   fields: columns.Fields(v),
-) -> rows.Groups(String, String, v) {
-  rows.children(engine.space(builder), name, group, parent, key, fields)
+) -> #(Builder(root), rows.Groups(String, String, v)) {
+  let groups =
+    rows.children(engine.space(builder), name, group, parent, key, fields)
+  #(engine.declare(builder, rows.grouped(groups)), groups)
 }
 
 /// A table whose key is in two parts, a group and a key within it. A group
@@ -49,8 +55,9 @@ pub fn groups(
   group: Codec(g),
   key: Codec(k),
   value: Codec(v),
-) -> rows.Groups(g, k, v) {
-  rows.groups(engine.space(builder), name, group, key, value)
+) -> #(Builder(root), rows.Groups(g, k, v)) {
+  let groups = rows.groups(engine.space(builder), name, group, key, value)
+  #(engine.declare(builder, rows.grouped(groups)), groups)
 }
 
 /// A table whose value must name a key of the parent table. The parent must
@@ -61,8 +68,9 @@ pub fn references(
   name: String,
   key: Codec(k),
   parent: rows.Table(v, t),
-) -> rows.Table(k, v) {
-  rows.references(engine.space(builder), name, key, parent)
+) -> #(Builder(root), rows.Table(k, v)) {
+  let table = rows.references(engine.space(builder), name, key, parent)
+  #(engine.declare(builder, rows.define(table)), table)
 }
 
 /// Guard an invariant on rows whose key is the context's root, such as the
@@ -75,15 +83,6 @@ pub fn by_key(table: rows.Table(k, v)) -> rows.Guard(k) {
 /// the children of the root's records row.
 pub fn by_group(groups: rows.Groups(g, k, v)) -> rows.Guard(g) {
   rows.by_group(groups)
-}
-
-pub fn define(table: rows.Table(k, v)) -> rows.Definition {
-  rows.define(table)
-}
-
-/// Declare a grouped table, such as one made by `children`.
-pub fn grouped(groups: rows.Groups(g, k, v)) -> rows.Definition {
-  rows.grouped(groups)
 }
 
 pub fn value(

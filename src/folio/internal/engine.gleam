@@ -35,34 +35,34 @@ pub opaque type Rootless {
   Rootless
 }
 
+/// Declarations register themselves: a table or address declared on a
+/// builder belongs to the builder it returns.
 pub opaque type Builder(root) {
   Builder(
     name: String,
     space: rows.Space,
     root: root,
     tables: List(rows.Definition),
+    addresses: List(Identity),
     members: List(Member),
     invariants: List(Invariant),
   )
 }
 
 pub fn new(name: String) -> Builder(Rootless) {
-  Builder(name, rows.new_space(), Rootless, [], [], [])
+  Builder(name, rows.new_space(), Rootless, [], [], [], [])
 }
 
 pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k)) {
-  Builder(name, rows.new_space(), Root(key), [], [], [])
+  Builder(name, rows.new_space(), Root(key), [], [], [], [])
 }
 
 pub fn space(builder: Builder(r)) -> rows.Space {
   builder.space
 }
 
-pub fn tables(
-  builder: Builder(r),
-  tables: List(rows.Definition),
-) -> Builder(r) {
-  Builder(..builder, tables: list.append(builder.tables, tables))
+pub fn declare(builder: Builder(r), table: rows.Definition) -> Builder(r) {
+  Builder(..builder, tables: [table, ..builder.tables])
 }
 
 pub fn register(builder: Builder(r), member: Member) -> Builder(r) {
@@ -112,18 +112,17 @@ fn endpoint(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Endpoint(c, a, r) {
+  external: Bool,
+) -> #(Builder(root), Endpoint(c, a, r)) {
   let signature =
     codec.pack(
       shape,
       codec.pack(command.format, codec.pack(answer.format, reason.format)),
     )
-  Endpoint(
-    Identity(builder.space, name, reference.new(), signature, False),
-    command,
-    answer,
-    reason,
-    key,
+  let id = Identity(builder.space, name, reference.new(), signature, external)
+  #(
+    Builder(..builder, addresses: [id, ..builder.addresses]),
+    Endpoint(id, command, answer, reason, key),
   )
 }
 
@@ -134,7 +133,7 @@ pub fn at(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Endpoint(c, a, r) {
+) -> #(Builder(Root(k)), Endpoint(c, a, r)) {
   let root = builder.root.codec
   endpoint(
     builder,
@@ -144,6 +143,7 @@ pub fn at(
     command,
     answer,
     reason,
+    False,
   )
 }
 
@@ -155,7 +155,7 @@ pub fn under(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Endpoint(c, a, r) {
+) -> #(Builder(Root(k)), Endpoint(c, a, r)) {
   let compound = codec.pair(builder.root.codec, part)
   endpoint(
     builder,
@@ -165,6 +165,7 @@ pub fn under(
     command,
     answer,
     reason,
+    False,
   )
 }
 
@@ -176,7 +177,7 @@ pub fn apart(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-) -> Endpoint(c, a, r) {
+) -> #(Builder(root), Endpoint(c, a, r)) {
   endpoint(
     builder,
     name,
@@ -185,6 +186,7 @@ pub fn apart(
     command,
     answer,
     reason,
+    False,
   )
 }
 
@@ -364,12 +366,13 @@ pub fn define(
 pub type Rejection {
   Duplicate(String)
   InvalidName(String)
-  WrongSpace(String)
+  ForeignDeclaration(String)
   InvalidParent(String)
   Empty
   Unguarded(invariant: String)
   UndeclaredGuard(invariant: String, table: String)
   GuardFormat(invariant: String, table: String)
+  Undefined(String)
 }
 
 /// A rule over shared rows, checked after every turn that edits a guarded
@@ -456,12 +459,13 @@ fn guards_declared(
 pub fn build(builder: Builder(root)) -> Result(Program, Rejection) {
   let members = list.reverse(builder.members)
   let invariants = list.reverse(builder.invariants)
+  let addresses = list.reverse(builder.addresses)
   use _ <- result.try(names([builder.name]))
   use relations <- result.try(
-    rows.describe(builder.space, builder.tables)
+    rows.describe(builder.space, list.reverse(builder.tables))
     |> result.map_error(fn(rejected) {
       case rejected {
-        rows.ForeignSpace(table) -> WrongSpace(table)
+        rows.ForeignSpace(table) -> ForeignDeclaration(table)
         rows.InvalidParent(table) -> InvalidParent(table)
       }
     }),
@@ -496,13 +500,20 @@ pub fn build(builder: Builder(root)) -> Result(Program, Rejection) {
       }
     }),
   )
+  use _ <- result.try(names(list.map(addresses, fn(a) { a.name })))
   use _ <- result.try(names(list.map(members, fn(m) { m.id.name })))
   use _ <- result.try(names(list.map(invariants, fn(i) { i.name })))
   use _ <- result.try(list.try_each(invariants, guards_declared(relations, _)))
-  case members, list.find(members, fn(m) { m.id.space != builder.space }) {
-    [], _ -> Error(Empty)
-    _, Ok(m) -> Error(WrongSpace(m.id.name))
-    _, _ -> {
+  // A workflow over an address declared elsewhere: another context, or a
+  // builder this one was not derived from.
+  let foreign = list.find(members, fn(m) { !list.contains(addresses, m.id) })
+  let undefined =
+    list.find(addresses, fn(a) { !list.any(members, fn(m) { m.id == a }) })
+  case members, foreign, undefined {
+    [], _, Error(Nil) -> Error(Empty)
+    _, Ok(m), _ -> Error(ForeignDeclaration(m.id.name))
+    _, _, Ok(a) -> Error(Undefined(a.name))
+    _, _, _ -> {
       let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
       // If several links fail, all deployments must select the same
       // refusal even when modules registered in a different order.
@@ -982,12 +993,13 @@ pub opaque type Outlet(c) {
 type Sink =
   fn(String, String, Int) -> Result(Nil, Fault)
 
+/// Declare an outlet and register the turn that forwards to it.
 pub fn outlet(
   builder: Builder(r),
   name: String,
   command: Codec(c),
-) -> Outlet(c) {
-  let ep =
+) -> #(Builder(r), Outlet(c)) {
+  let #(builder, ep) =
     endpoint(
       builder,
       name,
@@ -996,15 +1008,17 @@ pub fn outlet(
       command,
       codec.unit,
       codec.unit,
+      True,
     )
-  Outlet(Endpoint(..ep, id: Identity(..ep.id, external: True)))
+  let outlet = Outlet(ep)
+  #(register(builder, route(outlet)), outlet)
 }
 
 pub fn publish(outlet: Outlet(c), command: c) -> Effect {
   send(outlet.ep, command)
 }
 
-pub fn route(outlet: Outlet(c)) -> Member {
+fn route(outlet: Outlet(c)) -> Member {
   let ep = outlet.ep
   Member(ep.id, owner(ep, _), fn(_, _, _) {
     Ok(p.Batch(p.Yes(""), [], [], [], []))

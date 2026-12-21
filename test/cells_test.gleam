@@ -48,9 +48,9 @@ pub fn only_changed_rows_are_written_test() -> Nil {
 /// Cells read in one attempt cannot authorize a write in another.
 pub fn stale_child_cells_test() -> Nil {
   let ctx = context.new("stale")
-  let table =
+  let #(ctx, table) =
     storage.groups(ctx, "lines", codec.text, codec.text, codec.integer)
-  let ep =
+  let #(ctx, ep) =
     workflow.apart(
       ctx,
       "set",
@@ -63,7 +63,6 @@ pub fn stale_child_cells_test() -> Nil {
   let build = fn(load) {
     let assert Ok(definition) =
       ctx
-      |> context.storage([storage.grouped(table)])
       |> context.workflow(
         workflow.define(
           ep,

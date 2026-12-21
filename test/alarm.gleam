@@ -26,11 +26,11 @@ pub type Alarm {
 
 pub fn new(name: String) -> Result(Alarm, context.Problem) {
   let ctx = context.rooted(name, codec.text)
-  let armed = storage.table(ctx, "armed", codec.text, codec.boolean)
-  let rings = storage.table(ctx, "rings", codec.text, codec.integer)
-  let set =
+  let #(ctx, armed) = storage.table(ctx, "armed", codec.text, codec.boolean)
+  let #(ctx, rings) = storage.table(ctx, "rings", codec.text, codec.integer)
+  let #(ctx, set) =
     workflow.at(ctx, "set", fn(k) { k }, codec.text, codec.unit, codec.text)
-  let ring =
+  let #(ctx, ring) =
     workflow.at(ctx, "ring", fn(k) { k }, codec.text, codec.integer, codec.text)
   let arming =
     workflow.define(
@@ -55,7 +55,6 @@ pub fn new(name: String) -> Result(Alarm, context.Problem) {
     )
   let builder =
     ctx
-    |> context.storage([storage.define(armed), storage.define(rings)])
     |> context.workflow(arming)
     |> context.workflow(ringing)
   use definition <- result.map(context.build(builder))

@@ -37,8 +37,8 @@ pub fn connect() -> process.Name(pog.Message) {
 pub fn main() -> Nil {
   let pool = connect()
   let ctx = context.new("first")
-  let tally = storage.table(ctx, "tally", codec.text, codec.integer)
-  let inc =
+  let #(ctx, tally) = storage.table(ctx, "tally", codec.text, codec.integer)
+  let #(ctx, inc) =
     workflow.apart(
       ctx,
       "increment",
@@ -65,7 +65,6 @@ pub fn main() -> Nil {
     )
   let assert Ok(program) =
     ctx
-    |> context.storage([storage.define(tally)])
     |> context.workflow(machine)
     |> context.build
   let assert Ok(s) = installed.store(program, pool)
@@ -75,10 +74,10 @@ pub fn main() -> Nil {
   let assert Ok(#(_, runtime.Accepted(2))) = runtime.submit(s, "two", inc, "x")
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "one")
   let assert Ok([#("x", 2)]) = runtime.inspect(s, data.all(tally))
-  let other = storage.table(ctx, "secondary", codec.integer, codec.text)
+  let #(extended, _) =
+    storage.table(ctx, "secondary", codec.integer, codec.text)
   let assert Ok(extended) =
-    ctx
-    |> context.storage([storage.define(tally), storage.define(other)])
+    extended
     |> context.workflow(machine)
     |> context.build
   let assert Ok(upgraded) = installed.store(extended, pool)
@@ -86,10 +85,9 @@ pub fn main() -> Nil {
   // The original definition declares a subset of the installation.
   let assert Ok(original) = installed.store(program, pool)
   let assert Ok([#("x", 2)]) = runtime.inspect(original, data.all(tally))
-  let replacement = storage.table(ctx, "secondary", codec.text, codec.text)
+  let #(drift, _) = storage.table(ctx, "secondary", codec.text, codec.text)
   let assert Ok(drift) =
-    ctx
-    |> context.storage([storage.define(tally), storage.define(replacement)])
+    drift
     |> context.workflow(machine)
     |> context.build
   let assert Error(error.SchemaChanged) = runtime.migrate(drift, pool)

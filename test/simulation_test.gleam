@@ -9,8 +9,8 @@ import gleam/list
 
 pub fn seed_replay_test() -> Nil {
   let ctx = context.new("clock")
-  let count = storage.table(ctx, "counts", codec.text, codec.integer)
-  let tick =
+  let #(ctx, count) = storage.table(ctx, "counts", codec.text, codec.integer)
+  let #(ctx, tick) =
     workflow.apart(
       ctx,
       "tick",
@@ -22,7 +22,6 @@ pub fn seed_replay_test() -> Nil {
     )
   let assert Ok(program) =
     ctx
-    |> context.storage([storage.define(count)])
     |> context.workflow(
       workflow.define(
         tick,

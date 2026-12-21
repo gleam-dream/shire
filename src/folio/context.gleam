@@ -1,4 +1,8 @@
-//// Assemble declarations first. Opening a store only accepts a sealed definition.
+//// A context is declared on a builder, then sealed by `build`. Each
+//// declaration (`storage.table`, `workflow.at`, `workflow.outlet`, …)
+//// returns the builder with the declaration registered, so a table or an
+//// address cannot be declared and forgotten. Opening a store only accepts
+//// a sealed definition.
 
 import folio/codec.{type Codec}
 import folio/internal/engine
@@ -27,7 +31,9 @@ pub type Rootless =
 pub type Problem {
   Duplicate(String)
   InvalidName(String)
-  WrongSpace(String)
+  /// A workflow, or a table, declared on another builder: another context,
+  /// or a builder value this one was not derived from.
+  ForeignDeclaration(String)
   /// A child table whose parent is not a declared, ungrouped records table
   /// (or, for a reference, a declared single-key table) of this context.
   InvalidParent(String)
@@ -38,6 +44,8 @@ pub type Problem {
   UndeclaredGuard(invariant: String, table: String)
   /// The guarded key or group is stored in another format than the root.
   GuardFormat(invariant: String, table: String)
+  /// An address declared on this context with no workflow defined for it.
+  Undefined(String)
 }
 
 pub fn new(name: String) -> Builder(Rootless) {
@@ -48,13 +56,8 @@ pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k)) {
   engine.rooted(name, key)
 }
 
-pub fn storage(
-  builder: Builder(r),
-  tables: List(rows.Definition),
-) -> Builder(r) {
-  engine.tables(builder, tables)
-}
-
+/// Register the workflow defined for one of this context's addresses.
+/// `build` rejects an address without one.
 pub fn workflow(builder: Builder(r), workflow: engine.Member) -> Builder(r) {
   engine.register(builder, workflow)
 }
@@ -85,18 +88,12 @@ fn problem(rejection: engine.Rejection) -> Problem {
   case rejection {
     engine.Duplicate(name) -> Duplicate(name)
     engine.InvalidName(name) -> InvalidName(name)
-    engine.WrongSpace(name) -> WrongSpace(name)
+    engine.ForeignDeclaration(name) -> ForeignDeclaration(name)
     engine.InvalidParent(name) -> InvalidParent(name)
     engine.Empty -> Empty
     engine.Unguarded(name) -> Unguarded(name)
     engine.UndeclaredGuard(name, table) -> UndeclaredGuard(name, table)
     engine.GuardFormat(name, table) -> GuardFormat(name, table)
+    engine.Undefined(name) -> Undefined(name)
   }
-}
-
-pub fn outlet(
-  builder: Builder(r),
-  destination: engine.Outlet(c),
-) -> Builder(r) {
-  engine.register(builder, engine.route(destination))
 }
