@@ -356,12 +356,12 @@ pub fn define(
         loaded.save(next, change),
         source.attempt,
       ))
-      p.Batch(reply, log, writes, actions, [])
+      p.Batch(reply, log, writes, actions, [], None)
     }
     case decide(loaded.state, loaded.facts, command, input.now) {
       Declined(reason) -> {
         use body <- result.map(checked(ep.reason, reason))
-        p.Batch(p.No(body), log, [], [], [])
+        p.Batch(p.No(body), log, [], [], [], None)
       }
       Chose(answer, change) -> apply(Some(answer), change)
       Deferred(change) -> apply(None, change)
@@ -868,6 +868,9 @@ pub type Replayed {
   Same
   Different
   Broken(table: String)
+  /// The turn was refused, and its record does not keep the proposal the
+  /// refusal discarded, so the current decision cannot be compared with it.
+  Unverifiable
   Missing
 }
 
@@ -918,11 +921,7 @@ fn check_record(store: Store(mode), id: String) -> Result(Replayed, Fault) {
   case stored {
     None -> Ok(Missing)
     Some(e) if e.trace == "null" -> Error(error.TraceExpired)
-    Some(e) ->
-      case e.reply {
-        p.BrokenReference(table) -> Ok(Broken(table))
-        _ -> reproduce(store.program, e)
-      }
+    Some(e) -> reproduce(store.program, e)
   }
 }
 
@@ -938,9 +937,26 @@ fn recorded(
   }
 }
 
-// The decision answers from the recorded reads, the invariants from the
-// recorded post-write observations, so a pass and a breach both replay.
+// The decision answers from the recorded reads. A refused turn is compared
+// only through the proposal its record kept: without it, a changed decision
+// could match the recorded refusal.
 fn reproduce(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
+  use kept <- result.try(case e.reply {
+    p.BrokenReference(_) | p.Breached(_) -> ledger.kept_rejected(e.trace)
+    _ -> Ok(True)
+  })
+  case kept {
+    False -> Ok(Unverifiable)
+    True ->
+      case decide_again(program, e) {
+        Ok(replayed) -> Ok(replayed)
+        Error(error.Mismatch(_)) -> Ok(Different)
+        Error(fault) -> Error(fault)
+      }
+  }
+}
+
+fn decide_again(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
   use member <- result.try(resolve(program, e.message.target))
   use observed <- result.try(ledger.reads(e.trace))
   use checked <- result.try(ledger.checks(e.trace))
@@ -948,27 +964,38 @@ fn reproduce(program: Program, e: p.Saved) -> Result(Replayed, Fault) {
     p.Source(reference.new(), program.schema.relations, recorded(observed))
   use owner <- result.try(member.owner(e.message.body))
   let input = Input(e.id, owner, e.time, e.message.body)
-  let decided = {
-    use batch <- result.try(member.prepare(
-      source,
-      input,
-      list.map(program.members, fn(m) { m.id }),
-    ))
-    let entry = p.Entry(e.id, owner, e.message, e.time, batch)
-    use check <- result.try(guard(program, batch.writes))
-    case check {
-      None -> Ok(entry)
-      Some(check) -> result.map(check(recorded(checked)), p.conclude(entry, _))
-    }
+  use batch <- result.try(member.prepare(
+    source,
+    input,
+    list.map(program.members, fn(m) { m.id }),
+  ))
+  let entry = p.Entry(e.id, owner, e.message, e.time, batch)
+  let matches = fn(candidate) { ledger.save(candidate) == e }
+  // First assume the recorded outcome. The record matches only if the
+  // decision made the same reads, reply and proposal, so the post-write
+  // observations describe the image this proposal would produce.
+  let assumed = case e.reply {
+    p.BrokenReference(table) -> p.blocked(entry, table)
+    p.Breached(name) -> p.conclude(entry, p.Verdict(checked, Some(name)))
+    _ -> p.conclude(entry, p.Verdict(checked, None))
   }
-  case decided {
-    Ok(entry) ->
-      case ledger.save(entry) == e {
-        True -> Ok(Same)
-        False -> Ok(Different)
+  case matches(assumed), e.reply {
+    False, _ -> Ok(Different)
+    // The same proposal on the same image breaks the same reference.
+    True, p.BrokenReference(table) -> Ok(Broken(table))
+    // The current invariants answer from those observations.
+    True, _ -> {
+      use check <- result.try(guard(program, batch.writes))
+      use concluded <- result.map(case check {
+        None -> Ok(entry)
+        Some(check) ->
+          result.map(check(recorded(checked)), p.conclude(entry, _))
+      })
+      case matches(concluded) {
+        True -> Same
+        False -> Different
       }
-    Error(error.Mismatch(_)) -> Ok(Different)
-    Error(fault) -> Error(fault)
+    }
   }
 }
 
@@ -1033,7 +1060,7 @@ pub fn publish(outlet: Outlet(c), command: c) -> Effect {
 fn route(outlet: Outlet(c)) -> Member {
   let ep = outlet.ep
   Member(ep.id, owner(ep, _), fn(_, _, _) {
-    Ok(p.Batch(p.Yes(""), [], [], [], []))
+    Ok(p.Batch(p.Yes(""), [], [], [], [], None))
   })
 }
 

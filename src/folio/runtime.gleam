@@ -181,13 +181,23 @@ pub fn audit_delivery(
   option.map(saved, audited)
 }
 
-/// How a recorded turn compares with the current rules.
+/// How a recorded turn compares with the current rules. Replay recomputes
+/// the decision from the recorded reads and compares its reply, its
+/// proposed writes and effects, and the recorded invariant observations.
+/// A refused turn's record keeps the proposal its refusal discarded, so a
+/// changed decision never matches the recorded refusal.
 pub type Replay {
   Reproduced
   Diverged
-  /// Replaying the turn breaks a reference into this table, so the current
-  /// rules would record `ReferenceViolation(table)`.
+  /// The current decision proposes the same writes and effects as the
+  /// recorded turn, whose writes broke a reference into this table: the
+  /// current rules would record `ReferenceViolation(table)` again.
   ReferenceViolated(table: String)
+  /// The turn was refused by a broken reference or a breached invariant,
+  /// and its record predates the kept proposal, so the current decision
+  /// cannot be compared with it. Such a record still audits and
+  /// deduplicates as before.
+  Unverifiable
   NotRecorded
 }
 
@@ -196,6 +206,7 @@ fn replayed(replayed: engine.Replayed) -> Replay {
     engine.Same -> Reproduced
     engine.Different -> Diverged
     engine.Broken(table) -> ReferenceViolated(table)
+    engine.Unverifiable -> Unverifiable
     engine.Missing -> NotRecorded
   }
 }

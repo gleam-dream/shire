@@ -1,10 +1,16 @@
 //// V1. Preserve the exact JSON text so replay can compare the complete
 //// proposed write set and outgoing work without executing either.
+////
+//// A refused turn's trace adds one key, last, to that format: `rejected`,
+//// the proposal the refusal discarded, versioned on its own. Records
+//// written before it existed keep their text and decode as before; they
+//// simply hold no rejected proposal.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
 import gleam/dynamic/decode as d
 import gleam/json as j
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 
@@ -60,18 +66,36 @@ fn action(a: p.Action) -> j.Json {
   }
 }
 
+/// The version of the `rejected` evidence this release writes and compares.
+const rejected_version = 1
+
 pub fn save(e: p.Entry) -> p.Saved {
   // A turn that wrote no guarded row keeps the trace it always had.
   let checks = case e.batch.checks {
     [] -> []
     observed -> [#("invariants", j.array(observed, observation))]
   }
+  // Only a refused proposal adds the key: every other turn's trace is
+  // unchanged.
+  let rejected = case e.batch.rejected {
+    None -> []
+    Some(proposal) -> [
+      #(
+        "rejected",
+        j.object([
+          #("version", j.int(rejected_version)),
+          #("writes", j.array(proposal.writes, edit)),
+          #("effects", j.array(proposal.actions, action)),
+        ]),
+      ),
+    ]
+  }
   let trace =
     j.object([
       #("reads", j.array(e.batch.reads, observation)),
       #("writes", j.array(e.batch.writes, edit)),
       #("effects", j.array(e.batch.actions, action)),
-      ..checks
+      ..list.append(checks, rejected)
     ])
     |> j.to_string
   p.Saved(e.id, e.owner, e.message, e.time, e.batch.reply, trace)
@@ -108,6 +132,21 @@ pub fn checks(trace: String) -> Result(List(p.Observation), Fault) {
   let decoder = {
     use observed <- d.optional_field("invariants", [], d.list(facts()))
     d.success(observed)
+  }
+  j.parse(trace, decoder)
+  |> result.replace_error(error.Corrupt("journal"))
+}
+
+/// Whether the trace keeps its refused proposal in a version this release
+/// can compare. Records written before refused proposals were kept do not.
+pub fn kept_rejected(trace: String) -> Result(Bool, Fault) {
+  let decoder = {
+    use version <- d.optional_field(
+      "rejected",
+      None,
+      d.optional(d.at(["version"], d.int)),
+    )
+    d.success(version == Some(rejected_version))
   }
   j.parse(trace, decoder)
   |> result.replace_error(error.Corrupt("journal"))

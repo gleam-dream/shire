@@ -101,6 +101,9 @@ pub type Reply {
 /// `checks` are the observations of context invariants on the post-write
 /// image. They are kept apart from `reads`, which see the image before the
 /// turn's own writes, so replay can answer each from the right snapshot.
+/// `rejected` is the proposal of a turn refused by a broken reference or a
+/// breached invariant, kept as evidence only: its writes are never applied
+/// and its effects never queued.
 pub type Batch {
   Batch(
     reply: Reply,
@@ -108,7 +111,13 @@ pub type Batch {
     writes: List(Edit),
     actions: List(Action),
     checks: List(Observation),
+    rejected: Option(Proposal),
   )
+}
+
+/// What a decision proposed to write and to send.
+pub type Proposal {
+  Proposal(writes: List(Edit), actions: List(Action))
 }
 
 pub type Entry {
@@ -170,8 +179,12 @@ pub fn known(relations: List(Relation), relation: Relation) -> Bool {
   list.any(relations, fn(r) { r.token == relation.token })
 }
 
+/// A broken reference discards domain edits and effects, and keeps them
+/// as the rejected proposal.
 pub fn blocked(e: Entry, table: String) -> Entry {
-  Entry(..e, batch: Batch(BrokenReference(table), e.batch.reads, [], [], []))
+  let batch =
+    Batch(BrokenReference(table), e.batch.reads, [], [], [], Some(proposal(e)))
+  Entry(..e, batch: batch)
 }
 
 /// Record the invariant observations. A breach discards domain edits and
@@ -180,9 +193,20 @@ pub fn conclude(e: Entry, verdict: Verdict) -> Entry {
   let batch = case verdict.breach {
     None -> Batch(..e.batch, checks: verdict.observations)
     Some(name) ->
-      Batch(Breached(name), e.batch.reads, [], [], verdict.observations)
+      Batch(
+        Breached(name),
+        e.batch.reads,
+        [],
+        [],
+        verdict.observations,
+        Some(proposal(e)),
+      )
   }
   Entry(..e, batch: batch)
+}
+
+fn proposal(e: Entry) -> Proposal {
+  Proposal(e.batch.writes, e.batch.actions)
 }
 
 pub type Saved {

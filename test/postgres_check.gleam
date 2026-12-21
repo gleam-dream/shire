@@ -15,6 +15,7 @@ import gleam/otp/actor
 import installed
 import invariant_check
 import pog
+import replay_check
 
 @external(erlang, "folio_test_ffi", "socket")
 fn socket() -> String
@@ -95,4 +96,5 @@ pub fn main() -> Nil {
   delivery_check.run(pool)
   cells_check.run(pool)
   clock_check.run(pool)
+  replay_check.run(pool)
 }
