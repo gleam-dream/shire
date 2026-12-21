@@ -29,16 +29,30 @@ pub fn new(name: String) -> Result(Alarm, context.Problem) {
   let #(ctx, armed) = storage.table(ctx, "armed", codec.text, codec.boolean)
   let #(ctx, rings) = storage.table(ctx, "rings", codec.text, codec.integer)
   let #(ctx, set) =
-    workflow.at(ctx, "set", fn(k) { k }, codec.text, codec.unit, codec.text)
+    workflow.at(
+      ctx,
+      "set",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.text,
+    )
   let #(ctx, ring) =
-    workflow.at(ctx, "ring", fn(k) { k }, codec.text, codec.integer, codec.text)
+    workflow.at(
+      ctx,
+      "ring",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.text,
+    )
   let arming =
     workflow.define(
       set,
       storage.value(armed, fn(k) { k }, False),
       decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
       evolve: fn(_, _) { True },
-      react: fn(_, k, t) { [workflow.arm("ring", t + 10, ring, k)] },
+      react: fn(_, k, t) { [workflow.arm(ring, k, slot: "ring", due: t + 10)] },
     )
   let ringing =
     workflow.define(

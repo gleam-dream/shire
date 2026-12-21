@@ -12,6 +12,12 @@ import gleam/result
 import gleam/string
 import pog
 
+/// The engine's retry signal: a serialization failure, deadlock, lock
+/// timeout or lost connection before commit. `retry` runs the attempt
+/// again and turns exhaustion into `Busy`; admission reads it to narrow a
+/// lane. It is never returned to a caller.
+pub const conflict = error.Internal("conflict")
+
 pub opaque type Tx {
   Tx(conn: pog.Connection)
 }
@@ -20,12 +26,12 @@ fn classify(e: pog.QueryError) -> Fault {
   case e {
     pog.PostgresqlError("40001", _, _)
     | pog.PostgresqlError("40P01", _, _)
-    | pog.PostgresqlError("55P03", _, _) -> error.Conflict
+    | pog.PostgresqlError("55P03", _, _) -> conflict
     pog.PostgresqlError(code, _, _) -> error.Storage(code)
     pog.ConstraintViolated(_, constraint, _) -> error.Constraint(constraint)
     pog.UnexpectedResultType(_) -> error.Corrupt("sql row")
     pog.ConnectionUnavailable | pog.QueryTimeout -> error.Busy
-    _ -> error.Storage("query parameters")
+    _ -> error.Internal("query parameters")
   }
 }
 
@@ -81,7 +87,7 @@ fn transaction(
     | Error(pog.TransactionQueryError(pog.PostgresqlError("08" <> _, _, _))) ->
       case committing {
         True -> Error(error.Uncertain)
-        False -> Error(error.Conflict)
+        False -> Error(conflict)
       }
     Error(pog.TransactionQueryError(e)) -> Error(classify(e))
   }
@@ -93,11 +99,11 @@ fn scope(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
 
 fn retry(remaining: Int, run: fn() -> Result(a, Fault)) -> Result(a, Fault) {
   case run() {
-    Error(error.Conflict) if remaining > 1 -> {
+    Error(error.Internal("conflict")) if remaining > 1 -> {
       process.sleep(int.random(2 + { 6 - remaining } * { 6 - remaining }))
       retry(remaining - 1, run)
     }
-    Error(error.Conflict) -> Error(error.Busy)
+    Error(error.Internal("conflict")) -> Error(error.Busy)
     other -> other
   }
 }
@@ -154,7 +160,7 @@ fn scoped(
   use rows <- result.try(prelude(tx, schema))
   case rows {
     [#(generation, now)] -> run(tx, generation, now)
-    _ -> Error(error.Storage("prelude"))
+    _ -> Error(error.Internal("prelude"))
   }
 }
 

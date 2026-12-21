@@ -18,7 +18,7 @@ enter(Key, Work) ->
             try Work() of
                 Result ->
                     Feedback = case Result of
-                        {error,conflict} -> conflict;
+                        {error,{internal,<<"conflict">>}} -> conflict;
                         {ok,_} -> success;
                         _ -> neutral
                     end,

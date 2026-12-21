@@ -76,37 +76,42 @@ fn save(
 pub fn new(name: String) -> Result(Lines, context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, orders) =
-    storage.records(ctx, "orders", "order_id", columns.integer("cap"))
+    storage.records(
+      ctx,
+      "orders",
+      key_column: "order_id",
+      fields: columns.integer("cap"),
+    )
   let #(ctx, lines) =
     storage.children(
       ctx,
       "lines",
-      "order_id",
-      orders,
-      "sku",
-      columns.integer("quantity"),
+      group_column: "order_id",
+      parent: orders,
+      key_column: "sku",
+      fields: columns.integer("quantity"),
     )
   let #(ctx, edit) =
     workflow.at(
       ctx,
       "edit",
-      fn(c: #(String, List(#(String, Option(Int))))) { c.0 },
-      codec.pair(
+      key: fn(c: #(String, List(#(String, Option(Int))))) { c.0 },
+      command: codec.pair(
         codec.text,
         codec.list(codec.pair(codec.text, codec.option(codec.integer))),
       ),
-      codec.integer,
-      codec.text,
+      answer: codec.integer,
+      refusal: codec.text,
     )
   let #(ctx, add) =
     workflow.under(
       ctx,
       "add",
-      codec.text,
-      fn(c) { c },
-      codec.pair(codec.text, codec.text),
-      codec.integer,
-      codec.text,
+      part: codec.text,
+      key: fn(c) { c },
+      command: codec.pair(codec.text, codec.text),
+      answer: codec.integer,
+      refusal: codec.text,
     )
   let load = fn(order: String) {
     use cell <- data.read(data.get(orders, order))

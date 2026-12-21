@@ -463,7 +463,7 @@ fn point(t: Table(kind, k, v), key: k, protect: Bool) -> Read(Cell(v)) {
     },
     fn(stamp, query, rows) {
       case query, rows {
-        p.Point(_, True), [] -> Error(error.MissingGuard(name))
+        p.Point(_, True), [] -> Error(error.MissingRow(name))
         p.Point(row, _), [] -> Ok(Cell(stamp, row, t.value, foreign_key, None))
         p.Point(row, _), [#(_, s)] -> {
           use value <- result.map(canonical(t.value, s, name))

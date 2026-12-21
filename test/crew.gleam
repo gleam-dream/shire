@@ -47,15 +47,20 @@ fn quiet(_, _, _) {
 pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
   let ctx = context.rooted(name, codec.text)
   let #(ctx, shifts) =
-    storage.records(ctx, "shifts", "shift_id", columns.integer("cap"))
+    storage.records(
+      ctx,
+      "shifts",
+      key_column: "shift_id",
+      fields: columns.integer("cap"),
+    )
   let #(ctx, staff) =
     storage.children(
       ctx,
       "staff",
-      "shift_id",
-      shifts,
-      "person",
-      columns.text("role"),
+      group_column: "shift_id",
+      parent: shifts,
+      key_column: "person",
+      fields: columns.text("role"),
     )
   let #(ctx, notes) = storage.table(ctx, "notes", codec.text, codec.text)
   let pair = codec.pair(codec.text, codec.text)
@@ -63,60 +68,60 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     workflow.at(
       ctx,
       "open",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.unit,
-      codec.text,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let #(ctx, join) =
     workflow.under(
       ctx,
       "join",
-      codec.text,
-      fn(c) { c },
-      pair,
-      codec.unit,
-      codec.text,
+      part: codec.text,
+      key: fn(c) { c },
+      command: pair,
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let #(ctx, leave) =
     workflow.under(
       ctx,
       "leave",
-      codec.text,
-      fn(c) { c },
-      pair,
-      codec.unit,
-      codec.text,
+      part: codec.text,
+      key: fn(c) { c },
+      command: pair,
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let #(ctx, move) =
     workflow.apart(
       ctx,
       "move",
-      codec.text,
-      fn(c: #(String, #(String, String))) { c.0 },
-      codec.pair(codec.text, pair),
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(c: #(String, #(String, String))) { c.0 },
+      command: codec.pair(codec.text, pair),
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let #(ctx, invite) =
     workflow.apart(
       ctx,
       "invite",
-      pair,
-      fn(c) { c },
-      pair,
-      codec.unit,
-      codec.text,
+      identity: pair,
+      key: fn(c) { c },
+      command: pair,
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let #(ctx, note) =
     workflow.apart(
       ctx,
       "note",
-      codec.text,
-      fn(c: #(String, String)) { c.0 },
-      pair,
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(c: #(String, String)) { c.0 },
+      command: pair,
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let place = fn(c: #(String, String)) {
     data.get(data.within(staff, c.0), c.1)

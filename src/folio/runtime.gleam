@@ -60,15 +60,18 @@ pub type Recorded {
 pub type Ticket =
   engine.Ticket
 
-pub fn due_at(ticket: Ticket) -> Int {
+/// When the work is due, in the store's clock.
+pub fn due(ticket: Ticket) -> Int {
   engine.due(ticket)
 }
 
-pub fn destination(ticket: Ticket) -> String {
+/// The name of the workflow the work is addressed to.
+pub fn workflow(ticket: Ticket) -> String {
   engine.destination(ticket)
 }
 
-pub fn work_id(ticket: Ticket) -> String {
+/// The work's ID: `audit_delivery` finds the turn that consumed it.
+pub fn id(ticket: Ticket) -> String {
   engine.work_id(ticket)
 }
 
@@ -166,7 +169,7 @@ pub fn audit(store: Store(m), id: String) -> Result(Option(Audit), Fault) {
   option.map(saved, audited)
 }
 
-/// The recorded turn that consumed a work item, by its work ID (`work_id`
+/// The recorded turn that consumed a work item, by its work ID (`id`
 /// of a ticket, or the ID in a worker event or a quarantine listing). An ID
 /// is enough because the turn outlives its ticket and the open store.
 /// Submissions are audited with `audit`; their IDs find nothing here.
@@ -182,7 +185,9 @@ pub fn audit_delivery(
 pub type Replay {
   Reproduced
   Diverged
-  ConstraintDecision(table: String)
+  /// Replaying the turn breaks a reference into this table, so the current
+  /// rules would record `ReferenceViolation(table)`.
+  ReferenceViolated(table: String)
   NotRecorded
 }
 
@@ -190,7 +195,7 @@ fn replayed(replayed: engine.Replayed) -> Replay {
   case replayed {
     engine.Same -> Reproduced
     engine.Different -> Diverged
-    engine.Broken(table) -> ConstraintDecision(table)
+    engine.Broken(table) -> ReferenceViolated(table)
     engine.Missing -> NotRecorded
   }
 }
@@ -233,7 +238,7 @@ pub type Backlog {
 pub type Quarantined {
   Quarantined(
     id: String,
-    destination: String,
+    workflow: String,
     due: Int,
     failures: Int,
     reason: String,
@@ -259,7 +264,7 @@ pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
     [],
     decoder,
   ))
-  list.first(rows) |> result.replace_error(error.Storage("backlog"))
+  list.first(rows) |> result.replace_error(error.Internal("backlog"))
 }
 
 pub fn quarantined(
@@ -373,11 +378,11 @@ pub type Event {
   /// A delivery committed, or had committed before, with this outcome.
   Processed(
     id: String,
-    machine: String,
+    workflow: String,
     late_ms: Int,
     outcome: Outcome(String, String),
   )
-  Delayed(id: String, machine: String, fault: Fault)
+  Delayed(id: String, workflow: String, fault: Fault)
   Unavailable(Fault)
 }
 
@@ -462,7 +467,7 @@ fn deliver_page(
           protect(fn() { run_lane(store, lane, idle, observe) })
         {
           Ok(outcome) -> outcome
-          Error(Nil) -> Error(error.Storage("delivery lane"))
+          Error(Nil) -> Error(error.Internal("delivery lane"))
         }
         process.send(reply, outcome)
       })
@@ -520,19 +525,21 @@ fn attempt(
   observe: fn(Event) -> Nil,
 ) -> Result(Int, Fault) {
   let id = engine.work_id(ticket)
-  let machine = engine.destination(ticket)
+  let workflow = engine.destination(ticket)
   case safe_delivery(fn() { deliver(store, ticket) }) {
     Ok(#(_, delivered)) -> {
       let late = t - engine.due(ticket)
-      safe_observe(observe, Processed(id, machine, late, delivered.outcome))
+      safe_observe(observe, Processed(id, workflow, late, delivered.outcome))
       Ok(0)
     }
     Error(error.Obsolete) -> Ok(0)
     Error(fault) -> {
-      safe_observe(observe, Delayed(id, machine, fault))
+      safe_observe(observe, Delayed(id, workflow, fault))
       case fault {
         error.SchemaChanged -> Error(fault)
-        error.Busy | error.Conflict | error.Uncertain ->
+        // A conflict is retried inside the attempt and surfaces as Busy;
+        // treat one that escapes the same way.
+        error.Busy | error.Uncertain | error.Internal("conflict") ->
           postpone(store, ticket, t, idle)
         error.Storage(code) ->
           case transient(code) {
@@ -540,11 +547,13 @@ fn attempt(
             False ->
               result.replace(failed(store, ticket, t, "storage " <> code), 0)
           }
+        error.Internal(reason) ->
+          result.replace(failed(store, ticket, t, "storage " <> reason), 0)
         _ -> {
           let kind = case fault {
             error.Corrupt(_) -> "corrupt"
             error.CallbackFailed -> "callback"
-            error.MissingGuard(_) -> "guard"
+            error.MissingRow(_) -> "guard"
             error.Mismatch(_) -> "contract"
             _ -> "invalid"
           }
@@ -578,7 +587,7 @@ fn turn(
 ) -> #(Poll, Int) {
   let outcome = case protect(fn() { step(store, poll, poll_ms, observe) }) {
     Ok(outcome) -> outcome
-    Error(Nil) -> Error(error.Storage("poller"))
+    Error(Nil) -> Error(error.Internal("poller"))
   }
   case outcome {
     Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
@@ -656,8 +665,9 @@ pub fn start(
 @external(erlang, "folio_poller", "stop")
 fn stop_supervisor(pid: process.Pid) -> Result(Nil, Fault)
 
-pub fn stop(started: actor.Started(Runner)) -> Result(Nil, Fault) {
-  stop_supervisor(started.data.supervisor)
+/// Stop a runner returned by `start`: `runtime.stop(started.data)`.
+pub fn stop(runner: Runner) -> Result(Nil, Fault) {
+  stop_supervisor(runner.supervisor)
 }
 
 /// The callback runs outside the database transaction. It must deduplicate

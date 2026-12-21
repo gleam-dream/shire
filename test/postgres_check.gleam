@@ -41,11 +41,11 @@ pub fn main() -> Nil {
     workflow.apart(
       ctx,
       "increment",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.integer,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let machine =
     workflow.define(

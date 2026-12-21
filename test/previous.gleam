@@ -19,10 +19,10 @@ pub fn definition() {
     workflow.at(
       ctx,
       "step",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.integer,
-      codec.text,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.integer,
+      refusal: codec.text,
     )
   let m =
     workflow.define(
@@ -42,7 +42,7 @@ pub fn definition() {
       react: fn(_, c, t) {
         case c.1 {
           0 -> []
-          _ -> [workflow.arm("next", t + 1, ep, #(c.0, c.1 - 1))]
+          _ -> [workflow.arm(ep, #(c.0, c.1 - 1), slot: "next", due: t + 1)]
         }
       },
     )

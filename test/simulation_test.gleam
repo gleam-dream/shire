@@ -14,11 +14,11 @@ pub fn seed_replay_test() -> Nil {
     workflow.apart(
       ctx,
       "tick",
-      codec.text,
-      fn(_) { "clock" },
-      codec.integer,
-      codec.integer,
-      codec.unit,
+      identity: codec.text,
+      key: fn(_) { "clock" },
+      command: codec.integer,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let assert Ok(program) =
     ctx
@@ -30,7 +30,7 @@ pub fn seed_replay_test() -> Nil {
         evolve: fn(n, _) { n + 1 },
         react: fn(_, left, now) {
           case left > 0 {
-            True -> [workflow.arm("tick", now + 2, tick, left - 1)]
+            True -> [workflow.arm(tick, left - 1, slot: "tick", due: now + 2)]
             False -> []
           }
         },

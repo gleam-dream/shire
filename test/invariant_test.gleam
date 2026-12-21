@@ -140,10 +140,18 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
   let assert False = string.contains(trace(s, "leave"), "invariants")
   // A rule that panics if it is ever asked: only guarded writes ask it.
   let ctx = context.rooted("lazy", codec.text)
-  let #(ctx, rows) = storage.records(ctx, "rows", "id", columns.text("v"))
+  let #(ctx, rows) =
+    storage.records(ctx, "rows", key_column: "id", fields: columns.text("v"))
   let #(ctx, other) = storage.table(ctx, "other", codec.text, codec.text)
   let #(ctx, put) =
-    workflow.at(ctx, "put", fn(k) { k }, codec.text, codec.unit, codec.unit)
+    workflow.at(
+      ctx,
+      "put",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -190,9 +198,17 @@ fn shell(
   workflow.Workflow,
 ) {
   let ctx = context.rooted(name, codec.text)
-  let #(ctx, rows) = storage.records(ctx, "rows", "id", columns.text("v"))
+  let #(ctx, rows) =
+    storage.records(ctx, "rows", key_column: "id", fields: columns.text("v"))
   let #(ctx, put) =
-    workflow.at(ctx, "put", fn(k) { k }, codec.text, codec.unit, codec.unit)
+    workflow.at(
+      ctx,
+      "put",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
   let member =
     workflow.define(
       put,
@@ -224,7 +240,8 @@ pub fn build_rejections_test() -> Nil {
     |> context.invariant("empty", always, fine, [])
     |> context.build
   // A table declared on a builder value this one does not derive from.
-  let #(_, stray) = storage.records(ctx, "stray", "id", columns.text("v"))
+  let #(_, stray) =
+    storage.records(ctx, "stray", key_column: "id", fields: columns.text("v"))
   let assert Error(context.UndeclaredGuard("stray_rule", "stray")) =
     ctx
     |> context.invariant("stray_rule", always, fine, [storage.by_key(stray)])
@@ -277,11 +294,11 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
     workflow.apart(
       ctx,
       "put",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx

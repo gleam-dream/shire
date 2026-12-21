@@ -64,7 +64,7 @@ pub fn redelivery_returns_the_original_outcome_test() -> Nil {
 
 pub fn delivery_audit_finds_the_outcome_test() -> Nil {
   let #(s, ticket) = armed("quiet", "quiet")
-  let id = runtime.work_id(ticket)
+  let id = runtime.id(ticket)
   let assert Ok(None) = runtime.audit_delivery(s, id)
   let assert Ok(#(s, delivered)) = runtime.deliver(s, ticket)
   let assert Ok(Some(audit)) = runtime.audit_delivery(s, id)

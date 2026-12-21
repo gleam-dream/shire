@@ -33,7 +33,7 @@ fn scenario(
     // The receipt answers a redelivery, even once the facts have changed.
     let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
     let assert True = again == delivered
-    #(s, [#(runtime.work_id(ticket), delivered), ..acc.1])
+    #(s, [#(runtime.id(ticket), delivered), ..acc.1])
   })
 }
 

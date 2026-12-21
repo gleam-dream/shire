@@ -33,39 +33,45 @@ pub type Decision(answer, change, refusal) {
   Refuse(refusal)
 }
 
+/// An address whose instance is the context's root: `key` finds the root
+/// of a command.
 pub fn at(
   builder: Builder(Root(k)),
   name: String,
-  key: fn(c) -> k,
-  command: Codec(c),
-  answer: Codec(a),
-  reason: Codec(r),
+  key key: fn(c) -> k,
+  command command: Codec(c),
+  answer answer: Codec(a),
+  refusal refusal: Codec(r),
 ) -> #(Builder(Root(k)), Address(c, a, r)) {
-  engine.at(builder, name, key, command, answer, reason)
+  engine.at(builder, name, key, command, answer, refusal)
 }
 
+/// An address whose instance is a part under a root: `key` finds the root
+/// and the part of a command.
 pub fn under(
   builder: Builder(Root(k)),
   name: String,
-  part: Codec(i),
-  key: fn(c) -> #(k, i),
-  command: Codec(c),
-  answer: Codec(a),
-  reason: Codec(r),
+  part part: Codec(i),
+  key key: fn(c) -> #(k, i),
+  command command: Codec(c),
+  answer answer: Codec(a),
+  refusal refusal: Codec(r),
 ) -> #(Builder(Root(k)), Address(c, a, r)) {
-  engine.under(builder, name, part, key, command, answer, reason)
+  engine.under(builder, name, part, key, command, answer, refusal)
 }
 
+/// An address whose instances stand apart from any root: `key` finds the
+/// instance of a command.
 pub fn apart(
   builder: Builder(root),
   name: String,
-  identity: Codec(k),
-  key: fn(c) -> k,
-  command: Codec(c),
-  answer: Codec(a),
-  reason: Codec(r),
+  identity identity: Codec(k),
+  key key: fn(c) -> k,
+  command command: Codec(c),
+  answer answer: Codec(a),
+  refusal refusal: Codec(r),
 ) -> #(Builder(root), Address(c, a, r)) {
-  engine.apart(builder, name, identity, key, command, answer, reason)
+  engine.apart(builder, name, identity, key, command, answer, refusal)
 }
 
 /// Bind an address to its storage and its pure rules. `decide` sees the
@@ -98,7 +104,14 @@ pub fn send(to: Address(c, a, r), command: c) -> Effect {
   engine.send(to, command)
 }
 
-pub fn arm(slot: String, due: Int, to: Address(c, a, r), command: c) -> Effect {
+/// Send `command` to `to` at `due`, unless the slot is disarmed or armed
+/// again first. A slot names one pending deadline of this instance.
+pub fn arm(
+  to: Address(c, a, r),
+  command: c,
+  slot slot: String,
+  due due: Int,
+) -> Effect {
   engine.arm(slot, due, to, command)
 }
 

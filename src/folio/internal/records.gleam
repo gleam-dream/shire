@@ -186,6 +186,6 @@ fn exactly_one(
   use count <- result.try(sql.exec(tx, statement, args))
   case count {
     1 -> Ok(Nil)
-    _ -> Error(error.Conflict)
+    _ -> Error(sql.conflict)
   }
 }

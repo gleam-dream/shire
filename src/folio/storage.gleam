@@ -55,8 +55,8 @@ pub fn table(
 pub fn records(
   builder: Builder(root),
   name: String,
-  key: String,
-  fields: columns.Fields(v),
+  key_column key: String,
+  fields fields: columns.Fields(v),
 ) -> #(Builder(root), Table(Whole(Record), String, v)) {
   let table = rows.records(engine.space(builder), name, key, fields)
   #(engine.declare(builder, rows.define(table)), table)
@@ -70,10 +70,10 @@ pub fn records(
 pub fn children(
   builder: Builder(root),
   name: String,
-  group: String,
-  parent: Table(Whole(Record), String, p),
-  key: String,
-  fields: columns.Fields(v),
+  parent parent: Table(Whole(Record), String, p),
+  group_column group: String,
+  key_column key: String,
+  fields fields: columns.Fields(v),
 ) -> #(Builder(root), Groups(String, String, v)) {
   let groups =
     rows.children(engine.space(builder), name, group, parent, key, fields)

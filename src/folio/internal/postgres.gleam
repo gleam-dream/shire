@@ -222,7 +222,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   )
   case count {
     1 -> Ok(Nil)
-    _ -> Error(error.Conflict)
+    _ -> Error(sql.conflict)
   }
 }
 
@@ -261,7 +261,7 @@ fn edits(
         Error(error.Constraint("folio_fk_" <> name)) -> {
           use _ <- result.try(
             list.find(refs, fn(r) { r.name == name })
-            |> result.replace_error(error.Storage("unexpected constraint")),
+            |> result.replace_error(error.Internal("unexpected constraint")),
           )
           discard(p.blocked(e, name))
         }

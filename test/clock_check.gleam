@@ -35,10 +35,10 @@ fn clocks() -> Clocks {
     workflow.at(
       ctx,
       "stamp",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.integer,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let stamping =
     workflow.define(
@@ -50,7 +50,7 @@ fn clocks() -> Clocks {
         case c.1 {
           0 -> []
           delay if delay > 0 -> [
-            workflow.arm("later", now + delay, stamp, #(c.0, 0)),
+            workflow.arm(stamp, #(c.0, 0), slot: "later", due: now + delay),
           ]
           _ -> [workflow.publish(published, now)]
         }
@@ -106,11 +106,11 @@ fn too_early(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
     runtime.submit(db, "arm-early", app.stamp, #("early", 60_000))
   let assert Ok([]) = runtime.ready(db, 10)
   let assert Ok([ticket]) = engine.upcoming(db, 10)
-  let assert True = runtime.due_at(ticket) == armed + 60_000
+  let assert True = runtime.due(ticket) == armed + 60_000
   let assert Error(error.TooEarly) = runtime.deliver(db, ticket)
   let assert Ok([still]) = engine.upcoming(db, 10)
   let assert True = still == ticket
-  let assert Ok(None) = runtime.audit_delivery(db, runtime.work_id(ticket))
+  let assert Ok(None) = runtime.audit_delivery(db, runtime.id(ticket))
   io.println(
     "postgres: a ticket a minute from due was refused as too early and stayed pending",
   )
@@ -132,8 +132,7 @@ fn outlet(db: runtime.Store(runtime.Postgres), app: Clocks) -> Nil {
     runtime.deliver(db, ticket)
   let assert Ok(#(_, published, time)) = process.receive(received, 1000)
   let assert True = published == turn
-  let assert Ok(Some(delivery)) =
-    runtime.audit_delivery(db, runtime.work_id(ticket))
+  let assert Ok(Some(delivery)) = runtime.audit_delivery(db, runtime.id(ticket))
   let assert True = turn <= time && time <= delivery.time
     as "the receiver got a time between the publishing and delivering turns"
   io.println(

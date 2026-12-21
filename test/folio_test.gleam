@@ -29,7 +29,14 @@ pub fn transactional_memory_test() -> Nil {
   let ctx = context.rooted("stockroom", codec.text)
   let #(ctx, table) = storage.table(ctx, "stock", codec.text, codec.integer)
   let #(ctx, add) =
-    workflow.at(ctx, "add", fn(k) { k }, codec.text, codec.integer, codec.unit)
+    workflow.at(
+      ctx,
+      "add",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
   let assert Ok(definition) =
     ctx
     |> context.workflow(workflow.define(
@@ -66,11 +73,11 @@ pub fn journal_test() -> Nil {
     workflow.apart(
       ctx,
       "timer",
-      codec.integer,
-      fn(i) { i },
-      codec.integer,
-      codec.integer,
-      codec.unit,
+      identity: codec.integer,
+      key: fn(i) { i },
+      command: codec.integer,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx
@@ -84,7 +91,9 @@ pub fn journal_test() -> Nil {
         ),
         decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
         evolve: fn(_, i) { i },
-        react: fn(n, _, t) { [workflow.arm("due", t + 1, ep, n + 1)] },
+        react: fn(n, _, t) {
+          [workflow.arm(ep, n + 1, slot: "due", due: t + 1)]
+        },
       ),
     )
     |> context.build
@@ -111,11 +120,11 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
     workflow.apart(
       ctx,
       "increment",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let build = fn(load) {
     let assert Ok(definition) =
@@ -149,21 +158,21 @@ pub fn cross_context_and_slot_test() -> Nil {
     workflow.apart(
       other,
       "post",
-      codec.text,
-      fn(s) { s },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let #(ctx, local) =
     workflow.apart(
       ctx,
       "post",
-      codec.text,
-      fn(s) { s },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let member =
     workflow.define(
@@ -180,7 +189,7 @@ pub fn cross_context_and_slot_test() -> Nil {
           "foreign" -> [workflow.send(target, "message")]
           "conflict" -> [
             workflow.disarm("alarm"),
-            workflow.arm("alarm", 5, local, "later"),
+            workflow.arm(local, "later", slot: "alarm", due: 5),
           ]
           _ -> [workflow.send(local, "another")]
         }
@@ -213,11 +222,11 @@ pub fn absent_pool_test() -> Nil {
     workflow.apart(
       ctx,
       "inbox",
-      codec.text,
-      fn(s) { s },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx
@@ -247,11 +256,11 @@ pub fn ambiguity_and_codec_test() -> Nil {
     workflow.apart(
       ctx,
       "update",
-      codec.text,
-      fn(key) { key },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(key) { key },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx
@@ -287,11 +296,11 @@ pub fn ambiguity_and_codec_test() -> Nil {
     workflow.apart(
       context.new("safe"),
       "bad",
-      codec.integer,
-      fn(n) { n },
-      lossy,
-      codec.unit,
-      codec.unit,
+      identity: codec.integer,
+      key: fn(n) { n },
+      command: lossy,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx
@@ -318,11 +327,11 @@ fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
     workflow.apart(
       ctx,
       "stamp",
-      codec.text,
-      fn(_) { "one" },
-      codec.integer,
-      codec.integer,
-      codec.unit,
+      identity: codec.text,
+      key: fn(_) { "one" },
+      command: codec.integer,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let assert Ok(definition) =
     ctx
@@ -338,7 +347,7 @@ fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
         evolve: fn(_, _) { Nil },
         react: fn(_, delay, now) {
           case delay > 0 {
-            True -> [workflow.arm("later", now + delay, ep, 0)]
+            True -> [workflow.arm(ep, 0, slot: "later", due: now + delay)]
             False -> []
           }
         },
@@ -380,12 +389,11 @@ pub fn turns_see_the_set_clock_test() -> Nil {
   let assert Ok([]) = runtime.ready(store, 10)
   let assert Ok(store) = runtime.at(store, 1005)
   let assert Ok([ticket]) = runtime.ready(store, 10)
-  let assert 1005 = runtime.due_at(ticket)
+  let assert 1005 = runtime.due(ticket)
   let assert Ok(store) = runtime.at(store, 1007)
   let assert Ok(#(store, runtime.Recorded("stamp", runtime.Accepted("1007")))) =
     runtime.deliver(store, ticket)
-  let assert Ok(Some(audit)) =
-    runtime.audit_delivery(store, runtime.work_id(ticket))
+  let assert Ok(Some(audit)) = runtime.audit_delivery(store, runtime.id(ticket))
   let assert 1007 = audit.time
   Nil
 }

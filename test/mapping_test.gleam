@@ -33,11 +33,11 @@ pub fn document_timer_test() -> Nil {
     workflow.apart(
       ctx,
       "edit",
-      codec.unit,
-      fn(_) { Nil },
-      codec.text,
-      codec.integer,
-      codec.text,
+      identity: codec.unit,
+      key: fn(_) { Nil },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.text,
     )
   let assert Ok(definition) =
     ctx
@@ -62,7 +62,7 @@ pub fn document_timer_test() -> Nil {
         react: fn(next, _, now) {
           case next {
             Locked(_) -> []
-            Editing(_) -> [workflow.arm("lock", now + 5, edit, "")]
+            Editing(_) -> [workflow.arm(edit, "", slot: "lock", due: now + 5)]
           }
         },
       ),
@@ -95,24 +95,40 @@ pub fn document_timer_test() -> Nil {
 
 pub fn named_schema_test() -> Nil {
   let schema = context.new("schema_test")
-  let #(ctx, _) = storage.records(schema, "items", "id", columns.boolean("id"))
+  let #(ctx, _) =
+    storage.records(
+      schema,
+      "items",
+      key_column: "id",
+      fields: columns.boolean("id"),
+    )
   let assert Error(context.Duplicate("id")) = context.build(ctx)
   let #(ctx, _) =
-    storage.records(schema, "items", "id", columns.text("bad name"))
+    storage.records(
+      schema,
+      "items",
+      key_column: "id",
+      fields: columns.text("bad name"),
+    )
   let assert Error(context.InvalidName("bad name")) = context.build(ctx)
   // A key-value parent and a group as a parent no longer compile: see
   // scripts/rejections.
   // A parent declared on another builder is not this context's table.
   let #(_, stranger) =
-    storage.records(schema, "accounts", "id", columns.text("name"))
+    storage.records(
+      schema,
+      "accounts",
+      key_column: "id",
+      fields: columns.text("name"),
+    )
   let #(ctx, _) =
     storage.children(
       schema,
       "invoices",
-      "account",
-      stranger,
-      "id",
-      columns.integer("n"),
+      group_column: "account",
+      parent: stranger,
+      key_column: "id",
+      fields: columns.integer("n"),
     )
   let assert Error(context.InvalidParent("invoices")) = context.build(ctx)
   Nil
@@ -124,21 +140,21 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
     workflow.apart(
       ctx,
       "first",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let #(ctx, second) =
     workflow.apart(
       ctx,
       "second",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let define = fn(address) {
     workflow.define(
@@ -167,11 +183,11 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
     workflow.apart(
       ctx,
       "third",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Error(context.ForeignDeclaration("third")) =
     ctx
@@ -184,11 +200,11 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
     workflow.apart(
       ctx,
       "first",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Error(context.Duplicate("first")) =
     twice
@@ -201,15 +217,20 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
 pub fn invalid_column_values_test() -> Nil {
   let ctx = context.rooted("numbers", codec.unit)
   let #(ctx, values) =
-    storage.records(ctx, "amounts", "id", columns.integer("n"))
+    storage.records(
+      ctx,
+      "amounts",
+      key_column: "id",
+      fields: columns.integer("n"),
+    )
   let #(ctx, ep) =
     workflow.at(
       ctx,
       "set",
-      fn(_) { Nil },
-      codec.integer,
-      codec.unit,
-      codec.unit,
+      key: fn(_) { Nil },
+      command: codec.integer,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(p) =
     ctx
@@ -256,18 +277,19 @@ pub fn enum_codec_test() -> Nil {
 pub fn enum_column_test() -> Nil {
   let ctx = context.rooted("enums", codec.text)
   let fields = columns.enum("status", [#("open", Open), #("paid", Paid)])
-  let #(ctx, invoices) = storage.records(ctx, "invoices", "id", fields)
+  let #(ctx, invoices) =
+    storage.records(ctx, "invoices", key_column: "id", fields: fields)
   let #(ctx, ep) =
     workflow.at(
       ctx,
       "set",
-      fn(id: #(String, Status)) { id.0 },
-      codec.pair(
+      key: fn(id: #(String, Status)) { id.0 },
+      command: codec.pair(
         codec.text,
         codec.enum([#("open", Open), #("paid", Paid), #("void", Void)]),
       ),
-      codec.unit,
-      codec.unit,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let assert Ok(program) =
     ctx

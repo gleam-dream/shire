@@ -53,11 +53,11 @@ pub fn stale_child_cells_test() -> Nil {
     workflow.apart(
       ctx,
       "set",
-      codec.text,
-      fn(k) { k },
-      codec.text,
-      codec.unit,
-      codec.unit,
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
   let build = fn(load) {
     let assert Ok(definition) =
