@@ -48,6 +48,27 @@ fn status(store: Store(m), inv: Inventory, sku: String, hold: String) {
   h.status
 }
 
+/// A hold outcome as a delivery recorded it, decoded with the hold
+/// address's own codecs.
+fn held(
+  outcome: folio.Outcome(String, String),
+) -> folio.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
+  case outcome {
+    folio.Accepted(text) -> {
+      let assert Ok(answer) = contract.hold_answer().decode(text)
+      folio.Accepted(answer)
+    }
+    folio.Refused(text) -> {
+      let assert Ok(reason) = contract.hold_refusal().decode(text)
+      folio.Refused(reason)
+    }
+    folio.Owed -> folio.Owed
+    folio.ReferenceViolation(table) -> folio.ReferenceViolation(table)
+    folio.InvariantViolation(name) -> folio.InvariantViolation(name)
+  }
+}
+
+/// Answers, and the outcomes of delivered hold deadlines.
 fn answers(run: sim.Run) -> List(String) {
   list.filter_map(run.trace, fn(frame) {
     case frame.observation {
@@ -55,6 +76,8 @@ fn answers(run: sim.Run) -> List(String) {
       sim.Tentative(id, answer) -> Ok(id <> " ~" <> answer)
       sim.Lost(id) -> Ok(id <> " lost")
       sim.Failed(fault) -> Ok("failed " <> string.inspect(fault))
+      sim.Delivered(sim.Delivery(target: "hold", ..), outcome) ->
+        Ok("deadline " <> string.inspect(held(outcome)))
       sim.Advanced | sim.Delivered(_, _) -> Error(Nil)
     }
   })
@@ -97,6 +120,8 @@ fn fixed(inv: Inventory) -> Nil {
     "s1 Refused(BelowConfirmed(3))",
     "s2 Refused(BelowCommitted(5))",
     "c2 Refused(Lapsed)",
+    // The duplicated expiry deadline, recorded once.
+    "deadline Accepted(Now(Expired))",
     "c3 Refused(NotHeld(Expired))",
     "p4 Accepted(Placed(0))",
     "c4 Accepted(Now(Confirmed))",
@@ -330,8 +355,9 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       folio.Accepted(orders.Confirming),
     )
   let assert Ok([deadline]) = runtime.ready(both.stock, 50, 10)
-  let assert Ok(#(stock, _)) = runtime.deliver(both.stock, deadline, 50)
-  let assert contract.Expired = status(stock, inv, "B", "o4")
+  let assert Ok(#(stock, folio.Delivered("hold", expired))) =
+    runtime.deliver(both.stock, deadline, 50)
+  let assert folio.Accepted(contract.Now(contract.Expired)) = held(expired)
   let assert Ok([event]) = runtime.ready(stock, 50, 10)
   let assert "hold_events" = folio.destination(event)
   let assert Ok(#(book, folio.Accepted(orders.Failed))) =

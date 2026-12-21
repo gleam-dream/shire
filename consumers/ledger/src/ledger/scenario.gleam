@@ -8,8 +8,9 @@ import gleam/list
 import gleam/option.{None, Some}
 import ledger.{type Ledger}
 import ledger/policy.{
-  type Invoice, Account, AccountExists, Current, DuplicatePayment, NotOpen,
-  OutOfStep, OverLimit, Overdue, PartiallyPaid, Reminded, UnknownAccount,
+  type Invoice, type Refusal, type Stage, Account, AccountExists,
+  DuplicatePayment, NotOpen, OutOfStep, OverLimit, Overdue, PartiallyPaid,
+  Reminded, Settled, UnknownAccount,
 }
 import ledger/wire.{
   Cancel, Collect, IssuedWithin, OpenAccount, Pay, Receipt, Released, Remind,
@@ -46,14 +47,40 @@ pub fn invoice(
   value
 }
 
-fn deliver_all(store: runtime.Store(m), now: Int) -> #(runtime.Store(m), Int) {
+/// A collection outcome as the delivery recorded it, decoded with the
+/// collection address's own codecs.
+pub fn collected(
+  outcome: folio.Outcome(String, String),
+) -> folio.Outcome(Stage, Refusal) {
+  case outcome {
+    folio.Accepted(text) -> {
+      let assert Ok(stage) = wire.stage().decode(text)
+      folio.Accepted(stage)
+    }
+    folio.Refused(text) -> {
+      let assert Ok(reason) = wire.refusal().decode(text)
+      folio.Refused(reason)
+    }
+    folio.Owed -> folio.Owed
+    folio.ReferenceViolation(table) -> folio.ReferenceViolation(table)
+    folio.InvariantViolation(name) -> folio.InvariantViolation(name)
+  }
+}
+
+/// Deliver every due item, all of them collection deadlines, and return
+/// what each recorded.
+fn deliver_all(
+  store: runtime.Store(m),
+  now: Int,
+) -> #(runtime.Store(m), List(folio.Outcome(Stage, Refusal))) {
   let assert Ok(tickets) = runtime.ready(store, now, 100)
-  let store =
-    list.fold(tickets, store, fn(s, ticket) {
-      let assert Ok(#(s, _)) = runtime.deliver(s, ticket, now)
-      s
+  let #(store, outcomes) =
+    list.fold(tickets, #(store, []), fn(acc, ticket) {
+      let assert Ok(#(s, folio.Delivered("collection", outcome))) =
+        runtime.deliver(acc.0, ticket, now)
+      #(s, [collected(outcome), ..acc.1])
     })
-  #(store, list.length(tickets))
+  #(store, list.reverse(outcomes))
 }
 
 pub fn run(start: runtime.Store(m), app: Ledger) -> runtime.Store(m) {
@@ -124,13 +151,11 @@ pub fn run(start: runtime.Store(m), app: Ledger) -> runtime.Store(m) {
 
   // Deadlines: invoice 1 is paid, 2 escalates, 3 was cancelled (disarmed).
   let assert Ok([]) = runtime.ready(s, 99, 100)
-  let assert #(s, 1) = deliver_all(s, 100)
-  let assert Current = invoice(s, app, "acme", "1").stage
-  let assert #(s, 1) = deliver_all(s, 200)
-  let assert Reminded = invoice(s, app, "acme", "2").stage
-  let assert #(s, 0) = deliver_all(s, 300)
-  let assert #(s, 1) = deliver_all(s, 200 + ledger.grace)
-  let assert Overdue = invoice(s, app, "acme", "2").stage
+  let assert #(s, [folio.Refused(Settled)]) = deliver_all(s, 100)
+  let assert #(s, [folio.Accepted(Reminded)]) = deliver_all(s, 200)
+  let assert #(s, []) = deliver_all(s, 300)
+  let assert #(s, [folio.Accepted(Overdue)]) =
+    deliver_all(s, 200 + ledger.grace)
   let assert Ok([]) = runtime.ready(s, 9_000_000_000, 100)
 
   // Recorded decisions reproduce under the current rules.

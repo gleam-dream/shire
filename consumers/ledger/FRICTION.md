@@ -45,7 +45,8 @@ Status after review in production (2026-12-21):
 | 5 | Partly: `codec.enum` and `columns.enum` state each payload-free variant once; tagged variants with payloads remain hand-written. |
 | 11 | Fixed: `folio.build` reports `InvalidParent(<table>)`. Grandchild tables remain unsupported. |
 | 1 | Fixed: `context.invariant` declares `credit_limit` once, guarded by `storage.by_key(accounts)` and `storage.by_group(invoices)`. A deliberately forgetful `reopen` workflow is refused with `InvariantViolation("credit_limit")` serially and under concurrency; without the invariant it breaks the limit. |
-| 3, 4, 6, 7, 8, 9, 10, 12 | Open; design work tracked in the production work log. |
+| 8 | Fixed: `runtime.deliver` returns `Delivered(destination, outcome)` and `runtime.audit_delivery(store, work_id)` finds the turn. |
+| 3, 4, 6, 7, 9, 10, 12 | Open; design work tracked in the production work log. |
 
 ### 1. Unsafe: the cross-row invariant lives in each writer's loader, not in the context
 
@@ -207,6 +208,19 @@ by reading the invoice's `stage` back (`src/ledger/scenario.gleam:127`).
 Proposal: `runtime.deliver(...) -> Result(#(Store(m), Delivered), Fault)`
 with `Delivered(target, outcome: String)`, and `audit_delivery(store,
 ticket)`.
+
+**Status: fixed** (P3). `runtime.deliver` returns the store with
+`folio.Delivered(destination, outcome)`, where `outcome` is a
+`folio.Outcome(String, String)` holding the answer or refusal as encoded
+text; a redelivery returns the outcome recorded first.
+`runtime.audit_delivery(store, work_id)` finds the turn, with its outcome,
+and the worker's `Processed` event and the simulator's `Delivered` frame
+carry the outcome too. The scenario now asserts each deadline's own
+outcome (`Refused(Settled)`, `Accepted(Reminded)`, `Accepted(Overdue)`,
+`src/ledger/scenario.gleam`) instead of reading the invoice's stage back,
+and the probe shows the refusal and the audit. Remaining friction: the
+outcome is text, so the scenario decodes it with the collection address's
+codecs in a helper (`collected`).
 
 ### 9. Unsafe: deadline targets are public addresses
 

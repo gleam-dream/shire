@@ -9,7 +9,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import ledger.{type Ledger}
-import ledger/policy.{Cancelled, Overdue}
+import ledger/policy.{Cancelled, Overdue, Reminded}
 import ledger/scenario
 import ledger/wire.{
   Cancel, Collect, Issue, IssuedWithin, MarkOverdue, OpenAccount, Pay, Released,
@@ -64,7 +64,6 @@ fn fixed(app: Ledger) -> Nil {
   let assert Ok(run) = sim.run(fresh(app), schedule)
   let assert Ok(again) = sim.run(fresh(app), schedule)
   let assert True = run.trace == again.trace
-  let assert Overdue = scenario.invoice(run.store, app, "acme", "x").stage
   // The speculative issue left no row behind.
   let assert #(100, 300) = scenario.within_limit(run.store, app, "acme")
   let assert [
@@ -72,11 +71,14 @@ fn fixed(app: Ledger) -> Nil {
     sim.Frame(_, sim.Answer("x", "Accepted(IssuedWithin(200))"), _),
     sim.Frame(_, sim.Tentative("y", "Refused(OverLimit(100, 300))"), _),
     sim.Frame(10, sim.Advanced, [_]),
-    sim.Frame(10, sim.Delivered(_, _), []),
+    sim.Frame(10, sim.Delivered(_, reminded), []),
     sim.Frame(1010, sim.Advanced, [_]),
-    sim.Frame(1010, sim.Delivered(_, _), []),
+    sim.Frame(1010, sim.Delivered(_, overdue), []),
     sim.Frame(1010, sim.Answer("late", "Refused(OutOfStep)"), []),
   ] = run.trace
+  // The deadlines' own outcomes: the duplicate delivered once, then overdue.
+  let assert folio.Accepted(Reminded) = scenario.collected(reminded)
+  let assert folio.Accepted(Overdue) = scenario.collected(overdue)
   Nil
 }
 

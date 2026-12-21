@@ -272,6 +272,15 @@ What this domain adds to proposal P1 (context invariants):
   must re-check time (ledger 9, `inventory.gleam:296`); deadline delivery
   outcomes are invisible (ledger 8), so the race is judged by reading the
   hold back.
+- **Observing the outcome of a delivered deadline: fixed** (P3).
+  `runtime.deliver` returns what the delivery recorded and the simulator's
+  `Delivered` frame carries it, so `reservations_memory` asserts the expiry
+  deadline's own `Accepted(Now(Expired))` in the hand-carried handoff and
+  in the fixed schedule (where the duplicated delivery shows one outcome),
+  decoded with the hold address's codecs (`held`). The PostgreSQL race
+  still reads each hold back: it checks the final state, which needs that
+  read anyway, and the worker's `Processed` event names the work item, not
+  the hold.
 
 ## Imports outside `context`, `workflow`, `storage`, `runtime`
 

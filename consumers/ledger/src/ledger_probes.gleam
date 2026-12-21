@@ -14,8 +14,10 @@ import folio/storage
 import folio/workflow
 import gleam/io
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import ledger
+import ledger/policy
+import ledger/scenario
 import ledger/wire.{Issue, OpenAccount, Pay}
 
 /// F-grandchild: a child of a child table compiles and is rejected at build
@@ -117,8 +119,8 @@ fn foreign_disarm() -> Nil {
   io.println("probe slot: disarm from another workflow was a silent no-op")
 }
 
-/// F-delivery: a delivered deadline that the target refuses looks the same
-/// as one it accepts, and its turn cannot be audited by the public API.
+/// F-delivery (fixed): a delivered deadline returns what its target
+/// recorded, and its turn is audited by work ID.
 fn delivery_outcome() -> Nil {
   let assert Ok(app) = ledger.new("probe_delivery")
   let s = runtime.memory(app.definition)
@@ -129,12 +131,18 @@ fn delivery_outcome() -> Nil {
   let assert Ok(#(s, folio.Accepted(_))) =
     runtime.submit(s, "pay", 2, app.payment, Pay("a", "1", "p", 10))
   let assert Ok([ticket]) = runtime.ready(s, 5, 10)
-  // The collection turn refuses (Settled); deliver only returns the store.
-  let assert Ok(#(s, _)) = runtime.deliver(s, ticket, 5)
-  let assert Ok(None) = folio.audit(s, folio.work_id(ticket))
+  // The collection turn refuses: the invoice was paid.
+  let assert Ok(#(s, folio.Delivered("collection", refused))) =
+    runtime.deliver(s, ticket, 5)
+  let assert folio.Refused(policy.Settled) = scenario.collected(refused)
+  let id = folio.work_id(ticket)
+  let assert Ok(Some(audit)) = runtime.audit_delivery(s, id)
+  let assert True = audit.outcome == refused
+  // Submissions and deliveries are audited apart.
+  let assert Ok(None) = folio.audit(s, id)
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
   io.println(
-    "probe delivery: refused deadline turn returned Ok(store); audit by work id is None",
+    "probe delivery: a refused deadline returned Refused(Settled), and audit_delivery found it by work id",
   )
 }
 
