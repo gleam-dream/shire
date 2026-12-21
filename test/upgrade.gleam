@@ -1,3 +1,4 @@
+import folio/codec
 import folio/data
 import folio/error
 import folio/runtime
@@ -22,20 +23,31 @@ pub fn main() {
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
   // What the baseline recorded, read before anything new is submitted: a
-  // resubmission would record a missing turn afresh and hide its loss.
+  // resubmission would record a missing turn afresh and hide its loss. The
+  // commands are the baseline's own encodings, which this release's codecs
+  // still produce.
+  let command = codec.pair(codec.text, codec.integer)
+  let assert Ok("eA.Mg") = codec.encode(command, #("x", 2))
+  let assert Ok("eA.LTE") = codec.encode(command, #("x", -1))
+  let assert Ok(refusal) = codec.encode(codec.text, "negative")
   let assert Ok(option.Some(start)) = runtime.audit(db, "start")
   let assert runtime.Audit(
     recorded: runtime.Recorded("step", runtime.Accepted("1")),
+    identity: "step:x",
+    command: "eA.Mg",
     time: 5,
     ..,
   ) = start
   let assert True = string.contains(start.trace, baseline_work)
   let assert Ok(option.Some(negative)) = runtime.audit(db, "negative")
   let assert runtime.Audit(
-    recorded: runtime.Recorded("step", runtime.Refused(_)),
+    recorded: runtime.Recorded("step", runtime.Refused(refused)),
+    identity: "step:x",
+    command: "eA.LTE",
     time: 5,
     ..,
   ) = negative
+  let assert True = refused == refusal
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "start")
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "negative")
   let assert Ok(runtime.Backlog(pending: 1, oldest_due: option.Some(6), ..)) =
@@ -53,6 +65,8 @@ pub fn main() {
     runtime.submit(db, "negative", ep, #("x", -1))
   let assert Ok(option.Some(again)) = runtime.audit(db, "start")
   let assert True = again == start
+  let assert Ok(option.Some(again)) = runtime.audit(db, "negative")
+  let assert True = again == negative
   // Its successor is armed one millisecond after this turn.
   let assert Ok(_) = runtime.deliver(db, old)
   let assert Ok(_) = runtime.deliver(db, old)
