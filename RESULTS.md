@@ -17,7 +17,7 @@ caches.
 | Check | Source | What must hold |
 | --- | --- | --- |
 | Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 14 tests: decisions, duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, native timers, named-schema rules, column bounds, enum codecs and columns, seeded simulation replay. |
-| Compiler rejections | `scripts/rejections` | 14 invalid client programs fail to compile with the expected diagnostic. |
+| Compiler rejections | `scripts/rejections` | 15 invalid client programs fail to compile with the expected diagnostic. |
 | Reopen and additive change | `test/postgres_check.gleam` | A receipt survives reopening; an added table keeps data; the original definition still opens; a table redeclared with another key codec is refused. |
 | Representations | `examples/src/billing.gleam` | Native, relational and document mappings give the same outcomes over 200 seeded schedules. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored roster schedules keep someone on duty and replay to identical traces. |
@@ -44,7 +44,7 @@ caches.
 - a database written by the pre-production commit (`5e8e15a`), grown to a
   million rows and stopped with `pg_ctl -m immediate`, is migrated, keeps its
   receipts and resumes its timer chain (`test/previous.gleam`,
-  `test/upgrade.gleam`);
+  `scripts/previous_seed.gleam`, `test/upgrade.gleam`);
 - 100,000 explored roster schedules (`examples/src/qualify.gleam`).
 
 ## One-off measurements

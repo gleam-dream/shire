@@ -21,7 +21,7 @@ missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 | [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.build` seals it into a `Definition`. |
 | [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its rule (`define` with `decide`, `evolve`, `react`). Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
 | [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, and the single-value mapping `value`. |
-| [`folio/runtime`](src/folio/runtime.gleam) | `memory`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit_delivery`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `now`, `prune_traces`). |
+| [`folio/runtime`](src/folio/runtime.gleam) | `memory` and its clock `at`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit_delivery`, `now`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `prune_traces`). |
 
 Typed declarations and reads come from [`folio/codec`](src/folio/codec.gleam)
 (wire formats), [`folio/columns`](src/folio/columns.gleam) (typed SQL
@@ -114,29 +114,34 @@ returns `Accept(answer, change)`, `Owe(change)` or `Refuse(reason)`. Only
 `react(next, change, now)`, which returns effects. `react` does not receive
 the command, so here the change carries the key.
 
-In memory, each call returns a new immutable store:
+In memory, each call returns a new immutable store, and `runtime.at` moves
+its clock:
 
 ```gleam
 let s = runtime.memory(definition)
 let assert Ok(#(s, folio.Accepted(Nil))) =
-  runtime.submit(s, "first", 0, start, "one")
+  runtime.submit(s, "first", start, "one")
 let assert Ok(#(s, folio.Refused("already scheduled"))) =
-  runtime.submit(s, "second", 1, start, "one")
+  runtime.submit(s, "second", start, "one")
 // The same ID and command returns the recorded outcome.
 let assert Ok(#(s, folio.Accepted(Nil))) =
-  runtime.submit(s, "first", 2, start, "one")
-let assert Ok([]) = runtime.ready(s, 9, 10)
-let assert Ok([due]) = runtime.ready(s, 10, 10)
+  runtime.submit(s, "first", start, "one")
+// A memory store's clock starts at 0 and only moves forward.
+let assert Ok(s) = runtime.at(s, 9)
+let assert Ok([]) = runtime.ready(s, 10)
+let assert Ok(s) = runtime.at(s, 10)
+let assert Ok([due]) = runtime.ready(s, 10)
 // A delivery returns what its turn recorded, as encoded text.
 let assert Ok(#(s, folio.Delivered("remind", folio.Accepted("1")))) =
-  runtime.deliver(s, due, 10)
+  runtime.deliver(s, due)
 let assert Ok(Some(1)) = runtime.inspect(s, count("one"))
 ```
 
 On PostgreSQL, the application owns a supervised `pog` pool and passes its
 registered name. `migrate` is a deployment step under the schema owner.
-`open` checks the live schema and runs no DDL. `start` runs a supervised
-delivery worker that polls with database time:
+`open` checks the live schema and runs no DDL. The database stamps each
+turn with its own clock, in Unix milliseconds, so no call takes a time.
+`start` runs a supervised delivery worker:
 
 ```gleam
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
@@ -146,10 +151,9 @@ pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   // Application start: checks the live schema, runs no DDL.
   let assert Ok(store) = runtime.open(definition, pool)
   let assert Ok(runner) = runtime.start(store, 50)
-  // Deliveries use database time, so submit with it too.
-  let assert Ok(now) = runtime.now(store)
+  // The database stamps each turn with its own clock.
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(store, "first", now, start, "one")
+    runtime.submit(store, "first", start, "one")
   let delivered =
     wait(fn() { runtime.inspect(store, count("one")) == Ok(Some(1)) }, 200)
   let assert Ok(Nil) = runtime.stop(runner)

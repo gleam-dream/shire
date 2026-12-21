@@ -58,6 +58,9 @@ guarantees:
 - **Replay.** The receipt's trace holds every read and its result. `replay`
   recomputes the decision from those recorded reads, never from present
   rows, and compares the complete result.
+- **Stamped time.** The database gives the turn its time (see
+  [Time](#time)). The decision sees it as `now`, the receipt records it, and
+  due work is selected and taken against it in the same transaction.
 
 `runtime.inspect` runs a read in its own serializable transaction and records
 nothing. An outlet's receiver runs outside any transaction.
@@ -72,7 +75,7 @@ These guarantees hold for cooperative code. Folio cannot check that:
 - callbacks are pure. Do not perform I/O, read the clock, draw random
   numbers or keep hidden caches in a load, projection, rule, save or codec.
   Folio runs them again on every retry and on replay. Use command fields,
-  transactional reads and the supplied `now`.
+  transactional reads and the turn's `now`.
 - nothing else writes the schema. Keep other writers out, restrict roles
   (see [OPERATIONS.md](OPERATIONS.md#database-roles)), and do not import a
   separate SQL client into rule code.
@@ -127,7 +130,7 @@ the rows in its own load; the invariant catches the workflow that forgot.
 | Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(code)`. | The whole migration rolls back, DDL included. |
 | Open (`runtime.open`) | Schema missing, a declared resource not recorded or recorded with another shape, an unknown engine resource, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
 | Every transaction of a handle | A newer engine installed, or the schema or `folio_versions` dropped: `SchemaChanged`. | Nothing recorded; the ID stays unused. |
-| Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
+| Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; a due time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
 | Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingGuard`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
 | Decision | The rule returns `Refuse(reason)`. | `Refused(reason)` is durable. |
 | Constraint check | A generated foreign key fails. | `ReferenceViolation(table)` is durable; domain edits and effects are discarded; incoming work is consumed. |
@@ -182,14 +185,16 @@ validation and receipt code over a dictionary, without steps 1 and 2.
    retries. The rule never receives a pool or a transaction.
 2. Enter the lane for this pool and schema, then open a `SERIALIZABLE`
    transaction. One statement sets the lock timeout, the statement timeout
-   and the search path, and reads the engine generation. A generation other
-   than the handle's own is `SchemaChanged`.
+   and the search path, reads the engine generation, and reads the database
+   clock: the turn's `now`. A generation other than the handle's own is
+   `SchemaChanged`.
 3. Read the journal by ID. A matching receipt is returned without loading
    any domain row; a mismatching one is `ReusedId`.
 4. For new work, insert or increment the instance revision. This fences a
    waiter on another VM whose snapshot predates the previous turn. For a
-   delivery, delete the exact pending item in the same transaction; if it is
-   gone, replaced or quarantined, the delivery is `Obsolete`.
+   delivery, an item due after `now` is `TooEarly`; otherwise delete the
+   exact pending item in the same transaction; if it is gone, replaced or
+   quarantined, the delivery is `Obsolete`.
 5. Run the loader's reads and record each observation. Project them into
    plain state and facts. Run `decide`, then `evolve` and `react`, through
    the same function `folio.evaluate` exposes.
@@ -368,7 +373,8 @@ and retained receipts use them (see `codec.initial` and `codec.upgrade`).
 
 Effects become rows in `folio_pending` when their turn commits.
 
-- `workflow.send(to, command)` queues work due at the sending turn's `now`.
+- `workflow.send(to, command)` queues work due at the sending turn's `now`,
+  so it is due as soon as the turn commits.
 - `workflow.arm(slot, due, to, command)` queues work due at `due` in a named
   slot of the arming instance, replacing what was there.
 - `workflow.disarm(slot)` deletes the work in that slot of the same
@@ -429,9 +435,9 @@ An outlet declares a typed destination outside the context
 handle; `runtime.start` and `runtime.supervised` refuse to start until every
 outlet is connected. Delivering an outlet item:
 
-1. checks, in its own transaction, that the item is still pending;
+1. checks, in its own transaction, that the item is still pending and due;
 2. calls `sink(id, command, now)` outside any transaction, with the stable
-   ID `folio:<schema>:<work item ID>`;
+   ID `folio:<schema>:<work item ID>` and the database time of step 1;
 3. on `Ok`, runs the local turn that consumes the item and records it.
 
 A failure or crash between 2 and 3 calls the receiver again with the same
@@ -442,11 +448,37 @@ by the ID and return `Ok` only after it has durably accepted the command.
 second credit. Outlets cannot be connected to a memory store; their
 deliveries there fail with `Unbound`.
 
-Time is a nonnegative 64-bit integer in one application-defined unit. In
-memory, the caller passes it to `submit`, `ready` and `deliver`. The
-delivery worker uses database time in milliseconds, so a context served by
-the worker should submit with `runtime.now(store)`; due times computed from
-another clock would be early or late.
+## Time
+
+The store owns time; no caller passes it. Time is a nonnegative 64-bit
+integer.
+
+- **PostgreSQL** stamps each turn with the database clock in Unix
+  milliseconds (`clock_timestamp()`), read by the transaction's first
+  statement together with the engine fence, so it costs no extra round
+  trip. That time is the decision's `now`, the receipt's time, the base
+  for every `send` and for due times a rule computes from `now`, and the
+  bound for which work is due: `ready`, `pump` and the worker select items
+  due by it, and taking an item that is not yet due is `TooEarly` inside
+  the turn's own transaction. Turns on one instance serialize on the
+  instance row, and a turn that waits behind another retries with a fresh
+  clock reading, so sequential turns on one instance record times that do
+  not decrease while the server clock does not step back (see
+  [OPERATIONS.md](OPERATIONS.md#time)). `runtime.now(store)` reads the same
+  clock.
+- **Memory** keeps an explicit clock that starts at 0, in whatever unit the
+  application chooses. `runtime.at(store, now)` moves it; an earlier time,
+  or one outside 0..2^63−1, is `Invalid("time")`, so time in a memory store
+  never runs backwards. Turns, `ready` and delivery use the clock;
+  delivering a ticket whose due time is after the clock is `TooEarly`.
+  Snapshots are values, so a test can branch from an older store, but no
+  store's own clock moves back. The simulator sets the clock to each
+  frame's time, starting at the store's clock.
+
+Before this, callers passed `now` to every call, and two callers with
+different clocks could make time run backwards on one instance: a rule
+such as "free the hold once it expired" then judged one turn against a
+later time than the next and could oversubscribe.
 
 ## What Gleam's types cannot check
 
@@ -504,6 +536,10 @@ each turn:
 - The four modules cannot declare keyed groups or keyed references, native
   in-memory projections, or decision constructors; these need `folio` or
   `folio/data` (see [FRICTION.md](consumers/ledger/FRICTION.md)).
+- Turn time on PostgreSQL is the database server's clock. Callers cannot move
+  it, but a server clock step or a failover to a host with another clock
+  can; there is no per-instance monotonic check
+  ([OPERATIONS.md](OPERATIONS.md#time)).
 - One delivery worker delivers one item at a time. Run more workers for more
   throughput; [RESULTS.md](RESULTS.md) has one-machine numbers.
 - Delivery events carry no attempt counts ([PROPOSALS.md](PROPOSALS.md) P5),

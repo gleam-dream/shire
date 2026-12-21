@@ -104,6 +104,18 @@ command, slot)`, owner computed from the target's key, validated at build.
 
 ## P6. Turn time cannot run backwards on an instance
 
+**Status: implemented, second option.** The PostgreSQL store stamps each
+turn with the database clock (Unix milliseconds), read in the transaction
+prelude with the engine fence; submit, ready, deliver and pump take no
+time, and taking work before its due time is `TooEarly` inside the turn.
+A memory store keeps an explicit clock that starts at 0 and moves only
+forward with `runtime.at` (`folio.set_time`); an earlier time is
+`Invalid("time")`. `runtime.now` reads either store's clock, outlet
+receivers get the database time, and the simulator sets the memory clock
+per frame. No engine change. See DESIGN.md, "Time", and OPERATIONS.md,
+"Time". Not done: a per-instance monotonic check, so a database clock
+step or a failover to a host with another clock still moves time.
+
 Evidence: `consumers/reservations/src/reservations_probes.gleam`. The caller
 supplies `now`, so a turn at `now=99` is accepted after one at `now=150` on
 the same instance. A rule that frees capacity once `now >= expires_at` would

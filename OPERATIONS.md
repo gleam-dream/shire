@@ -180,11 +180,36 @@ under these limits.
 | Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, machine, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, machine, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
 | Delivered turns | `runtime.audit_delivery(store, id)` with the ID from an event or `quarantined` | What a delivered item's turn read, wrote and recorded, including its outcome. Sensitive application data. |
 | Callers | Your own counters of `Busy`, `Uncertain` and other faults | A sustained `Busy` rate. |
-| Clock | `runtime.now(store)` | Use it as `now` for submissions, so due times and the worker share one clock. |
+| Clock | `runtime.now(store)`: the database time turns are stamped with | A step against the hosts' clocks (see [Time](#time)). |
 
-`backlog`, `quarantined`, `resume`, `now` and `prune_traces` need a
-PostgreSQL store. They run transactions, so a fenced handle gets
+`backlog`, `quarantined`, `resume` and `prune_traces` need a PostgreSQL
+store. They and `now` run transactions, so a fenced handle gets
 `SchemaChanged` from them too.
+
+## Time
+
+Every turn is stamped with the database server's clock, in Unix
+milliseconds, read inside the turn's transaction. Callers pass no time, so
+no caller's clock, skew or bug can move a workflow instance's time
+backwards: turns on one instance record times that do not decrease, and
+due work is judged against the same clock that records it.
+
+That clock is still the server's wall clock, and Folio trusts it:
+
+- A clock step on the server (a manual change, or an NTP correction that
+  steps rather than slews) moves every turn's time with it. A step back can
+  make a later turn on an instance record an earlier time than the one
+  before it, and work becomes due later than intended; a step forward makes
+  deadlines fall due early.
+- A failover or restore to a host whose clock differs moves time by the
+  difference, in either direction.
+- There is no per-instance monotonic check. Folio does not compare a turn's
+  time with the instance's previous one, so a rule that must never see time
+  run backwards should not depend on wall-clock order alone.
+
+Keep the database hosts' clocks synchronised and slewed, and treat a large
+jump in `runtime.now(store)` against the application hosts' clocks as an
+incident.
 
 ## Quarantine and repair
 
@@ -220,7 +245,8 @@ An outlet is how a context reaches another system. The effect
 called before the worker starts.
 
 The worker calls `sink(id, command, now)` outside any transaction, then
-records the delivery. `id` is `folio:<schema>:<work item ID>`. It is stable
+records the delivery. `now` is the database time at which the worker found
+the item still pending and due. `id` is `folio:<schema>:<work item ID>`. It is stable
 across retries and workers, and, because work item IDs derive from the
 parent message ID, across a re-execution of the same message. The receiver:
 
@@ -283,7 +309,9 @@ After a restore:
 - Restore the roles and grants the schema expects.
 - Open with a release whose definition the restored history includes. If
   the restored history is older than the release, migrate first.
-- Work whose due time passed during the outage is due at once.
+- Work whose due time passed during the outage is due at once. Due times
+  are database time: restoring to a server whose clock differs moves every
+  deadline by the difference.
 - Everything after the backup is gone, including receipts. Retried IDs from
   that period are decided again, on the restored facts. Outlet deliveries
   from that period may run again; if the same message is decided the same
