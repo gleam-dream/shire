@@ -6,8 +6,7 @@
 set -eu
 probe="$1/client"
 mkdir -p "$probe/src" "$probe/build"
-# The packages the examples resolved, so that a run asks Hex for nothing.
-(cd examples && gleam deps download > /dev/null)
+# The packages the examples fetched, so that this asks Hex for nothing.
 cp -R examples/build/packages "$probe/build/"
 cp examples/gleam.toml examples/manifest.toml "$probe/"
 sed -i.bak "s@path = \"..\"@path = \"$PWD\"@" "$probe/gleam.toml" "$probe/manifest.toml"

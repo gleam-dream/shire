@@ -6,6 +6,7 @@ if ! command -v gleam >/dev/null || ! command -v initdb >/dev/null || ! command 
   exec nix shell "$pkg#gleam" "$pkg#beam29Packages.erlang" "$pkg#beam29Packages.rebar3" "$pkg#postgresql_17" --command bash scripts/check
 fi
 gleam format --check src test
+scripts/packages
 gleam build --warnings-as-errors
 gleam test
 tmp=$(mktemp -d /tmp/folio.XXXXXXXX)

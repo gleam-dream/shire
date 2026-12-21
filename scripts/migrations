@@ -17,9 +17,9 @@ source scripts/cluster
 start_cluster
 export FOLIO_SOCKET="$tmp" PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test PGDATABASE=postgres
 
-# An application with the examples' dependencies, already resolved, and no code.
+# An application with the packages the examples fetched, and no code.
 app="$tmp/loans"
-(cd examples && gleam deps download > /dev/null)
+scripts/packages > /dev/null
 mkdir -p "$app/src" "$app/build"
 cp -R examples/build/packages "$app/build/"
 cp examples/gleam.toml examples/manifest.toml "$app/"

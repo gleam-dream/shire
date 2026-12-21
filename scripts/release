@@ -74,6 +74,19 @@ with open(out, "wb") as f:
 PY
 }
 
+# Fetch the packages of a fresh tree. The first tree looks them up on Hex and
+# the later ones reuse its download, or their calls would pass Hex's limit.
+fetch() { # fetch <tree>
+  if [[ -d "$check/packages" ]]; then
+    mkdir -p "$1/examples/build"
+    cp -R "$check/packages" "$1/examples/build/"
+  fi
+  (cd "$1" && scripts/packages)
+  if [[ ! -d "$check/packages" ]]; then
+    cp -R "$1/examples/build/packages" "$check/packages"
+  fi
+}
+
 build() { # build <output-dir>: every artifact, from clean
   local dir=$1
   rm -rf -- "$work"
@@ -82,6 +95,7 @@ build() { # build <output-dir>: every artifact, from clean
   git archive --format=tar --prefix="$name/" "$head" | gzip -n > "$dir/$name-src.tar.gz"
   tar -xzf "$dir/$name-src.tar.gz" -C "$work"
   local src="$work/$name"
+  fetch "$src"
   # 2. API documentation, built from the archived source. Gleam stamps
   #    asset URLs with the build time; use the commit time instead.
   (cd "$src" && gleam docs build >/dev/null)
@@ -128,6 +142,7 @@ fi
 # lacks the baseline history this needs.
 git clone -q --no-checkout "$bundle" "$check/folio"
 git -C "$check/folio" checkout -q --detach "$head"
+fetch "$check/folio"
 (cd "$check/folio" && scripts/qualify > "$check/qualify.log" 2>&1) || {
   tail -n 60 "$check/qualify.log" >&2
   echo "release: qualification from the bundle failed" >&2
