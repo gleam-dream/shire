@@ -9,11 +9,12 @@
 //// none. `scripts/check` runs one short window that way for its delivery
 //// evidence. Reconciliation runs after the windows, outside their timing.
 
+import bank
 import check
-import folio/data
 import folio/error
 import folio/port
 import folio/runtime
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -24,7 +25,6 @@ import gleam/result
 import gleam/set
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 import reminders
 
@@ -184,8 +184,8 @@ fn drained(store: runtime.Store(port.Postgres), attempts: Int) -> Int {
 
 pub fn main() {
   let pool = check.connect()
-  let app = bank.bank("sustained")
-  let assert Ok(money) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let money = installed.open(app.program, pool)
   let assert Ok(reviews) = reminders.new(reminders.postgres())
   let deadlines = installed.open(reviews.program, pool)
   let assert Ok(runner) = runtime.start(deadlines, 20)
@@ -375,8 +375,8 @@ pub fn main() {
     False -> Nil
   }
   // Every acknowledged credit is in the balance, and nothing else is.
-  let assert Ok(rows) = runtime.inspect(money, data.all(app.balances))
-  let balance = fn(key) { list.key_find(rows, key) |> result.unwrap(0) }
+  let balances = bank.stored(pool).balances
+  let balance = fn(key) { dict.get(balances, key) |> result.unwrap(0) }
   let assert True = balance("hot") == hot_total
   let assert True = balance("control") == control_total
   let assert True =

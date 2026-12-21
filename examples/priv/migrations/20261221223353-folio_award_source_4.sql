@@ -1,0 +1,39 @@
+--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+CREATE SCHEMA IF NOT EXISTS "award_source";
+CREATE TABLE "award_source".folio_journal (
+  id text COLLATE "C" PRIMARY KEY, owner text NOT NULL, machine text NOT NULL,
+  command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
+  detail text NOT NULL, trace json NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp());
+CREATE INDEX folio_trace_age
+  ON "award_source".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE TABLE "award_source".folio_instances (
+  owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
+  turn text COLLATE "C" CONSTRAINT folio_turn_recorded
+    REFERENCES "award_source".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE "award_source".folio_pending (
+  id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
+  machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
+  slot text COLLATE "C" UNIQUE, available bigint NOT NULL DEFAULT 0,
+  failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
+  reason text NOT NULL DEFAULT '');
+CREATE INDEX folio_ready ON "award_source".folio_pending (due, id);
+CREATE TABLE "award_source".folio_formats (
+  workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE VIEW "award_source".folio_engine_4 AS SELECT 4 AS engine;
+CREATE VIEW "award_source".folio_revision_0 AS SELECT true AS released;
+--- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+DROP VIEW "award_source".folio_engine_4, "award_source".folio_revision_0;
+DO $folio$ BEGIN
+  IF EXISTS (SELECT FROM "award_source".folio_journal) OR EXISTS (SELECT FROM "award_source".folio_pending) THEN
+    RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
+  END IF;
+END $folio$;
+DROP TABLE "award_source".folio_instances, "award_source".folio_pending, "award_source".folio_journal, "award_source".folio_formats;
+--- migration:end

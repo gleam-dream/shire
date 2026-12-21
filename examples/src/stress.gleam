@@ -1,8 +1,10 @@
 //// Timings include admission, serialization retries and caller redelivery.
 
-import folio/data
+import bank
+import check
 import folio/error
 import folio/runtime
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -11,7 +13,6 @@ import gleam/list
 import gleam/result
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 
 @external(erlang, "check_ffi", "micros")
@@ -82,8 +83,9 @@ fn timed(run: fn() -> Result(a, error.Fault)) -> #(Int, Int) {
 }
 
 fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
-  let app = bank.bank(name)
-  let assert Ok(s) = installed.store(app.program, pool)
+  installed.emptied(pool, "bank")
+  let assert Ok(app) = bank.new(bank.postgres())
+  let s = installed.open(app.program, pool)
   let before = micros()
   let results =
     concurrent(65, fn(worker) {
@@ -105,7 +107,7 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
   let assert [control] = list.drop(results, 64)
   report(name, elapsed, list.flatten(list.take(results, 64)))
   report(name <> " control", elapsed, control)
-  let assert Ok(rows) = runtime.inspect(s, data.all(app.balances))
+  let rows = dict.to_list(bank.stored(pool).balances)
   let assert True =
     list.all(rows, fn(row) {
       case row.0, distinct {
@@ -119,8 +121,9 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
 }
 
 fn transfers(pool: process.Name(pog.Message)) -> Nil {
-  let app = bank.bank("crossing")
-  let assert Ok(s) = installed.store(app.program, pool)
+  installed.emptied(pool, "bank")
+  let assert Ok(app) = bank.new(bank.postgres())
+  let s = installed.open(app.program, pool)
   let _ =
     repeat(8, fn(i) {
       let id = int.to_string(i)
@@ -139,13 +142,13 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
     })
     |> list.flatten
   report("overlapping transfers with duplicates", micros() - before, results)
-  let assert Ok(rows) = runtime.inspect(s, data.all(app.balances))
+  let rows = dict.to_list(bank.stored(pool).balances)
   let assert 8 = list.length(rows)
   let assert True = list.all(rows, fn(row) { row.1 == 1000 })
   let assert 96 =
     scalar(
       pool,
-      "SELECT count(*) FROM crossing.folio_journal WHERE machine='move' AND result='ok'",
+      "SELECT count(*) FROM bank.folio_journal WHERE machine='move' AND result='ok'",
     )
   Nil
 }
@@ -158,15 +161,16 @@ fn scalar(pool: process.Name(pog.Message), statement: String) -> Int {
   n
 }
 
-pub fn run(pool: process.Name(pog.Message)) -> Nil {
+pub fn main() -> Nil {
+  let pool = check.connect()
   flood(pool, "hot", False)
   flood(pool, "spread", True)
   transfers(pool)
 }
 
 pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
-  let app = bank.bank("separate")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = installed.open(app.program, pool)
   let _ =
     repeat(48, fn(i) {
       let id =
@@ -183,12 +187,12 @@ pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
 }
 
 pub fn restarted(pool: process.Name(pog.Message)) -> Nil {
-  let app = bank.bank("separate")
-  let assert Ok(store) = installed.store(app.program, pool)
-  let assert Ok([#("one", 72)]) = runtime.inspect(store, data.all(app.balances))
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = installed.open(app.program, pool)
+  let assert [#("one", 72)] = dict.to_list(bank.stored(pool).balances)
   let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(store, "duplicate0", app.credit, #("one", 1))
-  let assert Ok([#("one", 72)]) = runtime.inspect(store, data.all(app.balances))
+  let assert [#("one", 72)] = dict.to_list(bank.stored(pool).balances)
   io.println(
     "Two VMs and a fresh reader verified 72 distinct IDs across 96 submissions",
   )

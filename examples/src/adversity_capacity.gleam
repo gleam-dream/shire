@@ -1,54 +1,60 @@
-//// Many keys share one invariant, and many submitters share one key.
+//// Many keys share one capacity, and many submitters share one key.
 ////
-//// A capacity is observed through a group count over rows that do not exist
-//// yet. Every guest has its own instance, so only serializable predicate
-//// tracking can keep the total within capacity. Contention must surface as
-//// a transient fault, never as a recorded refusal: exactly `capacity`
-//// guests must win, with the serial answers 1..capacity.
+//// A capacity is observed through a count over rows that do not exist yet.
+//// Every guest has its own instance, so only serializable predicate
+//// tracking makes the turns agree on it. Contention must surface as a
+//// transient fault, never as a recorded refusal: exactly `capacity` guests
+//// must win, with the serial answers 1..capacity. The table's constraints
+//// state the rule too, but only behind the decision: a turn that broke one
+//// would end with the fault `Constraint`, which no caller here accepts.
 
+import adversity_capacity/sql
 import adversity_support as s
+import bank
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
+import gleam/dict
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, Some}
 import gleam/result
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 
+/// The table's `CHECK` names it too.
 pub const capacity = 7
 
 const events = 4
 
 const guests = 40
 
+/// An event and a guest.
+type Claim =
+  #(String, String)
+
 pub type Seats(mode) {
   Seats(
     program: context.Definition(mode),
     seat: workflow.Address(#(String, String), Int, String),
-    taken: storage.Groups(String, String, Int),
   )
 }
 
-pub fn seats(name: String) -> Seats(mode) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, taken) =
-    storage.groups(ctx, "seats", codec.text, codec.text, codec.integer)
+/// The state is the guest's place; the fact is how many are taken.
+pub fn seats(port: Port(mode, #(String, String), Option(Int), Int, Int)) {
+  let ctx = context.rooted("seats", codec.text) |> context.revision(1)
   let #(ctx, seat) =
     workflow.under(
       ctx,
       "seat",
       part: codec.text,
-      key: fn(c: #(String, String)) { c },
+      key: fn(c: Claim) { c },
       command: codec.pair(codec.text, codec.text),
       answer: codec.integer,
       refusal: codec.text,
@@ -56,16 +62,11 @@ pub fn seats(name: String) -> Seats(mode) {
   let machine =
     workflow.define(
       seat,
-      storage.rows(
-        load: fn(c: #(String, String)) {
-          let group = data.within(taken, c.0)
-          use mine <- data.read(data.get(group, c.1))
-          use n <- data.read(data.count(group))
-          data.yield(#(mine, n))
-        },
-        project: fn(bundle) { #(data.value(bundle.0), bundle.1) },
-        save: fn(bundle, _, place) { [data.put(bundle.0, place)] },
-      ),
+      port
+        |> port.recorded(
+          state: codec.option(codec.integer),
+          facts: codec.integer,
+        ),
       decide: fn(mine, n, _, _) {
         case mine, n >= capacity {
           Some(_), _ -> workflow.Refuse("already")
@@ -77,12 +78,26 @@ pub fn seats(name: String) -> Seats(mode) {
       react: fn(_, _, _) { [] },
     )
   let assert Ok(program) = ctx |> context.workflow(machine) |> context.build
-  Seats(program, seat, taken)
+  Seats(program, seat)
+}
+
+pub fn postgres() -> Port(Postgres, #(String, String), Option(Int), Int, Int) {
+  port.postgres(
+    load: fn(db, c: Claim) {
+      use mine <- result.try(port.optional(sql.place(db, c.0, c.1)))
+      use all <- result.map(port.one(sql.count_taken(db, c.0)))
+      #(option.map(mine, fn(row) { row.place }), all.taken)
+    },
+    save: fn(db, s) {
+      use place <- result.try(port.integer(s.change))
+      port.wrote(sql.take(db, s.command.0, s.command.1, place), rows: 1)
+    },
+  )
 }
 
 fn shared_invariant(pool, admin: pog.Connection) -> Nil {
-  let app = seats("adv_capacity")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let app = seats(postgres())
+  let store = installed.open(app.program, pool)
   let requests =
     list.flatten(
       s.repeat(events, fn(e) {
@@ -133,15 +148,15 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
       full == guests - capacity,
       "every other guest got a durable refusal",
     )
-    let assert Ok(rows) =
-      runtime.inspect(store, data.all(data.within(app.taken, event)))
-    s.check(list.length(rows) == capacity, "stored seats equal capacity")
+    let assert Ok(pog.Returned(rows: [stored], ..)) =
+      sql.count_taken(admin, event)
+    s.check(stored.taken == capacity, "stored seats equal capacity")
   })
   // The journal agrees: one receipt per ID, refusals recorded as refusals.
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM adv_capacity.folio_journal WHERE machine='seat'",
+      "SELECT count(*) FROM seats.folio_journal WHERE machine='seat'",
     )
       == events * guests,
     "one receipt per request",
@@ -149,7 +164,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM adv_capacity.folio_journal WHERE result='no' AND detail='full'",
+      "SELECT count(*) FROM seats.folio_journal WHERE result='no' AND detail='full'",
     )
       == events * { guests - capacity },
     "refusals are durable and only for capacity",
@@ -166,8 +181,8 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
 }
 
 fn hot_key(pool, admin: pog.Connection) -> Int {
-  let app = bank.bank("adv_hot")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = installed.open(app.program, pool)
   let shared = s.repeat(16, fn(i) { "shared-" <> int.to_string(i) })
   let submitters = 48
   let replies =
@@ -223,11 +238,10 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
     list.sort(answers, int.compare) == s.range(1, distinct),
     "answers are the serial balances",
   )
-  let assert Ok([#("hot", total)]) =
-    runtime.inspect(store, data.all(app.balances))
+  let assert [#("hot", total)] = dict.to_list(bank.stored(pool).balances)
   s.check(total == distinct, "balance equals distinct IDs")
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_hot.folio_journal") == distinct,
+    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal") == distinct,
     "one receipt per distinct ID",
   )
   let assert Error(error.ReusedId) =

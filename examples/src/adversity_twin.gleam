@@ -9,17 +9,18 @@
 
 import adversity_capacity as capacity
 import adversity_support as s
+import bank
 import check
-import folio/data
 import folio/error
 import folio/runtime
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/result
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 
 const ids = 48
@@ -43,10 +44,6 @@ fn requests(role: String) -> List(#(String, #(String, Int))) {
 
 fn setup(pool) -> Nil {
   let admin = pog.named_connection(pool)
-  let app = bank.bank("adv_twin")
-  let assert Ok(_) = installed.store(app.program, pool)
-  let assert Ok(_) =
-    installed.store(capacity.seats("adv_twin_seats").program, pool)
   s.sql(admin, "CREATE SCHEMA adv_twin_obs")
   s.sql(admin, "CREATE TABLE adv_twin_obs.barrier (role text PRIMARY KEY)")
   s.sql(
@@ -67,16 +64,16 @@ fn describe(result: Result(#(a, runtime.Outcome(Int, String)), error.Fault)) {
 
 fn contend(pool, role: String) -> Nil {
   let admin = pog.named_connection(pool)
-  let app = bank.bank("adv_twin")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = runtime.checked(installed.open(app.program, pool))
   s.sql(admin, "INSERT INTO adv_twin_obs.barrier VALUES ('" <> role <> "')")
   s.until(
     fn() { s.scalar(admin, "SELECT count(*) FROM adv_twin_obs.barrier") == 2 },
     30_000,
     "the other VM never arrived",
   )
-  let seats = capacity.seats("adv_twin_seats")
-  let assert Ok(seated) = installed.store(seats.program, pool)
+  let seats = capacity.seats(capacity.postgres())
+  let seated = runtime.checked(installed.open(seats.program, pool))
   let credits =
     list.map(requests(role), fn(r) {
       fn() {
@@ -149,8 +146,8 @@ fn answer(o: String) -> Int {
 
 fn verify(pool) -> Nil {
   let admin = pog.named_connection(pool)
-  let app = bank.bank("adv_twin")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = runtime.checked(installed.open(app.program, pool))
   let rows =
     s.pairs(admin, "SELECT role||'|'||id, outcome FROM adv_twin_obs.results")
   s.check(list.length(rows) == 2 * 5 * ids, "both VMs reported every ID")
@@ -187,13 +184,8 @@ fn verify(pool) -> Nil {
   let wins = fn(list: List(#(String, Int)), role) {
     list.count(list, fn(w) { w.0 == role })
   }
-  let assert Ok(balances) = runtime.inspect(store, data.all(app.balances))
-  let balance = fn(k) {
-    case list.key_find(balances, k) {
-      Ok(n) -> n
-      Error(_) -> 0
-    }
-  }
+  let balances = bank.stored(pool).balances
+  let balance = fn(k) { dict.get(balances, k) |> result.unwrap(0) }
   s.check(balance("same") == ids, "same credited once per ID")
   s.check(balance("ka") == wins(split, "a"), "ka holds a's wins")
   s.check(balance("kb") == wins(split, "b"), "kb holds b's wins")
@@ -225,7 +217,7 @@ fn verify(pool) -> Nil {
   s.check(balance("sink") == kinds("move"), "sink holds the winning moves")
   // The journal recorded the winning payload, once per ID.
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_twin.folio_journal") == 4 * ids,
+    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal") == 4 * ids,
     "one receipt per ID",
   )
   // One capacity shared by guests booking from both VMs.
@@ -252,10 +244,7 @@ fn verify(pool) -> Nil {
     "every other guest was durably refused",
   )
   s.check(
-    s.scalar(
-      admin,
-      "SELECT count(*) FROM adv_twin_seats.seats WHERE bucket='shared'",
-    )
+    s.scalar(admin, "SELECT count(*) FROM seats.taken WHERE event='shared'")
       == capacity.capacity,
     "stored seats equal capacity",
   )

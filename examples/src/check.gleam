@@ -1,7 +1,6 @@
 import bank
 import billing
 import booking
-import faults
 import folio/runtime
 import folio_examples
 import gleam/erlang/process
@@ -11,7 +10,6 @@ import installed
 import links
 import payout
 import pog
-import stress
 import timing
 
 @external(erlang, "check_ffi", "socket")
@@ -42,8 +40,6 @@ pub fn database(database: String) -> process.Name(pog.Message) {
 
 pub fn main() -> Nil {
   let pool = connect()
-  stress.run(pool)
-  faults.run(pool)
   let docs = billing.app("billing_docs")
   let assert Ok(doc_store) = installed.store(docs.documents, pool)
   let _ = billing.scenario(doc_store, docs)
@@ -67,21 +63,28 @@ pub fn main() -> Nil {
   links.check(pool)
   io.println("Deferred links and delivery refusals matched on both stores")
   payout.postgres(pool)
+  installed.emptied(pool, "bank")
   io.println(
     "Two contexts recovered a lost acknowledgement without repeating the payout",
   )
-  let app = booking.app("conference")
-  let assert Ok(pg) = installed.store(app.program, pool)
-  let actual = folio_examples.scenario(pg, app, timing.database())
+  let app = booking.app(booking.postgres())
+  let actual =
+    folio_examples.scenario(
+      installed.open(app.program, pool),
+      app,
+      timing.database(),
+      fn(_) { booking.stored(pool) },
+    )
   // Nothing is left, due or future: the cancelled hold's expiry was
   // disarmed, not merely not yet due.
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(actual)
-  let memory = booking.app("conference")
+  let memory = booking.app(booking.memory())
   let reference =
     folio_examples.scenario(
-      runtime.memory(memory.program, Nil),
+      runtime.memory(memory.program, booking.no_rooms()),
       memory,
       timing.memory(),
+      runtime.data,
     )
   // PostgreSQL stamps its own time; the audits match relative to it.
   let assert True =

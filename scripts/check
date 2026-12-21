@@ -68,6 +68,8 @@ gleam run -m replay_restored
   if [[ "$status" -ne 0 ]]; then exit "$status"; fi
   FOLIO_ROLE=verify again worker
   example check
+  example stress
+  example faults
   example deployment
   example migrations
   # Releases: the fence, and changed formats.

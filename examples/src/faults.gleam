@@ -1,18 +1,23 @@
 //// These fixtures alone use raw SQL, against a disposable cluster. The
 //// barrier waits for PostgreSQL to report actual lock waiters.
 
+import adversity_support as support
+import bank
+import bank/sql as bank_sql
 import billing
 import booking
+import check
 import folio/data
 import folio/error
+import folio/port.{type Postgres}
 import folio/runtime
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import installed
-import mapped_bank as bank
 import pog
 import roster
 import timing
@@ -35,9 +40,9 @@ fn blocked(pool: pog.Connection, table: String, n: Int, remaining: Int) -> Nil {
   let waiting =
     scalar(
       pool,
-      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO \""
+      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%INSERT INTO "
         <> table
-        <> "\"%'",
+        <> "%'",
     )
   case waiting >= n {
     True -> Nil
@@ -68,20 +73,38 @@ fn behind(pool: pog.Connection, table: String, work: fn() -> a) -> a {
   value
 }
 
+/// An empty bank.
+fn accounts(
+  pool: process.Name(pog.Message),
+) -> #(bank.Bank(Postgres), runtime.Store(Postgres)) {
+  installed.emptied(pool, "bank")
+  let assert Ok(app) = bank.new(bank.postgres())
+  #(app, runtime.checked(installed.open(app.program, pool)))
+}
+
+/// An empty hotel, whose holds last `hold` milliseconds.
+fn rooms(
+  pool: process.Name(pog.Message),
+  hold: Int,
+) -> #(booking.App(Postgres), runtime.Store(Postgres)) {
+  installed.emptied(pool, "booking")
+  let app = booking.holding(booking.postgres(), hold)
+  #(app, runtime.checked(installed.open(app.program, pool)))
+}
+
 fn empty_range(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = booking.app("racing")
-  let assert Ok(s) = installed.store(app.program, name)
-  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", 1))
+  let #(app, s) = rooms(name, 10)
+  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", True))
   let replies =
-    behind(pool, "racing.holds", fn() {
+    behind(pool, "booking.holds", fn() {
       let replies =
         list.map(["a", "b"], fn(id) {
           start(fn() {
             runtime.submit(s, id, app.booking, booking.Hold("r", id))
           })
         })
-      blocked(pool, "holds", 2, 200)
+      blocked(pool, "booking.holds", 2, 200)
       // Neither turn has committed, so no work exists yet, due or future.
       let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
       replies
@@ -93,8 +116,7 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
     })
   let assert True = list.contains(answers, runtime.Owed)
   let assert True = list.contains(answers, runtime.Refused(booking.Busy))
-  let assert Ok([_]) =
-    runtime.inspect(s, data.all(data.within(app.reservations, "r")))
+  let assert 1 = dict.size(booking.stored(name).holds)
   // The notice is due with the turn, the expiry ten milliseconds later.
   let assert [w, t] = timing.ready(s, 2, 20)
   let assert 10 = runtime.due(t) - runtime.due(w)
@@ -104,7 +126,7 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
     let assert Ok(_) = wait(worker)
     Nil
   })
-  let assert Ok([#(_, 1)]) = runtime.inspect(s, data.all(app.counts))
+  let assert [#(_, 1)] = dict.to_list(booking.stored(name).notices)
   io.println(
     "Two empty-range readers, one winner, one refusal, no precommit effects, 24 duplicate deliveries applied once",
   )
@@ -112,19 +134,18 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
 
 fn pin(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = booking.app("pinned")
-  let assert Ok(s) = installed.store(app.program, name)
-  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", 1))
+  let #(app, s) = rooms(name, 10)
+  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", True))
   let #(hold, close) =
-    behind(pool, "pinned.holds", fn() {
+    behind(pool, "booking.holds", fn() {
       let first =
         start(fn() {
           runtime.submit(s, "hold", app.booking, booking.Hold("r", "a"))
         })
-      blocked(pool, "holds", 1, 200)
+      blocked(pool, "booking.holds", 1, 200)
       let second =
-        start(fn() { runtime.submit(s, "close", app.room, #("r", 0)) })
-      blocked(pool, "rooms", 1, 200)
+        start(fn() { runtime.submit(s, "close", app.room, #("r", False)) })
+      blocked(pool, "booking.rooms", 1, 200)
       #(first, second)
     })
   let assert Ok(#(_, runtime.Owed)) = wait(hold)
@@ -136,18 +157,21 @@ fn pin(name: process.Name(pog.Message)) -> Nil {
 
 fn corrupt(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = bank.bank("damage")
-  let assert Ok(s) = installed.store(app.program, name)
+  let #(app, s) = accounts(name)
   let assert Ok(_) = runtime.submit(s, "known", app.credit, #("a", 10))
-  sql(pool, "UPDATE damage.balances SET value='bad' WHERE item='a'")
-  let assert Error(error.Corrupt("balances")) =
+  let assert Ok(_) = runtime.submit(s, "sent", app.move, #("a", #("c", 4)))
+  sql(pool, "ALTER TABLE bank.accounts ALTER balance DROP NOT NULL")
+  sql(pool, "UPDATE bank.accounts SET balance=NULL WHERE id='a'")
+  let assert Error(error.Corrupt("sql row")) =
     runtime.submit(s, "broken", app.credit, #("a", 1))
   let assert Ok(None) = runtime.audit(s, "broken")
   let assert Ok(#(_, runtime.Accepted(10))) =
     runtime.submit(s, "known", app.credit, #("a", 10))
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(s, "healthy", app.credit, #("b", 1))
-  let assert Ok(runtime.Reproduced) = runtime.replay(s, "known")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "sent")
+  sql(pool, "UPDATE bank.accounts SET balance=6 WHERE id='a'")
+  sql(pool, "ALTER TABLE bank.accounts ALTER balance SET NOT NULL")
   io.println(
     "Bad data stopped its reader. Unrelated keys, receipts and journal replay remained available",
   )
@@ -156,26 +180,25 @@ fn corrupt(name: process.Name(pog.Message)) -> Nil {
 fn deferred(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   // Holds outlast the check, so only the notice ever becomes due.
-  let app = booking.holding("interrupted", 60_000)
-  let assert Ok(s) = installed.store(app.program, name)
-  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", 1))
-  sql(pool, "CREATE SEQUENCE interrupted.tries")
+  let #(app, s) = rooms(name, 60_000)
+  let assert Ok(_) = runtime.submit(s, "open", app.room, #("r", True))
+  sql(pool, "CREATE SCHEMA faulty")
+  sql(pool, "CREATE SEQUENCE faulty.tries")
   sql(
     pool,
-    "CREATE FUNCTION interrupted.fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('interrupted.tries'); RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END $$",
+    "CREATE FUNCTION faulty.fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('faulty.tries'); RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END $$",
   )
   let trigger =
-    "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON interrupted.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION interrupted.fail()"
+    "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON booking.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION faulty.fail()"
   sql(pool, trigger)
   let assert Error(error.Busy) =
     runtime.submit(s, "go", app.booking, booking.Hold("r", "b"))
-  let assert 5 = scalar(pool, "SELECT last_value FROM interrupted.tries")
-  let assert Ok([]) =
-    runtime.inspect(s, data.all(data.within(app.reservations, "r")))
+  let assert 5 = scalar(pool, "SELECT last_value FROM faulty.tries")
+  let assert True = dict.is_empty(booking.stored(name).holds)
   // Neither the notice nor the expiry a minute out survived a failed commit.
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
   let assert Ok(None) = runtime.audit(s, "go")
-  sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
+  sql(pool, "DROP TRIGGER abort ON booking.folio_journal")
   let assert Ok(#(_, runtime.Owed)) =
     runtime.submit(s, "go", app.booking, booking.Hold("r", "b"))
   let assert Ok([work]) = runtime.ready(s, 10)
@@ -186,8 +209,8 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   let assert Ok([same]) = runtime.ready(s, 10)
   let assert True = same == work
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
-  let assert Ok([]) = runtime.inspect(s, data.all(app.counts))
-  sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
+  let assert True = dict.is_empty(booking.stored(name).notices)
+  sql(pool, "DROP TRIGGER abort ON booking.folio_journal")
   let assert Ok(_) = runtime.deliver(s, work)
   let assert Ok(runtime.Backlog(pending: 1, due: 0, ..)) = runtime.backlog(s)
   io.println(
@@ -197,26 +220,26 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
 
 fn collision(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = bank.bank("collision")
-  let assert Ok(s) = installed.store(app.program, name)
+  let #(app, s) = accounts(name)
   let replies =
-    behind(pool, "collision.balances", fn() {
+    behind(pool, "bank.accounts", fn() {
       let jobs =
         list.map(["a", "b"], fn(id) {
           start(fn() { runtime.submit(s, "same", app.credit, #(id, 100)) })
         })
-      blocked(pool, "balances", 2, 200)
+      blocked(pool, "bank.accounts", 2, 200)
       jobs
     })
   let results = list.map(replies, wait)
   let assert True = list.contains(results, Error(error.ReusedId))
-  let assert Ok([#(_, 100)]) = runtime.inspect(s, data.all(app.balances))
+  let assert [#(_, 100)] = dict.to_list(bank.stored(name).balances)
   io.println(
     "Concurrent reuse of an ID with different payloads committed only one credit",
   )
 }
 
-pub fn run(pool: process.Name(pog.Message)) -> Nil {
+pub fn main() -> Nil {
+  let pool = check.connect()
   mapped_race(pool)
   lock_order(pool)
   killed(pool)
@@ -240,7 +263,7 @@ fn write_skew(name: process.Name(pog.Message)) -> Nil {
         list.map(["a", "b"], fn(id) {
           start(fn() { runtime.submit(s, id, app.change, #(id, 0)) })
         })
-      blocked(pool, "roster", 2, 200)
+      blocked(pool, "\"roster\"", 2, 200)
       jobs
     })
   let results =
@@ -257,44 +280,45 @@ fn write_skew(name: process.Name(pog.Message)) -> Nil {
 
 fn poison(name: process.Name(pog.Message)) -> Nil {
   // Holds outlast the check, so only the notices ever become due.
-  let app = booking.holding("poison", 60_000)
+  let #(app, s) = rooms(name, 60_000)
   let pool = pog.named_connection(name)
-  let assert Ok(s) = installed.store(app.program, name)
-  let assert Ok(_) = runtime.submit(s, "a", app.room, #("room_a", 1))
-  let assert Ok(_) = runtime.submit(s, "b", app.room, #("room_b", 1))
+  let assert Ok(_) = runtime.submit(s, "a", app.room, #("room_a", True))
+  let assert Ok(_) = runtime.submit(s, "b", app.room, #("room_b", True))
   let assert Ok(_) =
     runtime.submit(s, "first", app.booking, booking.Hold("room_a", "sick"))
   let assert Ok(_) =
     runtime.submit(s, "next", app.booking, booking.Hold("room_b", "healthy"))
-  sql(pool, "INSERT INTO poison.notices VALUES ('','sick','bad')")
+  sql(pool, "ALTER TABLE booking.notices ALTER sent DROP NOT NULL")
+  sql(pool, "INSERT INTO booking.notices (guest, sent) VALUES ('sick', NULL)")
   // Deliver the due items in order: the poisoned one fails, the next
   // still goes through.
   let assert Ok([sick, ticket]) = runtime.ready(s, 2)
-  let assert Error(error.Corrupt("notices")) = runtime.deliver(s, sick)
+  let assert Error(error.Corrupt("sql row")) = runtime.deliver(s, sick)
   let assert Ok(#(_, _)) = runtime.deliver(s, ticket)
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
   let assert Ok([_]) = runtime.ready(s, 2)
-  sql(pool, "UPDATE poison.notices SET value='0' WHERE item='sick'")
+  sql(pool, "UPDATE booking.notices SET sent=0 WHERE guest='sick'")
+  sql(pool, "ALTER TABLE booking.notices ALTER sent SET NOT NULL")
   let assert Ok([sick]) = runtime.ready(s, 2)
   let assert Ok(#(_, _)) = runtime.deliver(s, sick)
-  let assert Ok([#("healthy", 1), #("sick", 1)]) =
-    runtime.inspect(s, data.all(app.counts))
+  let assert True =
+    booking.stored(name).notices
+    == dict.from_list([#("healthy", 1), #("sick", 1)])
   io.println(
     "Delivery advanced past a poisoned item and recovered it after repair",
   )
 }
 
 fn killed(name: process.Name(pog.Message)) -> Nil {
-  let app = bank.bank("killed")
+  let #(app, s) = accounts(name)
   let pool = pog.named_connection(name)
-  let assert Ok(s) = installed.store(app.program, name)
   let reply =
-    behind(pool, "killed.balances", fn() {
+    behind(pool, "bank.accounts", fn() {
       let pid =
         process.spawn_unlinked(fn() {
           runtime.submit(s, "original", app.credit, #("a", 5))
         })
-      blocked(pool, "balances", 1, 200)
+      blocked(pool, "bank.accounts", 1, 200)
       let waiting =
         start(fn() { runtime.submit(s, "second", app.credit, #("a", 10)) })
       process.send_abnormal_exit(pid, "interrupted during write")
@@ -321,17 +345,16 @@ fn disconnect_one(pool: pog.Connection, pid: Int) -> Nil {
 
 pub fn disconnect(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = bank.bank("network")
-  let assert Ok(s) = installed.store(app.program, name)
+  let #(app, s) = accounts(name)
   let result =
-    behind(pool, "network.balances", fn() {
+    behind(pool, "bank.accounts", fn() {
       let job =
         start(fn() { runtime.submit(s, "network", app.credit, #("a", 10)) })
-      blocked(pool, "balances", 1, 200)
+      blocked(pool, "bank.accounts", 1, 200)
       let pid =
         scalar(
           pool,
-          "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO \"balances\"%'",
+          "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%INSERT INTO bank.accounts %'",
         )
       disconnect_one(pool, pid)
       job
@@ -344,12 +367,18 @@ pub fn disconnect(name: process.Name(pog.Message)) -> Nil {
   }
   let assert Ok(#(_, runtime.Accepted(10))) =
     runtime.submit(s, "network", app.credit, #("a", 10))
-  let assert Ok([#("a", 10)]) = runtime.inspect(s, data.all(app.balances))
   list.each(list.repeat(Nil, 40), fn(_) {
-    let assert Ok([#("a", 10)]) = runtime.inspect(s, data.all(app.balances))
+    let assert Ok(Some(_)) = runtime.audit(s, "network")
     Nil
   })
+  let assert [bank_sql.AccountsRow("a", 10)] = accounts_eventually(pool)
   io.println("Terminating the waiting database session allowed safe redelivery")
+}
+
+/// The bank's own query, tried again: unlike a call to Folio, it fails when
+/// it meets a connection that the server has closed.
+fn accounts_eventually(pool: pog.Connection) -> List(bank_sql.AccountsRow) {
+  support.rows_eventually(fn() { bank_sql.accounts(pool) }, 5000)
 }
 
 fn committing(pool: pog.Connection, left: Int) -> Nil {
@@ -372,24 +401,25 @@ pub fn cut_commit(
   name: process.Name(pog.Message),
   admin: pog.Connection,
 ) -> Nil {
-  let app = bank.bank("cut_commit")
-  let assert Ok(store) = installed.store(app.program, name)
+  let #(app, store) = accounts(name)
+  sql(admin, "CREATE SCHEMA cut_commit")
   sql(
     admin,
     "CREATE FUNCTION cut_commit.pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$",
   )
   sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER pause AFTER INSERT ON cut_commit.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cut_commit.pause()",
+    "CREATE CONSTRAINT TRIGGER pause AFTER INSERT ON bank.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cut_commit.pause()",
   )
   let job =
     start(fn() { runtime.submit(store, "original", app.credit, #("x", 3)) })
   committing(admin, 200)
   let assert Error(error.Uncertain) = wait(job)
-  sql(admin, "DROP TRIGGER pause ON cut_commit.folio_journal")
+  sql(admin, "DROP TRIGGER pause ON bank.folio_journal")
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(store, "original", app.credit, #("x", 3))
-  let assert Ok([#("x", 3)]) = runtime.inspect(store, data.all(app.balances))
+  let assert [bank_sql.AccountsRow("x", 3)] =
+    accounts_eventually(pog.named_connection(name))
   io.println(
     "Disconnect during COMMIT returned Uncertain. The same ID settled once",
   )
@@ -397,27 +427,23 @@ pub fn cut_commit(
 
 fn lock_order(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = bank.bank("ordered")
-  let assert Ok(s) = installed.store(app.program, name)
+  let #(app, s) = accounts(name)
   let assert Ok(_) = runtime.submit(s, "a", app.credit, #("a", 10))
   let assert Ok(_) = runtime.submit(s, "b", app.credit, #("b", 10))
-  // The command proposes b then a. Hold a and prove it waits there
+  // The command names b then a. Hold a and prove the port waits there
   // before taking b, without assuming a particular execution time.
   let assert Ok(job) =
     pog.transaction(pool, fn(conn) {
-      sql(conn, "SELECT item FROM ordered.balances WHERE item='a' FOR UPDATE")
+      sql(conn, "SELECT FROM bank.accounts WHERE id='a' FOR UPDATE")
       let job =
         start(fn() { runtime.submit(s, "reverse", app.move, #("b", #("a", 5))) })
-      blocked(pool, "balances", 1, 200)
-      sql(
-        conn,
-        "SELECT item FROM ordered.balances WHERE item='b' FOR UPDATE NOWAIT",
-      )
+      blocked(pool, "bank.accounts", 1, 200)
+      sql(conn, "SELECT FROM bank.accounts WHERE id='b' FOR UPDATE NOWAIT")
       Ok(job)
     })
   let assert Ok(#(_, runtime.Accepted(5))) = wait(job)
-  let assert Ok([#("a", 15), #("b", 5)]) =
-    runtime.inspect(s, data.all(app.balances))
+  let assert True =
+    bank.stored(name).balances == dict.from_list([#("a", 15), #("b", 5)])
   io.println(
     "A reverse transfer waited for the first canonical row before touching the second",
   )

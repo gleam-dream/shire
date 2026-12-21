@@ -1,16 +1,19 @@
 //// Sender and receiver have independent transaction boundaries. The
 //// receiver commits even when the sender loses the acknowledgement.
 
+import bank
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port
 import folio/runtime
-import folio/storage
 import folio/workflow
+import gleam/dict
 import gleam/io
-import mapped_bank as bank
+import gleam/result
+import handoff/sql
+import installed
 
 /// The receiver decides what the bank's own fault means for the sender: a
 /// busy or unsure bank is retried later; anything else, including a bank
@@ -24,10 +27,9 @@ fn declined(fault: error.Fault) -> error.Declined {
 
 pub fn main() {
   let pool = check.connect()
-  let bank = bank.bank("credits")
-  let assert Ok(_) = runtime.migrate(bank.program, pool)
-  let assert Ok(dest) = runtime.open(bank.program, pool)
-  let ctx = context.rooted("award_source", codec.text)
+  let assert Ok(receiver) = bank.new(bank.postgres())
+  let dest = installed.open(receiver.program, pool)
+  let ctx = context.rooted("award_source", codec.text) |> context.revision(1)
   let #(ctx, credit) =
     workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
   let #(ctx, grant) =
@@ -39,11 +41,16 @@ pub fn main() {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, given) = storage.table(ctx, "given", codec.text, codec.boolean)
   let m =
     workflow.define(
       grant,
-      storage.value(given, fn(s) { s }, False),
+      port.postgres(
+        load: fn(db, recipient) {
+          use row <- result.map(port.one(sql.given(db, recipient)))
+          #(row.given, Nil)
+        },
+        save: fn(db, s) { port.wrote(sql.give(db, s.command), rows: 1) },
+      ),
       decide: fn(given, _, id, _) {
         case given {
           True -> workflow.Refuse(Nil)
@@ -57,8 +64,7 @@ pub fn main() {
     ctx
     |> context.workflow(m)
     |> context.build
-  let assert Ok(_) = runtime.migrate(p, pool)
-  let assert Ok(db) = runtime.open(p, pool)
+  let db = runtime.checked(installed.open(p, pool))
   let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "a", grant, "user")
   let assert Ok([w]) = runtime.ready(db, 5)
   let assert Error(error.Unbound("pay")) = runtime.deliver(db, w)
@@ -67,7 +73,7 @@ pub fn main() {
   // to be called again.
   let assert Ok(first) =
     runtime.connect(db, credit, fn(id, cmd, _) {
-      case runtime.submit(dest, id, bank.credit, cmd) {
+      case runtime.submit(dest, id, receiver.credit, cmd) {
         Ok(_) -> Error(error.RetryLater("acknowledgement lost"))
         Error(fault) -> Error(declined(fault))
       }
@@ -75,11 +81,11 @@ pub fn main() {
   let assert Error(error.Unacknowledged(error.RetryLater("acknowledgement lost"))) =
     runtime.deliver(first, w)
   let assert Ok(#(_, runtime.Accepted(11))) =
-    runtime.submit(dest, "other", bank.credit, #("user", 1))
-  let assert Ok(reopened) = runtime.open(p, pool)
+    runtime.submit(dest, "other", receiver.credit, #("user", 1))
+  let reopened = installed.open(p, pool)
   let assert Ok(next) =
     runtime.connect(reopened, credit, fn(id, cmd, _) {
-      case runtime.submit(dest, id, bank.credit, cmd) {
+      case runtime.submit(dest, id, receiver.credit, cmd) {
         Ok(#(_, runtime.Accepted(10))) -> Ok(Nil)
         Ok(_) -> Error(error.Rejected("unexpected credit outcome"))
         Error(fault) -> Error(declined(fault))
@@ -90,8 +96,7 @@ pub fn main() {
   let assert Ok(_) = runtime.deliver(next, again)
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(next, again)
   let assert Ok([]) = runtime.ready(next, 1)
-  let assert Ok([#("user", 11)]) =
-    runtime.inspect(dest, data.all(bank.balances))
+  let assert [#("user", 11)] = dict.to_list(bank.stored(pool).balances)
   io.println(
     "Typed handoff recovered the receiver receipt without repeating the credit",
   )

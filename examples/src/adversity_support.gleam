@@ -174,9 +174,9 @@ pub fn pairs_eventually(
     use b <- decode.field(1, decode.string)
     decode.success(#(a, b))
   }
-  eventually(
+  rows_eventually(
     fn() { pog.query(statement) |> pog.returning(row) |> pog.execute(pool) },
-    millis() + timeout_ms,
+    timeout_ms,
   )
 }
 
@@ -186,15 +186,23 @@ pub fn scalar_eventually(
   timeout_ms: Int,
 ) -> Int {
   let assert [n] =
-    eventually(
+    rows_eventually(
       fn() {
         pog.query(statement)
         |> pog.returning(decode.at([0], decode.int))
         |> pog.execute(pool)
       },
-      millis() + timeout_ms,
+      timeout_ms,
     )
   n
+}
+
+/// The rows of a query, tried again for up to `timeout_ms`.
+pub fn rows_eventually(
+  run: fn() -> Result(pog.Returned(a), pog.QueryError),
+  timeout_ms: Int,
+) -> List(a) {
+  eventually(run, millis() + timeout_ms)
 }
 
 // pog raises on some of the errors a dying connection gives. Folio takes such
@@ -254,9 +262,9 @@ pub fn sql_eventually(
   timeout_ms: Int,
 ) {
   let _ =
-    eventually(
+    rows_eventually(
       fn() { pog.query(statement) |> pog.execute(pool) },
-      millis() + timeout_ms,
+      timeout_ms,
     )
   Nil
 }

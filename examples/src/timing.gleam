@@ -27,7 +27,7 @@ pub type Clock(m) {
   )
 }
 
-pub fn memory() -> Clock(port.Memory(Nil)) {
+pub fn memory() -> Clock(port.Memory(db)) {
   Clock(set: at, ready: fn(store, _, limit) {
     let assert Ok(tickets) = runtime.ready(store, limit)
     tickets
@@ -40,9 +40,9 @@ pub fn database() -> Clock(port.Postgres) {
 
 /// Move a memory store's clock forward.
 pub fn at(
-  store: runtime.Store(port.Memory(Nil)),
+  store: runtime.Store(port.Memory(db)),
   now: Int,
-) -> runtime.Store(port.Memory(Nil)) {
+) -> runtime.Store(port.Memory(db)) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }

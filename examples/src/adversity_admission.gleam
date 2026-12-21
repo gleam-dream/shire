@@ -7,17 +7,17 @@
 //// once when redelivered with its original ID.
 
 import adversity_support as s
+import bank
 import check
-import folio/data
 import folio/error
 import folio/runtime
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 
 @external(erlang, "adversity_ffi", "kill_admission")
@@ -47,8 +47,8 @@ fn killer(kills: Int, done: process.Subject(Int), count: Int) -> Nil {
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let app = bank.bank("adv_admission")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok(app) = bank.new(bank.postgres())
+  let store = runtime.checked(installed.open(app.program, pool))
   let key = fn(w: Int) {
     case w % 2 {
       0 -> "hot"
@@ -94,10 +94,7 @@ pub fn main() -> Nil {
   })
   // Every acknowledged answer is what the journal recorded.
   let recorded =
-    s.pairs(
-      admin,
-      "SELECT substr(id,7),detail FROM adv_admission.folio_journal",
-    )
+    s.pairs(admin, "SELECT substr(id,7),detail FROM bank.folio_journal")
   list.each(first, fn(pair) {
     case pair.1 {
       Ok(#(_, runtime.Accepted(n))) ->
@@ -139,8 +136,7 @@ pub fn main() -> Nil {
     )
   s.check(admission_alive(), "the manager restarted on demand")
   // Exactly once: per key the answers are the serial balances 1..n.
-  let assert Ok(balances) = runtime.inspect(store, data.all(app.balances))
-  list.each(balances, fn(row) {
+  list.each(dict.to_list(bank.stored(pool).balances), fn(row) {
     let answers =
       list.filter_map(settled, fn(p) {
         case p.0 == row.0 {
@@ -155,7 +151,7 @@ pub fn main() -> Nil {
     )
   })
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_admission.folio_journal")
+    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal")
       == workers * per_worker,
     "one receipt per request",
   )

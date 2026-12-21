@@ -11,8 +11,9 @@
 ////   poller resumes and delivers every deadline exactly once.
 
 import adversity_support as s
+import bank
+import bank/sql as bank_sql
 import check
-import folio/data
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime
@@ -24,7 +25,6 @@ import gleam/io
 import gleam/list
 import gleam/string
 import installed
-import mapped_bank as bank
 import pog
 import reminders
 
@@ -191,8 +191,8 @@ pub fn main() -> Nil {
   let restarted = socket <> "/restart.done"
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let ledger = bank.bank("adv_restart")
-  let assert Ok(money) = installed.store(ledger.program, pool)
+  let assert Ok(ledger) = bank.new(bank.postgres())
+  let money = installed.open(ledger.program, pool)
   let assert Ok(reviews) = reminders.new(reminders.postgres())
   let timers = installed.open(reviews.program, pool) |> runtime.checked
   let apps = Apps(ledger, money, reviews.start, timers)
@@ -205,7 +205,7 @@ pub fn main() -> Nil {
   )
   s.sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON adv_restart.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION adv_restart_hooks.slow()",
+    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON bank.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION adv_restart_hooks.slow()",
   )
   list.each(s.range(0, ring - 1), fn(r) {
     let key = "r" <> int.to_string(r)
@@ -250,10 +250,10 @@ pub fn main() -> Nil {
   // The slow commit only serves to catch COMMITs in flight at the crash.
   s.sql_eventually(
     admin,
-    "DROP TRIGGER IF EXISTS slow ON adv_restart.folio_journal",
+    "DROP TRIGGER IF EXISTS slow ON bank.folio_journal",
     15_000,
   )
-  let before = journal(admin, "adv_restart")
+  let before = journal(admin, "bank")
   let timer_before = journal(admin, "reminders")
   let recorded = fn(r: Record) {
     case r.kind {
@@ -320,12 +320,9 @@ pub fn main() -> Nil {
     |> list.flatten
   let redelivered = s.millis()
   // Credits: per key the answers are exactly the serial balances.
-  let assert Ok(balances) =
-    s.settle_for(
-      fn() { runtime.inspect(money, data.all(ledger.balances)) },
-      15_000,
-      s.Outage,
-    )
+  let balances =
+    s.rows_eventually(fn() { bank_sql.accounts(admin) }, 15_000)
+    |> list.map(fn(row) { #(row.id, row.balance) })
   list.each(balances, fn(row) {
     case string.starts_with(row.0, "r") {
       True -> Nil
@@ -389,7 +386,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar_eventually(
       admin,
-      "SELECT count(*) FROM adv_restart.folio_journal",
+      "SELECT count(*) FROM bank.folio_journal",
       15_000,
     )
       == ring

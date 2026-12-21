@@ -1,9 +1,9 @@
 import bank
 import booking
-import folio/data
 import folio/error
 import folio/port
 import folio/runtime
+import gleam/dict
 import gleam/io
 import gleam/option.{None, Some}
 import payout
@@ -21,25 +21,36 @@ pub fn main() -> Nil {
       runtime.data,
     )
   io.println("Transfer and alias conformance passed in memory")
-  let app = booking.app("rooms")
-  let _ = scenario(runtime.memory(app.program, Nil), app, timing.memory())
+  let app = booking.app(booking.memory())
+  let _ =
+    scenario(
+      runtime.memory(app.program, booking.no_rooms()),
+      app,
+      timing.memory(),
+      runtime.data,
+    )
   too_early(app)
   io.println("Booking conformance passed in memory")
 }
 
 /// The booking on any store. `clock` reaches each logical time: memory
 /// moves its clock, PostgreSQL waits for its own clock to pass the deadline.
+/// `hotel` reads what the store's backend holds. The store is checked: each
+/// save must load again as the evolved state.
 pub fn scenario(
   start: runtime.Store(mode),
   app: booking.App(mode),
   clock: timing.Clock(mode),
+  hotel: fn(runtime.Store(mode)) -> booking.Hotel,
 ) -> runtime.Store(mode) {
+  let start = runtime.checked(start)
   let reserve = booking.Hold("blue", "a")
-  let assert Error(error.MissingRow("rooms")) =
-    runtime.submit(start, "first", app.booking, reserve)
+  let assert Ok(#(start, runtime.Refused(booking.Unknown))) =
+    runtime.submit(start, "early", app.booking, reserve)
+  let assert True = hotel(start) == booking.no_rooms()
   let start = clock.set(start, 1)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(start, "enable", app.room, #("blue", 1))
+    runtime.submit(start, "enable", app.room, #("blue", True))
   let s = clock.set(s, 2)
   let assert Ok(#(s, runtime.Owed)) =
     runtime.submit(s, "first", app.booking, reserve)
@@ -72,8 +83,13 @@ pub fn scenario(
   // disarmed it. PostgreSQL checks its total backlog after the scenario.
   let s = clock.set(s, 110)
   let assert Ok([]) = runtime.ready(s, 10)
-  let assert Ok([#("a", 1), #("b", 1)]) =
-    runtime.inspect(s, data.all(app.counts))
+  let assert True =
+    hotel(s)
+    == booking.Hotel(
+      rooms: dict.from_list([#("blue", True)]),
+      holds: dict.new(),
+      notices: dict.from_list([#("a", 1), #("b", 1)]),
+    )
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "first")
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "other")
   let assert Ok(Some(_)) = runtime.audit(s, "cancel")
@@ -83,9 +99,10 @@ pub fn scenario(
 
 /// Delivering before the due time is refused. Only memory can hold a
 /// ticket before its due time: take it from a later snapshot.
-pub fn too_early(app: booking.App(port.Memory(Nil))) -> Nil {
-  let s = timing.at(runtime.memory(app.program, Nil), 1)
-  let assert Ok(#(s, _)) = runtime.submit(s, "enable", app.room, #("blue", 1))
+pub fn too_early(app: booking.App(port.Memory(booking.Hotel))) -> Nil {
+  let s = timing.at(runtime.memory(app.program, booking.no_rooms()), 1)
+  let assert Ok(#(s, _)) =
+    runtime.submit(s, "enable", app.room, #("blue", True))
   let s = timing.at(s, 2)
   let assert Ok(#(s, runtime.Owed)) =
     runtime.submit(s, "first", app.booking, booking.Hold("blue", "a"))

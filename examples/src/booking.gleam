@@ -1,12 +1,17 @@
 //// A room can have one live hold. The guest owns the deadline, while
 //// availability depends on every guest in the room.
 
+import booking/sql
 import folio/codec
 import folio/context
-import folio/data
-import folio/storage
-import folio/workflow
+import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/workflow.{type Address}
+import gleam/dict.{type Dict}
+import gleam/erlang/process
+import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
+import pog
 
 pub type Request {
   Hold(room: String, guest: String)
@@ -14,26 +19,48 @@ pub type Request {
 }
 
 pub type Refusal {
+  Unknown
   Closed
   Busy
   Absent
 }
 
-pub type App(mode) {
-  App(
-    program: context.Definition(mode),
-    room: workflow.Address(#(String, Int), Nil, Nil),
-    booking: workflow.Address(Request, Nil, Refusal),
-    notice: workflow.Address(String, Int, Nil),
-    counts: storage.Table(storage.Whole(storage.Keyed), String, Int),
-    reservations: storage.Groups(String, String, Int),
-  )
+/// The fact: what a hold must know about its room. A release reads none.
+pub type Room {
+  Unread
+  Missing
+  Shut
+  Vacant
+  /// Held by any guest, this one included.
+  Held
 }
 
-type Change {
+pub type Change {
   New(Request)
   Renew(Request)
   Vacate
+}
+
+/// One port per workflow, all for one backend. A port's type reads: backend,
+/// command, state, facts, change.
+pub type Ports(mode) {
+  Ports(
+    /// The state is whether the room is open.
+    room: Port(mode, #(String, Bool), Bool, Nil, Bool),
+    /// The state is whether the guest holds the room.
+    booking: Port(mode, Request, Bool, Room, Change),
+    /// The state counts what the guest was sent.
+    notice: Port(mode, String, Int, Nil, Int),
+  )
+}
+
+pub type App(mode) {
+  App(
+    program: context.Definition(mode),
+    room: Address(#(String, Bool), Nil, Nil),
+    booking: Address(Request, Nil, Refusal),
+    notice: Address(String, Int, Nil),
+  )
 }
 
 fn request() -> codec.Codec(Request) {
@@ -64,6 +91,7 @@ fn refusal() -> codec.Codec(Refusal) {
     format: "refusal-v1",
     encode: fn(r) {
       case r {
+        Unknown -> "unknown"
         Closed -> "closed"
         Busy -> "busy"
         Absent -> "absent"
@@ -71,6 +99,7 @@ fn refusal() -> codec.Codec(Refusal) {
     },
     decode: fn(s) {
       case s {
+        "unknown" -> Ok(Unknown)
         "closed" -> Ok(Closed)
         "busy" -> Ok(Busy)
         "absent" -> Ok(Absent)
@@ -81,24 +110,20 @@ fn refusal() -> codec.Codec(Refusal) {
 }
 
 /// Holds expire ten ticks after the turn that places or renews them.
-pub fn app(name: String) -> App(mode) {
-  holding(name, 10)
+pub fn app(ports: Ports(mode)) -> App(mode) {
+  holding(ports, 10)
 }
 
 /// Holds expire `hold` ticks after the turn: milliseconds on PostgreSQL,
 /// where the database stamps each turn.
-pub fn holding(name: String, hold: Int) -> App(mode) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, rooms) = storage.table(ctx, "rooms", codec.text, codec.integer)
-  let #(ctx, reservations) =
-    storage.groups(ctx, "holds", codec.text, codec.text, codec.integer)
-  let #(ctx, counts) = storage.table(ctx, "notices", codec.text, codec.integer)
+pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
+  let ctx = context.rooted("booking", codec.text) |> context.revision(1)
   let #(ctx, room) =
     workflow.at(
       ctx,
       "door",
-      key: fn(c: #(String, Int)) { c.0 },
-      command: codec.pair(codec.text, codec.integer),
+      key: fn(c: #(String, Bool)) { c.0 },
+      command: codec.pair(codec.text, codec.boolean),
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -125,15 +150,15 @@ pub fn holding(name: String, hold: Int) -> App(mode) {
   let configure =
     workflow.define(
       room,
-      storage.value(rooms, fn(c: #(String, Int)) { c.0 }, 0),
-      decide: fn(_, _, c: #(String, Int), _) { workflow.Accept(Nil, c.1) },
-      evolve: fn(_, status) { status },
+      ports.room,
+      decide: fn(_, _, c: #(String, Bool), _) { workflow.Accept(Nil, c.1) },
+      evolve: fn(_, open) { open },
       react: fn(_, _, _) { [] },
     )
   let notify =
     workflow.define(
       notice,
-      storage.value(counts, fn(g) { g }, 0),
+      ports.notice |> port.recorded(state: codec.integer, facts: codec.unit),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
       react: fn(_, _, _) { [] },
@@ -141,29 +166,7 @@ pub fn holding(name: String, hold: Int) -> App(mode) {
   let handle =
     workflow.define(
       booking,
-      storage.rows(
-        load: fn(c: Request) {
-          let group = data.within(reservations, c.room)
-          use cell <- data.read(data.get(group, c.guest))
-          case c {
-            Release(..) -> data.yield(#(cell, False, False))
-            Hold(..) -> {
-              use door <- data.read(data.protect(rooms, c.room))
-              use active <- data.read(data.count(group))
-              data.yield(#(cell, data.value(door) == Some(1), active > 0))
-            }
-          }
-        },
-        project: fn(bundle) {
-          #(data.value(bundle.0) != None, #(bundle.1, bundle.2))
-        },
-        save: fn(bundle, live, _) {
-          case live {
-            True -> [data.put(bundle.0, 1)]
-            False -> [data.remove(bundle.0)]
-          }
-        },
-      ),
+      ports.booking |> port.recorded(state: codec.boolean, facts: facts()),
       decide: decide,
       evolve: fn(_, change) { change != Vacate },
       react: fn(_, change, now) {
@@ -183,11 +186,11 @@ pub fn holding(name: String, hold: Int) -> App(mode) {
     |> context.workflow(notify)
     |> context.workflow(configure)
     |> context.build
-  App(program, room, booking, notice, counts, reservations)
+  App(program, room, booking, notice)
 }
 
 fn expiry(
-  ep: workflow.Address(Request, Nil, Refusal),
+  ep: Address(Request, Nil, Refusal),
   request: Request,
   due: Int,
 ) -> workflow.Effect {
@@ -201,16 +204,159 @@ fn expiry(
 
 fn decide(
   mine: Bool,
-  facts: #(Bool, Bool),
+  room: Room,
   cmd: Request,
   _now: Int,
 ) -> workflow.Decision(Nil, Change, Refusal) {
-  case cmd, mine, facts {
+  case cmd, mine, room {
     Release(..), True, _ -> workflow.Accept(Nil, Vacate)
     Release(..), False, _ -> workflow.Refuse(Absent)
-    Hold(..), _, #(False, _) -> workflow.Refuse(Closed)
+    Hold(..), _, Missing | Hold(..), _, Unread -> workflow.Refuse(Unknown)
+    Hold(..), _, Shut -> workflow.Refuse(Closed)
     Hold(..), True, _ -> workflow.Owe(Renew(cmd))
-    Hold(..), False, #(_, True) -> workflow.Refuse(Busy)
-    Hold(..), False, _ -> workflow.Owe(New(cmd))
+    Hold(..), False, Held -> workflow.Refuse(Busy)
+    Hold(..), False, Vacant -> workflow.Owe(New(cmd))
   }
+}
+
+fn facts() -> codec.Codec(Room) {
+  codec.enum([
+    #("unread", Unread),
+    #("missing", Missing),
+    #("shut", Shut),
+    #("vacant", Vacant),
+    #("held", Held),
+  ])
+}
+
+// --- memory ----------------------------------------------------------------
+
+pub type Hotel {
+  Hotel(
+    /// Whether each room is open.
+    rooms: Dict(String, Bool),
+    /// The guest who holds each room.
+    holds: Dict(String, String),
+    /// How many notices each guest was sent.
+    notices: Dict(String, Int),
+  )
+}
+
+pub fn no_rooms() -> Hotel {
+  Hotel(rooms: dict.new(), holds: dict.new(), notices: dict.new())
+}
+
+pub fn memory() -> Ports(Memory(Hotel)) {
+  Ports(
+    room: port.memory(
+      load: fn(db: Hotel, c: #(String, Bool)) {
+        #(dict.get(db.rooms, c.0) |> result.unwrap(False), Nil)
+      },
+      save: fn(db, s) {
+        Hotel(..db, rooms: dict.insert(db.rooms, s.command.0, s.after))
+      },
+    ),
+    booking: port.memory(
+      load: fn(db: Hotel, c: Request) {
+        let holder = dict.get(db.holds, c.room)
+        let room = case c, dict.get(db.rooms, c.room), holder {
+          Release(..), _, _ -> Unread
+          Hold(..), Error(Nil), _ -> Missing
+          Hold(..), Ok(False), _ -> Shut
+          Hold(..), Ok(True), Error(Nil) -> Vacant
+          Hold(..), Ok(True), Ok(_) -> Held
+        }
+        #(holder == Ok(c.guest), room)
+      },
+      save: fn(db, s) {
+        let holds = case s.after {
+          True -> dict.insert(db.holds, s.command.room, s.command.guest)
+          False -> dict.delete(db.holds, s.command.room)
+        }
+        Hotel(..db, holds:)
+      },
+    ),
+    notice: port.memory(
+      load: fn(db: Hotel, guest) {
+        #(dict.get(db.notices, guest) |> result.unwrap(0), Nil)
+      },
+      save: fn(db, s) {
+        Hotel(..db, notices: dict.insert(db.notices, s.command, s.after))
+      },
+    ),
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+pub fn postgres() -> Ports(Postgres) {
+  Ports(
+    room: port.postgres(
+      load: fn(db, c: #(String, Bool)) {
+        use row <- result.map(port.optional(sql.room(db, c.0)))
+        #(row == Some(sql.RoomRow(open: True)), Nil)
+      },
+      save: fn(db, s) {
+        port.wrote(sql.put_room(db, s.command.0, s.after), rows: 1)
+      },
+    ),
+    booking: port.postgres(
+      load: fn(db, c: Request) {
+        use holder <- result.try(port.optional(sql.holder(db, c.room)))
+        use room <- result.map(case c {
+          Release(..) -> Ok(Unread)
+          Hold(..) -> vacancy(db, c.room, holder != None)
+        })
+        #(holder == Some(sql.HolderRow(c.guest)), room)
+      },
+      save: fn(db, s) {
+        let #(room, guest) = #(s.command.room, s.command.guest)
+        case s.before, s.after {
+          False, True -> port.wrote(sql.hold(db, room, guest), rows: 1)
+          True, False -> port.wrote(sql.release(db, room, guest), rows: 1)
+          True, True | False, False -> Ok(Nil)
+        }
+      },
+    ),
+    notice: port.postgres(
+      load: fn(db, guest) {
+        use row <- result.map(port.optional(sql.sent(db, guest)))
+        #(option.map(row, fn(r) { r.sent }) |> option.unwrap(0), Nil)
+      },
+      save: fn(db, s) {
+        use sent <- result.try(port.bigint(s.after))
+        port.wrote(sql.put_sent(db, s.command, sent), rows: 1)
+      },
+    ),
+  )
+}
+
+/// The room, which stays as it was read until the turn commits.
+fn vacancy(
+  db: pog.Connection,
+  room: String,
+  held: Bool,
+) -> Result(Room, Failure) {
+  use row <- result.map(port.optional(sql.pinned_room(db, room)))
+  case row, held {
+    None, _ -> Missing
+    Some(sql.PinnedRoomRow(open: False)), _ -> Shut
+    Some(sql.PinnedRoomRow(open: True)), False -> Vacant
+    Some(sql.PinnedRoomRow(open: True)), True -> Held
+  }
+}
+
+/// Everything the tables hold, outside any turn.
+pub fn stored(pool: process.Name(pog.Message)) -> Hotel {
+  let db = pog.named_connection(pool)
+  let assert Ok(rooms) = sql.rooms(db)
+  let assert Ok(holds) = sql.holds(db)
+  let assert Ok(notices) = sql.notices(db)
+  Hotel(
+    rooms: dict.from_list(list.map(rooms.rows, fn(r) { #(r.name, r.open) })),
+    holds: dict.from_list(list.map(holds.rows, fn(r) { #(r.room, r.guest) })),
+    notices: dict.from_list(
+      list.map(notices.rows, fn(r) { #(r.guest, r.sent) }),
+    ),
+  )
 }
