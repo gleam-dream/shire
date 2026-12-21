@@ -6,6 +6,14 @@ it lands. Evidence comes from `consumers/ledger/FRICTION.md`.
 
 ## P1. Context invariants: a rule over shared rows declared once
 
+**Status: implemented.** `context.invariant(builder, name:, over:, holds:,
+guards:)` with `storage.by_key(table)` and `storage.by_group(groups)`; a
+breach returns `folio.InvariantViolation(name)` (a new outcome beside
+`ReferenceViolation`; the journal tag is `invariant`). Build rejects
+`Unguarded`, `UndeclaredGuard` and `GuardFormat`. See DESIGN.md, "Context
+invariants". The ledger declares `credit_limit` and keeps a forgetful
+`reopen` workflow as the negative control.
+
 **Problem.** The ledger's credit limit holds only because every workflow that
 raises an account's open total reads the account's whole invoice group in its
 own loader. A new workflow that forgets compiles, passes serial tests and
