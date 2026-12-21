@@ -332,22 +332,31 @@ pub fn now(store: Store(m)) -> Result(Int, Fault) {
   engine.now(store)
 }
 
+// The database clock when a failure is recorded. Retry delays count from
+// it, not from the poll that fetched the item: a receiver or a turn may
+// have taken longer than the delay itself.
+const failed_at =
+  "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS tick) clock"
+
 // Postpone an item after a transient fault without counting it towards
 // quarantine. The delay grows with how late the item already is, so repeated
 // transient faults back off geometrically without a stored attempt count.
+// `fetched` is the poll's time: an item another worker has already
+// postponed or counted since is available later than that, so it is left
+// alone.
 fn defer(
   store: Store(Postgres),
   ticket: Ticket,
-  now: Int,
+  fetched: Int,
 ) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
-  sql.exec(
-    tx,
-    "UPDATE folio_pending SET
-      available=$2::bigint+least(greatest(($2::bigint-due)/4,100),10000)
-      WHERE id=$1 AND NOT paused AND available <= $2",
-    [pog.text(engine.work_id(ticket)), pog.int(now)],
-  )
+  sql.exec(tx, "UPDATE folio_pending SET
+      available=tick+least(greatest((tick-due)/4,100),10000)
+      FROM " <> failed_at <> "
+      WHERE id=$1 AND NOT paused AND available <= $2", [
+    pog.text(engine.work_id(ticket)),
+    pog.int(fetched),
+  ])
   |> result.replace(Nil)
 }
 
@@ -366,19 +375,21 @@ fn transient(code: String) -> Bool {
 fn failed(
   store: Store(Postgres),
   ticket: Ticket,
-  now: Int,
+  fetched: Int,
   reason: String,
 ) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
-  // Count an observed failure once even if two replicas raced the same ID.
+  // Count an observed failure once even if two replicas raced the same ID:
+  // the first to record it moves availability past the poll's time.
   // Renewing a deadline changes its ID and cannot inherit this failure.
-  sql.exec(
-    tx,
-    "UPDATE folio_pending SET failures=failures+1,paused=failures>=2,
-      available=$2::bigint+100*(1 << least(failures,6)),reason=$3
-      WHERE id=$1 AND NOT paused AND available <= $2",
-    [pog.text(engine.work_id(ticket)), pog.int(now), pog.text(reason)],
-  )
+  sql.exec(tx, "UPDATE folio_pending SET failures=failures+1,paused=failures>=2,
+      available=tick+100*(1 << least(failures,6)),reason=$3
+      FROM " <> failed_at <> "
+      WHERE id=$1 AND NOT paused AND available <= $2", [
+    pog.text(engine.work_id(ticket)),
+    pog.int(fetched),
+    pog.text(reason),
+  ])
   |> result.replace(Nil)
 }
 
@@ -391,8 +402,13 @@ fn safe_observe(observe: fn(Event) -> Nil, event: Event) -> Nil
 @external(erlang, "folio_poller", "protect")
 fn protect(work: fn() -> a) -> Result(a, Nil)
 
+@external(erlang, "folio_poller", "join")
+fn join(lanes: List(fn() -> a), died: a) -> List(a)
+
 pub type Event {
   /// A delivery committed, or had committed before, with this outcome.
+  /// `late_ms` is the delivering turn's database time minus the item's due
+  /// time; for a redelivery, the turn that first consumed it.
   Processed(
     id: String,
     workflow: String,
@@ -402,10 +418,6 @@ pub type Event {
   Delayed(id: String, workflow: String, fault: Fault)
   Unavailable(Fault)
 }
-
-// Returned by an attempt whose item was deferred: its lane stops, the worker
-// does not wait.
-const deferred = -1
 
 // Tickets per page query. Bounds page staleness and the unstarted tail
 // dropped when a worker stops mid page (those rows stay durable).
@@ -466,34 +478,37 @@ fn step(
 
 // A page is split into lanes, one per workflow instance, in due order.
 // Lanes run concurrently; a lane delivers its items one at a time and
-// stops at a transient fault, so an instance never sees a later item
-// before an earlier one that is still retrying. The page completes before
-// the next poll, so stopping the worker drains in-flight turns.
+// stops at its first fault, so within a page an instance never sees a later
+// item after an earlier one failed. Every lane is joined before the page
+// returns, even after one lane fails, so the next poll, or a stop, waits
+// for every turn and receiver call of this page.
 fn deliver_page(
   store: Store(Postgres),
   page: List(#(Int, Ticket)),
   idle: Int,
   observe: fn(Event) -> Nil,
 ) -> Result(Int, Fault) {
-  let replies =
-    lanes(store, page)
-    |> list.map(fn(lane) {
-      let reply = process.new_subject()
-      process.spawn(fn() {
-        let outcome = case
-          protect(fn() { run_lane(store, lane, idle, observe) })
-        {
-          Ok(outcome) -> outcome
-          Error(Nil) -> Error(error.Internal("delivery lane"))
-        }
-        process.send(reply, outcome)
-      })
-      reply
-    })
-  list.try_fold(replies, 0, fn(delay, reply) {
-    use lane_delay <- result.map(process.receive_forever(reply))
+  lanes(store, page)
+  |> list.map(fn(lane) {
+    fn() {
+      case protect(fn() { run_lane(store, lane, idle, observe) }) {
+        Ok(outcome) -> outcome
+        Error(Nil) -> Error(error.Internal("delivery lane"))
+      }
+    }
+  })
+  |> join(Error(error.Internal("delivery lane")))
+  |> list.try_fold(0, fn(delay, outcome) {
+    use lane_delay <- result.map(outcome)
     int.max(delay, lane_delay)
   })
+}
+
+// After an item: go on with the lane, or stop it and have the worker wait
+// this long before its next poll.
+type Next {
+  Continue
+  Stop(delay: Int)
 }
 
 fn run_lane(
@@ -505,11 +520,10 @@ fn run_lane(
   case lane {
     [] -> Ok(0)
     [#(t, ticket), ..rest] -> {
-      use delay <- result.try(attempt(store, ticket, t, idle, observe))
-      case delay {
-        0 -> run_lane(store, rest, idle, observe)
-        _ if delay == deferred -> Ok(0)
-        _ -> Ok(delay)
+      use next <- result.try(attempt(store, ticket, t, idle, observe))
+      case next {
+        Continue -> run_lane(store, rest, idle, observe)
+        Stop(delay) -> Ok(delay)
       }
     }
   }
@@ -598,18 +612,19 @@ fn attempt(
   t: Int,
   idle: Int,
   observe: fn(Event) -> Nil,
-) -> Result(Int, Fault) {
+) -> Result(Next, Fault) {
   let id = engine.work_id(ticket)
   let workflow = engine.destination(ticket)
-  case safe_delivery(fn() { deliver(store, ticket) }) {
-    Ok(#(_, delivered)) -> {
-      let late = t - engine.due(ticket)
+  case safe_delivery(fn() { engine.deliver(store, ticket) }) {
+    Ok(#(_, saved)) -> {
+      let late = saved.time - engine.due(ticket)
+      let delivered = recorded(saved)
       safe_observe(observe, Processed(id, workflow, late, delivered.outcome))
-      Ok(0)
+      Ok(Continue)
     }
     Error(fault) ->
       case handling(fault) {
-        Skip -> Ok(0)
+        Skip -> Ok(Continue)
         Halt -> {
           safe_observe(observe, Delayed(id, workflow, fault))
           Error(fault)
@@ -621,7 +636,7 @@ fn attempt(
         // Back off, then pause the item, so later work keeps flowing.
         Count(reason) -> {
           safe_observe(observe, Delayed(id, workflow, fault))
-          result.replace(failed(store, ticket, t, reason), 0)
+          result.replace(failed(store, ticket, t, reason), Stop(0))
         }
       }
   }
@@ -634,10 +649,10 @@ fn postpone(
   ticket: Ticket,
   t: Int,
   idle: Int,
-) -> Result(Int, Fault) {
+) -> Result(Next, Fault) {
   case defer(store, ticket, t) {
-    Ok(Nil) -> Ok(deferred)
-    Error(_) -> Ok(idle)
+    Ok(Nil) -> Ok(Stop(0))
+    Error(_) -> Ok(Stop(idle))
   }
 }
 
