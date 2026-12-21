@@ -1,8 +1,9 @@
 # Folio pilot: case review desk
 
-A deployable command-line consumer of Folio's public API (`folio`,
-`folio/context`, `folio/workflow`, `folio/storage`, `folio/runtime`,
-`folio/columns`, `folio/codec`, `folio/data`). It performs no external
+A deployable command-line consumer of Folio's public API
+(`folio/context`, `folio/workflow`, `folio/storage`, `folio/runtime`,
+`folio/columns`, `folio/codec`, `folio/data`; there is no root `folio`
+module). It performs no external
 actions: its only side effects are rows in its own PostgreSQL schema. No
 deployment of it is recorded in this repository.
 

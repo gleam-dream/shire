@@ -252,11 +252,15 @@ values, the builder could record them when a workflow references them.
 Proposal: `workflow.define(..., targets: [workflow.target(collection)])` or
 an `Address` that can only be created by registering it.
 
-**Status: fixed** (decision 2 of [SURFACE.md](../../SURFACE.md)).
-`workflow.at`, `under` and `apart` return the builder with the address
-registered, and `context.build` refuses a registered address with no
-workflow: `Error(Undefined("target"))`. The probe asserts that refusal. An
-address of another definition still fails per turn with `Mismatch`.
+**Status: partly fixed** (decision 2 of [SURFACE.md](../../SURFACE.md)).
+The case this probe found is fixed: `workflow.at`, `under` and `apart`
+return the builder with the address registered, and `context.build`
+refuses a registered address with no workflow:
+`Error(Undefined("target"))`, which the probe asserts. Still open: an
+effect target the builder never saw, an address of another definition or
+one declared on a builder that was then dropped and captured in a
+`react` closure, is checked only in the turn, where it fails with
+`Mismatch`.
 
 ### 11. Library bug: a grandchild table fails with the wrong error (*probe*)
 

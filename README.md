@@ -19,7 +19,7 @@ missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 | Module | Concept |
 | --- | --- |
 | [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.workflow` registers a workflow, `context.invariant` a rule over shared rows, and `context.build` seals the context into a `Definition` or returns a `Problem`. |
-| [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its definition (`define` with `decide`, `evolve`, `react`), which returns a `Decision`: `Accept`, `Owe` or `Refuse`. Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
+| [`folio/workflow`](src/folio/workflow.gleam) | A typed address: `at` for the context's root, `under` for a part under a root, and `apart` for instances with an identity of their own, independent of the root even in a rooted context. `define` binds an address to its storage and its `decide`, `evolve` and `react` callbacks and returns a `Workflow` for `context.workflow`; `decide` returns a `Decision`: `Accept`, `Owe` or `Refuse`. Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
 | [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, `groups` and `references`. A table's type carries its kind, so a group or the wrong kind of table cannot be a parent. A `Mapping` binds a decision to rows: `value`, `rows` or `document`. |
 | [`folio/data`](src/folio/data.gleam) | Reads and writes inside a turn: `get`, `protect`, `all`, `within` a group, `reader`, `put`, `remove`, and the cells of a group. |
 | [`folio/runtime`](src/folio/runtime.gleam) | `memory` and its clock `at`, `migrate`, `open`, `submit` (which returns an `Outcome`), `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit`, `audit_delivery`, `replay`, `now`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `prune_traces`). |
@@ -27,6 +27,10 @@ missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 Declaring a table or an address registers it: each declaration takes the
 context's builder and returns it with the declaration added, beside the
 table or address. `context.build` refuses an address with no workflow.
+The compiler rejects using that pair as a table or address, but not taking
+it apart and dropping the builder (`let #(_, t) = …`): a table declared on
+a dropped builder is refused at run time with `Mismatch`, and a workflow,
+parent or guard declared on one is refused by `context.build`.
 
 [`folio/codec`](src/folio/codec.gleam) gives wire formats, built from its
 combinators or, when they cannot express an encoding, `custom` and `map`.

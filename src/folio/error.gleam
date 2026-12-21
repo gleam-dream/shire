@@ -7,8 +7,14 @@ pub type Fault {
   TraceExpired
   CallbackFailed
   Uncertain
-  /// PostgreSQL refused a statement with this SQLSTATE. Connection and
-  /// serialization classes are retried before they surface as `Busy`.
+  /// PostgreSQL refused a statement with this SQLSTATE. A turn retries
+  /// only serialization failures (40001), deadlocks (40P01), lock timeouts
+  /// (55P03), and a connection lost or shut down while beginning or
+  /// committing (class 08, 57P01), up to five attempts, then returns
+  /// `Busy`; those codes never surface here from that point. Any other
+  /// code, including a connection lost during a statement, surfaces here.
+  /// The delivery worker additionally postpones classes 08, 40, 53 and 57P
+  /// and 55P03 instead of counting them towards quarantine.
   Storage(sqlstate: String)
   /// The engine could not complete an attempt for a reason of its own,
   /// such as a row it wrote that it cannot read back. The reason is

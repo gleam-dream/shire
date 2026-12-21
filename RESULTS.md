@@ -18,35 +18,45 @@ joined it.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
-| Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 17 tests: duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, the memory clock, document timers, named-schema rules, an address with no workflow and foreign or duplicate addresses, column bounds, enum codecs and columns, seeded simulation replay. |
+| Unit tests | `test/*_test.gleam`: `folio_test`, `mapping_test`, `simulation_test`, `codec_test`, `cells_test`, `delivery_test`, `invariant_test` | 45 tests on memory stores: duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a table read through a dropped builder (`Mismatch`, nothing recorded), a missing pool, ambiguous writes and lossy codecs, the memory clock, document timers, named-schema rules, an address with no workflow and foreign or duplicate addresses, column bounds, enum codecs and columns, codec wire examples, child cells, delivery outcomes, invariants, seeded simulation replay. |
 | Compiler rejections | `scripts/rejections` | 23 invalid client programs fail to compile, each with the expected diagnostic; for the bare key, the declaration result and both children parents the script also requires the exact expected and found types, and four valid twins compile. Among them: a declaration's result used as its table without taking the builder, a group or the wrong kind of table as a parent or guard, and a codec built directly. A builder bound to `_` compiles; a table declared on it is refused at run time with `Mismatch` (`dropped_declaration_test`, `test/dropped_check.gleam`). |
 | Replay of refused turns | `test/replay_test.gleam`, `test/replay_check.gleam`, `test/replay_restored.gleam` | In memory and on PostgreSQL (same schema reopened under the same contract), a breach under a cap of 10 replays as `Diverged` once its writer proposes 9 or 12, sends another effect or owes its answer, and as `Reproduced` when unchanged; a broken reference replays as `ReferenceViolated` only for the same proposal. Replay leaves rows, backlog and a connected receiver untouched, and a duplicate returns the recorded outcome. Damaged evidence is `Corrupt("journal")`; records carrying the traces 125af44 wrote replay as `InsufficientEvidence`, audit with their original text and still deduplicate. After `pg_dump` and `pg_restore` the copy replays the same, and `prune_traces` removes the kept proposal. |
 | Reopen and additive change | `test/postgres_check.gleam` | A receipt survives reopening; an added table keeps data; the original definition still opens; a table redeclared with another key codec is refused. |
+| PostgreSQL unit checks | `test/invariant_check.gleam`, `delivery_check.gleam`, `cells_check.gleam`, `clock_check.gleam`, `dropped_check.gleam`, run by `postgres_check` | Invariant audits match memory; 30 shifts raced by forgetful joins stay within capacity, and a control without the invariant overfills them; delivered deadlines return their answers and refusals; child cells and a capacity race; database time is non-decreasing and an early ticket is refused and stays pending; a table read through a dropped builder is refused with `Mismatch`. |
 | Representations | `examples/src/billing.gleam` | Relational and document mappings give the same outcomes over 200 seeded schedules. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored roster schedules keep someone on duty and replay to identical traces. |
 | Two VMs | `examples/src/worker.gleam`, `stress.gleam` | Two VMs submit 96 credits with 72 distinct IDs to one account; a third reader verifies 72 and an old receipt. |
 | Load shapes | `examples/src/stress.gleam` | Hot-key, spread and transfer floods end with exact balances and receipt counts. Latencies are printed, not asserted. |
-| Races and locks | `examples/src/faults.gleam` | Write skew keeps the last person on duty; two empty-group readers yield one winner; a protected row blocks a closure; a reverse transfer waits on the first canonical row; a title edit and a payment on one row both survive without updating the amount column. |
+| Races and locks | `examples/src/faults.gleam` | Write skew keeps the last person on duty; two empty-group readers yield one winner and, while both wait, nothing is pending, due or future; a protected row blocks a closure; a reverse transfer waits on the first canonical row; a title edit and a payment on one row both survive without updating the amount column. |
 | Duplicates | `examples/src/faults.gleam` | 24 concurrent deliveries apply once; two payloads racing for one ID commit one credit and one `ReusedId`. |
 | Failure isolation | `examples/src/faults.gleam` | A corrupt row blocks only its readers; delivery passes a poisoned item and handles it after repair. |
-| Commit failures | `examples/src/faults.gleam` | Ten forced serialization failures at commit roll back rows, effects, receipts and acknowledgements and end in `Busy`. |
+| Commit failures | `examples/src/faults.gleam` | Ten forced serialization failures at commit roll back rows, effects, receipts and acknowledgements and end in `Busy`; total pending work, future deadlines included, is zero after the failed submissions and unchanged after the failed delivery. |
 | Crash and connection loss | `examples/src/faults.gleam`, `network.gleam` | A killed holder frees its lane; a session killed before commit is retried; a disconnect during COMMIT returns `Uncertain` and the same ID settles once. |
-| Conformance | `examples/src/check.gleam` (billing, booking, bank, links, payout) | The same scenarios on memory and PostgreSQL produce equal audit traces; replay reproduces after reopening; a lost payout acknowledgement does not repeat the payout. |
+| Conformance | `examples/src/check.gleam` (billing, booking, bank, links, payout) | The same scenarios on memory and PostgreSQL produce equal audit traces; replay reproduces after reopening; a lost payout acknowledgement does not repeat the payout. A cancelled booking hold's expiry is disarmed: memory has nothing ready past its due time and PostgreSQL has no pending work at all. A reference violation leaves no pending work and the linked turn exactly one follow-up. |
 | Deployment | `examples/src/deployment.gleam` | `open` fails before `migrate`; a restricted role opens and serves without DDL; an old handle keeps serving and does not fetch a new workflow's work after an additive migration; a fake newer engine fences open handles and leaves the refused ID unused; renaming a column is refused. |
 | Concurrent migrations | `examples/src/migrations.gleam` | Twelve concurrent migrations record each resource once; older and newer releases racing converge; a migration whose DDL fails records nothing and a retry completes it. |
 | Supervision | `examples/src/supervision.gleam` | The admission manager runs under `folio_sup`; killed five times, it restarts and turns resume. |
 | Catalog drift | `examples/src/catalog_checks.gleam` | `open` refuses collation, default, identity, uniqueness, index, link, durability and function-shadowing drift and accepts extra indexes. |
 | Outlets | `examples/src/handoff.gleam` | An unconnected outlet is `Unbound` and blocks `start`; a receiver that commits and then loses its acknowledgement is called again with the same ID and credits once. |
 | Delivery worker | `examples/src/automatic.gleam`, `runtime_checks.gleam` | A killed worker restarts; a corrupt item is quarantined with reason `corrupt`, repaired, resumed and delivered; two workers drain one schema; invalid `poll_ms` is refused; a raising observer neither stops nor restarts the worker; a poisoned item is quarantined while hundreds of new items keep arriving and all others drain. |
-| Backup and restore | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A pending version-one deadline restored into another database is delivered by a release with an upgraded codec; old receipts replay; after `prune_traces`, replay is `TraceExpired` and the old ID still deduplicates. |
+| Backup and restore | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | The restored database holds exactly the seeded version-one deadline, with the due time and ID its turn recorded; a release with an upgraded codec delivers it; old receipts replay; after `prune_traces`, replay is `TraceExpired` and the old ID still deduplicates; nothing is pending afterwards. |
 | Pilot | `pilot/`, pilot section of `scripts/check` | `smoke` in memory and on PostgreSQL; the packaged release migrates as owner and serves, submits and inspects as a role with the grants in [OPERATIONS.md](OPERATIONS.md#database-roles); SIGTERM stops it cleanly. |
-| Ledger consumer | `consumers/ledger/run.sh` | Memory scenario, a fixed schedule with lost replies, 300 explored schedules; five probes reproduce the API findings, one of them asserting its fix; on PostgreSQL, 48 concurrent issues against one limit give 10 acceptances and 38 typed refusals, a mixed race keeps the open total within the limit, and duplicate IDs behave as specified. The server log shows the serialization failures that arbitrated the races (27 in the last run). |
+| Delivery lanes and faults | `examples/src/lanes.gleam`, `delivery_faults.gleam` | Per-instance lanes keep each instance's order; a busy or disconnected receiver is retried without quarantine, a missing privilege is quarantined, a flaky receiver delivers. |
+| README example | `examples/src/doc_readme.gleam` | The README's first example runs on memory and PostgreSQL. |
+| Sustained delivery | `examples/src/sustained.gleam`, one two-second window | Every acknowledged credit is in the balances; every acknowledged deadline seed armed one reminder whose own delivery receipt incremented that seed's key once; the count table and the reminder receipts hold no extra key; no submission was abandoned and nothing was quarantined. |
+| Adversity | `examples/src/adversity_*.gleam`, see [FAILURES.md](FAILURES.md) | Capacity and hot-key races, deadline races, admission kills, poison, shutdown, slow observers, memory, two VMs, and an immediate PostgreSQL restart under load. Redelivery retries only the faults each scenario expects. |
+| Reservations consumer | `consumers/reservations/run.sh` | Memory schedules and a hand-carried handoff whose expired hold reads back `Expired`; on PostgreSQL, two contexts exchange holds through outlets, with lost acknowledgements, compensation and races. |
+| Ledger consumer | `consumers/ledger/run.sh` | Memory scenario, a fixed schedule with lost replies, 300 explored schedules; each invoice's saved status and stage are read back after every collection step, on memory and PostgreSQL, beside what the delivery answered; five probes reproduce the API findings, one of them asserting its fix; on PostgreSQL, 48 concurrent issues against one limit give 10 acceptances and 38 typed refusals, a mixed race keeps the open total within the limit, and duplicate IDs behave as specified. The server log shows the serialization failures that arbitrated the races (27 in the last run). |
 
 `scripts/qualify` runs the same gate with two additions:
 
 - a database written by the pre-production commit (`5e8e15a`), grown to a
-  million rows and stopped with `pg_ctl -m immediate`, is migrated, keeps its
-  receipts and resumes its timer chain, and its broken reference audits with
+  million rows and stopped with `pg_ctl -m immediate`, is migrated. Before
+  anything is resubmitted, both baseline turns audit with their original
+  time, identity, command and outcome and replay, and the one pending item
+  keeps the baseline's ID and due time; total pending work is counted before
+  delivery and after the drain. Then duplicates return the recorded
+  outcomes and the timer chain resumes, and its broken reference audits with
   the trace it recorded and replays as `InsufficientEvidence` (`test/previous.gleam`,
   `scripts/previous_seed.gleam`, `test/upgrade.gleam`);
 - 100,000 explored roster schedules (`examples/src/qualify.gleam`).
@@ -109,8 +119,13 @@ callers saw one `Busy`, and no caller gave up.
 - **Memory.** VM memory was 52.9 MiB with 106 processes before the run,
   59–62 MiB at every window boundary, and 53.8 MiB with 104 processes at
   the end. Nothing grew from window to window.
-- **Correctness.** The run asserts that every acknowledged credit is in the
-  balances and that every deadline was delivered.
+- **Correctness.** That run asserted that every acknowledged credit is in
+  the balances and that the deadline queue was empty. An empty queue is not
+  proof of delivery: a scheduling turn that arms nothing also leaves it
+  empty, and the module then passed with no reminder armed. It now also
+  reconciles, after the windows, every acknowledged seed with its reminder's
+  delivery receipt and a single increment, and reports abandoned
+  submissions per caller.
 
 The table above was measured with a worker that delivered one item at a
 time. With delivery in concurrent per-instance lanes, a two-window run of
