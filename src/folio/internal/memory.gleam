@@ -119,7 +119,7 @@ pub fn transact(
   let session =
     p.Session(
       data,
-      fn(id) { Ok(option.from_result(dict.get(state.entries, id))) },
+      fn() { Ok(option.from_result(dict.get(state.entries, request.id))) },
       fn(work) {
         case dict.get(state.pending, work.id) == Ok(work) {
           True -> Ok(Nil)

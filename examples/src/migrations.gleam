@@ -20,7 +20,15 @@ fn release(
   name: String,
   second: Bool,
 ) -> #(context.Definition(mode), workflow.Address(String, Int, Nil)) {
-  let ctx = context.rooted(name, codec.text)
+  revised(name, second, 0)
+}
+
+fn revised(
+  name: String,
+  second: Bool,
+  revision: Int,
+) -> #(context.Definition(mode), workflow.Address(String, Int, Nil)) {
+  let ctx = context.rooted(name, codec.text) |> context.revision(revision)
   let #(ctx, counts) = storage.table(ctx, "counts", codec.text, codec.integer)
   let #(ctx, bump) =
     workflow.at(
@@ -80,6 +88,18 @@ fn scalar(pool: pog.Connection, statement: String) -> Int {
   n
 }
 
+/// The recorded engine parts and tables, and the workflows' formats.
+fn resources(pool: pog.Connection, schema: String) -> Int {
+  scalar(
+    pool,
+    "SELECT (SELECT count(*) FROM "
+      <> schema
+      <> ".folio_versions)+(SELECT count(*) FROM "
+      <> schema
+      <> ".folio_formats)",
+  )
+}
+
 fn exec(pool: pog.Connection, statement: String) -> Nil {
   let assert Ok(_) = pog.execute(pog.query(statement), pool)
   Nil
@@ -105,8 +125,8 @@ pub fn main() {
   let assert Ok(store) = runtime.open(one, admin)
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(store, "a", bump, "x")
-  // One history row per resource: four engine rows, one table, one workflow.
-  let assert 6 = scalar(pool, "SELECT count(*) FROM race_same.folio_versions")
+  // One row per resource: four engine rows, one table, one workflow.
+  let assert 6 = resources(pool, "race_same")
   io.println("Twelve concurrent migrations of one release installed it once")
 
   // An older and a newer release race from an empty database, both ways.
@@ -124,7 +144,7 @@ pub fn main() {
   let assert True = list.all(results, fn(r) { r == Ok(Nil) })
   let assert Ok(_) = runtime.open(older, admin)
   let assert Ok(_) = runtime.open(newer, admin)
-  let assert 8 = scalar(pool, "SELECT count(*) FROM race_mixed.folio_versions")
+  let assert 8 = resources(pool, "race_mixed")
   io.println(
     "Older and newer releases migrating together converged on the newer installation",
   )
@@ -150,5 +170,23 @@ pub fn main() {
     scalar(pool, "SELECT count(*) FROM halfway.counts WHERE item='y'")
   io.println(
     "A migration that failed in its DDL recorded nothing, the older release kept serving, and a retry completed it",
+  )
+
+  // A definition of a later revision moves the installation to it, from any
+  // earlier one, and an earlier one never moves it back.
+  let #(one, bump) = revised("moved", False, 1)
+  let #(four, again) = revised("moved", True, 4)
+  let assert Ok(Nil) = runtime.migrate(one, admin)
+  let assert Ok(old) = runtime.open(one, admin)
+  let assert Error(error.SchemaChanged) = runtime.open(four, admin)
+  let assert Ok(Nil) = runtime.migrate(four, admin)
+  let assert Error(error.SchemaChanged) = runtime.submit(old, "c", bump, "z")
+  let assert Error(error.SchemaChanged) = runtime.open(one, admin)
+  let assert Error(error.SchemaChanged) = runtime.migrate(one, admin)
+  let assert Ok(new) = runtime.open(four, admin)
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(new, "c", again, "z")
+  io.println(
+    "A migration to a later revision fenced the older release's handle and left its message ID unused",
   )
 }

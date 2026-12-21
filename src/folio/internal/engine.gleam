@@ -552,7 +552,6 @@ pub opaque type Program(mode) {
     schema: p.Schema,
     members: List(Member(mode)),
     invariants: List(Invariant),
-    revision: Int,
   )
 }
 
@@ -670,10 +669,9 @@ pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
       let ordered =
         list.sort(relations, fn(a, b) { string.compare(a.name, b.name) })
       Ok(Program(
-        p.Schema(builder.name, ordered, contracts),
+        p.Schema(builder.name, ordered, contracts, builder.revision),
         members,
         invariants,
-        builder.revision,
       ))
     }
   }
@@ -842,7 +840,7 @@ fn attempt(
   dispatch: p.Dispatch,
   session: p.Session(mode),
 ) -> Result(p.Attempt(mode), Fault) {
-  use previous <- result.try(session.receipt(dispatch.id))
+  use previous <- result.try(session.receipt())
   case previous {
     Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
       Error(error.ReusedId)
@@ -893,7 +891,7 @@ fn input(
   message: p.Envelope,
 ) -> Input {
   let known = list.map(program.members, fn(m) { m.id })
-  Input(id, owner, now, message.body, known, program.revision)
+  Input(id, owner, now, message.body, known, program.schema.revision)
 }
 
 // The roots each invariant must be checked for: every distinct key or group
@@ -1066,7 +1064,7 @@ fn find_record(
 ) -> Result(Option(p.Saved), Fault) {
   case store.db {
     Snapshot(s, _, _) -> Ok(mem.entry(s, id))
-    Pool(pool, _) -> sql.serial(pool, store.program.schema, pg.receipt(_, id))
+    Pool(pool, _) -> pg.receipt(pool, store.program.schema, id)
   }
 }
 
@@ -1137,7 +1135,7 @@ fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
   // the workflow or read its command in another format.
   let comparable = case kept {
     ledger.Observed -> True
-    ledger.Loaded(revision:, ..) -> revision == program.revision
+    ledger.Loaded(revision:, ..) -> revision == program.schema.revision
     ledger.Nothing -> False
   }
   use <- bool.guard(!comparable, Ok(InsufficientEvidence))

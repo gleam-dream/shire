@@ -260,8 +260,12 @@ pub fn replay_delivery(
   result.map(engine.replay_delivery(store, ticket), replayed)
 }
 
-/// Run during deployment under the schema owner. Applies compatible
-/// additions under the context migration lock, including engine upgrades.
+/// Install or extend a context whose workflows use table mappings, during
+/// deployment, under the schema owner. Temporary, as the mappings are: a
+/// context with written ports has its own migration files and never calls
+/// this. It applies compatible additions under the context's migration lock,
+/// including engine upgrades, and moves the installation to the definition's
+/// `context.revision`, never back.
 pub fn migrate(
   definition: context.Definition(mode),
   pool: process.Name(pog.Message),
@@ -269,7 +273,13 @@ pub fn migrate(
   engine.migrate(definition, pool)
 }
 
-/// Check contracts and live schema, then open without DDL privileges.
+/// Open the context for a definition, under the application role: no DDL.
+/// The database must be at the definition's `context.revision` and hold
+/// Folio's tables as this engine knows them, or the answer is
+/// `SchemaChanged`. The first `open` at a revision records the formats of its
+/// commands, answers and refusals; a later one with other formats at the same
+/// revision is refused, because the new number was forgotten. Pending work is
+/// not read.
 pub fn open(
   definition: context.Definition(Postgres),
   pool: process.Name(pog.Message),

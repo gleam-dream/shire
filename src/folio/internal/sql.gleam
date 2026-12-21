@@ -220,13 +220,7 @@ fn slot(
   work: fn() -> Attempt(a),
 ) -> Attempt(a)
 
-// A definition serves a database whose declared resources include its own.
-// Migrations only append, so a handle opened before an additive migration
-// stays correct for every contract it declares, and polling never hands it
-// work for a workflow it does not know. Only the engine is fenced: once a
-// newer engine is installed, a handle built for the older one refuses every
-// transaction. Each transaction reads that generation in the same round trip
-// that sets its limits and scope, so the fence adds no statement.
+/// A serializable transaction behind the release fence.
 pub fn serial(
   pool: pog.Connection,
   schema: p.Schema,
@@ -237,23 +231,48 @@ pub fn serial(
 }
 
 /// Like `serial`, and also give the transaction's time: the database clock
-/// in Unix milliseconds, read in the same round trip as the engine fence.
+/// in Unix milliseconds, read in the statement that holds the fence.
 pub fn stamped(
   pool: pog.Connection,
   schema: p.Schema,
   run: fn(Tx, Int) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx, generation, now <- scoped(pool, schema)
-  case generation == list.length(engine(resources(schema))) {
-    True -> run(tx, now)
-    False -> Error(error.SchemaChanged)
-  }
+  use tx, now, _ <- beside(pool, schema, "", "", [], d.success(Nil))
+  run(tx, now)
 }
 
-fn scoped(
+/// The view that names this engine's tables. The migration of a newer engine
+/// renames it.
+const engine_view = "folio_engine_4"
+
+fn revision_view(revision: Int) -> String {
+  "folio_revision_" <> int.to_string(revision)
+}
+
+/// Like `stamped`, with more columns from a join in the same statement:
+/// `columns` start with a comma, and `decoder` reads them from index 2.
+///
+/// This statement is the release fence. It names the engine and the revision
+/// this handle was built for, and does three things at once:
+///
+/// - Names resolve in the current catalog. If either is gone, a release has
+///   replaced it: `SchemaChanged`, before anything is loaded or taken.
+/// - Reading a view locks its name until the transaction ends. A release's
+///   rename waits for this transaction, and this statement waits for a rename
+///   that is not committed. That wait is contention, bounded by the lock
+///   timeout the prelude has already set.
+/// - The prelude took the transaction's snapshot, which can be older than a
+///   release that committed since. `pg_class`, read as data, follows that
+///   snapshot: if it does not hold the name, this transaction would read the
+///   previous release's rows, so it runs again.
+pub fn beside(
   pool: pog.Connection,
   schema: p.Schema,
-  run: fn(Tx, Int, Int) -> Result(a, Fault),
+  columns: String,
+  join: String,
+  args: List(pog.Value),
+  decoder: d.Decoder(b),
+  run: fn(Tx, Int, b) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use <- retry(5)
   use <- slot(#(pool, schema.name))
@@ -261,35 +280,60 @@ fn scoped(
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", []),
   )
-  // Every name is qualified: the role's own search_path is still in force
-  // while this statement runs.
-  use rows <- result.try(prelude(tx, schema))
+  use _ <- result.try(prelude(tx, schema))
+  let name = revision_view(schema.revision)
+  let view = quoted(schema.name) <> "." <> name
+  use rows <- result.try(
+    query(
+      tx,
+      "SELECT floor(date_part('epoch',clock_timestamp())*1000)::bigint,(SELECT relname::text='"
+        <> name
+        <> "' FROM pg_catalog.pg_class WHERE oid='"
+        <> view
+        <> "'::regclass)"
+        <> columns
+        <> " FROM "
+        <> quoted(schema.name)
+        <> "."
+        <> engine_view
+        <> ","
+        <> view
+        <> join,
+      args,
+      {
+        use now <- d.field(0, d.int)
+        use held <- d.field(1, d.optional(d.bool))
+        use value <- d.then(decoder)
+        d.success(#(now, held, value))
+      },
+    )
+    |> result.map_error(absent),
+  )
   case rows {
-    [#(generation, now)] -> run(tx, generation, now)
-    _ -> Error(error.Internal("prelude"))
+    [#(now, Some(True), value)] -> run(tx, now, value)
+    _ -> contend()
   }
 }
 
-fn prelude(tx: Tx, schema: p.Schema) -> Result(List(#(Int, Int)), Fault) {
-  query(tx, "SELECT pg_catalog.set_config('lock_timeout','750ms',true),
+/// Set the transaction's limits and scope. This names no table, so it never
+/// waits: the lock timeout holds before anything can.
+fn prelude(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
+  exec(
+    tx,
+    "SELECT pg_catalog.set_config('lock_timeout','750ms',true),
       pg_catalog.set_config('statement_timeout','5s',true),
       pg_catalog.set_config('search_path',$1::text,true),
-      (SELECT pg_catalog.count(*) FROM " <> quoted(schema.name) <> ".folio_versions WHERE pg_catalog.starts_with(resource,'engine')),
-      pg_catalog.floor(pg_catalog.date_part('epoch',pg_catalog.clock_timestamp())*1000)::bigint,
-      pg_catalog.set_config('folio.turn','on',true)", [
-    pog.text(quoted(schema.name) <> ",pg_temp"),
-  ], {
-    use generation <- d.field(3, d.int)
-    use now <- d.field(4, d.int)
-    d.success(#(generation, now))
-  })
-  |> result.map_error(fn(fault) {
-    case fault {
-      // Not installed, or dropped since opening.
-      error.Storage("42P01") | error.Storage("3F000") -> error.SchemaChanged
-      other -> other
-    }
-  })
+      pg_catalog.set_config('folio.turn','on',true)",
+    [pog.text(quoted(schema.name) <> ",pg_temp")],
+  )
+}
+
+/// A missing name: another release or engine is installed, or none is.
+fn absent(fault: Fault) -> Fault {
+  case fault {
+    error.Storage("42P01") | error.Storage("3F000") -> error.SchemaChanged
+    other -> other
+  }
 }
 
 const base = [
@@ -448,6 +492,7 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
     False -> Error(error.SchemaChanged)
     True -> {
       use _ <- result.try(upgrade(tx, previous))
+      use _ <- result.try(release(tx, schema))
       let additions =
         list.filter(schema.relations, fn(r) {
           !list.contains(previous, spec(r))
@@ -470,8 +515,46 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
           },
         ),
       )
-      catalog(tx, schema)
+      use _ <- result.try(catalog(tx, schema))
+      formats(tx, schema)
     }
+  }
+}
+
+/// Temporary, with `install` (phase D): what a context's own migration files
+/// do for its fence. Create the formats table and the two views where they
+/// are missing, with the formats an older installation recorded; or move an
+/// older revision's name to this definition's.
+fn release(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
+  use views <- result.try(query(
+    tx,
+    "SELECT relname::text FROM pg_catalog.pg_class
+    WHERE relnamespace=$1::text::regnamespace AND relkind='v'
+      AND (starts_with(relname::text,'folio_engine_') OR starts_with(relname::text,'folio_revision_'))
+    ORDER BY relname",
+    [pog.text(quoted(schema.name))],
+    d.at([0], d.string),
+  ))
+  let named = revision_view(schema.revision)
+  let run = list.try_each(_, fn(sql) {
+    exec(tx, sql, []) |> result.replace(Nil)
+  })
+  case views {
+    [] ->
+      run([
+        "CREATE TABLE folio_formats (workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL)",
+        "INSERT INTO folio_formats(workflow,revision,shape) SELECT substr(resource,9),0,shape FROM folio_versions WHERE starts_with(resource,'machine:')",
+        "CREATE VIEW " <> engine_view <> " AS SELECT 4 AS engine",
+        "CREATE VIEW " <> named <> " AS SELECT true AS released",
+      ])
+    [engine, name] if engine == engine_view && name == named -> Ok(Nil)
+    [engine, "folio_revision_" <> installed as name] if engine == engine_view ->
+      case int.parse(installed) {
+        Ok(older) if older < schema.revision ->
+          run(["ALTER VIEW " <> name <> " RENAME TO " <> named])
+        _ -> Error(error.SchemaChanged)
+      }
+    _ -> Error(error.SchemaChanged)
   }
 }
 
@@ -494,19 +577,15 @@ fn is_engine(item: #(String, String)) -> Bool {
   string.starts_with(item.0, "engine")
 }
 
-fn engine(items: List(#(String, String))) -> List(#(String, String)) {
-  list.filter(items, is_engine)
-}
-
+/// Temporary: what `install` records in `folio_versions`. The engine rows
+/// stay so that an older binary, which reads its fence there, refuses.
 fn resources(schema: p.Schema) -> List(#(String, String)) {
-  let endpoints =
-    list.map(schema.contracts, fn(item) { #("machine:" <> item.0, item.1) })
   [
     #("engine", "1"),
     #("engine:delivery", "2"),
     #("engine:retention", "1"),
     #("engine:turn", "1"),
-    ..list.append(list.map(schema.relations, spec), endpoints)
+    ..list.map(schema.relations, spec)
   ]
 }
 
@@ -586,8 +665,8 @@ fn expected_table(r: p.Relation) -> #(String, String, List(String)) {
 }
 
 const system_tables = [
-  #("folio_versions", "version:bigint+a,resource:text/C,shape:text/default", [
-    "version",
+  #("folio_formats", "workflow:text/C,revision:integer,shape:text/default", [
+    "workflow",
   ]),
   #("folio_instances", "owner:text/C,revision:bigint,turn:text?/C", ["owner"]),
   #(
@@ -606,7 +685,6 @@ const system_tables = [
 // indexes are allowed; extra unique ones change write semantics and are not.
 const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
-  #("folio_versions", "u|resource/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
 ]
@@ -614,8 +692,14 @@ const system_indexes = [
 const system_constraints = [
   #("folio_instances", "f|turn|folio_journal"),
   #("folio_pending", "u|slot|"),
-  #("folio_versions", "u|resource|"),
 ]
+
+/// Temporary: what a context with declared tables has besides.
+const versions_table = #(
+  "folio_versions",
+  "version:bigint+a,resource:text/C,shape:text/default",
+  ["version"],
+)
 
 fn sorted(items: List(#(String, String))) -> List(String) {
   list.map(items, fn(i) { i.0 <> "|" <> i.1 })
@@ -704,8 +788,17 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
     args,
     pair(),
   ))
-  let tables =
-    list.append(system_tables, list.map(schema.relations, expected_table))
+  let #(tables, indexed, constrained) = case schema.relations {
+    [] -> #(system_tables, system_indexes, system_constraints)
+    declared -> #(
+      [
+        versions_table,
+        ..list.append(system_tables, list.map(declared, expected_table))
+      ],
+      [#("folio_versions", "u|resource/C|btree"), ..system_indexes],
+      [#("folio_versions", "u|resource|"), ..system_constraints],
+    )
+  }
   let names = list.map(tables, fn(t) { t.0 })
   let owned = fn(rows: List(#(String, String))) {
     list.filter(rows, fn(row) { list.contains(names, row.0) })
@@ -717,7 +810,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
     }
     #(t.0, "p|" <> string.join(shown, ",") <> "|btree")
   }
-  let unique = list.append(list.map(tables, keyed), system_indexes)
+  let unique = list.append(list.map(tables, keyed), indexed)
   let children =
     list.filter_map(schema.relations, fn(r) {
       case r.parent, r.layout {
@@ -736,7 +829,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
     })
   let keys =
     list.map(tables, fn(t) { #(t.0, "p|" <> string.join(t.2, ",") <> "|") })
-  let expected_constraints = list.flatten([keys, system_constraints, foreign])
+  let expected_constraints = list.flatten([keys, constrained, foreign])
   let indexes = owned(indexes)
   case
     shadows == [0]
@@ -753,8 +846,17 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 }
 
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use tx, _, _ <- scoped(pool, schema)
+  use tx <- serial(pool, schema)
   use _ <- result.try(catalog(tx, schema))
+  use _ <- result.try(case schema.relations {
+    [] -> Ok(Nil)
+    _ -> declared(tx, schema)
+  })
+  formats(tx, schema)
+}
+
+/// Temporary: the tables a mapped definition declares were installed.
+fn declared(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   use previous <- result.try(query(
     tx,
     "SELECT resource,shape FROM folio_versions",
@@ -768,5 +870,34 @@ pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
   {
     True -> Ok(Nil)
     False -> Error(error.SchemaChanged)
+  }
+}
+
+/// Each workflow's formats, and the revision they belong to. Other formats at
+/// the revision this transaction already holds mean that the release's number
+/// was forgotten. A row of another revision is history, and is replaced.
+fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
+  use stored <- result.try(
+    query(tx, "SELECT workflow,revision,shape FROM folio_formats", [], {
+      use workflow <- d.field(0, d.string)
+      use revision <- d.field(1, d.int)
+      use shape <- d.field(2, d.string)
+      d.success(#(workflow, #(revision, shape)))
+    }),
+  )
+  use #(workflow, shape) <- list.try_each(schema.contracts)
+  case list.key_find(stored, workflow) {
+    Ok(#(revision, known)) if revision == schema.revision ->
+      case known == shape {
+        True -> Ok(Nil)
+        False -> Error(error.SchemaChanged)
+      }
+    _ ->
+      exec(
+        tx,
+        "INSERT INTO folio_formats(workflow,revision,shape) VALUES ($1,$2,$3) ON CONFLICT(workflow) DO UPDATE SET revision=excluded.revision,shape=excluded.shape",
+        [pog.text(workflow), pog.int(schema.revision), pog.text(shape)],
+      )
+      |> result.replace(Nil)
   }
 }

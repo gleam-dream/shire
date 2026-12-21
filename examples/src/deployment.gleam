@@ -31,6 +31,7 @@ pub fn main() {
     "GRANT INSERT, UPDATE, DELETE ON pilot.counts,pilot.started,pilot.folio_instances,pilot.folio_pending TO pilot_app",
   )
   sql(pool, "GRANT INSERT ON pilot.folio_journal TO pilot_app")
+  sql(pool, "GRANT INSERT, UPDATE ON pilot.folio_formats TO pilot_app")
   let name = process.new_name("pilot_app")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
@@ -50,7 +51,8 @@ pub fn main() {
   let assert Ok(_) = runtime.submit(s, "pending", start, "two")
   let assert [ticket] = timing.ready(s, 1, 10)
   let #(next, begin, read_next, reset) = reminders.expanded("pilot")
-  let assert Error(error.SchemaChanged) = runtime.open(next, name)
+  // Two more workflows over the same tables need no release and no migration.
+  let assert Ok(_) = runtime.open(next, name)
   let assert Ok(Nil) = runtime.migrate(next, admin)
   // The older definition declares a subset of the installation: it still
   // opens, and migrating it again changes nothing (a code rollback).
@@ -78,16 +80,13 @@ pub fn main() {
     "Older handles kept their own contracts and left new workflows' work after an additive migration",
   )
   // A newer engine fences every handle built for this one, mid-flight.
-  sql(
-    pool,
-    "INSERT INTO pilot.folio_versions(resource,shape) VALUES ('engine:future','1')",
-  )
+  sql(pool, "ALTER VIEW pilot.folio_engine_4 RENAME TO folio_engine_5")
   let assert Error(error.SchemaChanged) =
     runtime.submit(s, "fenced", start, "four")
   let assert Error(error.SchemaChanged) = runtime.ready(fresh, 10)
   let assert Error(error.SchemaChanged) = runtime.open(next, name)
   let assert Error(error.SchemaChanged) = runtime.migrate(next, admin)
-  sql(pool, "DELETE FROM pilot.folio_versions WHERE resource='engine:future'")
+  sql(pool, "ALTER VIEW pilot.folio_engine_5 RENAME TO folio_engine_4")
   // The fenced submission left its message ID unused.
   let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(fresh, "fenced", begin, "five")

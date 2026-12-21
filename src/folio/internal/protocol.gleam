@@ -144,14 +144,15 @@ pub type Entry {
   Entry(id: String, owner: String, message: Envelope, time: Int, batch: Batch)
 }
 
-/// `data` is what a written port is given: the turn's own connection, or the
+/// `receipt` gives the turn already recorded for this dispatch, or claims the
+/// instance for a new one. `data` is what a written port is given: the turn's own connection, or the
 /// application's value in memory. `now` is the turn's time as the backend's
 /// clock gives it: PostgreSQL stamps it in the transaction; memory uses the
 /// store's explicit clock.
 pub type Session(mode) {
   Session(
     data: mode,
-    receipt: fn(String) -> Result(Option(Saved), Fault),
+    receipt: fn() -> Result(Option(Saved), Fault),
     take: fn(Work) -> Result(Nil, Fault),
     lookup: fn(Query) -> Result(Rows, Fault),
     now: Int,
@@ -181,6 +182,7 @@ pub type Schema {
     name: String,
     relations: List(Relation),
     contracts: List(#(String, String)),
+    revision: Int,
   )
 }
 

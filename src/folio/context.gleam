@@ -70,10 +70,12 @@ pub fn workflow(
   engine.register(builder, workflow)
 }
 
-/// The revision of the rules and tables this definition is written for, 0
-/// unless set. Each receipt of a written port records it, and replay
-/// compares a receipt only at its own revision. Nothing compares it with the
-/// database yet.
+/// The release of the context's tables and rules this definition is written
+/// for, 0 unless set. `runtime.open` and every later transaction of the store
+/// refuse with `SchemaChanged` unless the database is at the same one, which
+/// the release's migration names. Raise it when the old code must not write
+/// beside the new. Each receipt of a written port records it, and replay
+/// compares a receipt only at its own revision.
 pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
   engine.revision(builder, revision)
 }

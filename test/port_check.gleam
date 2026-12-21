@@ -10,6 +10,7 @@ import folio/port.{type Postgres}
 import folio/runtime.{Accepted, Refused}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -119,6 +120,16 @@ fn under(
   #(app, store)
 }
 
+fn release(on: Pools, from: Int, to: Int) -> Nil {
+  execute(
+    on.look,
+    "ALTER VIEW ported.folio_revision_"
+      <> int.to_string(from)
+      <> " RENAME TO folio_revision_"
+      <> int.to_string(to),
+  )
+}
+
 fn clear(on: Pools) -> Nil {
   execute(
     on.look,
@@ -177,10 +188,12 @@ fn evidence(on: Pools) -> Nil {
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "five")
   // The same rules at another revision, and other rules there: neither is
   // compared.
+  release(on, 3, 4)
   let #(_, next) = at(on, 4, ported.recorded(ported.postgres()))
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(next, "five")
   use_rules(Rules(..plain, bonus: 1))
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(next, "five")
+  release(on, 4, 3)
   let assert Ok(runtime.Diverged) = runtime.replay(s, "five")
   use_rules(plain)
   // Another format of the facts.

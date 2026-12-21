@@ -165,14 +165,14 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
 }
 
 fn saved() -> d.Decoder(p.Saved) {
-  use id <- d.field(0, d.string)
-  use owner <- d.field(1, d.string)
-  use target <- d.field(2, d.string)
-  use command <- d.field(3, d.string)
-  use now <- d.field(4, d.int)
-  use result <- d.field(5, d.string)
-  use detail <- d.field(6, d.string)
-  use trace <- d.field(7, d.string)
+  use id <- d.field(2, d.string)
+  use owner <- d.field(3, d.string)
+  use target <- d.field(4, d.string)
+  use command <- d.field(5, d.string)
+  use now <- d.field(6, d.int)
+  use result <- d.field(7, d.string)
+  use detail <- d.field(8, d.string)
+  use trace <- d.field(9, d.string)
   let record = fn(reply) {
     p.Saved(id, owner, p.Envelope(target, command), now, reply, trace)
   }
@@ -186,14 +186,38 @@ fn saved() -> d.Decoder(p.Saved) {
   }
 }
 
-pub fn receipt(tx: Tx, id: String) -> Result(Option(p.Saved), Fault) {
-  use rows <- result.map(query(
-    tx,
-    "SELECT id,owner,machine,command,moment,result,detail,trace::text FROM folio_journal WHERE id=$1",
+/// A transaction that starts with a receipt, looked up by ID in the statement
+/// that holds the fence and reads the clock.
+fn with_receipt(
+  pool: pog.Connection,
+  schema: p.Schema,
+  id: String,
+  run: fn(Tx, Int, Option(p.Saved)) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  sql.beside(
+    pool,
+    schema,
+    ",j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
+    " LEFT JOIN folio_journal j ON j.id=$1",
     [pog.text(id)],
-    saved(),
-  ))
-  option.from_result(list.first(rows))
+    {
+      use found <- d.field(2, d.optional(d.string))
+      case found {
+        None -> d.success(None)
+        Some(_) -> d.map(saved(), Some)
+      }
+    },
+    run,
+  )
+}
+
+pub fn receipt(
+  pool: pog.Connection,
+  schema: p.Schema,
+  id: String,
+) -> Result(Option(p.Saved), Fault) {
+  use _, _, found <- with_receipt(pool, schema, id)
+  Ok(found)
 }
 
 fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
@@ -317,11 +341,10 @@ pub fn transact(
   run: p.Run(mode),
 ) -> Result(p.Saved, Fault) {
   use <- queued(#(pool, schema.name, dispatch.owner))
-  use tx, now <- sql.stamped(pool, schema)
-  let load = fn(id) {
-    use existing <- result.try(receipt(tx, id))
-    case existing {
-      Some(_) -> Ok(existing)
+  use tx, now, recorded <- with_receipt(pool, schema, dispatch.id)
+  let claim = fn() {
+    case recorded {
+      Some(_) -> Ok(recorded)
       None -> {
         // Updating the instance row fences a waiter whose snapshot
         // predates the previous holder's commit, including on another VM.
@@ -342,7 +365,7 @@ pub fn transact(
   use attempt <- result.try(
     run(p.Session(
       data(sql.connection(tx)),
-      load,
+      claim,
       take(tx, now, _),
       lookup(tx, schema, _),
       now,

@@ -330,4 +330,6 @@ for round in once again; do
   same "the versions of alarms after the down" "$tmp/old.alarms.versions" "$tmp/down.alarms.versions"
 done
 (cd "$tmp/125af44" && gleam run -m adopted_again)
+does cigogne all
+(cd "$root" && gleam run -m adopted_check)
 echo "Adoption: 0.1 and 125af44 became a new installation, twice, and kept every row, up and down"

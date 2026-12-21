@@ -133,6 +133,12 @@ pub fn main() -> Nil {
   refused(admin, "changed_default", [
     "ALTER TABLE $s.folio_pending ALTER COLUMN available SET DEFAULT 5",
   ])
+  refused(admin, "formats_nullable", [
+    "ALTER TABLE $s.folio_formats ALTER COLUMN shape DROP NOT NULL",
+  ])
+  // The fence's names
+  refused(admin, "missing_engine", ["DROP VIEW $s.folio_engine_4"])
+  refused(admin, "missing_revision", ["DROP VIEW $s.folio_revision_0"])
   // Uniqueness
   refused(admin, "extra_unique", ["CREATE UNIQUE INDEX ON $s.counts (value)"])
   refused(admin, "dropped_unique", [
