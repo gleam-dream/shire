@@ -1,6 +1,7 @@
 //// What a changed command, answer, refusal or key format does to the
 //// receipts and pending work already stored, each changed on its own, and
-//// how `open` and `runtime.unreadable` see it (`STORAGE.md` 5.3 and 8).
+//// how `open` and `runtime.unreadable` see it. `STORAGE.md` says how to
+//// change a format.
 
 import check
 import folio/codec.{type Codec, Current, Previous}

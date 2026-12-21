@@ -219,7 +219,7 @@ Rolling back the first release removes the case desk. Its file refuses while
 
 **Back up** the whole database. `public._migrations` is outside the schema, and
 without it `migrate` starts from the first file and fails on the tables that
-exist ([STORAGE.md](../STORAGE.md), section 5.5).
+exist ([OPERATIONS.md](../OPERATIONS.md), "Backup and restore").
 
 **To write a release**, run `gleam run -m folio/migration -- casedesk 2` in this
 folder, add its changes under the marked lines, and set `context.revision(2)`.
