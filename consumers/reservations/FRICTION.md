@@ -17,7 +17,7 @@ own definition, schema, database, pool and store:
 The receivers that join them are `src/reservations/bridge.gleam`. Run
 `./run.sh` with the toolchain on PATH: build, format check,
 `reservations_memory`, `reservations_probes`, then `reservations_postgres`
-against a disposable socket-only cluster with two databases.
+against a disposable cluster with one database per context.
 
 ## What held (evidence)
 

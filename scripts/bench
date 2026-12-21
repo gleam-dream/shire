@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one example module against a disposable, socket-only PostgreSQL cluster.
+# Run one example module against a disposable PostgreSQL cluster.
 # Usage: scripts/bench [module]   (default: overhead)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,7 +13,7 @@ cleanup() {
 }
 trap cleanup EXIT
 export FOLIO_SOCKET="$tmp"
-initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
-pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+source scripts/cluster
+start_cluster
 cd examples
 gleam run -m "$module"

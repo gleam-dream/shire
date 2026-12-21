@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the reservations consumer: memory checks, then PostgreSQL checks
-# against a disposable, socket-only cluster holding two databases (one per
+# against a disposable cluster holding two databases (one per
 # context), stopped and deleted on exit.
 # Usage: consumers/reservations/run.sh   (needs gleam, erlang, rebar3, initdb, pg_ctl, createdb)
 set -euo pipefail
@@ -18,8 +18,9 @@ gleam format --check src
 gleam run -m reservations_memory
 gleam run -m reservations_probes
 export FOLIO_SOCKET="$tmp"
-initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
-pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+source ../../scripts/cluster
+start_cluster
+squirrel . check
 createdb -h "$tmp" -p 5432 -U folio_test inventory
 createdb -h "$tmp" -p 5432 -U folio_test orders
 gleam run -m reservations_postgres

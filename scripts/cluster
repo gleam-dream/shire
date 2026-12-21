@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Sourced by the scripts that need PostgreSQL: a disposable cluster in $tmp,
+# a fresh folder which the caller makes, stops and deletes.
+#
+# Folio and the applications connect by the Unix socket in $tmp, port 5432,
+# as folio_test without a password. Squirrel speaks only TCP, so the cluster
+# also listens on a free loopback port, where it asks for a password.
+
+start_cluster() {
+  local attempt
+  (umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$tmp/password")
+  initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C \
+    --auth-local=trust --auth-host=scram-sha-256 --pwfile="$tmp/password" > /dev/null
+  printf "unix_socket_directories = '%s'\nlisten_addresses = '127.0.0.1'\n" "$tmp" \
+    >> "$tmp/db/postgresql.conf"
+  # Below the ports systems hand out to clients, so a restart finds it free.
+  # The last setting of a name counts, and a taken port fails the start.
+  for attempt in 1 2 3 4 5; do
+    port=$((10000 + RANDOM % 20000))
+    echo "port = $port" >> "$tmp/db/postgresql.conf"
+    if resume_cluster; then
+      # A socket is named after the port, and the applications know 5432.
+      ln -s ".s.PGSQL.$port" "$tmp/.s.PGSQL.5432"
+      return
+    fi
+  done
+  cat "$tmp/log" >&2
+  return 1
+}
+
+# Start the cluster again after a stop, at the same addresses.
+resume_cluster() {
+  pg_ctl -D "$tmp/db" -l "$tmp/log" -w start > /dev/null
+}
+
+# squirrel <project folder> [check]
+# Generate the project's queries, or check the generated code, on a database
+# of the project's own that holds what its migrations make.
+squirrel() {
+  local folder database
+  folder=$(cd "$1" && pwd)
+  database="generate_$(basename "$folder")"
+  dropdb -h "$tmp" -p 5432 -U folio_test --if-exists "$database" 2> /dev/null
+  createdb -h "$tmp" -p 5432 -U folio_test "$database"
+  (
+    cd "$folder"
+    DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/$database"
+    export DATABASE_URL
+    if [[ -d priv/migrations ]]; then gleam run -m cigogne all; fi
+    gleam run -m squirrel "${@:2}"
+  )
+}

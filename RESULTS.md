@@ -1,8 +1,9 @@
 # Folio verification report
 
-All evidence here is local: one machine, a disposable socket-only
-PostgreSQL cluster created by the scripts, and no network between the BEAM
-and the database. Nothing here has been measured in a deployment. The first
+All evidence here is local: one machine, a disposable
+PostgreSQL cluster created by the scripts, reached through its Unix socket
+(by TCP on the loopback address only for code generation), and no network
+between the BEAM and the database. Nothing here has been measured in a deployment. The first
 part is what the gate checks on every run; the second is single runs of the
 measurement modules, which are not assertions and vary between runs.
 

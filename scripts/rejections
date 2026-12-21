@@ -5,7 +5,10 @@
 # A valid twin beside a case shows the same client compiles once corrected.
 set -eu
 probe="$1/client"
-mkdir -p "$probe/src"
+mkdir -p "$probe/src" "$probe/build"
+# The packages the examples resolved, so that a run asks Hex for nothing.
+(cd examples && gleam deps download > /dev/null)
+cp -R examples/build/packages "$probe/build/"
 cp examples/gleam.toml examples/manifest.toml "$probe/"
 sed -i.bak "s@path = \"..\"@path = \"$PWD\"@" "$probe/gleam.toml" "$probe/manifest.toml"
 cd "$probe"

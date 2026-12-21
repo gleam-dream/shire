@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Generate the code of a project's queries (`src/**/sql/*.sql`) with Squirrel,
+# on a disposable cluster that holds what the project's migrations make.
+# Usage: scripts/generate <project folder>   (for example examples)
+set -euo pipefail
+project=$(cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d /tmp/folio-generate.XXXXXXXX)
+cleanup() {
+  if [[ -f "$tmp/db/postmaster.pid" ]]; then
+    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+source scripts/cluster
+start_cluster
+squirrel "$project"
