@@ -384,15 +384,17 @@ The delivery worker ([`runtime.gleam`](src/folio/runtime.gleam),
 time in Unix milliseconds, in pages of 16, and returns to the oldest due
 item after 64 deliveries so that retried and late items are reached under a
 growing backlog. It delivers a page in concurrent lanes, one per workflow
-instance: an instance sees its items one at a time in due order, and a lane
-stops at its first transient fault so no later item overtakes it. The page
+instance: within a page an instance sees its items one at a time in due
+order, and a lane stops at its first fault. A postponed or failed item can
+be overtaken on a later page by a later item of the same instance. The page
 finishes before the next poll, so stopping a worker drains its in-flight
 turns. Observers can be called from several lanes at once. Several workers on one or many VMs may run against one schema; a
 lost race is `Obsolete` and skipped. Faults are handled by kind:
 
 | Fault | Worker behaviour |
 | --- | --- |
-| `Busy`, `Uncertain`, `Storage(_)` | Retried on a later pass; not counted. |
+| `Busy`, `Uncertain`, or `Storage` of class 08, 53, 57P, 40 or `55P03` | Postponed by a quarter of its lateness, between 100 ms and 10 s; not counted. |
+| Any other `Storage(code)`, such as a missing privilege or a statement timeout | Counted with reason `storage <code>`. |
 | `Obsolete` | Skipped. |
 | `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
 | Anything else | Counted. The item becomes available again after 100 ms, then 200 ms; the third counted failure pauses it with a reason: `corrupt`, `callback`, `guard`, `contract` or `invalid`. |

@@ -58,6 +58,7 @@ gleam run -m postgres_check
   gleam run -m automatic
   gleam run -m runtime_checks
   gleam run -m lanes
+  gleam run -m delivery_faults
   gleam run -m doc_readme
   FOLIO_ROLE=seed gleam run -m recovery
   pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n recovery -f "$tmp/recovery.dump" postgres

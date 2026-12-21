@@ -225,9 +225,12 @@ parent message ID, across a re-execution of the same message. The receiver:
 
 - must deduplicate by `id`, durably and atomically with its own effect;
 - must return `Ok(Nil)` only after it has durably accepted the command;
-- may return `Error(Busy)`, `Error(Uncertain)` or `Error(Storage(_))` to be
-  retried without counting; any other `Error`, or an exception, counts
-  toward quarantine.
+- may return `Error(Busy)`, `Error(Uncertain)`, or a `Storage` error of
+  class 08 (connection), 53 (resources), 57P (shutdown), 40 or `55P03`, to
+  be retried later without counting. The item is postponed by a quarter of
+  how late it already is, between 100 ms and 10 s, so a receiver that stays
+  unavailable is called less and less often. Any other `Error`, including
+  any other `Storage` code, or an exception, counts toward quarantine.
 
 Expect the receiver to be called again after a crash between its
 acknowledgement and Folio's commit, and to be called concurrently by two

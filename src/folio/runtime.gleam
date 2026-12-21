@@ -16,6 +16,7 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
+import gleam/string
 import pog
 
 pub type Store(mode) =
@@ -162,6 +163,37 @@ pub fn now(store: Store(folio.Postgres)) -> Result(Int, Fault) {
   list.first(rows) |> result.replace_error(error.Storage("clock"))
 }
 
+// Postpone an item after a transient fault without counting it towards
+// quarantine. The delay grows with how late the item already is, so repeated
+// transient faults back off geometrically without a stored attempt count.
+fn defer(
+  store: Store(folio.Postgres),
+  ticket: folio.Ticket,
+  now: Int,
+) -> Result(Nil, Fault) {
+  use tx <- folio.database(store)
+  sql.exec(
+    tx,
+    "UPDATE folio_pending SET
+      available=$2::bigint+least(greatest(($2::bigint-due)/4,100),10000)
+      WHERE id=$1 AND NOT paused AND available <= $2",
+    [pog.text(folio.work_id(ticket)), pog.int(now)],
+  )
+  |> result.replace(Nil)
+}
+
+// Storage errors that a later attempt can clear: lost connections (08),
+// exhausted resources (53), shutdowns (57P), and conflicts that escaped the
+// retry budget (40, 55P03). Anything else, such as a missing privilege or a
+// statement timeout, repeats, so it is counted towards quarantine.
+fn transient(code: String) -> Bool {
+  string.starts_with(code, "08")
+  || string.starts_with(code, "53")
+  || string.starts_with(code, "57P")
+  || string.starts_with(code, "40")
+  || code == "55P03"
+}
+
 fn failed(
   store: Store(folio.Postgres),
   ticket: folio.Ticket,
@@ -195,6 +227,10 @@ pub type Event {
   Delayed(id: String, machine: String, fault: Fault)
   Unavailable(Fault)
 }
+
+// Returned by an attempt whose item was deferred: its lane stops, the worker
+// does not wait.
+const deferred = -1
 
 // Tickets per page query. Bounds page staleness and the unstarted tail
 // dropped when a worker stops mid page (those rows stay durable).
@@ -297,6 +333,7 @@ fn run_lane(
       use delay <- result.try(attempt(store, ticket, t, idle, observe))
       case delay {
         0 -> run_lane(store, rest, idle, observe)
+        _ if delay == deferred -> Ok(0)
         _ -> Ok(delay)
       }
     }
@@ -341,8 +378,14 @@ fn attempt(
       safe_observe(observe, Delayed(id, machine, fault))
       case fault {
         error.SchemaChanged -> Error(fault)
-        error.Busy | error.Conflict | error.Uncertain | error.Storage(_) ->
-          Ok(idle)
+        error.Busy | error.Conflict | error.Uncertain ->
+          postpone(store, ticket, t, idle)
+        error.Storage(code) ->
+          case transient(code) {
+            True -> postpone(store, ticket, t, idle)
+            False ->
+              result.replace(failed(store, ticket, t, "storage " <> code), 0)
+          }
         _ -> {
           let kind = case fault {
             error.Corrupt(_) -> "corrupt"
@@ -356,6 +399,20 @@ fn attempt(
         }
       }
     }
+  }
+}
+
+// A deferred item stops its lane without slowing the worker. If the deferral
+// itself fails, the worker waits a poll interval before trying again.
+fn postpone(
+  store: Store(folio.Postgres),
+  ticket: folio.Ticket,
+  t: Int,
+  idle: Int,
+) -> Result(Int, Fault) {
+  case defer(store, ticket, t) {
+    Ok(Nil) -> Ok(deferred)
+    Error(_) -> Ok(idle)
   }
 }
 
@@ -392,7 +449,9 @@ fn start_worker(
 
 /// Install this child under an existing OTP supervisor after the pool.
 /// Each poll delivers its page in concurrent lanes, one per workflow
-/// instance; an instance still sees its items one at a time in due order.
+/// instance; within a page an instance sees its items one at a time in due
+/// order. Transient faults postpone an item without counting it; other
+/// faults count towards quarantine.
 /// Observer exceptions are contained and ignored, but keep the observer
 /// fast and safe to call from several lanes at once.
 pub fn supervised(
@@ -450,6 +509,8 @@ pub fn stop(started: actor.Started(Runner)) -> Result(Nil, Fault) {
 /// The callback runs outside the database transaction. It must deduplicate
 /// by the supplied stable ID. Return Ok only after durable acknowledgement.
 /// A crash between acknowledgement and local commit can cause another call.
+/// Return Busy or Uncertain to be called again later, with a growing delay
+/// and without counting towards quarantine; any other fault is counted.
 pub fn connect(
   store: Store(folio.Postgres),
   outlet: folio.Outlet(c),
