@@ -9,6 +9,7 @@ import gleam/string
 
 const first =
   "--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 CREATE SCHEMA IF NOT EXISTS \"loans\";
@@ -35,6 +36,7 @@ CREATE TABLE \"loans\".folio_formats (
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
@@ -49,6 +51,7 @@ DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_j
 
 const adoption =
   "--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 LOCK TABLE \"loans\".folio_versions IN ACCESS EXCLUSIVE MODE;
@@ -75,6 +78,7 @@ INSERT INTO \"loans\".folio_formats (workflow, revision, shape)
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
@@ -86,11 +90,13 @@ DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 
 const release =
   "--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 ALTER VIEW \"loans\".folio_revision_6 RENAME TO folio_revision_7;
 -- Add this release's changes below.
 --- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 ALTER VIEW \"loans\".folio_revision_7 RENAME TO folio_revision_6;

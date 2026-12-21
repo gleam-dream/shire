@@ -205,6 +205,7 @@ under the marked lines:
 
 ```sql
 --- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 ALTER VIEW "loans".folio_revision_0 RENAME TO folio_revision_1;
@@ -213,6 +214,7 @@ CREATE TABLE loans.loans (
   book text PRIMARY KEY, member text NOT NULL REFERENCES loans.members (id),
   due bigint NOT NULL, late boolean NOT NULL);
 --- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 ALTER VIEW "loans".folio_revision_1 RENAME TO folio_revision_0;
@@ -562,8 +564,15 @@ application's.
 | `folio/migration -- loans adopt` | the same result over an older Folio, in place |
 | `folio/migration -- loans 7` | the release from 6 to 7 |
 
-- Every file starts both directions with the two timeouts. The schema's name is
-  quoted. A step is written once: a second call refuses.
+- Every file starts both directions with its isolation level and the two
+  timeouts. The schema's name is quoted. A step is written once: a second call
+  refuses.
+- **Read committed**, so that each statement sees what the turns it waited for
+  have committed. *Tested* in a database that defaults to `repeatable read`:
+  without the line, the first file's down dropped the tables with a receipt
+  committed while it waited, and a release that copies rows missed one. Behind a
+  migration of yours in the same batch, such a database refuses the line and
+  nothing is applied; apply yours first, alone.
 - The template of an engine version is never edited after release. The next
   engine version adds one, which renames `folio_engine_4` to `folio_engine_5`.
 - New in `folio_instances` is `turn text`, with a deferred foreign key to
@@ -593,8 +602,10 @@ Typed `records` and `children` tables need no copy.
   with their old outcome.
 - `folio_versions` stays, only here, to refuse older binaries. Nothing in a new
   installation reads it.
-- The down of the `adopt` file loses no receipt: the old binary opened and served
-  again (*tested*).
+- The down of the `adopt` file loses no receipt, and the binary of `125af44`
+  opened and served again (*tested*). Over 0.1 the down leaves the layout of
+  `125af44`, with every row, so 0.1 itself answers `SchemaChanged`: to go back to
+  it, restore a backup.
 - An old receipt of a broken reference or invariant has no outcome any more.
   Its ID answers `Corrupt("reference aliases")` (*not yet tested*).
 - `folio_formats` starts from the old formats, marked as revision 0.
@@ -644,7 +655,7 @@ the reservations consumer, 5 in the ledger, 2 in the pilot, 1 script.
 | Phase | Work |
 | --- | --- |
 | **A · Port inside** | `define` takes a `Port`, and today's `storage.*` mappings return one, so both forms build side by side. `port.postgres`, `port.memory`, the receipt guard, the errors of 7.1, `checked`, `recorded`, trace version 2 |
-| **B · Fence and files** | `folio/migration` with its three files; the two views, read with the receipt; `folio_formats`; `unreadable`; adoption from 0.1, `125af44` and the current layout, and the way back; `upgrade_safety`, rewritten for this fence from branch `task/review-contract`. Tooling for C: Squirrel and Cigogne in each `gleam.toml`, loopback TCP in the clusters of `scripts/check`, `scripts/bench` and both `run.sh`, and one generation database with every schema |
+| **B · Fence and files** | `folio/migration` with its three files; the two views, read with the receipt; `folio_formats`; `unreadable`; adoption from 0.1 and `125af44`, and the way back; `upgrade_safety`, rewritten for this fence from branch `task/review-contract`. Tooling for C: Squirrel and Cigogne in each `gleam.toml`, loopback TCP in the clusters of `scripts/check`, `scripts/bench` and both `run.sh`, and one generation database with every schema |
 | **C · Conversion** | examples, tests, pilot and consumers move to written ports, each with its own migrations and queries. Parallel, by file ownership. The packaged pilot has no Gleam project around it, so it runs its migrations through Cigogne's library API and gets its own query behind `inspect` |
 | **D · Removal** | `storage`, `columns`, `data`, invariants, references, `internal/records`, `rows`, `fields`, the catalog check of application tables, `migrate`, `inspect`. README, DESIGN, OPERATIONS, FAILURES, SURFACE, RELEASE, PROPOSALS, the pilot's README and both FRICTION files updated; MAPPINGS deleted. README changes with `doc_readme` in C |
 | **E · Folio's queries** | Squirrel for the internals, release packaging with the templates, a fresh `scripts/bench overhead` |

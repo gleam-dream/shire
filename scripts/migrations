@@ -63,6 +63,28 @@ waits_until() { # waits_until <condition>
   fail "did not happen: $1"
 }
 
+# turn_in_flight <revision> <id>: a turn of the schema loans, in the
+# background. It reads the two names, claims, records, and commits only once
+# a migration waits for it.
+turn_in_flight() {
+  PGAPPNAME=turn sql -v name="folio_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT engine, released FROM loans.folio_engine_4, loans.:name;
+INSERT INTO loans.folio_instances (owner, revision, turn) VALUES ('o' || :'id', 1, :'id');
+INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+  VALUES (:'id', 'o', 'm', 'c', 0, 'ok', '', 'null');
+DO $$ BEGIN
+  FOR i IN 1..400 LOOP
+    EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted);
+    PERFORM pg_sleep(0.025);
+  END LOOP;
+END $$;
+COMMIT;
+SQL
+  turn=$!
+  waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.folio_revision_$1'::regclass)"
+}
+
 # Folio's tables and views in a schema, without the schema's name. The
 # versions table of an older installation has no place in a new one.
 shape() {
@@ -95,7 +117,12 @@ recorded() {
 }
 
 # --- The first file ---------------------------------------------------------
+# A snapshot taken before the file waits for a turn would miss what the turn
+# commits. The files must not depend on the database's default, so this
+# database, and the one for releases, has the unsafe one.
+snapshots() { sql -c "ALTER DATABASE $PGDATABASE SET default_transaction_isolation = 'repeatable read'"; }
 fresh first
+snapshots
 does step loans
 refuses "-folio_loans_4.sql already holds this step" step loans
 refuses "-folio_loans_4.sql already holds this step" step loans adopt
@@ -114,24 +141,7 @@ echo "First file: up, down and up on an empty database; a step is written once"
 sql -c "INSERT INTO loans.folio_pending (id, due, machine, command) VALUES ('p', 0, 'm', 'c')"
 refuses "the schema holds Folio receipts or pending work" cigogne down
 sql -c "DELETE FROM loans.folio_pending"
-# What a turn does: it reads the two names, claims, records and commits. This
-# one commits only once the down waits for it.
-PGAPPNAME=turn sql > "$tmp/turn.log" 2>&1 <<'SQL' &
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT engine, released FROM loans.folio_engine_4, loans.folio_revision_0;
-INSERT INTO loans.folio_instances (owner, revision, turn) VALUES ('o', 1, 'r');
-INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-  VALUES ('r', 'o', 'm', 'c', 0, 'ok', '', 'null');
-DO $$ BEGIN
-  FOR i IN 1..400 LOOP
-    EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted);
-    PERFORM pg_sleep(0.025);
-  END LOOP;
-END $$;
-COMMIT;
-SQL
-turn=$!
-waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.folio_revision_0'::regclass)"
+turn_in_flight 0 r
 refuses "the schema holds Folio receipts or pending work" cigogne down
 wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
 expect "1 1" "SELECT (SELECT count(*) FROM loans.folio_journal) || ' ' || (SELECT count(*) FROM loans.folio_instances)"
@@ -139,8 +149,23 @@ shape loans > "$tmp/again"
 same "the refused installation" "$tmp/new" "$tmp/again"
 echo "First file: its down refused pending work, and the receipt of a turn that was in flight"
 
+# Behind another migration of the same batch the snapshot is already taken.
+fresh batches
+snapshots
+mkdir -p "$files"
+printf '%s\n' '--- migration:up' 'CREATE TABLE mine (id int);' '--- migration:down' 'DROP TABLE mine;' \
+  '--- migration:end' > "$files/20200101000000-mine.sql"
+does step loans
+refuses "SET TRANSACTION ISOLATION LEVEL must be called before any query" cigogne all
+expect t "SELECT to_regclass('mine') IS NULL AND to_regnamespace('loans') IS NULL"
+does cigogne up
+does cigogne all
+expect t "SELECT to_regclass('mine') IS NOT NULL AND to_regclass('loans.folio_engine_4') IS NOT NULL"
+echo "First file: refused whole behind a migration that fixed an unsafe snapshot, and applied after it"
+
 # --- Releases ---------------------------------------------------------------
 fresh releases
+snapshots
 does step loans
 does step loans 1
 does cigogne all
@@ -165,6 +190,16 @@ CREATE TABLE loans.loans (
   "DROP TABLE loans.loans, loans.members;"
 does cigogne up
 expect "id" "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attnum > 0"
+# A release that copies rows copies those of the turn it waited for.
+does step loans 2
+copying=$(ls "$files"/*-release_loans_2.sql)
+add "$copying" "CREATE TABLE loans.copied AS SELECT id FROM loans.folio_journal;" "DROP TABLE loans.copied;"
+turn_in_flight 1 copied
+does cigogne up
+wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
+expect copied "SELECT id FROM loans.copied"
+does cigogne down
+rm "$copying"
 does step loans 2
 add "$files"/*-release_loans_2.sql \
   "ALTER TABLE loans.members ADD COLUMN blocked boolean NOT NULL DEFAULT false;" \
@@ -174,7 +209,7 @@ expect t "SELECT to_regclass('loans.folio_revision_2') IS NOT NULL AND to_regcla
 does cigogne down
 expect t "SELECT to_regclass('loans.folio_revision_1') IS NOT NULL AND to_regclass('loans.folio_revision_2') IS NULL"
 expect id "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attnum > 0 AND NOT attisdropped"
-echo "Releases: up and down, as written and with tables of the application"
+echo "Releases: up and down, as written, with tables of the application, and with a copy made behind a turn in flight"
 
 # A long reader of the application's table blocks the DDL, not the rename.
 PGAPPNAME=reader sql -c "BEGIN; SELECT count(*) FROM loans.members; SELECT pg_sleep(30)" > /dev/null 2>&1 &

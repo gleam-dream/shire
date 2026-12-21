@@ -21,8 +21,11 @@ import gleam/string
 // The templates of engine 4. A template never changes once a release of
 // Folio has carried it: `test/migration_test.gleam` holds each file whole.
 
+// Each statement must see what the turns it waited for have committed, also in
+// a database that defaults to one snapshot for the whole transaction.
 const bounds =
-  "SET LOCAL lock_timeout = '2s';
+  "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 "
 
