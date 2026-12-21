@@ -7,44 +7,45 @@
 //// Obsolete without effect, every redelivery of a committed ticket must
 //// return its receipt, and a cancelled slot must never come back.
 
+import adversity_deadlines/sql
 import adversity_support as s
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Port}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option
+import gleam/result
 import gleam/string
 import installed
 import pog
 
-type Lease(mode) {
+/// The lease, and the version of its deadline. Version zero cancels.
+type Change =
+  #(String, Int)
+
+type Lease {
   Lease(
-    program: context.Definition(mode),
-    lease: workflow.Address(#(String, Int), String, Nil),
-    fire: workflow.Address(#(String, Int), Int, Nil),
-    history: storage.Table(storage.Whole(storage.Keyed), String, String),
-    fired: storage.Groups(String, Int, Int),
+    program: context.Definition(port.Postgres),
+    lease: workflow.Address(Change, String, Nil),
+    fire: workflow.Address(Change, Int, Nil),
   )
 }
 
-fn app(name: String) -> Lease(mode) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, history) = storage.table(ctx, "lease", codec.text, codec.text)
-  let #(ctx, fired) =
-    storage.groups(ctx, "fired", codec.text, codec.integer, codec.integer)
+fn app() -> Lease {
+  let ctx =
+    context.rooted("adversity_deadlines", codec.text) |> context.revision(1)
   let command = codec.pair(codec.text, codec.integer)
   let #(ctx, lease) =
     workflow.at(
       ctx,
       "lease",
-      key: fn(c: #(String, Int)) { c.0 },
+      key: fn(c: Change) { c.0 },
       command: command,
       answer: codec.text,
       refusal: codec.unit,
@@ -53,30 +54,22 @@ fn app(name: String) -> Lease(mode) {
     workflow.at(
       ctx,
       "fire",
-      key: fn(c: #(String, Int)) { c.0 },
+      key: fn(c: Change) { c.0 },
       command: command,
       answer: codec.integer,
       refusal: codec.unit,
     )
-  // Version zero cancels. Any other version replaces the slot.
+  // Any version but zero replaces the slot. The answer is the lease's whole
+  // history, which tells in what order its turns committed.
   let leasing =
     workflow.define(
       lease,
-      storage.value(history, fn(c: #(String, Int)) { c.0 }, ""),
-      decide: fn(past, _, c: #(String, Int), _) {
-        let tag = case c.1 {
-          0 -> "c"
-          v -> "a" <> int.to_string(v)
-        }
-        let next = case past {
-          "" -> tag
-          _ -> past <> "," <> tag
-        }
-        workflow.Accept(next, #(c, next))
+      history(),
+      decide: fn(past, _, c: Change, _) {
+        workflow.Accept(describe(list.append(past, [c.1])), c)
       },
-      evolve: fn(_, change) { change.1 },
-      react: fn(_, change, now) {
-        let #(c, _) = change
+      evolve: fn(past, c: Change) { list.append(past, [c.1]) },
+      react: fn(_, c: Change, now) {
         case c.1 {
           0 -> [workflow.disarm("expiry")]
           _ -> [workflow.arm(fire, c, slot: "expiry", due: now)]
@@ -86,11 +79,7 @@ fn app(name: String) -> Lease(mode) {
   let firing =
     workflow.define(
       fire,
-      storage.rows(
-        load: fn(c: #(String, Int)) { data.get(data.within(fired, c.0), c.1) },
-        project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
-        save: fn(cell, n, _) { [data.put(cell, n)] },
-      ),
+      times() |> port.recorded(state: codec.integer, facts: codec.unit),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
       evolve: fn(_, n) { n },
       react: fn(_, _, _) { [] },
@@ -100,7 +89,50 @@ fn app(name: String) -> Lease(mode) {
     |> context.workflow(leasing)
     |> context.workflow(firing)
     |> context.build
-  Lease(program, lease, fire, history, fired)
+  Lease(program, lease, fire)
+}
+
+fn describe(versions: List(Int)) -> String {
+  list.map(versions, fn(version) {
+    case version {
+      0 -> "c"
+      v -> "a" <> int.to_string(v)
+    }
+  })
+  |> string.join(",")
+}
+
+/// The versions a lease was given, in order. A change adds one row.
+fn history() -> Port(port.Postgres, Change, List(Int), Nil, Change) {
+  port.postgres(
+    load: fn(db, c: Change) {
+      use rows <- result.map(port.rows(sql.changes(db, c.0)))
+      #(list.map(rows, fn(row) { row.version }), Nil)
+    },
+    save: fn(db, s) {
+      let #(lease, version) = s.command
+      use version <- result.try(port.bigint(version))
+      let position = list.length(s.after)
+      port.wrote(sql.add_change(db, lease, position, version), rows: 1)
+    },
+  )
+}
+
+/// How often one version of a lease fired.
+fn times() -> Port(port.Postgres, Change, Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, c: Change) {
+      use version <- result.try(port.bigint(c.1))
+      use row <- result.map(port.optional(sql.times(db, c.0, version)))
+      #(option.map(row, fn(row) { row.times }) |> option.unwrap(0), Nil)
+    },
+    save: fn(db, s) {
+      let #(lease, version) = s.command
+      use version <- result.try(port.bigint(version))
+      use times <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_times(db, lease, version, times), rows: 1)
+    },
+  )
 }
 
 @external(erlang, "folio_ffi", "child_id")
@@ -119,13 +151,12 @@ fn ticket(store: runtime.Store(m), id: String) -> runtime.Ticket {
   }
 }
 
-fn fired(store, app: Lease(mode), key: String) -> List(#(Int, Int)) {
-  let assert Ok(rows) =
-    runtime.inspect(store, data.all(data.within(app.fired, key)))
-  rows
+fn fired(admin: pog.Connection, key: String) -> List(#(Int, Int)) {
+  let assert Ok(fired) = sql.fired(admin, key)
+  list.map(fired.rows, fn(row) { #(row.version, row.times) })
 }
 
-fn lease(store, app: Lease(mode), id: String, key: String, version: Int) {
+fn lease(store, app: Lease, id: String, key: String, version: Int) {
   let assert Ok(#(_, runtime.Accepted(history))) =
     s.settle(
       fn() { runtime.submit(store, id, app.lease, #(key, version)) },
@@ -135,20 +166,19 @@ fn lease(store, app: Lease(mode), id: String, key: String, version: Int) {
   history
 }
 
-fn pending(admin: pog.Connection, schema: String, ids: List(String)) -> Int {
+fn pending(admin: pog.Connection, ids: List(String)) -> Int {
   s.scalar(
     admin,
-    "SELECT count(*) FROM "
-      <> schema
-      <> ".folio_pending WHERE id IN ('"
+    "SELECT count(*) FROM adversity_deadlines.folio_pending WHERE id IN ('"
       <> string.join(list.map(ids, work_of), "','")
       <> "')",
   )
 }
 
 fn deterministic(pool, admin: pog.Connection) -> Nil {
-  let app = app("adv_slots")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let app = app()
+  installed.emptied(pool, "adversity_deadlines")
+  let store = installed.open(app.program, pool) |> runtime.checked
   let k = "det"
   // The slot is armed for the turn's own time, so it is due at once: an
   // early delivery is covered by `clock_check` and the memory tests.
@@ -157,19 +187,19 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   // Replaced before delivery: the fetched ticket is now stale.
   let _ = lease(store, app, "v2", k, 2)
   let assert Error(error.Obsolete) = runtime.deliver(store, t1)
-  s.check(pending(admin, "adv_slots", ["v1", "v2"]) == 1, "one item per slot")
+  s.check(pending(admin, ["v1", "v2"]) == 1, "one item per slot")
   let t2 = ticket(store, "v2")
   let assert Ok(_) = runtime.deliver(store, t2)
   let assert Ok(_) = runtime.deliver(store, t2)
   // Delivering the replacement does not revive the stale ticket.
   let assert Error(error.Obsolete) = runtime.deliver(store, t1)
-  s.check(fired(store, app, k) == [#(2, 1)], "only v2 fired, once")
+  s.check(fired(admin, k) == [#(2, 1)], "only v2 fired, once")
   // Cancelled before delivery.
   let _ = lease(store, app, "v3", k, 3)
   let t3 = ticket(store, "v3")
   let _ = lease(store, app, "cancel3", k, 0)
   let assert Error(error.Obsolete) = runtime.deliver(store, t3)
-  s.check(pending(admin, "adv_slots", ["v3"]) == 0, "cancelled slot is gone")
+  s.check(pending(admin, ["v3"]) == 0, "cancelled slot is gone")
   // Out of order: a later arm, a late duplicate cancel with a new ID that
   // finds nothing to cancel, and the old ticket arriving last.
   let _ = lease(store, app, "v4", k, 4)
@@ -178,9 +208,9 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   let assert "a1,a2,a3,c,a4,c" = lease(store, app, "cancel4", k, 0)
   let assert Error(error.Obsolete) = runtime.deliver(store, t3)
   let assert Ok(_) = runtime.deliver(store, t4)
-  s.check(fired(store, app, k) == [#(2, 1), #(4, 1)], "v2 and v4 fired once")
+  s.check(fired(admin, k) == [#(2, 1), #(4, 1)], "v2 and v4 fired once")
   // A ticket is tied to the store that fetched it.
-  let assert Ok(reopened) = installed.store(app.program, pool)
+  let reopened = installed.open(app.program, pool)
   let assert Error(error.Mismatch(_)) = runtime.deliver(reopened, t4)
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(store, t4)
   let assert Ok([]) = runtime.ready(store, 10)
@@ -203,8 +233,9 @@ type Reply {
 }
 
 fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
-  let app = app("adv_race")
-  let assert Ok(store) = installed.store(app.program, pool)
+  let app = app()
+  installed.emptied(pool, "adversity_deadlines")
+  let store = installed.open(app.program, pool) |> runtime.checked
   let keys = s.repeat(rounds, fn(i) { "k" <> int.to_string(i) })
   // Arm version one everywhere and fetch every ticket before racing.
   list.each(keys, fn(k) {
@@ -267,7 +298,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
         [Error(error.Obsolete)] -> False
         other -> panic as { "deliveries disagreed: " <> string.inspect(other) }
       }
-      let fires = fired(store, app, k)
+      let fires = fired(admin, k)
       case delivered {
         True -> s.check(fires == [#(1, 1)], "v1 fired exactly once")
         False -> s.check(fires == [], "a superseded ticket had no effect")
@@ -281,26 +312,23 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
             "replace and cancel did not serialize: " <> r <> " / " <> c
           }
       }
-      let assert Ok(Some(final)) =
-        runtime.inspect(store, data.reader(app.history)(k))
+      let assert Ok(changes) = sql.changes(admin, k)
+      let final = describe(list.map(changes.rows, fn(row) { row.version }))
       s.check(
         string.ends_with(final, "," <> last),
         "final history ends with the later turn",
       )
-      s.check(
-        pending(admin, "adv_race", ["a1-" <> k]) == 0,
-        "v1 never stays pending",
-      )
+      s.check(pending(admin, ["a1-" <> k]) == 0, "v1 never stays pending")
       // A cancelled slot is not resurrected by the late replacement.
       case last {
         "c" ->
           s.check(
-            pending(admin, "adv_race", ["a2-" <> k]) == 0,
+            pending(admin, ["a2-" <> k]) == 0,
             "cancelled last: no pending",
           )
         _ ->
           s.check(
-            pending(admin, "adv_race", ["a2-" <> k]) == 1,
+            pending(admin, ["a2-" <> k]) == 1,
             "replaced last: v2 pending",
           )
       }
@@ -329,7 +357,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
   })
   list.each(keys, fn(k) {
     s.check(
-      list.all(fired(store, app, k), fn(row) { row.1 == 1 }),
+      list.all(fired(admin, k), fn(row) { row.1 == 1 }),
       "no version fired twice",
     )
   })
