@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Build and verify private release artifacts from the committed HEAD.
+#
+#   scripts/release            build into build/release/<version>-<commit>/
+#
+# Produces: a source archive (tracked files only), API documentation, an
+# Erlang shipment of the pilot built from that archive, a Git bundle with
+# the production and baseline history and checkpoint tags, and SHA256SUMS.
+# Nothing is published. A Hex package is not built: the package has no
+# licence yet, which Hex requires and which only the owner can choose.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  echo "release: commit or stash tracked changes first" >&2
+  exit 1
+fi
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gleam.toml)
+commit=$(git rev-parse --short=12 HEAD)
+stamp=$(git log -1 --format=%ct HEAD)
+name="folio-$version"
+out="build/release/$version-$commit"
+rm -rf -- "$out"
+mkdir -p "$out"
+# A fixed build path: BEAM debug info records source paths, so the same
+# commit reproduces byte for byte only when built at the same path.
+work="$PWD/build/release-work"
+rm -rf -- "$work"
+mkdir -p "$work"
+trap 'rm -rf -- "$work"' EXIT
+
+# Deterministic tar.gz: sorted entries, fixed owner and commit time.
+pack() { # pack <source-dir> <prefix> <output>
+  python3 - "$1" "$2" "$3" "$stamp" <<'PY'
+import gzip, io, os, sys, tarfile
+src, prefix, out, stamp = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        for name in sorted(dirs) + sorted(files):
+            path = os.path.join(root, name)
+            info = tar.gettarinfo(path, os.path.join(prefix, os.path.relpath(path, src)))
+            info.mtime, info.uid, info.gid, info.uname, info.gname = stamp, 0, 0, "", ""
+            if info.isfile():
+                with open(path, "rb") as f:
+                    tar.addfile(info, f)
+            else:
+                tar.addfile(info)
+with open(out, "wb") as f:
+    with gzip.GzipFile(fileobj=f, mode="wb", mtime=stamp, filename="") as gz:
+        gz.write(buf.getvalue())
+PY
+}
+
+# 1. Source: tracked files of HEAD only (no build/, no worktrees, no secrets).
+git archive --format=tar --prefix="$name/" HEAD | gzip -n > "$out/$name-src.tar.gz"
+tar -xzf "$out/$name-src.tar.gz" -C "$work"
+src="$work/$name"
+
+# 2. API documentation, built from the archived source.
+(cd "$src" && gleam docs build >/dev/null)
+# Gleam stamps asset URLs with the build time; use the commit time instead.
+find "$src/build/dev/docs/folio" -name '*.html' -exec \
+  perl -pi -e "s/\\?v=\\d+/?v=$stamp/g" {} +
+pack "$src/build/dev/docs/folio" "$name-docs" "$out/$name-docs.tar.gz"
+
+# 3. Pilot shipment, built from the archived source.
+(cd "$src/pilot" && gleam export erlang-shipment >/dev/null)
+pack "$src/pilot/build/erlang-shipment" "folio-pilot-$version" "$out/folio-pilot-$version-shipment.tar.gz"
+
+# 4. History: production, baseline and checkpoint tags, for the baseline
+#    migration qualification and for rollback.
+git bundle create "$out/$name.bundle" production baseline --tags=checkpoint/* 2>/dev/null
+git bundle verify "$out/$name.bundle" >/dev/null 2>&1
+
+# 5. Verify the source archive alone: clean build and the unit suite.
+(cd "$src" && gleam build --warnings-as-errors >/dev/null && gleam test >/dev/null)
+(cd "$src/examples" && gleam build --warnings-as-errors >/dev/null)
+
+(cd "$out" && shasum -a 256 ./*.tar.gz ./*.bundle | sed 's#\./##' > SHA256SUMS)
+cat > "$out/MANIFEST" <<EOF
+folio $version
+commit $(git rev-parse HEAD)
+built $(date -u +%Y-%m-%dT%H:%M:%SZ)
+gleam $(gleam --version | awk '{print $2}')
+erlang $(erl -noshell -eval 'io:format("~s",[erlang:system_info(otp_release)]),halt().')
+not built: Hex package (no licence chosen)
+EOF
+(cd "$out" && shasum -a 256 -c SHA256SUMS >/dev/null)
+echo "Release artifacts in $out"
+cat "$out/SHA256SUMS"
