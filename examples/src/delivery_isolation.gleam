@@ -8,22 +8,24 @@
 
 import adversity_support as s
 import check
+import delivery_isolation/sql
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
-import folio/port
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
+import gleam/result
 import gleam/string
+import installed
 import pog
+import stateless
 
 // More than one page of 16, so healthy work sits inside and beyond the
 // page that holds the poison.
@@ -41,11 +43,26 @@ fn string_pad(i: Int) -> String {
   }
 }
 
+/// The state is how many times the key was bumped.
+fn counter() -> Port(Postgres, String, Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, key) {
+      use row <- result.map(port.optional(sql.bumps(db, key)))
+      case row {
+        Some(row) -> #(row.bumps, Nil)
+        None -> #(0, Nil)
+      }
+    },
+    save: fn(db, s) {
+      use bumps <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_bumps(db, s.command, bumps), rows: 1)
+    },
+  )
+}
+
 /// R4: a decoder and a key function that raise for one stored command.
 fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
-  let schema = "iso_raise"
-  let ctx = context.rooted(schema, codec.text)
-  let #(ctx, counts) = storage.table(ctx, "counts", codec.text, codec.integer)
+  let ctx = context.rooted("iso_raise", codec.text) |> context.revision(1)
   let probe =
     codec.custom(format: "probe", encode: fn(s) { s }, decode: fn(s) {
       case s {
@@ -76,30 +93,28 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, kicked) = storage.table(ctx, "kicked", codec.text, codec.boolean)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
       workflow.define(
         kick,
-        storage.value(kicked, fn(k) { k }, False),
+        stateless.postgres(),
         decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-        evolve: fn(_, _) { True },
+        evolve: fn(_, _) { Nil },
         react: fn(_, k, _) { [workflow.send(bump, k)] },
       ),
     )
     |> context.workflow(
       workflow.define(
         bump,
-        storage.value(counts, fn(k) { k }, 0),
+        counter(),
         decide: fn(n, _, _, _) { workflow.Accept(Nil, n + 1) },
         evolve: fn(_, n) { n },
         react: fn(_, _, _) { [] },
       ),
     )
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
+  let db = runtime.checked(installed.open(definition, pool))
   // The two poison items are due first; the healthy ones follow.
   list.each(["poison-a", "poison-b"], fn(k) {
     let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(db, k, kick, k)
@@ -122,11 +137,14 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
     admin,
     "UPDATE iso_raise.folio_pending SET command='key-raises' WHERE command='poison-b'",
   )
-  let read = data.reader(counts)
-  let assert Ok(runner) = runtime.start(db, 5)
-  let delivered = fn() {
-    list.count(fine, fn(k) { runtime.inspect(db, read(k)) == Ok(Some(1)) })
+  let bumped = fn(k) {
+    case sql.bumps(admin, k) {
+      Ok(pog.Returned(rows: [row], ..)) -> row.bumps
+      _ -> 0
+    }
   }
+  let assert Ok(runner) = runtime.start(db, 5)
+  let delivered = fn() { list.count(fine, fn(k) { bumped(k) == 1 }) }
   let _ = within(fn() { delivered() == healthy }, 10_000)
   s.check(
     delivered() == healthy,
@@ -167,10 +185,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   })
   let assert Ok(runner) = runtime.start(db, 5)
   s.until(
-    fn() {
-      runtime.inspect(db, read("poison-a")) == Ok(Some(1))
-      && runtime.inspect(db, read("poison-b")) == Ok(Some(1))
-    },
+    fn() { bumped("poison-a") == 1 && bumped("poison-b") == 1 },
     10_000,
     "the repaired items were delivered after resume",
   )
@@ -216,10 +231,10 @@ fn count(key: String) -> Int
 fn stop(pid: process.Pid) -> Nil
 
 /// A destination context: each delivered item is one submission, by the
-/// outlet's stable ID, so its receipts show what the receiver accepted.
+/// outlet's stable ID, so its receipts show what the receiver accepted. It
+/// keeps nothing else.
 fn destination(pool, name: String) {
   let ctx = context.rooted(name, codec.text)
-  let #(ctx, seen) = storage.table(ctx, "seen", codec.text, codec.boolean)
   let #(ctx, take) =
     workflow.at(
       ctx,
@@ -234,22 +249,21 @@ fn destination(pool, name: String) {
     |> context.workflow(
       workflow.define(
         take,
-        storage.value(seen, fn(k) { k }, False),
-        decide: fn(_, _, _, _) { workflow.Accept(Nil, True) },
-        evolve: fn(_, seen) { seen },
+        stateless.postgres(),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
         react: fn(_, _, _) { [] },
       ),
     )
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
-  #(db, take)
+  #(runtime.checked(installed.open(definition, pool)), take)
 }
 
-/// A source whose outlet carries a failing item, due first, and more than
-/// a page of healthy items behind it, all in the outlet's one lane.
-fn source(pool, admin: pog.Connection, schema: String) {
-  let ctx = context.rooted(schema, codec.text)
+/// A new source whose outlet carries a failing item, due first, and more
+/// than a page of healthy items behind it, all in the outlet's one lane.
+fn source(pool, admin: pog.Connection) {
+  installed.emptied(pool, "iso_source")
+  let ctx = context.rooted("iso_source", codec.text)
   let #(ctx, out) = workflow.outlet(ctx, "out", codec.text)
   let #(ctx, kick) =
     workflow.at(
@@ -260,26 +274,24 @@ fn source(pool, admin: pog.Connection, schema: String) {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, kicked) = storage.table(ctx, "kicked", codec.text, codec.boolean)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
       workflow.define(
         kick,
-        storage.value(kicked, fn(k) { k }, False),
+        stateless.postgres(),
         decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-        evolve: fn(_, _) { True },
+        evolve: fn(_, _) { Nil },
         react: fn(_, k, _) { [workflow.publish(out, k)] },
       ),
     )
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
+  let db = runtime.checked(installed.open(definition, pool))
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "fail", kick, "fail")
   s.sql(
     admin,
-    "UPDATE " <> schema <> ".folio_pending SET due=due-1000 WHERE machine='out'",
+    "UPDATE iso_source.folio_pending SET due=due-1000 WHERE machine='out'",
   )
   list.each(keys("h"), fn(k) {
     let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(db, k, kick, k)
@@ -289,7 +301,7 @@ fn source(pool, admin: pog.Connection, schema: String) {
 
 /// Run one worker with an observer for `ms`, then stop it. Returns how
 /// many `Unavailable` events the source poller raised.
-fn serve(db: runtime.Store(port.Postgres), ms: Int) -> Int {
+fn serve(db: runtime.Store(Postgres), ms: Int) -> Int {
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
@@ -325,7 +337,7 @@ fn healthy_calls(case_: String) -> List(Int) {
 fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   setup()
   // The failing item's receiver keeps asking to be called later.
-  let #(db, out) = source(pool, admin, "iso_retry")
+  let #(db, out) = source(pool, admin)
   let assert Ok(db) =
     runtime.connect(db, out, fn(_, k, _) {
       let _ = bump("retry:" <> k)
@@ -352,7 +364,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
     runtime.backlog(db)
 
   // The failing item's receiver rejects it.
-  let #(db, out) = source(pool, admin, "iso_reject")
+  let #(db, out) = source(pool, admin)
   let assert Ok(db) =
     runtime.connect(db, out, fn(_, k, _) {
       let _ = bump("reject:" <> k)
@@ -381,7 +393,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   s.sql(admin, "ALTER SCHEMA iso_dest_gone RENAME TO iso_dest_moved")
   let ids = process.new_subject()
   let faults = process.new_subject()
-  let #(db, out) = source(pool, admin, "iso_destination")
+  let #(db, out) = source(pool, admin)
   let assert Ok(db) =
     runtime.connect(db, out, fn(id, k, _) {
       let _ = bump("destination:" <> k)
@@ -435,7 +447,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   let calls = collect(ids, [])
   s.check(list.length(calls) == 4, "three counted calls and one after resume")
   let assert [id] = list.unique(calls)
-  s.check(id == "folio:iso_destination:" <> work, "one stable ID")
+  s.check(id == "folio:iso_source:" <> work, "one stable ID")
   let assert Ok(Some(_)) = runtime.audit(dest_gone, id)
   io.println(
     "Receivers: a receiver asking to retry was called "
