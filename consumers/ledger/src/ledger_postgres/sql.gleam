@@ -31,3 +31,32 @@ FROM generate_series(1, $2::integer) AS n
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
+
+/// Receipts that sort between '<account>-early' and '<account>-late': $2 of
+/// them, so that those two message IDs are on different pages of the journal's
+/// index. Folio stores the ID of a submission behind the prefix 'input:'.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn spread_journal(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Receipts that sort between '<account>-early' and '<account>-late': $2 of
+-- them, so that those two message IDs are on different pages of the journal's
+-- index. Folio stores the ID of a submission behind the prefix 'input:'.
+INSERT INTO ledger.folio_journal
+  (id, owner, machine, command, moment, result, detail, trace)
+SELECT 'input:' || $1::text || '-k' || n, '', '', '', 0, 'ok', '', 'null'
+FROM generate_series(1, $2::integer) AS n
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}

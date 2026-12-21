@@ -39,11 +39,16 @@ What `src/ledger_postgres.gleam` shows, on different invoices of one account:
 - **Control.** The same schedules run over a `reopen` port that reports an open
   total of 0 instead of reading it. Every one of them ends over the limit. In
   memory, one of 300 explored seeds finds the breach too.
+- **Control, outside the turn.** The overtaken reopen runs over a port that
+  reads the total on another connection. It ends over the limit each time. This
+  needs thousands of receipts and invoices between the keys of the two turns:
+  without them they share index pages, and PostgreSQL refuses the reopen for
+  that. The race of four reopens and eight issues does not catch this port.
 
 `src/ledger/sql/over_limit.sql` is the audit query. It lists every account that
 owes more than its limit. It takes no parameter, so an operator can schedule
-the file with `psql -f`. It finds nothing before the control runs, and then
-exactly the control's four accounts.
+the file with `psql -f`. It finds nothing before the controls run, and then
+exactly their seven accounts.
 
 ## What held
 
@@ -55,7 +60,7 @@ exactly the control's four accounts.
 - **Memory and PostgreSQL agree.** One scenario runs on both through
   `runtime.checked`. The audits, with the state and facts each turn loaded,
   match apart from the time, and so does the account's whole book.
-- **Conflicts were real.** The server log shows 39 to 48 serialization failures
+- **Conflicts were real.** The server log shows 38 to 46 serialization failures
   a run, and no deadlock. No call answered `Busy` in the race of 48.
 - **Money is exact.** Amounts are `bigint` columns and Gleam integers. A total
   of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by `port.bigint`

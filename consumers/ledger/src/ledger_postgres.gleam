@@ -1,7 +1,7 @@
 //// PostgreSQL entry point: `FOLIO_SOCKET=<dir> gleam run -m ledger_postgres`
 //// (see run.sh, which applies the migrations first). Opens, runs the scenario
 //// and compares its audits and its book with memory, then checks the credit
-//// limit under concurrency, with a control that breaks it, and the
+//// limit under concurrency, with two controls that break it, and the
 //// duplicate-submission contract.
 
 import folio/error
@@ -509,6 +509,19 @@ fn forgetful(
   #(invoice, Standing(account, open: 0))
 }
 
+/// The other control: it reads the standing, but on another connection, where
+/// no other turn conflicts with it.
+fn outside(pool: process.Name(pog.Message)) -> Load {
+  fn(db, c: Reopen) {
+    use invoice <- result.try(postgres.invoice(db, c.account, c.invoice))
+    use #(_, standing) <- result.map(postgres.load_reopen(
+      pog.named_connection(pool),
+      c,
+    ))
+    #(invoice, standing)
+  }
+}
+
 /// The ledger with this load in its `reopen` port, on the same schema.
 fn reopening(pool: process.Name(pog.Message), load: Load) -> #(Store, App) {
   let assert Ok(app) =
@@ -650,6 +663,11 @@ type Rival =
 /// fits alone and the two do not fit together. Returns the open totals that
 /// the reopen's loads saw, its outcome, and the account's open total and
 /// limit at the end. The store is not checked, because a check loads again.
+///
+/// The two turns share no page of an index that both read and write, except
+/// through the open total. On one page, PostgreSQL would refuse the reopen
+/// even if its load read the total elsewhere. So their message IDs, and their
+/// invoices, have thousands of others between them.
 fn overtaken(
   pool: process.Name(pog.Message),
   load: Load,
@@ -665,11 +683,16 @@ fn overtaken(
       app.credit,
       OpenAccount(account, 200),
     )
-  list.each(["a", "b"], fn(id) {
+  list.each(["a", "z"], fn(id) {
     issued(store, app, account, id, 100)
     cancelled(store, app, account, id)
   })
   issued(store, app, account, "c", 100)
+  let db = pog.named_connection(pool)
+  let assert Ok(pog.Returned(count: 2000, ..)) =
+    fixture.add_history(db, account, 2000)
+  let assert Ok(pog.Returned(count: 2000, ..)) =
+    fixture.spread_journal(db, account, 2000)
   let seen = process.new_subject()
   let #(slow_store, slow) =
     reopening(pool, fn(db, c) {
@@ -687,7 +710,7 @@ fn overtaken(
       fn() {
         runtime.submit(
           slow_store,
-          account <> "-reopen",
+          account <> "-early",
           slow.reopen,
           Reopen(account, "a"),
         )
@@ -712,18 +735,18 @@ fn drain(seen: process.Subject(a)) -> List(a) {
 fn rivals() -> List(#(String, Rival)) {
   [
     #("issue", fn(store, app: App, account) {
-      let command = Issue(account, "d", 100, 1_000_000)
-      runtime.submit(store, account <> "-rival", app.invoice, command)
+      let command = Issue(account, "y", 100, 1_000_000)
+      runtime.submit(store, account <> "-late", app.invoice, command)
       |> accepted
     }),
     #("limit", fn(store, app: App, account) {
       let command = SetLimit(account, 100)
-      runtime.submit(store, account <> "-rival", app.credit, command)
+      runtime.submit(store, account <> "-late", app.credit, command)
       |> accepted
     }),
     #("reopen", fn(store, app: App, account) {
-      let command = Reopen(account, "b")
-      runtime.submit(store, account <> "-rival", app.reopen, command)
+      let command = Reopen(account, "z")
+      runtime.submit(store, account <> "-late", app.reopen, command)
       |> accepted
     }),
   ]
@@ -743,8 +766,11 @@ fn audited(db: pog.Connection) -> List(#(String, Int)) {
   list.map(found.rows, fn(row) { #(row.id, row.open_cents) })
 }
 
-/// The limit holds because `reopen` loads the open total too. The control
-/// runs the same schedules over a port that does not, and breaks it.
+/// The limit holds because `reopen` loads the open total too, in its turn. One
+/// control runs the same schedules over a port that does not load it, and
+/// breaks the limit. The other loads it outside the turn, which only the
+/// overtaken reopens show. The crowd held the limit over that port too in
+/// every run tried, because its turns share index pages.
 fn credit_limit(
   pool: process.Name(pog.Message),
   db: pog.Connection,
@@ -794,9 +820,26 @@ fn credit_limit(
       let assert True = outcome == runtime.Accepted(100) && open > limit
       #(account, open)
     })
-  let assert True = audited(db) == [#("control-crowd", crowded.open), ..broken]
+  let late =
+    list.map(rivals(), fn(rival) {
+      let #(kind, rival) = rival
+      let account = "outside-pair-" <> kind
+      let #(seen, outcome, open, limit) =
+        overtaken(pool, outside(pool), read, account, rival)
+      // It saw room, as the real port does, and nothing refused it.
+      let assert True =
+        seen == [100] && outcome == runtime.Accepted(100) && open > limit
+        as string.inspect(#(kind, seen, outcome, open, limit))
+      #(account, open)
+    })
   io.println(
-    "postgres: the audit query found nothing before the control, and then its 4 accounts",
+    "postgres: control, a reopen port that reads the total on another connection: overtaken, it broke the limit each time",
+  )
+  let assert True =
+    audited(db)
+    == list.flatten([[#("control-crowd", crowded.open)], broken, late])
+  io.println(
+    "postgres: the audit query found nothing before the controls, and then their 7 accounts",
   )
 }
 
