@@ -137,7 +137,8 @@ supervisor.new(supervisor.RestForOne)
 
 - `runtime.supervised(store, poll_ms, observe)` returns a child
   specification with a ten-second shutdown timeout. On shutdown the worker
-  finishes its current delivery; undelivered work stays in PostgreSQL.
+  finishes the deliveries in flight, for at most 8 s; undelivered work stays
+  in PostgreSQL.
   `poll_ms` must be 1 to 60,000, and every outlet must be connected, or the
   child fails to start.
 - `runtime.start(store, poll_ms)` starts a linked one-for-one supervisor
@@ -145,9 +146,17 @@ supervisor.new(supervisor.RestForOne)
   single context or in tests.
 - Add one worker per context. Several workers, on one VM or many, can serve
   one schema; they race safely (`examples/src/automatic.gleam` runs two).
-- The observer runs on the worker between deliveries. Its exceptions are
-  caught and ignored (`examples/src/runtime_checks.gleam`), but a slow
-  observer slows delivery.
+- The observer runs in one process per worker, one event at a time, so it
+  never holds a delivery, and several lanes never call it at once. Its
+  exceptions are caught and ignored (`examples/src/runtime_checks.gleam`).
+  If it falls 256 events behind, further events are dropped and counted,
+  and it receives `Dropped(n)` before its next event; a slow or hung
+  observer loses telemetry, never delivery
+  (`examples/src/delivery_pages.gleam`).
+- On stop, a worker starts no new poll and no new item, waits up to 8 s for
+  the page in flight and then kills it. Unfinished work stays pending and is
+  delivered later; a receiver that was killed mid-call is called again under
+  the same ID.
 
 ## Pool sizing and backpressure
 
@@ -157,13 +166,29 @@ again after clean attempts. Turns, deliveries, `inspect`, `backlog`,
 `quarantined` and `now` all pass through this limit. A pool larger than 16
 does not add concurrency for one context on one VM; it can serve other
 contexts that share the pool. Each instance key admits one turn at a time.
-Each delivery worker uses one connection at a time.
+A delivery worker runs the lanes of a page concurrently, one per instance,
+so one worker can hold up to 16 connections at once (a page's size). Its
+turns pass through the same admission limit as callers' turns and compete
+with them for it and for the pool: size the pool for callers plus 16 per
+worker on the VM, or expect `Busy` for callers while a worker drains a
+backlog, and deferred deliveries while callers are busy.
 
 `Busy` is the backpressure signal. A caller gets it when a lane already
 holds 256 callers, when admission takes longer than five seconds, when five
-attempts all conflict, when the pool cannot provide a connection, or while
-the admission manager restarts. Back off and resubmit the same ID and
-command, with a bounded retry budget.
+attempts all conflict or lose their connection before COMMIT, when the pool
+cannot provide a connection, or while the admission manager restarts. Back
+off and resubmit the same ID and command, with a bounded retry budget.
+
+### Telling failures apart
+
+| What happened | What the caller or operator sees | What to do |
+| --- | --- | --- |
+| Business refusal | `Ok(Refused(reason))`, `ReferenceViolation` or `InvariantViolation`; durable | Report it. The same ID always returns it; a new attempt needs a new ID. |
+| Transient contention or a lost connection before COMMIT | `Busy`; nothing committed | Back off and resubmit the same ID and command. |
+| Unknown commit | `Uncertain`: the connection failed while COMMIT was outstanding | Resubmit the identical command under the same ID; the receipt answers whether it committed. |
+| Receiver asked to retry | `Delayed(id, workflow, Unacknowledged(RetryLater(reason)))`; not counted | Nothing, unless it repeats for long: then look at the destination. |
+| Receiver rejected, or the item failed deterministically | `Delayed(…)` with the fault, then quarantine with a reason after three counted failures | Repair, then `runtime.resume(store, id)` (see [Quarantine and repair](#quarantine-and-repair)). |
+| Local schema incompatibility | `SchemaChanged` from every transaction of the handle; `Unavailable(SchemaChanged)` from the worker | Stop using the handle and reopen with a matching definition (see [On SchemaChanged](#on-schemachanged)). |
 
 Each transaction has a 750 ms lock timeout and a five-second statement
 timeout. [RESULTS.md](RESULTS.md) has one-machine measurements of latency
@@ -175,10 +200,19 @@ under these limits.
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all items, including paused and future ones, for every workflow in the schema), `due` (eligible now), `paused`, `oldest_due` | `due` or `now - oldest_due` growing: delivery is falling behind. `paused > 0`: quarantined work. |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failure count and reason; no payload | Any entry. |
-| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, workflow, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, workflow, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
+| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, workflow, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails, or `Internal("delivery page")` when a page died; `Dropped(n)`: the observer fell behind and lost `n` events; `Processed(id, workflow, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
 | Delivered turns | `runtime.audit_delivery(store, id)` with the ID from an event or `quarantined` | What a delivered item's turn read, wrote and recorded, including its outcome. Sensitive application data. |
 | Callers | Your own counters of `Busy`, `Uncertain` and other faults | A sustained `Busy` rate. |
 | Clock | `runtime.now(store)`: the database time turns are stamped with | A step against the hosts' clocks (see [Time](#time)). |
+
+`late_ms` is the delivering turn's database time minus the item's due
+time. It covers the whole wait: queue wait before a poll fetched the item,
+the wait behind earlier items of its lane, and, for an outlet, the
+receiver call, since an outlet's consuming turn runs after its receiver
+returns. It does not cover the commit or the observer. To tell those
+parts apart, compare `oldest_due` from `backlog` (queue wait), the
+receiver's own timing of its call, and `late_ms` (up to the turn's start);
+an outlet's acknowledgement is the turn that `Processed` reports.
 
 `backlog`, `quarantined`, `resume` and `prune_traces` need a PostgreSQL
 store. They and `now` run transactions, so a fenced handle gets
@@ -231,6 +265,10 @@ without counting.
 4. Resume each item with `runtime.resume(store, id)`. It clears the failure
    count. If the item is not paused any more it returns `Obsolete`.
 
+Releasing an item from quarantine with `resume` makes it due at once
+under the same ID, so a receiver that had acted before its rejection, or
+before a timeout, sees the same ID again and must deduplicate.
+
 A quarantined item does not block other items. A later turn that arms the
 same slot replaces it and clears its failures; `disarm` deletes it.
 `examples/src/automatic.gleam` quarantines a corrupt row, repairs it with
@@ -271,9 +309,17 @@ parent message ID, across a re-execution of the same message. The receiver:
   repaired, under the same ID. Nothing a receiver answers stops or slows
   the source worker, and the items behind a failing one keep flowing.
 
+A receiver call is bounded at 5 s. A call still running then is killed,
+the delivery is `Uncertain` and postponed, and its late answer is ignored;
+killing it does not undo what it had already done elsewhere, so the next
+call, under the same ID, must find it.
+
 Expect the receiver to be called again after a crash between its
-acknowledgement and Folio's commit, and to be called concurrently by two
-workers. If the receiver is another Folio context, submit with `id` as the
+acknowledgement and Folio's commit, after a timeout, and to be called
+concurrently by two workers. To reconcile duplicate calls, keep the IDs
+the receiver accepted: an ID it accepted twice was acted on once if it
+deduplicated, and an ID Folio still lists as pending or quarantined was
+not acknowledged, whatever the receiver did. If the receiver is another Folio context, submit with `id` as the
 message ID; its receipts then deduplicate, as in
 [`examples/src/handoff.gleam`](examples/src/handoff.gleam).
 

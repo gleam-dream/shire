@@ -960,6 +960,16 @@ which `deliver` returns for an outlet item the receiver did not
 acknowledge. The worker maps every `Fault` variant explicitly. 1.0 has not
 been released, so the freeze applies from the release.
 
+**Fix round (reviews R6 and R12).** `runtime.Event` gains `Dropped(events)`,
+which the worker sends its observer after it fell 256 events behind, so
+the observer can run in a process of its own without holding delivery; an
+exhaustive match on `Event` must handle it. No `Fault` variant changed for
+R12: a connection failure, returned or raised by the driver, is now
+classified once at the transaction boundary, into `Busy` after retries
+before COMMIT is sent and `Uncertain` while it is outstanding. A
+statement's `Storage` of class 08 or 57P0, or a `Busy` from a closed
+socket, no longer reaches a caller without those retries.
+
 ### Decision 9. How are constraint outcomes named?
 
 A broken reference is `ReferenceViolation(table)`, an invariant breach is

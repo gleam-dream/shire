@@ -61,8 +61,12 @@ guarantees:
   the complete result, a refused proposal included. See
   [Replay](#replay).
 - **Stamped time.** The database gives the turn its time (see
-  [Time](#time)). The decision sees it as `now`, the receipt records it, and
-  due work is selected and taken against it in the same transaction.
+  [Time](#time)). The decision sees it as `now` and the receipt records it.
+  The delivery worker selects a page of due items in a read transaction of
+  its own (the poll); each item is then taken by its own turn, which checks
+  again, against that turn's time, that the item is still pending and due.
+  An item can therefore go between the poll and the take: the turn then
+  finds it `Obsolete` or `TooEarly` and the worker moves on.
 
 `runtime.inspect` runs a read in its own serializable transaction and records
 nothing. An outlet's receiver runs outside any transaction.
@@ -178,9 +182,10 @@ same access, and `prune_traces` removes it with the trace (see
 | Decision | The rule returns `Refuse(reason)`. | `Refused(reason)` is durable. |
 | Constraint check | A generated foreign key fails. | `ReferenceViolation(table)` is durable; domain edits and effects are discarded; incoming work is consumed. |
 | Invariant check | A context invariant fails on the turn's post-write state. | `InvariantViolation(name)` is durable; domain edits and effects are discarded; incoming work is consumed. |
-| Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | The engine retries the attempt, up to five attempts, then returns `Busy`. The retry signal never reaches a caller. |
+| Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03). | The engine retries the attempt, up to five attempts, then returns `Busy`. The retry signal never reaches a caller. |
+| Connection, before COMMIT is sent | Any failure on the way to the database, returned or raised: a closed socket, a connection or shutdown SQLSTATE (classes 08 and 57P0) on any statement, BEGIN or ROLLBACK, or an exception from the driver itself (`pog` raises for `pgo` errors it cannot convert, such as `einval` after a restart). | Nothing committed: retried within the same five attempts, then `Busy`. Not counted as contention by admission. No driver exception reaches a caller or counts as a `callback` failure. |
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
-| Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
+| Commit acknowledgement | The connection fails, by an error or a driver exception, while COMMIT is outstanding. | `Uncertain`. |
 | Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A receiver that did not acknowledge: `Unacknowledged(declined)`, carrying its own answer. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
 | Replay | The trace was pruned: `TraceExpired`. Kept refused proposal does not decode: `Corrupt("journal")`. A refused turn's record without a kept proposal: `Ok(InsufficientEvidence)`. | The receipt still deduplicates. |
 
@@ -462,22 +467,42 @@ The delivery worker ([`runtime.gleam`](src/folio/runtime.gleam),
 time in Unix milliseconds, in pages of 16, and returns to the oldest due
 item after 64 deliveries so that retried and late items are reached under a
 growing backlog. It delivers a page in concurrent lanes, one per workflow
-instance: within a page an instance sees its items one at a time in due
-order, and a lane stops at its first fault. A postponed or failed item can
-be overtaken on a later page by a later item of the same instance. The page
-finishes before the next poll, so stopping a worker drains its in-flight
-turns. Observers can be called from several lanes at once. Several workers on one or many VMs may run against one schema; a
-lost race is `Obsolete` and skipped. Faults are handled by kind:
+instance, or one per item whose instance cannot be computed because its
+decoder or key function raises. Within a page an instance sees its items
+one at a time in due order, and a lane stops at its first fault of any
+kind, and the items after it wait for a later page. A postponed or failed
+item can be overtaken on a later page by a later item of the same
+instance. A lane never holds back another lane.
+
+The page runs in a process of its own and is joined lane by lane before
+the next poll, so no turn or receiver call of one page overlaps the next
+page, and an answer can only be read by the lane that asked for it. A lane
+or page that dies without answering is reported as
+`Unavailable(Internal("delivery page"))`; its unfinished items stay pending
+and the worker polls again after a second. On stop the worker starts no new
+poll and no new item, waits up to 8 s for the page in flight (within the
+supervisor's 10 s shutdown) and then kills it; whatever had not committed
+stays pending. A receiver call is bounded at 5 s: a call still running then
+is killed, the delivery is `Uncertain` and postponed, and a late answer is
+discarded, so the next call uses the same stable ID.
+
+The observer runs in one process per worker, one event at a time, fed
+through a queue of at most 256 events; it never runs on a lane. Further
+events are dropped and counted, and the observer receives `Dropped(n)`
+before its next event. Several workers on one or many VMs may run against
+one schema; a lost race is `Obsolete` and skipped. Every delay below is
+counted from the failure, in database time, so a slow receiver is not
+called again as soon as it returns. Faults are handled by kind:
 
 | Fault | Worker behaviour |
 | --- | --- |
-| `Busy`, `Uncertain`, or `Storage` of class 08, 53, 57P, 40 or `55P03` | Postponed by a quarter of its lateness, between 100 ms and 10 s; not counted. |
+| `Busy`, `Uncertain`, or `Storage` of class 53 (class 08, 57P, 40 and `55P03` are also postponed, but the transaction boundary already turns them into `Busy` or `Uncertain`) | Postponed by a quarter of its lateness, between 100 ms and 10 s; not counted. |
 | `Unacknowledged(RetryLater(_))`: the receiver asked to be called later | Postponed the same way; not counted. |
 | `Unacknowledged(Rejected(reason))`: the receiver rejected the item | Counted with reason `rejected <reason>`, at most 200 characters of it. |
 | Any other `Storage(sqlstate)`, such as a missing privilege or a statement timeout, or `Internal(reason)` | Counted with reason `storage <sqlstate>` or `storage <reason>`. |
 | `Obsolete` | Skipped. |
 | `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
-| Anything else | Counted. The item becomes available again after 100 ms, then 200 ms; the third counted failure pauses it with a reason: `corrupt`, `callback`, `guard` (a `MissingRow`), `contract` or `invalid`. |
+| Anything else | Counted. The item becomes available again 100 ms, then 200 ms, after the failure; the third counted failure pauses it with a reason: `corrupt`, `callback` (an exception in a decoder, key function, rule or receiver), `guard` (a `MissingRow`), `contract` or `invalid`. Two workers that fail the same fetched item count it once. |
 
 A paused item is quarantined. It stays in `folio_pending` until
 `runtime.resume(store, id)` clears it, which resets its failures.
@@ -491,7 +516,7 @@ outlet is connected. Delivering an outlet item:
 1. checks, in its own transaction, that the item is still pending and due;
 2. calls `receiver(id, command, now)` outside any transaction, with the
    stable ID `folio:<schema>:<work item ID>` and the database time of
-   step 1;
+   step 1, and waits at most 5 s for it (beyond that, `Uncertain`);
 3. on `Ok(Nil)`, runs the local turn that consumes the item and records it.
 
 A receiver answers with its own closed type, `Result(Nil, error.Declined)`,
