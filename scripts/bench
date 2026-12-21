@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run one example module against a disposable, socket-only PostgreSQL cluster.
+# Usage: scripts/bench [module]   (default: overhead)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+module="${1:-overhead}"
+tmp=$(mktemp -d /tmp/folio-bench.XXXXXXXX)
+cleanup() {
+  if [[ -f "$tmp/db/postmaster.pid" ]]; then
+    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+export FOLIO_SOCKET="$tmp"
+initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
+pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+cd examples
+gleam run -m "$module"
