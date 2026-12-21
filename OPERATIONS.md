@@ -92,6 +92,27 @@ tables and need exclusive locks on them. Raising the revision renames a view
 that every transaction reads, so it waits for the running ones. Under load, a migration that cannot
 take its locks retries a few times and then returns `Busy`; run it again.
 
+### Adopting a large journal of 0.1
+
+The `adopt` file builds an index over the journal of a 0.1 installation, and
+one statement of a migration may take 4 seconds. Building it took 0.6 s for a
+million small turns and 9 s for ten million on one machine. A file that takes
+longer fails whole and changes nothing. For a journal of more than a few
+million turns, run its two slow statements first, as the schema owner, with
+the fleet stopped and no limit. This is for the schema `legacy`:
+
+```sql
+SET statement_timeout = 0;
+ALTER TABLE legacy.folio_journal
+  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
+CREATE INDEX IF NOT EXISTS folio_trace_age
+  ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
+```
+
+Then apply the `adopt` file: it finds both and takes milliseconds. 0.1 still
+runs on a schema prepared this way. An installation of `125af44` has both
+already.
+
 ## Database roles
 
 The schema owner runs `migrate`. It needs to create the schema (or own an

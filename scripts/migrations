@@ -301,6 +301,43 @@ keep() { # keep <label>: what the older installations hold now
 keep old
 [[ $(cat "$tmp"/old.*.rows | wc -l) -gt 10 ]] || fail "the older releases recorded nothing"
 
+# A copy of 0.1's database with half a million turns more, each with the trace
+# of a real one. Building the journal's index takes about 0.6 seconds for a
+# million turns, so a journal past the file's 4 seconds is too large for this
+# gate: here the file's own copy allows a statement 100 ms instead. The way
+# through is the one in OPERATIONS.md.
+turns() { # what 0.1 recorded, as one number
+  sql -c "SELECT count(*), sum(hashtextextended(
+    concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM legacy.folio_journal"
+}
+createdb -T postgres large
+export PGDATABASE=large
+sql -c "ALTER TABLE legacy.folio_journal SET (autovacuum_enabled = off)" \
+  -c "INSERT INTO legacy.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+    SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
+    FROM legacy.folio_journal, generate_series(1, 500000) AS i WHERE id = 'input:start'" \
+  -c "INSERT INTO legacy.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1, 500000) AS i"
+turns > "$tmp/turns"
+[[ $(cat "$tmp/turns") == 500002\|* ]] || fail "the journal did not grow"
+shape legacy > "$tmp/before"
+rm -rf "$files"
+does step legacy adopt
+sed -i.bak "s/statement_timeout = '4s'/statement_timeout = '100ms'/" "$files"/*-folio_legacy_4.sql
+rm "$files"/*.bak
+[[ $(grep -c "'100ms'" "$files"/*-folio_legacy_4.sql) -eq 2 ]] || fail "the file has no limit to lower"
+refuses "canceling statement due to statement timeout" cigogne all
+shape legacy > "$tmp/again"
+same "a large journal after the refused adoption" "$tmp/before" "$tmp/again"
+sql -f scripts/large_journal.sql
+does cigogne all
+shape legacy > "$tmp/again"
+same "a large journal, adopted," "$tmp/new" "$tmp/again"
+turns > "$tmp/again"
+same "what a large journal recorded" "$tmp/turns" "$tmp/again"
+dropdb large
+export PGDATABASE=postgres
+echo "Large journal: over half a million turns of 0.1 the adoption went past its limit and changed nothing, and succeeded once the operator's statements had run"
+
 rm -rf "$files"
 does step alarms
 refuses 'relation "folio_journal" already exists' cigogne all
