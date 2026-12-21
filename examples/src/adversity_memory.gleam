@@ -1,25 +1,30 @@
-//// Long effect chains and a large group read, with memory measured.
+//// Long effect chains and a large read, with memory measured.
 ////
 //// A chain of 1000 self-addressed hops runs through the poller: each hop
 //// must apply once, child IDs stay constant-size, at most one hop is
 //// pending at a time, and neither the worker nor the VM retains memory per
-//// hop. A 50,000-row group read is measured for time, trace size and
-//// memory, and a bounded read refuses it before decoding any row.
+//// hop. A 50,000-row read is measured for time, trace size and memory, and
+//// a port that counts first refuses the batch before decoding any row.
+////
+//// The store is not `checked`: these are measurements, and it would double
+//// the reads. The chain's end and the sum show what the ports saved and read.
 
+import adversity_memory/sql
 import adversity_support as s
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
+import gleam/result
+import installed
 import pog
 
 @external(erlang, "adversity_ffi", "settled_memory")
@@ -35,22 +40,71 @@ const hops = 1000
 
 const rows = 50_000
 
-type App(mode) {
+/// The most items the bounded workflow reads.
+const most = 1000
+
+type App {
   App(
-    program: context.Definition(mode),
+    program: context.Definition(Postgres),
     hop: workflow.Address(#(String, Int), Int, Nil),
     total: workflow.Address(String, Int, Nil),
     bounded: workflow.Address(String, Int, Nil),
-    steps: storage.Table(storage.Whole(storage.Keyed), String, Int),
-    items: storage.Groups(String, String, Int),
   )
 }
 
-fn app(name: String) -> App(mode) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, steps) = storage.table(ctx, "steps", codec.text, codec.integer)
-  let #(ctx, items) =
-    storage.groups(ctx, "items", codec.text, codec.text, codec.integer)
+/// The state is how many hops the chain has made.
+fn hopping() -> Port(Postgres, #(String, Int), Int, Nil, #(String, Int)) {
+  port.postgres(
+    load: fn(db, c: #(String, Int)) {
+      use row <- result.map(port.optional(sql.hops(db, c.0)))
+      case row {
+        Some(row) -> #(row.hops, Nil)
+        None -> #(0, Nil)
+      }
+    },
+    save: fn(db, s) {
+      use hops <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_hops(db, s.command.0, hops), rows: 1)
+    },
+  )
+}
+
+type Items =
+  List(#(String, Int))
+
+/// The facts are the batch's items, once `admit` lets the batch be read.
+fn batch(
+  admit: fn(pog.Connection, String) -> Result(Nil, port.Failure),
+) -> Port(Postgres, String, Nil, Items, Nil) {
+  port.postgres(
+    load: fn(db, id) {
+      use _ <- result.try(admit(db, id))
+      use items <- result.map(port.rows(sql.items(db, id)))
+      #(Nil, list.map(items, fn(row) { #(row.item, row.amount) }))
+    },
+    save: fn(_, _) { Ok(Nil) },
+  )
+  |> port.recorded(
+    state: codec.unit,
+    facts: codec.list(codec.pair(codec.text, codec.integer)),
+  )
+}
+
+fn at_most(
+  db: pog.Connection,
+  id: String,
+  limit: Int,
+) -> Result(Nil, port.Failure) {
+  use counted <- result.try(port.one(sql.counted(db, id, limit + 1)))
+  case counted.found <= limit {
+    True -> Ok(Nil)
+    False ->
+      Error(port.unexpected("more than " <> int.to_string(limit) <> " items"))
+  }
+}
+
+fn app() -> App {
+  let ctx = context.rooted("adv_memory", codec.text) |> context.revision(1)
   let #(ctx, hop) =
     workflow.at(
       ctx,
@@ -81,7 +135,7 @@ fn app(name: String) -> App(mode) {
   let chain =
     workflow.define(
       hop,
-      storage.value(steps, fn(c: #(String, Int)) { c.0 }, 0),
+      hopping(),
       decide: fn(n, _, c: #(String, Int), _) { workflow.Accept(n + 1, c) },
       evolve: fn(n, _) { n + 1 },
       react: fn(_, c, _) {
@@ -91,18 +145,11 @@ fn app(name: String) -> App(mode) {
         }
       },
     )
-  let summing = fn(ep, read) {
+  let summing = fn(ep, port) {
     workflow.define(
       ep,
-      storage.rows(
-        load: fn(k) {
-          use all <- data.read(read(data.within(items, k)))
-          data.yield(#(Nil, all))
-        },
-        project: fn(loaded) { loaded },
-        save: fn(_, _, _) { [] },
-      ),
-      decide: fn(_, all: List(#(String, Int)), _, _) {
+      port,
+      decide: fn(_, all: Items, _, _) {
         let sum = list.fold(all, 0, fn(acc, row) { acc + row.1 })
         workflow.Accept(sum, Nil)
       },
@@ -113,17 +160,27 @@ fn app(name: String) -> App(mode) {
   let assert Ok(program) =
     ctx
     |> context.workflow(chain)
-    |> context.workflow(summing(total, data.all))
-    |> context.workflow(summing(bounded, fn(t) { data.at_most(t, 1000) }))
+    |> context.workflow(summing(total, batch(fn(_, _) { Ok(Nil) })))
+    |> context.workflow(summing(
+      bounded,
+      batch(fn(db, id) { at_most(db, id, most) }),
+    ))
     |> context.build
-  App(program, hop, total, bounded, steps, items)
+  App(program, hop, total, bounded)
 }
 
 fn mb(bytes: Int) -> String {
   int.to_string(bytes / 1024) <> " KiB"
 }
 
-fn chain(admin: pog.Connection, app: App(mode), db) -> String {
+fn hopped(admin: pog.Connection, id: String) -> Int {
+  case sql.hops(admin, id) {
+    Ok(pog.Returned(rows: [row], ..)) -> row.hops
+    _ -> 0
+  }
+}
+
+fn chain(admin: pog.Connection, app: App, db) -> String {
   let before = settled_memory()
   let began = s.millis()
   let assert Ok(run) = runtime.start(db, 1)
@@ -139,7 +196,7 @@ fn chain(admin: pog.Connection, app: App(mode), db) -> String {
       )
     })
   s.until(
-    fn() { runtime.inspect(db, data.reader(app.steps)("c")) == Ok(Some(hops)) },
+    fn() { hopped(admin, "c") == hops },
     60_000,
     "the chain did not finish",
   )
@@ -175,10 +232,10 @@ fn chain(admin: pog.Connection, app: App(mode), db) -> String {
   <> mb(after - before)
 }
 
-fn big_read(admin: pog.Connection, app: App(mode), db) -> String {
+fn big_read(admin: pog.Connection, app: App, db) -> String {
   s.sql(
     admin,
-    "INSERT INTO adv_memory.items SELECT 'big', 'i'||lpad(g::text,6,'0'), '1' FROM generate_series(1,"
+    "INSERT INTO adv_memory.items SELECT 'big', 'i'||lpad(g::text,6,'0'), 1 FROM generate_series(1,"
       <> int.to_string(rows)
       <> ") g",
   )
@@ -197,7 +254,7 @@ fn big_read(admin: pog.Connection, app: App(mode), db) -> String {
   s.check(after - before < 64 * 1024 * 1024, "no retained memory after read")
   // A bounded read refuses before decoding, leaving no receipt.
   let began = s.millis()
-  let assert Error(error.ReadLimit("items", 1000)) =
+  let assert Error(error.Port("more than 1000 items")) =
     runtime.submit(db, "bounded", app.bounded, "big")
   let refused = s.millis() - began
   let assert Ok(runtime.NotRecorded) = runtime.replay(db, "bounded")
@@ -206,7 +263,7 @@ fn big_read(admin: pog.Connection, app: App(mode), db) -> String {
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "sum")
   let replayed = s.millis() - began
   int.to_string(rows)
-  <> "-row group read in "
+  <> "-row read in "
   <> int.to_string(elapsed)
   <> " ms with a "
   <> mb(trace)
@@ -222,9 +279,8 @@ fn big_read(admin: pog.Connection, app: App(mode), db) -> String {
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let app = app("adv_memory")
-  let assert Ok(_) = runtime.migrate(app.program, pool)
-  let assert Ok(db) = runtime.open(app.program, pool)
+  let app = app()
+  let db = installed.open(app.program, pool)
   let chained = chain(admin, app, db)
   let read = big_read(admin, app, db)
   io.println("Memory: " <> chained <> "; " <> read)

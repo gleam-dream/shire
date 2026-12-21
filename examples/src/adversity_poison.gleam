@@ -2,26 +2,33 @@
 ////
 //// A relay forwards credits through the outbox to a credit workflow that a
 //// running poller delivers. Into that flow we inject: an undecodable queued
-//// payload, a non-canonical queued payload, a corrupt domain record behind
-//// one key, an effect whose payload cannot be encoded, a corrupt receipt
-//// and a corrupt trace. Each must stop only its own command while 200 other
-//// deliveries complete exactly once.
+//// payload, a non-canonical queued payload, a domain record this release
+//// cannot read behind one key, an effect whose payload cannot be encoded, a
+//// corrupt receipt and a corrupt trace. Each must stop only its own command
+//// while 200 other deliveries complete exactly once.
+////
+//// A total cannot hold text or a negative number: its column's type and
+//// CHECK refuse them. What a typed row can still hold is a word that a later
+//// release added to an enum, which this release's query cannot decode.
 
+import adversity_poison/sql
 import adversity_support as s
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
+import installed
 import pog
+import stateless
 
 @external(erlang, "folio_ffi", "child_id")
 fn child_id(parent: String, index: Int) -> String
@@ -37,18 +44,40 @@ fn encode_lossy(n: Int) -> String {
   int.to_string(int.absolute_value(n))
 }
 
-type App(mode) {
+type App {
   App(
-    program: context.Definition(mode),
+    program: context.Definition(Postgres),
     relay: workflow.Address(#(String, Int), Nil, Nil),
     credit: workflow.Address(#(String, Int), Int, Nil),
-    totals: storage.Table(storage.Whole(storage.Keyed), String, Int),
   )
 }
 
-fn app(name: String) -> App(mode) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, totals) = storage.table(ctx, "totals", codec.text, codec.integer)
+type Account {
+  Account(status: sql.Status, total: Int)
+}
+
+/// An account is open, with nothing on it, until something is.
+fn account() -> Port(Postgres, #(String, Int), Account, Nil, Int) {
+  port.postgres(
+    load: fn(db, c: #(String, Int)) {
+      use row <- result.map(port.optional(sql.account(db, c.0)))
+      case row {
+        Some(row) -> #(Account(row.status, row.total), Nil)
+        None -> #(Account(sql.Open, 0), Nil)
+      }
+    },
+    save: fn(db, s) {
+      use total <- result.try(port.bigint(s.after.total))
+      port.wrote(
+        sql.put_account(db, s.command.0, s.after.status, total),
+        rows: 1,
+      )
+    },
+  )
+}
+
+fn app() -> App {
+  let ctx = context.rooted("adv_poison", codec.text) |> context.revision(1)
   let #(ctx, relay) =
     workflow.at(
       ctx,
@@ -70,11 +99,8 @@ fn app(name: String) -> App(mode) {
   let forwarding =
     workflow.define(
       relay,
-      storage.rows(
-        load: fn(_) { data.yield(#(Nil, Nil)) },
-        project: fn(loaded) { loaded },
-        save: fn(_, _, _) { [] },
-      ),
+      stateless.postgres()
+        |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
       evolve: fn(_, _) { Nil },
       react: fn(_, c, _) { [workflow.send(credit, c)] },
@@ -82,9 +108,16 @@ fn app(name: String) -> App(mode) {
   let crediting =
     workflow.define(
       credit,
-      storage.value(totals, fn(c: #(String, Int)) { c.0 }, 0),
-      decide: fn(n, _, c: #(String, Int), _) { workflow.Accept(n + c.1, c.1) },
-      evolve: fn(n, d) { n + d },
+      account(),
+      decide: fn(account: Account, _, c: #(String, Int), _) {
+        case account.status {
+          sql.Open -> workflow.Accept(account.total + c.1, c.1)
+          sql.Frozen -> workflow.Refuse(Nil)
+        }
+      },
+      evolve: fn(account, amount) {
+        Account(..account, total: account.total + amount)
+      },
       react: fn(_, _, _) { [] },
     )
   let assert Ok(program) =
@@ -92,7 +125,7 @@ fn app(name: String) -> App(mode) {
     |> context.workflow(forwarding)
     |> context.workflow(crediting)
     |> context.build
-  App(program, relay, credit, totals)
+  App(program, relay, credit)
 }
 
 fn quarantine(db) -> List(#(String, String)) {
@@ -101,15 +134,42 @@ fn quarantine(db) -> List(#(String, String)) {
   |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
 }
 
+/// How PostgreSQL refuses a statement: the SQLSTATE, or the constraint.
+fn refused(admin: pog.Connection, statement: String) -> String {
+  case pog.query(statement) |> pog.execute(admin) {
+    Error(pog.PostgresqlError(code, ..)) -> code
+    Error(pog.ConstraintViolated(constraint: name, ..)) -> name
+    other -> panic as { "not refused: " <> string.inspect(other) }
+  }
+}
+
+/// What an account holds, or `None` if there is no such row.
+fn total(admin: pog.Connection, id: String) -> option.Option(Int) {
+  case sql.account(admin, id) {
+    Ok(pog.Returned(rows: [row], ..)) -> Some(row.total)
+    Ok(_) -> None
+    Error(e) -> panic as { "account " <> id <> ": " <> string.inspect(e) }
+  }
+}
+
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let app = app("adv_poison")
-  let assert Ok(_) = runtime.migrate(app.program, pool)
-  let assert Ok(db) = runtime.open(app.program, pool)
-  // A corrupt record behind one key, and two queued payloads no decoder
-  // accepts: one undecodable, one decodable but not canonical ("+5").
-  s.sql(admin, "INSERT INTO adv_poison.totals VALUES ('','sick','bad')")
+  let app = app()
+  let db = runtime.checked(installed.open(app.program, pool))
+  // The table itself keeps a wrong total out.
+  let assert "22P02" =
+    refused(
+      admin,
+      "INSERT INTO adv_poison.accounts VALUES ('sick','open','bad')",
+    )
+  let assert "accounts_total_check" =
+    refused(admin, "INSERT INTO adv_poison.accounts VALUES ('sick','open',-1)")
+  // A record this release cannot read behind one key, and two queued
+  // payloads no decoder accepts: one undecodable, one decodable but not
+  // canonical ("+5").
+  s.sql(admin, "ALTER TYPE adv_poison.status ADD VALUE 'closing'")
+  s.sql(admin, "INSERT INTO adv_poison.accounts VALUES ('sick','closing',0)")
   s.sql(
     admin,
     "INSERT INTO adv_poison.folio_pending(id,due,machine,command) VALUES ('work:poison-garbage',0,'credit','garbage'),('work:poison-canon',0,'credit','aw.KzU')",
@@ -151,7 +211,7 @@ pub fn main() -> Nil {
     let assert Ok(#(_, runtime.Accepted(Nil))) = r
   })
   // A direct command on the corrupt key fails; others do not.
-  let assert Error(error.Corrupt("totals")) =
+  let assert Error(error.Corrupt("sql row")) =
     runtime.submit(db, "direct-sick", app.credit, #("sick", 1))
   let assert Ok(None) = runtime.audit(db, "direct-sick")
   let sick = child_id("input:relay-sick", 0)
@@ -174,12 +234,10 @@ pub fn main() -> Nil {
     "poison was not isolated while other work drained",
   )
   // A whole-table read depends on the corrupt row; point reads do not.
-  let assert Error(error.Corrupt("totals")) =
-    runtime.inspect(db, data.all(app.totals))
+  let assert Error(pog.UnexpectedResultType(_)) = sql.accounts(admin)
   list.each(s.range(0, 19), fn(i) {
     s.check(
-      runtime.inspect(db, data.reader(app.totals)("k" <> int.to_string(i)))
-        == Ok(Some(good / 20)),
+      total(admin, "k" <> int.to_string(i)) == Some(good / 20),
       "each healthy key credited exactly once per relay",
     )
   })
@@ -193,12 +251,12 @@ pub fn main() -> Nil {
   )
   // Repairing the record and resuming delivers it once. A payload no
   // decoder accepts is quarantined again on resume, never applied.
-  s.sql(admin, "UPDATE adv_poison.totals SET value='0' WHERE item='sick'")
+  s.sql(admin, "UPDATE adv_poison.accounts SET status='open' WHERE id='sick'")
   let assert Ok(_) = runtime.resume(db, sick)
   let assert Ok(_) = runtime.resume(db, "work:poison-canon")
   s.until(
     fn() {
-      runtime.inspect(db, data.reader(app.totals)("sick")) == Ok(Some(3))
+      total(admin, "sick") == Some(3)
       && quarantine(db)
       == [
         #("work:poison-canon", "corrupt"),
@@ -209,10 +267,7 @@ pub fn main() -> Nil {
     "repaired item was not delivered or poison was not re-quarantined",
   )
   let assert Ok(_) = runtime.stop(runner.data)
-  s.check(
-    runtime.inspect(db, data.reader(app.totals)("k")) == Ok(None),
-    "the non-canonical payload never applied",
-  )
+  s.check(total(admin, "k") == None, "the non-canonical payload never applied")
   // A corrupt receipt stops only resubmission of that ID; a corrupt trace
   // stops only its replay, and the receipt still deduplicates.
   s.sql(
@@ -221,7 +276,7 @@ pub fn main() -> Nil {
   )
   s.sql(
     admin,
-    "UPDATE adv_poison.folio_journal SET trace='{\"reads\":7}'::json WHERE id='input:relay-1'",
+    "UPDATE adv_poison.folio_journal SET trace='{\"v\":2}'::json WHERE id='input:relay-1'",
   )
   let assert Error(error.Corrupt(_)) =
     runtime.submit(db, "relay-0", app.relay, #("k0", 1))
@@ -237,7 +292,7 @@ pub fn main() -> Nil {
     "nothing new was queued by the poisoned receipts",
   )
   io.println(
-    "Poison isolation: undecodable and non-canonical queued payloads and a corrupt record were quarantined while "
+    "Poison isolation: undecodable and non-canonical queued payloads and an unreadable record were quarantined while "
     <> int.to_string(good)
     <> " concurrent relays delivered once; an unencodable effect aborted its turn with no receipt or outbox row; corrupt receipt and trace stopped only their own ID",
   )
