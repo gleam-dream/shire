@@ -11,7 +11,6 @@
 ////   poller resumes and delivers every deadline exactly once.
 
 import adversity_support as s
-import bank
 import check
 import folio/data
 import folio/error.{type Fault}
@@ -26,6 +25,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/string
 import installed
+import mapped_bank as bank
 import pog
 import reminders
 

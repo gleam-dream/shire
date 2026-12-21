@@ -13,9 +13,14 @@ import timing
 pub fn main() -> Nil {
   roster.sweep()
   payout.memory()
-  let ledger = bank.bank("payments")
-  let _ = bank.scenario(runtime.memory(ledger.program, Nil), ledger)
-  io.println("Transfer and foreign key conformance passed in memory")
+  let assert Ok(ledger) = bank.new("bank", bank.memory())
+  let _ =
+    bank.scenario(
+      runtime.memory(ledger.program, bank.no_books()),
+      ledger,
+      runtime.data,
+    )
+  io.println("Transfer and alias conformance passed in memory")
   let app = booking.app("rooms")
   let _ = scenario(runtime.memory(app.program, Nil), app, timing.memory())
   too_early(app)

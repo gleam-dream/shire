@@ -1,7 +1,6 @@
 //// Sender and receiver have independent transaction boundaries. The
 //// receiver commits even when the sender loses the acknowledgement.
 
-import bank
 import check
 import folio/codec
 import folio/context
@@ -11,6 +10,7 @@ import folio/runtime
 import folio/storage
 import folio/workflow
 import gleam/io
+import mapped_bank as bank
 
 /// The receiver decides what the bank's own fault means for the sender: a
 /// busy or unsure bank is retried later; anything else, including a bank

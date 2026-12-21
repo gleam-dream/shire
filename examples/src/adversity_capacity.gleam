@@ -7,7 +7,6 @@
 //// guests must win, with the serial answers 1..capacity.
 
 import adversity_support as s
-import bank
 import check
 import folio/codec
 import folio/context
@@ -23,6 +22,7 @@ import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import installed
+import mapped_bank as bank
 import pog
 
 pub const capacity = 7

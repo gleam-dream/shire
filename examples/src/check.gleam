@@ -86,11 +86,17 @@ pub fn main() -> Nil {
   let assert True =
     timing.untimed(runtime.audit(actual, "other"))
     == timing.untimed(runtime.audit(reference, "other"))
-  let accounts = bank.bank("accounts")
+  let assert Ok(accounts) = bank.new("bank", bank.postgres())
   let assert Ok(pg) = installed.store(accounts.program, pool)
-  let actual = bank.scenario(pg, accounts)
-  let memory = bank.bank("accounts")
-  let reference = bank.scenario(runtime.memory(memory.program, Nil), memory)
+  installed.tables(pool, "sql/bank.sql")
+  let actual = bank.scenario(pg, accounts, fn(_) { bank.stored(pool) })
+  let assert Ok(memory) = bank.new("bank", bank.memory())
+  let reference =
+    bank.scenario(
+      runtime.memory(memory.program, bank.no_books()),
+      memory,
+      runtime.data,
+    )
   let assert True =
     timing.untimed(runtime.audit(actual, "debit"))
     == timing.untimed(runtime.audit(reference, "debit"))

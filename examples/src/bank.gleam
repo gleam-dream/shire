@@ -1,36 +1,68 @@
-//// Rootless context. Credits and transfers have independent identities.
-//// The source balance is read before deciding, both legs commit together.
+//// The bank: a rootless context whose workflows reach their data through
+//// written ports, one set for each backend. Credits and transfers have
+//// independent identities; a transfer reads both balances before it decides
+//// and writes both together. PostgreSQL keeps the data in two tables of the
+//// application's own, created by `sql/bank.sql`.
 
+import bank/sql
 import folio/codec
 import folio/context
-import folio/data
+import folio/port.{type Failure, type Memory, type Port, type Postgres}
 import folio/runtime
-import folio/storage
-import folio/workflow
-import gleam/option.{None, Some}
+import folio/workflow.{type Address, Accept, Refuse}
+import gleam/dict.{type Dict}
+import gleam/erlang/process
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import pog
+
+/// An account and an amount to add.
+pub type Credit =
+  #(String, Int)
+
+/// The account to take from, and the one to credit.
+pub type Move =
+  #(String, Credit)
+
+/// An alias and the account it names.
+pub type Assign =
+  #(String, String)
 
 pub type Bank(mode) {
   Bank(
     program: context.Definition(mode),
-    credit: workflow.Address(#(String, Int), Int, String),
-    move: workflow.Address(#(String, #(String, Int)), Int, String),
-    assign: workflow.Address(#(String, String), Nil, String),
-    balances: storage.Table(storage.Whole(storage.Keyed), String, Int),
-    aliases: storage.Table(storage.Whole(storage.Keyed), String, String),
+    credit: Address(Credit, Int, String),
+    move: Address(Move, Int, String),
+    assign: Address(Assign, Nil, String),
   )
 }
 
-pub fn bank(name: String) -> Bank(mode) {
+/// One port per workflow, all for one backend. A port's type reads: backend,
+/// command, state, facts, change.
+pub type Ports(mode) {
+  Ports(
+    credit: Port(mode, Credit, Int, Nil, Int),
+    move: Port(mode, Move, #(Int, Int), Nil, Int),
+    /// The state is the alias's owner; the fact is that the account exists.
+    assign: Port(mode, Assign, Option(String), Bool, String),
+  )
+}
+
+/// The same rules for either backend. Transfers and aliases keep evidence
+/// for replay; credits do not.
+pub fn new(
+  name: String,
+  ports: Ports(mode),
+) -> Result(Bank(mode), context.Problem) {
   let ctx = context.new(name)
-  let #(ctx, money) = storage.table(ctx, "balances", codec.text, codec.integer)
-  let #(ctx, aliases) = storage.references(ctx, "aliases", codec.text, money)
   let amount = codec.pair(codec.text, codec.integer)
   let #(ctx, credit) =
     workflow.apart(
       ctx,
       "credit",
       identity: codec.text,
-      key: fn(cmd: #(String, Int)) { cmd.0 },
+      key: fn(c: Credit) { c.0 },
       command: amount,
       answer: codec.integer,
       refusal: codec.text,
@@ -40,7 +72,7 @@ pub fn bank(name: String) -> Bank(mode) {
       ctx,
       "move",
       identity: codec.text,
-      key: fn(cmd: #(String, #(String, Int))) { cmd.0 },
+      key: fn(c: Move) { c.0 },
       command: codec.pair(codec.text, amount),
       answer: codec.integer,
       refusal: codec.text,
@@ -50,7 +82,7 @@ pub fn bank(name: String) -> Bank(mode) {
       ctx,
       "assign",
       identity: codec.text,
-      key: fn(cmd: #(String, String)) { cmd.1 },
+      key: fn(c: Assign) { c.1 },
       command: codec.pair(codec.text, codec.text),
       answer: codec.unit,
       refusal: codec.text,
@@ -58,95 +90,194 @@ pub fn bank(name: String) -> Bank(mode) {
   let deposit =
     workflow.define(
       credit,
-      storage.rows(
-        load: fn(c: #(String, Int)) { data.get(money, c.0) },
-        project: fn(row) { #(option.unwrap(data.value(row), 0), Nil) },
-        save: fn(row, n, _) { [data.put(row, n)] },
-      ),
-      decide: fn(n, _, cmd: #(String, Int), _) {
-        case cmd.1 > 0 {
-          True -> workflow.Accept(n + cmd.1, cmd.1)
-          False -> workflow.Refuse("nonpositive")
+      ports.credit,
+      decide: fn(balance, _, c: Credit, _) {
+        case c.1 > 0 {
+          True -> Accept(balance + c.1, c.1)
+          False -> Refuse("nonpositive")
         }
       },
-      evolve: fn(s, d) { s + d },
+      evolve: fn(balance, amount) { balance + amount },
       react: fn(_, _, _) { [] },
     )
   let transfer =
     workflow.define(
       move,
-      storage.rows(
-        load: fn(c: #(String, #(String, Int))) {
-          use from <- data.read(data.get(money, c.0))
-          use to <- data.read(data.get(money, c.1.0))
-          data.yield(#(from, to))
-        },
-        project: fn(rows) {
-          #(
-            #(
-              option.unwrap(data.value(rows.0), 0),
-              option.unwrap(data.value(rows.1), 0),
-            ),
-            Nil,
-          )
-        },
-        save: fn(rows, after, _) {
-          [data.put(rows.0, after.0), data.put(rows.1, after.1)]
-        },
-      ),
-      decide: decide,
-      evolve: fn(state: #(Int, Int), n) { #(state.0 - n, state.1 + n) },
+      ports.move
+        |> port.recorded(
+          state: codec.pair(codec.integer, codec.integer),
+          facts: codec.unit,
+        ),
+      decide: fn(balances: #(Int, Int), _, c: Move, _) {
+        let #(from, #(to, amount)) = c
+        case from == to, amount > 0, amount <= balances.0 {
+          True, _, _ -> Refuse("same account")
+          _, False, _ -> Refuse("nonpositive")
+          _, _, False -> Refuse("insufficient funds")
+          _, _, _ -> Accept(balances.0 - amount, amount)
+        }
+      },
+      evolve: fn(balances: #(Int, Int), amount) {
+        #(balances.0 - amount, balances.1 + amount)
+      },
       react: fn(_, _, _) { [] },
     )
   let alias =
     workflow.define(
       assign,
-      storage.rows(
-        load: fn(cmd: #(String, String)) { data.get(aliases, cmd.0) },
-        project: fn(cell) { #(data.value(cell), Nil) },
-        save: fn(cell, _, owner) { [data.put(cell, owner)] },
-      ),
-      decide: fn(previous, _, cmd: #(String, String), _) {
-        case previous {
-          None -> workflow.Accept(Nil, cmd.1)
-          Some(_) -> workflow.Refuse("taken")
+      ports.assign
+        |> port.recorded(state: codec.option(codec.text), facts: codec.boolean),
+      decide: fn(owner, account_exists, c: Assign, _) {
+        case owner, account_exists {
+          Some(_), _ -> Refuse("taken")
+          None, False -> Refuse("unknown account")
+          None, True -> Accept(Nil, c.1)
         }
       },
       evolve: fn(_, owner) { Some(owner) },
       react: fn(_, _, _) { [] },
     )
-  let assert Ok(program) =
+  use program <- result.map(
     ctx
     |> context.workflow(deposit)
     |> context.workflow(transfer)
     |> context.workflow(alias)
-    |> context.build
-  Bank(program, credit, move, assign, money, aliases)
+    |> context.build,
+  )
+  Bank(program, credit, move, assign)
 }
 
-fn decide(
-  state: #(Int, Int),
-  _: Nil,
-  command: #(String, #(String, Int)),
-  _time: Int,
-) -> workflow.Decision(Int, Int, String) {
-  let #(from, #(to, n)) = command
-  case from == to, n > 0, n <= state.0 {
-    True, _, _ -> workflow.Refuse("same account")
-    _, False, _ -> workflow.Refuse("nonpositive")
-    _, _, False -> workflow.Refuse("insufficient funds")
-    _, _, _ -> workflow.Accept(state.0 - n, n)
+// --- memory ----------------------------------------------------------------
+
+pub type Books {
+  Books(balances: Dict(String, Int), aliases: Dict(String, String))
+}
+
+pub fn no_books() -> Books {
+  Books(balances: dict.new(), aliases: dict.new())
+}
+
+fn balance(books: Books, id: String) -> Int {
+  dict.get(books.balances, id) |> result.unwrap(0)
+}
+
+fn put_balance(books: Books, id: String, balance: Int) -> Books {
+  Books(..books, balances: dict.insert(books.balances, id, balance))
+}
+
+pub fn memory() -> Ports(Memory(Books)) {
+  Ports(
+    credit: port.memory(
+      load: fn(books, c: Credit) { #(balance(books, c.0), Nil) },
+      save: fn(books, s) { put_balance(books, s.command.0, s.after) },
+    ),
+    move: port.memory(
+      load: fn(books, c: Move) {
+        #(#(balance(books, c.0), balance(books, c.1.0)), Nil)
+      },
+      save: fn(books, s) {
+        books
+        |> put_balance(s.command.0, s.after.0)
+        |> put_balance(s.command.1.0, s.after.1)
+      },
+    ),
+    assign: port.memory(
+      load: fn(books: Books, c: Assign) {
+        #(
+          dict.get(books.aliases, c.0) |> option.from_result,
+          dict.has_key(books.balances, c.1),
+        )
+      },
+      save: fn(books, s) {
+        Books(
+          ..books,
+          aliases: dict.insert(books.aliases, s.command.0, s.change),
+        )
+      },
+    ),
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+fn read(db: pog.Connection, id: String) -> Result(Int, Failure) {
+  use row <- result.map(port.optional(sql.balance(db, id)))
+  case row {
+    Some(row) -> row.balance
+    None -> 0
   }
 }
 
-pub fn scenario(start: runtime.Store(m), app: Bank(m)) -> runtime.Store(m) {
+fn write(db: pog.Connection, id: String, balance: Int) -> Result(Nil, Failure) {
+  use balance <- result.try(port.bigint(balance))
+  port.wrote(sql.put_balance(db, id, balance), rows: 1)
+}
+
+pub fn postgres() -> Ports(Postgres) {
+  Ports(
+    credit: port.postgres(
+      load: fn(db, c: Credit) {
+        use balance <- result.map(read(db, c.0))
+        #(balance, Nil)
+      },
+      save: fn(db, s) { write(db, s.command.0, s.after) },
+    ),
+    move: port.postgres(
+      load: fn(db, c: Move) {
+        use from <- result.try(read(db, c.0))
+        use to <- result.map(read(db, c.1.0))
+        #(#(from, to), Nil)
+      },
+      save: fn(db, s) {
+        use _ <- result.try(write(db, s.command.0, s.after.0))
+        write(db, s.command.1.0, s.after.1)
+      },
+    ),
+    assign: port.postgres(
+      load: fn(db, c: Assign) {
+        use owner <- result.try(port.optional(sql.alias(db, c.0)))
+        use account <- result.map(port.one(sql.account_exists(db, c.1)))
+        #(option.map(owner, fn(row) { row.account }), account.found)
+      },
+      save: fn(db, s) {
+        port.wrote(sql.put_alias(db, s.command.0, s.change), rows: 1)
+      },
+    ),
+  )
+}
+
+/// Everything the tables hold, outside any turn.
+pub fn stored(pool: process.Name(pog.Message)) -> Books {
+  let db = pog.named_connection(pool)
+  let assert Ok(accounts) = sql.accounts(db)
+  let assert Ok(aliases) = sql.aliases(db)
+  Books(
+    balances: dict.from_list(
+      list.map(accounts.rows, fn(row) { #(row.id, row.balance) }),
+    ),
+    aliases: dict.from_list(
+      list.map(aliases.rows, fn(row) { #(row.alias, row.account) }),
+    ),
+  )
+}
+
+// --- one scenario for both -------------------------------------------------
+
+/// `books` reads what the store's backend holds. The store is checked: each
+/// save must load again as the evolved state.
+pub fn scenario(
+  start: runtime.Store(m),
+  app: Bank(m),
+  books: fn(runtime.Store(m)) -> Books,
+) -> runtime.Store(m) {
+  let start = runtime.checked(start)
   let alias = #("merchant", "a")
-  let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
+  let assert Ok(#(s, runtime.Refused("unknown account"))) =
     runtime.submit(start, "early", app.assign, alias)
-  let assert Ok([]) = runtime.inspect(s, data.all(app.aliases))
+  let assert True = dict.is_empty(books(s).aliases)
   let assert Ok(#(s, runtime.Accepted(100))) =
     runtime.submit(s, "credit", app.credit, #("a", 100))
-  let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
+  let assert Ok(#(s, runtime.Refused("unknown account"))) =
     runtime.submit(s, "early", app.assign, alias)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "new", app.assign, alias)
@@ -158,10 +289,14 @@ pub fn scenario(start: runtime.Store(m), app: Bank(m)) -> runtime.Store(m) {
     runtime.submit(s, "again", app.move, #("a", #("b", 80)))
   let assert Ok(#(s, runtime.Refused("same account"))) =
     runtime.submit(s, "self", app.move, #("b", #("b", 1)))
-  let assert Ok([#("a", 20), #("b", 80)]) =
-    runtime.inspect(s, data.all(app.balances))
-  let assert Ok(runtime.ReferenceViolated("aliases")) =
-    runtime.replay(s, "early")
+  let assert True =
+    books(s)
+    == Books(
+      balances: dict.from_list([#("a", 20), #("b", 80)]),
+      aliases: dict.from_list([alias]),
+    )
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "early")
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "debit")
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "credit")
   s
 }

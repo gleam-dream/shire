@@ -2,7 +2,6 @@
 //// credit instruction. A relay may stop after crediting but before marking
 //// the award paid. The destination ID comes from the award, never the try.
 
-import bank
 import folio/codec
 import folio/context
 import folio/data
@@ -13,6 +12,7 @@ import gleam/erlang/process
 import gleam/option.{None, Some}
 import gleam/result
 import installed
+import mapped_bank as bank
 import pog
 
 type Award =
@@ -148,13 +148,13 @@ fn scenario(
 
 pub fn memory() -> Nil {
   let a = awards("awards")
-  let b = bank.bank("bank")
+  let b = bank.bank("payee")
   scenario(a, b, runtime.memory(a.program, Nil), runtime.memory(b.program, Nil))
 }
 
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   let a = awards("awards")
-  let b = bank.bank("bank")
+  let b = bank.bank("payee")
   let assert Ok(source) = installed.store(a.program, pool)
   let assert Ok(destination) = installed.store(b.program, pool)
   scenario(a, b, source, destination)

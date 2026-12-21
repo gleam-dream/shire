@@ -9,7 +9,6 @@
 //// none. `scripts/check` runs one short window that way for its delivery
 //// evidence. Reconciliation runs after the windows, outside their timing.
 
-import bank
 import check
 import folio/data
 import folio/error
@@ -25,6 +24,7 @@ import gleam/result
 import gleam/set
 import gleam/string
 import installed
+import mapped_bank as bank
 import pog
 import reminders
 

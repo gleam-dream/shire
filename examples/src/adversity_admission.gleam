@@ -7,7 +7,6 @@
 //// once when redelivered with its original ID.
 
 import adversity_support as s
-import bank
 import check
 import folio/data
 import folio/error
@@ -18,6 +17,7 @@ import gleam/io
 import gleam/list
 import gleam/string
 import installed
+import mapped_bank as bank
 import pog
 
 @external(erlang, "adversity_ffi", "kill_admission")

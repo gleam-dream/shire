@@ -1,7 +1,6 @@
 //// These fixtures alone use raw SQL, against a disposable cluster. The
 //// barrier waits for PostgreSQL to report actual lock waiters.
 
-import bank
 import billing
 import booking
 import folio/data
@@ -13,6 +12,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{None}
 import installed
+import mapped_bank as bank
 import pog
 import roster
 import timing

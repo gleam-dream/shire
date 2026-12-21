@@ -1,6 +1,5 @@
 //// Timings include admission, serialization retries and caller redelivery.
 
-import bank
 import folio/data
 import folio/error
 import folio/runtime
@@ -12,6 +11,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import installed
+import mapped_bank as bank
 import pog
 
 @external(erlang, "check_ffi", "micros")
