@@ -152,7 +152,11 @@ fn first_try(
 
 fn settle(app: App, id: String) -> Nil {
   let assert Ok(#(_, runtime.Accepted(Nil))) =
-    s.settle_for(fn() { runtime.submit(app.db, id, app.step, id) }, 30_000)
+    s.settle_for(
+      fn() { runtime.submit(app.db, id, app.step, id) },
+      30_000,
+      s.Outage,
+    )
   Nil
 }
 
