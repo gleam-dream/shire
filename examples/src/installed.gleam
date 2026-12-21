@@ -6,7 +6,7 @@
 //// a module starts with every context's tables, all of them empty, and needs
 //// no schema name of its own.
 ////
-//// To convert an example, with `bank.gleam` as the model:
+//// To add an example, with `bank.gleam` as the model:
 ////
 //// 1. In `examples/`, write the two migrations of each context, then add its
 ////    tables under the marked lines of the second, and their `DROP`:
@@ -23,25 +23,22 @@
 ////    argument of `new`, and write `postgres()` and, where the example runs
 ////    in memory too, `memory()`. Give a port `port.recorded` only if a
 ////    scenario replays its receipts.
-//// 4. Open the store with `open(definition, check.connect())`. Drop
-////    `runtime.migrate` and `store` below. Start each scenario with
-////    `runtime.checked`; a measurement does not, because it doubles the reads.
+//// 4. Open the store with `open(definition, check.connect())`. Start each
+////    scenario with `runtime.checked`; a measurement does not, because it
+////    doubles the reads.
 //// 5. Read what is stored through a query of the module's own, or through
-////    `runtime.data` in memory, instead of `runtime.inspect`.
-//// 6. Rename the schema in the SQL of every module that opens the context. A
-////    module that runs several scenarios over one context calls `emptied`
+////    `runtime.data` in memory.
+//// 6. A module that runs several scenarios over one context calls `emptied`
 ////    before each, or gives each its own keys and message IDs.
-//// 7. Run it with `scripts/bench <module>`. `scripts/check` already runs it
-////    with `example <module>`: that line stays as it is. A second process of
-////    the same module, or a later run that needs its data, uses `again
-////    <module>`, and `pg_dump` finds the data in the database `<module>`.
+//// 7. Run it with `scripts/bench <module>`, and add `example <module>` to
+////    `scripts/check`. A second process of the same module, or a later run
+////    that needs its data, uses `again <module>`, and `pg_dump` finds the data
+////    in the database `<module>`.
 
 import folio/context
-import folio/error.{type Fault}
 import folio/port
 import folio/runtime
 import gleam/erlang/process
-import gleam/result
 import pog
 
 /// Open a definition whose tables the migrations made.
@@ -81,14 +78,4 @@ pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
       FROM generate_series(1, 2000) AS n")
     |> pog.execute(pog.named_connection(pool))
   Nil
-}
-
-/// For the examples not converted yet: install the declared tables, then
-/// open. It goes with the last of them.
-pub fn store(
-  definition: context.Definition(port.Postgres),
-  pool: process.Name(pog.Message),
-) -> Result(runtime.Store(port.Postgres), Fault) {
-  use _ <- result.try(runtime.migrate(definition, pool))
-  runtime.open(definition, pool)
 }

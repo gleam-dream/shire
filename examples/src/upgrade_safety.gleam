@@ -10,7 +10,6 @@
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
 import folio/port.{type Port, type Postgres}
 import folio/runtime
@@ -77,8 +76,6 @@ fn fenced(
   let assert Error(error.SchemaChanged) = runtime.replay(store, "none")
   let assert Error(error.SchemaChanged) = runtime.prune_traces(store, 1, 1)
   let assert Error(error.SchemaChanged) = runtime.now(store)
-  let assert Error(error.SchemaChanged) =
-    runtime.inspect(store, data.yield(Nil))
   let assert Error(error.SchemaChanged) = runtime.open(definition, pool)
   Nil
 }

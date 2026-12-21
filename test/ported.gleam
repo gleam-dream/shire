@@ -1,4 +1,4 @@
-//// A context of two workflows over written ports, on either backend: `add`
+//// A context of two workflows over ports, on either backend: `add`
 //// changes an account's tally unless the shared rules are frozen, and `note`
 //// counts a note and sends an `add`. An addition of 10 arms another of 1 on
 //// the same account.

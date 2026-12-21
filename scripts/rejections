@@ -4,7 +4,6 @@
 # compiler reports, so a client that fails for another reason fails here.
 # A valid twin beside a case shows the same client compiles once corrected.
 set -eu
-root=$PWD
 probe="$1/client"
 mkdir -p "$probe/src" "$probe/build"
 # The packages the examples fetched, so that this asks Hex for nothing.
@@ -164,4 +163,3 @@ import folio/workflow
 pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
   runtime.connect(s,o,fn(_,_,_){Error(error.SchemaChanged)})
 }' 'Type mismatch'
-. "$root/scripts/mapped_rejections"

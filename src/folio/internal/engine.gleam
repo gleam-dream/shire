@@ -1,8 +1,7 @@
 //// The engine behind the public modules: declarations, the sealed
 //// definition, both stores and the turn. It imports no public module that
-//// wraps it, so `context`, `workflow`, `storage`, `data` and `runtime` can
-//// define the types callers construct and match, and translate to and from
-//// the engine's own.
+//// wraps it, so `context`, `workflow` and `runtime` can define the types
+//// callers construct and match, and translate to and from the engine's own.
 
 import folio/codec
 import folio/error.{type Fault}
@@ -12,7 +11,6 @@ import folio/internal/memory as mem
 import folio/internal/port.{type Memory, type Port, type Postgres}
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
-import folio/internal/rows
 import folio/internal/sql
 import gleam/bool
 import gleam/dict
@@ -32,42 +30,28 @@ pub opaque type Rootless {
   Rootless
 }
 
-/// Declarations register themselves: a table or address declared on a
-/// builder belongs to the builder it returns.
+/// Declarations register themselves: an address declared on a builder belongs
+/// to the builder it returns.
 pub opaque type Builder(root, mode) {
   Builder(
     name: String,
-    space: rows.Space,
     root: root,
-    tables: List(rows.Definition),
     addresses: List(Identity),
     members: List(Member(mode)),
-    invariants: List(Invariant),
     revision: Int,
   )
 }
 
 pub fn new(name: String) -> Builder(Rootless, mode) {
-  Builder(name, rows.new_space(), Rootless, [], [], [], [], 0)
+  Builder(name, Rootless, [], [], 0)
 }
 
 pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k), mode) {
-  Builder(name, rows.new_space(), Root(key), [], [], [], [], 0)
+  Builder(name, Root(key), [], [], 0)
 }
 
 pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
   Builder(..builder, revision: revision)
-}
-
-pub fn space(builder: Builder(r, mode)) -> rows.Space {
-  builder.space
-}
-
-pub fn declare(
-  builder: Builder(r, mode),
-  table: rows.Definition,
-) -> Builder(r, mode) {
-  Builder(..builder, tables: [table, ..builder.tables])
 }
 
 pub fn register(
@@ -85,13 +69,7 @@ pub type Choice(answer, change, refusal) {
 }
 
 type Identity {
-  Identity(
-    space: rows.Space,
-    name: String,
-    token: Reference,
-    shape: String,
-    external: Bool,
-  )
+  Identity(name: String, token: Reference, shape: String, external: Bool)
 }
 
 pub opaque type Endpoint(c, a, r) {
@@ -130,7 +108,7 @@ fn endpoint(
         coding.pack(coding.format(answer), coding.format(reason)),
       ),
     )
-  let id = Identity(builder.space, name, reference.new(), signature, external)
+  let id = Identity(name, reference.new(), signature, external)
   #(
     Builder(..builder, addresses: [id, ..builder.addresses]),
     Endpoint(id, command, answer, reason, key),
@@ -246,26 +224,21 @@ type Input {
   )
 }
 
+/// `run` loads, decides and saves, and returns the data after the save; its
+/// last argument is `checked`. `rerun` decides again from the evidence a trace
+/// kept, or gives None when this port is not recorded in those formats.
 pub opaque type Member(mode) {
   Member(
     id: Identity,
     owner: fn(String) -> Result(String, Fault),
-    turn: Turn(mode),
+    run: fn(mode, Input, Bool) -> Result(#(Turn, mode), Fault),
+    rerun: fn(Input, ledger.Kept) -> Result(Option(Turn), Fault),
   )
 }
 
-type Turn(mode) {
-  /// `run` loads, decides and saves, and returns the data after the save;
-  /// its last argument is `checked`. `rerun` decides again from the formats'
-  /// digest, state and facts of a trace, or gives None when this port is not
-  /// recorded in those formats.
-  Ported(
-    run: fn(mode, Input, Bool) -> Result(#(p.Batch, mode), Fault),
-    rerun: fn(Input, String, String, String) -> Result(Option(p.Batch), Fault),
-  )
-  /// Temporary: a table mapping's turn (phase D), and an outlet's, which
-  /// reads nothing. Replay runs it again on the recorded reads.
-  Mapped(run: fn(p.Source, Input) -> Result(p.Batch, Fault))
+/// What a turn records and sends.
+type Turn {
+  Turn(reply: p.Reply, trace: String, actions: List(p.Action))
 }
 
 fn checked(c: Codec(t), value: t) -> Result(String, Fault) {
@@ -367,7 +340,7 @@ type Plan(s, d) {
 /// saves.
 pub fn define(
   ep: Endpoint(c, a, r),
-  port: Port(mode, c, s, f, d),
+  over: Port(mode, c, s, f, d),
   decide: fn(s, f, c, Int) -> Choice(a, d, r),
   evolve: fn(s, d) -> s,
   react: fn(s, d, Int) -> List(Effect),
@@ -392,21 +365,8 @@ pub fn define(
       Deferred(change) -> apply(None, change)
     }
   }
-  Member(ep.id, owner(ep, _), case port.access(port) {
-    port.Written(load, save, recorded) ->
-      written(ep, plan, load, save, recorded)
-    port.Mapped(mapping) -> mapped(ep, plan, mapping)
-  })
-}
-
-fn written(
-  ep: Endpoint(c, a, r),
-  plan: fn(s, f, c, Input) -> Result(Plan(s, d), Fault),
-  load: fn(mode, c) -> Result(#(s, f), Fault),
-  save: fn(mode, port.Step(c, s, d)) -> Result(mode, Fault),
-  recorded: Option(#(Codec(s), Codec(f))),
-) -> Turn(mode) {
-  let batch = fn(state, facts, plan: Plan(s, d), input: Input) {
+  let recorded = port.codecs(over)
+  let turn = fn(state, facts, plan: Plan(s, d), input: Input) {
     use evidence <- result.map(case recorded {
       None -> Ok(None)
       Some(codecs) -> {
@@ -414,56 +374,49 @@ fn written(
         result.map(evidence(codecs, state, facts, next), Some)
       }
     })
-    p.Batch(
-      reply: plan.reply,
-      reads: [],
-      writes: [],
-      actions: plan.actions,
-      checks: [],
-      rejected: None,
-      port: Some(p.Ported(input.revision, evidence)),
-    )
+    let trace = ledger.trace(input.revision, evidence, plan.actions)
+    Turn(plan.reply, trace, plan.actions)
   }
-  Ported(
-    run: fn(data, input, check) {
-      use command <- result.try(decode(ep.command, input.body))
-      use #(state, facts) <- result.try(load(data, command))
-      use plan <- result.try(plan(state, facts, command, input))
-      use batch <- result.try(batch(state, facts, plan, input))
-      use data <- result.map(case plan.next {
-        None -> Ok(data)
-        Some(#(change, next)) -> {
-          use data <- result.try(save(
-            data,
-            port.Step(command, state, change, next),
-          ))
-          use <- bool.guard(!check, Ok(data))
-          use #(again, _) <- result.try(load(data, command))
-          case again == next {
-            True -> Ok(data)
-            False ->
-              Error(error.Port(
-                "the state loaded after the save is not the evolved state",
-              ))
-          }
+  let run = fn(data, input: Input, check) {
+    use command <- result.try(decode(ep.command, input.body))
+    use #(state, facts) <- result.try(port.load(over, data, command))
+    use plan <- result.try(plan(state, facts, command, input))
+    use turn <- result.try(turn(state, facts, plan, input))
+    use data <- result.map(case plan.next {
+      None -> Ok(data)
+      Some(#(change, next)) -> {
+        use data <- result.try(port.save(
+          over,
+          data,
+          port.Step(command, state, change, next),
+        ))
+        use <- bool.guard(!check, Ok(data))
+        use #(again, _) <- result.try(port.load(over, data, command))
+        case again == next {
+          True -> Ok(data)
+          False ->
+            Error(error.Port(
+              "the state loaded after the save is not the evolved state",
+            ))
         }
-      })
-      #(batch, data)
-    },
-    rerun: fn(input, written, state, facts) {
-      case recorded {
-        Some(codecs) -> {
-          use <- bool.guard(formats(codecs) != written, Ok(None))
-          use command <- result.try(decode(ep.command, input.body))
-          use state <- result.try(decode(codecs.0, state))
-          use facts <- result.try(decode(codecs.1, facts))
-          use plan <- result.try(plan(state, facts, command, input))
-          result.map(batch(state, facts, plan, input), Some)
-        }
-        None -> Ok(None)
       }
-    },
-  )
+    })
+    #(turn, data)
+  }
+  let rerun = fn(input: Input, kept: ledger.Kept) {
+    case recorded {
+      Some(codecs) -> {
+        use <- bool.guard(formats(codecs) != kept.formats, Ok(None))
+        use command <- result.try(decode(ep.command, input.body))
+        use state <- result.try(decode(codecs.0, kept.state))
+        use facts <- result.try(decode(codecs.1, kept.facts))
+        use plan <- result.try(plan(state, facts, command, input))
+        result.map(turn(state, facts, plan, input), Some)
+      }
+      None -> Ok(None)
+    }
+  }
+  Member(ep.id, owner(ep, _), run, rerun)
 }
 
 fn formats(codecs: #(Codec(s), Codec(f))) -> String {
@@ -475,31 +428,14 @@ fn evidence(
   state: s,
   facts: f,
   next: Option(s),
-) -> Result(p.Evidence, Fault) {
+) -> Result(ledger.Evidence, Fault) {
   use state <- result.try(checked(codecs.0, state))
   use facts <- result.try(checked(codecs.1, facts))
   use after <- result.map(case next {
     None -> Ok(None)
     Some(next) -> result.map(checked(codecs.0, next), Some)
   })
-  p.Evidence(formats(codecs), state, facts, after)
-}
-
-fn mapped(
-  ep: Endpoint(c, a, r),
-  plan: fn(s, f, c, Input) -> Result(Plan(s, d), Fault),
-  mapping: rows.Mapping(c, s, f, d),
-) -> Turn(mode) {
-  use source, input <- Mapped
-  use command <- result.try(decode(ep.command, input.body))
-  use #(loaded, log) <- result.try(rows.run(rows.load(mapping, command), source))
-  use plan <- result.try(plan(loaded.state, loaded.facts, command, input))
-  use writes <- result.map(case plan.next {
-    None -> Ok([])
-    Some(#(change, next)) ->
-      rows.check(loaded.save(next, change), source.attempt)
-  })
-  p.Batch(plan.reply, log, writes, plan.actions, [], None, None)
+  ledger.Evidence(formats(codecs), state, facts, after)
 }
 
 /// Why `build` refused a declaration, in the engine's own terms.
@@ -507,52 +443,12 @@ pub type Rejection {
   Duplicate(String)
   InvalidName(String)
   ForeignDeclaration(String)
-  InvalidParent(String)
   Empty
-  Unguarded(invariant: String)
-  UndeclaredGuard(invariant: String, table: String)
-  GuardFormat(invariant: String, table: String)
   Undefined(String)
 }
 
-/// A rule over shared rows, checked after every turn that edits a guarded
-/// row, for the root that row belongs to.
-pub opaque type Invariant {
-  Invariant(
-    name: String,
-    format: String,
-    guards: List(#(p.Relation, rows.Component, String)),
-    check: fn(String) -> Result(rows.Read(Bool), Nil),
-  )
-}
-
-pub fn invariant(
-  builder: Builder(Root(k), mode),
-  name: String,
-  over: fn(k) -> rows.Read(a),
-  holds: fn(a) -> Bool,
-  guards: List(rows.Guard(k)),
-) -> Builder(Root(k), mode) {
-  let root = builder.root.codec
-  let rule =
-    Invariant(
-      name,
-      coding.format(root),
-      list.map(guards, rows.guarded),
-      fn(encoded) {
-        use key <- result.map(result.replace_error(decode(root, encoded), Nil))
-        rows.map(over(key), holds)
-      },
-    )
-  Builder(..builder, invariants: [rule, ..builder.invariants])
-}
-
 pub opaque type Program(mode) {
-  Program(
-    schema: p.Schema,
-    members: List(Member(mode)),
-    invariants: List(Invariant),
-  )
+  Program(schema: p.Schema, members: List(Member(mode)))
 }
 
 fn valid_name(s: String) -> Bool {
@@ -587,72 +483,12 @@ fn names(items: List(String)) -> Result(Nil, Rejection) {
   Nil
 }
 
-fn guards_declared(
-  relations: List(p.Relation),
-  invariant: Invariant,
-) -> Result(Nil, Rejection) {
-  case invariant.guards {
-    [] -> Error(Unguarded(invariant.name))
-    guards ->
-      list.try_each(guards, fn(guard) {
-        let #(relation, _, format) = guard
-        case p.known(relations, relation), format == invariant.format {
-          False, _ -> Error(UndeclaredGuard(invariant.name, relation.name))
-          _, False -> Error(GuardFormat(invariant.name, relation.name))
-          True, True -> Ok(Nil)
-        }
-      })
-  }
-}
-
 pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
   let members = list.reverse(builder.members)
-  let invariants = list.reverse(builder.invariants)
   let addresses = list.reverse(builder.addresses)
   use _ <- result.try(names([builder.name]))
-  use relations <- result.try(
-    rows.describe(builder.space, list.reverse(builder.tables))
-    |> result.map_error(fn(rejected) {
-      case rejected {
-        rows.ForeignSpace(table) -> ForeignDeclaration(table)
-        rows.InvalidParent(table) -> InvalidParent(table)
-      }
-    }),
-  )
-  use _ <- result.try(names(list.map(relations, fn(r) { r.name })))
-  use _ <- result.try(
-    list.try_each(relations, fn(r) {
-      case r.layout {
-        None -> Ok(Nil)
-        Some(layout) -> {
-          let fields = [
-            layout.key,
-            ..list.map(layout.columns, fn(c) { c.name })
-          ]
-          let fields = case layout.group {
-            Some(g) -> [g, ..fields]
-            None -> fields
-          }
-          use _ <- result.try(names(fields))
-          case
-            list.find(fields, fn(name) {
-              list.contains(
-                ["ctid", "tableoid", "xmin", "xmax", "cmin", "cmax"],
-                name,
-              )
-            })
-          {
-            Ok(name) -> Error(InvalidName(name))
-            Error(_) -> Ok(Nil)
-          }
-        }
-      }
-    }),
-  )
   use _ <- result.try(names(list.map(addresses, fn(a) { a.name })))
   use _ <- result.try(names(list.map(members, fn(m) { m.id.name })))
-  use _ <- result.try(names(list.map(invariants, fn(i) { i.name })))
-  use _ <- result.try(list.try_each(invariants, guards_declared(relations, _)))
   // A workflow over an address declared elsewhere: another context, or a
   // builder this one was not derived from.
   let foreign = list.find(members, fn(m) { !list.contains(addresses, m.id) })
@@ -664,15 +500,7 @@ pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
     _, _, Ok(a) -> Error(Undefined(a.name))
     _, _, _ -> {
       let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
-      // If several links fail, all deployments must select the same
-      // refusal even when modules registered in a different order.
-      let ordered =
-        list.sort(relations, fn(a, b) { string.compare(a.name, b.name) })
-      Ok(Program(
-        p.Schema(builder.name, ordered, contracts, builder.revision),
-        members,
-        invariants,
-      ))
+      Ok(Program(p.Schema(builder.name, contracts, builder.revision), members))
     }
   }
 }
@@ -707,7 +535,7 @@ pub fn data(store: Store(Memory(db))) -> db {
   db
 }
 
-/// Load again after each written port's save.
+/// Load again after each save.
 pub fn check_saves(store: Store(mode)) -> Store(mode) {
   Store(..store, checked: True)
 }
@@ -804,23 +632,6 @@ pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
 }
 
-pub fn inspect(store: Store(mode), read: rows.Read(a)) -> Result(a, Fault) {
-  let run = fn(lookup) {
-    use #(value, _) <- result.map(rows.run(
-      read,
-      p.Source(reference.new(), store.program.schema.relations, lookup),
-    ))
-    value
-  }
-  case store.db {
-    Snapshot(state, _, _) -> run(mem.lookup(state, _))
-    Pool(pool, _) ->
-      sql.serial(pool, store.program.schema, fn(tx) {
-        run(pg.lookup(tx, store.program.schema, _))
-      })
-  }
-}
-
 fn machines(program: Program(mode)) -> List(String) {
   list.map(program.schema.contracts, fn(contract) { contract.0 })
 }
@@ -858,29 +669,24 @@ fn attempt(
           session.now,
           dispatch.command,
         )
-      use #(batch, data) <- result.try(case member.turn {
-        Ported(run, _) -> run(session.data, input, check)
-        Mapped(run) -> {
-          let source =
-            p.Source(reference.new(), program.schema.relations, session.lookup)
-          use batch <- result.map(run(source, input))
-          #(batch, session.data)
-        }
-      })
-      use check <- result.map(guard(program, batch.writes))
+      use #(turn, data) <- result.map(member.run(session.data, input, check))
       p.Commit(
-        p.Entry(
-          dispatch.id,
-          dispatch.owner,
-          dispatch.command,
-          session.now,
-          batch,
-        ),
-        check,
+        saved(dispatch.id, dispatch.owner, dispatch.command, session.now, turn),
+        turn.actions,
         data,
       )
     }
   }
+}
+
+fn saved(
+  id: String,
+  owner: String,
+  message: p.Envelope,
+  time: Int,
+  turn: Turn,
+) -> p.Saved {
+  p.Saved(id, owner, message, time, turn.reply, turn.trace)
 }
 
 fn input(
@@ -892,75 +698,6 @@ fn input(
 ) -> Input {
   let known = list.map(program.members, fn(m) { m.id })
   Input(id, owner, now, message.body, known, program.schema.revision)
-}
-
-// The roots each invariant must be checked for: every distinct key or group
-// of an edited row in a guarded table. A root that does not decode is a
-// fault. No edit to a guarded row means no check, and no extra query.
-fn guard(
-  program: Program(mode),
-  writes: List(p.Edit),
-) -> Result(Option(p.Check), Fault) {
-  use pending <- result.map(
-    list.try_map(program.invariants, fn(invariant) {
-      let roots =
-        list.filter_map(writes, fn(edit) {
-          list.find_map(invariant.guards, fn(guard) {
-            case guard {
-              #(relation, rows.ByKey, _) if relation.name == edit.row.table ->
-                Ok(#(edit.row.item, relation.name))
-              #(relation, rows.ByGroup, _) if relation.name == edit.row.table ->
-                Ok(#(edit.row.group, relation.name))
-              _ -> Error(Nil)
-            }
-          })
-        })
-        // A root reached through two guarded tables is checked once.
-        |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
-        |> list.fold([], fn(seen, root) {
-          case seen {
-            [#(previous, _), ..] if previous == root.0 -> seen
-            _ -> [root, ..seen]
-          }
-        })
-        |> list.reverse
-      list.try_map(roots, fn(root) {
-        let #(encoded, table) = root
-        use read <- result.map(result.replace_error(
-          invariant.check(encoded),
-          error.Invalid(table),
-        ))
-        #(invariant.name, encoded, read)
-      })
-    }),
-  )
-  case list.flatten(pending) {
-    [] -> None
-    checks -> Some(verdict(checks, program.schema.relations, _))
-  }
-}
-
-// Declaration order, then root order. The first failure ends the check.
-fn verdict(
-  checks: List(#(String, String, rows.Read(Bool))),
-  relations: List(p.Relation),
-  lookup: fn(p.Query) -> Result(p.Rows, Fault),
-) -> Result(p.Verdict, Fault) {
-  let source = p.Source(reference.new(), relations, lookup)
-  list.try_fold(checks, p.Verdict([], None), fn(acc, check) {
-    let #(name, _, read) = check
-    case acc.breach {
-      Some(_) -> Ok(acc)
-      None -> {
-        use #(holds, observed) <- result.map(rows.run(read, source))
-        let breach = case holds {
-          True -> None
-          False -> Some(name)
-        }
-        p.Verdict(list.append(acc.observations, observed), breach)
-      }
-    }
-  })
 }
 
 fn execute(
@@ -988,7 +725,6 @@ fn execute(
       use #(state, data, entry) <- result.map(mem.transact(
         state,
         data,
-        store.program.schema,
         dispatch,
         clock,
         run,
@@ -1050,10 +786,8 @@ pub fn deliver(
 pub type Replayed {
   Same
   Different
-  Broken(table: String)
-  /// The record does not hold what a comparison needs: a port's turn that
-  /// was not recorded or ran at another revision or with other formats, or a
-  /// mapped refusal without the proposal it discarded.
+  /// The record does not hold what a comparison needs: the port was not
+  /// recorded, or the turn ran at another revision or with other formats.
   InsufficientEvidence
   Missing
 }
@@ -1084,8 +818,8 @@ pub fn audit_delivery(
   }
 }
 
-/// Compare the current rules with the recorded turn. No live domain row
-/// is read, and no effects are delivered.
+/// Compare the current rules with the recorded turn. No live row is read,
+/// and no effects are delivered.
 pub fn replay(store: Store(mode), id: String) -> Result(Replayed, Fault) {
   check_record(store, "input:" <> id)
 }
@@ -1109,18 +843,6 @@ fn check_record(store: Store(mode), id: String) -> Result(Replayed, Fault) {
   }
 }
 
-fn recorded(
-  observed: List(p.Observation),
-) -> fn(p.Query) -> Result(p.Rows, Fault) {
-  fn(q) {
-    use observation <- result.map(
-      list.find(observed, fn(o) { o.query == q })
-      |> result.replace_error(error.Mismatch("recorded reads")),
-    )
-    observation.rows
-  }
-}
-
 fn reproduce(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
   case decide_again(program, e) {
     // The current definition lacks the workflow, or something it named.
@@ -1131,93 +853,25 @@ fn reproduce(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
 
 fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
   use kept <- result.try(ledger.kept(e.trace))
-  // Another revision's rules may rightly decide differently, and may lack
-  // the workflow or read its command in another format.
-  let comparable = case kept {
-    ledger.Observed -> True
-    ledger.Loaded(revision:, ..) -> revision == program.schema.revision
-    ledger.Nothing -> False
-  }
-  use <- bool.guard(!comparable, Ok(InsufficientEvidence))
-  use member <- result.try(resolve(program, e.message.target))
-  use owner <- result.try(member.owner(e.message.body))
-  let input = input(program, e.id, owner, e.time, e.message)
-  case member.turn, kept {
-    Ported(_, rerun), ledger.Loaded(_, formats, state, facts) -> {
-      use batch <- result.map(rerun(input, formats, state, facts))
-      case batch {
+  case kept {
+    // Another revision's rules may rightly decide differently, and may lack
+    // the workflow or read its command in another format.
+    Some(kept) if kept.revision == program.schema.revision -> {
+      use member <- result.try(resolve(program, e.message.target))
+      use owner <- result.try(member.owner(e.message.body))
+      let input = input(program, e.id, owner, e.time, e.message)
+      use turn <- result.map(member.rerun(input, kept))
+      case turn {
         None -> InsufficientEvidence
-        Some(batch) ->
-          compare(p.Entry(e.id, owner, e.message, e.time, batch), e)
+        Some(turn) ->
+          case saved(e.id, owner, e.message, e.time, turn) == e {
+            True -> Same
+            False -> Different
+          }
       }
     }
-    Mapped(run), ledger.Observed -> reproduce_mapped(program, input, run, e)
-    // Recorded before its workflow had a port.
-    Ported(..), _ | Mapped(_), _ -> Ok(InsufficientEvidence)
+    _ -> Ok(InsufficientEvidence)
   }
-}
-
-fn compare(entry: p.Entry, e: p.Saved) -> Replayed {
-  case ledger.save(entry) == e {
-    True -> Same
-    False -> Different
-  }
-}
-
-// Temporary, for mapped turns (phase D). The decision answers from the
-// recorded reads. A refused turn is compared only through the proposal its
-// record kept: without it, a changed decision could match the recorded
-// refusal.
-fn reproduce_mapped(
-  program: Program(mode),
-  input: Input,
-  run: fn(p.Source, Input) -> Result(p.Batch, Fault),
-  e: p.Saved,
-) -> Result(Replayed, Fault) {
-  use kept <- result.try(case e.reply {
-    p.BrokenReference(_) | p.Breached(_) -> ledger.evidence(e.trace)
-    _ -> Ok(True)
-  })
-  use <- bool.guard(!kept, Ok(InsufficientEvidence))
-  use observed <- result.try(ledger.reads(e.trace))
-  use checked <- result.try(ledger.checks(e.trace))
-  let source =
-    p.Source(reference.new(), program.schema.relations, recorded(observed))
-  use batch <- result.try(run(source, input))
-  let entry = p.Entry(e.id, input.owner, e.message, e.time, batch)
-  // Compare the current proposal with the record before any post-write
-  // observation is used: assume the recorded outcome, and the record
-  // matches only if the decision made the same reads and the same
-  // proposal (answer, writes and effects), so the recorded observations
-  // describe the image this proposal would produce.
-  let assumed = case e.reply {
-    p.BrokenReference(table) -> p.blocked(entry, table)
-    p.Breached(name) -> p.conclude(entry, p.Verdict(checked, Some(name)))
-    _ -> p.conclude(entry, p.Verdict(checked, None))
-  }
-  case compare(assumed, e), e.reply {
-    // Replay checks no foreign key: it reports the recorded refusal for
-    // the same proposal on the same recorded reads.
-    Same, p.BrokenReference(table) -> Ok(Broken(table))
-    // The current invariants answer from those observations.
-    Same, _ -> {
-      use check <- result.try(guard(program, batch.writes))
-      use concluded <- result.map(case check {
-        None -> Ok(entry)
-        Some(check) ->
-          result.map(check(recorded(checked)), p.conclude(entry, _))
-      })
-      compare(concluded, e)
-    }
-    differs, _ -> Ok(differs)
-  }
-}
-
-pub fn migrate(
-  program: Program(mode),
-  name: process.Name(pog.Message),
-) -> Result(Nil, Fault) {
-  sql.install(pog.named_connection(name), program.schema)
 }
 
 pub fn open(
@@ -1311,10 +965,16 @@ pub fn publish(outlet: Outlet(c), command: c) -> Effect {
   send(outlet.ep, command)
 }
 
+/// A forwarded item's turn keeps no data. Its receipt says that the receiver
+/// acknowledged it.
 fn route(outlet: Outlet(c)) -> Member(mode) {
-  let ep = outlet.ep
-  let forwarded = p.Batch(p.Yes(""), [], [], [], [], None, None)
-  Member(ep.id, owner(ep, _), Mapped(fn(_, _) { Ok(forwarded) }))
+  define(
+    outlet.ep,
+    port.none() |> port.recorded(coding.unit, coding.unit),
+    fn(_, _, _, _) { Chose(Nil, Nil) },
+    fn(_, _) { Nil },
+    fn(_, _, _) { [] },
+  )
 }
 
 pub fn connect(

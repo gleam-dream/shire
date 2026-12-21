@@ -239,7 +239,7 @@ fn collision(name: process.Name(pog.Message)) -> Nil {
 
 pub fn main() -> Nil {
   let pool = check.connect()
-  mapped_race(pool)
+  column_race(pool)
   lock_order(pool)
   killed(pool)
   poison(pool)
@@ -468,7 +468,7 @@ fn lock_order(name: process.Name(pog.Message)) -> Nil {
 
 // Force both writers to read the old title and status. A trigger rejects
 // any UPDATE that lists cents, even if the value would have stayed equal.
-fn mapped_race(name: process.Name(pog.Message)) -> Nil {
+fn column_race(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   installed.emptied(name, "billing")
   let assert Ok(a) = billing.new(billing.postgres())

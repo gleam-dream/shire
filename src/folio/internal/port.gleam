@@ -3,7 +3,6 @@
 
 import folio/error.{type Fault}
 import folio/internal/coding.{type Codec}
-import folio/internal/rows
 import folio/internal/sql
 import gleam/int
 import gleam/list
@@ -28,46 +27,60 @@ pub opaque type Failure {
   Failure(ending: sql.Ending)
 }
 
-pub type Access(mode, c, s, f, d) {
-  Written(
+/// How a workflow loads and saves, and the codecs of the state and facts its
+/// receipts keep, if they do.
+pub opaque type Port(mode, c, s, f, d) {
+  Port(
     load: fn(mode, c) -> Result(#(s, f), Fault),
     save: fn(mode, Step(c, s, d)) -> Result(mode, Fault),
     recorded: Option(#(Codec(s), Codec(f))),
   )
-  /// Temporary: a table mapping of `folio/storage`, so that both forms build
-  /// side by side until every workflow has a written port. It leaves with
-  /// that module (phase D).
-  Mapped(rows.Mapping(c, s, f, d))
 }
 
-pub opaque type Port(mode, c, s, f, d) {
-  Port(access: Access(mode, c, s, f, d))
+pub fn load(
+  port: Port(mode, c, s, f, d),
+  data: mode,
+  command: c,
+) -> Result(#(s, f), Fault) {
+  port.load(data, command)
 }
 
-pub fn access(port: Port(mode, c, s, f, d)) -> Access(mode, c, s, f, d) {
-  port.access
+pub fn save(
+  port: Port(mode, c, s, f, d),
+  data: mode,
+  step: Step(c, s, d),
+) -> Result(mode, Fault) {
+  port.save(data, step)
 }
 
-pub fn mapped(mapping: rows.Mapping(c, s, f, d)) -> Port(mode, c, s, f, d) {
-  Port(Mapped(mapping))
+pub fn codecs(port: Port(mode, c, s, f, d)) -> Option(#(Codec(s), Codec(f))) {
+  port.recorded
+}
+
+pub fn none() -> Port(mode, c, Nil, Nil, d) {
+  Port(
+    load: fn(_, _) { Ok(#(Nil, Nil)) },
+    save: fn(data, _) { Ok(data) },
+    recorded: None,
+  )
 }
 
 pub fn memory(
   load: fn(db, c) -> #(s, f),
   save: fn(db, Step(c, s, d)) -> db,
 ) -> Port(Memory(db), c, s, f, d) {
-  Port(Written(
+  Port(
     load: fn(data: Memory(db), command) { Ok(load(data.db, command)) },
     save: fn(data: Memory(db), step) { Ok(Memory(save(data.db, step))) },
     recorded: None,
-  ))
+  )
 }
 
 pub fn postgres(
   load: fn(pog.Connection, c) -> Result(#(s, f), Failure),
   save: fn(pog.Connection, Step(c, s, d)) -> Result(Nil, Failure),
 ) -> Port(Postgres, c, s, f, d) {
-  Port(Written(
+  Port(
     load: fn(data: Postgres, command) {
       use <- watched
       load(data.connection, command)
@@ -77,7 +90,7 @@ pub fn postgres(
       save(data.connection, step) |> result.replace(data)
     },
     recorded: None,
-  ))
+  )
 }
 
 pub fn recorded(
@@ -85,12 +98,7 @@ pub fn recorded(
   state: Codec(s),
   facts: Codec(f),
 ) -> Port(mode, c, s, f, d) {
-  case port.access {
-    Written(..) as written ->
-      Port(Written(..written, recorded: Some(#(state, facts))))
-    // A mapped turn records its reads and writes already.
-    Mapped(_) -> port
-  }
+  Port(..port, recorded: Some(#(state, facts)))
 }
 
 /// How a port's function ended, besides raising.

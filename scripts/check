@@ -54,8 +54,6 @@ if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   done
   pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
   resume_cluster
-  # A copy for the upgrade by `runtime.migrate`, in `scripts/mapped`.
-  createdb -h "$tmp" -p 5432 -U folio_test -T postgres upgrading
   gleam run -m adoption
   (cd "$tmp/layout" && gleam run -m layout_refused)
   (cd examples && gleam run -m qualify)
@@ -66,7 +64,6 @@ pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/replays.dump" po
 createdb -h "$tmp" -p 5432 -U folio_test replays_restored
 pg_restore -h "$tmp" -p 5432 -U folio_test -d replays_restored --exit-on-error "$tmp/replays.dump"
 gleam run -m replay_restored
-source scripts/mapped
 (
   cd examples
   gleam format --check src

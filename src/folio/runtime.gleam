@@ -1,7 +1,6 @@
 //// Use immutable snapshots in tests and the same submit contract on PostgreSQL.
 
 import folio/context
-import folio/data
 import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/protocol as p
@@ -70,8 +69,7 @@ pub fn id(ticket: Ticket) -> String {
 }
 
 /// A memory store, for tests and simulation. `db` is the value its ports
-/// load from and save to; a definition whose workflows are all mapped takes
-/// `Nil`. Its clock starts at 0 and moves only forward, with `at`.
+/// load from and save to. Its clock starts at 0 and moves only forward, with `at`.
 pub fn memory(
   definition: context.Definition(Memory(db)),
   db: db,
@@ -136,12 +134,6 @@ fn recorded(saved: p.Saved) -> Recorded {
   Recorded(saved.message.target, outcome)
 }
 
-/// Read a mapped workflow's tables. Temporary, as `folio/data` is: an
-/// application queries its own tables, and `data` returns its memory value.
-pub fn inspect(store: Store(m), read: data.Read(a)) -> Result(a, Fault) {
-  engine.inspect(store, read)
-}
-
 /// Work due by the store's time, oldest first.
 pub fn ready(store: Store(m), limit: Int) -> Result(List(Ticket), Fault) {
   engine.ready(store, limit)
@@ -159,10 +151,8 @@ pub fn deliver(
 }
 
 /// A recorded turn. `command` is the command's encoded text. `trace` is the
-/// revision a written port's turn ran at, with the state and facts it loaded
-/// if the port is `recorded`; a mapped turn's holds the reads the decision
-/// observed. An audit is sensitive application data, including the
-/// originally read values.
+/// revision the turn ran at, with the state and facts it loaded if the port
+/// is `recorded`. An audit is sensitive application data.
 pub type Audit {
   Audit(
     recorded: Recorded,
@@ -206,32 +196,15 @@ pub fn audit_delivery(
 /// time, state and facts, and compares its reply, its evolved state and its
 /// effects with the record.
 ///
-/// For a mapped workflow, replay recomputes
-/// the decision from the recorded command, time and reads, compares its
-/// reply and its proposed writes and effects with the record, and only then
-/// lets the current invariants answer from the recorded post-write
-/// observations. A refused turn's record keeps the proposal its refusal
-/// discarded, so a changed decision never matches the recorded refusal.
 /// Replay writes nothing, queues nothing and calls no receiver. A pruned
 /// trace is `Error(TraceExpired)`; evidence that does not decode is
 /// `Error(Corrupt("journal"))`.
 pub type Replay {
   Reproduced
   Diverged
-  /// The turn recorded `ReferenceViolation(table)`, and the current
-  /// decision makes the same proposal on the recorded reads. This reports
-  /// the recorded refusal: replay checks no foreign key against the current
-  /// schema.
-  ReferenceViolated(table: String)
   /// The turn's port was not `recorded`, or it ran at another revision or
   /// with other state and facts formats, where other rules may rightly
-  /// decide differently, or before its workflow had a port.
-  ///
-  /// Or the turn was refused by a broken reference or a breached invariant,
-  /// and its record does not keep the refused proposal in a version this
-  /// release compares, as records written before it was kept do not. The
-  /// current decision cannot be compared with it. Such a record still
-  /// audits and deduplicates as before.
+  /// decide differently, or an older release of Folio wrote the trace.
   InsufficientEvidence
   NotRecorded
 }
@@ -240,7 +213,6 @@ fn replayed(replayed: engine.Replayed) -> Replay {
   case replayed {
     engine.Same -> Reproduced
     engine.Different -> Diverged
-    engine.Broken(table) -> ReferenceViolated(table)
     engine.InsufficientEvidence -> InsufficientEvidence
     engine.Missing -> NotRecorded
   }
@@ -258,19 +230,6 @@ pub fn replay_delivery(
   ticket: Ticket,
 ) -> Result(Replay, Fault) {
   result.map(engine.replay_delivery(store, ticket), replayed)
-}
-
-/// Install or extend a context whose workflows use table mappings, during
-/// deployment, under the schema owner. Temporary, as the mappings are: a
-/// context with written ports has its own migration files and never calls
-/// this. It applies compatible additions under the context's migration lock,
-/// including engine upgrades, and moves the installation to the definition's
-/// `context.revision`, never back.
-pub fn migrate(
-  definition: context.Definition(mode),
-  pool: process.Name(pog.Message),
-) -> Result(Nil, Fault) {
-  engine.migrate(definition, pool)
 }
 
 /// Open the context for a definition, under the application role: no DDL.
@@ -843,9 +802,8 @@ pub fn connect(
   engine.connect(store, outlet, receiver)
 }
 
-/// Administrative operation. Remove full read/write traces in a bounded
+/// Administrative operation. Remove full traces in a bounded
 /// batch, retaining the envelope, outcome and original ID for deduplication.
-/// A refused turn's kept proposal is part of its trace and goes with it.
 /// Use the database insertion time, never a caller-supplied logical tick.
 pub fn prune_traces(
   store: Store(Postgres),

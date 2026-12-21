@@ -422,8 +422,8 @@ pub fn numbered(admin: process.Name(pog.Message)) -> Nil {
 
 // --- the application role --------------------------------------------------
 
-/// A context installed by its migration files, never by `runtime.migrate`,
-/// under a role with exactly the grants OPERATIONS.md gives.
+/// A context installed by its migration files, under a role with exactly the
+/// grants OPERATIONS.md gives.
 pub fn role(admin: process.Name(pog.Message)) -> Nil {
   let db = pog.named_connection(admin)
   let schema = "fence_role"

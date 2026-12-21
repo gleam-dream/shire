@@ -1,5 +1,5 @@
 //// The bank: a rootless context whose workflows reach their data through
-//// written ports, one set for each backend. Credits and transfers have
+//// ports, one set for each backend. Credits and transfers have
 //// independent identities; a transfer reads both balances before it decides
 //// and writes both together. PostgreSQL keeps the data in two tables of the
 //// application's own: `priv/migrations` creates them, and each query is a

@@ -7,7 +7,7 @@ import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import pog
@@ -45,7 +45,7 @@ pub opaque type Tx {
   Tx(conn: pog.Connection)
 }
 
-/// The turn's own connection, for a written port.
+/// The turn's own connection, for a port.
 pub fn connection(tx: Tx) -> pog.Connection {
   tx.conn
 }
@@ -199,10 +199,6 @@ fn connected(
   }
 }
 
-fn scope(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
-  exec(tx, "SET LOCAL search_path TO " <> quoted(schema.name) <> ",pg_temp", [])
-}
-
 fn retry(remaining: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
   case run() {
     Contended | Lost if remaining > 1 -> {
@@ -336,334 +332,14 @@ fn absent(fault: Fault) -> Fault {
   }
 }
 
-const base = [
-  "CREATE TABLE folio_versions (version bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, resource text COLLATE \"C\" UNIQUE NOT NULL, shape text NOT NULL)",
-  "CREATE TABLE folio_instances (owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL)",
-  "CREATE TABLE folio_journal (id text COLLATE \"C\" PRIMARY KEY, owner text NOT NULL, machine text NOT NULL, command text NOT NULL, moment bigint NOT NULL, result text NOT NULL, detail text NOT NULL, trace json NOT NULL)",
-  "CREATE TABLE folio_pending (id text COLLATE \"C\" PRIMARY KEY, due bigint NOT NULL, machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL, slot text COLLATE \"C\" UNIQUE)",
-  "CREATE INDEX folio_ready ON folio_pending (due,id)",
-  "INSERT INTO folio_versions(resource,shape) VALUES ('engine','1')",
-]
-
-pub fn pair() -> d.Decoder(#(String, String)) {
+fn pair() -> d.Decoder(#(String, String)) {
   use a <- d.field(0, d.string)
   use b <- d.field(1, d.string)
   d.success(#(a, b))
 }
 
-fn spec(r: p.Relation) -> #(String, String) {
-  let parent = case r.parent {
-    None -> ""
-    Some(#(name, _)) -> name
-  }
-  #("table:" <> r.name, r.shape <> ":" <> parent)
-}
-
-fn create(tx: Tx, r: p.Relation) -> Result(Nil, Fault) {
-  case r.layout {
-    Some(layout) -> {
-      let keys = case layout.group {
-        None -> [quoted(layout.key)]
-        Some(group) -> [quoted(group), quoted(layout.key)]
-      }
-      let key_defs =
-        list.map(keys, fn(name) { name <> " text COLLATE \"C\" NOT NULL" })
-      let columns =
-        list.map(layout.columns, fn(c) {
-          quoted(c.name) <> " " <> p.sql_type(c.kind) <> " NOT NULL"
-        })
-      exec(
-        tx,
-        "CREATE TABLE "
-          <> quoted(r.name)
-          <> " ("
-          <> string.join(list.append(key_defs, columns), ",")
-          <> ", PRIMARY KEY ("
-          <> string.join(keys, ",")
-          <> "))",
-        [],
-      )
-      |> result.replace(Nil)
-    }
-    None -> create_default(tx, r)
-  }
-}
-
-fn create_default(tx: Tx, r: p.Relation) -> Result(Nil, Fault) {
-  exec(
-    tx,
-    "CREATE TABLE "
-      <> quoted(r.name)
-      <> " (bucket text COLLATE \"C\" NOT NULL, item text COLLATE \"C\" NOT NULL, value text COLLATE \"C\" NOT NULL, PRIMARY KEY(bucket,item))",
-    [],
-  )
-  |> result.replace(Nil)
-}
-
-fn link(tx: Tx, r: p.Relation) -> Result(Nil, Fault) {
-  case r.parent {
-    None -> Ok(Nil)
-    Some(#(parent, _)) ->
-      case r.layout {
-        Some(p.Layout(Some(group), _, _)) ->
-          exec(
-            tx,
-            "ALTER TABLE "
-              <> quoted(r.name)
-              <> " ADD CONSTRAINT "
-              <> quoted("folio_fk_" <> r.name)
-              <> " FOREIGN KEY ("
-              <> quoted(group)
-              <> ") REFERENCES "
-              <> quoted(parent)
-              <> " DEFERRABLE INITIALLY DEFERRED",
-            [],
-          )
-          |> result.replace(Nil)
-        Some(_) -> Error(error.SchemaChanged)
-        None -> {
-          use _ <- result.try(
-            exec(
-              tx,
-              "ALTER TABLE "
-                <> quoted(r.name)
-                <> " ADD CONSTRAINT "
-                <> quoted("folio_fk_" <> r.name)
-                <> " FOREIGN KEY(bucket,value) REFERENCES "
-                <> quoted(parent)
-                <> "(bucket,item) DEFERRABLE INITIALLY DEFERRED",
-              [],
-            ),
-          )
-          exec(
-            tx,
-            "CREATE INDEX ON " <> quoted(r.name) <> " (bucket,value)",
-            [],
-          )
-          |> result.replace(Nil)
-        }
-      }
-  }
-}
-
-pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use <- retry(5)
-  use tx <- transaction(pool)
-  use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", []),
-  )
-  use _ <- result.try(exec(tx, "SET LOCAL lock_timeout='5s'", []))
-  // A role or database search_path must not resolve catalog lookups before
-  // the schema scope is applied.
-  use _ <- result.try(
-    exec(tx, "SET LOCAL search_path TO pg_catalog,pg_temp", []),
-  )
-  use _ <- result.try(
-    exec(tx, "SELECT pg_advisory_xact_lock(hashtextextended($1,879))::text", [
-      pog.text(schema.name),
-    ]),
-  )
-  use exists <- result.try(query(
-    tx,
-    "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1::text)",
-    [pog.text(schema.name)],
-    d.at([0], d.bool),
-  ))
-  use _ <- result.try(case exists {
-    [False] -> exec(tx, "CREATE SCHEMA " <> quoted(schema.name), [])
-    _ -> Ok(0)
-  })
-  use _ <- result.try(scope(tx, schema))
-  use _ <- result.try(case exists {
-    [False] ->
-      list.try_each(base, fn(sql) { exec(tx, sql, []) |> result.replace(Nil) })
-    _ -> Ok(Nil)
-  })
-  use previous <- result.try(query(
-    tx,
-    "SELECT resource,shape FROM folio_versions ORDER BY version",
-    [],
-    pair(),
-  ))
-  let wanted = resources(schema)
-  case
-    compatible(previous, wanted) && list.contains(previous, #("engine", "1"))
-  {
-    False -> Error(error.SchemaChanged)
-    True -> {
-      use _ <- result.try(upgrade(tx, previous))
-      use _ <- result.try(release(tx, schema))
-      let additions =
-        list.filter(schema.relations, fn(r) {
-          !list.contains(previous, spec(r))
-        })
-      use _ <- result.try(list.try_each(additions, create(tx, _)))
-      use _ <- result.try(list.try_each(additions, link(tx, _)))
-      use _ <- result.try(
-        list.try_each(
-          list.filter(wanted, fn(d) { !list.contains(previous, d) }),
-          fn(d) {
-            exec(
-              tx,
-              "INSERT INTO folio_versions(resource,shape) VALUES ($1,$2)",
-              [
-                pog.text(d.0),
-                pog.text(d.1),
-              ],
-            )
-            |> result.replace(Nil)
-          },
-        ),
-      )
-      use _ <- result.try(catalog(tx, schema))
-      formats(tx, schema)
-    }
-  }
-}
-
-/// Temporary, with `install` (phase D): what a context's own migration files
-/// do for its fence. Create the formats table and the two views where they
-/// are missing, with the formats an older installation recorded; or move an
-/// older revision's name to this definition's.
-fn release(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
-  use views <- result.try(query(
-    tx,
-    "SELECT relname::text FROM pg_catalog.pg_class
-    WHERE relnamespace=$1::text::regnamespace AND relkind='v'
-      AND (starts_with(relname::text,'folio_engine_') OR starts_with(relname::text,'folio_revision_'))
-    ORDER BY relname",
-    [pog.text(quoted(schema.name))],
-    d.at([0], d.string),
-  ))
-  let named = revision_view(schema.revision)
-  let run = list.try_each(_, fn(sql) {
-    exec(tx, sql, []) |> result.replace(Nil)
-  })
-  case views {
-    [] ->
-      run([
-        "CREATE TABLE folio_formats (workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL)",
-        "INSERT INTO folio_formats(workflow,revision,shape) SELECT substr(resource,9),0,shape FROM folio_versions WHERE starts_with(resource,'machine:')",
-        "CREATE VIEW " <> engine_view <> " AS SELECT 4 AS engine",
-        "CREATE VIEW " <> named <> " AS SELECT true AS released",
-      ])
-    [engine, name] if engine == engine_view && name == named -> Ok(Nil)
-    [engine, "folio_revision_" <> installed as name] if engine == engine_view ->
-      case int.parse(installed) {
-        Ok(older) if older < schema.revision ->
-          run(["ALTER VIEW " <> name <> " RENAME TO " <> named])
-        _ -> Error(error.SchemaChanged)
-      }
-    _ -> Error(error.SchemaChanged)
-  }
-}
-
-// An installation may hold resources a definition does not declare, added by
-// a newer definition. It must not hold an engine resource this library does
-// not know, or give a declared name a different shape.
-fn compatible(
-  installed: List(#(String, String)),
-  wanted: List(#(String, String)),
-) -> Bool {
-  list.all(installed, fn(item) {
-    case list.key_find(wanted, item.0) {
-      Ok(shape) -> shape == item.1
-      Error(Nil) -> !is_engine(item)
-    }
-  })
-}
-
-fn is_engine(item: #(String, String)) -> Bool {
-  string.starts_with(item.0, "engine")
-}
-
-/// Temporary: what `install` records in `folio_versions`. The engine rows
-/// stay so that an older binary, which reads its fence there, refuses.
-fn resources(schema: p.Schema) -> List(#(String, String)) {
-  [
-    #("engine", "1"),
-    #("engine:delivery", "2"),
-    #("engine:retention", "1"),
-    #("engine:turn", "1"),
-    ..list.map(schema.relations, spec)
-  ]
-}
-
-fn upgrade(tx: Tx, previous: List(#(String, String))) -> Result(Nil, Fault) {
-  use _ <- result.try(case list.contains(previous, #("engine:retention", "1")) {
-    True -> Ok(Nil)
-    False -> {
-      use _ <- result.try(
-        exec(
-          tx,
-          "ALTER TABLE folio_journal ADD COLUMN recorded_at timestamptz NOT NULL DEFAULT statement_timestamp()",
-          [],
-        ),
-      )
-      exec(
-        tx,
-        "CREATE INDEX folio_trace_age ON folio_journal (recorded_at,id) WHERE trace::text <> 'null'",
-        [],
-      )
-      |> result.replace(Nil)
-    }
-  })
-  use _ <- result.try(case list.contains(previous, #("engine:delivery", "2")) {
-    True -> Ok(Nil)
-    False ->
-      exec(
-        tx,
-        "ALTER TABLE folio_pending ADD COLUMN available bigint NOT NULL DEFAULT 0, ADD COLUMN failures integer NOT NULL DEFAULT 0, ADD COLUMN paused boolean NOT NULL DEFAULT false, ADD COLUMN reason text NOT NULL DEFAULT ''",
-        [],
-      )
-      |> result.replace(Nil)
-  })
-  // Instances claimed before this step name no turn until their next one.
-  case list.contains(previous, #("engine:turn", "1")) {
-    True -> Ok(Nil)
-    False ->
-      exec(
-        tx,
-        "ALTER TABLE folio_instances ADD COLUMN turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded REFERENCES folio_journal (id) DEFERRABLE INITIALLY DEFERRED",
-        [],
-      )
-      |> result.replace(Nil)
-  }
-}
-
 // Column signature: name:type, '?' when nullable, '/collation' for
-// collatable types, '=default', '+identity' and '!generated'. Domain fields
-// never carry defaults, identity or generation. Keys always collate "C".
-fn expected_table(r: p.Relation) -> #(String, String, List(String)) {
-  case r.layout {
-    None -> #(r.name, "bucket:text/C,item:text/C,value:text/C", [
-      "bucket",
-      "item",
-    ])
-    Some(layout) -> {
-      let keys = case layout.group {
-        None -> [layout.key]
-        Some(g) -> [g, layout.key]
-      }
-      let fields =
-        list.append(
-          list.map(keys, fn(name) { name <> ":text/C" }),
-          list.map(layout.columns, fn(c) {
-            let kind = p.sql_type(c.kind)
-            c.name
-            <> ":"
-            <> kind
-            <> case kind {
-              "text" -> "/default"
-              _ -> ""
-            }
-          }),
-        )
-      #(r.name, string.join(fields, ","), keys)
-    }
-  }
-}
-
+// collatable types, '=default', '+identity' and '!generated'.
 const system_tables = [
   #("folio_formats", "workflow:text/C,revision:integer,shape:text/default", [
     "workflow",
@@ -694,20 +370,13 @@ const system_constraints = [
   #("folio_pending", "u|slot|"),
 ]
 
-/// Temporary: what a context with declared tables has besides.
-const versions_table = #(
-  "folio_versions",
-  "version:bigint+a,resource:text/C,shape:text/default",
-  ["version"],
-)
-
 fn sorted(items: List(#(String, String))) -> List(String) {
   list.map(items, fn(i) { i.0 <> "|" <> i.1 })
   |> list.sort(string.compare)
 }
 
-// Validate the actual storage contract in addition to the declaration log.
-// A renamed column, dropped key or missing link must fail before serving.
+// Folio's own tables must be as this engine knows them: a renamed column or a
+// dropped key must fail before serving. The application's tables are its own.
 fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   let args = [pog.text(schema.name)]
   // Functions and operators in the Folio schema can win overload resolution
@@ -751,7 +420,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
         FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
         JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n),'')||'|'||
       CASE WHEN k.contype<>'f' THEN ''
-        WHEN k.conname IN ('folio_fk_'||c.relname,'folio_turn_recorded') AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
+        WHEN k.conname='folio_turn_recorded' AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
           AND k.confmatchtype='s' AND k.confkey=(SELECT conkey FROM pg_catalog.pg_constraint
             WHERE conrelid=t.oid AND contype='p') THEN t.relname::text
         ELSE '?' END||
@@ -788,56 +457,27 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
     args,
     pair(),
   ))
-  let #(tables, indexed, constrained) = case schema.relations {
-    [] -> #(system_tables, system_indexes, system_constraints)
-    declared -> #(
-      [
-        versions_table,
-        ..list.append(system_tables, list.map(declared, expected_table))
-      ],
-      [#("folio_versions", "u|resource/C|btree"), ..system_indexes],
-      [#("folio_versions", "u|resource|"), ..system_constraints],
-    )
-  }
-  let names = list.map(tables, fn(t) { t.0 })
   let owned = fn(rows: List(#(String, String))) {
-    list.filter(rows, fn(row) { list.contains(names, row.0) })
-  }
-  let keyed = fn(t: #(String, String, List(String))) {
-    let shown = case t.0 {
-      "folio_versions" -> t.2
-      _ -> list.map(t.2, fn(k) { k <> "/C" })
-    }
-    #(t.0, "p|" <> string.join(shown, ",") <> "|btree")
-  }
-  let unique = list.append(list.map(tables, keyed), indexed)
-  let children =
-    list.filter_map(schema.relations, fn(r) {
-      case r.parent, r.layout {
-        Some(_), None -> Ok(#(r.name, "i|bucket/C,value/C|btree"))
-        _, _ -> Error(Nil)
-      }
+    list.filter(rows, fn(row) {
+      list.any(system_tables, fn(t) { t.0 == row.0 })
     })
-  let foreign =
-    list.filter_map(schema.relations, fn(r) {
-      case r.parent, r.layout {
-        None, _ -> Error(Nil)
-        Some(#(target, _)), Some(p.Layout(Some(group), _, _)) ->
-          Ok(#(r.name, "f|" <> group <> "|" <> target))
-        Some(#(target, _)), _ -> Ok(#(r.name, "f|bucket,value|" <> target))
-      }
+  }
+  let keyed = fn(suffix: String, ending: String) {
+    list.map(system_tables, fn(t) {
+      let key = list.map(t.2, fn(k) { k <> suffix })
+      #(t.0, "p|" <> string.join(key, ",") <> ending)
     })
-  let keys =
-    list.map(tables, fn(t) { #(t.0, "p|" <> string.join(t.2, ",") <> "|") })
-  let expected_constraints = list.flatten([keys, constrained, foreign])
+  }
+  let expected_constraints = list.append(keyed("", "|"), system_constraints)
+  let expected_indexes = list.append(keyed("/C", "|btree"), system_indexes)
   let indexes = owned(indexes)
   case
     shadows == [0]
-    && list.all(tables, fn(t) { list.contains(found, #(t.0, t.1)) })
+    && list.all(system_tables, fn(t) { list.contains(found, #(t.0, t.1)) })
     && sorted(owned(constraints)) == sorted(expected_constraints)
-    && list.all(list.append(unique, children), list.contains(indexes, _))
+    && list.all(expected_indexes, list.contains(indexes, _))
     && list.all(indexes, fn(i) {
-      string.starts_with(i.1, "i|") || list.contains(unique, i)
+      string.starts_with(i.1, "i|") || list.contains(expected_indexes, i)
     })
   {
     True -> Ok(Nil)
@@ -848,29 +488,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
   use tx <- serial(pool, schema)
   use _ <- result.try(catalog(tx, schema))
-  use _ <- result.try(case schema.relations {
-    [] -> Ok(Nil)
-    _ -> declared(tx, schema)
-  })
   formats(tx, schema)
-}
-
-/// Temporary: the tables a mapped definition declares were installed.
-fn declared(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
-  use previous <- result.try(query(
-    tx,
-    "SELECT resource,shape FROM folio_versions",
-    [],
-    pair(),
-  ))
-  let wanted = resources(schema)
-  case
-    list.all(wanted, fn(d) { list.contains(previous, d) })
-    && compatible(previous, wanted)
-  {
-    True -> Ok(Nil)
-    False -> Error(error.SchemaChanged)
-  }
 }
 
 /// Each workflow's formats, and the revision they belong to. Other formats at

@@ -51,7 +51,7 @@ pub fn run(
   let on = Pools(connect(pog.pool_size(_, 1)), pog.named_connection(look))
   shared(on)
   io.println(
-    "postgres: two workflows over written ports shared one definition, and a recorded port's turns reproduced and diverged as in memory",
+    "postgres: two workflows shared one definition, and a recorded port's turns reproduced and diverged as in memory",
   )
   evidence(on)
   io.println(
@@ -59,7 +59,7 @@ pub fn run(
   )
   failures(on)
   io.println(
-    "postgres: every failure of a written port ended its turn with its own fault and left nothing",
+    "postgres: every failure of a port ended its turn with its own fault and left nothing",
   )
   retried(on, connect(pog.pool_size(_, 4)))
   io.println(

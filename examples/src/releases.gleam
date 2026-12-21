@@ -1,7 +1,6 @@
-//// Releases of contexts with written ports, for the tests of the release
-//// fence: the files that `folio/migration` writes, with the application's own
-//// statements under them, each applied in one transaction. A context installed
-//// this way opens and runs without `runtime.migrate`.
+//// Releases of contexts, for the tests of the release fence: the files that
+//// `folio/migration` writes, with the application's own statements under them,
+//// each applied in one transaction.
 
 import folio/migration
 import gleam/dynamic/decode as d

@@ -1,8 +1,6 @@
 import folio/error.{type Fault}
-import folio/internal/ledger
 import folio/internal/protocol as p
-import folio/internal/records
-import folio/internal/sql.{type Tx, exec, query, quoted}
+import folio/internal/sql.{type Tx, exec, query}
 import gleam/bool
 import gleam/dynamic/decode as d
 import gleam/list
@@ -15,83 +13,6 @@ fn queued(
   key: #(pog.Connection, String, String),
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault)
-
-pub fn lookup(tx: Tx, schema: p.Schema, q: p.Query) -> Result(p.Rows, Fault) {
-  let table = case q {
-    p.Point(row, _) -> row.table
-    p.Range(table, _) | p.Count(table, _) -> table
-  }
-  use layout <- result.try(records.layout(schema, table))
-  case layout {
-    Some(l) -> records.lookup(tx, l, q)
-    None -> default_lookup(tx, q)
-  }
-}
-
-fn default_lookup(tx: Tx, q: p.Query) -> Result(p.Rows, Fault) {
-  case q {
-    p.Point(row, protect) -> {
-      let lock = case protect {
-        True -> " FOR SHARE"
-        False -> ""
-      }
-      query(
-        tx,
-        "SELECT item,value FROM "
-          <> quoted(row.table)
-          <> " WHERE bucket=$1 AND item=$2"
-          <> lock,
-        [pog.text(row.group), pog.text(row.item)],
-        sql.pair(),
-      )
-    }
-    p.Count(table, group) ->
-      query(
-        tx,
-        "SELECT ''::text,count(*)::text FROM "
-          <> quoted(table)
-          <> " WHERE bucket=$1",
-        [pog.text(group)],
-        sql.pair(),
-      )
-    p.Range(table, group) ->
-      query(
-        tx,
-        "SELECT item,value FROM "
-          <> quoted(table)
-          <> " WHERE bucket=$1 ORDER BY item",
-        [pog.text(group)],
-        sql.pair(),
-      )
-  }
-}
-
-fn write(tx: Tx, schema: p.Schema, edit: p.Edit) -> Result(Nil, Fault) {
-  use layout <- result.try(records.layout(schema, edit.row.table))
-  case layout {
-    Some(l) -> records.write(tx, l, edit)
-    None -> default_write(tx, edit)
-  }
-}
-
-fn default_write(tx: Tx, edit: p.Edit) -> Result(Nil, Fault) {
-  let row = edit.row
-  let table = quoted(row.table)
-  let key = [pog.text(row.group), pog.text(row.item)]
-  case edit.value {
-    None ->
-      exec(tx, "DELETE FROM " <> table <> " WHERE bucket=$1 AND item=$2", key)
-    Some(v) ->
-      exec(
-        tx,
-        "INSERT INTO "
-          <> table
-          <> "(bucket,item,value) VALUES($1,$2,$3) ON CONFLICT(bucket,item) DO UPDATE SET value=excluded.value",
-        list.append(key, [pog.text(v)]),
-      )
-  }
-  |> result.replace(Nil)
-}
 
 fn work() -> d.Decoder(p.Work) {
   use id <- d.field(0, d.string)
@@ -273,66 +194,6 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   }
 }
 
-fn edits(
-  tx: Tx,
-  schema: p.Schema,
-  e: p.Entry,
-  check: Option(p.Check),
-) -> Result(p.Entry, Fault) {
-  let refs = list.filter(schema.relations, fn(r) { r.parent != None })
-  case e.batch.writes, refs, check {
-    [], _, _ -> Ok(e)
-    // A turn that writes no guarded row into a context without references
-    // pays for its writes only.
-    changes, [], None ->
-      list.try_each(changes, write(tx, schema, _)) |> result.replace(e)
-    changes, _, _ -> {
-      use _ <- result.try(exec(tx, "SAVEPOINT domain_writes", []))
-      use _ <- result.try(list.try_each(changes, write(tx, schema, _)))
-      let discard = fn(entry) {
-        use _ <- result.map(exec(tx, "ROLLBACK TO SAVEPOINT domain_writes", []))
-        entry
-      }
-      // Only the generated constraint names have domain meaning. The
-      // inbox take precedes this savepoint and survives a typed refusal.
-      case
-        list.try_each(refs, fn(r) {
-          exec(
-            tx,
-            "SET CONSTRAINTS " <> quoted("folio_fk_" <> r.name) <> " IMMEDIATE",
-            [],
-          )
-          |> result.replace(Nil)
-        })
-      {
-        Error(error.Constraint("folio_fk_" <> name)) -> {
-          use _ <- result.try(
-            list.find(refs, fn(r) { r.name == name })
-            |> result.replace_error(error.Internal("unexpected constraint")),
-          )
-          discard(p.blocked(e, name))
-        }
-        Error(other) -> Error(other)
-        Ok(_) ->
-          case check {
-            None -> Ok(e)
-            // Invariants read the post-write image inside this serializable
-            // transaction, so a concurrent turn that would break one together
-            // with this turn conflicts with it instead of committing.
-            Some(check) -> {
-              use verdict <- result.try(check(lookup(tx, schema, _)))
-              let concluded = p.conclude(e, verdict)
-              case verdict.breach {
-                None -> Ok(concluded)
-                Some(_) -> discard(concluded)
-              }
-            }
-          }
-      }
-    }
-  }
-}
-
 pub fn transact(
   pool: pog.Connection,
   schema: p.Schema,
@@ -363,22 +224,14 @@ pub fn transact(
     }
   }
   use attempt <- result.try(
-    run(p.Session(
-      data(sql.connection(tx)),
-      claim,
-      take(tx, now, _),
-      lookup(tx, schema, _),
-      now,
-    )),
+    run(p.Session(data(sql.connection(tx)), claim, take(tx, now, _), now)),
   )
   case attempt {
     p.Replay(e) -> Ok(e)
-    p.Commit(e, check, _) -> {
-      use e <- result.try(edits(tx, schema, e, check))
-      let stored = ledger.save(e)
-      use _ <- result.try(record(tx, stored))
-      use _ <- result.map(list.try_each(e.batch.actions, pending(tx, _)))
-      stored
+    p.Commit(receipt, actions, _) -> {
+      use _ <- result.try(record(tx, receipt))
+      use _ <- result.map(list.try_each(actions, pending(tx, _)))
+      receipt
     }
   }
 }
