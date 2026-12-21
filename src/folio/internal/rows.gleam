@@ -27,7 +27,22 @@ pub opaque type Definition {
   Definition(relation: p.Relation)
 }
 
-pub opaque type Table(k, v) {
+/// The kind of a whole table: every row of it.
+pub type Whole(shape)
+
+/// A whole table with a unique key and a codec value: `storage.table` and
+/// `storage.references`.
+pub type Keyed
+
+/// A whole table with a named text key and typed columns: `storage.records`.
+pub type Record
+
+/// One group of a grouped table: `data.within`.
+pub type Slice
+
+/// A declared table, or one group of one. `kind` says which, so a group
+/// cannot be passed where a whole table is required.
+pub opaque type Table(kind, k, v) {
   Table(
     definition: Definition,
     group: Result(String, Nil),
@@ -37,7 +52,7 @@ pub opaque type Table(k, v) {
 }
 
 pub opaque type Groups(g, k, v) {
-  Groups(base: Table(k, v), group: Codec(g))
+  Groups(base: Table(Slice, k, v), group: Codec(g))
 }
 
 fn relation(
@@ -47,7 +62,7 @@ fn relation(
   value: Codec(v),
   parent: Option(#(String, Reference)),
   group: String,
-) -> Table(k, v) {
+) -> Table(kind, k, v) {
   let shape = codec.pack(group, codec.pack(key.format, value.format))
   Table(
     Definition(p.Relation(space.id, reference.new(), name, shape, parent, None)),
@@ -63,7 +78,7 @@ fn record_table(
   layout: p.Layout,
   fields: columns.Fields(v),
   parent: Option(#(String, Reference)),
-) -> Table(String, v) {
+) -> Table(kind, String, v) {
   let value = columns.codec(fields, layout)
   let rel =
     p.Relation(
@@ -83,7 +98,7 @@ pub fn records(
   name: String,
   key: String,
   fields: columns.Fields(v),
-) -> Table(String, v) {
+) -> Table(Whole(Record), String, v) {
   record_table(
     space,
     name,
@@ -99,7 +114,7 @@ pub fn children(
   space: Space,
   name: String,
   group: String,
-  parent: Table(String, t),
+  parent: Table(Whole(Record), String, t),
   key: String,
   fields: columns.Fields(v),
 ) -> Groups(String, String, v) {
@@ -117,7 +132,7 @@ pub fn table(
   name: String,
   key: Codec(k),
   value: Codec(v),
-) -> Table(k, v) {
+) -> Table(Whole(Keyed), k, v) {
   relation(space, name, key, value, None, "single")
 }
 
@@ -135,8 +150,14 @@ pub fn groups(
   )
 }
 
-pub fn within(groups: Groups(g, k, v), group: g) -> Table(k, v) {
-  Table(..groups.base, group: codec.verified(groups.group, group))
+pub fn within(groups: Groups(g, k, v), group: g) -> Table(Slice, k, v) {
+  let base = groups.base
+  Table(
+    base.definition,
+    codec.verified(groups.group, group),
+    base.key,
+    base.value,
+  )
 }
 
 /// The value must name a key of the parent table. The parent must be
@@ -145,13 +166,13 @@ pub fn references(
   space: Space,
   name: String,
   key: Codec(k),
-  parent: Table(v, t),
-) -> Table(k, v) {
+  parent: Table(Whole(Keyed), v, t),
+) -> Table(Whole(Keyed), k, v) {
   let rel = parent.definition.relation
   relation(space, name, key, parent.key, Some(#(rel.name, rel.token)), "single")
 }
 
-pub fn define(table: Table(k, v)) -> Definition {
+pub fn define(table: Table(Whole(shape), k, v)) -> Definition {
   table.definition
 }
 
@@ -171,7 +192,7 @@ pub type Component {
   ByGroup
 }
 
-pub fn by_key(table: Table(k, v)) -> Guard(k) {
+pub fn by_key(table: Table(Whole(shape), k, v)) -> Guard(k) {
   Guard(table.definition.relation, ByKey, table.key.format)
 }
 
@@ -197,21 +218,13 @@ pub fn describe(
   let relations = list.map(definitions, fn(d) { d.relation })
   use _ <- result.map(
     list.try_each(relations, fn(r) {
+      // The parent's kind is checked by its type: a whole records table for
+      // children, a whole key-value table for references. Here it must
+      // also be a table of this context.
       let parent_ok = case r.parent {
         None -> True
         Some(#(_, token)) ->
-          list.any(relations, fn(parent) {
-            parent.token == token
-            && case r.layout, parent.layout {
-              Some(_), Some(p.Layout(None, _, _)) -> True
-              None, None ->
-                case codec.unpack(parent.shape) {
-                  Ok(#("single", _)) -> True
-                  _ -> False
-                }
-              _, _ -> False
-            }
-          })
+          list.any(relations, fn(parent) { parent.token == token })
       }
       case r.space == space.id, parent_ok {
         False, _ -> Error(ForeignSpace(r.name))
@@ -398,7 +411,7 @@ pub fn run(
 }
 
 fn fetch(
-  t: Table(k, v),
+  t: Table(kind, k, v),
   make: fn(String, String) -> Result(p.Query, Fault),
   decode: fn(Reference, p.Query, p.Rows) -> Result(a, Fault),
 ) -> Read(a) {
@@ -431,7 +444,7 @@ fn canonical(c: Codec(a), text: String, table: String) -> Result(a, Fault) {
   }
 }
 
-fn point(t: Table(k, v), key: k, protect: Bool) -> Read(Cell(v)) {
+fn point(t: Table(kind, k, v), key: k, protect: Bool) -> Read(Cell(v)) {
   let name = t.definition.relation.name
   let foreign_key =
     t.definition.relation.parent != None && t.definition.relation.layout == None
@@ -461,17 +474,17 @@ fn point(t: Table(k, v), key: k, protect: Bool) -> Read(Cell(v)) {
   )
 }
 
-pub fn get(table: Table(k, v), key: k) -> Read(Cell(v)) {
+pub fn get(table: Table(kind, k, v), key: k) -> Read(Cell(v)) {
   point(table, key, False)
 }
 
 /// Hold this existing fact through commit. An absent row cannot be pinned.
-pub fn protect(table: Table(k, v), key: k) -> Read(Cell(v)) {
+pub fn protect(table: Table(kind, k, v), key: k) -> Read(Cell(v)) {
   point(table, key, True)
 }
 
 /// Read the current group in canonical key order. Includes the empty range.
-pub fn all(table: Table(k, v)) -> Read(List(#(k, v))) {
+pub fn all(table: Table(kind, k, v)) -> Read(List(#(k, v))) {
   let name = table.definition.relation.name
   fetch(table, fn(table, group) { Ok(p.Range(table, group)) }, fn(_, _, rows) {
     list.try_map(rows, fn(row) {
@@ -484,7 +497,7 @@ pub fn all(table: Table(k, v)) -> Read(List(#(k, v))) {
 
 /// Read the current group as `Cells`: its rows, and the authority to write
 /// any key of the group in this attempt. Includes the empty range.
-pub fn cells(table: Table(k, v)) -> Read(Cells(k, v)) {
+pub fn cells(table: Table(Slice, k, v)) -> Read(Cells(k, v)) {
   let relation = table.definition.relation
   let name = relation.name
   let foreign_key = relation.parent != None && relation.layout == None
@@ -519,13 +532,13 @@ pub fn cells(table: Table(k, v)) -> Read(Cells(k, v)) {
 
 /// Pass only this capability to code that must observe a point without
 /// receiving a cell it could use to propose a mutation.
-pub fn reader(table: Table(k, v)) -> fn(k) -> Read(Option(v)) {
+pub fn reader(table: Table(kind, k, v)) -> fn(k) -> Read(Option(v)) {
   fn(key) { map(get(table, key), value) }
 }
 
 /// Observe a predicate's cardinality. No domain values are decoded or
 /// recorded in the journal. Empty groups are observed as zero.
-pub fn count(table: Table(k, v)) -> Read(Int) {
+pub fn count(table: Table(kind, k, v)) -> Read(Int) {
   fetch(table, fn(name, group) { Ok(p.Count(name, group)) }, fn(_, _, rows) {
     let fault = error.Corrupt(table.definition.relation.name)
     case rows {
@@ -537,7 +550,7 @@ pub fn count(table: Table(k, v)) -> Read(Int) {
 
 /// Read the entire group or fail without returning partial facts. Both
 /// operations run against one snapshot. Size-check before decoding rows.
-pub fn at_most(table: Table(k, v), limit: Int) -> Read(List(#(k, v))) {
+pub fn at_most(table: Table(kind, k, v), limit: Int) -> Read(List(#(k, v))) {
   use n <- read(count(table))
   case limit >= 0 && n <= limit {
     True -> all(table)

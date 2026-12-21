@@ -187,7 +187,7 @@ fn shell(
   name: String,
 ) -> #(
   context.Builder(context.Root(String)),
-  data.Table(String, String),
+  storage.Table(storage.Whole(storage.Record), String, String),
   workflow.Workflow,
 ) {
   let ctx = context.rooted(name, codec.text)

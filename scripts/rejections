@@ -24,7 +24,8 @@ pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mism
 reject 'wrong row value' 'import folio/data
 pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
 reject 'a write from a bare key' 'import folio/data
-pub fn bad(t:data.Table(String,Int)){data.put(t,4)}' 'Type mismatch'
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){data.put(t,4)}' 'Type mismatch'
 reject 'SQL passed to the read interpreter' 'import folio/runtime
 pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
 reject 'writes in a refusal' 'import folio/workflow
@@ -37,7 +38,8 @@ import folio/runtime
 import pog
 pub fn bad(d:context.Definition,tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
 reject 'a write through a read-only projection' 'import folio/data
-pub fn bad(t:data.Table(String,Int)){
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
   let read = data.reader(t)
   use value <- data.read(read("x"))
   data.yield(data.put(value,1))
@@ -64,4 +66,40 @@ import folio/storage
 pub fn bad(){
   let t = storage.table(context.new("c"),"t",codec.text,codec.text)
   data.get(t,"x")
+}' 'Type mismatch'
+reject 'a key-value table as a children parent' 'import folio/columns
+import folio/context
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
+  storage.children(context.new("c"),"lines","order",t,"id",columns.integer("n"))
+}' 'Type mismatch'
+reject 'a slice as a children parent' 'import folio/columns
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.children(context.new("c"),"lines","order",data.within(g,"a"),"id",columns.integer("n"))
+}' 'Type mismatch'
+reject 'a slice as a references parent' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.references(context.new("c"),"refs",codec.text,data.within(g,"a"))
+}' 'Type mismatch'
+reject 'a records table as a references parent' 'import folio/codec
+import folio/context
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  storage.references(context.new("c"),"refs",codec.text,t)
+}' 'Type mismatch'
+reject 'a slice as an invariant guard' 'import folio/data
+import folio/storage
+pub fn bad(g:storage.Groups(String,String,Int)){
+  storage.by_key(data.within(g,"a"))
+}' 'Type mismatch'
+reject 'cells of a whole table' 'import folio/data
+import folio/storage
+pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
+  data.cells(t)
 }' 'Type mismatch'

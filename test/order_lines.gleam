@@ -27,7 +27,7 @@ pub type Lines {
     /// Add one line, keyed by order and line: concurrent adds to one order
     /// are different instances, and only the group read keeps the capacity.
     add: Address(#(String, String), Int, String),
-    lines: data.Groups(String, String, Int),
+    lines: storage.Groups(String, String, Int),
   )
 }
 

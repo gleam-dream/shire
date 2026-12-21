@@ -3,16 +3,8 @@
 //// attempt.
 
 import folio/internal/rows
+import folio/storage.{type Groups, type Slice, type Table}
 import gleam/option.{type Option}
-
-/// A declared table: a key-value table, a records table, or one group of a
-/// grouped table.
-pub type Table(k, v) =
-  rows.Table(k, v)
-
-/// A grouped table: `within` selects one group.
-pub type Groups(g, k, v) =
-  rows.Groups(g, k, v)
 
 /// A read, composed with `read` and `map` and ended with `yield`.
 pub type Read(a) =
@@ -33,7 +25,7 @@ pub type Cells(k, v) =
   rows.Cells(k, v)
 
 /// One group of a grouped table, read and written as a table.
-pub fn within(groups: Groups(g, k, v), group: g) -> Table(k, v) {
+pub fn within(groups: Groups(g, k, v), group: g) -> Table(Slice, k, v) {
   rows.within(groups, group)
 }
 
@@ -82,42 +74,42 @@ pub fn map(first: Read(a), transform: fn(a) -> b) -> Read(b) {
   rows.map(first, transform)
 }
 
-pub fn get(table: Table(k, v), key: k) -> Read(Cell(v)) {
+pub fn get(table: Table(kind, k, v), key: k) -> Read(Cell(v)) {
   rows.get(table, key)
 }
 
 /// Hold this existing fact through commit. An absent row cannot be pinned.
-pub fn protect(table: Table(k, v), key: k) -> Read(Cell(v)) {
+pub fn protect(table: Table(kind, k, v), key: k) -> Read(Cell(v)) {
   rows.protect(table, key)
 }
 
 /// Read a group, or a whole ungrouped table, in canonical key order.
 /// Includes the empty range. An ungrouped table is read whole and
 /// unbounded: use `at_most` to bound it.
-pub fn all(table: Table(k, v)) -> Read(List(#(k, v))) {
+pub fn all(table: Table(kind, k, v)) -> Read(List(#(k, v))) {
   rows.all(table)
 }
 
 /// Read the current group as `Cells`: its rows, and the authority to write
 /// any key of the group in this attempt. Includes the empty range.
-pub fn cells(table: Table(k, v)) -> Read(Cells(k, v)) {
+pub fn cells(table: Table(Slice, k, v)) -> Read(Cells(k, v)) {
   rows.cells(table)
 }
 
 /// Pass only this capability to code that must observe a point without
 /// receiving a cell it could use to propose a mutation.
-pub fn reader(table: Table(k, v)) -> fn(k) -> Read(Option(v)) {
+pub fn reader(table: Table(kind, k, v)) -> fn(k) -> Read(Option(v)) {
   rows.reader(table)
 }
 
 /// Observe a predicate's cardinality. No domain values are decoded or
 /// recorded in the journal. Empty groups are observed as zero.
-pub fn count(table: Table(k, v)) -> Read(Int) {
+pub fn count(table: Table(kind, k, v)) -> Read(Int) {
   rows.count(table)
 }
 
 /// Read the entire group or fail without returning partial facts. Both
 /// operations run against one snapshot. Size-check before decoding rows.
-pub fn at_most(table: Table(k, v), limit: Int) -> Read(List(#(k, v))) {
+pub fn at_most(table: Table(kind, k, v), limit: Int) -> Read(List(#(k, v))) {
   rows.at_most(table, limit)
 }

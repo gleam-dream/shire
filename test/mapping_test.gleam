@@ -101,32 +101,8 @@ pub fn named_schema_test() -> Nil {
   let #(ctx, _) =
     storage.records(schema, "items", "id", columns.text("bad name"))
   let assert Error(context.InvalidName("bad name")) = context.build(ctx)
-  let #(ctx, wrong) = storage.table(schema, "parent", codec.text, codec.integer)
-  let #(ctx, _) =
-    storage.children(ctx, "items", "parent", wrong, "id", columns.text("title"))
-  let assert Error(context.InvalidParent("items")) = context.build(ctx)
-  // A child cannot hang off another child group: name the table.
-  let #(ctx, parent) =
-    storage.records(schema, "accounts", "id", columns.text("name"))
-  let #(ctx, invoices) =
-    storage.children(
-      ctx,
-      "invoices",
-      "account",
-      parent,
-      "id",
-      columns.integer("n"),
-    )
-  let #(ctx, _) =
-    storage.children(
-      ctx,
-      "payments",
-      "invoice",
-      data.within(invoices, "acme"),
-      "id",
-      columns.integer("amount"),
-    )
-  let assert Error(context.InvalidParent("payments")) = context.build(ctx)
+  // A key-value parent and a group as a parent no longer compile: see
+  // scripts/rejections.
   // A parent declared on another builder is not this context's table.
   let #(_, stranger) =
     storage.records(schema, "accounts", "id", columns.text("name"))

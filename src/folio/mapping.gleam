@@ -23,7 +23,7 @@ pub fn rows(
 /// `save` the next document from the evolved state and change. Only an
 /// accepted or owed decision saves, and a save replaces the whole document.
 pub fn document(
-  table: rows.Table(k, doc),
+  table: rows.Table(kind, k, doc),
   key key: fn(c) -> k,
   initial initial: doc,
   project project: fn(doc, c) -> #(s, f),
