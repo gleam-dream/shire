@@ -1,5 +1,0 @@
-build/
-erl_crash.dump
-*.beam
-.direnv/
-.test-db/
