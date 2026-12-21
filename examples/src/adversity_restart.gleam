@@ -64,6 +64,7 @@ fn describe(outcome: folio.Outcome(a, r), show: fn(a) -> String) -> String {
     folio.Refused(r) -> "no:" <> string.inspect(r)
     folio.Owed -> "owe"
     folio.ReferenceViolation(t) -> "reference:" <> t
+    folio.InvariantViolation(name) -> "invariant:" <> name
   }
 }
 
