@@ -969,3 +969,21 @@ pub fn single(
     fn(cell, s, _) { [data.put(cell, s)] },
   )
 }
+
+@internal
+pub fn migrate(
+  program: Program,
+  name: process.Name(pog.Message),
+) -> Result(Nil, Fault) {
+  sql.install(pog.named_connection(name), program.schema)
+}
+
+@internal
+pub fn open(
+  program: Program,
+  name: process.Name(pog.Message),
+) -> Result(Store(Postgres), Fault) {
+  let pool = pog.named_connection(name)
+  use _ <- result.map(sql.verify(pool, program.schema))
+  Store(program, Pool(pool), reference.new(), dict.new())
+}

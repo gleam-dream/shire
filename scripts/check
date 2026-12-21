@@ -36,6 +36,7 @@ gleam run -m postgres_check
   wait "$second" || status=$?
   if [[ "$status" -ne 0 ]]; then exit "$status"; fi
   gleam run -m check
+  gleam run -m deployment
   # Killing a session deliberately makes the connection supervisor log its restart.
   if ! gleam run -m network > "$tmp/network.log" 2>&1; then
     cat "$tmp/network.log"

@@ -269,34 +269,173 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
     [],
     pair(),
   ))
-  let endpoints =
-    list.map(schema.contracts, fn(pair) { #("machine:" <> pair.0, pair.1) })
-  let wanted = [
-    #("engine", "1"),
-    ..list.append(list.map(schema.relations, spec), endpoints)
-  ]
+  let wanted = resources(schema)
   case
     list.all(previous, fn(d) { list.contains(wanted, d) })
     && list.contains(previous, #("engine", "1"))
   {
     False -> Error(error.SchemaChanged)
     True -> {
+      use _ <- result.try(upgrade(tx, previous))
       let additions =
         list.filter(schema.relations, fn(r) {
           !list.contains(previous, spec(r))
         })
       use _ <- result.try(list.try_each(additions, create(tx, _)))
       use _ <- result.try(list.try_each(additions, link(tx, _)))
-      list.try_each(
-        list.filter(wanted, fn(d) { !list.contains(previous, d) }),
-        fn(d) {
-          exec(tx, "INSERT INTO folio_versions(resource,shape) VALUES ($1,$2)", [
-            pog.text(d.0),
-            pog.text(d.1),
-          ])
-          |> result.replace(Nil)
-        },
+      use _ <- result.try(
+        list.try_each(
+          list.filter(wanted, fn(d) { !list.contains(previous, d) }),
+          fn(d) {
+            exec(
+              tx,
+              "INSERT INTO folio_versions(resource,shape) VALUES ($1,$2)",
+              [
+                pog.text(d.0),
+                pog.text(d.1),
+              ],
+            )
+            |> result.replace(Nil)
+          },
+        ),
       )
+      catalog(tx, schema)
     }
+  }
+}
+
+fn resources(schema: p.Schema) -> List(#(String, String)) {
+  let endpoints =
+    list.map(schema.contracts, fn(item) { #("machine:" <> item.0, item.1) })
+  [
+    #("engine", "1"),
+    #("engine:delivery", "2"),
+    ..list.append(list.map(schema.relations, spec), endpoints)
+  ]
+}
+
+fn upgrade(tx: Tx, previous: List(#(String, String))) -> Result(Nil, Fault) {
+  case list.contains(previous, #("engine:delivery", "2")) {
+    True -> Ok(Nil)
+    False ->
+      exec(
+        tx,
+        "ALTER TABLE folio_pending ADD COLUMN available bigint NOT NULL DEFAULT 0, ADD COLUMN failures integer NOT NULL DEFAULT 0, ADD COLUMN paused boolean NOT NULL DEFAULT false, ADD COLUMN reason text NOT NULL DEFAULT ''",
+        [],
+      )
+      |> result.replace(Nil)
+  }
+}
+
+fn expected_table(r: p.Relation) -> #(String, String) {
+  case r.layout {
+    None -> #(r.name, "bucket:text,item:text,value:text|bucket,item")
+    Some(layout) -> {
+      let keys = case layout.group {
+        None -> [layout.key]
+        Some(g) -> [g, layout.key]
+      }
+      let fields =
+        list.append(
+          list.map(keys, fn(name) { name <> ":text" }),
+          list.map(layout.columns, fn(c) { c.name <> ":" <> p.sql_type(c.kind) }),
+        )
+      #(r.name, string.join(fields, ",") <> "|" <> string.join(keys, ","))
+    }
+  }
+}
+
+const system_tables = [
+  #("folio_versions", "version:bigint,resource:text,shape:text|version"),
+  #("folio_instances", "owner:text,revision:bigint|owner"),
+  #(
+    "folio_pending",
+    "id:text,due:bigint,machine:text,command:text,slot:text?,available:bigint,failures:integer,paused:boolean,reason:text|id",
+  ),
+  #(
+    "folio_journal",
+    "id:text,owner:text,machine:text,command:text,moment:bigint,result:text,detail:text,trace:json|id",
+  ),
+]
+
+// Validate the actual storage contract in addition to the declaration log.
+// A renamed column, dropped key or missing link must fail before serving.
+fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
+  let args = [pog.text(schema.name)]
+  use found <- result.try(query(
+    tx,
+    "
+    SELECT c.relname::text,
+      string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod)||
+        CASE WHEN a.attnotnull THEN '' ELSE '?' END,',' ORDER BY a.attnum) || '|' ||
+      coalesce((SELECT string_agg(k.attname,',' ORDER BY ord)
+        FROM pg_constraint pk, unnest(pk.conkey) WITH ORDINALITY x(n,ord)
+        JOIN pg_attribute k ON k.attrelid=c.oid AND k.attnum=x.n
+        WHERE pk.conrelid=c.oid AND pk.contype='p'),'')
+    FROM pg_class c JOIN pg_namespace ns ON c.relnamespace=ns.oid
+    JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+    WHERE ns.nspname=$1::text AND c.relkind='r'
+    GROUP BY c.oid,c.relname",
+    args,
+    pair(),
+  ))
+  let wanted =
+    list.append(system_tables, list.map(schema.relations, expected_table))
+  use links <- result.try(query(
+    tx,
+    "
+    SELECT k.conname::text, c.relname||'|'||
+      (SELECT string_agg(a.attname,',' ORDER BY x.ord) FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
+       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n)
+      ||'|'||coalesce(t.relname::text,'')
+    FROM pg_constraint k JOIN pg_class c ON k.conrelid=c.oid
+    JOIN pg_namespace ns ON ns.oid=c.relnamespace
+    LEFT JOIN pg_class t ON t.oid=k.confrelid AND t.relnamespace=ns.oid
+    WHERE ns.nspname=$1::text AND k.convalidated AND
+      ((k.contype='f' AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
+        AND k.confkey=(SELECT conkey FROM pg_constraint WHERE conrelid=t.oid AND contype='p'))
+        OR (k.contype='u' AND NOT k.condeferrable))",
+    args,
+    pair(),
+  ))
+  let foreign =
+    list.filter_map(schema.relations, fn(r) {
+      case r.parent, r.layout {
+        None, _ -> Error(Nil)
+        Some(#(target, _)), Some(p.Layout(Some(group), _, _)) ->
+          Ok(#("folio_fk_" <> r.name, r.name <> "|" <> group <> "|" <> target))
+        Some(#(target, _)), _ ->
+          Ok(#("folio_fk_" <> r.name, r.name <> "|bucket,value|" <> target))
+      }
+    })
+  let unique = [
+    #("folio_pending_slot_key", "folio_pending|slot|"),
+    #("folio_versions_resource_key", "folio_versions|resource|"),
+  ]
+  case
+    list.all(wanted, fn(t) { list.contains(found, t) })
+    && list.all(list.append(unique, foreign), fn(f) { list.contains(links, f) })
+  {
+    True -> Ok(Nil)
+    False -> Error(error.SchemaChanged)
+  }
+}
+
+pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
+  use tx <- serial(pool, schema)
+  use _ <- result.try(catalog(tx, schema))
+  use previous <- result.try(query(
+    tx,
+    "SELECT resource,shape FROM folio_versions",
+    [],
+    pair(),
+  ))
+  let wanted = resources(schema)
+  case
+    list.length(previous) == list.length(wanted)
+    && list.all(wanted, fn(d) { list.contains(previous, d) })
+  {
+    True -> Ok(Nil)
+    False -> Error(error.SchemaChanged)
   }
 }

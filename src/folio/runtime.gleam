@@ -5,6 +5,8 @@ import folio/context
 import folio/data
 import folio/error.{type Fault}
 import folio/workflow
+import gleam/erlang/process
+import pog
 
 pub type Store(mode) =
   folio.Store(mode)
@@ -41,4 +43,21 @@ pub fn deliver(
   now: Int,
 ) -> Result(Store(m), Fault) {
   folio.deliver(store, ticket, now)
+}
+
+/// Run during deployment under the schema owner. Applies compatible
+/// additions under the context migration lock, including engine upgrades.
+pub fn migrate(
+  definition: context.Definition,
+  pool: process.Name(pog.Message),
+) -> Result(Nil, Fault) {
+  folio.migrate(definition, pool)
+}
+
+/// Check contracts and live schema, then open without DDL privileges.
+pub fn open(
+  definition: context.Definition,
+  pool: process.Name(pog.Message),
+) -> Result(Store(folio.Postgres), Fault) {
+  folio.open(definition, pool)
 }

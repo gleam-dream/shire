@@ -13,7 +13,7 @@ import pog
 import stress
 
 @external(erlang, "check_ffi", "socket")
-fn socket() -> String
+pub fn socket() -> String
 
 pub fn connect() -> process.Name(pog.Message) {
   let assert True = socket() != ""
