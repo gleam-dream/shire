@@ -222,7 +222,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   )
   case count {
     1 -> Ok(Nil)
-    _ -> Error(sql.conflict)
+    _ -> sql.contend()
   }
 }
 

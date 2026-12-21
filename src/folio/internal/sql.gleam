@@ -13,10 +13,23 @@ import gleam/string
 import pog
 
 /// The engine's retry signal: a serialization failure, deadlock, lock
-/// timeout or lost connection before commit. `retry` runs the attempt
-/// again and turns exhaustion into `Busy`; admission reads it to narrow a
-/// lane. It is never returned to a caller.
-pub const conflict = error.Internal("conflict")
+/// timeout, lost connection before commit, or a write that found another
+/// transaction's row. It is raised as a private term, never returned as a
+/// `Fault`, and caught only where a transaction attempt ends: `retry` runs
+/// the attempt again and turns exhaustion into `Busy`, and admission reads
+/// it to narrow a lane. No fault an attempt returns, whatever its text, can
+/// be taken for contention.
+@external(erlang, "folio_ffi", "contend")
+pub fn contend() -> a
+
+/// How one transaction attempt ended.
+type Attempt(a) {
+  Done(Result(a, Fault))
+  Contended
+}
+
+@external(erlang, "folio_ffi", "attempt")
+fn attempt(work: fn() -> Result(a, Fault)) -> Attempt(a)
 
 pub opaque type Tx {
   Tx(conn: pog.Connection)
@@ -26,7 +39,7 @@ fn classify(e: pog.QueryError) -> Fault {
   case e {
     pog.PostgresqlError("40001", _, _)
     | pog.PostgresqlError("40P01", _, _)
-    | pog.PostgresqlError("55P03", _, _) -> conflict
+    | pog.PostgresqlError("55P03", _, _) -> contend()
     pog.PostgresqlError(code, _, _) -> error.Storage(code)
     pog.ConstraintViolated(_, constraint, _) -> error.Constraint(constraint)
     pog.UnexpectedResultType(_) -> error.Corrupt("sql row")
@@ -65,7 +78,8 @@ fn checkout_guard(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
 fn transaction(
   pool: pog.Connection,
   work: fn(Tx) -> Result(a, Fault),
-) -> Result(a, Fault) {
+) -> Attempt(a) {
+  use <- attempt()
   use <- checkout_guard()
   // Only a callback that returned Ok can have sent COMMIT. The callback
   // runs synchronously in this process. Drain its private marker on every
@@ -87,7 +101,7 @@ fn transaction(
     | Error(pog.TransactionQueryError(pog.PostgresqlError("08" <> _, _, _))) ->
       case committing {
         True -> Error(error.Uncertain)
-        False -> Error(conflict)
+        False -> contend()
       }
     Error(pog.TransactionQueryError(e)) -> Error(classify(e))
   }
@@ -97,22 +111,22 @@ fn scope(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
   exec(tx, "SET LOCAL search_path TO " <> quoted(schema.name) <> ",pg_temp", [])
 }
 
-fn retry(remaining: Int, run: fn() -> Result(a, Fault)) -> Result(a, Fault) {
+fn retry(remaining: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
   case run() {
-    Error(error.Internal("conflict")) if remaining > 1 -> {
+    Contended if remaining > 1 -> {
       process.sleep(int.random(2 + { 6 - remaining } * { 6 - remaining }))
       retry(remaining - 1, run)
     }
-    Error(error.Internal("conflict")) -> Error(error.Busy)
-    other -> other
+    Contended -> Error(error.Busy)
+    Done(result) -> result
   }
 }
 
 @external(erlang, "folio_admission", "with_slot")
 fn slot(
   scope: #(pog.Connection, String),
-  work: fn() -> Result(a, Fault),
-) -> Result(a, Fault)
+  work: fn() -> Attempt(a),
+) -> Attempt(a)
 
 // A definition serves a database whose declared resources include its own.
 // Migrations only append, so a handle opened before an additive migration

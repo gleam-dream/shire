@@ -8,17 +8,20 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 
 -record(lane, {limit, clean = 0, running = 0, queue = []}).
 
-with_key(Key, Work) -> enter({key,Key}, Work).
-with_slot(Scope, Work) -> enter({schema,Scope}, Work).
+%% A key lane wraps a Result; a schema lane wraps one transaction attempt,
+%% {done, Result} or contended, whose contention narrows the lane.
+with_key(Key, Work) -> enter({key,Key}, Work, {error,busy}).
+with_slot(Scope, Work) -> enter({schema,Scope}, Work, {done,{error,busy}}).
 
-enter(Key, Work) ->
+enter(Key, Work, Busy) ->
     Token = make_ref(),
     case acquire(Key,Token) of
         {ok,Server} ->
             try Work() of
                 Result ->
                     Feedback = case Result of
-                        {error,{internal,<<"conflict">>}} -> conflict;
+                        contended -> conflict;
+                        {done,{ok,_}} -> success;
                         {ok,_} -> success;
                         _ -> neutral
                     end,
@@ -28,7 +31,7 @@ enter(Key, Work) ->
                 gen_server:cast(Server,{remove,Key,Token,neutral}),
                 erlang:raise(Class,Reason,Stack)
             end;
-        busy -> {error,busy}
+        busy -> Busy
     end.
 
 %% The manager lives under the folio application's supervisor. Code that

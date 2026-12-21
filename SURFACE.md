@@ -937,7 +937,12 @@ keep. Document that new variants may be added only in a major version.
   leaves the library: the retry loop runs the attempt again and returns
   `Busy` once five attempts are spent, the admission manager
   (`folio_admission.erl`) matches it to narrow a lane, and the worker
-  postpones one that would escape, as it did `Conflict`.
+  postpones one that would escape, as it did `Conflict`. Since the fix round (review R5) the signal is
+  no longer a `Fault` value at all: contention is thrown as a private term
+  inside the attempt and caught where the attempt ends
+  (`sql.transaction`), which hands the retry loop and admission a private
+  `Contended` result. A returned `Internal(reason)` is always a counted
+  diagnostic, whatever its text.
 - The engine's own labels (query parameters, prelude, unexpected
   constraint, backlog, delivery lane, poller) moved from `Storage` to
   `Internal`; SQLSTATEs stay in `Storage`.

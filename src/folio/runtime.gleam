@@ -585,9 +585,8 @@ fn handling(fault: Fault) -> Handling {
   case fault {
     error.Obsolete -> Skip
     error.SchemaChanged -> Halt
-    // A conflict is retried inside the attempt and surfaces as Busy;
-    // treat one that escapes the same way.
-    error.Busy | error.Uncertain | error.Internal("conflict") -> Postpone
+    // Contention is retried inside the attempt and surfaces as Busy.
+    error.Busy | error.Uncertain -> Postpone
     error.Storage(code) ->
       case transient(code) {
         True -> Postpone
