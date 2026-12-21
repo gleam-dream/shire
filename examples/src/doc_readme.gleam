@@ -1,105 +1,61 @@
-//// The README's first example, kept executable. `main` runs the memory part,
-//// then the PostgreSQL part against the disposable cluster that
-//// `scripts/check` starts (FOLIO_SOCKET).
+//// The README's first example at work, over the context in `loans`. `main`
+//// runs the memory part, then the PostgreSQL part against the disposable
+//// cluster that `scripts/check` starts (FOLIO_SOCKET).
 
 import check
-import folio/codec
-import folio/context
-import folio/data
 import folio/runtime
-import folio/storage
-import folio/workflow
+import gleam/dict
 import gleam/erlang/process
-import gleam/option.{Some}
+import gleam/set
+import loans.{Lend, Loan, Return, Shelves}
+import loans/sql
 import pog
 
-pub fn reminders(name: String) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, started) = storage.table(ctx, "started", codec.text, codec.boolean)
-  let #(ctx, counts) = storage.table(ctx, "counts", codec.text, codec.integer)
-  let #(ctx, remind) =
-    workflow.at(
-      ctx,
-      "remind",
-      key: fn(id) { id },
-      command: codec.text,
-      answer: codec.integer,
-      refusal: codec.unit,
-    )
-  let #(ctx, start) =
-    workflow.at(
-      ctx,
-      "start",
-      key: fn(id) { id },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.text,
-    )
-  let scheduling =
-    workflow.define(
-      start,
-      storage.value(started, fn(id) { id }, False),
-      decide: fn(active, _facts, id, _now) {
-        case active {
-          True -> workflow.Refuse("already scheduled")
-          False -> workflow.Accept(Nil, id)
-        }
-      },
-      evolve: fn(_, _) { True },
-      react: fn(_, id, now) {
-        [workflow.arm(remind, id, slot: "review", due: now + 10)]
-      },
-    )
-  let reminding =
-    workflow.define(
-      remind,
-      storage.value(counts, fn(id) { id }, 0),
-      decide: fn(n, _facts, _id, _now) { workflow.Accept(n + 1, 1) },
-      evolve: fn(n, delta) { n + delta },
-      react: fn(_, _, _) { [] },
-    )
-  let assert Ok(definition) =
-    ctx
-    |> context.workflow(scheduling)
-    |> context.workflow(reminding)
-    |> context.build
-  #(definition, start, data.reader(counts))
-}
-
 pub fn memory() -> Nil {
-  let #(definition, start, count) = reminders("doc_readme")
-  let s = runtime.memory(definition, Nil)
+  let assert Ok(app) = loans.new(loans.memory())
+  let shelves = Shelves(members: set.from_list(["ana"]), loans: dict.new())
+  let s = runtime.checked(runtime.memory(app.definition, shelves))
+  let assert Ok(#(s, runtime.Refused("unknown member"))) =
+    runtime.submit(s, "zero", app.loan, Lend("emma", "bob", due: 10))
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "first", start, "one")
-  let assert Ok(#(s, runtime.Refused("already scheduled"))) =
-    runtime.submit(s, "second", start, "one")
+    runtime.submit(s, "first", app.loan, Lend("emma", "ana", due: 10))
+  let assert Ok(#(s, runtime.Refused("already lent"))) =
+    runtime.submit(s, "second", app.loan, Lend("emma", "ana", due: 10))
   // The same ID and command returns the recorded outcome.
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "first", start, "one")
+    runtime.submit(s, "first", app.loan, Lend("emma", "ana", due: 10))
   // A memory store's clock starts at 0 and only moves forward.
   let assert Ok(s) = runtime.at(s, 9)
   let assert Ok([]) = runtime.ready(s, 10)
   let assert Ok(s) = runtime.at(s, 10)
   let assert Ok([due]) = runtime.ready(s, 10)
   // A delivery returns what its turn recorded, as encoded text.
-  let assert Ok(#(s, runtime.Recorded("remind", runtime.Accepted("1")))) =
+  let assert Ok(#(s, runtime.Recorded("loan", runtime.Accepted(_)))) =
     runtime.deliver(s, due)
-  let assert Ok(Some(1)) = runtime.inspect(s, count("one"))
+  let assert Ok(Loan("ana", 10, late: True)) =
+    dict.get(runtime.data(s).loans, "emma")
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "back", app.loan, Return("emma"))
+  let assert True = dict.is_empty(runtime.data(s).loans)
   Nil
 }
 
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
-  let #(definition, start, count) = reminders("doc_readme")
-  // Deployment step, under the schema owner.
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  // Application start: checks the live schema, runs no DDL.
-  let assert Ok(store) = runtime.open(definition, pool)
+  let assert Ok(app) = loans.new(loans.postgres())
+  // Checks Folio's tables and the revision, and runs no DDL.
+  let assert Ok(store) = runtime.open(app.definition, pool)
+  let db = pog.named_connection(pool)
+  let assert Ok(_) = sql.add_member(db, "ana")
   let assert Ok(started) = runtime.start(store, 50)
   // The database stamps each turn with its own clock.
+  let assert Ok(now) = runtime.now(store)
   let assert Ok(#(_, runtime.Accepted(Nil))) =
-    runtime.submit(store, "first", start, "one")
-  let delivered =
-    wait(fn() { runtime.inspect(store, count("one")) == Ok(Some(1)) }, 200)
+    runtime.submit(store, "first", app.loan, Lend("emma", "ana", now + 1000))
+  let late = fn() {
+    let assert Ok(pog.Returned(rows: [loan], ..)) = sql.loan(db, "emma")
+    loan.late
+  }
+  let delivered = wait(late, 500)
   let assert Ok(Nil) = runtime.stop(started.data)
   let assert True = delivered
   Nil
