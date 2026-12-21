@@ -1,0 +1,73 @@
+//// The receivables domain and its one shared business rule: an account's
+//// open total never exceeds its credit limit. Pure; no Folio types.
+
+import gleam/int
+import gleam/list
+
+pub type Account {
+  Account(limit: Int, credit: Int)
+}
+
+pub type Status {
+  Open
+  Paid
+  Cancelled
+}
+
+/// Collection progress of an open invoice.
+pub type Stage {
+  Current
+  Reminded
+  Overdue
+}
+
+pub type Invoice {
+  Invoice(amount: Int, paid: Int, due: Int, status: Status, stage: Stage)
+}
+
+/// Every business refusal of the ledger, shared by all workflows.
+pub type Refusal {
+  UnknownAccount
+  AccountExists
+  InvalidLimit
+  /// The open total that already exists and the limit it would breach.
+  OverLimit(open: Int, limit: Int)
+  InvoiceExists
+  UnknownInvoice
+  InvalidAmount
+  NotOpen
+  PartiallyPaid
+  DuplicatePayment
+  /// A collection step for an invoice that is no longer open.
+  Settled
+  /// A collection step that no longer matches the invoice's stage.
+  OutOfStep
+}
+
+/// What is still owed on one invoice.
+pub fn outstanding(invoice: Invoice) -> Int {
+  case invoice.status {
+    Open -> invoice.amount - invoice.paid
+    Paid | Cancelled -> 0
+  }
+}
+
+/// The account's open (unpaid) total over all of its invoices.
+pub fn open_total(invoices: List(Invoice)) -> Int {
+  list.fold(invoices, 0, fn(sum, invoice) { sum + outstanding(invoice) })
+}
+
+/// The shared rule. Adding `extra` to the open total must stay within
+/// `limit`. Returns the headroom that remains, or the refusal.
+pub fn admit(limit: Int, open: Int, extra: Int) -> Result(Int, Refusal) {
+  case open + extra <= limit {
+    True -> Ok(limit - open - extra)
+    False -> Error(OverLimit(open, limit))
+  }
+}
+
+/// A payment applies up to the outstanding amount; the rest is credit.
+pub fn split_payment(invoice: Invoice, amount: Int) -> #(Int, Int) {
+  let applied = int.min(amount, outstanding(invoice))
+  #(applied, amount - applied)
+}
