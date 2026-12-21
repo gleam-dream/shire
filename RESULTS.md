@@ -96,6 +96,20 @@ receipt and one pending deadline.
 | 4 | 508 / 665 / 1,620 | 1,850 | 221 / 293 / 426 | 4,440 |
 | 5 | 472 / 595 / 709 | 2,041 | 217 / 275 / 401 | 4,528 |
 
+That table was measured over declared tables and `runtime.inspect`. The
+module now runs the same turn over written ports, and its `read` is the
+application's own query. Both forms on one cluster, on a busy machine (load
+average 10 to 17), so only the comparison counts:
+
+| p50 µs | declared tables | written ports | written / declared |
+| --- | ---: | ---: | ---: |
+| submit, runs taken alternately, median of 40 rounds | 781 | 780 | 0.81 to 1.43 per pair, median 1.00 |
+| submit, calls taken alternately in one VM, 12 rounds of 2,000 | 651 to 1,498 | 647 to 1,513 | 0.98 to 1.01 per round |
+| read, runs taken alternately, median of 40 rounds | 343 | 63 | 0.13 to 0.23 per pair, median 0.18 |
+
+A submit costs the same. A read is cheaper because it is one plain query:
+`runtime.inspect` opened a transaction and checked the release.
+
 ### Sustained mixed load
 
 `examples/src/sustained.gleam`: six 10-second windows, each running at once

@@ -196,8 +196,8 @@ Scenarios in [`examples/src/`](examples/src/):
 
 | Module | Shows |
 | --- | --- |
-| `reminders.gleam` | The front-door modules; an additive second release |
-| `deployment.gleam` | `migrate` then `open` under a restricted role; old handles during an additive migration; the engine fence |
+| `reminders.gleam` | The front-door modules: a deadline that resumes as a turn of its own |
+| `deployment.gleam` | `migrate` then `open` under a restricted role; an additive second release beside old handles; the engine fence |
 | `migrations.gleam` | Concurrent migrations; a migration that fails part way |
 | `automatic.gleam`, `runtime_checks.gleam` | The supervised worker, quarantine, repair and resume |
 | `supervision.gleam` | The admission manager under the `folio` application supervisor |
