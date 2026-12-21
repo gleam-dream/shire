@@ -471,6 +471,9 @@ pub type Problem {
   Duplicate(String)
   InvalidName(String)
   WrongSpace(String)
+  /// A child table whose parent is not a declared, ungrouped records table
+  /// (or, for a reference, a declared single-key table) of this context.
+  InvalidParent(String)
   Empty
 }
 
@@ -516,10 +519,15 @@ pub fn build(
   members: List(Member),
 ) -> Result(Program, Problem) {
   use _ <- result.try(names([ctx.name]))
-  use relations <- result.try(result.replace_error(
-    data.describe(ctx.space, tables),
-    WrongSpace(ctx.name),
-  ))
+  use relations <- result.try(
+    data.describe(ctx.space, tables)
+    |> result.map_error(fn(rejected) {
+      case rejected {
+        data.ForeignSpace(table) -> WrongSpace(table)
+        data.InvalidParent(table) -> InvalidParent(table)
+      }
+    }),
+  )
   use _ <- result.try(names(list.map(relations, fn(r) { r.name })))
   use _ <- result.try(
     list.try_each(relations, fn(r) {

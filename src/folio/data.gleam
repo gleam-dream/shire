@@ -159,10 +159,16 @@ pub fn grouped(groups: Groups(g, k, v)) -> Definition {
 }
 
 @internal
+pub type Rejected {
+  ForeignSpace(table: String)
+  InvalidParent(table: String)
+}
+
+@internal
 pub fn describe(
   space: Space,
   definitions: List(Definition),
-) -> Result(List(p.Relation), Fault) {
+) -> Result(List(p.Relation), Rejected) {
   let relations = list.map(definitions, fn(d) { d.relation })
   use _ <- result.map(
     list.try_each(relations, fn(r) {
@@ -182,9 +188,10 @@ pub fn describe(
             }
           })
       }
-      case r.space == space.id && parent_ok {
-        True -> Ok(Nil)
-        False -> Error(error.Mismatch(r.name))
+      case r.space == space.id, parent_ok {
+        False, _ -> Error(ForeignSpace(r.name))
+        True, False -> Error(InvalidParent(r.name))
+        True, True -> Ok(Nil)
       }
     }),
   )

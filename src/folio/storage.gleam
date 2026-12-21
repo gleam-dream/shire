@@ -26,8 +26,36 @@ pub fn records(
   data.records(folio.space(context.scope(ctx)), name, key, fields)
 }
 
+/// Rows grouped under a records table's key. The group column is a
+/// deferred foreign key to that parent, and reading a whole group is an
+/// indexed predicate both backends observe. The parent must itself be an
+/// ungrouped records table of this context; `context.build` rejects
+/// anything else with `InvalidParent`.
+pub fn children(
+  ctx: Builder(root),
+  name: String,
+  group: String,
+  parent: data.Table(String, p),
+  key: String,
+  fields: columns.Fields(v),
+) -> data.Groups(String, String, v) {
+  data.children(
+    folio.space(context.scope(ctx)),
+    name,
+    group,
+    parent,
+    key,
+    fields,
+  )
+}
+
 pub fn define(table: data.Table(k, v)) -> data.Definition {
   data.define(table)
+}
+
+/// Declare a grouped table, such as one made by `children`.
+pub fn grouped(groups: data.Groups(g, k, v)) -> data.Definition {
+  data.grouped(groups)
 }
 
 pub fn value(

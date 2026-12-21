@@ -76,8 +76,34 @@ pub fn named_schema_test() -> Nil {
   let wrong = data.table(space, "parent", codec.text, codec.integer)
   let child =
     data.children(space, "items", "parent", wrong, "id", columns.text("title"))
-  let assert Error(folio.WrongSpace(_)) =
+  let assert Error(folio.InvalidParent("items")) =
     folio.build(ctx, [data.define(wrong), data.grouped(child)], [])
+  // A child cannot hang off another child group: name the table.
+  let parent = data.records(space, "accounts", "id", columns.text("name"))
+  let invoices =
+    data.children(
+      space,
+      "invoices",
+      "account",
+      parent,
+      "id",
+      columns.integer("n"),
+    )
+  let payments =
+    data.children(
+      space,
+      "payments",
+      "invoice",
+      data.within(invoices, "acme"),
+      "id",
+      columns.integer("amount"),
+    )
+  let assert Error(folio.InvalidParent("payments")) =
+    folio.build(
+      ctx,
+      [data.define(parent), data.grouped(invoices), data.grouped(payments)],
+      [],
+    )
   Nil
 }
 
