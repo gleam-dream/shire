@@ -108,6 +108,22 @@ callers saw one `Busy`, and no caller gave up.
 - **Correctness.** The run asserts that every acknowledged credit is in the
   balances and that every deadline was delivered.
 
+The table above was measured with a worker that delivered one item at a
+time. With delivery in concurrent per-instance lanes, a two-window run of
+the same module gave:
+
+| Window | turns/s | control p50 / p95 ms | deadlines submitted | backlog after | VM memory MiB |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | 3,403 | 7.1 / 22.6 | 4,242 | 3 | 57.3 |
+| 2 | 3,351 | 7.2 / 22.8 | 4,848 | 2 | 61.6 |
+
+The worker now keeps up: the backlog stays at a handful of items instead of
+growing by about 7,000 a window. Caller turns per second and control
+latency are worse, because deliveries now take connections from the same
+pool of 16; delivery competes with callers instead of falling behind them.
+A three-window run kept 106 processes at every boundary and ended with
+104, as before.
+
 ### Load shapes printed by the gate
 
 `examples/src/stress.gleam` prints latencies on every gate run. From the
