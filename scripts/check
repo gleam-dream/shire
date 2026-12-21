@@ -67,6 +67,9 @@ gleam run -m replay_restored
   gleam run -m check
   gleam run -m deployment
   gleam run -m migrations
+  # Releases: the fence.
+  gleam run -m upgrade_safety
+  gleam run -m release_fence
   gleam run -m supervision
   gleam run -m catalog_checks
   gleam run -m handoff
