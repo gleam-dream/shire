@@ -169,6 +169,12 @@ pub fn main() -> Nil {
     "CREATE OPERATOR $s.= (LEFTARG=text,RIGHTARG=text,FUNCTION=pg_catalog.textne)",
   ])
   // Foreign keys
+  refused(admin, "claim_unnamed", [
+    "ALTER TABLE $s.folio_instances DROP CONSTRAINT folio_turn_recorded",
+  ])
+  refused(admin, "claim_immediate", [
+    "ALTER TABLE $s.folio_instances ALTER CONSTRAINT folio_turn_recorded NOT DEFERRABLE",
+  ])
   link_refused(admin, "renamed_fk", [
     "ALTER TABLE $s.tags RENAME CONSTRAINT folio_fk_tags TO other_name",
   ])

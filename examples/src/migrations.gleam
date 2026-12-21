@@ -105,8 +105,8 @@ pub fn main() {
   let assert Ok(store) = runtime.open(one, admin)
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(store, "a", bump, "x")
-  // One history row per resource: three engine rows, one table, one workflow.
-  let assert 5 = scalar(pool, "SELECT count(*) FROM race_same.folio_versions")
+  // One history row per resource: four engine rows, one table, one workflow.
+  let assert 6 = scalar(pool, "SELECT count(*) FROM race_same.folio_versions")
   io.println("Twelve concurrent migrations of one release installed it once")
 
   // An older and a newer release race from an empty database, both ways.
@@ -124,7 +124,7 @@ pub fn main() {
   let assert True = list.all(results, fn(r) { r == Ok(Nil) })
   let assert Ok(_) = runtime.open(older, admin)
   let assert Ok(_) = runtime.open(newer, admin)
-  let assert 7 = scalar(pool, "SELECT count(*) FROM race_mixed.folio_versions")
+  let assert 8 = scalar(pool, "SELECT count(*) FROM race_mixed.folio_versions")
   io.println(
     "Older and newer releases migrating together converged on the newer installation",
   )

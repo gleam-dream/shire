@@ -50,7 +50,7 @@ migrated, every running handle built with the older Folio refuses every
 transaction with `SchemaChanged`, and the older release can no longer open
 the schema. Plan that upgrade as a stop of all old instances, and do not
 expect to roll the library back afterwards. The engine resources today are
-`engine`, `engine:delivery` and `engine:retention`. Releases built before
+`engine`, `engine:delivery`, `engine:retention` and `engine:turn`. Releases built before
 the fence existed, such as the 0.1 baseline, are not fenced; stop them before
 migrating.
 
@@ -351,7 +351,8 @@ Pruning does not erase:
 
 Folio has no API to delete receipts or instance rows; both grow without
 bound. Deleting receipts by hand shortens the deduplication window: a
-retried ID would be decided again. Design erasure into the domain, for
+retried ID would be decided again. PostgreSQL refuses to delete the receipt
+of an instance's latest turn, which the instance row names. Design erasure into the domain, for
 example by keeping personal data in rows a workflow can remove and out of
 message IDs, keys and commands, and plan access to the journal like access
 to the data itself.

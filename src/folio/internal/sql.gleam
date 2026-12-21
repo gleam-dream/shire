@@ -450,6 +450,7 @@ fn resources(schema: p.Schema) -> List(#(String, String)) {
     #("engine", "1"),
     #("engine:delivery", "2"),
     #("engine:retention", "1"),
+    #("engine:turn", "1"),
     ..list.append(list.map(schema.relations, spec), endpoints)
   ]
 }
@@ -473,12 +474,23 @@ fn upgrade(tx: Tx, previous: List(#(String, String))) -> Result(Nil, Fault) {
       |> result.replace(Nil)
     }
   })
-  case list.contains(previous, #("engine:delivery", "2")) {
+  use _ <- result.try(case list.contains(previous, #("engine:delivery", "2")) {
     True -> Ok(Nil)
     False ->
       exec(
         tx,
         "ALTER TABLE folio_pending ADD COLUMN available bigint NOT NULL DEFAULT 0, ADD COLUMN failures integer NOT NULL DEFAULT 0, ADD COLUMN paused boolean NOT NULL DEFAULT false, ADD COLUMN reason text NOT NULL DEFAULT ''",
+        [],
+      )
+      |> result.replace(Nil)
+  })
+  // Instances claimed before this step name no turn until their next one.
+  case list.contains(previous, #("engine:turn", "1")) {
+    True -> Ok(Nil)
+    False ->
+      exec(
+        tx,
+        "ALTER TABLE folio_instances ADD COLUMN turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded REFERENCES folio_journal (id) DEFERRABLE INITIALLY DEFERRED",
         [],
       )
       |> result.replace(Nil)
@@ -522,7 +534,7 @@ const system_tables = [
   #("folio_versions", "version:bigint+a,resource:text/C,shape:text/default", [
     "version",
   ]),
-  #("folio_instances", "owner:text/C,revision:bigint", ["owner"]),
+  #("folio_instances", "owner:text/C,revision:bigint,turn:text?/C", ["owner"]),
   #(
     "folio_pending",
     "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text",
@@ -545,6 +557,7 @@ const system_indexes = [
 ]
 
 const system_constraints = [
+  #("folio_instances", "f|turn|folio_journal"),
   #("folio_pending", "u|slot|"),
   #("folio_versions", "u|resource|"),
 ]
@@ -599,7 +612,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
         FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
         JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n),'')||'|'||
       CASE WHEN k.contype<>'f' THEN ''
-        WHEN k.conname=('folio_fk_'||c.relname) AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
+        WHEN k.conname IN ('folio_fk_'||c.relname,'folio_turn_recorded') AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
           AND k.confmatchtype='s' AND k.confkey=(SELECT conkey FROM pg_catalog.pg_constraint
             WHERE conrelid=t.oid AND contype='p') THEN t.relname::text
         ELSE '?' END||

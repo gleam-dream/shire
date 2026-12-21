@@ -26,12 +26,17 @@ if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
   cp scripts/previous.gleam scripts/previous_seed.gleam "$tmp/previous/test/"
   (cd "$tmp/previous" && gleam run -m previous_seed)
+  mkdir "$tmp/layout"
+  git archive afa6f21 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/layout"
+  cp scripts/layout_seed.gleam scripts/layout_refused.gleam "$tmp/layout/test/"
+  (cd "$tmp/layout" && gleam run -m layout_seed)
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
     -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
     -c "ANALYZE legacy.totals"
   pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
   pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
   gleam run -m upgrade
+  (cd "$tmp/layout" && gleam run -m layout_refused)
   (cd examples && gleam run -m qualify)
 fi
 gleam run -m postgres_check
