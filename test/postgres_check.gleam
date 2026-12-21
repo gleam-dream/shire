@@ -20,6 +20,7 @@ import lines_check
 import pog
 import port_check
 import replay_check
+import unread_check
 
 pub fn main() -> Nil {
   let configured = installed.connect("postgres", _)
@@ -30,6 +31,7 @@ pub fn main() -> Nil {
   lines_check.run(pool)
   clock_check.run(pool)
   replay_check.run(pool)
+  unread_check.run(pool)
   port_check.run(pool, configured)
 }
 
