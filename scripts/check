@@ -71,6 +71,47 @@ gleam run -m postgres_check
     exit 1
   fi
   grep -E "^(Terminating|Disconnect during)" "$tmp/network.log"
+  # Adversity: invariants and durable outcomes under contention and faults.
+  gleam run -m adversity_capacity
+  gleam run -m adversity_deadlines
+  gleam run -m adversity_admission
+  gleam run -m adversity_poison
+  # Killing workers deliberately makes the supervisor report restarts.
+  if ! gleam run -m adversity_shutdown > "$tmp/shutdown.log" 2>&1; then
+    cat "$tmp/shutdown.log"
+    exit 1
+  fi
+  grep "^Shutdown:" "$tmp/shutdown.log"
+  gleam run -m adversity_observers
+  gleam run -m adversity_memory
+  FOLIO_ROLE=setup gleam run -m adversity_twin
+  FOLIO_ROLE=a gleam run -m adversity_twin & first=$!
+  FOLIO_ROLE=b gleam run -m adversity_twin & second=$!
+  status=0
+  wait "$first" || status=$?
+  wait "$second" || status=$?
+  if [[ "$status" -ne 0 ]]; then exit "$status"; fi
+  FOLIO_ROLE=verify gleam run -m adversity_twin
+  # Only the disposable cluster started above is stopped and restarted.
+  # The driver logs every dropped connection, so keep that log aside.
+  gleam run -m adversity_restart > "$tmp/restart.log" 2>&1 & load=$!
+  for _ in {1..600}; do
+    if [[ -f "$tmp/restart.ready" ]]; then break; fi
+    sleep 0.05
+  done
+  if [[ ! -f "$tmp/restart.ready" ]]; then
+    kill "$load" || true
+    cat "$tmp/restart.log"
+    exit 1
+  fi
+  pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
+  pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+  touch "$tmp/restart.done"
+  if ! wait "$load"; then
+    tail -n 80 "$tmp/restart.log"
+    exit 1
+  fi
+  grep "^Immediate PostgreSQL restart" "$tmp/restart.log"
 )
 (
   cd pilot
