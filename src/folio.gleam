@@ -1102,3 +1102,20 @@ fn forward(store: Store(mode), work: p.Work, now: Int) -> Result(Nil, Fault) {
     _, _ -> Error(error.Unbound(name))
   }
 }
+
+@internal
+pub fn poll(
+  store: Store(Postgres),
+  limit: Int,
+  cursor: Option(Ticket),
+) -> Result(List(#(Int, Ticket)), Fault) {
+  let #(after, id) = case cursor {
+    None -> #(-1, "")
+    Some(t) -> #(t.work.due, t.work.id)
+  }
+  use tx <- database(store)
+  use rows <- result.map(pg.poll(tx, limit, after, id))
+  list.map(rows, fn(pair) {
+    #(pair.0, Ticket(store.program.schema.name, store.lineage, pair.1))
+  })
+}

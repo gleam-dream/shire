@@ -8,6 +8,7 @@ import folio/internal/sql
 import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -182,62 +183,145 @@ fn failed(
 @external(erlang, "folio_poller", "safe_delivery")
 fn safe_delivery(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
 
+@external(erlang, "folio_poller", "safe_observe")
+fn safe_observe(observe: fn(Event) -> Nil, event: Event) -> Nil
+
+@external(erlang, "folio_poller", "protect")
+fn protect(work: fn() -> a) -> Result(a, Nil)
+
 pub type Event {
   Processed(id: String, machine: String, late_ms: Int)
   Delayed(id: String, machine: String, fault: Fault)
   Unavailable(Fault)
 }
 
+// Tickets per page query. Bounds page staleness and the unstarted tail
+// dropped when a worker stops mid page (those rows stay durable).
+const batch_size = 16
+
+// Deliveries before the scan restarts at the oldest due item, so retried
+// or late-inserted work behind the cursor is reached under a growing backlog.
+const pass_limit = 64
+
+// Periodically visit the oldest due page without losing the scan cursor.
+// A long run of transient failures at the front cannot hide later items.
+type Poll {
+  Poll(
+    cursor: Option(folio.Ticket),
+    batch: List(#(Int, folio.Ticket)),
+    pass: Int,
+    errors: Int,
+  )
+}
+
+const fresh = Poll(None, [], 0, 0)
+
 fn step(
   store: Store(folio.Postgres),
-  cursor: Option(folio.Ticket),
+  poll: Poll,
   idle: Int,
   observe: fn(Event) -> Nil,
-) -> Result(#(Option(folio.Ticket), Int), Fault) {
-  use t <- result.try(now(store))
-  use tickets <- result.try(folio.page(store, t, 1, cursor))
-  case tickets {
-    [] -> Ok(#(None, idle))
-    [ticket, ..] -> {
-      let id = folio.work_id(ticket)
-      let machine = folio.destination(ticket)
-      let delay = case safe_delivery(fn() { folio.deliver(store, ticket, t) }) {
-        Ok(_) -> {
-          observe(Processed(id, machine, t - folio.due_at(ticket)))
-          Ok(0)
-        }
-        Error(error.Obsolete) -> Ok(0)
-        Error(fault) -> {
-          observe(Delayed(id, machine, fault))
-          case fault {
-            error.Busy | error.Conflict | error.Uncertain | error.Storage(_) ->
-              Ok(idle)
-            _ -> {
-              let kind = case fault {
-                error.Corrupt(_) -> "corrupt"
-                error.CallbackFailed -> "callback"
-                error.MissingGuard(_) -> "guard"
-                error.Mismatch(_) -> "contract"
-                _ -> "invalid"
-              }
-              use _ <- result.map(failed(store, ticket, t, kind))
-              0
-            }
+) -> Result(#(Poll, Int), Fault) {
+  case poll.batch {
+    [#(t, ticket), ..rest] -> {
+      use delay <- result.map(attempt(store, ticket, t, idle, observe))
+      #(Poll(..poll, batch: rest, pass: poll.pass + 1), delay)
+    }
+    [] -> {
+      let revisit = poll.pass >= pass_limit
+      let cursor = case revisit {
+        True -> None
+        False -> poll.cursor
+      }
+      use tickets <- result.map(folio.poll(store, batch_size, cursor))
+      case tickets, cursor {
+        [], Some(_) -> #(fresh, 0)
+        [], None -> #(fresh, idle)
+        _, _ -> {
+          let last =
+            option.map(option.from_result(list.last(tickets)), fn(item) {
+              item.1
+            })
+          case revisit {
+            True -> #(Poll(..poll, batch: tickets, pass: 0), 0)
+            False -> #(Poll(..poll, cursor: last, batch: tickets), 0)
           }
         }
       }
-      result.map(delay, fn(ms) { #(Some(ticket), ms) })
+    }
+  }
+}
+
+fn attempt(
+  store: Store(folio.Postgres),
+  ticket: folio.Ticket,
+  t: Int,
+  idle: Int,
+  observe: fn(Event) -> Nil,
+) -> Result(Int, Fault) {
+  let id = folio.work_id(ticket)
+  let machine = folio.destination(ticket)
+  case safe_delivery(fn() { folio.deliver(store, ticket, t) }) {
+    Ok(_) -> {
+      safe_observe(observe, Processed(id, machine, t - folio.due_at(ticket)))
+      Ok(0)
+    }
+    Error(error.Obsolete) -> Ok(0)
+    Error(fault) -> {
+      safe_observe(observe, Delayed(id, machine, fault))
+      case fault {
+        error.Busy | error.Conflict | error.Uncertain | error.Storage(_) ->
+          Ok(idle)
+        _ -> {
+          let kind = case fault {
+            error.Corrupt(_) -> "corrupt"
+            error.CallbackFailed -> "callback"
+            error.MissingGuard(_) -> "guard"
+            error.Mismatch(_) -> "contract"
+            _ -> "invalid"
+          }
+          // Back off, then pause the item, so later work keeps flowing.
+          result.replace(failed(store, ticket, t, kind), 0)
+        }
+      }
+    }
+  }
+}
+
+fn turn(
+  store: Store(folio.Postgres),
+  poll: Poll,
+  poll_ms: Int,
+  observe: fn(Event) -> Nil,
+) -> #(Poll, Int) {
+  let outcome = case protect(fn() { step(store, poll, poll_ms, observe) }) {
+    Ok(outcome) -> outcome
+    Error(Nil) -> Error(error.Storage("poller"))
+  }
+  case outcome {
+    Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
+    Error(fault) -> {
+      safe_observe(observe, Unavailable(fault))
+      // Capped exponential backoff while polling keeps failing.
+      let errors = int.min(poll.errors + 1, 10)
+      let backoff = poll_ms * int.bitwise_shift_left(1, errors - 1)
+      #(
+        Poll(..fresh, errors: errors),
+        int.min(int.max(poll_ms, 30_000), backoff),
+      )
     }
   }
 }
 
 @external(erlang, "folio_poller", "start")
 fn start_worker(
-  tick: fn(Option(folio.Ticket)) -> #(Option(folio.Ticket), Int),
+  initial: Poll,
+  tick: fn(Poll) -> #(Poll, Int),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
-/// Keep the observer fast and non-throwing. Each worker owns one turn at a time.
+/// Observer exceptions are contained and ignored, but keep it fast: it runs
+/// on the worker between deliveries. Each worker owns one turn at a time.
 pub fn supervised(
   store: Store(folio.Postgres),
   poll_ms: Int,
@@ -250,15 +334,7 @@ pub fn supervised(
           "connect all outlets and set poll_ms between 1 and 60000",
         ))
       True ->
-        start_worker(fn(cursor) {
-          case step(store, cursor, poll_ms, observe) {
-            Ok(next) -> next
-            Error(fault) -> {
-              observe(Unavailable(fault))
-              #(None, poll_ms)
-            }
-          }
-        })
+        start_worker(fresh, fn(poll) { turn(store, poll, poll_ms, observe) })
     }
   })
   |> supervision.timeout(10_000)

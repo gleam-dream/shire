@@ -307,3 +307,27 @@ pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {
   ))
   rows != []
 }
+
+/// Stamp each batch with the same database instant used to select due
+/// work. Reading an empty queue costs a single statement.
+pub fn poll(
+  tx: Tx,
+  limit: Int,
+  after: Int,
+  id: String,
+) -> Result(List(#(Int, p.Work)), Fault) {
+  let decoder = {
+    use time <- d.field(5, d.int)
+    d.map(work(), fn(w) { #(time, w) })
+  }
+  query(
+    tx,
+    "SELECT id,due,machine,command,slot,tick
+    FROM folio_pending CROSS JOIN
+      (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS tick) clock
+    WHERE NOT paused AND available<=tick AND due<=tick AND (due,id)>($1,$2)
+    ORDER BY due,id LIMIT $3",
+    [pog.int(after), pog.text(id), pog.int(limit)],
+    decoder,
+  )
+}
