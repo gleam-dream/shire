@@ -40,26 +40,25 @@ pub fn database(database: String) -> process.Name(pog.Message) {
 
 pub fn main() -> Nil {
   let pool = connect()
-  let docs = billing.app("billing_docs")
-  let assert Ok(doc_store) = installed.store(docs.documents, pool)
-  let _ = billing.scenario(doc_store, docs)
-  let b = billing.app("billing")
-  let assert Ok(db) = installed.store(b.program, pool)
-  let db = billing.scenario(db, b)
-  let memory = billing.app("billing")
-  let reference = billing.scenario(runtime.memory(memory.program, Nil), memory)
+  installed.emptied(pool, "billing")
+  let assert Ok(b) = billing.new(billing.postgres())
+  let db = billing.scenario(installed.open(b.program, pool), b)
+  let assert Ok(memory) = billing.new(billing.memory())
+  let reference =
+    billing.scenario(runtime.memory(memory.program, billing.no_books()), memory)
+  let assert True = billing.stored(pool) == runtime.data(reference)
   let assert True =
     timing.untimed(runtime.audit(db, "first"))
     == timing.untimed(runtime.audit(reference, "first"))
   let assert True =
     timing.untimed(runtime.audit(db, "payment"))
     == timing.untimed(runtime.audit(reference, "payment"))
-  let again = billing.app("billing")
-  let assert Ok(db) = installed.store(again.program, pool)
+  let assert Ok(again) = billing.new(billing.postgres())
+  let db = installed.open(again.program, pool)
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "payment")
-  io.println(
-    "PostgreSQL billing mapped columns, snapshots and replay matched after reopen",
-  )
+  io.println("PostgreSQL billing rows, audits and replay matched after reopen")
+  billing.agreement(pool)
+  billing.totals(pool)
   links.check(pool)
   io.println("Deferred links and delivery refusals matched on both stores")
   payout.postgres(pool)

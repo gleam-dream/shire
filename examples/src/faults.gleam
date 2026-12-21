@@ -7,7 +7,6 @@ import bank/sql as bank_sql
 import billing
 import booking
 import check
-import folio/data
 import folio/error
 import folio/port.{type Postgres}
 import folio/runtime
@@ -253,29 +252,47 @@ pub fn main() -> Nil {
 }
 
 fn write_skew(name: process.Name(pog.Message)) -> Nil {
+  let assert [_] = both_leave(name, roster.postgres())
+  // Control: counted on another connection, outside the turn, both leave.
+  let outside = fn(_) { roster.people(pog.named_connection(name)) }
+  let assert [] = both_leave(name, roster.counting(outside))
+  io.println("Write skew across independent rows kept the last person on duty")
+}
+
+/// Two people on duty leave at once. Who stayed because of the other.
+fn both_leave(
+  name: process.Name(pog.Message),
+  port: roster.ChangePort(Postgres),
+) -> List(String) {
   let pool = pog.named_connection(name)
-  let app = roster.roster("shift")
-  let assert Ok(store) = installed.store(app.program, name)
-  let s = roster.prepare(store, app)
+  installed.emptied(name, "roster")
+  installed.spread(name, "roster")
+  let assert Ok(app) = roster.new(port)
+  let s =
+    installed.open(app.program, name) |> runtime.checked |> roster.prepare(app)
   let workers =
-    behind(pool, "shift.roster", fn() {
+    behind(pool, "roster.members", fn() {
       let jobs =
-        list.map(["a", "b"], fn(id) {
-          start(fn() { runtime.submit(s, id, app.change, #(id, 0)) })
+        list.map([#("early", "a"), #("very late", "b")], fn(leave) {
+          start(fn() {
+            runtime.submit(s, leave.0, app.change, #(leave.1, False))
+          })
         })
-      blocked(pool, "\"roster\"", 2, 200)
+      waiting(pool, "INSERT INTO roster.members", 2, 200)
       jobs
     })
-  let results =
-    list.map(workers, fn(job) {
-      let assert Ok(#(_, answer)) = wait(job)
-      answer
+  let refused =
+    list.filter_map(workers, fn(job) {
+      case wait(job) {
+        Ok(#(_, runtime.Refused("last person" as reason))) -> Ok(reason)
+        answer -> {
+          let assert Ok(#(_, runtime.Accepted(Nil))) = answer
+          Error(Nil)
+        }
+      }
     })
-  let assert True = list.contains(results, runtime.Accepted(Nil))
-  let assert True = list.contains(results, runtime.Refused("last person"))
-  let assert Ok(rows) = runtime.inspect(s, data.all(app.members))
-  let assert [#(_, 1)] = list.filter(rows, fn(pair) { pair.1 == 1 })
-  io.println("Write skew across independent rows kept the last person on duty")
+  let assert True = roster.people(pool) == Ok(list.length(refused))
+  refused
 }
 
 fn poison(name: process.Name(pog.Message)) -> Nil {
@@ -453,68 +470,73 @@ fn lock_order(name: process.Name(pog.Message)) -> Nil {
 // any UPDATE that lists cents, even if the value would have stayed equal.
 fn mapped_race(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let a = billing.app("mapped_race")
-  let assert Ok(db) = installed.store(a.program, name)
+  installed.emptied(name, "billing")
+  let assert Ok(a) = billing.new(billing.postgres())
+  let db = installed.open(a.program, name) |> runtime.checked
   let assert Ok(_) =
     runtime.submit(db, "issued", a.issue, #("c", #("i", #("old", 120))))
   sql(
     pool,
-    "CREATE FUNCTION mapped_race.no_amount_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rewrote an unrelated column'; END $$",
+    "CREATE FUNCTION public.no_amount_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rewrote an unrelated column'; END $$",
   )
   sql(
     pool,
-    "CREATE TRIGGER immutable_amount BEFORE UPDATE OF cents ON mapped_race.invoices FOR EACH ROW EXECUTE FUNCTION mapped_race.no_amount_update()",
+    "CREATE TRIGGER immutable_amount BEFORE UPDATE OF cents ON billing.invoices FOR EACH ROW EXECUTE FUNCTION public.no_amount_update()",
   )
   let assert Ok(#(pay, edit)) =
     pog.transaction(pool, fn(conn) {
       sql(
         conn,
-        "SELECT invoice_id FROM mapped_race.invoices WHERE customer_id='c' AND invoice_id='i' FOR UPDATE",
+        "SELECT id FROM billing.invoices WHERE customer_id='c' AND id='i' FOR UPDATE",
       )
       let pay = start(fn() { runtime.submit(db, "pay", a.pay, #("c", "i")) })
       let edit =
         start(fn() {
           runtime.submit(db, "rename", a.rename, #("c", #("i", "new")))
         })
-      waiting_updates(pool, 200)
+      waiting(pool, "UPDATE billing.invoices", 2, 200)
       Ok(#(pay, edit))
     })
   let assert Ok(#(_, runtime.Accepted(#(title, 0)))) = wait(pay)
   let assert Ok(#(_, runtime.Accepted(paid))) = wait(edit)
   let assert True =
     #(title, paid) == #("old", True) || #(title, paid) == #("new", False)
-  let assert Ok([#("i", billing.Line("new", 120, billing.Paid))]) =
-    runtime.inspect(db, data.all(data.within(a.invoices, "c")))
-  let assert Ok(1) =
-    runtime.inspect(db, data.count(data.within(a.invoices, "c")))
-  let assert Ok(1) = runtime.inspect(db, data.count(a.balances))
-  let assert Error(error.ReadLimit("invoices", 0)) =
-    runtime.inspect(db, data.at_most(data.within(a.invoices, "c"), 0))
-  let assert Ok([#("c", 0)]) = runtime.inspect(db, data.all(a.balances))
-  let assert 120 =
-    scalar(
-      pool,
-      "SELECT sum(i.cents)::int FROM mapped_race.invoices i JOIN mapped_race.customers c USING (customer_id) WHERE i.paid AND c.balance_cents=0",
+  let assert True =
+    billing.stored(name)
+    == billing.Books(
+      balances: dict.from_list([#("c", 0)]),
+      invoices: dict.from_list([
+        #(#("c", "i"), billing.Line("new", 120, billing.Paid)),
+      ]),
     )
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "pay")
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "rename")
+  sql(pool, "DROP TRIGGER immutable_amount ON billing.invoices")
   io.println(
     "Concurrent title and payment changes survived without updating the amount",
   )
 }
 
-fn waiting_updates(pool: pog.Connection, remaining: Int) -> Nil {
+/// Wait until `n` sessions wait for a lock in a statement that starts so.
+fn waiting(
+  pool: pog.Connection,
+  statement: String,
+  n: Int,
+  remaining: Int,
+) -> Nil {
   let assert True = remaining > 0
-  let waiting =
+  let found =
     scalar(
       pool,
-      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'UPDATE \"invoices\"%'",
+      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '"
+        <> statement
+        <> "%'",
     )
-  case waiting {
-    2 -> Nil
-    _ -> {
+  case found == n {
+    True -> Nil
+    False -> {
       process.sleep(2)
-      waiting_updates(pool, remaining - 1)
+      waiting(pool, statement, n, remaining - 1)
     }
   }
 }

@@ -65,6 +65,22 @@ pub fn emptied(pool: process.Name(pog.Message), context: String) -> Nil {
   Nil
 }
 
+/// Put a few pages of receipts between message IDs that sort before "m" and
+/// those that sort after it. A turn looks its ID up and then writes its
+/// receipt, and while the journal is small every ID is on one page of its
+/// index. PostgreSQL then sees a conflict between any two turns at once,
+/// whatever their ports read, so a test of a race would pass without the read
+/// it is about. Give the turns of such a race IDs on both sides.
+pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
+  let assert Ok(_) =
+    pog.query("INSERT INTO " <> context <> ".folio_journal
+        (id, owner, machine, command, moment, result, detail, trace)
+      SELECT 'input:m' || n, '', '', '', 0, 'ok', '', 'null'
+      FROM generate_series(1, 2000) AS n")
+    |> pog.execute(pog.named_connection(pool))
+  Nil
+}
+
 /// For the examples not converted yet: install the declared tables, then
 /// open. It goes with the last of them.
 pub fn store(

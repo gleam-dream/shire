@@ -1,77 +1,117 @@
 //// Everyone may join. Nobody may leave the last shift uncovered. The
-//// two people have disjoint rows, so checking row versions alone fails.
+//// two people have disjoint rows, so checking row versions alone fails: a
+//// departure counts who is on duty, inside its own turn.
 
 import folio/codec
 import folio/context
-import folio/data
+import folio/port.{type Failure, type Memory, type Port, type Postgres}
 import folio/runtime
 import folio/simulation as sim
-import folio/storage
-import folio/workflow
+import folio/workflow.{type Address, Accept, Refuse}
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
+import gleam/result
+import pog
+import roster/sql
+
+/// A person, and whether they go on duty or off.
+pub type Change =
+  #(String, Bool)
+
+/// The state is whether the person is on duty; the fact is how many are.
+/// Only a departure reads it.
+pub type ChangePort(mode) =
+  Port(mode, Change, Bool, Int, Bool)
 
 pub type Roster(mode) {
   Roster(
     program: context.Definition(mode),
-    members: storage.Table(storage.Whole(storage.Keyed), String, Int),
-    change: workflow.Address(#(String, Int), Nil, String),
+    change: Address(Change, Nil, String),
   )
 }
 
-pub fn roster(name: String) -> Roster(mode) {
-  let ctx = context.new(name)
-  let #(ctx, members) = storage.table(ctx, "roster", codec.text, codec.integer)
-  let #(ctx, ep) =
+pub fn new(port: ChangePort(mode)) -> Result(Roster(mode), context.Problem) {
+  let ctx = context.new("roster") |> context.revision(1)
+  let #(ctx, change) =
     workflow.apart(
       ctx,
       "change",
       identity: codec.text,
-      key: fn(c: #(String, Int)) { c.0 },
-      command: codec.pair(codec.text, codec.integer),
+      key: fn(c: Change) { c.0 },
+      command: codec.pair(codec.text, codec.boolean),
       answer: codec.unit,
       refusal: codec.text,
     )
   let changing =
     workflow.define(
-      ep,
-      storage.rows(
-        load: fn(c: #(String, Int)) {
-          use cell <- data.read(data.get(members, c.0))
-          case c.1 {
-            0 -> {
-              use all <- data.read(data.all(members))
-              data.yield(#(cell, int.sum(list.map(all, fn(row) { row.1 }))))
-            }
-            _ -> data.yield(#(cell, 0))
-          }
-        },
-        project: fn(pair) { #(option.unwrap(data.value(pair.0), 0), pair.1) },
-        save: fn(pair, status, _) { [data.put(pair.0, status)] },
-      ),
-      decide: decide,
-      evolve: fn(_, status) { status },
+      change,
+      port,
+      decide: fn(on, people, c: Change, _) {
+        case c.1, on {
+          True, _ -> Accept(Nil, True)
+          False, False -> Refuse("already away")
+          False, True if people <= 1 -> Refuse("last person")
+          False, True -> Accept(Nil, False)
+        }
+      },
+      evolve: fn(_, on) { on },
       react: fn(_, _, _) { [] },
     )
-  let assert Ok(program) = ctx |> context.workflow(changing) |> context.build
-  Roster(program, members, ep)
+  use program <- result.map(ctx |> context.workflow(changing) |> context.build)
+  Roster(program, change)
 }
 
-fn decide(
-  on: Int,
-  total: Int,
-  cmd: #(String, Int),
-  _: Int,
-) -> workflow.Decision(Nil, Int, String) {
-  case cmd.1 {
-    1 -> workflow.Accept(Nil, 1)
-    0 if on == 0 -> workflow.Refuse("already away")
-    0 if total <= 1 -> workflow.Refuse("last person")
-    0 -> workflow.Accept(Nil, 0)
-    _ -> workflow.Refuse("unknown status")
-  }
+fn on_duty(members: Dict(String, Bool)) -> Int {
+  dict.values(members) |> list.count(fn(on) { on })
+}
+
+pub fn memory() -> ChangePort(Memory(Dict(String, Bool))) {
+  port.memory(
+    load: fn(members, c: Change) {
+      let people = case c.1 {
+        False -> on_duty(members)
+        True -> 0
+      }
+      #(dict.get(members, c.0) |> result.unwrap(False), people)
+    },
+    save: fn(members, s) { dict.insert(members, s.command.0, s.after) },
+  )
+}
+
+pub fn postgres() -> ChangePort(Postgres) {
+  counting(people)
+}
+
+/// How many are on duty.
+pub fn people(db: pog.Connection) -> Result(Int, Failure) {
+  use row <- result.map(port.one(sql.on_duty(db)))
+  row.people
+}
+
+/// The port with another way to count who is on duty.
+pub fn counting(
+  people: fn(pog.Connection) -> Result(Int, Failure),
+) -> ChangePort(Postgres) {
+  port.postgres(
+    load: fn(db, c: Change) {
+      use row <- result.try(port.optional(sql.member(db, c.0)))
+      let on = case row {
+        Some(row) -> row.on_duty
+        None -> False
+      }
+      use people <- result.map(case c.1 {
+        False -> people(db)
+        True -> Ok(0)
+      })
+      #(on, people)
+    },
+    save: fn(db, s) {
+      port.wrote(sql.put_member(db, s.command.0, s.after), rows: 1)
+    },
+  )
 }
 
 pub fn prepare(
@@ -79,9 +119,9 @@ pub fn prepare(
   app: Roster(mode),
 ) -> runtime.Store(mode) {
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "first", app.change, #("a", 1))
+    runtime.submit(s, "first", app.change, #("a", True))
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "second", app.change, #("b", 1))
+    runtime.submit(s, "second", app.change, #("b", True))
   s
 }
 
@@ -90,26 +130,26 @@ pub fn sweep() -> Nil {
 }
 
 pub fn qualify(count: Int) -> Nil {
-  let app = roster("night")
+  let assert Ok(app) = new(memory())
   let requests = [
-    sim.request("away-a", app.change, #("a", 0)),
-    sim.request("away-b", app.change, #("b", 0)),
-    sim.request("away-b", app.change, #("b", 0)),
-    sim.request("return", app.change, #("b", 1)),
-    sim.request("late", app.change, #("c", 1)),
-    sim.request("stay", app.change, #("c", 0)),
+    sim.request("away-a", app.change, #("a", False)),
+    sim.request("away-b", app.change, #("b", False)),
+    sim.request("away-b", app.change, #("b", False)),
+    sim.request("return", app.change, #("b", True)),
+    sim.request("late", app.change, #("c", True)),
+    sim.request("stay", app.change, #("c", False)),
   ]
-  let start = prepare(runtime.memory(app.program, Nil), app)
+  let fresh = fn() {
+    runtime.memory(app.program, dict.new()) |> runtime.checked |> prepare(app)
+  }
+  let start = fresh()
   list.each(list.index_map(list.repeat(Nil, count), fn(_, i) { i }), fn(seed) {
     let assert Ok(run) = sim.explore(start, requests, seed, 100)
-    let assert Ok(replay) =
-      sim.run(prepare(runtime.memory(app.program, Nil), app), run.schedule)
-    let assert Ok(rows) = runtime.inspect(run.store, data.all(app.members))
-    let assert True = int.sum(list.map(rows, fn(row) { row.1 })) >= 1
-      as int.to_string(seed)
+    let assert Ok(replay) = sim.run(fresh(), run.schedule)
+    let members = runtime.data(run.store)
+    let assert True = on_duty(members) >= 1 as int.to_string(seed)
     let assert True = run.trace == replay.trace as int.to_string(seed)
-    let assert True =
-      runtime.inspect(replay.store, data.all(app.members)) == Ok(rows)
+    let assert True = runtime.data(replay.store) == members
     let assert Ok(record) = runtime.audit(run.store, "away-b")
     let assert True = record != None
     Nil
