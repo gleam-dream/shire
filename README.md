@@ -14,27 +14,25 @@ and deterministic simulation.
 Folio is pre-1.0. [RELEASE.md](RELEASE.md) lists what is done and what is
 missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
 
-## Four concepts
+## Five modules
 
 | Module | Concept |
 | --- | --- |
-| [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.build` seals it into a `Definition`. |
-| [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its rule (`define` with `decide`, `evolve`, `react`). Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
-| [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, and the single-value mapping `value`. |
-| [`folio/runtime`](src/folio/runtime.gleam) | `memory` and its clock `at`, `migrate`, `open`, `submit`, `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit_delivery`, `now`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `prune_traces`). |
+| [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.workflow` registers a workflow, `context.invariant` a rule over shared rows, and `context.build` seals the context into a `Definition` or returns a `Problem`. |
+| [`folio/workflow`](src/folio/workflow.gleam) | A typed address (`at`, `under`, `apart`) and its definition (`define` with `decide`, `evolve`, `react`), which returns a `Decision`: `Accept`, `Owe` or `Refuse`. Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
+| [`folio/storage`](src/folio/storage.gleam) | Tables owned by the context: keyed `table`, named-column `records`, `children` grouped under a records parent, `groups` and `references`. A table's type carries its kind, so a group or the wrong kind of table cannot be a parent. A `Mapping` binds a decision to rows: `value`, `rows` or `document`. |
+| [`folio/data`](src/folio/data.gleam) | Reads and writes inside a turn: `get`, `protect`, `all`, `within` a group, `reader`, `put`, `remove`, and the cells of a group. |
+| [`folio/runtime`](src/folio/runtime.gleam) | `memory` and its clock `at`, `migrate`, `open`, `submit` (which returns an `Outcome`), `inspect`, `ready`, `deliver` (which returns what the delivery recorded), `audit`, `audit_delivery`, `replay`, `now`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `prune_traces`). |
 
-Typed declarations and reads come from [`folio/codec`](src/folio/codec.gleam)
-(wire formats), [`folio/columns`](src/folio/columns.gleam) (typed SQL
-columns), [`folio/data`](src/folio/data.gleam) (reads and writes),
-[`folio/mapping`](src/folio/mapping.gleam) (state and rows) and
-[`folio/error`](src/folio/error.gleam) (faults).
+Declaring a table or an address registers it: each declaration takes the
+context's builder and returns it with the declaration added, beside the
+table or address. `context.build` refuses an address with no workflow.
+
+[`folio/codec`](src/folio/codec.gleam) gives wire formats, built from its
+combinators or, when they cannot express an encoding, `custom` and `map`.
+[`folio/columns`](src/folio/columns.gleam) gives typed SQL columns and
+[`folio/error`](src/folio/error.gleam) the faults.
 [`folio/simulation`](src/folio/simulation.gleam) schedules memory stores.
-
-The four modules do not stand alone yet. Decision and outcome constructors
-(`folio.Accept`, `folio.Refuse`, `folio.Accepted`, …), `folio.Problem`,
-`audit`, `replay` and native in-memory projections are in the older
-[`folio`](src/folio.gleam) module, which is still public. Whether it stays
-public in 1.0 is undecided.
 
 ## Install
 
@@ -114,9 +112,10 @@ pub fn reminders(name: String) {
 }
 ```
 
-`workflow.at(ctx, name, key, command, answer, reason)` takes a function
-from the command to the root key, then the codecs of the command, the
-accepted answer and the refusal. `decide(state, facts, command, now)`
+`workflow.at(ctx, name, key:, command:, answer:, refusal:)` takes a
+function from the command to the root key, then the codecs of the command,
+the accepted answer and the refusal, and returns the builder with the
+address registered. `decide(state, facts, command, now)`
 returns `Accept(answer, change)`, `Owe(change)` or `Refuse(reason)`. Only
 `Accept` and `Owe` run `evolve(state, change)` and then
 `react(next, change, now)`, which returns effects. `react` does not receive
@@ -181,7 +180,7 @@ needs.
 | Read | For |
 | --- | --- |
 | [DESIGN.md](DESIGN.md) | Transaction guarantees, the safety boundary, errors, isolation, migrations, delivery, known limitations |
-| [MAPPINGS.md](MAPPINGS.md) | Typed state over named columns, keyed values, JSON documents and native Gleam values |
+| [MAPPINGS.md](MAPPINGS.md) | Typed state over named columns, keyed values and JSON documents |
 | [OPERATIONS.md](OPERATIONS.md) | Deployment, database roles, supervision, monitoring, quarantine, retention, backup, version changes |
 | [RESULTS.md](RESULTS.md) | What the local gate verifies, and one-machine measurements |
 | [RELEASE.md](RELEASE.md) | Status by area and what 1.0 still needs |
@@ -193,7 +192,7 @@ Scenarios in [`examples/src/`](examples/src/):
 
 | Module | Shows |
 | --- | --- |
-| `reminders.gleam` | The four-module API; an additive second release |
+| `reminders.gleam` | The front-door modules; an additive second release |
 | `deployment.gleam` | `migrate` then `open` under a restricted role; old handles during an additive migration; the engine fence |
 | `migrations.gleam` | Concurrent migrations; a migration that fails part way |
 | `automatic.gleam`, `runtime_checks.gleam` | The supervised worker, quarantine, repair and resume |
@@ -201,14 +200,13 @@ Scenarios in [`examples/src/`](examples/src/):
 | `handoff.gleam` | An outlet to another context with a lost acknowledgement |
 | `recovery.gleam` | Restore with pending work, versioned commands, trace pruning |
 | `catalog_checks.gleam` | Catalog drift that `open` refuses |
-| `billing.gleam` | One decision over native values, named columns and documents |
+| `billing.gleam` | One decision over named columns and documents |
 | `bank.gleam`, `booking.gleam`, `roster.gleam`, `links.gleam`, `payout.gleam` | Shared rows, empty groups, write skew, deferred references, lost replies |
 | `faults.gleam`, `network.gleam`, `stress.gleam`, `worker.gleam` | Forced races, killed sessions and holders, two VMs |
 | `overhead.gleam`, `sustained.gleam` | Measurements; run with `scripts/bench <module>` |
 
-Many scenario modules use the older `folio` API (`folio.postgres`,
-`folio.build`), which installs the schema on open. New code should use
-`context`, `workflow`, `storage` and `runtime`.
+The scenarios that need a ready store call `migrate` then `open` through
+`examples/src/installed.gleam`.
 
 ## Verify locally
 

@@ -23,8 +23,6 @@ Each release has two steps.
    `examples/src/catalog_checks.gleam`).
 
 Use a dedicated schema per context, UTF-8, and a database role you trust.
-The older `folio.postgres` combines both steps and needs DDL privileges at
-start; do not use it with a restricted role.
 
 ### Rolling deploys
 
@@ -143,7 +141,7 @@ supervisor.new(supervisor.RestForOne)
   `poll_ms` must be 1 to 60,000, and every outlet must be connected, or the
   child fails to start.
 - `runtime.start(store, poll_ms)` starts a linked one-for-one supervisor
-  with one worker and no observer; `runtime.stop` stops it. Use it for a
+  with one worker and no observer; `runtime.stop(started.data)` stops it. Use it for a
   single context or in tests.
 - Add one worker per context. Several workers, on one VM or many, can serve
   one schema; they race safely (`examples/src/automatic.gleam` runs two).
@@ -176,8 +174,8 @@ under these limits.
 | Signal | Source | Watch for |
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all items, including paused and future ones, for every workflow in the schema), `due` (eligible now), `paused`, `oldest_due` | `due` or `now - oldest_due` growing: delivery is falling behind. `paused > 0`: quarantined work. |
-| Quarantine | `runtime.quarantined(store, limit)`: ID, destination, due time, failure count and reason; no payload | Any entry. |
-| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, machine, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, machine, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
+| Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failure count and reason; no payload | Any entry. |
+| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, workflow, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, workflow, late_ms, outcome)` lateness, and refusals or violations in `outcome` (encoded text) for delivered work. |
 | Delivered turns | `runtime.audit_delivery(store, id)` with the ID from an event or `quarantined` | What a delivered item's turn read, wrote and recorded, including its outcome. Sensitive application data. |
 | Callers | Your own counters of `Busy`, `Uncertain` and other faults | A sustained `Busy` rate. |
 | Clock | `runtime.now(store)`: the database time turns are stamped with | A step against the hosts' clocks (see [Time](#time)). |
@@ -214,11 +212,13 @@ incident.
 ## Quarantine and repair
 
 The worker counts a delivery failure that retrying cannot fix: corrupt data,
-an exception in a receiver or rule, a missing protected row, a contract
-mismatch, or invalid input. After the first and second counted failures the
+an exception in a receiver or rule, a missing protected row (`MissingRow`,
+reason `guard`), a contract mismatch, invalid input, or a `Storage` or
+`Internal` fault that is not transient (reason `storage <text>`). After the first and second counted failures the
 item waits 100 ms and then 200 ms; the third pauses it. The reason is one of
 `corrupt`, `callback`, `guard`, `contract` or `invalid`. Transient faults
-(`Busy`, `Uncertain`, `Storage`) are retried without counting.
+(`Busy`, `Uncertain`, and `Storage` of a connection, resource, shutdown or
+serialization class) are retried without counting.
 
 1. List items with `runtime.quarantined(store, 100)`.
 2. Find the cause. The listing has no payload. The command is in

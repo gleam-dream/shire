@@ -69,7 +69,7 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 Tried: a deterministic, replayable schedule of both contexts exchanging
 messages, with lost acknowledgements and reordering.
 
-- `runtime.connect` takes only `Store(folio.Postgres)`. In memory, an
+- `runtime.connect` takes only `Store(runtime.Postgres)`. In memory, an
   outlet's ticket is ready but delivering it fails `Unbound` forever
   (`src/reservations_memory.gleam:173`, trace asserted at `:187` and `:189`;
   `src/reservations_memory.gleam:238` for `hold_commands`). In
@@ -77,8 +77,8 @@ messages, with lost acknowledgements and reordering.
   outlet only ends when the budget does.
 - `simulation` schedules one `Store(Memory)`; there is no way to put two
   contexts, or a link between them, in one schedule.
-- A `Ticket` exposes only `due_at`, `destination` and `work_id`. The
-  published payload cannot be read, so the memory test cannot even forward
+- A `Ticket` exposes only `due`, `workflow` and `id`. The published
+  payload cannot be read, so the memory test cannot even forward
   what was published: it re-derives every message by hand from knowledge of
   `react` (`src/reservations_memory.gleam:240-262` and onward, the `carry`
   calls), which duplicates the orders logic it should be testing.
@@ -94,7 +94,7 @@ runtime.connect_memory(store, outlet, fn(id, c, now) -> Nil)  // or:
 sim.network([sim.node("inventory", inv_store), sim.node("orders", ord_store)])
 |> sim.link(ord.commands, to: "inventory", deliver: fn(id, c, now, s) -> Result(s, Fault))
 // actions: Transmit(index), LoseAck(index), Reorder(i, j)
-folio.payload(ticket, outlet) -> Result(c, Fault)   // test-only read of a published message
+runtime.payload(ticket, outlet) -> Result(c, Fault)   // test-only read of a published message
 ```
 
 ### R2. Unsafe: no reply path; a refusal cannot emit effects
@@ -306,27 +306,23 @@ What this domain adds to proposal P1 (context invariants):
   `runtime.deliver` returns what the delivery recorded and the simulator's
   `Delivered` frame carries it, so `reservations_memory` asserts the expiry
   deadline's own `Accepted(Now(Expired))` in the hand-carried handoff and
-  in the fixed schedule (where the duplicated delivery shows one outcome),
-  decoded with the hold address's codecs (`held`). The PostgreSQL race
+  in the fixed schedule (where the redelivery shows one outcome), decoded
+  with the hold address's codecs (`held`). Since the 1.0 cut the
+  simulator's `Answer` and `Tentative` carry the recorded outcome too, not
+  inspected text, so the fixed schedule's answers are decoded the same way. The PostgreSQL race
   still reads each hold back: it checks the final state, which needs that
   read anyway, and the worker's `Processed` event names the work item, not
   the hold.
 
-## Imports outside `context`, `workflow`, `storage`, `runtime`
+## Imports
 
-| Import | Why |
-| --- | --- |
-| `folio` | `Accept`/`Refuse`, `Outcome` (`Accepted`, `Refused`, `Owed`, `ReferenceViolation`), `Problem`, `Memory`/`Postgres`, `Outlet(c)` (the type `workflow.outlet` returns has no alias in `workflow`), `destination` on tickets, `replay` |
-| `folio/codec` | `text`, `integer`, `pair`, `enum`, `list`, and `variants` with `variant`, `constant`, `case_of`, `tag` |
-| `folio/columns` | typed fields for four tables, `enum` statuses |
-| `folio/data` | `Read`, `Cell`, `Cells`, `get`, `all`, `cells`, `entries`, `upsert`, `within`, `put`, `read`, `map`, `yield`, `value`, `Table`, `Groups` |
-| `folio/mapping` | `mapping.rows` for every workflow (each reads more than one row) |
-| `folio/error` | a receiver must return `Busy`/`Uncertain` to be retried; matching `Unbound`; `Invalid` for impossible outcomes |
-| `folio/simulation` | replayable inventory schedules |
-| `gleam/otp/static_supervisor` | to run both contexts' `runtime.supervised` workers |
-
-As for the ledger, no workflow here can be written with the four modules
-alone.
+At the time of the report the consumer needed the `folio` module (decision
+constructors, outcomes, `Problem`, `Memory`/`Postgres`, `Outlet(c)`,
+ticket accessors, `replay`) and `folio/mapping` for every workflow, and
+registered outlets with `context.outlet`. On the 1.0 surface it imports
+only `context`, `workflow`, `storage`, `data` and `runtime`, with `codec`,
+`columns`, `error` and `simulation`; declaring an outlet registers it.
+`gleam/otp/static_supervisor` still runs both contexts' workers.
 
 ## Invariants and how they are enforced
 

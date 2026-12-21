@@ -1,5 +1,13 @@
 # Folio public surface review
 
+**Status: the cut has landed.** The owner accepted all ten decisions in
+section 4, and the 1.0 surface of section 3 is built, in seven commits from
+`3929f86` to `e7cd84b` on branch `task/surface-cut`, with the examples, the
+pilot and both consumers migrated. Each decision below says what landed and
+where it differs from the proposal. Sections 1 and 2 are kept as the record
+of the surface before the cut; their file and line references are to that
+code.
+
 A review of Folio's public API ahead of 1.0, at commit `a3a25c6`. It lists
 what is public today and who uses it, the problems with that surface, a
 proposed 1.0 surface with the migration each change implies for the code in
@@ -539,6 +547,10 @@ entrance is wider.
 
 ## 3. Proposed 1.0 surface
 
+This section is the proposal as accepted. It is built; where the result
+differs, the decision in section 4 that covers it says how and why, and the
+notes below each table mark the differences in place.
+
 ### Principles
 
 1. **One public home per concept.** A type that callers construct or match
@@ -590,7 +602,7 @@ items is either moved (below) or removed:
 | Keep | `at`, `under`, `apart`, `define`, `send`, `arm`, `disarm`, `outlet`, `publish`, `Address`, `Workflow` |
 | --- | --- |
 | Move in | `Decision(answer, change, refusal)` with `Accept`, `Owe`, `Refuse` (A1; type parameters reordered to match `Accept(answer, change)`, C12). `Effect` and `Outlet(c)` (A5) |
-| Change | Label the codecs: `at(builder, name, key:, command:, answer:, refusal:)`, and the same for `under` and `apart` (C10). Gleam still accepts positional calls, so this is readability, not enforcement. `arm(to, command, slot:, due:)` puts the target first, as `send` does (C11). `define` takes a `storage.Mapping` |
+| Change | Label the codecs: `at(builder, name, key:, command:, answer:, refusal:)`, and the same for `under` and `apart` (C10); as built, `under` also labels `part:` and `apart` `identity:`. Gleam still accepts positional calls, so this is readability, not enforcement. `arm(to, command, slot:, due:)` puts the target first, as `send` does (C11). `define` takes a `storage.Mapping` |
 | Interacts with | P4 (`disarm_at`) and P5 (delivery-only addresses) land here. Registration at declaration (decision 2) gives the builder every address, which is what P5's "targets checked at build" needs |
 
 ### `folio/storage`
@@ -616,6 +628,11 @@ items is either moved (below) or removed:
 | --- | --- |
 | Move in | `Memory`, `Postgres` (A4). `Outcome(answer, refusal)` with `Accepted`, `Owed`, `Refused`, `ReferenceViolation`, `InvariantViolation` (A2). `Ticket` with accessors `due`, `workflow` and `id` (renamed from `due_at`, `destination` and `work_id`, A6, C1). `audit`, `replay`, `replay_delivery`, `Audit`, `Replay` (A7) |
 | Rename | Every workflow-name field becomes `workflow`: `Event.Processed.machine`, `Event.Delayed.machine`, `Quarantined.destination` and `Audit.machine` (C1). `Replay.ConstraintDecision` becomes `ReferenceViolation` (C7) |
+
+As built: `Replay.ConstraintDecision` became `ReferenceViolated(table)`, not
+`ReferenceViolation` (decision 9), and `Audit` holds the shared
+`Recorded(workflow, outcome)` as `audit.recorded` instead of its own
+`workflow` field (decision 1).
 | Change | `stop(runner: Runner)` (C14) |
 | Interacts with | P3 changes `deliver` to return the delivered outcome and adds `audit_delivery`. Give P3's recorded outcome one type, say `Recorded(workflow, outcome)`, and use it in `deliver`, both audits and `simulation.Answer` (D8, D9). P3 should name its destination field `workflow` (C1) and reuse `ReferenceViolation`/`InvariantViolation` rather than invent delivery variants |
 
@@ -625,6 +642,10 @@ items is either moved (below) or removed:
 | --- | --- |
 | Change | With decision 4, `Codec` becomes opaque, with `custom(format:, encode:, decode:)` as the explicit escape hatch and `map(codec, format:, into:, from:)` for the common case (ledger `wire.gleam:61`, pilot `casedesk.gleam:118`). `pack`, `unpack` and `verified` leave the public module |
 | Interacts with | P8's `list`, `option` and variant builder are what make an opaque `Codec` practical. Land decision 4 with P8 or after it, not before |
+
+As built: `codec` also gains `format`, `encode` (the verified encoding) and
+`decode` (canonical), because callers decode recorded answer and refusal
+text (decision 4).
 
 ### `folio/columns`
 
@@ -636,7 +657,7 @@ Keep as is: `Fields`, `text`, `integer`, `boolean`, `enum`, `pair` and
 
 | Keep | `Fault` |
 | --- | --- |
-| Change (decision 8) | Remove `Conflict` from the public type (the engine keeps its own retry signal). Split `Storage(String)` into `Storage(sqlstate: String)` and `Internal(reason: String)` for the labelled cases (D7, F4). Rename `MissingGuard(table)` to `MissingRow(table)` (C6, F5) |
+| Change (decision 8) | Remove `Conflict` from the public type (the engine keeps its own retry signal). Split `Storage(String)` into `Storage(sqlstate: String)` and `Internal(reason: String)` for the labelled cases (D7, F4). Rename `MissingGuard(table)` to `MissingRow(table)` (C6, F5). Built as proposed; see decision 8 for how the retry signal is carried |
 
 ### `folio/simulation`
 
@@ -691,7 +712,7 @@ use the `folio` module), README's "Four concepts" and "A first example", RELEASE
 the 9 test modules that import `folio`, including the upgrade baseline in
 `test/previous.gleam` and `test/upgrade.gleam`.
 
-## 4. Open decisions for the library owner
+## 4. Decisions for the library owner (all accepted)
 
 Each decision names the options, what each costs, and a recommendation.
 
@@ -715,6 +736,34 @@ it. Users can reach everything through either.
 **Recommendation: (a).** It is the only option that removes the
 duplicates, and the move is mechanical.
 
+**Status: done, (a).** `src/folio.gleam` is now
+`folio/internal/engine`, and the table, read and write internals of the
+old `data` module are `folio/internal/rows`. No public module keeps an
+`@internal` function: the handles that cross modules are engine or rows
+types exposed by alias, and the types callers construct or match are
+defined where they are used (`Decision` in `workflow`; `Outcome`,
+`Recorded`, `Ticket`, `Audit`, `Replay`, `Memory`, `Postgres` in
+`runtime`; `Problem`, `Root`, `Rootless` in `context`). The engine never
+imports a public module. Differences from the proposal:
+
+- P3's recorded outcome is one type, `runtime.Recorded(workflow,
+  outcome)`, returned by `deliver`, held by `Audit.recorded` and carried by
+  `simulation`'s `Answer`, `Tentative` and `Delivered`. `Audit` embeds it
+  rather than repeating its fields, so the four share one value.
+- Removing the module removed the items that lived only there in the same
+  commit: the old construction API, `rule` and `evaluate` (decision 6),
+  `pump` (decision 7) and native projections (decision 5). With them went
+  `decision_test` and the pump test.
+- The upgrade fixture can no longer compile on both engines. The baseline's
+  own declaration moved to `scripts/previous.gleam`, which `scripts/check`
+  copies into the pinned commit's tree, and `scripts/previous_seed.gleam`
+  keeps the baseline's API. `test/previous.gleam` declares the same
+  contract with the 1.0 API, and the qualification opens the seeded data
+  with it.
+- Lambda parameters passed to `storage.rows` or `storage.value` sometimes
+  need a type annotation, which the old `machine(endpoint, …)` form
+  inferred.
+
 ### Decision 2. Does declaring a table or address register it?
 
 Today `storage.table(builder, …)` and `workflow.at(builder, …)` return
@@ -736,6 +785,24 @@ the item (D1).
 register" case into a build `Problem`. That is the simplest surface that
 blocks the invalid state.
 
+**Status: done, (a).** `storage.table`, `records`, `children`, `groups` and
+`references`, and `workflow.at`, `under`, `apart` and `outlet`, return
+`#(builder, x)`. An outlet registers its forwarding turn with it.
+`context.storage`, `context.outlet`, `storage.define`, `storage.grouped`
+and the second `Definition` are gone, and `WrongSpace` is
+`ForeignDeclaration`. `build` adds `Undefined(name)` for an address with
+no workflow, and `Duplicate` covers two addresses with one name. Ledger
+finding 10 is fixed. Differences from the proposal:
+
+- `ForeignDeclaration` covers a workflow over an address declared on any
+  other builder: another context, or a builder value this one was not
+  derived from, such as one that was dropped.
+- A table declared on a dropped builder and only read is not visible to
+  `build`; it still fails at run time with `Mismatch`. Guarded or used as a
+  parent, it is caught as `UndeclaredGuard` or `InvalidParent`.
+- Ignoring the builder a declaration returns does not compile; this is a
+  new case in `scripts/rejections`.
+
 ### Decision 3. Should a table's kind be in its type?
 
 `data.within` returns a group slice with the same type as a whole table,
@@ -749,6 +816,17 @@ Misuse is caught at build as `InvalidParent`.
 
 **Recommendation: (a).** It is also the natural receiver type for P8's
 writable group cells.
+
+**Status: done, (a).** `Table(kind, k, v)` with `Whole(Keyed)`,
+`Whole(Record)` and `Slice`. `children` takes a `Table(Whole(Record),
+String, p)` parent, `references` a `Table(Whole(Keyed), v, t)`, `by_key` a
+`Table(Whole(any), k, v)`, `data.within` returns a `Slice` and
+`data.cells` takes one. `build` keeps `InvalidParent` only for a parent
+declared on another builder. Six rejection cases replace the build-time
+checks, and ledger finding 11's grandchild probe became one of them.
+Differences from the proposal: the kinds, `Table`, `Groups` and `Guard`
+live in `storage`, and `data` reads a table of any kind, so `data` has no
+`Table` alias of its own.
 
 ### Decision 4. Should `Codec` be opaque?
 
@@ -764,6 +842,18 @@ hand today because there are no combinators (A11).
 
 **Recommendation: (a), landed with P8 or after it.** Without P8's
 combinators, opacity only moves the hand-written codecs into `custom`.
+
+**Status: done, (a), after P8.** The representation is in
+`folio/internal/coding`; `codec.Codec` is an alias without a constructor or
+fields. `custom(format:, encode:, decode:)` uses its format verbatim, and
+`map(codec, format:, into:, from:)` writes a type as its base codec does,
+under its own format. `codec.enum` and `columns.enum` share one tag table,
+and the columns internals moved to `folio/internal/fields`. Every format
+string is unchanged. Differences from the proposal: `codec` gains public
+`format`, `encode` (verified: it must decode back to the same value) and
+`decode` (canonical), because callers decode recorded answer and refusal
+text with an address's codecs. Two rejection cases cover a codec built
+directly and an unchecked encoder read from one.
 
 ### Decision 5. Do native in-memory projections stay?
 
@@ -781,6 +871,11 @@ and `test/mapping_test.gleam`.
 **Recommendation: (a).** A second memory model is a second semantics to
 keep equal to the first.
 
+**Status: done, (a).** `storage.document(table, key:, initial:, project:,
+save:)` takes plain functions. The native timer test keeps its draft as a
+document. Difference: `billing` loses its native-versus-documents
+comparison and now compares documents with row mappings only.
+
 ### Decision 6. Is there a public way to evaluate a rule without a store?
 
 `folio.rule` and `evaluate` return `Evaluation`, whose `Applied` can hold
@@ -794,6 +889,9 @@ impossible outcomes (D6). They are used by tests only.
 **Recommendation: (a).** The memory store already gives the full-turn
 test.
 
+**Status: done, (a).** `rule`, `evaluate` and `Evaluation` are gone with
+the `folio` module, and so is `decision_test`.
+
 ### Decision 7. Does a manual delivery loop (`pump`) stay?
 
 `folio.pump` delivers a page with a cursor and per-item results. It
@@ -805,6 +903,10 @@ overlaps `ready` + `deliver`, the supervised worker and `simulation`.
 
 **Recommendation: (a).** Revisit if a consumer needs to drive delivery
 outside the worker.
+
+**Status: done, (a).** `pump`, `Page` and `Delivery` are gone. The pump
+test is removed, and `examples/src/faults.gleam` drives its poisoned item
+with `ready` and `deliver`, asserting the same faults.
 
 ### Decision 8. How much of `Fault` is a public contract?
 
@@ -823,6 +925,21 @@ matches.
 (`ReusedId`, `ReadLimit`, `Uncertain`), so a transparent type earns its
 keep. Document that new variants may be added only in a major version.
 
+**Status: done, (a).** DESIGN.md states that the variants are frozen at
+1.0. How it was built:
+
+- The engine's retry signal is an `Internal("conflict")` value that never
+  leaves the library: the retry loop runs the attempt again and returns
+  `Busy` once five attempts are spent, the admission manager
+  (`folio_admission.erl`) matches it to narrow a lane, and the worker
+  postpones one that would escape, as it did `Conflict`.
+- The engine's own labels (query parameters, prelude, unexpected
+  constraint, backlog, delivery lane, poller) moved from `Storage` to
+  `Internal`; SQLSTATEs stay in `Storage`.
+- Quarantine reasons are unchanged so that recorded reasons keep their
+  meaning: a non-transient `Storage` or `Internal` fault is still
+  `storage <text>`, and `MissingRow` is still `guard`.
+
 ### Decision 9. How are constraint outcomes named?
 
 A broken reference is `ReferenceViolation(table)`, an invariant breach is
@@ -839,6 +956,12 @@ need the same variants for deliveries.
 names a table, an invariant names a rule. Two flat variants are easier to
 match.
 
+**Status: done, (a), with another name.** `Replay.ConstraintDecision`
+became `ReferenceViolated(table)`, not `ReferenceViolation`: `runtime`
+already defines `Outcome.ReferenceViolation`, and one Gleam module cannot
+hold two constructors with one name. Deliveries reuse
+`ReferenceViolation` and `InvariantViolation` through `Outcome`.
+
 ### Decision 10. Is `folio/data` one of the front-door modules?
 
 The README names four modules. Every workflow with storage needs `data` to
@@ -852,10 +975,18 @@ read and write.
 **Recommendation: (a).** Declarations and reads are used at different
 times (build versus every turn), and the split keeps each module small.
 
+**Status: done, (a).** `data` is a front-door module separate from
+`storage`, and README names five modules. `mapping` folded into `storage`
+as `storage.Mapping`, `storage.rows` and `storage.document`, beside
+`storage.value`; `storage.read` is gone in favour of `data.reader`.
+
 ### Not raised as decisions
 
-These are recommendations only: renaming to one word, `workflow`, for the
-workflow name (C1); labels (C10); argument order (C11, C12); `runtime.stop`
-taking a `Runner` (C14). One thing is deliberately kept: `submit` returns
+These were recommendations only, and all are built: one word, `workflow`,
+for the workflow name (C1), including the ticket accessors `due`,
+`workflow` and `id`; labels on `at`, `under`, `apart`, `records` and
+`children` (C10); `arm(to, command, slot:, due:)` and the `Decision`
+parameter order (C11, C12); `runtime.stop(runner)` (C14); and the
+simulation renames (`Scheduled`, `Redeliver`, no `State`). One thing is deliberately kept: `submit` returns
 the store on PostgreSQL too (ledger finding 12), because one contract for
 both backends is the point of the memory store.

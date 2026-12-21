@@ -49,12 +49,13 @@ Status after review in production (2026-12-21):
 
 | Finding | Status |
 | --- | --- |
-| 2 | Fixed: `storage.children` and `storage.grouped`; the ledger no longer reaches `context.scope`. |
+| 2 | Fixed: `storage.children` declares and registers a child group; the ledger no longer reaches `context.scope`, and the 1.0 surface has no public `@internal` function. |
 | 5 | Fixed: `codec.variants` declares each case once (`codec.variant`, `codec.constant`); the encoder is one exhaustive `case` and the decoder is derived, so a missing or wrong decode branch can no longer compile. `src/ledger/wire.gleam` went from 298 to 257 lines and lost `via` and the hand-written step and stage name functions; formats are now structural (`variants.[...]`) instead of named (`ledger.credit.v1`). Remains: a case left out of the list is refused at write time (`Invalid`), not at build, and there is no build-time self-test on sample values; the single shared `Refusal` type is still the consumer's choice. |
-| 11 | Fixed: `folio.build` reports `InvalidParent(<table>)`. Grandchild tables remain unsupported. |
+| 11 | Fixed: a group passed as a `children` parent no longer compiles, because `data.within` returns a `Slice` table and `children` takes a whole records table (rejection 'a slice as a children parent' in `scripts/rejections`); the probe is gone. Grandchild tables remain unsupported. |
 | 1 | Fixed: `context.invariant` declares `credit_limit` once, guarded by `storage.by_key(accounts)` and `storage.by_group(invoices)`. A deliberately forgetful `reopen` workflow is refused with `InvariantViolation("credit_limit")` serially and under concurrency; without the invariant it breaks the limit. |
-| 8 | Fixed: `runtime.deliver` returns `Delivered(destination, outcome)` and `runtime.audit_delivery(store, work_id)` finds the turn. |
-| 3, 4, 6, 7, 9, 10, 12 | Open; design work tracked in the production work log. |
+| 8 | Fixed: `runtime.deliver` returns `runtime.Recorded(workflow, outcome)` and `runtime.audit_delivery(store, id)` finds the turn. |
+| 10 | Fixed: declaring an address registers it, so `context.build` refuses an address with no workflow (`Undefined("target")`); the probe asserts that now. |
+| 3, 4, 6, 7, 9, 12 | Open; design work tracked in the production work log. |
 
 ### 1. Unsafe: the cross-row invariant lives in each writer's loader, not in the context
 
@@ -134,8 +135,8 @@ workflow.disarm_at(address: Address(c, a, r), command: c, slot: String) -> Effec
 ### 4. Unsafe: one load and one facts type per endpoint, whatever the variant
 
 Tried: Issue needs the account and every invoice; Cancel needs one invoice.
-`mapping.rows` has one `bundle`, one `facts` type for the whole command type,
-so the facts became `Exposure = Unread | Known(..)`
+`storage.rows` (then `mapping.rows`) has one `bundle`, one `facts` type
+for the whole command type, so the facts became `Exposure = Unread | Known(..)`
 (`src/ledger.gleam:58`) and `decide` carries a branch that cannot happen:
 `Issue(..), None, Unread -> panic as "issue without exposure"`
 (`src/ledger.gleam:355`). Reading the group for Cancel too would avoid the
@@ -195,10 +196,11 @@ data.sum(table, column: String) -> data.Read(Int)                  // observed p
 Every change type repeats ids already in the command, because `react(next,
 change, now)` cannot see the command: `Issued(account, invoice, value)`,
 `Escalation(account, invoice, value)` (`src/ledger.gleam:65`, `:78`). With
-`mapping.rows`, state is rebuilt from rows each turn, so all four `evolve`
-functions are `fn(_, change) { Some(change.value) }` and every `save`
-writes from the change, not the evolved state (`src/ledger.gleam:199`,
-`:203`). `evolve` only exists to feed `react`.
+`storage.rows` (then `mapping.rows`), state is rebuilt from rows each
+turn, so all four `evolve` functions are
+`fn(_, change) { Some(change.value) }` and every `save` writes from the
+change, not the evolved state (`src/ledger.gleam:199`, `:203`). `evolve` only exists to
+feed `react`.
 
 Proposal: `react(next, change, command, now)`, and a rows-specific
 `workflow.define` whose `save` takes the change and drops `evolve` when the
@@ -218,17 +220,18 @@ with `Delivered(target, outcome: String)`, and `audit_delivery(store,
 ticket)`.
 
 **Status: fixed** (P3). `runtime.deliver` returns the store with
-`folio.Delivered(destination, outcome)`, where `outcome` is a
-`folio.Outcome(String, String)` holding the answer or refusal as encoded
+`runtime.Recorded(workflow, outcome)`, where `outcome` is a
+`runtime.Outcome(String, String)` holding the answer or refusal as encoded
 text; a redelivery returns the outcome recorded first.
-`runtime.audit_delivery(store, work_id)` finds the turn, with its outcome,
+`runtime.audit_delivery(store, id)` finds the turn, with its outcome,
 and the worker's `Processed` event and the simulator's `Delivered` frame
 carry the outcome too. The scenario now asserts each deadline's own
 outcome (`Refused(Settled)`, `Accepted(Reminded)`, `Accepted(Overdue)`,
 `src/ledger/scenario.gleam`) instead of reading the invoice's stage back,
 and the probe shows the refusal and the audit. Remaining friction: the
 outcome is text, so the scenario decodes it with the collection address's
-codecs in a helper (`collected`).
+codecs in a helper (`collected`), now with `codec.decode`, which also
+requires the canonical spelling.
 
 ### 9. Unsafe: deadline targets are public addresses
 
@@ -249,6 +252,12 @@ values, the builder could record them when a workflow references them.
 Proposal: `workflow.define(..., targets: [workflow.target(collection)])` or
 an `Address` that can only be created by registering it.
 
+**Status: fixed** (decision 2 of [SURFACE.md](../../SURFACE.md)).
+`workflow.at`, `under` and `apart` return the builder with the address
+registered, and `context.build` refuses a registered address with no
+workflow: `Error(Undefined("target"))`. The probe asserts that refusal. An
+address of another definition still fails per turn with `Mismatch`.
+
 ### 11. Library bug: a grandchild table fails with the wrong error (*probe*)
 
 `data.children(space, "payments", "invoice_id", data.within(invoices,
@@ -263,10 +272,17 @@ enforced only by the payment rule. Proposal: keep the table name and
 reason (`Problem: InvalidParent(table)`), and type `children`'s parent as a
 records table that is not itself grouped.
 
+**Status: fixed** (decision 3 of [SURFACE.md](../../SURFACE.md)). A table's
+type carries its kind: `data.within` returns a `Slice`, and
+`storage.children` takes a `Table(Whole(Record), String, p)` parent, so the
+call above no longer compiles. `scripts/rejections` keeps it as 'a slice as
+a children parent', and the probe was removed. Payments still cannot
+reference invoices.
+
 ### 12. Minor
 
 - *Repetitive.* Every outcome is wrapped with the store:
-  `Ok(#(store, folio.Accepted(..)))`. On PostgreSQL the store never changes,
+  `Ok(#(store, runtime.Accepted(..)))`. On PostgreSQL the store never changes,
   so a check that compares outcomes needs a helper
   (`outcome`, `src/ledger_postgres.gleam:88`).
 - *Repetitive.* `storage.value(...)` cannot be bound once and reused by two
@@ -277,29 +293,21 @@ records table that is not itself grouped.
   consumer cannot see attempts per turn; I needed the server log to prove
   contention happened. A per-turn attempt count in an event would help.
 
-## Imports outside the four modules
+## Imports
 
-| Import | Why |
-| --- | --- |
-| `folio` | `Decision` constructors (`Accept`, `Refuse`), `Outcome` (`Accepted`, `Refused`), `Problem`, `Memory`/`Postgres` phantom types, `space` (finding 2), `audit`, `replay`, `replay_delivery`, `work_id` |
-| `folio/codec` | every command, answer and refusal codec; `codec.text` root key |
-| `folio/columns` | named, typed fields for all three tables |
-| `folio/data` | `Read`, `Cell`, `get`, `all`, `at_most`, `within`, `put`, `children`, `grouped`, `value` |
-| `folio/mapping` | `mapping.rows` for every multi-row workflow (only single-value is in `storage`) |
-| `folio/error` | matching `Busy`, `Uncertain`, `ReusedId`, `Invalid`, `ReadLimit`, `Mismatch` |
-| `folio/simulation` | replayable schedules |
-| `context.scope` (`@internal`) | the only way to reach the space for `data.children` |
-
-No workflow of this ledger can be written with the four modules alone: the
-decision constructors are in `folio`, and any workflow reading more than one
-row needs `mapping` and `data`.
+At the time of the report the ledger needed the `folio` module (decision
+constructors, outcomes, `Problem`, `space`, `audit`, `replay`), `folio/data`
+for child declarations, `folio/mapping` for multi-row workflows, and the
+`@internal` `context.scope`. On the 1.0 surface it imports only `context`,
+`workflow`, `storage`, `data` and `runtime`, with `codec`, `columns`,
+`error` and `simulation`.
 
 ## Invariants not enforced by the library
 
 - Credit limit: enforced, but only because every raising workflow reads the
   group (finding 1).
 - A payment references an existing invoice of its account: domain code only
-  (finding 11).
+  (finding 11; grandchild tables are unsupported).
 - Collection stops when an invoice is settled: by refusal at fire time, not
   by cancelling the deadline (finding 3).
 - Collection steps happen only after due time: domain check, because the

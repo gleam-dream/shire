@@ -16,10 +16,10 @@ caches.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
-| Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 14 tests: decisions, duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, native timers, named-schema rules, column bounds, enum codecs and columns, seeded simulation replay. |
-| Compiler rejections | `scripts/rejections` | 15 invalid client programs fail to compile with the expected diagnostic. |
+| Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 17 tests: duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, the memory clock, document timers, named-schema rules, an address with no workflow and foreign or duplicate addresses, column bounds, enum codecs and columns, seeded simulation replay. |
+| Compiler rejections | `scripts/rejections` | 22 invalid client programs fail to compile with the expected diagnostic, among them a declaration whose builder is dropped, a group or the wrong kind of table as a parent or guard, and a codec built directly. |
 | Reopen and additive change | `test/postgres_check.gleam` | A receipt survives reopening; an added table keeps data; the original definition still opens; a table redeclared with another key codec is refused. |
-| Representations | `examples/src/billing.gleam` | Native, relational and document mappings give the same outcomes over 200 seeded schedules. |
+| Representations | `examples/src/billing.gleam` | Relational and document mappings give the same outcomes over 200 seeded schedules. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored roster schedules keep someone on duty and replay to identical traces. |
 | Two VMs | `examples/src/worker.gleam`, `stress.gleam` | Two VMs submit 96 credits with 72 distinct IDs to one account; a third reader verifies 72 and an old receipt. |
 | Load shapes | `examples/src/stress.gleam` | Hot-key, spread and transfer floods end with exact balances and receipt counts. Latencies are printed, not asserted. |
@@ -37,7 +37,7 @@ caches.
 | Delivery worker | `examples/src/automatic.gleam`, `runtime_checks.gleam` | A killed worker restarts; a corrupt item is quarantined with reason `corrupt`, repaired, resumed and delivered; two workers drain one schema; invalid `poll_ms` is refused; a raising observer neither stops nor restarts the worker; a poisoned item is quarantined while hundreds of new items keep arriving and all others drain. |
 | Backup and restore | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A pending version-one deadline restored into another database is delivered by a release with an upgraded codec; old receipts replay; after `prune_traces`, replay is `TraceExpired` and the old ID still deduplicates. |
 | Pilot | `pilot/`, pilot section of `scripts/check` | `smoke` in memory and on PostgreSQL; the packaged release migrates as owner and serves, submits and inspects as a role with the grants in [OPERATIONS.md](OPERATIONS.md#database-roles); SIGTERM stops it cleanly. |
-| Ledger consumer | `consumers/ledger/run.sh` | Memory scenario, a fixed schedule with lost replies, 300 explored schedules; six probes reproduce the API findings; on PostgreSQL, 48 concurrent issues against one limit give 10 acceptances and 38 typed refusals, a mixed race keeps the open total within the limit, and duplicate IDs behave as specified. The server log shows the serialization failures that arbitrated the races (27 in the last run). |
+| Ledger consumer | `consumers/ledger/run.sh` | Memory scenario, a fixed schedule with lost replies, 300 explored schedules; five probes reproduce the API findings, one of them asserting its fix; on PostgreSQL, 48 concurrent issues against one limit give 10 acceptances and 38 typed refusals, a mixed race keeps the open total within the limit, and duplicate IDs behave as specified. The server log shows the serialization failures that arbitrated the races (27 in the last run). |
 
 `scripts/qualify` runs the same gate with two additions:
 

@@ -74,15 +74,15 @@ filtered column.
 
 ## P3. Deliveries return their outcome
 
-**Status: implemented.** `runtime.deliver` and `folio.deliver` return
-`Ok(#(store, folio.Delivered(destination, outcome)))` with `outcome` a
-`folio.Outcome(String, String)` of the recorded answer or refusal text; a
-redelivery returns the outcome recorded first. `runtime.audit_delivery`
-and `folio.audit_delivery(store, id)` take the work ID rather than a
-ticket, because a ticket is tied to one open store and the ID is what
-worker events, quarantine listings and logs carry. `Audit` gains
-`outcome`, and the worker's `Processed` event, `folio.Handled` and the
-simulator's `Delivered` carry it too. See DESIGN.md, "Delivery".
+**Status: implemented.** `runtime.deliver` returns
+`Ok(#(store, runtime.Recorded(workflow, outcome)))` with `outcome` a
+`runtime.Outcome(String, String)` of the recorded answer or refusal text; a
+redelivery returns the outcome recorded first. `runtime.audit_delivery(store,
+id)` takes the work ID rather than a ticket, because a ticket is tied to
+one open store and the ID is what worker events, quarantine listings and
+logs carry. `Audit` holds the same `Recorded` value, and the worker's
+`Processed` event and the simulator's `Answer`, `Tentative` and `Delivered`
+carry it too. See DESIGN.md, "Delivery".
 
 `runtime.deliver` returns `Ok(store)` whether the target accepted or refused,
 and `audit` cannot find a delivery. Return the outcome as recorded text with
@@ -98,7 +98,10 @@ command, slot)`, owner computed from the target's key, validated at build.
 
 - `react` receives the command (ids no longer copied into every change type).
 - Delivery-only addresses that `submit` refuses.
-- Effect targets checked at build rather than faulting every turn.
+- Effect targets checked at build rather than faulting every turn. Done
+  for this context's addresses: declaring one registers it, and
+  `context.build` refuses one with no workflow (`Undefined`). An address of
+  another definition still faults per turn.
 - Per-variant loads within one endpoint.
 - Attempt counts in runtime events.
 
@@ -106,10 +109,9 @@ command, slot)`, owner computed from the target's key, validated at build.
 
 **Status: implemented, second option.** The PostgreSQL store stamps each
 turn with the database clock (Unix milliseconds), read in the transaction
-prelude with the engine fence; submit, ready, deliver and pump take no
-time, and taking work before its due time is `TooEarly` inside the turn.
+prelude with the engine fence; submit, ready and deliver take no time, and taking work before its due time is `TooEarly` inside the turn.
 A memory store keeps an explicit clock that starts at 0 and moves only
-forward with `runtime.at` (`folio.set_time`); an earlier time is
+forward with `runtime.at`; an earlier time is
 `Invalid("time")`. `runtime.now` reads either store's clock, outlet
 receivers get the database time, and the simulator sets the memory clock
 per frame. No engine change. See DESIGN.md, "Time", and OPERATIONS.md,

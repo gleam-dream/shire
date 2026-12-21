@@ -1,10 +1,9 @@
 # Folio design and safety boundary
 
 This document states what Folio guarantees, where the guarantees stop, and
-why. The code is the authority; file paths point to it. "Workflow" is the
-current name of what the older `folio` module calls a machine or member.
+why. The code is the authority; file paths point to it.
 
-## What a machine owns
+## What a workflow owns
 
 A context owns its tables and its workflows. On PostgreSQL a context is one
 schema, and the library owns every transaction in it. A workflow owns the
@@ -23,7 +22,7 @@ instance; it can `data.protect` a root fact. There is no implicit lock
 hierarchy and no tenant access control.
 
 Keep table handles private to the context module and export typed reads,
-such as `storage.read(table)` or a function that loads two transfer legs. A
+such as `data.reader(table)` or a function that loads two transfer legs. A
 module that receives only a reader sees plain values. A module that receives
 a table can load, and through the cell propose a write to, any row of it.
 
@@ -125,25 +124,28 @@ the rows in its own load; the invariant catches the workflow that forgot.
 
 | Boundary | Examples | Consequence |
 | --- | --- | --- |
-| Gleam compiler | Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 14 cases. |
-| Definition build (`context.build`) | `InvalidName`, `Duplicate`, `WrongSpace` (a table or workflow of another context), `InvalidParent` (a child table whose parent is not a declared, ungrouped records table of the context, or a keyed reference whose parent is not a declared single-key table), `Empty`. | No definition. |
-| Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(code)`. | The whole migration rolls back, DDL included. |
+| Gleam compiler | Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. A declaration whose returned builder is dropped. A group, or the wrong kind of table, as a parent or an invariant guard. A codec built other than through `folio/codec`. | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 22 cases. |
+| Definition build (`context.build`) | `InvalidName`, `Duplicate`, `ForeignDeclaration` (a workflow whose address was declared on another builder: another context, or a builder value this one was not derived from), `Undefined` (an address declared with no workflow), `InvalidParent` (a parent table declared on another builder), `Empty`, and the invariant checks `Unguarded`, `UndeclaredGuard` and `GuardFormat`. | No definition. |
+| Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(sqlstate)`. | The whole migration rolls back, DDL included. |
 | Open (`runtime.open`) | Schema missing, a declared resource not recorded or recorded with another shape, an unknown engine resource, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
 | Every transaction of a handle | A newer engine installed, or the schema or `folio_versions` dropped: `SchemaChanged`. | Nothing recorded; the ID stays unused. |
 | Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; a due time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
-| Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingGuard`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
+| Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingRow`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
 | Decision | The rule returns `Refuse(reason)`. | `Refused(reason)` is durable. |
 | Constraint check | A generated foreign key fails. | `ReferenceViolation(table)` is durable; domain edits and effects are discarded; incoming work is consumed. |
 | Invariant check | A context invariant fails on the turn's post-write state. | `InvariantViolation(name)` is durable; domain edits and effects are discarded; incoming work is consumed. |
-| Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | Up to five attempts, then `Busy`. |
+| Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | The engine retries the attempt, up to five attempts, then returns `Busy`. The retry signal never reaches a caller. |
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
-| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Delivered(destination, outcome)))`, its refusals durable as for `submit`. |
+| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
 | Replay | The trace was pruned: `TraceExpired`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
 for a missing privilege or `Storage("57014")` when a statement exceeds the
-five-second statement timeout. A panic in application code during `submit`
+five-second statement timeout. `Internal(reason)` is a failure of the
+engine's own, such as a statement it built with parameters PostgreSQL
+refused or a row it wrote that it cannot read back; its reason is
+diagnostic text, not a contract. A panic in application code during `submit`
 is not converted to a fault; it reaches the caller and nothing commits.
 
 What a caller should do with each result of `submit`:
@@ -160,13 +162,16 @@ What a caller should do with each result of `submit`:
 | Any other `Error` | Keep the request unacknowledged and repair the named resource or data. |
 
 `deliver` returns the same outcomes as encoded text, inside
-`Ok(#(store, Delivered(destination, outcome)))`. A refusal, a reference
+`Ok(#(store, Recorded(workflow, outcome)))`; `codec.decode` with the
+address's codecs recovers the typed value. A refusal, a reference
 violation and an invariant violation consume the item: it is not
 retried. Of its faults, `TooEarly` and `Obsolete` need no action; the
 worker's handling of the others is in [Delivery](#delivery).
 
-The type is [`folio/error.Fault`](src/folio/error.gleam). `Conflict` is
-internal to an attempt; callers see `Busy` instead.
+The type is [`folio/error.Fault`](src/folio/error.gleam). The variants are
+frozen at 1.0: a new one is a major-version change. Contention inside an
+attempt is an engine signal, not a variant; callers see `Busy` once the
+retries are spent.
 
 Identity across deployments is by name. Within one process, a context, table
 or address is also a runtime reference: two separately built definitions
@@ -196,8 +201,8 @@ validation and receipt code over a dictionary, without steps 1 and 2.
    exact pending item in the same transaction; if it is gone, replaced or
    quarantined, the delivery is `Obsolete`.
 5. Run the loader's reads and record each observation. Project them into
-   plain state and facts. Run `decide`, then `evolve` and `react`, through
-   the same function `folio.evaluate` exposes.
+   plain state and facts. Run `decide`, then `evolve` and `react`. They are
+   plain functions, so a unit test calls them directly.
 6. Check each proposed write against this attempt, encode it, and validate
    effect targets, slots and due times. Sort distinct edits by table, group
    and key, so concurrent turns lock rows in the same order.
@@ -231,7 +236,7 @@ A booking that reads an open door can serialize before a concurrent closure
 even if the closure commits first. For a rule that requires an existing row
 to stay unchanged by others until commit, `data.protect` reads it
 [FOR SHARE](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS).
-An absent row yields `MissingGuard`. To pin a range physically, introduce a
+An absent row yields `MissingRow`. To pin a range physically, introduce a
 guard row that every competing writer updates. Ordinary serializable absence
 checks need no such row.
 
@@ -267,7 +272,7 @@ Folio creates and checks every table in the context's schema
 
 | Table | Contents |
 | --- | --- |
-| Keyed table (`storage.table`, `data.table`, `data.groups`, `data.references`) | `bucket`, `item`, `value`, all text; primary key `(bucket, item)`. A standalone table uses an empty bucket. |
+| Keyed table (`storage.table`, `storage.groups`, `storage.references`) | `bucket`, `item`, `value`, all text; primary key `(bucket, item)`. A standalone table uses an empty bucket. |
 | Records table (`storage.records`) | The named key column and one typed column per field: `text`, `bigint` or `boolean`. |
 | Child table (`storage.children`) | The group column, the key column and the fields; primary key `(group, key)`; the group column references the parent's key. |
 | `folio_versions` | The append-only history of recorded resources and their shapes. |
@@ -394,8 +399,9 @@ time and ID.
 
 A delivery's turn is recorded like a submission's, under the work item ID,
 and a refusal is as durable there as anywhere. `runtime.deliver` returns
-the store with `folio.Delivered(destination, outcome)`. The outcome is a
-`folio.Outcome(String, String)`: a ticket does not carry the destination's
+the store with `runtime.Recorded(workflow, outcome)`, the type `audit`,
+`audit_delivery` and the simulator also use. The outcome is a
+`runtime.Outcome(String, String)`: a ticket does not carry the destination's
 answer and refusal types, so they are its encoded text (`Accepted(text)`,
 `Owed`, `Refused(text)`, `ReferenceViolation(table)`,
 `InvariantViolation(name)`; an outlet item is `Accepted("")`). A redelivery
@@ -403,8 +409,8 @@ returns the outcome recorded first. `runtime.audit_delivery(store, id)`
 finds the turn by the work item ID, which outlives the ticket and its store
 handle and appears in worker events and quarantine listings; `audit` finds
 only submissions. Both audits carry the recorded outcome. The worker's
-`Processed` event, `folio.pump` and the simulator's `Delivered` frame carry
-the outcome too.
+`Processed` event and the simulator's `Delivered` frame carry the outcome
+too.
 
 The delivery worker ([`runtime.gleam`](src/folio/runtime.gleam),
 [`folio_poller.erl`](src/folio_poller.erl)) selects items with database
@@ -421,16 +427,16 @@ lost race is `Obsolete` and skipped. Faults are handled by kind:
 | Fault | Worker behaviour |
 | --- | --- |
 | `Busy`, `Uncertain`, or `Storage` of class 08, 53, 57P, 40 or `55P03` | Postponed by a quarter of its lateness, between 100 ms and 10 s; not counted. |
-| Any other `Storage(code)`, such as a missing privilege or a statement timeout | Counted with reason `storage <code>`. |
+| Any other `Storage(sqlstate)`, such as a missing privilege or a statement timeout, or `Internal(reason)` | Counted with reason `storage <sqlstate>` or `storage <reason>`. |
 | `Obsolete` | Skipped. |
 | `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
-| Anything else | Counted. The item becomes available again after 100 ms, then 200 ms; the third counted failure pauses it with a reason: `corrupt`, `callback`, `guard`, `contract` or `invalid`. |
+| Anything else | Counted. The item becomes available again after 100 ms, then 200 ms; the third counted failure pauses it with a reason: `corrupt`, `callback`, `guard` (a `MissingRow`), `contract` or `invalid`. |
 
 A paused item is quarantined. It stays in `folio_pending` until
 `runtime.resume(store, id)` clears it, which resets its failures.
 
 An outlet declares a typed destination outside the context
-(`workflow.outlet`, registered with `context.outlet`).
+(`workflow.outlet`, which registers it and the turn that forwards to it).
 `runtime.connect(store, outlet, sink)` binds a receiver on a PostgreSQL
 handle; `runtime.start` and `runtime.supervised` refuse to start until every
 outlet is connected. Delivering an outlet item:
@@ -458,7 +464,7 @@ integer.
   statement together with the engine fence, so it costs no extra round
   trip. That time is the decision's `now`, the receipt's time, the base
   for every `send` and for due times a rule computes from `now`, and the
-  bound for which work is due: `ready`, `pump` and the worker select items
+  bound for which work is due: `ready` and the worker select items
   due by it, and taking an item that is not yet due is `TooEarly` inside
   the turn's own transaction. Turns on one instance serialize on the
   instance row, and a turn that waits behind another retries with a fresh
@@ -491,13 +497,18 @@ each turn:
   I/O in a callback; it reruns callbacks on retry and replay.
 - **Linear use of cells.** A cell could outlive its attempt. Each write is
   checked against the attempt that read it (`StaleWrite`, `DuplicateWrite`).
-- **Codec totality.** A codec is a pair of functions. Every encoded value is
-  decoded and compared before use (`Invalid`), and every stored value must
-  re-encode to the same text (`Corrupt`).
-- **Membership.** Tables and addresses are values that any code can hold. A
-  table or workflow of another context is refused at build (`WrongSpace`);
-  an undeclared table or address at use (`Mismatch`). An effect whose target
-  is not registered builds and fails on every turn that produces it.
+- **Codec totality.** A codec is opaque, but `codec.custom` still takes a
+  pair of functions. Every encoded value is decoded and compared before use
+  (`Invalid`), and every stored value must re-encode to the same text
+  (`Corrupt`).
+- **Membership.** Declaring a table or address registers it on the builder
+  the declaration returns, and `build` refuses an address with no workflow
+  (`Undefined`) and a workflow over another builder's address
+  (`ForeignDeclaration`). Tables and addresses are still values that any
+  code can hold: a table or address of another definition, including one
+  declared on a builder value that was then dropped and only read, fails at
+  use (`Mismatch`). An effect whose target is another definition's address
+  builds and fails on every turn that produces it.
 - **Names.** Context, table, column and workflow names are strings checked at
   build: a lowercase letter, then lowercase letters, digits or `_`, at most
   40 bytes, not starting with `pg_` or `folio_`, not `public` or
@@ -507,10 +518,10 @@ each turn:
   `open` check it.
 - **Connected outlets.** Receivers are bound at runtime; start refuses an
   unconnected outlet.
-- **Module boundaries.** Functions marked `@internal` (such as
-  `context.scope` or `folio.migrate`) can be called from other packages; the
-  ledger consumer did so without a compiler warning
-  ([FRICTION.md](consumers/ledger/FRICTION.md), finding 2).
+- **Module boundaries.** The engine lives in `folio/internal/*` modules, and
+  no public module has an `@internal` function. Gleam does not stop another
+  package from importing an internal module; those modules are not part of
+  the contract.
 
 ## Known limitations
 
@@ -533,9 +544,6 @@ each turn:
   once.
 - `folio_journal` and `folio_instances` grow without bound. Only traces can
   be pruned.
-- The four modules cannot declare keyed groups or keyed references, native
-  in-memory projections, or decision constructors; these need `folio` or
-  `folio/data` (see [FRICTION.md](consumers/ledger/FRICTION.md)).
 - Turn time on PostgreSQL is the database server's clock. Callers cannot move
   it, but a server clock step or a failover to a host with another clock
   can; there is no per-instance monotonic check
@@ -544,8 +552,6 @@ each turn:
   throughput; [RESULTS.md](RESULTS.md) has one-machine numbers.
 - Delivery events carry no attempt counts ([PROPOSALS.md](PROPOSALS.md) P5),
   and there is no telemetry integration beyond the observer callback.
-- The older `folio.postgres` installs the schema when it opens. It predates
-  the split between `migrate` and `open`.
 
 ## Choosing this design
 
