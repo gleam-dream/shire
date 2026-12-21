@@ -1,49 +1,23 @@
 # Folio
 
-Folio is a Gleam library for back-office systems on the BEAM and PostgreSQL.
-An application is a set of isolated contexts. Each context owns its tables
-and a set of workflows. Each workflow is a deterministic state machine: a
-pure decision over typed state and facts. One decision is a turn. A turn
-runs in one serializable PostgreSQL transaction that commits its row
-changes, its receipt, the work it queues and its deadlines together, or
-nothing.
+Folio is a Gleam library for back-office workflows on the BEAM and PostgreSQL:
+work that takes days, has deadlines, and must not be done twice or half.
 
-The tables, their migrations and their queries are the application's. A
-workflow reaches them through a port: `load` reads its state and facts,
-`save` writes the state that was decided.
+You write each workflow as a pure decision over typed state. Folio runs it as a
+**turn**: one PostgreSQL transaction that commits the new state, the answer, the
+work it queues and its deadlines together, or nothing. Sending the same request
+twice returns the first answer.
 
-The same rules also run on an immutable in-memory store, for tests and
-deterministic simulation.
+The tables, their migrations and their queries are yours. A workflow reaches
+them through a **port**: `load` reads its state, `save` writes what was decided.
+The same rules also run in memory, for tests and simulation.
 
-Folio is pre-1.0. [RELEASE.md](RELEASE.md) lists what is done and what is
-missing. [DESIGN.md](DESIGN.md) states the guarantees and their limits.
-
-## Four modules
-
-| Module | Concept |
-| --- | --- |
-| [`folio/context`](src/folio/context.gleam) | A named, isolated scope. On PostgreSQL it is one schema. `context.rooted` gives every workflow a common root key; `context.new` has none. `context.revision` names the release of its tables, `context.workflow` registers a workflow, and `context.build` seals the context into a `Definition` or returns a `Problem`. |
-| [`folio/workflow`](src/folio/workflow.gleam) | A typed address: `at` for the context's root, `under` for a part under a root, and `apart` for instances with an identity of their own, independent of the root even in a rooted context. `define` binds an address to its port and its `decide`, `evolve` and `react` callbacks and returns a `Workflow` for `context.workflow`; `decide` returns a `Decision`: `Accept`, `Owe` or `Refuse`. Effects are `send`, `arm` and `disarm` inside the context, and `outlet` with `publish` toward other systems. |
-| [`folio/port`](src/folio/port.gleam) | How one workflow reaches its data: `port.postgres(load:, save:)` or `port.memory(load:, save:)`. `rows`, `optional`, `one` and `wrote` check a query's result; `bigint` and `integer` check a number's range. `recorded` keeps the evidence for replay. |
-| [`folio/runtime`](src/folio/runtime.gleam) | `memory`, its value `data` and its clock `at`, `open`, `checked` (for tests), `submit` (which returns an `Outcome`), `ready`, `deliver` (which returns what the delivery recorded), `audit`, `audit_delivery`, `replay`, `now`; the supervised delivery worker (`start`, `supervised`, `stop`); outlet `connect`; operations (`backlog`, `quarantined`, `resume`, `prune_traces`). |
-
-[`folio/migration`](src/folio/migration.gleam) writes a context's migration
-files. Declaring an address registers it: `at`, `under`, `apart` and `outlet`
-take the context's builder and return it with the address added, beside the
-address. `context.build` refuses an address with no workflow.
-
-[`folio/codec`](src/folio/codec.gleam) gives wire formats, built from its
-combinators or, when they cannot express an encoding, `custom` and `map`.
-[`folio/error`](src/folio/error.gleam) gives the faults, and
-[`folio/simulation`](src/folio/simulation.gleam) schedules memory stores.
-
-Ports replace the tables that `folio/storage`, `folio/data` and
-`folio/columns` declare, with `runtime.migrate`, `runtime.inspect` and
-`context.invariant`. Those are still here, and will go.
+Folio is before 1.0 and has no licence yet. [RELEASE.md](RELEASE.md) says what is
+missing.
 
 ## Install
 
-There is no Hex package. Use a path or Git dependency in `gleam.toml`:
+There is no Hex package. Use a path or a Git dependency in `gleam.toml`:
 
 ```toml
 [dependencies]
@@ -55,11 +29,8 @@ cigogne = "5.0.6"   # applies the migrations
 squirrel = "4.7.0"  # generates the queries' code
 ```
 
-Folio needs Gleam 1.19 or later, Erlang/OTP and PostgreSQL. The gate uses
-Gleam 1.19.2, OTP 29 and PostgreSQL 17.11. Folio is an OTP application
-(`folio_app`), which Gleam starts before your `main`.
-
-No license has been chosen. The repository has no license file.
+It needs Gleam 1.19 or later, Erlang/OTP and PostgreSQL. The tests use Gleam
+1.19.2, OTP 29 and PostgreSQL 17.11.
 
 ## A first example
 
@@ -149,22 +120,26 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
 }
 ```
 
-`decide(state, facts, command, now)` returns `Accept(answer, change)`,
-`Owe(change)` or `Refuse(reason)`. Only `Accept` and `Owe` run
-`evolve(state, change)` and then `react(next, change, now)`, which returns
-effects. None of them sees a database. The **state** is what this workflow
-changes, here the loan; the **facts** are what it only reads, here the
-member. `mode` says which backend a value is for: `new` is written once and
-takes the port of either.
+- `decide(state, facts, command, now)` returns `Accept(answer, change)`,
+  `Owe(change)` to answer later, or `Refuse(reason)`. The **state** is what this
+  workflow changes, here the loan. The **facts** are what it only reads, here
+  the member.
+- `evolve(state, change)` returns the next state.
+- `react(step, now)` returns the effects: work to send, a deadline to arm or
+  disarm. The step holds the `command`, the state `before`, the `change` and
+  the state `after`.
 
-`context.revision(1)` names the release of the tables this code is written
-for. `command()` is the command's codec; `codec.initial` lets a codec change
-in a later release.
+None of them sees a database. A refusal runs neither `evolve` nor `react`.
+
+`mode` says which backend a value is for, so `new` is written once and takes the
+port of either. `context.revision(1)` names the release of the tables that this
+code is written for. `command()` is the command's codec, and `codec.initial`
+lets a codec change in a later release.
 
 ### The tables
 
-Folio writes two migration files, one with its own four tables and one for the
-first release, and [Cigogne](https://hex.pm/packages/cigogne) applies them:
+Folio writes two migration files: one with its own four tables, and one for your
+first release.
 
 ```sh
 gleam run -m folio/migration -- loans
@@ -196,6 +171,9 @@ ALTER VIEW "loans".folio_revision_1 RENAME TO folio_revision_0;
 DROP TABLE loans.loans, loans.members;
 --- migration:end
 ```
+
+[Cigogne](https://hex.pm/packages/cigogne) applies both:
+`gleam run -m cigogne all`.
 
 ### The port
 
@@ -286,9 +264,9 @@ pub fn memory() -> LoanPort(Memory(Shelves)) {
 }
 ```
 
-Each call returns a new immutable store, `runtime.at` moves its clock, and
-`runtime.data` returns the value. `runtime.checked` loads again after each
-save and faults unless the state is the evolved one; use it in every test:
+Each call returns a new store, `runtime.at` moves its clock, and `runtime.data`
+returns the value. `runtime.checked` loads again after each save and faults
+unless the state is the evolved one; use it in every test:
 
 ```gleam
 let assert Ok(app) = loans.new(loans.memory())
@@ -320,11 +298,9 @@ let assert True = dict.is_empty(runtime.data(s).loans)
 
 ### On PostgreSQL
 
-The application owns a supervised `pog` pool and passes its registered name.
-`open` checks Folio's tables and the revision, and runs no DDL. The database
-stamps each turn with its own clock, in Unix milliseconds, so no call takes a
-time. `start` runs a supervised delivery worker, which here marks the loan
-late:
+The application starts a `pog` pool and passes its name. The database stamps
+each turn with its own clock, in Unix milliseconds. `start` runs a delivery
+worker, which here marks the loan late:
 
 ```gleam
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
@@ -349,62 +325,61 @@ pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
 }
 ```
 
-The `let assert` lines keep the example short. A service handles each
-outcome and fault; [DESIGN.md](DESIGN.md#where-errors-are-caught) lists
-them with what the caller should do. [OPERATIONS.md](OPERATIONS.md) shows
-where the worker goes in an OTP tree and which grants the application role
-needs. [STORAGE.md](STORAGE.md) covers rules over many rows, releases and
-testing.
+The `let assert` lines keep the example short. A service handles each outcome
+and fault:
+[what a caller does with each result](DESIGN.md#what-a-caller-does-with-each-result).
 
 ## Where to go next
 
-| Read | For |
+| Read | To |
 | --- | --- |
-| [DESIGN.md](DESIGN.md) | Transaction guarantees, the safety boundary, errors, isolation, migrations, delivery, known limitations |
-| [STORAGE.md](STORAGE.md) | Ports in depth: a shared total, releases, changed formats, backup, testing |
-| [MAPPINGS.md](MAPPINGS.md) | The declared tables that ports replace |
-| [OPERATIONS.md](OPERATIONS.md) | Deployment, database roles, supervision, monitoring, quarantine, retention, backup, version changes |
-| [RESULTS.md](RESULTS.md) | What the local gate verifies, and one-machine measurements |
-| [RELEASE.md](RELEASE.md) | Status by area and what 1.0 still needs |
-| [PROPOSALS.md](PROPOSALS.md) | API changes under evaluation |
-| [pilot/](pilot/README.md) | A deployable command-line consumer with two workflows over one table |
-| [consumers/ledger/](consumers/ledger/FRICTION.md) | A receivables ledger and a report on where the API was hard to use |
+| [STORAGE.md](STORAGE.md) | write a context: what to load, rules over many rows, releases, tests |
+| [OPERATIONS.md](OPERATIONS.md) | run one: install, release, roles, supervision, monitoring, repair, backup |
+| [DESIGN.md](DESIGN.md) | know exactly what Folio guarantees, how, and where it stops |
+| [FAILURES.md](FAILURES.md) | see what was tested to go wrong |
+| [RESULTS.md](RESULTS.md) | see what the gate checks, and measurements |
+| [RELEASE.md](RELEASE.md), [PROPOSALS.md](PROPOSALS.md) | see what 1.0 needs, and which changes are open |
 
-Scenarios in [`examples/src/`](examples/src/):
+The modules, each with its own documentation:
+
+| Module | Holds |
+| --- | --- |
+| [`folio/context`](src/folio/context.gleam) | A named scope with its workflows: one schema on PostgreSQL. |
+| [`folio/workflow`](src/folio/workflow.gleam) | A workflow's address and rules, and the effects `react` returns. |
+| [`folio/port`](src/folio/port.gleam) | `load` and `save`, for PostgreSQL or memory. |
+| [`folio/runtime`](src/folio/runtime.gleam) | Stores, `submit` and `deliver`, audit and replay, the worker, operations. |
+| [`folio/codec`](src/folio/codec.gleam) | How commands, answers and keys are written as text. |
+| [`folio/error`](src/folio/error.gleam) | The faults. |
+| [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files. |
+| [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one memory store, each repeatable. |
+
+Examples to read, in [`examples/src/`](examples/src/):
 
 | Module | Shows |
 | --- | --- |
-| `reminders.gleam` | The front-door modules: a deadline that resumes as a turn of its own |
-| `deployment.gleam` | `migrate` then `open` under a restricted role; an additive second release beside old handles; the engine fence |
-| `migrations.gleam` | Concurrent migrations; a migration that fails part way |
-| `automatic.gleam`, `runtime_checks.gleam` | The supervised worker, quarantine, repair and resume |
-| `supervision.gleam` | The admission manager under the `folio` application supervisor |
-| `handoff.gleam` | An outlet to another context with a lost acknowledgement |
-| `recovery.gleam` | Restore with pending work, versioned commands, trace pruning |
-| `catalog_checks.gleam` | Catalog drift that `open` refuses |
-| `billing.gleam` | One decision over named columns and documents |
-| `loans.gleam`, `quickstart.gleam` | The example above; the smallest context, in memory |
-| `bank.gleam`, `booking.gleam`, `roster.gleam`, `links.gleam`, `payout.gleam` | Shared rows, a missing row that two turns read, write skew, deferred references, lost replies |
-| `faults.gleam`, `network.gleam`, `stress.gleam`, `worker.gleam` | Forced races, killed sessions and holders, two VMs |
-| `overhead.gleam`, `sustained.gleam` | Measurements; run with `scripts/bench <module>` |
+| `quickstart` | The smallest context, in memory |
+| `reminders` | The smallest use of a deadline |
+| `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
+| `handoff`, `payout` | An outlet to another context, and a lost acknowledgement |
+| `automatic` | The worker, quarantine, repair and resume |
+| `formats`, `upgrade_safety` | Changed message formats; a release beside open nodes |
 
-Each scenario runs in a database of its own, a copy of one that holds what
-`examples/priv/migrations` makes.
-[`installed.gleam`](examples/src/installed.gleam) says how, and what a new
-example needs.
+Three complete applications use only the public API:
+[the pilot](pilot/README.md), a case desk packaged for deployment;
+[a ledger](consumers/ledger/FRICTION.md); and
+[reservations](consumers/reservations/FRICTION.md) across two contexts.
 
-## Verify locally
+## Work on Folio
 
-`gleam test` runs the unit tests. `scripts/check` is the full gate. It
-checks formatting, builds with warnings as errors, runs the unit tests and
-the compiler rejection probes (`scripts/rejections`), starts a disposable
-PostgreSQL cluster, runs the migration files (`scripts/migrations`), the
-examples, the pilot and the consumers, and deletes it. It needs a Git
-checkout, whose history holds the older releases it installs, and a non-root
-user, Bash, Gleam, Erlang/OTP, rebar3 and the PostgreSQL server tools; if
-the tools are missing it re-runs itself in a pinned Nix shell. `scripts/qualify` runs the gate with an
-upgrade from the pre-production commit over a million-row table after an
-abrupt PostgreSQL stop, and 100,000 simulated roster schedules.
-`scripts/bench <module>` runs one example module against its own disposable
-cluster, and `scripts/generate <project>` writes the Gleam code of a project's
-SQL files with Squirrel. None of these scripts touch an existing database.
+`gleam test` runs the unit tests. The scripts create and delete PostgreSQL
+clusters of their own and touch no existing database. They run from any folder
+and need Git, Bash, Gleam, Erlang/OTP, rebar3, the PostgreSQL server tools and a
+user that is not root.
+
+| Script | Does |
+| --- | --- |
+| `scripts/check` | The whole gate. Without the tools it runs itself again in a pinned Nix shell. |
+| `scripts/qualify` | The gate, with upgrades of large older installations and 100,000 simulated schedules |
+| `scripts/bench <module>` | One example module on its own cluster, for measurements |
+| `scripts/generate <project>` | Writes the Gleam code of a project's SQL files |
+| `scripts/excerpts` | Compares the code in these documents with its sources |
