@@ -11,6 +11,7 @@
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime.{type Store}
+import gleam/bool
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -157,18 +158,32 @@ fn lose_once(
 /// Some receivers are not ready yet; they ask to be called later.
 fn ready(w: World, command: HoldCommand, now: Int) -> Bool {
   case command {
-    // Hold the second confirmation of o4 until its hold has expired.
-    Confirm("B", "o4") ->
-      case readback.hold(sku(w, "B"), "o4") {
-        Some(h) -> h.status != contract.Held
-        None -> False
-      }
+    // Hold the second confirmation of o4 until orders knows that its hold
+    // lapsed, and that of o7 only until the hold has lapsed.
+    Confirm("B", "o4") -> order_failed(w, "o4")
+    Confirm("D", "o7") -> hold_status(w, "D", "o7") == Some(contract.Expired)
     // Deliver o5's hold request only after the order's expiry time.
     Place("A", "o5", ..) -> now >= readback.order(view(w, "o5")).expires_at
     // Deliver o6's first hold request only after the order failed.
-    Place("B", "o6", ..) ->
-      readback.order(view(w, "o6")).status == orders.Failed
+    Place("B", "o6", ..) -> order_failed(w, "o6")
     _ -> True
+  }
+}
+
+fn order_failed(w: World, id: String) -> Bool {
+  readback.order(view(w, id)).status == orders.Failed
+}
+
+/// A reply that found its line settled already.
+fn note_stale(
+  outcome: runtime.Outcome(a, orders.OrderRefusal),
+  reply: String,
+  id: String,
+) -> Nil {
+  case outcome {
+    runtime.Refused(orders.Stale(sku)) ->
+      note("stale " <> reply <> ":" <> id <> ":" <> sku)
+    _ -> Nil
   }
 }
 
@@ -208,11 +223,7 @@ fn command_sink(
         )
         |> result.map_error(declined),
       )
-      case answered {
-        runtime.Refused(orders.Stale(sku)) ->
-          note("stale:" <> command.hold <> ":" <> sku)
-        _ -> Nil
-      }
+      note_stale(answered, "answer", command.hold)
       use <- lose_once(command.hold == "o3" && !is_place, "orders:" <> id)
       Ok(Nil)
     }
@@ -224,6 +235,11 @@ fn event_sink(
   id: String,
   event: HoldEvent,
 ) -> Result(Nil, error.Declined) {
+  // Hold the event of o7 until the late confirmation has failed the order.
+  use <- bool.guard(
+    event.reference == "o7" && !order_failed(w, "o7"),
+    Error(error.RetryLater("not ready")),
+  )
   use #(_, outcome) <- result.try(
     bridge.event(w.book, w.ord, id, event) |> result.map_error(declined),
   )
@@ -232,6 +248,7 @@ fn event_sink(
     True -> Nil
     False -> note("mismatch")
   }
+  note_stale(outcome, "event", event.reference)
   note("lapsed:" <> event.reference <> ":" <> event.sku)
   use <- lose_once(event.reference == "o4", "event:" <> id)
   Ok(Nil)
@@ -391,22 +408,31 @@ fn lost_acks(w: World) -> Nil {
   )
 }
 
-/// o4: a hold lapses between the two confirmations. o5: a hold request is
+/// o4 and o7: a hold lapses between the two confirmations. Orders learns it
+/// from inventory's event and from the answer to the late confirmation, which
+/// come in either order: the event first for o4, the answer first for o7. The
+/// first fails the order and the second changes nothing. o5: a hold request is
 /// delivered after the order's expiry. o6: a grant arrives after the order
-/// already failed. All three run at once.
+/// already failed. All four run at once.
 fn late(w: World) -> Nil {
+  set_stock(w, "D", 1)
   place_order(w, "o4", [#("A", 1), #("B", 1)], 1500)
+  place_order(w, "o7", [#("A", 1), #("D", 1)], 1500)
   place_order(w, "o5", [#("A", 1)], 300)
   place_order(w, "o6", [#("B", 1), #("C", 5)], 60_000)
-  until("o4 failed", status_is(w, "o4", orders.Failed), 20_000)
-  until("o4 settled", settled(w, "o4"), 20_000)
-  until("o4 late confirmation", fn() { count("stale:o4:B") >= 1 }, 20_000)
-  let assert orders.Released = readback.line(view(w, "o4"), "A")
-  let assert orders.Lapsed = readback.line(view(w, "o4"), "B")
-  let assert Some(contract.Released) = hold_status(w, "A", "o4")
-  let assert Some(contract.Expired) = hold_status(w, "B", "o4")
+  list.each([#("o4", "B", "answer"), #("o7", "D", "event")], fn(lapsed) {
+    let #(id, on, second) = lapsed
+    until(id <> " failed", status_is(w, id, orders.Failed), 20_000)
+    until(id <> " settled", settled(w, id), 20_000)
+    let stale = "stale " <> second <> ":" <> id <> ":" <> on
+    until(stale, fn() { count(stale) >= 1 }, 20_000)
+    let assert orders.Released = readback.line(view(w, id), "A")
+    let assert orders.Lapsed = readback.line(view(w, id), on)
+    let assert Some(contract.Released) = hold_status(w, "A", id)
+    let assert Some(contract.Expired) = hold_status(w, on, id)
+  })
   io.println(
-    "postgres: a hold lapsed between confirmations; its event reached orders (once, despite a lost ack), the confirmed line was released and the late confirmation was answered stale",
+    "postgres: a hold lapsed between confirmations; whether its event (once, despite a lost ack) or the refused confirmation reached orders first, the confirmed line was released and the second was answered stale",
   )
   until("o5 failed", status_is(w, "o5", orders.Failed), 20_000)
   let assert orders.Refused = readback.line(view(w, "o5"), "A")
