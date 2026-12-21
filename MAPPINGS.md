@@ -1,124 +1,262 @@
-# One decision, three ways to store its state
+# One decision, several ways to store its state
 
-Run `cd examples && gleam run -m billing` for the memory demonstration. Run `./scripts/check` from the library directory for PostgreSQL, concurrency and compiler tests. The working example is [billing.gleam](examples/src/billing.gleam).
+A rule sees ordinary Gleam types: its state, its facts, its command and its
+change. A mapping ([`folio/mapping`](src/folio/mapping.gleam)) connects
+those types to storage. It loads rows, projects them into state and facts,
+and turns the evolved state and the change into writes. The rule never sees
+rows or cells.
 
-## Start with the smallest case
+| Representation | Where the state lives | Entry points | Stores |
+| --- | --- | --- | --- |
+| Named columns | One typed column per field; child rows grouped under a parent | `columns`, `storage.records`, `storage.children`, `mapping.rows` | Memory and PostgreSQL |
+| Keyed value | One encoded value per key | `storage.table`, `storage.value`, `mapping.rows` | Memory and PostgreSQL |
+| Document | One encoded aggregate per key, often JSON | `storage.table` with a document codec, `mapping.document` | Memory and PostgreSQL |
+| Native | One immutable Gleam value for the whole context | `mapping.native`, `mapping.focus`, `mapping.whole`, `folio.projected`, `folio.native` | Memory only |
 
-A rule may use an ordinary application type, including variants and nested data. Here the command is a new line of text and an empty command locks the draft. The state requires no codec, column declarations or dictionary.
+The first three are alternatives for the same data on PostgreSQL. Moving a
+live deployment from one to another needs a data migration; Folio does not
+provide one. [`examples/src/billing.gleam`](examples/src/billing.gleam)
+runs the same three rules over native values, named columns and documents
+and compares their outcomes over 200 seeded schedules. Run it with
+`cd examples && gleam run -m billing`.
+
+## Named columns
+
+`folio/columns` ([source](src/folio/columns.gleam)) declares non-null typed
+fields: `columns.text`, `columns.integer` (`bigint`), `columns.boolean` and
+`columns.enum` (a text column holding one of a closed set of payload-free
+variants). `columns.pair` combines fields and `columns.map` converts the
+product to and from your own type. From the ledger consumer
+([`consumers/ledger/src/ledger/wire.gleam`](consumers/ledger/src/ledger/wire.gleam)):
 
 ```gleam
-import folio
-import folio/codec
-import folio/mapping
-
-type Draft {
-  Editing(List(String))
-  Locked(List(String))
-}
-
-pub fn main() {
-  let ctx = folio.rootless("editor")
-  let edit = folio.apart(
-    ctx, "edit", codec.unit, fn(_) { Nil },
-    codec.text, codec.unit, codec.text,
+pub fn invoice_fields() -> Fields(Invoice) {
+  columns.pair(
+    columns.pair(columns.integer("amount_cents"), columns.integer("paid_cents")),
+    columns.pair(
+      columns.integer("due_at"),
+      columns.pair(
+        columns.enum("status", statuses),
+        columns.enum("stage", stages),
+      ),
+    ),
   )
-  let rule = folio.rule(
-    decide: fn(state, _, command, _) {
-      case state, command {
-        Locked(_), _ -> folio.Refuse("locked")
-        Editing(lines), "" -> folio.Accept(Nil, Locked(lines))
-        Editing(lines), line -> folio.Accept(Nil, Editing([line, ..lines]))
-      }
+  |> columns.map(
+    fn(p) {
+      let #(#(amount, paid), #(due, #(status, stage))) = p
+      Ok(Invoice(amount, paid, due, status, stage))
     },
-    evolve: fn(_, next) { next },
-    react: fn(_, _, _) { [] },
+    fn(i: Invoice) { #(#(i.amount, i.paid), #(i.due, #(i.status, i.stage))) },
   )
-  let machine = folio.projected(edit, rule, mapping.whole())
-  let assert Ok(start) = folio.native(ctx, Editing([]), [machine])
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(start, "write", 0, edit, "Once upon a time")
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "lock", 1, edit, "")
-  let assert Ok(#(_, folio.Refused("locked"))) =
-    folio.submit(s, "late", 2, edit, "Another line")
-  Nil
 }
 ```
 
-The endpoint still has codecs for messages, replies and refusals. The same envelope and receipt protocol applies to every representation. See [the timer test](test/mapping_test.gleam) for an example with delayed work, lost replies, duplicate delivery and a branch from an earlier snapshot.
+with `const statuses = [#("open", Open), #("paid", Paid), #("cancelled", Cancelled)]`.
+Each variant and its tag are written once. The tags are part of the table's
+recorded shape, so renaming or adding one is a contract change. A value that
+is not in the list cannot round-trip, and its write is refused before it
+commits. The build function of `columns.map` can refuse a combination with
+`Error(Nil)`; reading such a row is `Corrupt`.
 
-## One context can have several views
-
-In the billing example the issuer sees a customer balance and the invoice list. Collections sees a balance and a single optional invoice. The editor sees only the optional invoice. All three rules are pure and can be run by `folio.evaluate`.
-
-| Representation | Where the state lives | Which part a payment changes |
-| --- | --- | --- |
-| Native | One immutable `Portfolio` containing customer `Billing` values | Replace the selected customer inside a new portfolio snapshot |
-| Named columns | One parent row and several invoice rows | Update the balance and the selected invoice's paid flag |
-| Keyed JSON | One JSON document per customer | Replace that customer's document |
-
-Folio has **two storage engines**. Native projections run in memory. Both column and document programs run on the memory reference interpreter and on PostgreSQL. The example installs the two durable layouts in separate schemas. They are alternatives for the same business data. Moving a live deployment between them requires a data migration.
-
-### Native
-
-Define a view over one customer with `mapping.native(project:, save:)`. Lift it to all customers with `mapping.focus`. This composes typed functions that locate and replace the chosen customer. The key is derived once for that operation. `folio.native` requires all projections to share a model type. Each projection can expose independent state, facts, change and command types.
-
-The entire model is a native Gleam value retained by typed closures. No cast or state encoder is involved. A successful turn binds the projections to the next snapshot. A duplicate returns the old receipt without advancing the model. A refused turn skips save. The caller must carry forward the returned store.
-
-Native replay retains an in-process verification closure per receipt. It recomputes the plan from the original model and checks the result, effects and full next model by equality. Use deterministic, equality-comparable domain data. The JSON audit shows envelope and effect information but has no serialized native row observations. Old snapshots can retain significant memory. The native backend is for tests and simulation. `folio.inspect` reads declared relations. Use domain commands to observe the native model.
-
-### Relational
-
-`mapping.rows` composes a loader, a projection and a save function. Its bundle can have any type. It is private to this mapping. The payment mapping is equivalent to the following fragment from the example.
+`storage.records(ctx, name, key, fields)` declares a table with a named text
+primary key. `storage.children(ctx, name, group, parent, key, fields)`
+declares rows grouped under a records table's key. Declare them with
+`storage.define` and `storage.grouped`. From
+[`consumers/ledger/src/ledger.gleam`](consumers/ledger/src/ledger.gleam):
 
 ```gleam
-let collections = mapping.rows(
-  load: fn(c: Payment) {
-    use balance <- data.read(data.get(balances, c.0))
-    use invoice <- data.read(data.get(data.within(invoices, c.0), c.1))
-    data.yield(#(balance, invoice))
-  },
-  project: fn(rows) {
-    #(Collections(option.unwrap(data.value(rows.0), 0), data.value(rows.1)), Nil)
-  },
-  save: fn(rows, next: Collections, line) {
-    [data.put(rows.0, next.balance), data.put(rows.1, line)]
-  },
-)
-let machine = folio.mapped(pay, pay_rule(), collections)
+let accounts =
+  storage.records(ctx, "accounts", "account_id", wire.account_fields())
+let invoices =
+  storage.children(
+    ctx,
+    "invoices",
+    "account_id",
+    accounts,
+    "invoice_id",
+    wire.invoice_fields(),
+  )
 ```
 
-The loaded bundle stays in a closure. Save sees the original cells, the evolved state and the domain change. The machine only sees the projected values. A range read records the predicate, even if empty. Insertion still requires a point cell for the missing key. Each transaction retry reconstructs the bundle, and the runtime rejects writes from a different attempt.
-
-`data.records` declares a named primary key. `data.children` groups rows by a foreign key to a parent records table. `columns.pair` composes fields. `columns.map` converts a product of fields into a domain type and back. The example creates tables equivalent to the following abbreviated DDL.
+`migrate` creates the tables below. Key columns use the `C` collation, every
+column is `NOT NULL`, and the reference is a deferred foreign key, so a turn
+may write a child before its parent:
 
 ```sql
-CREATE TABLE customers (
-  customer_id text PRIMARY KEY,
-  balance_cents bigint NOT NULL
+CREATE TABLE accounts (
+  account_id text COLLATE "C" NOT NULL,
+  limit_cents bigint NOT NULL,
+  credit_cents bigint NOT NULL,
+  PRIMARY KEY (account_id)
 );
 CREATE TABLE invoices (
-  customer_id text REFERENCES customers DEFERRABLE INITIALLY DEFERRED,
-  invoice_id text,
-  title text NOT NULL,
-  cents bigint NOT NULL,
-  paid boolean NOT NULL,
-  PRIMARY KEY (customer_id, invoice_id)
+  account_id text COLLATE "C" NOT NULL,
+  invoice_id text COLLATE "C" NOT NULL,
+  amount_cents bigint NOT NULL,
+  paid_cents bigint NOT NULL,
+  due_at bigint NOT NULL,
+  status text NOT NULL,
+  stage text NOT NULL,
+  PRIMARY KEY (account_id, invoice_id)
 );
+ALTER TABLE invoices ADD CONSTRAINT folio_fk_invoices FOREIGN KEY (account_id)
+  REFERENCES accounts DEFERRABLE INITIALLY DEFERRED;
 ```
 
-The generated key columns use C collation. Reads transport the fields as a tuple of strings for canonical journaling. Durable columns retain the declared SQL types. The interpreter compares old and new field values and sends only changed columns in an UPDATE. A no-op update produces no SQL write. PostgreSQL may still serialize two updates to the same row. In [the race test](examples/src/faults.gleam) two turns read the same old row and then contend. The loser must reconsider on fresh facts. A trigger fails the test if either update includes the amount.
+The parent of a child table must be an ungrouped records table of the same
+context; anything else, including a child of a child, is
+`InvalidParent(table)` at build. A key name that repeats a field name is
+`Duplicate`.
 
-### Document
+`mapping.rows(load:, project:, save:)` reconstructs a decision from any
+bundle of reads. `data.within(groups, key)` selects one group. The ledger's
+credit workflow reads the account cell and its whole invoice group, bounded
+by `data.at_most`:
 
-The same one-customer native mapping also works through `mapping.document`. Give it a table whose value type is `Billing`, a key extractor and an initial value. The context supplies a JSON codec for the aggregate. The adapter reads one stamped cell and proposes replacement through that same cell. On PostgreSQL this uses a key/value table with a text payload. It needs no new transaction machinery.
+```gleam
+fn standing(
+  accounts: data.Table(String, Account),
+  invoices: data.Groups(String, String, Invoice),
+  account: String,
+) -> data.Read(#(data.Cell(Account), Int)) {
+  use cell <- data.read(data.get(accounts, account))
+  use rows <- data.read(data.at_most(
+    data.within(invoices, account),
+    history_limit,
+  ))
+  data.yield(#(cell, policy.open_total(list.map(rows, fn(row) { row.1 }))))
+}
+```
 
-A document read sees the whole customer. Two unrelated invoices for that customer may now contend, and one corrupt document blocks every projection of that customer. Prefer smaller named records where independent updates or selective recovery matter.
+```gleam
+let crediting =
+  workflow.define(
+    credit,
+    mapping.rows(
+      load: fn(c: CreditCommand) { standing(accounts, invoices, c.account) },
+      project: fn(rows) { #(data.value(rows.0), rows.1) },
+      save: fn(rows, _, account) { [data.put(rows.0, account)] },
+    ),
+    decide: decide_credit,
+    evolve: fn(_, account) { Some(account) },
+    react: fn(_, _, _) { [] },
+  )
+```
+
+The bundle stays inside the mapping. `save` receives the original bundle,
+the evolved state and the change, and returns writes: `data.put(cell, value)`
+or `data.remove(cell)`. A write is accepted only through a cell read in the
+same attempt; each retry runs `load` again. A whole-group read records the
+predicate, even when the group is empty, so a concurrent insert into it
+conflicts. Inserting a row still needs a point cell for the absent key.
+
+On PostgreSQL an update sends only the columns that changed, and an update
+that changes nothing writes nothing. Two turns that change different
+columns of one row can still conflict; the loser decides again on fresh
+reads. `examples/src/faults.gleam` races a title edit against a payment on
+the same invoice and checks, with a trigger, that neither update named the
+amount column.
+
+Reads carry the fields as a JSON array of strings for the journal and the
+memory store. PostgreSQL stores each field in its own typed column.
+
+## Keyed values
+
+`storage.table(ctx, name, key_codec, value_codec)` stores one encoded value
+per key in a `bucket`, `item`, `value` text table. `storage.value(table,
+key, initial)` is the mapping for a workflow whose state is that one value,
+starting at `initial` when absent; it writes the evolved state. The first
+example in the [README](README.md#a-first-example) uses it.
+`storage.read(table)` gives other code a read-only view of a value.
+
+Codecs ([`folio/codec`](src/folio/codec.gleam)) are named pairs of functions.
+The format name is part of the recorded shape. `codec.text`, `codec.integer`,
+`codec.boolean`, `codec.unit`, `codec.pair` and `codec.enum` are provided;
+`codec.initial` and `codec.upgrade` version a command format (see
+[OPERATIONS.md](OPERATIONS.md#version-evolution)). Any hand-written codec must
+round-trip: every value Folio encodes is decoded and compared before it is
+used, and every stored value must re-encode to the same text.
+
+## Documents
+
+`mapping.document(view, table, key:, initial:)` stores each aggregate as one
+encoded value in a keyed table whose value codec encodes the whole aggregate.
+It reads one cell, runs a native view over the decoded value, and replaces
+the whole value on success. From
+[`examples/src/billing.gleam`](examples/src/billing.gleam):
+
+```gleam
+let docs = data.table(space, "accounts", codec.text, document_codec())
+let empty = Billing(0, [])
+let assert Ok(documents) =
+  folio.build(ctx, [data.define(docs)], [
+    folio.mapped(
+      issue,
+      issue_rule(),
+      mapping.document(issue_mem, docs, fn(c: Issue) { c.0 }, empty),
+    ),
+```
+
+`mapping.document` returns the same `mapping.Rows` type that
+`workflow.define` takes, so with the four modules declare the table with
+`storage.table` and pass the mapping to `workflow.define`. The billing
+example uses the older `folio.build` and `folio.mapped`.
+
+A document read covers the whole aggregate. Two unrelated changes to one
+customer conflict, and one corrupt document blocks every workflow that reads
+that customer. Prefer named columns where independent updates or selective
+repair matter.
+
+## Native values
+
+A native context keeps one immutable Gleam value as its whole state. No
+codec, column or table is needed for the state; addresses still need codecs
+for commands, answers and refusals, because the receipt protocol is the
+same. From [`test/mapping_test.gleam`](test/mapping_test.gleam):
+
+```gleam
+let assert Ok(start) =
+  folio.native(ctx, Editing([]), [
+    folio.projected(edit, rule, mapping.whole()),
+  ])
+```
+
+- `mapping.whole()` uses the whole value as state.
+- `mapping.native(project:, save:)` projects a part of the value and puts the
+  evolved part back.
+- `mapping.focus(view, key:, get:, put:)` lifts a view of one value, such as
+  one customer, into a larger model. The key is derived once per turn.
+
+`folio.native(ctx, initial, projections)` builds a memory store. Every
+projection in it must share the model type; each can have its own state,
+facts, change and command types. There is no four-module equivalent, and no
+PostgreSQL backend for native values.
+
+A successful turn returns a store bound to the next model. A refusal does
+not run `save`. A duplicate returns the old receipt without changing the
+model. Keep the returned store; an older store is an independent branch.
+Replay of a native turn reruns the plan against the model it started from
+and compares the result, the effects and the next model by equality, so use
+deterministic, equality-comparable data. Old snapshots stay in memory while
+their store is reachable. `inspect` reads declared tables only; observe a
+native model through commands.
 
 ## Limits worth testing in a real application
 
-- The named-column vocabulary covers text keys, a single optional parent grouping key, and non-null text, signed bigint and boolean fields. It generates tables and checks declared shape changes on open. Nullable fields, arbitrary joins during a load, adoption of existing schemas and general schema migrations remain outside this experiment.
-- Projection functions are application code. The compiler checks their types and Folio checks row authority. Neither proves that a projection includes every relevant fact, that its save preserves unrelated data, or that two independent mappings are equivalent.
-- Align domain limits across representations. A native integer can exceed bigint, an aggregate codec may accept characters forbidden in a database column, and lists may have different ordering. Choose canonical ordering and validate domain bounds in shared rules where these matter.
-- The memory interpreter can run the actual relational mapping. Use that for constraint and trace tests. Use native projection tests to explore domain behavior. Use PostgreSQL for real races and failures.
-- A future independent key/value engine would have to atomically commit its domain writes, pending work, receipt and any incoming acknowledgement. A document codec by itself does not establish those guarantees.
+- Columns are non-null `text`, `bigint`, `boolean` or enum text. Keys are
+  text. There are no nullable, numeric or time columns, no grandchild tables
+  and no adoption of existing tables. An installed table's shape cannot
+  change; declare a new table.
+- Reads are points, whole groups and counts. A group's whole history is read
+  to compute a total ([PROPOSALS.md](PROPOSALS.md) P2).
+- Projection and save functions are application code. The compiler checks
+  their types and Folio checks that writes come from cells of the current
+  attempt. Neither proves that a projection includes every relevant fact,
+  that save preserves unrelated data, or that two mappings are equivalent.
+- Align domain limits across representations. A native integer can exceed
+  `bigint`, an aggregate codec may accept a NUL character that a column
+  refuses, and list order can differ. Choose canonical orderings and check
+  bounds in shared rules.
+- Use the memory store with the relational mapping for constraint and trace
+  tests, native projections to explore domain behaviour, and PostgreSQL for
+  real races and failures.
