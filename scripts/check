@@ -108,3 +108,4 @@ SQL
 )
 # An independent consumer with its own disposable cluster.
 consumers/ledger/run.sh
+consumers/reservations/run.sh
