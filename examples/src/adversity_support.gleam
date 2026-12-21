@@ -197,15 +197,20 @@ pub fn scalar_eventually(
   n
 }
 
+// pog raises on some of the errors a dying connection gives. Folio takes such
+// a raise for a lost connection, and so does this.
+@external(erlang, "folio_ffi", "driver")
+fn driver(work: fn() -> a) -> Result(a, Nil)
+
 fn eventually(
   run: fn() -> Result(pog.Returned(a), pog.QueryError),
   deadline: Int,
 ) -> List(a) {
-  case run() {
-    Ok(pog.Returned(rows: rows, ..)) -> rows
-    Error(e) ->
+  case driver(run) {
+    Ok(Ok(pog.Returned(rows: rows, ..))) -> rows
+    failed ->
       case millis() > deadline {
-        True -> panic as { "query kept failing: " <> string.inspect(e) }
+        True -> panic as { "query kept failing: " <> string.inspect(failed) }
         False -> {
           process.sleep(50)
           eventually(run, deadline)
