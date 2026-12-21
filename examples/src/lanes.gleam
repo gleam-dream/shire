@@ -5,18 +5,20 @@
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/port
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option
+import gleam/option.{None, Some}
+import gleam/result
+import installed
+import lanes/sql
 import pog
+import stateless
 
 const instances = 12
 
@@ -58,12 +60,27 @@ fn all_due(store: runtime.Store(port.Postgres), count: Int, attempts: Int) {
   }
 }
 
+/// The state is the number the instance logged last, 0 before the first.
+fn logged() -> port.Port(port.Postgres, #(String, Int), Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, c: #(String, Int)) {
+      use row <- result.map(port.optional(sql.last(db, c.0)))
+      case row {
+        Some(row) -> #(row.last, Nil)
+        None -> #(0, Nil)
+      }
+    },
+    save: fn(db, s) {
+      use last <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_last(db, s.command.0, last), rows: 1)
+    },
+  )
+}
+
 pub fn main() {
   let admin = check.connect()
   let pool = pog.named_connection(admin)
-  let ctx = context.rooted("lanes", codec.text)
-  let #(ctx, last) = storage.table(ctx, "last", codec.text, codec.integer)
-  let #(ctx, seeded) = storage.table(ctx, "seeded", codec.text, codec.boolean)
+  let ctx = context.rooted("lanes", codec.text) |> context.revision(1)
   let #(ctx, log) =
     workflow.at(
       ctx,
@@ -87,7 +104,7 @@ pub fn main() {
     |> context.workflow(
       workflow.define(
         log,
-        storage.value(last, fn(c: #(String, Int)) { c.0 }, 0),
+        logged(),
         decide: fn(previous, _, c: #(String, Int), _) {
           case c.1 == previous + 1 {
             True -> workflow.Accept(Nil, c.1)
@@ -100,9 +117,9 @@ pub fn main() {
     )
     |> context.workflow(workflow.define(
       seed,
-      storage.value(seeded, fn(k) { k }, False),
+      stateless.postgres(),
       decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-      evolve: fn(_, _) { True },
+      evolve: fn(_, _) { Nil },
       // Arm the items in reverse so insertion order differs from due order.
       react: fn(_, k, now) {
         list.reverse(upto(items))
@@ -117,8 +134,7 @@ pub fn main() {
       },
     ))
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  let assert Ok(store) = runtime.open(definition, admin)
+  let store = runtime.checked(installed.open(definition, admin))
   list.each(upto(instances), fn(n) {
     let k = "k" <> int.to_string(n)
     let assert Ok(#(_, runtime.Accepted(Nil))) =
@@ -132,9 +148,8 @@ pub fn main() {
   let assert Ok(Nil) = runtime.stop(runner.data)
   list.each(upto(instances), fn(n) {
     let k = "k" <> int.to_string(n)
-    let assert Ok(option.Some(final)) =
-      runtime.inspect(store, data.reader(last)(k))
-    let assert True = final == items
+    let assert Ok(pog.Returned(rows: [final], ..)) = sql.last(pool, k)
+    let assert True = final.last == items
   })
   let assert 0 =
     scalar(

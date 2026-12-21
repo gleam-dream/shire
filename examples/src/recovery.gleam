@@ -3,25 +3,44 @@
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/option
+import gleam/result
 import gleam/string
+import installed
 import pog
+import recovery/sql
+import stateless
 import timing
 
 @external(erlang, "check_ffi", "role")
 fn role() -> String
 
+/// The state is how many times the booking was changed.
+fn changes(key: fn(c) -> String) -> Port(Postgres, c, Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, c) {
+      use row <- result.map(port.optional(sql.changes(db, key(c))))
+      case row {
+        option.Some(row) -> #(row.changes, Nil)
+        option.None -> #(0, Nil)
+      }
+    },
+    save: fn(db, s) {
+      use changes <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_changes(db, key(s.command), changes), rows: 1)
+    },
+  )
+  |> port.recorded(state: codec.integer, facts: codec.unit)
+}
+
 fn app(command: codec.Codec(c), key: fn(c) -> String) {
-  let ctx = context.rooted("recovery", codec.text)
-  let #(ctx, values) =
-    storage.table(ctx, "aggregate", codec.text, codec.integer)
+  let ctx = context.rooted("recovery", codec.text) |> context.revision(1)
   let #(ctx, record) =
     workflow.at(
       ctx,
@@ -43,7 +62,7 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
   let m =
     workflow.define(
       record,
-      storage.value(values, key, 0),
+      changes(key),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
       react: fn(_, _, _) { [] },
@@ -51,11 +70,8 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
   let producer =
     workflow.define(
       schedule,
-      storage.rows(
-        load: fn(_) { data.yield(#(Nil, Nil)) },
-        project: fn(pair) { pair },
-        save: fn(_, _, _) { [] },
-      ),
+      stateless.postgres()
+        |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
       evolve: fn(_, _) { Nil },
       react: fn(_, c, t) {
@@ -64,31 +80,32 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
     )
   let assert Ok(p) =
     ctx |> context.workflow(m) |> context.workflow(producer) |> context.build
-  #(p, record, schedule, values)
+  #(p, record, schedule)
 }
 
 fn seed(pool: process.Name(pog.Message)) {
-  let #(p, record, schedule, _) =
+  let #(p, record, schedule) =
     app(codec.initial("booking", codec.text), fn(x) { x })
-  let assert Ok(_) = runtime.migrate(p, pool)
-  let assert Ok(db) = runtime.open(p, pool)
+  let db = runtime.checked(installed.open(p, pool))
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, "x")
   let assert Ok(_) = runtime.submit(db, "waiting", schedule, "x")
   io.println("Seeded a version-one receipt and undelivered deadline")
 }
 
+/// Only this newer code serves the copy, so it stays at the release it was
+/// dumped at. With old nodes beside it, the new command would need its own.
 fn restore(pool: process.Name(pog.Message)) {
   let version =
     codec.upgrade("booking", codec.text, codec.pair(codec.text, codec.integer))
-  let #(p, record, _, values) =
+  let #(p, record, _) =
     app(version, fn(c) {
       case c {
         codec.Previous(id) -> id
         codec.Current(pair) -> pair.0
       }
     })
-  let assert Ok(db) = runtime.open(p, pool)
+  let db = runtime.checked(installed.open(p, pool))
   // The restored copy holds exactly the seeded deadline, at the due time
   // and with the ID its turn armed: ten milliseconds after that turn.
   let assert Ok(option.Some(waiting)) = runtime.audit(db, "waiting")
@@ -112,7 +129,8 @@ fn restore(pool: process.Name(pog.Message)) {
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, codec.Previous("x"))
   let assert Ok(_) = runtime.deliver(db, w)
-  let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(values)("x"))
+  let assert Ok(pog.Returned(rows: [sql.ChangesRow(changes: 3)], ..)) =
+    sql.changes(pog.named_connection(pool), "x")
   let assert Ok([]) = runtime.ready(db, 10)
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   io.println(
