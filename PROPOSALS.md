@@ -91,3 +91,37 @@ command, slot)`, owner computed from the target's key, validated at build.
 - Effect targets checked at build rather than faulting every turn.
 - Per-variant loads within one endpoint.
 - Attempt counts in runtime events.
+
+## P6. Turn time cannot run backwards on an instance
+
+Evidence: `consumers/reservations/src/reservations_probes.gleam`. The caller
+supplies `now`, so a turn at `now=99` is accepted after one at `now=150` on
+the same instance. A rule that frees capacity once `now >= expires_at` would
+then admit a second hold and oversubscribe; the consumer had to base the rule
+on stored status instead. Outlet receivers also inherit the sender's clock.
+
+Options: refuse a `now` earlier than the instance's last turn (needs the last
+time on `folio_instances`, an engine change that fences older handles), or
+let the PostgreSQL store stamp the time and keep explicit time only in
+memory. Either is a behaviour change every consumer sees.
+
+## P7. Two-context protocols without hand-built replies
+
+Evidence: `consumers/reservations/FRICTION.md` findings 1 and 2.
+
+- Outlets cannot be delivered in memory and `simulation` schedules one
+  store, so a protocol between two contexts has no deterministic test. A
+  memory link and a multi-store schedule (transmit, lose acknowledgement,
+  reorder) would give one.
+- A refusal cannot publish effects and there is no reply path, so a receiver
+  submits twice, non-atomically, under a hand-built reply ID. A request
+  outlet whose typed answer is submitted back in the transaction that
+  consumes the request would remove that.
+
+## P8. Writable child sets and collection codecs
+
+Evidence: `consumers/reservations/FRICTION.md` findings 5 and 6, ledger
+finding 5. Writing a dynamic set of child rows needs a hand traversal and a
+`panic` for an unloaded row; a group read that returns writable cells would
+remove both. `codec.list`, `codec.option` and a variant builder would remove
+about 300 lines of hand-written codecs.
