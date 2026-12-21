@@ -26,6 +26,7 @@ gleam run -m postgres_check
   gleam format --check src
   gleam build --warnings-as-errors
   gleam run -m quickstart
+  gleam run -m reminders
   gleam run -m billing
   gleam run
   FOLIO_ROLE=a gleam run -m worker & first=$!

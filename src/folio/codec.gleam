@@ -78,3 +78,20 @@ pub fn verified(c: Codec(a), value: a) -> Result(String, Nil) {
     False -> Error(Nil)
   }
 }
+
+pub const boolean = Codec("boolean", encode_bool, decode_bool)
+
+fn encode_bool(value: Bool) -> String {
+  case value {
+    True -> "true"
+    False -> "false"
+  }
+}
+
+fn decode_bool(s: String) -> Result(Bool, Nil) {
+  case s {
+    "true" -> Ok(True)
+    "false" -> Ok(False)
+    _ -> Error(Nil)
+  }
+}

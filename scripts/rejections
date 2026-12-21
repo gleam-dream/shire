@@ -53,3 +53,11 @@ reject 'a native projection in a SQL program' 'import folio
 pub fn bad(p:folio.Projection(Int)){
   folio.build(folio.rootless("shop"),[],[p])
 }' 'Type mismatch'
+reject 'an unfinished workflow address' 'import folio/context
+import folio/workflow
+pub fn bad(a:workflow.Address(Int,Nil,Nil)){
+  context.workflow(context.new("c"),a)
+}' 'Type mismatch'
+reject 'an unsealed context' 'import folio/context
+import folio/runtime
+pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
