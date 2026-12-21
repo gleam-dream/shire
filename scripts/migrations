@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Run the files that `folio/migration` writes through the real Cigogne, and a
+# project's queries through the real Squirrel, on a disposable cluster.
+# Usage: scripts/migrations   (`scripts/check` runs it)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+tmp=$(mktemp -d /tmp/folio-migrations.XXXXXXXX)
+cleanup() {
+  if [[ -f "$tmp/db/postmaster.pid" ]]; then
+    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+source scripts/cluster
+start_cluster
+export FOLIO_SOCKET="$tmp" PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test PGDATABASE=postgres
+
+# An application with the examples' dependencies, already resolved, and no code.
+app="$tmp/loans"
+(cd examples && gleam deps download > /dev/null)
+mkdir -p "$app/src" "$app/build"
+cp -R examples/build/packages "$app/build/"
+cp examples/gleam.toml examples/manifest.toml "$app/"
+sed -i.bak "s@path = \"..\"@path = \"$root\"@" "$app/gleam.toml" "$app/manifest.toml"
+files="$app/priv/migrations"
+
+fail() {
+  echo "migrations: $*" >&2
+  exit 1
+}
+step() { (cd "$app" && gleam run -m folio/migration -- "$@") > "$tmp/out" 2>&1; }
+cigogne() { (cd "$app" && gleam run -m cigogne "$@") > "$tmp/out" 2>&1; }
+does() { # does <command>: it succeeds
+  "$@" || { cat "$tmp/out" >&2; fail "failed: $*"; }
+}
+refuses() { # refuses <reason> <command>: it fails, and says why
+  local reason=$1
+  shift
+  if "$@"; then fail "unexpectedly succeeded: $*"; fi
+  grep -Fqe "$reason" "$tmp/out" || { cat "$tmp/out" >&2; fail "failed for another reason: $*"; }
+}
+sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
+expect() { # expect <text> <query>
+  local found
+  found=$(sql -c "$2")
+  [[ "$found" == "$1" ]] || fail "expected '$1' but found '$found': $2"
+}
+same() { # same <label> <file> <file>
+  diff -u "$2" "$3" >&2 || fail "$1 differs"
+}
+fresh() { # fresh <database>: an empty one, and no files
+  createdb "$1"
+  export PGDATABASE=$1
+  rm -rf "$files"
+}
+waits_until() { # waits_until <condition>
+  for _ in {1..200}; do
+    if [[ $(sql -c "SELECT $1") == t ]]; then return; fi
+    sleep 0.05
+  done
+  fail "did not happen: $1"
+}
+
+# Folio's tables and views in a schema, without the schema's name. The
+# versions table of an older installation has no place in a new one.
+shape() {
+  sql -v schema="$1" <<'SQL'
+WITH relation AS (
+  SELECT c.oid, c.relname, c.relkind FROM pg_class c
+  WHERE c.relnamespace = quote_ident(:'schema')::regnamespace
+    AND c.relname LIKE 'folio\_%' AND c.relname NOT LIKE 'folio\_versions%'
+    AND c.relkind IN ('r', 'v'))
+SELECT replace(line, quote_ident(:'schema') || '.', '') FROM (
+  SELECT concat_ws(' ', 'column', relname, row_number() OVER (PARTITION BY oid ORDER BY attnum),
+    attname, format_type(atttypid, atttypmod), CASE WHEN attnotnull THEN 'not null' END,
+    (SELECT collname FROM pg_collation WHERE oid = attcollation),
+    (SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = attrelid AND adnum = attnum))
+  FROM relation JOIN pg_attribute ON attrelid = oid AND attnum > 0 AND NOT attisdropped
+  UNION ALL SELECT concat_ws(' ', 'index', relname, pg_get_indexdef(indexrelid))
+  FROM relation JOIN pg_index ON indrelid = oid
+  UNION ALL SELECT concat_ws(' ', 'constraint', relname, conname, pg_get_constraintdef(pg_constraint.oid))
+  FROM relation JOIN pg_constraint ON conrelid = relation.oid
+  UNION ALL SELECT concat_ws(' ', 'view', relname, pg_get_viewdef(oid)) FROM relation WHERE relkind = 'v'
+) AS found (line) ORDER BY line COLLATE "C"
+SQL
+}
+
+# Everything an older installation recorded, in the columns 0.1 had.
+recorded() {
+  sql -c "SELECT id, owner, machine, command, moment, result, detail, trace::text FROM $1.folio_journal ORDER BY id" \
+    -c "SELECT id, due, machine, command, slot FROM $1.folio_pending ORDER BY id" \
+    -c "SELECT owner, revision FROM $1.folio_instances ORDER BY owner"
+}
+
+# --- The first file ---------------------------------------------------------
+fresh first
+does step loans
+refuses "-folio_loans_4.sql already holds this step" step loans
+refuses "-folio_loans_4.sql already holds this step" step loans adopt
+refuses "is not a context name" step Loans
+refuses "is not a revision" step loans 0
+[[ $(find "$files" -type f | wc -l) -eq 1 ]] || fail "a refused step left a file"
+does cigogne all
+shape loans > "$tmp/new"
+does cigogne down
+expect 0 "SELECT count(*) FROM pg_class WHERE relnamespace = 'loans'::regnamespace"
+does cigogne all
+shape loans > "$tmp/again"
+same "the second installation" "$tmp/new" "$tmp/again"
+echo "First file: up, down and up on an empty database; a step is written once"
+
+sql -c "INSERT INTO loans.folio_pending (id, due, machine, command) VALUES ('p', 0, 'm', 'c')"
+refuses "the schema holds Folio receipts or pending work" cigogne down
+sql -c "DELETE FROM loans.folio_pending"
+# What a turn does: it reads the two names, claims, records and commits. This
+# one commits only once the down waits for it.
+PGAPPNAME=turn sql > "$tmp/turn.log" 2>&1 <<'SQL' &
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT engine, released FROM loans.folio_engine_4, loans.folio_revision_0;
+INSERT INTO loans.folio_instances (owner, revision, turn) VALUES ('o', 1, 'r');
+INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+  VALUES ('r', 'o', 'm', 'c', 0, 'ok', '', 'null');
+DO $$ BEGIN
+  FOR i IN 1..400 LOOP
+    EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted);
+    PERFORM pg_sleep(0.025);
+  END LOOP;
+END $$;
+COMMIT;
+SQL
+turn=$!
+waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.folio_revision_0'::regclass)"
+refuses "the schema holds Folio receipts or pending work" cigogne down
+wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
+expect "1 1" "SELECT (SELECT count(*) FROM loans.folio_journal) || ' ' || (SELECT count(*) FROM loans.folio_instances)"
+shape loans > "$tmp/again"
+same "the refused installation" "$tmp/new" "$tmp/again"
+echo "First file: its down refused pending work, and the receipt of a turn that was in flight"
+
+# --- Releases ---------------------------------------------------------------
+fresh releases
+does step loans
+does step loans 1
+does cigogne all
+expect "folio_engine_4,folio_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
+does cigogne down
+shape loans > "$tmp/again"
+same "a release as written, and its down," "$tmp/new" "$tmp/again"
+
+# add <file> <up> <down>: write the application's part under the marked lines.
+add() {
+  local text up='-- Add this release'\''s changes below.' down='-- Undo them below.'
+  text=$(cat "$1")
+  [[ "$text" == *"$up"*"$down"* ]] || fail "no marked lines in $1"
+  local middle=${text#*"$up"}
+  printf '%s\n%s%s\n%s%s\n' "${text%%"$up"*}$up" "$2" "${middle%%"$down"*}$down" "$3" "${text#*"$down"}" > "$1"
+}
+add "$files"/*-release_loans_1.sql \
+  "CREATE TABLE loans.members (id text PRIMARY KEY);
+CREATE TABLE loans.loans (
+  book text PRIMARY KEY, member text NOT NULL REFERENCES loans.members (id),
+  due bigint NOT NULL, late boolean NOT NULL);" \
+  "DROP TABLE loans.loans, loans.members;"
+does cigogne up
+expect "id" "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attnum > 0"
+does step loans 2
+add "$files"/*-release_loans_2.sql \
+  "ALTER TABLE loans.members ADD COLUMN blocked boolean NOT NULL DEFAULT false;" \
+  "ALTER TABLE loans.members DROP COLUMN blocked;"
+does cigogne up
+expect t "SELECT to_regclass('loans.folio_revision_2') IS NOT NULL AND to_regclass('loans.folio_revision_1') IS NULL"
+does cigogne down
+expect t "SELECT to_regclass('loans.folio_revision_1') IS NOT NULL AND to_regclass('loans.folio_revision_2') IS NULL"
+expect id "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attnum > 0 AND NOT attisdropped"
+echo "Releases: up and down, as written and with tables of the application"
+
+# A long reader of the application's table blocks the DDL, not the rename.
+PGAPPNAME=reader sql -c "BEGIN; SELECT count(*) FROM loans.members; SELECT pg_sleep(30)" > /dev/null 2>&1 &
+reader=$!
+waits_until "EXISTS (SELECT FROM pg_stat_activity WHERE application_name = 'reader' AND wait_event = 'PgSleep')"
+refuses "canceling statement due to lock timeout" cigogne up
+expect 0 "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname LIKE 'folio\_%'"
+sql -c "BEGIN; LOCK TABLE loans.folio_revision_1 IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK"
+expect 0 "SELECT count(*) FROM public._migrations WHERE name = 'release_loans_2'"
+expect 1 "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = 'reader'"
+wait "$reader" || true
+does cigogne up
+echo "Releases: one that cannot get its lock fails whole, frees the name and applies later"
+
+# --- Queries ----------------------------------------------------------------
+# One query, from its file through Squirrel to a program on the socket.
+sql -c "INSERT INTO loans.members VALUES ('ana')" -c "INSERT INTO loans.loans VALUES ('emma', 'ana', 5, false)"
+mkdir -p "$app/src/loans/sql"
+echo 'SELECT member, due, late FROM loans.loans WHERE book = $1' > "$app/src/loans/sql/loan.sql"
+cat > "$app/src/lent.gleam" <<GLEAM
+import gleam/erlang/process
+import loans/sql
+import pog
+
+pub fn main() {
+  let name = process.new_name("lent")
+  let assert Ok(_) =
+    pog.default_config(name)
+    |> pog.host("$tmp")
+    |> pog.user("folio_test")
+    |> pog.database("releases")
+    |> pog.start
+  let assert Ok(pog.Returned(1, [sql.LoanRow("ana", 5, False)])) =
+    sql.loan(pog.named_connection(name), "emma")
+}
+GLEAM
+queries() { squirrel "$app" "$@" > "$tmp/out" 2>&1; }
+does queries
+does queries check
+(cd "$app" && gleam run -m lent > "$tmp/out" 2>&1) || { cat "$tmp/out" >&2; fail "the generated query"; }
+echo 'SELECT member, due FROM loans.loans WHERE book = $1' > "$app/src/loans/sql/loan.sql"
+refuses "sql.gleam" queries check
+rm -r "$app/src/loans" "$app/src/lent.gleam"
+echo "Queries: Squirrel generated one from the migrated tables, it ran, and a stale one was found"
+
+# --- Names ------------------------------------------------------------------
+# A reserved word needs its quotes; 40 bytes is the longest name of a context.
+longest=a123456789_b123456789_c123456789_d123456
+fresh names
+for name in order "$longest"; do does step "$name"; done
+for name in order "$longest"; do does step "$name" 1; done
+does cigogne all
+does cigogne down --count 4
+does cigogne all
+for name in order "$longest"; do
+  expect t "SELECT to_regclass('\"$name\".folio_revision_1') IS NOT NULL"
+done
+does cigogne down --count 2
+for name in order "$longest"; do
+  shape "$name" > "$tmp/again"
+  same "the schema $name" "$tmp/new" "$tmp/again"
+done
+refuses "is not a context name" step "${longest}7"
+echo "Names: a reserved word and the longest name, up, down and up"
+
+# --- Adoption ---------------------------------------------------------------
+# Installations as two older releases wrote them, in one database: 0.1, and the
+# last one before these files. Both commits are in the history of `production`.
+older() { # older <commit> <module>...: that release's tree, with modules added
+  local tree="$tmp/$1"
+  mkdir "$tree"
+  git archive "$1" -- gleam.toml manifest.toml src test | tar -xf - -C "$tree"
+  cp "${@:2}" "$tree/test/"
+}
+older 5e8e15a scripts/previous.gleam scripts/previous_seed.gleam
+older 125af44 scripts/adopted_seed.gleam scripts/adopted_refused.gleam scripts/adopted_again.gleam
+(cd "$tmp/5e8e15a" && gleam run -m previous_seed)
+(cd "$tmp/125af44" && gleam run -m adopted_seed)
+export PGDATABASE=postgres
+schemas="legacy legacy_links alarms"
+keep() { # keep <label>: what the older installations hold now
+  local schema
+  for schema in $schemas; do
+    shape "$schema" > "$tmp/$1.$schema.shape"
+    recorded "$schema" > "$tmp/$1.$schema.rows"
+    sql -c "SELECT resource, shape FROM $schema.folio_versions ORDER BY version" > "$tmp/$1.$schema.versions"
+  done
+}
+keep old
+[[ $(cat "$tmp"/old.*.rows | wc -l) -gt 10 ]] || fail "the older releases recorded nothing"
+
+rm -rf "$files"
+does step alarms
+refuses 'relation "folio_journal" already exists' cigogne all
+rm -rf "$files"
+shape alarms > "$tmp/again"
+same "an older installation under the first file" "$tmp/old.alarms.shape" "$tmp/again"
+
+for schema in $schemas; do does step "$schema" adopt; done
+for round in once again; do
+  does cigogne all
+  keep adopted
+  for schema in $schemas; do
+    same "adopted $round, $schema" "$tmp/new" "$tmp/adopted.$schema.shape"
+    same "what adopted $schema recorded" "$tmp/old.$schema.rows" "$tmp/adopted.$schema.rows"
+    sql -c "SELECT 'machine:' || workflow, shape FROM $schema.folio_formats WHERE revision = 0 ORDER BY 1" > "$tmp/formats"
+    grep '^machine:' "$tmp/old.$schema.versions" | sort > "$tmp/machines"
+    same "the formats of $schema" "$tmp/machines" "$tmp/formats"
+  done
+  (cd "$tmp/125af44" && gleam run -m adopted_refused)
+  does cigogne down --count 3
+  keep down
+  for schema in $schemas; do
+    # The columns that 125af44 had added to 0.1 stay: they hold no less.
+    same "the layout of $schema after the down" "$tmp/old.alarms.shape" "$tmp/down.$schema.shape"
+    same "what $schema recorded" "$tmp/old.$schema.rows" "$tmp/down.$schema.rows"
+  done
+  same "the versions of alarms after the down" "$tmp/old.alarms.versions" "$tmp/down.alarms.versions"
+done
+(cd "$tmp/125af44" && gleam run -m adopted_again)
+echo "Adoption: 0.1 and 125af44 became a new installation, twice, and kept every row, up and down"

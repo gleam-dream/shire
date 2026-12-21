@@ -217,8 +217,10 @@ The scenarios that need a ready store call `migrate` then `open` through
 `gleam test` runs the unit tests. `scripts/check` is the full gate. It
 checks formatting, builds with warnings as errors, runs the unit tests and
 the compiler rejection probes (`scripts/rejections`), starts a disposable
-PostgreSQL cluster, runs the examples, the pilot and the consumers, and
-deletes it. It needs a non-root user, Bash, Gleam, Erlang/OTP, rebar3 and the PostgreSQL server tools; if
+PostgreSQL cluster, runs the migration files (`scripts/migrations`), the
+examples, the pilot and the consumers, and deletes it. It needs a Git
+checkout, whose history holds the older releases it installs, and a non-root
+user, Bash, Gleam, Erlang/OTP, rebar3 and the PostgreSQL server tools; if
 the tools are missing it re-runs itself in a pinned Nix shell. `scripts/qualify` runs the gate with an
 upgrade from the pre-production commit over a million-row table after an
 abrupt PostgreSQL stop, and 100,000 simulated roster schedules.

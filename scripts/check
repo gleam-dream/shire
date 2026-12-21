@@ -20,9 +20,10 @@ scripts/rejections "$tmp"
 export FOLIO_SOCKET="$tmp"
 source scripts/cluster
 start_cluster
-# Each project's queries match its migrations.
+# Each project's queries match its migrations, and Folio's files hold in Cigogne.
 squirrel examples check
 squirrel pilot check
+scripts/migrations
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   # Only operate on the disposable, locally owned cluster started above.
   mkdir "$tmp/previous"
