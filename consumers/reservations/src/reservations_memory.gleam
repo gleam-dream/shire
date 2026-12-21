@@ -9,7 +9,7 @@
 //// the sending context published, and calls the same receivers
 //// (`reservations/bridge`) the PostgreSQL run connects.
 
-import folio
+import folio/codec
 import folio/error
 import folio/runtime.{type Store}
 import folio/simulation as sim
@@ -29,9 +29,9 @@ import reservations/readback
 fn stocked(
   inv: Inventory,
   levels: List(#(String, Int)),
-) -> Store(folio.Memory) {
+) -> Store(runtime.Memory) {
   list.fold(levels, runtime.memory(inv.definition), fn(s, level) {
-    let assert Ok(#(s, folio.Accepted(_))) =
+    let assert Ok(#(s, runtime.Accepted(_))) =
       runtime.submit(
         s,
         "stock-" <> level.0,
@@ -47,23 +47,47 @@ fn status(store: Store(m), inv: Inventory, sku: String, hold: String) {
   h.status
 }
 
-/// A hold outcome as a delivery recorded it, decoded with the hold
-/// address's own codecs.
-fn held(
-  outcome: folio.Outcome(String, String),
-) -> folio.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
+/// A recorded outcome decoded with an address's own codecs.
+fn typed(
+  outcome: runtime.Outcome(String, String),
+  answer: codec.Codec(a),
+  refusal: codec.Codec(r),
+) -> runtime.Outcome(a, r) {
   case outcome {
-    folio.Accepted(text) -> {
-      let assert Ok(answer) = contract.hold_answer().decode(text)
-      folio.Accepted(answer)
+    runtime.Accepted(text) -> {
+      let assert Ok(answer) = codec.decode(answer, text)
+      runtime.Accepted(answer)
     }
-    folio.Refused(text) -> {
-      let assert Ok(reason) = contract.hold_refusal().decode(text)
-      folio.Refused(reason)
+    runtime.Refused(text) -> {
+      let assert Ok(reason) = codec.decode(refusal, text)
+      runtime.Refused(reason)
     }
-    folio.Owed -> folio.Owed
-    folio.ReferenceViolation(table) -> folio.ReferenceViolation(table)
-    folio.InvariantViolation(name) -> folio.InvariantViolation(name)
+    runtime.Owed -> runtime.Owed
+    runtime.ReferenceViolation(table) -> runtime.ReferenceViolation(table)
+    runtime.InvariantViolation(name) -> runtime.InvariantViolation(name)
+  }
+}
+
+/// A hold outcome as a turn recorded it, decoded with the hold address's
+/// own codecs.
+fn held(
+  outcome: runtime.Outcome(String, String),
+) -> runtime.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
+  typed(outcome, contract.hold_answer(), contract.hold_refusal())
+}
+
+/// A recorded outcome of either inventory workflow, decoded with its
+/// address's codecs and shown as its typed value.
+fn shown(recorded: runtime.Recorded) -> String {
+  case recorded.workflow {
+    "hold" -> string.inspect(held(recorded.outcome))
+    "stock" ->
+      string.inspect(typed(
+        recorded.outcome,
+        codec.integer,
+        contract.stock_refusal(),
+      ))
+    other -> panic as { "unexpected workflow " <> other }
   }
 }
 
@@ -71,12 +95,12 @@ fn held(
 fn answers(run: sim.Run) -> List(String) {
   list.filter_map(run.trace, fn(frame) {
     case frame.observation {
-      sim.Answer(id, answer) -> Ok(id <> " " <> answer)
-      sim.Tentative(id, answer) -> Ok(id <> " ~" <> answer)
+      sim.Answer(id, recorded) -> Ok(id <> " " <> shown(recorded))
+      sim.Tentative(id, recorded) -> Ok(id <> " ~" <> shown(recorded))
       sim.Lost(id) -> Ok(id <> " lost")
       sim.Failed(fault) -> Ok("failed " <> string.inspect(fault))
-      sim.Delivered(sim.Delivery(target: "hold", ..), outcome) ->
-        Ok("deadline " <> string.inspect(held(outcome)))
+      sim.Delivered(sim.Scheduled(workflow: "hold", ..), recorded) ->
+        Ok("deadline " <> shown(recorded))
       sim.Advanced | sim.Delivered(_, _) -> Error(Nil)
     }
   })
@@ -97,7 +121,7 @@ fn fixed(inv: Inventory) -> Nil {
     sim.Advance(100),
     // At the expiry time, before the deadline turn has run.
     sim.Submit(req("c2", Confirm("A", "h2"))),
-    sim.Duplicate(0),
+    sim.Redeliver(0),
     sim.Submit(req("c3", Confirm("A", "h2"))),
     sim.Submit(req("p4", Place("A", "h4", "", 2, 150))),
     sim.Advance(49),
@@ -207,7 +231,7 @@ fn stuck_outlet(inv: Inventory) -> Nil {
   let assert [
     _,
     _,
-    sim.Frame(10, sim.Delivered(_, _), [sim.Delivery(_, 10, "hold_events")]),
+    sim.Frame(10, sim.Delivered(_, _), [sim.Scheduled(_, 10, "hold_events")]),
     sim.Frame(10, sim.Failed(error.Unbound("hold_events")), [_]),
     _,
     sim.Frame(1010, sim.Failed(error.Unbound("hold_events")), [_]),
@@ -219,11 +243,11 @@ fn stuck_outlet(inv: Inventory) -> Nil {
 }
 
 type Both {
-  Both(stock: Store(folio.Memory), book: Store(folio.Memory))
+  Both(stock: Store(runtime.Memory), book: Store(runtime.Memory))
 }
 
 /// Move a memory store's clock forward.
-fn at(store: Store(folio.Memory), now: Int) -> Store(folio.Memory) {
+fn at(store: Store(runtime.Memory), now: Int) -> Store(runtime.Memory) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }
@@ -237,7 +261,7 @@ fn carry(
   id: String,
   command: contract.HoldCommand,
   now: Int,
-  expect: folio.Outcome(orders.OrderStatus, orders.OrderRefusal),
+  expect: runtime.Outcome(orders.OrderStatus, orders.OrderRefusal),
 ) -> Both {
   let assert Ok(#(stock, book, outcome)) =
     bridge.command(
@@ -260,7 +284,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       runtime.memory(ord.definition),
     )
   // An order whose second SKU is refused releases the first hold.
-  let assert Ok(#(book, folio.Accepted(orders.Pending))) =
+  let assert Ok(#(book, runtime.Accepted(orders.Pending))) =
     runtime.submit(
       at(both.book, 1),
       "o2",
@@ -269,8 +293,8 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
     )
   let assert Ok([t1, t2]) = runtime.ready(book, 10)
   let assert #("hold_commands", "hold_commands") = #(
-    folio.destination(t1),
-    folio.destination(t2),
+    runtime.workflow(t1),
+    runtime.workflow(t2),
   )
   let assert Error(error.Unbound("hold_commands")) = runtime.deliver(book, t1)
   let both = Both(..both, book:)
@@ -282,7 +306,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "m1",
       Place("A", "o2", "o2", 2, 100),
       2,
-      folio.Accepted(orders.Pending),
+      runtime.Accepted(orders.Pending),
     )
   let both =
     carry(
@@ -292,7 +316,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "m2",
       Place("C", "o2", "o2", 5, 100),
       2,
-      folio.Accepted(orders.Failed),
+      runtime.Accepted(orders.Failed),
     )
   let assert orders.Releasing = readback.line(both.book, ord, "o2", "A")
   let both =
@@ -303,7 +327,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "m3",
       Cancel("A", "o2"),
       3,
-      folio.Accepted(orders.Failed),
+      runtime.Accepted(orders.Failed),
     )
   // A lost acknowledgement: the first command is delivered again. Both
   // receivers return their recorded outcomes; nothing is held twice.
@@ -315,7 +339,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "m1",
       Place("A", "o2", "o2", 2, 100),
       4,
-      folio.Accepted(orders.Pending),
+      runtime.Accepted(orders.Pending),
     )
   let assert orders.Released = readback.line(both.book, ord, "o2", "A")
   let assert orders.Refused = readback.line(both.book, ord, "o2", "C")
@@ -326,7 +350,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
 
   // A hold lapses between the two confirmations; the late confirmation is
   // stale and the confirmed line is released.
-  let assert Ok(#(book, folio.Accepted(orders.Pending))) =
+  let assert Ok(#(book, runtime.Accepted(orders.Pending))) =
     runtime.submit(
       at(both.book, 5),
       "o4",
@@ -342,7 +366,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "n1",
       Place("A", "o4", "o4", 1, 50),
       6,
-      folio.Accepted(orders.Pending),
+      runtime.Accepted(orders.Pending),
     )
   let both =
     carry(
@@ -352,7 +376,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "n2",
       Place("B", "o4", "o4", 1, 50),
       6,
-      folio.Accepted(orders.Confirming),
+      runtime.Accepted(orders.Confirming),
     )
   let both =
     carry(
@@ -362,17 +386,17 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "n3",
       Confirm("A", "o4"),
       10,
-      folio.Accepted(orders.Confirming),
+      runtime.Accepted(orders.Confirming),
     )
   let assert Ok([]) = runtime.ready(both.stock, 10)
   let both = Both(..both, stock: at(both.stock, 50))
   let assert Ok([deadline]) = runtime.ready(both.stock, 10)
-  let assert Ok(#(stock, folio.Delivered("hold", expired))) =
+  let assert Ok(#(stock, runtime.Recorded("hold", expired))) =
     runtime.deliver(both.stock, deadline)
-  let assert folio.Accepted(contract.Now(contract.Expired)) = held(expired)
+  let assert runtime.Accepted(contract.Now(contract.Expired)) = held(expired)
   let assert Ok([event]) = runtime.ready(stock, 10)
-  let assert "hold_events" = folio.destination(event)
-  let assert Ok(#(book, folio.Accepted(orders.Failed))) =
+  let assert "hold_events" = runtime.workflow(event)
+  let assert Ok(#(book, runtime.Accepted(orders.Failed))) =
     bridge.event(at(both.book, 50), ord, "e1", HoldLapsed("B", "o4", "o4"))
   let both = Both(stock, book)
   let both =
@@ -383,7 +407,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "n4",
       Confirm("B", "o4"),
       60,
-      folio.Refused(orders.Stale("B")),
+      runtime.Refused(orders.Stale("B")),
     )
   let both =
     carry(
@@ -393,7 +417,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       "n5",
       Cancel("A", "o4"),
       61,
-      folio.Accepted(orders.Failed),
+      runtime.Accepted(orders.Failed),
     )
   let assert orders.Failed = readback.order(both.book, ord, "o4").status
   let assert orders.Released = readback.line(both.book, ord, "o4", "A")

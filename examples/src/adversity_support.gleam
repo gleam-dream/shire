@@ -47,7 +47,7 @@ pub fn settle(
 
 pub fn transient(fault: error.Fault) -> Bool {
   case fault {
-    error.Busy | error.Conflict | error.Uncertain | error.Storage(_) -> True
+    error.Busy | error.Uncertain | error.Storage(_) | error.Internal(_) -> True
     _ -> False
   }
 }

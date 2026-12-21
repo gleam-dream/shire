@@ -1,5 +1,4 @@
 import check
-import folio
 import folio/runtime
 import gleam/erlang/process
 import gleam/io
@@ -48,7 +47,7 @@ pub fn main() {
   )
   let assert Ok([stuck]) = runtime.quarantined(db, 10)
   let assert "corrupt" = stuck.reason
-  let assert Ok(_) = runtime.stop(run)
+  let assert Ok(_) = runtime.stop(run.data)
   let assert Ok(_) =
     pog.execute(
       pog.query("UPDATE automatic.counts SET value='0' WHERE item='bad'"),
@@ -67,11 +66,11 @@ pub fn main() {
     },
     300,
   )
-  let assert Ok(_) = runtime.stop(one)
-  let assert Ok(_) = runtime.stop(two)
+  let assert Ok(_) = runtime.stop(one.data)
+  let assert Ok(_) = runtime.stop(two.data)
   let assert Ok(stats) = runtime.backlog(db)
   let assert 0 = stats.pending
-  let assert Ok(folio.Reproduced) = folio.replay(db, "a")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "a")
   io.println(
     "Worker restart, durable quarantine, repair and dual-poller recovery passed",
   )

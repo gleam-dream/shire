@@ -9,16 +9,20 @@
 import adversity_support as s
 import bank
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import installed
 import pog
 
 pub const capacity = 7
@@ -29,56 +33,56 @@ const guests = 40
 
 pub type Seats {
   Seats(
-    program: folio.Program,
-    seat: folio.Endpoint(#(String, String), Int, String),
-    taken: data.Groups(String, String, Int),
+    program: context.Definition,
+    seat: workflow.Address(#(String, String), Int, String),
+    taken: storage.Groups(String, String, Int),
   )
 }
 
 pub fn seats(name: String) -> Seats {
-  let ctx = folio.rooted(name, codec.text)
-  let space = folio.space(ctx)
-  let taken = data.groups(space, "seats", codec.text, codec.text, codec.integer)
-  let seat =
-    folio.under(
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, taken) =
+    storage.groups(ctx, "seats", codec.text, codec.text, codec.integer)
+  let #(ctx, seat) =
+    workflow.under(
       ctx,
       "seat",
-      codec.text,
-      fn(c: #(String, String)) { c },
-      codec.pair(codec.text, codec.text),
-      codec.integer,
-      codec.text,
+      part: codec.text,
+      key: fn(c: #(String, String)) { c },
+      command: codec.pair(codec.text, codec.text),
+      answer: codec.integer,
+      refusal: codec.text,
     )
   let machine =
-    folio.machine(
+    workflow.define(
       seat,
-      fn(c: #(String, String)) {
-        let group = data.within(taken, c.0)
-        use mine <- data.read(data.get(group, c.1))
-        use n <- data.read(data.count(group))
-        data.yield(#(mine, n))
-      },
-      fn(bundle) { #(data.value(bundle.0), bundle.1) },
-      folio.rule(
-        fn(mine, n, _, _) {
-          case mine, n >= capacity {
-            Some(_), _ -> folio.Refuse("already")
-            _, True -> folio.Refuse("full")
-            _, False -> folio.Accept(n + 1, n + 1)
-          }
+      storage.rows(
+        load: fn(c: #(String, String)) {
+          let group = data.within(taken, c.0)
+          use mine <- data.read(data.get(group, c.1))
+          use n <- data.read(data.count(group))
+          data.yield(#(mine, n))
         },
-        fn(_, place) { Some(place) },
-        fn(_, _, _) { [] },
+        project: fn(bundle) { #(data.value(bundle.0), bundle.1) },
+        save: fn(bundle, _, place) { [data.put(bundle.0, place)] },
       ),
-      fn(bundle, _, place) { [data.put(bundle.0, place)] },
+      decide: fn(mine, n, _, _) {
+        case mine, n >= capacity {
+          Some(_), _ -> workflow.Refuse("already")
+          _, True -> workflow.Refuse("full")
+          _, False -> workflow.Accept(n + 1, n + 1)
+        }
+      },
+      evolve: fn(_, place) { Some(place) },
+      react: fn(_, _, _) { [] },
     )
-  let assert Ok(program) = folio.build(ctx, [data.grouped(taken)], [machine])
+  let assert Ok(program) = ctx |> context.workflow(machine) |> context.build
   Seats(program, seat, taken)
 }
 
 fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   let app = seats("adv_capacity")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let requests =
     list.flatten(
       s.repeat(events, fn(e) {
@@ -91,7 +95,9 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   let replies =
     s.concurrent(
       list.map(requests, fn(r) {
-        fn() { s.settle(fn() { folio.submit(store, id(r), app.seat, r) }, 40) }
+        fn() {
+          s.settle(fn() { runtime.submit(store, id(r), app.seat, r) }, 40)
+        }
       }),
       60_000,
     )
@@ -101,14 +107,14 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
     let won =
       list.filter_map(mine, fn(p) {
         case p.1 {
-          Ok(#(_, folio.Accepted(n))) -> Ok(n)
+          Ok(#(_, runtime.Accepted(n))) -> Ok(n)
           _ -> Error(Nil)
         }
       })
     let full =
       list.count(mine, fn(p) {
         case p.1 {
-          Ok(#(_, folio.Refused("full"))) -> True
+          Ok(#(_, runtime.Refused("full"))) -> True
           _ -> False
         }
       })
@@ -124,7 +130,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
       "every other guest got a durable refusal",
     )
     let assert Ok(rows) =
-      folio.inspect(store, data.all(data.within(app.taken, event)))
+      runtime.inspect(store, data.all(data.within(app.taken, event)))
     s.check(list.length(rows) == capacity, "stored seats equal capacity")
   })
   // The journal agrees: one receipt per ID, refusals recorded as refusals.
@@ -147,17 +153,17 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   // Durable refusals: the same IDs return the original refusal and replay.
   list.each(list.take(requests, guests), fn(r) {
     let original = list.key_find(paired, r)
-    let assert Ok(again) = folio.submit(store, id(r), app.seat, r)
+    let assert Ok(again) = runtime.submit(store, id(r), app.seat, r)
     let assert Ok(Ok(first)) = original
     s.check(again.1 == first.1, "resubmission returned the original outcome")
-    let assert Ok(folio.Reproduced) = folio.replay(store, id(r))
+    let assert Ok(runtime.Reproduced) = runtime.replay(store, id(r))
   })
   Nil
 }
 
 fn hot_key(pool, admin: pog.Connection) -> Int {
   let app = bank.bank("adv_hot")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let shared = s.repeat(16, fn(i) { "shared-" <> int.to_string(i) })
   let submitters = 48
   let replies =
@@ -176,7 +182,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
             #(
               id,
               s.settle(
-                fn() { folio.submit(store, id, app.credit, #("hot", 1)) },
+                fn() { runtime.submit(store, id, app.credit, #("hot", 1)) },
                 40,
               )
                 |> result.map(fn(pair) { pair.1 }),
@@ -204,7 +210,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
   let answers =
     list.map(by_id, fn(pair) {
       case pair.1 {
-        Ok(folio.Accepted(n)) -> n
+        Ok(runtime.Accepted(n)) -> n
         other -> panic as { "unexpected " <> string.inspect(other) }
       }
     })
@@ -213,14 +219,14 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
     "answers are the serial balances",
   )
   let assert Ok([#("hot", total)]) =
-    folio.inspect(store, data.all(app.balances))
+    runtime.inspect(store, data.all(app.balances))
   s.check(total == distinct, "balance equals distinct IDs")
   s.check(
     s.scalar(admin, "SELECT count(*) FROM adv_hot.folio_journal") == distinct,
     "one receipt per distinct ID",
   )
   let assert Error(error.ReusedId) =
-    folio.submit(store, "shared-0", app.credit, #("hot", 2))
+    runtime.submit(store, "shared-0", app.credit, #("hot", 2))
   list.length(replies)
 }
 

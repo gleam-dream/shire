@@ -1,9 +1,9 @@
 //// Timings include admission, serialization retries and caller redelivery.
 
 import bank
-import folio
 import folio/data
 import folio/error
+import folio/runtime
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -11,6 +11,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import installed
 import pog
 
 @external(erlang, "check_ffi", "micros")
@@ -82,7 +83,7 @@ fn timed(run: fn() -> Result(a, error.Fault)) -> #(Int, Int) {
 
 fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
   let app = bank.bank(name)
-  let assert Ok(s) = folio.postgres(app.program, pool)
+  let assert Ok(s) = installed.store(app.program, pool)
   let before = micros()
   let results =
     concurrent(65, fn(worker) {
@@ -97,14 +98,14 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
       }
       repeat(n, fn(i) {
         let id = int.to_string(worker) <> "-" <> int.to_string(i)
-        timed(fn() { folio.submit(s, id, app.credit, #(key, 1)) })
+        timed(fn() { runtime.submit(s, id, app.credit, #(key, 1)) })
       })
     })
   let elapsed = micros() - before
   let assert [control] = list.drop(results, 64)
   report(name, elapsed, list.flatten(list.take(results, 64)))
   report(name <> " control", elapsed, control)
-  let assert Ok(rows) = folio.inspect(s, data.all(app.balances))
+  let assert Ok(rows) = runtime.inspect(s, data.all(app.balances))
   let assert True =
     list.all(rows, fn(row) {
       case row.0, distinct {
@@ -119,11 +120,11 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
 
 fn transfers(pool: process.Name(pog.Message)) -> Nil {
   let app = bank.bank("crossing")
-  let assert Ok(s) = folio.postgres(app.program, pool)
+  let assert Ok(s) = installed.store(app.program, pool)
   let _ =
     repeat(8, fn(i) {
       let id = int.to_string(i)
-      let assert Ok(_) = folio.submit(s, id, app.credit, #(id, 1000))
+      let assert Ok(_) = runtime.submit(s, id, app.credit, #(id, 1000))
       Nil
     })
   let before = micros()
@@ -133,12 +134,12 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
       let to = int.to_string({ i + 1 } % 8)
       repeat(12, fn(j) {
         let id = "transfer-" <> int.to_string(i % 8) <> "-" <> int.to_string(j)
-        timed(fn() { folio.submit(s, id, app.move, #(from, #(to, 1))) })
+        timed(fn() { runtime.submit(s, id, app.move, #(from, #(to, 1))) })
       })
     })
     |> list.flatten
   report("overlapping transfers with duplicates", micros() - before, results)
-  let assert Ok(rows) = folio.inspect(s, data.all(app.balances))
+  let assert Ok(rows) = runtime.inspect(s, data.all(app.balances))
   let assert 8 = list.length(rows)
   let assert True = list.all(rows, fn(row) { row.1 == 1000 })
   let assert 96 =
@@ -165,7 +166,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
 
 pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
   let app = bank.bank("separate")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let _ =
     repeat(48, fn(i) {
       let id =
@@ -175,7 +176,7 @@ pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
         }
         <> int.to_string(i)
       let _ =
-        submit(fn() { folio.submit(store, id, app.credit, #("one", 1)) }, 0)
+        submit(fn() { runtime.submit(store, id, app.credit, #("one", 1)) }, 0)
       Nil
     })
   Nil
@@ -183,11 +184,11 @@ pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
 
 pub fn restarted(pool: process.Name(pog.Message)) -> Nil {
   let app = bank.bank("separate")
-  let assert Ok(store) = folio.postgres(app.program, pool)
-  let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
-  let assert Ok(#(_, folio.Accepted(_))) =
-    folio.submit(store, "duplicate0", app.credit, #("one", 1))
-  let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
+  let assert Ok(store) = installed.store(app.program, pool)
+  let assert Ok([#("one", 72)]) = runtime.inspect(store, data.all(app.balances))
+  let assert Ok(#(_, runtime.Accepted(_))) =
+    runtime.submit(store, "duplicate0", app.credit, #("one", 1))
+  let assert Ok([#("one", 72)]) = runtime.inspect(store, data.all(app.balances))
   io.println(
     "Two VMs and a fresh reader verified 72 distinct IDs across 96 submissions",
   )

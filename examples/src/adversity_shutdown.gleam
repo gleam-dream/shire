@@ -12,7 +12,6 @@
 
 import adversity_support as s
 import check
-import folio
 import folio/codec
 import folio/context
 import folio/error
@@ -38,18 +37,26 @@ type Entered =
 
 fn outlet_app(name: String) {
   let ctx = context.rooted(name, codec.text)
-  let pay = workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
-  let grant =
-    workflow.at(ctx, "grant", fn(s) { s }, codec.text, codec.unit, codec.unit)
-  let given = storage.table(ctx, "given", codec.text, codec.boolean)
+  let #(ctx, pay) =
+    workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
+  let #(ctx, grant) =
+    workflow.at(
+      ctx,
+      "grant",
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, given) = storage.table(ctx, "given", codec.text, codec.boolean)
   let m =
     workflow.define(
       grant,
       storage.value(given, fn(s) { s }, False),
       decide: fn(given, _, id, _) {
         case given {
-          True -> folio.Refuse(Nil)
-          False -> folio.Owe(id)
+          True -> workflow.Refuse(Nil)
+          False -> workflow.Owe(id)
         }
       },
       evolve: fn(_, _) { True },
@@ -57,9 +64,7 @@ fn outlet_app(name: String) {
     )
   let assert Ok(p) =
     ctx
-    |> context.storage([storage.define(given)])
     |> context.workflow(m)
-    |> context.outlet(pay)
     |> context.build
   #(p, grant, pay)
 }
@@ -96,7 +101,7 @@ fn stop_in_background(
   run: actor.Started(runtime.Runner),
 ) -> process.Subject(Result(Nil, error.Fault)) {
   let done = process.new_subject()
-  process.spawn(fn() { process.send(done, runtime.stop(run)) })
+  process.spawn(fn() { process.send(done, runtime.stop(run.data)) })
   done
 }
 
@@ -106,7 +111,7 @@ fn outlet_stop(pool, admin: pog.Connection) -> Nil {
   let assert Ok(db) = runtime.open(p, pool)
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", grant, "user")
+  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(id, gate)) = process.receive(entered, 10_000)
   let stopped = stop_in_background(run)
@@ -127,7 +132,7 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
   let assert Ok(db) = runtime.open(p, pool)
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", grant, "user")
+  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(first, _)) = process.receive(entered, 10_000)
   // The receiver may already have acted. Killing the worker loses only
@@ -145,7 +150,7 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
     "redelivered item did not commit",
   )
   s.check(receipts(admin, "adv_kill_outlet", "pay") == 1, "one receipt")
-  let assert Ok(_) = runtime.stop(run)
+  let assert Ok(_) = runtime.stop(run.data)
   let assert Error(_) = process.receive(entered, 200)
   Nil
 }
@@ -215,7 +220,7 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
         15_000,
         "killed turn was not redelivered",
       )
-      let assert Ok(_) = runtime.stop(run)
+      let assert Ok(_) = runtime.stop(run.data)
       Nil
     }
     True -> {

@@ -3,7 +3,6 @@
 
 import bank
 import check
-import folio
 import folio/codec
 import folio/context
 import folio/data
@@ -20,19 +19,26 @@ pub fn main() {
   let assert Ok(_) = runtime.migrate(bank.program, pool)
   let assert Ok(dest) = runtime.open(bank.program, pool)
   let ctx = context.rooted("award_source", codec.text)
-  let credit =
+  let #(ctx, credit) =
     workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
-  let grant =
-    workflow.at(ctx, "grant", fn(s) { s }, codec.text, codec.unit, codec.unit)
-  let given = storage.table(ctx, "given", codec.text, codec.boolean)
+  let #(ctx, grant) =
+    workflow.at(
+      ctx,
+      "grant",
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, given) = storage.table(ctx, "given", codec.text, codec.boolean)
   let m =
     workflow.define(
       grant,
       storage.value(given, fn(s) { s }, False),
       decide: fn(given, _, id, _) {
         case given {
-          True -> folio.Refuse(Nil)
-          False -> folio.Owe(id)
+          True -> workflow.Refuse(Nil)
+          False -> workflow.Owe(id)
         }
       },
       evolve: fn(_, _) { True },
@@ -40,13 +46,11 @@ pub fn main() {
     )
   let assert Ok(p) =
     ctx
-    |> context.storage([storage.define(given)])
     |> context.workflow(m)
-    |> context.outlet(credit)
     |> context.build
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "a", grant, "user")
+  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "a", grant, "user")
   let assert Ok([w]) = runtime.ready(db, 5)
   let assert Error(error.Unbound("pay")) = runtime.deliver(db, w)
   let assert Error(_) = runtime.start(db, 10)
@@ -56,19 +60,19 @@ pub fn main() {
       Error(error.Uncertain)
     })
   let assert Error(error.Uncertain) = runtime.deliver(first, w)
-  let assert Ok(#(_, folio.Accepted(11))) =
+  let assert Ok(#(_, runtime.Accepted(11))) =
     runtime.submit(dest, "other", bank.credit, #("user", 1))
   let assert Ok(reopened) = runtime.open(p, pool)
   let assert Ok(next) =
     runtime.connect(reopened, credit, fn(id, cmd, _) {
       use #(_, outcome) <- result.map(runtime.submit(dest, id, bank.credit, cmd))
-      let assert folio.Accepted(10) = outcome
+      let assert runtime.Accepted(10) = outcome
       Nil
     })
   let assert Ok([again]) = runtime.ready(next, 1)
   let assert Ok(_) = runtime.deliver(next, again)
   let assert Ok(_) = runtime.deliver(next, again)
-  let assert Ok(folio.Reproduced) = folio.replay_delivery(next, again)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(next, again)
   let assert Ok([]) = runtime.ready(next, 1)
   let assert Ok([#("user", 11)]) =
     runtime.inspect(dest, data.all(bank.balances))

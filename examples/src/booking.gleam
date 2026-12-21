@@ -1,11 +1,12 @@
 //// A room can have one live hold. The guest owns the deadline, while
 //// availability depends on every guest in the room.
 
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/storage
+import folio/workflow
 import gleam/option.{None, Some}
-import gleam/result
 
 pub type Request {
   Hold(room: String, guest: String)
@@ -20,12 +21,12 @@ pub type Refusal {
 
 pub type App {
   App(
-    program: folio.Program,
-    room: folio.Endpoint(#(String, Int), Nil, Nil),
-    booking: folio.Endpoint(Request, Nil, Refusal),
-    notice: folio.Endpoint(String, Int, Nil),
-    counts: data.Table(String, Int),
-    reservations: data.Groups(String, String, Int),
+    program: context.Definition,
+    room: workflow.Address(#(String, Int), Nil, Nil),
+    booking: workflow.Address(Request, Nil, Refusal),
+    notice: workflow.Address(String, Int, Nil),
+    counts: storage.Table(storage.Whole(storage.Keyed), String, Int),
+    reservations: storage.Groups(String, String, Int),
   )
 }
 
@@ -37,17 +38,18 @@ type Change {
 
 fn request() -> codec.Codec(Request) {
   let fields = codec.pair(codec.text, codec.pair(codec.text, codec.text))
-  codec.Codec(
-    "request-v1",
-    fn(c: Request) {
+  codec.map(
+    fields,
+    format: "request-v1",
+    into: fn(c: Request) {
       let verb = case c {
         Hold(..) -> "hold"
         Release(..) -> "release"
       }
-      fields.encode(#(verb, #(c.room, c.guest)))
+      #(verb, #(c.room, c.guest))
     },
-    fn(s) {
-      use #(verb, #(room, guest)) <- result.try(fields.decode(s))
+    from: fn(parts) {
+      let #(verb, #(room, guest)) = parts
       case verb {
         "hold" -> Ok(Hold(room, guest))
         "release" -> Ok(Release(room, guest))
@@ -58,16 +60,16 @@ fn request() -> codec.Codec(Request) {
 }
 
 fn refusal() -> codec.Codec(Refusal) {
-  codec.Codec(
-    "refusal-v1",
-    fn(r) {
+  codec.custom(
+    format: "refusal-v1",
+    encode: fn(r) {
       case r {
         Closed -> "closed"
         Busy -> "busy"
         Absent -> "absent"
       }
     },
-    fn(s) {
+    decode: fn(s) {
       case s {
         "closed" -> Ok(Closed)
         "busy" -> Ok(Busy)
@@ -86,117 +88,115 @@ pub fn app(name: String) -> App {
 /// Holds expire `hold` ticks after the turn: milliseconds on PostgreSQL,
 /// where the database stamps each turn.
 pub fn holding(name: String, hold: Int) -> App {
-  let ctx = folio.rooted(name, codec.text)
-  let space = folio.space(ctx)
-  let rooms = data.table(space, "rooms", codec.text, codec.integer)
-  let reservations =
-    data.groups(space, "holds", codec.text, codec.text, codec.integer)
-  let counts = data.table(space, "notices", codec.text, codec.integer)
-  let room =
-    folio.at(
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, rooms) = storage.table(ctx, "rooms", codec.text, codec.integer)
+  let #(ctx, reservations) =
+    storage.groups(ctx, "holds", codec.text, codec.text, codec.integer)
+  let #(ctx, counts) = storage.table(ctx, "notices", codec.text, codec.integer)
+  let #(ctx, room) =
+    workflow.at(
       ctx,
       "door",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.unit,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.unit,
+      refusal: codec.unit,
     )
-  let booking =
-    folio.under(
+  let #(ctx, booking) =
+    workflow.under(
       ctx,
       "booking",
-      codec.text,
-      fn(c: Request) { #(c.room, c.guest) },
-      request(),
-      codec.unit,
-      refusal(),
+      part: codec.text,
+      key: fn(c: Request) { #(c.room, c.guest) },
+      command: request(),
+      answer: codec.unit,
+      refusal: refusal(),
     )
-  let notice =
-    folio.apart(
+  let #(ctx, notice) =
+    workflow.apart(
       ctx,
       "notice",
-      codec.text,
-      fn(guest) { guest },
-      codec.text,
-      codec.integer,
-      codec.unit,
+      identity: codec.text,
+      key: fn(guest) { guest },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let configure =
-    folio.single(
+    workflow.define(
       room,
-      fn(c) { data.get(rooms, c.0) },
-      initial: 0,
-      rule: folio.rule(
-        fn(_, _, c: #(String, Int), _) { folio.Accept(Nil, c.1) },
-        fn(_, status) { status },
-        fn(_, _, _) { [] },
-      ),
+      storage.value(rooms, fn(c: #(String, Int)) { c.0 }, 0),
+      decide: fn(_, _, c: #(String, Int), _) { workflow.Accept(Nil, c.1) },
+      evolve: fn(_, status) { status },
+      react: fn(_, _, _) { [] },
     )
   let notify =
-    folio.single(
+    workflow.define(
       notice,
-      fn(g) { data.get(counts, g) },
-      initial: 0,
-      rule: folio.rule(
-        fn(n, _, _, _) { folio.Accept(n + 1, 1) },
-        fn(n, d) { n + d },
-        fn(_, _, _) { [] },
-      ),
+      storage.value(counts, fn(g) { g }, 0),
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
+      evolve: fn(n, d) { n + d },
+      react: fn(_, _, _) { [] },
     )
   let handle =
-    folio.machine(
+    workflow.define(
       booking,
-      load: fn(c) {
-        let group = data.within(reservations, c.room)
-        use cell <- data.read(data.get(group, c.guest))
-        case c {
-          Release(..) -> data.yield(#(cell, False, False))
-          Hold(..) -> {
-            use door <- data.read(data.protect(rooms, c.room))
-            use active <- data.read(data.count(group))
-            data.yield(#(cell, data.value(door) == Some(1), active > 0))
+      storage.rows(
+        load: fn(c: Request) {
+          let group = data.within(reservations, c.room)
+          use cell <- data.read(data.get(group, c.guest))
+          case c {
+            Release(..) -> data.yield(#(cell, False, False))
+            Hold(..) -> {
+              use door <- data.read(data.protect(rooms, c.room))
+              use active <- data.read(data.count(group))
+              data.yield(#(cell, data.value(door) == Some(1), active > 0))
+            }
           }
-        }
-      },
-      project: fn(bundle) {
-        #(data.value(bundle.0) != None, #(bundle.1, bundle.2))
-      },
-      rule: folio.rule(
-        decide,
-        fn(_, change) { change != Vacate },
-        fn(_, change, now) {
-          case change {
-            Vacate -> [folio.disarm("expires")]
-            New(c) -> [
-              folio.send(notice, c.guest),
-              expiry(booking, c, now + hold),
-            ]
-            Renew(c) -> [expiry(booking, c, now + hold)]
+        },
+        project: fn(bundle) {
+          #(data.value(bundle.0) != None, #(bundle.1, bundle.2))
+        },
+        save: fn(bundle, live, _) {
+          case live {
+            True -> [data.put(bundle.0, 1)]
+            False -> [data.remove(bundle.0)]
           }
         },
       ),
-      persist: fn(bundle, live, _) {
-        case live {
-          True -> [data.put(bundle.0, 1)]
-          False -> [data.remove(bundle.0)]
+      decide: decide,
+      evolve: fn(_, change) { change != Vacate },
+      react: fn(_, change, now) {
+        case change {
+          Vacate -> [workflow.disarm("expires")]
+          New(c) -> [
+            workflow.send(notice, c.guest),
+            expiry(booking, c, now + hold),
+          ]
+          Renew(c) -> [expiry(booking, c, now + hold)]
         }
       },
     )
   let assert Ok(program) =
-    folio.build(
-      ctx,
-      [data.define(rooms), data.grouped(reservations), data.define(counts)],
-      [handle, notify, configure],
-    )
+    ctx
+    |> context.workflow(handle)
+    |> context.workflow(notify)
+    |> context.workflow(configure)
+    |> context.build
   App(program, room, booking, notice, counts, reservations)
 }
 
 fn expiry(
-  ep: folio.Endpoint(Request, Nil, Refusal),
+  ep: workflow.Address(Request, Nil, Refusal),
   request: Request,
   due: Int,
-) -> folio.Effect {
-  folio.arm("expires", due, ep, Release(request.room, request.guest))
+) -> workflow.Effect {
+  workflow.arm(
+    ep,
+    Release(request.room, request.guest),
+    slot: "expires",
+    due: due,
+  )
 }
 
 fn decide(
@@ -204,13 +204,13 @@ fn decide(
   facts: #(Bool, Bool),
   cmd: Request,
   _now: Int,
-) -> folio.Decision(Change, Nil, Refusal) {
+) -> workflow.Decision(Nil, Change, Refusal) {
   case cmd, mine, facts {
-    Release(..), True, _ -> folio.Accept(Nil, Vacate)
-    Release(..), False, _ -> folio.Refuse(Absent)
-    Hold(..), _, #(False, _) -> folio.Refuse(Closed)
-    Hold(..), True, _ -> folio.Owe(Renew(cmd))
-    Hold(..), False, #(_, True) -> folio.Refuse(Busy)
-    Hold(..), False, _ -> folio.Owe(New(cmd))
+    Release(..), True, _ -> workflow.Accept(Nil, Vacate)
+    Release(..), False, _ -> workflow.Refuse(Absent)
+    Hold(..), _, #(False, _) -> workflow.Refuse(Closed)
+    Hold(..), True, _ -> workflow.Owe(Renew(cmd))
+    Hold(..), False, #(_, True) -> workflow.Refuse(Busy)
+    Hold(..), False, _ -> workflow.Owe(New(cmd))
   }
 }

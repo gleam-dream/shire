@@ -1,124 +1,126 @@
 //// Rootless context. Credits and transfers have independent identities.
 //// The source balance is read before deciding, both legs commit together.
 
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/option.{None, Some}
 
 pub type Bank {
   Bank(
-    program: folio.Program,
-    credit: folio.Endpoint(#(String, Int), Int, String),
-    move: folio.Endpoint(#(String, #(String, Int)), Int, String),
-    assign: folio.Endpoint(#(String, String), Nil, String),
-    balances: data.Table(String, Int),
-    aliases: data.Table(String, String),
+    program: context.Definition,
+    credit: workflow.Address(#(String, Int), Int, String),
+    move: workflow.Address(#(String, #(String, Int)), Int, String),
+    assign: workflow.Address(#(String, String), Nil, String),
+    balances: storage.Table(storage.Whole(storage.Keyed), String, Int),
+    aliases: storage.Table(storage.Whole(storage.Keyed), String, String),
   )
 }
 
 pub fn bank(name: String) -> Bank {
-  let ctx = folio.rootless(name)
-  let space = folio.space(ctx)
-  let money = data.table(space, "balances", codec.text, codec.integer)
-  let aliases = data.references(space, "aliases", codec.text, money)
+  let ctx = context.new(name)
+  let #(ctx, money) = storage.table(ctx, "balances", codec.text, codec.integer)
+  let #(ctx, aliases) = storage.references(ctx, "aliases", codec.text, money)
   let amount = codec.pair(codec.text, codec.integer)
-  let credit =
-    folio.apart(
+  let #(ctx, credit) =
+    workflow.apart(
       ctx,
       "credit",
-      codec.text,
-      fn(cmd: #(String, Int)) { cmd.0 },
-      amount,
-      codec.integer,
-      codec.text,
+      identity: codec.text,
+      key: fn(cmd: #(String, Int)) { cmd.0 },
+      command: amount,
+      answer: codec.integer,
+      refusal: codec.text,
     )
-  let move =
-    folio.apart(
+  let #(ctx, move) =
+    workflow.apart(
       ctx,
       "move",
-      codec.text,
-      fn(cmd: #(String, #(String, Int))) { cmd.0 },
-      codec.pair(codec.text, amount),
-      codec.integer,
-      codec.text,
+      identity: codec.text,
+      key: fn(cmd: #(String, #(String, Int))) { cmd.0 },
+      command: codec.pair(codec.text, amount),
+      answer: codec.integer,
+      refusal: codec.text,
     )
-  let assign =
-    folio.apart(
+  let #(ctx, assign) =
+    workflow.apart(
       ctx,
       "assign",
-      codec.text,
-      fn(cmd: #(String, String)) { cmd.1 },
-      codec.pair(codec.text, codec.text),
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(cmd: #(String, String)) { cmd.1 },
+      command: codec.pair(codec.text, codec.text),
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let deposit =
-    folio.machine(
+    workflow.define(
       credit,
-      fn(c) { data.get(money, c.0) },
-      fn(row) { #(option.unwrap(data.value(row), 0), Nil) },
-      folio.rule(
-        fn(n, _, cmd: #(String, Int), _) {
-          case cmd.1 > 0 {
-            True -> folio.Accept(n + cmd.1, cmd.1)
-            False -> folio.Refuse("nonpositive")
-          }
-        },
-        fn(s, d) { s + d },
-        fn(_, _, _) { [] },
+      storage.rows(
+        load: fn(c: #(String, Int)) { data.get(money, c.0) },
+        project: fn(row) { #(option.unwrap(data.value(row), 0), Nil) },
+        save: fn(row, n, _) { [data.put(row, n)] },
       ),
-      fn(row, n, _) { [data.put(row, n)] },
+      decide: fn(n, _, cmd: #(String, Int), _) {
+        case cmd.1 > 0 {
+          True -> workflow.Accept(n + cmd.1, cmd.1)
+          False -> workflow.Refuse("nonpositive")
+        }
+      },
+      evolve: fn(s, d) { s + d },
+      react: fn(_, _, _) { [] },
     )
   let transfer =
-    folio.machine(
+    workflow.define(
       move,
-      fn(c) {
-        use from <- data.read(data.get(money, c.0))
-        use to <- data.read(data.get(money, c.1.0))
-        data.yield(#(from, to))
-      },
-      fn(rows) {
-        #(
+      storage.rows(
+        load: fn(c: #(String, #(String, Int))) {
+          use from <- data.read(data.get(money, c.0))
+          use to <- data.read(data.get(money, c.1.0))
+          data.yield(#(from, to))
+        },
+        project: fn(rows) {
           #(
-            option.unwrap(data.value(rows.0), 0),
-            option.unwrap(data.value(rows.1), 0),
-          ),
-          Nil,
-        )
-      },
-      folio.rule(
-        decide,
-        fn(state: #(Int, Int), n) { #(state.0 - n, state.1 + n) },
-        fn(_, _, _) { [] },
+            #(
+              option.unwrap(data.value(rows.0), 0),
+              option.unwrap(data.value(rows.1), 0),
+            ),
+            Nil,
+          )
+        },
+        save: fn(rows, after, _) {
+          [data.put(rows.0, after.0), data.put(rows.1, after.1)]
+        },
       ),
-      fn(rows, after, _) {
-        [data.put(rows.0, after.0), data.put(rows.1, after.1)]
-      },
+      decide: decide,
+      evolve: fn(state: #(Int, Int), n) { #(state.0 - n, state.1 + n) },
+      react: fn(_, _, _) { [] },
     )
   let alias =
-    folio.machine(
+    workflow.define(
       assign,
-      fn(cmd) { data.get(aliases, cmd.0) },
-      fn(cell) { #(data.value(cell), Nil) },
-      folio.rule(
-        fn(previous, _, cmd: #(String, String), _) {
-          case previous {
-            None -> folio.Accept(Nil, cmd.1)
-            Some(_) -> folio.Refuse("taken")
-          }
-        },
-        fn(_, owner) { Some(owner) },
-        fn(_, _, _) { [] },
+      storage.rows(
+        load: fn(cmd: #(String, String)) { data.get(aliases, cmd.0) },
+        project: fn(cell) { #(data.value(cell), Nil) },
+        save: fn(cell, _, owner) { [data.put(cell, owner)] },
       ),
-      fn(cell, _, owner) { [data.put(cell, owner)] },
+      decide: fn(previous, _, cmd: #(String, String), _) {
+        case previous {
+          None -> workflow.Accept(Nil, cmd.1)
+          Some(_) -> workflow.Refuse("taken")
+        }
+      },
+      evolve: fn(_, owner) { Some(owner) },
+      react: fn(_, _, _) { [] },
     )
   let assert Ok(program) =
-    folio.build(ctx, [data.define(money), data.define(aliases)], [
-      deposit,
-      transfer,
-      alias,
-    ])
+    ctx
+    |> context.workflow(deposit)
+    |> context.workflow(transfer)
+    |> context.workflow(alias)
+    |> context.build
   Bank(program, credit, move, assign, money, aliases)
 }
 
@@ -127,38 +129,39 @@ fn decide(
   _: Nil,
   command: #(String, #(String, Int)),
   _time: Int,
-) -> folio.Decision(Int, Int, String) {
+) -> workflow.Decision(Int, Int, String) {
   let #(from, #(to, n)) = command
   case from == to, n > 0, n <= state.0 {
-    True, _, _ -> folio.Refuse("same account")
-    _, False, _ -> folio.Refuse("nonpositive")
-    _, _, False -> folio.Refuse("insufficient funds")
-    _, _, _ -> folio.Accept(state.0 - n, n)
+    True, _, _ -> workflow.Refuse("same account")
+    _, False, _ -> workflow.Refuse("nonpositive")
+    _, _, False -> workflow.Refuse("insufficient funds")
+    _, _, _ -> workflow.Accept(state.0 - n, n)
   }
 }
 
-pub fn scenario(start: folio.Store(m), app: Bank) -> folio.Store(m) {
+pub fn scenario(start: runtime.Store(m), app: Bank) -> runtime.Store(m) {
   let alias = #("merchant", "a")
-  let assert Ok(#(s, folio.ReferenceViolation("aliases"))) =
-    folio.submit(start, "early", app.assign, alias)
-  let assert Ok([]) = folio.inspect(s, data.all(app.aliases))
-  let assert Ok(#(s, folio.Accepted(100))) =
-    folio.submit(s, "credit", app.credit, #("a", 100))
-  let assert Ok(#(s, folio.ReferenceViolation("aliases"))) =
-    folio.submit(s, "early", app.assign, alias)
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "new", app.assign, alias)
-  let assert Ok(#(s, folio.Refused("taken"))) =
-    folio.submit(s, "other", app.assign, #("merchant", "b"))
-  let assert Ok(#(s, folio.Accepted(20))) =
-    folio.submit(s, "debit", app.move, #("a", #("b", 80)))
-  let assert Ok(#(s, folio.Refused("insufficient funds"))) =
-    folio.submit(s, "again", app.move, #("a", #("b", 80)))
-  let assert Ok(#(s, folio.Refused("same account"))) =
-    folio.submit(s, "self", app.move, #("b", #("b", 1)))
+  let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
+    runtime.submit(start, "early", app.assign, alias)
+  let assert Ok([]) = runtime.inspect(s, data.all(app.aliases))
+  let assert Ok(#(s, runtime.Accepted(100))) =
+    runtime.submit(s, "credit", app.credit, #("a", 100))
+  let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
+    runtime.submit(s, "early", app.assign, alias)
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "new", app.assign, alias)
+  let assert Ok(#(s, runtime.Refused("taken"))) =
+    runtime.submit(s, "other", app.assign, #("merchant", "b"))
+  let assert Ok(#(s, runtime.Accepted(20))) =
+    runtime.submit(s, "debit", app.move, #("a", #("b", 80)))
+  let assert Ok(#(s, runtime.Refused("insufficient funds"))) =
+    runtime.submit(s, "again", app.move, #("a", #("b", 80)))
+  let assert Ok(#(s, runtime.Refused("same account"))) =
+    runtime.submit(s, "self", app.move, #("b", #("b", 1)))
   let assert Ok([#("a", 20), #("b", 80)]) =
-    folio.inspect(s, data.all(app.balances))
-  let assert Ok(folio.ConstraintDecision("aliases")) = folio.replay(s, "early")
-  let assert Ok(folio.Reproduced) = folio.replay(s, "debit")
+    runtime.inspect(s, data.all(app.balances))
+  let assert Ok(runtime.ReferenceViolated("aliases")) =
+    runtime.replay(s, "early")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "debit")
   s
 }

@@ -8,7 +8,6 @@
 ////   inspect [case]                   case state, backlog, quarantine
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
 
-import folio
 import folio/error.{type Fault}
 import folio/runtime
 import gleam/erlang/process
@@ -98,7 +97,7 @@ fn connect(settings: Settings) -> Result(process.Name(pog.Message), String) {
 
 fn open(
   settings: Settings,
-) -> Result(#(Desk, runtime.Store(folio.Postgres)), String) {
+) -> Result(#(Desk, runtime.Store(runtime.Postgres)), String) {
   use pool <- result.try(connect(settings))
   use desk <- result.try(casedesk.app(settings.schema))
   runtime.open(desk.definition, pool)
@@ -132,23 +131,23 @@ fn migrate(settings: Settings) -> Result(Nil, String) {
 
 fn observe(event: runtime.Event) -> Nil {
   case event {
-    runtime.Processed(id, machine, late, outcome) ->
+    runtime.Processed(id, workflow, late, outcome) ->
       io.println(
         "delivered id="
         <> id
         <> " to="
-        <> machine
+        <> workflow
         <> " late_ms="
         <> int.to_string(late)
         <> " outcome="
         <> string.inspect(outcome),
       )
-    runtime.Delayed(id, machine, f) ->
+    runtime.Delayed(id, workflow, f) ->
       io.println_error(
         "delayed id="
         <> id
         <> " to="
-        <> machine
+        <> workflow
         <> " fault="
         <> string.inspect(f),
       )
@@ -207,15 +206,15 @@ fn parse_ms(raw: String) -> Result(Int, String) {
 }
 
 fn show(
-  outcome: folio.Outcome(a, casedesk.Rejection),
+  outcome: runtime.Outcome(a, casedesk.Rejection),
   answer: fn(a) -> String,
 ) {
   case outcome {
-    folio.Accepted(a) -> "accepted" <> answer(a)
-    folio.Owed -> "owed"
-    folio.Refused(r) -> "refused " <> casedesk.rejection_name(r)
-    folio.ReferenceViolation(t) -> "reference_violation " <> t
-    folio.InvariantViolation(name) -> "invariant_violation " <> name
+    runtime.Accepted(a) -> "accepted" <> answer(a)
+    runtime.Owed -> "owed"
+    runtime.Refused(r) -> "refused " <> casedesk.rejection_name(r)
+    runtime.ReferenceViolation(t) -> "reference_violation " <> t
+    runtime.InvariantViolation(name) -> "invariant_violation " <> name
   }
 }
 
@@ -289,7 +288,7 @@ fn inspect(settings: Settings, id: Option(String)) -> Result(Nil, String) {
       "quarantined id="
       <> item.id
       <> " to="
-      <> item.destination
+      <> item.workflow
       <> " failures="
       <> int.to_string(item.failures)
       <> " reason="
@@ -331,7 +330,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "open",
     first,
-    folio.Accepted(casedesk.Scheduled(100)),
+    runtime.Accepted(casedesk.Scheduled(100)),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 5)))
   use #(s, again) <- result.try(ok(
@@ -353,7 +352,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "duplicate case",
     dup,
-    folio.Refused(casedesk.AlreadyExists),
+    runtime.Refused(casedesk.AlreadyExists),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 99)))
   use early <- result.try(ok("ready", runtime.ready(s, 10)))
@@ -368,7 +367,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "extend",
     ext,
-    folio.Accepted(casedesk.Scheduled(150)),
+    runtime.Accepted(casedesk.Scheduled(150)),
   ))
   // A timer fetched before the extension must not escalate.
   use _ <- result.try(
@@ -390,7 +389,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "stale timer",
     stale,
-    folio.Refused(casedesk.StaleTimer),
+    runtime.Refused(casedesk.StaleTimer),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 150)))
   use due <- result.try(ok("ready", runtime.ready(s, 10)))
@@ -413,7 +412,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "open c2",
     opened,
-    folio.Accepted(casedesk.Scheduled(250)),
+    runtime.Accepted(casedesk.Scheduled(250)),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 160)))
   use #(s, res) <- result.try(ok(
@@ -423,7 +422,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "resolve",
     res,
-    folio.Accepted(casedesk.ClosedCase),
+    runtime.Accepted(casedesk.ClosedCase),
   ))
   use s <- result.try(ok("clock", runtime.at(s, 10_000)))
   use left <- result.try(ok("ready", runtime.ready(s, 10)))
@@ -435,7 +434,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "resolve again",
     again,
-    folio.Refused(casedesk.NotOpen),
+    runtime.Refused(casedesk.NotOpen),
   ))
   use #(s, late) <- result.try(ok(
     "extend escalated",
@@ -444,7 +443,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.try(expect(
     "extend escalated",
     late,
-    folio.Refused(casedesk.NotOpen),
+    runtime.Refused(casedesk.NotOpen),
   ))
   use #(_, bad) <- result.try(ok(
     "invalid",
@@ -453,13 +452,13 @@ pub fn memory_smoke() -> Result(Nil, String) {
   use _ <- result.map(expect(
     "invalid sla",
     bad,
-    folio.Refused(casedesk.InvalidDuration),
+    runtime.Refused(casedesk.InvalidDuration),
   ))
   io.println("smoke memory: ok")
 }
 
 fn await_case(
-  store: runtime.Store(folio.Postgres),
+  store: runtime.Store(runtime.Postgres),
   desk: Desk,
   id: String,
   status: casedesk.Status,
@@ -509,7 +508,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   // The database stamps the turn: its deadline is 300 ms after a time
   // between the clock readings around it.
   use _ <- result.try(case first {
-    folio.Accepted(casedesk.Scheduled(due))
+    runtime.Accepted(casedesk.Scheduled(due))
       if due >= before + 300 && due <= after + 300
     -> Ok(Nil)
     _ -> Error("smoke: open a scheduled " <> string.inspect(first))
@@ -528,13 +527,13 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
     runtime.submit(store, req("3"), d.manage, casedesk.Extend(b, 600_000)),
   ))
   use b_due <- result.try(case opened_b {
-    folio.Accepted(casedesk.Scheduled(due)) -> Ok(due + 600_000)
+    runtime.Accepted(casedesk.Scheduled(due)) -> Ok(due + 600_000)
     _ -> Error("smoke: open b answered " <> string.inspect(opened_b))
   })
   use _ <- result.try(expect(
     "extend b",
     ext,
-    folio.Accepted(casedesk.Scheduled(b_due)),
+    runtime.Accepted(casedesk.Scheduled(b_due)),
   ))
   use #(_, stale) <- result.try(ok(
     "stale b",
@@ -543,7 +542,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   use _ <- result.try(expect(
     "stale timer",
     stale,
-    folio.Refused(casedesk.StaleTimer),
+    runtime.Refused(casedesk.StaleTimer),
   ))
   use #(_, _) <- result.try(ok(
     "open c",
@@ -556,7 +555,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   use _ <- result.try(expect(
     "resolve c",
     res,
-    folio.Accepted(casedesk.ClosedCase),
+    runtime.Accepted(casedesk.ClosedCase),
   ))
   use started <- result.try(start_tree(settings))
   let waited = await_case(store, d, a, casedesk.Escalated, 100)
@@ -575,8 +574,8 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
     option.map(cc, fn(x) { x.status }),
     Some(casedesk.Resolved),
   ))
-  use replay <- result.try(ok("replay", folio.replay(store, req("1"))))
-  use _ <- result.try(expect("replay", replay, folio.Reproduced))
+  use replay <- result.try(ok("replay", runtime.replay(store, req("1"))))
+  use _ <- result.try(expect("replay", replay, runtime.Reproduced))
   use q <- result.try(ok("quarantined", runtime.quarantined(store, 10)))
   use _ <- result.map(expect("quarantine", q, []))
   io.println(

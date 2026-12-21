@@ -2,22 +2,45 @@
 //// the reference store, a fixed schedule with lost replies and duplicate
 //// deadline deliveries, and replays explored schedules on fresh stores.
 
-import folio
+import folio/codec.{type Codec}
 import folio/runtime
 import folio/simulation as sim
 import gleam/int
 import gleam/io
 import gleam/list
 import ledger.{type Ledger}
-import ledger/policy.{Cancelled, Overdue, Reminded}
+import ledger/policy.{Cancelled, OutOfStep, OverLimit, Overdue, Reminded}
 import ledger/scenario
 import ledger/wire.{
   Cancel, Collect, Issue, IssuedWithin, MarkOverdue, OpenAccount, Pay, Released,
   Reopen, SetLimit,
 }
 
-fn fresh(app: Ledger) -> runtime.Store(folio.Memory) {
-  let assert Ok(#(s, folio.Accepted(300))) =
+/// A recorded outcome decoded with its address's codecs, beside the name
+/// of the workflow that recorded it.
+fn decoded(
+  recorded: runtime.Recorded,
+  answer: Codec(a),
+  refusal: Codec(r),
+) -> #(String, runtime.Outcome(a, r)) {
+  let outcome = case recorded.outcome {
+    runtime.Accepted(text) -> {
+      let assert Ok(value) = codec.decode(answer, text)
+      runtime.Accepted(value)
+    }
+    runtime.Refused(text) -> {
+      let assert Ok(reason) = codec.decode(refusal, text)
+      runtime.Refused(reason)
+    }
+    runtime.Owed -> runtime.Owed
+    runtime.ReferenceViolation(table) -> runtime.ReferenceViolation(table)
+    runtime.InvariantViolation(name) -> runtime.InvariantViolation(name)
+  }
+  #(recorded.workflow, outcome)
+}
+
+fn fresh(app: Ledger) -> runtime.Store(runtime.Memory) {
+  let assert Ok(#(s, runtime.Accepted(300))) =
     runtime.submit(
       runtime.memory(app.definition),
       "open",
@@ -51,7 +74,7 @@ fn fixed(app: Ledger) -> Nil {
     sim.Submit(issue),
     sim.Speculate(sim.request("y", app.invoice, Issue("acme", "y", 250, 10))),
     sim.Advance(10),
-    sim.Duplicate(0),
+    sim.Redeliver(0),
     sim.Advance(ledger.grace),
     sim.Deliver(0),
     sim.Submit(sim.request(
@@ -67,17 +90,25 @@ fn fixed(app: Ledger) -> Nil {
   let assert #(100, 300) = scenario.within_limit(run.store, app, "acme")
   let assert [
     sim.Frame(_, sim.Lost("x"), _),
-    sim.Frame(_, sim.Answer("x", "Accepted(IssuedWithin(200))"), _),
-    sim.Frame(_, sim.Tentative("y", "Refused(OverLimit(100, 300))"), _),
+    sim.Frame(_, sim.Answer("x", issued), _),
+    sim.Frame(_, sim.Tentative("y", over), _),
     sim.Frame(10, sim.Advanced, [_]),
     sim.Frame(10, sim.Delivered(_, reminded), []),
     sim.Frame(1010, sim.Advanced, [_]),
     sim.Frame(1010, sim.Delivered(_, overdue), []),
-    sim.Frame(1010, sim.Answer("late", "Refused(OutOfStep)"), []),
+    sim.Frame(1010, sim.Answer("late", late), []),
   ] = run.trace
+  let assert #("invoice", runtime.Accepted(IssuedWithin(200))) =
+    decoded(issued, wire.invoice_answer(), wire.refusal())
+  let assert #("invoice", runtime.Refused(OverLimit(100, 300))) =
+    decoded(over, wire.invoice_answer(), wire.refusal())
+  let assert #("collection", runtime.Refused(OutOfStep)) =
+    decoded(late, wire.stage(), wire.refusal())
   // The deadlines' own outcomes: the duplicate delivered once, then overdue.
-  let assert folio.Accepted(Reminded) = scenario.collected(reminded)
-  let assert folio.Accepted(Overdue) = scenario.collected(overdue)
+  let assert "collection" = reminded.workflow
+  let assert runtime.Accepted(Reminded) = scenario.collected(reminded.outcome)
+  let assert "collection" = overdue.workflow
+  let assert runtime.Accepted(Overdue) = scenario.collected(overdue.outcome)
   Nil
 }
 
@@ -86,23 +117,23 @@ fn fixed(app: Ledger) -> Nil {
 /// with it the turn is refused durably and replays.
 fn forgetful_reopen() -> Nil {
   let setup = fn(app: Ledger) {
-    let assert Ok(#(s, folio.Accepted(300))) =
+    let assert Ok(#(s, runtime.Accepted(300))) =
       runtime.submit(
         runtime.memory(app.definition),
         "open",
         app.credit,
         OpenAccount("acme", 300),
       )
-    let assert Ok(#(s, folio.Accepted(IssuedWithin(100)))) =
+    let assert Ok(#(s, runtime.Accepted(IssuedWithin(100)))) =
       runtime.submit(s, "a", app.invoice, Issue("acme", "a", 200, 50))
-    let assert Ok(#(s, folio.Accepted(Released(200)))) =
+    let assert Ok(#(s, runtime.Accepted(Released(200)))) =
       runtime.submit(s, "cancel-a", app.invoice, Cancel("acme", "a"))
-    let assert Ok(#(s, folio.Accepted(IssuedWithin(100)))) =
+    let assert Ok(#(s, runtime.Accepted(IssuedWithin(100)))) =
       runtime.submit(s, "b", app.invoice, Issue("acme", "b", 200, 50))
     s
   }
   let assert Ok(control) = ledger.without_invariant("ledger")
-  let assert Ok(#(s, folio.Accepted(200))) =
+  let assert Ok(#(s, runtime.Accepted(200))) =
     runtime.submit(
       setup(control),
       "reopen",
@@ -112,17 +143,17 @@ fn forgetful_reopen() -> Nil {
   let assert 400 = scenario.open_total(s, control, "acme")
   let assert Ok(app) = ledger.new("ledger")
   let s = setup(app)
-  let assert Ok(#(s, folio.InvariantViolation("credit_limit"))) =
+  let assert Ok(#(s, runtime.InvariantViolation("credit_limit"))) =
     runtime.submit(s, "reopen", app.reopen, Reopen("acme", "a"))
   let assert #(200, 300) = scenario.within_limit(s, app, "acme")
   let assert Cancelled = scenario.invoice(s, app, "acme", "a").status
-  let assert Ok(folio.Reproduced) = folio.replay(s, "reopen")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "reopen")
   // Paying b frees room; the duplicate still returns the recorded breach.
-  let assert Ok(#(s, folio.Accepted(_))) =
+  let assert Ok(#(s, runtime.Accepted(_))) =
     runtime.submit(s, "pay-b", app.payment, Pay("acme", "b", "p", 200))
-  let assert Ok(#(s, folio.InvariantViolation("credit_limit"))) =
+  let assert Ok(#(s, runtime.InvariantViolation("credit_limit"))) =
     runtime.submit(s, "reopen", app.reopen, Reopen("acme", "a"))
-  let assert Ok(#(s, folio.Accepted(200))) =
+  let assert Ok(#(s, runtime.Accepted(200))) =
     runtime.submit(s, "reopen-2", app.reopen, Reopen("acme", "a"))
   let assert #(200, 300) = scenario.within_limit(s, app, "acme")
   io.println(

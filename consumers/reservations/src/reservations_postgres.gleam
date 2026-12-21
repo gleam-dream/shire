@@ -7,7 +7,6 @@
 //// outlet messages; the outlet receivers are `reservations/bridge` plus
 //// fault injection (lost acknowledgements, a receiver that is not ready).
 
-import folio
 import folio/error.{type Fault}
 import folio/runtime.{type Store}
 import gleam/erlang/process
@@ -67,8 +66,8 @@ type World {
   World(
     inv: Inventory,
     ord: Orders,
-    stock: Store(folio.Postgres),
-    book: Store(folio.Postgres),
+    stock: Store(runtime.Postgres),
+    book: Store(runtime.Postgres),
   )
 }
 
@@ -155,7 +154,7 @@ fn command_sink(
         orders.Reply(command.hold, command.sku, reply),
       ))
       case answered {
-        folio.Refused(orders.Stale(sku)) ->
+        runtime.Refused(orders.Stale(sku)) ->
           note("stale:" <> command.hold <> ":" <> sku)
         _ -> Nil
       }
@@ -179,8 +178,8 @@ fn event_sink(w: World, id: String, event: HoldEvent) -> Result(Nil, Fault) {
 
 fn observe(event: runtime.Event) -> Nil {
   case event {
-    runtime.Delayed(_, machine, fault) ->
-      note("delayed:" <> machine <> ":" <> string.inspect(fault))
+    runtime.Delayed(_, workflow, fault) ->
+      note("delayed:" <> workflow <> ":" <> string.inspect(fault))
     runtime.Unavailable(fault) -> note("unavailable:" <> string.inspect(fault))
     runtime.Processed(..) -> Nil
   }
@@ -232,7 +231,7 @@ fn hold_outcome(
   w: World,
   id: String,
   command: HoldCommand,
-) -> folio.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
+) -> runtime.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
   case redeliver(fn() { runtime.submit(w.stock, id, w.inv.hold, command) }, 0) {
     Ok(#(_, outcome)) -> outcome
     Error(fault) -> panic as { id <> " faulted: " <> string.inspect(fault) }
@@ -240,7 +239,7 @@ fn hold_outcome(
 }
 
 fn set_stock(w: World, sku: String, level: Int) -> Nil {
-  let assert Ok(#(_, folio.Accepted(_))) =
+  let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(w.stock, "stock-" <> sku, w.inv.stock, SetStock(sku, level))
   Nil
 }
@@ -252,7 +251,7 @@ fn place_order(
   ttl: Int,
 ) -> Nil {
   let t = now(w)
-  let assert Ok(#(_, folio.Accepted(orders.Pending))) =
+  let assert Ok(#(_, runtime.Accepted(orders.Pending))) =
     runtime.submit(
       w.book,
       id,
@@ -373,14 +372,14 @@ type Kind {
 }
 
 fn kind(
-  outcome: folio.Outcome(contract.HoldAnswer, contract.HoldRefusal),
+  outcome: runtime.Outcome(contract.HoldAnswer, contract.HoldRefusal),
   quantity: Int,
 ) -> Kind {
   case outcome {
-    folio.Accepted(contract.Placed(_)) -> Placed(quantity)
-    folio.Refused(contract.Oversubscribed(q, a)) if q > a -> Over
-    folio.Accepted(contract.Now(contract.Confirmed)) -> Confirmed
-    folio.Accepted(contract.Now(contract.Released)) -> Released
+    runtime.Accepted(contract.Placed(_)) -> Placed(quantity)
+    runtime.Refused(contract.Oversubscribed(q, a)) if q > a -> Over
+    runtime.Accepted(contract.Now(contract.Confirmed)) -> Confirmed
+    runtime.Accepted(contract.Now(contract.Released)) -> Released
     other -> Other(string.inspect(other))
   }
 }
@@ -490,9 +489,9 @@ fn hot(w: World) -> Nil {
             0,
           )
         {
-          Ok(#(_, folio.Accepted(_))) -> Stocked
-          Ok(#(_, folio.Refused(contract.BelowConfirmed(_))))
-          | Ok(#(_, folio.Refused(contract.BelowCommitted(_)))) -> BelowStock
+          Ok(#(_, runtime.Accepted(_))) -> Stocked
+          Ok(#(_, runtime.Refused(contract.BelowConfirmed(_))))
+          | Ok(#(_, runtime.Refused(contract.BelowCommitted(_)))) -> BelowStock
           other -> Other(string.inspect(other))
         }
       }
@@ -550,7 +549,7 @@ fn race(w: World) -> Nil {
   let assert True =
     list.all(placed, fn(o) {
       case o {
-        folio.Accepted(_) -> True
+        runtime.Accepted(_) -> True
         _ -> False
       }
     })
@@ -581,10 +580,10 @@ fn race(w: World) -> Nil {
     list.fold(confirms, #(0, 0), fn(acc, pair) {
       let #(id, outcome) = pair
       case outcome, hold_status(w, "RACE", id) {
-        folio.Accepted(_), Some(contract.Confirmed) -> #(acc.0 + 1, acc.1)
-        folio.Refused(contract.NotHeld(contract.Expired)),
+        runtime.Accepted(_), Some(contract.Confirmed) -> #(acc.0 + 1, acc.1)
+        runtime.Refused(contract.NotHeld(contract.Expired)),
           Some(contract.Expired)
-        | folio.Refused(contract.Lapsed), Some(contract.Expired)
+        | runtime.Refused(contract.Lapsed), Some(contract.Expired)
         -> #(acc.0, acc.1 + 1)
         other, status ->
           panic as {
@@ -662,8 +661,8 @@ fn durable(inv_pool, ord_pool) -> Nil {
   )
   let assert Ok([]) = runtime.quarantined(stock, 10)
   let assert Ok([]) = runtime.quarantined(book, 10)
-  let assert Ok(folio.Reproduced) = folio.replay(book, "o1")
-  let assert Ok(folio.Reproduced) = folio.replay(stock, "hot-0")
+  let assert Ok(runtime.Reproduced) = runtime.replay(book, "o1")
+  let assert Ok(runtime.Reproduced) = runtime.replay(stock, "hot-0")
   io.println(
     "postgres: reopened from fresh definitions, every order, line and hold read back as expected; no SKU oversubscribed; nothing due or quarantined; recorded decisions replayed",
   )

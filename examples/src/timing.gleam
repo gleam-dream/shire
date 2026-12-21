@@ -4,7 +4,6 @@
 //// becomes due in real time and an example polls for it briefly, bounded by
 //// a deadline, never with a long sleep.
 
-import folio
 import folio/error.{type Fault}
 import folio/runtime
 import gleam/erlang/process
@@ -23,26 +22,26 @@ fn micros() -> Int
 pub type Clock(m) {
   Clock(
     set: fn(runtime.Store(m), Int) -> runtime.Store(m),
-    ready: fn(runtime.Store(m), Int, Int) -> List(folio.Ticket),
+    ready: fn(runtime.Store(m), Int, Int) -> List(runtime.Ticket),
   )
 }
 
-pub fn memory() -> Clock(folio.Memory) {
+pub fn memory() -> Clock(runtime.Memory) {
   Clock(set: at, ready: fn(store, _, limit) {
     let assert Ok(tickets) = runtime.ready(store, limit)
     tickets
   })
 }
 
-pub fn database() -> Clock(folio.Postgres) {
+pub fn database() -> Clock(runtime.Postgres) {
   Clock(set: fn(store, _) { store }, ready: ready)
 }
 
 /// Move a memory store's clock forward.
 pub fn at(
-  store: runtime.Store(folio.Memory),
+  store: runtime.Store(runtime.Memory),
   now: Int,
-) -> runtime.Store(folio.Memory) {
+) -> runtime.Store(runtime.Memory) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }
@@ -52,7 +51,7 @@ pub fn ready(
   store: runtime.Store(m),
   count: Int,
   limit: Int,
-) -> List(folio.Ticket) {
+) -> List(runtime.Ticket) {
   poll(store, count, limit, micros() + 5_000_000)
 }
 
@@ -61,7 +60,7 @@ fn poll(
   count: Int,
   limit: Int,
   deadline: Int,
-) -> List(folio.Ticket) {
+) -> List(runtime.Ticket) {
   let assert Ok(tickets) = runtime.ready(store, limit)
   case list.length(tickets) >= count, micros() > deadline {
     True, _ -> tickets
@@ -77,8 +76,8 @@ fn poll(
 /// effect's due time in the trace counts from the turn. This compares a
 /// PostgreSQL turn, stamped by the database, with the same turn in memory.
 pub fn untimed(
-  audit: Result(Option(folio.Audit), Fault),
-) -> Result(Option(folio.Audit), Fault) {
+  audit: Result(Option(runtime.Audit), Fault),
+) -> Result(Option(runtime.Audit), Fault) {
   use found <- result.map(audit)
   use a <- option.map(found)
   let trace = case string.split(a.trace, "\"due\":") {
@@ -96,5 +95,5 @@ pub fn untimed(
       })
     [] -> a.trace
   }
-  folio.Audit(..a, time: 0, trace: trace)
+  runtime.Audit(..a, time: 0, trace: trace)
 }

@@ -1,7 +1,6 @@
 //// A migration owner and an application role have different privileges.
 
 import check
-import folio
 import folio/error
 import folio/runtime
 import gleam/erlang/process
@@ -46,7 +45,7 @@ pub fn main() {
   let assert [w] = timing.ready(s, 1, 10)
   let assert Ok(_) = runtime.deliver(s, w)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
-  let assert Ok(folio.Reproduced) = folio.replay(s, "id")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "id")
   // This process keeps a live store and a prefetched ticket across a migration.
   let assert Ok(_) = runtime.submit(s, "pending", start, "two")
   let assert [ticket] = timing.ready(s, 1, 10)
@@ -59,7 +58,7 @@ pub fn main() {
   let assert Ok(Nil) = runtime.migrate(definition, admin)
   let assert Ok(fresh) = runtime.open(next, name)
   // Reset queues work for recount, which only the new definition declares.
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(fresh, "reset", reset, "one")
   // Older handles keep serving their own contracts and never fetch it.
   let assert Ok(_) = runtime.deliver(s, ticket)
@@ -69,7 +68,7 @@ pub fn main() {
   let assert Ok([recount]) = runtime.ready(fresh, 10)
   // Older handles keep accepting their own commands; the reminder this
   // arms waits beside the recount they cannot deliver.
-  let assert Ok(#(_, folio.Accepted(_))) =
+  let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(s, "after", start, "three")
   let assert Ok(runtime.Backlog(pending: 2, due: _, paused: 0, oldest_due: _)) =
     runtime.backlog(older)
@@ -90,7 +89,7 @@ pub fn main() {
   let assert Error(error.SchemaChanged) = runtime.migrate(next, admin)
   sql(pool, "DELETE FROM pilot.folio_versions WHERE resource='engine:future'")
   // The fenced submission left its message ID unused.
-  let assert Ok(#(_, folio.Accepted(_))) =
+  let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(fresh, "fenced", begin, "five")
   io.println("A newer engine fenced open handles without consuming message IDs")
   sql(pool, "ALTER TABLE pilot.counts RENAME COLUMN value TO drift")

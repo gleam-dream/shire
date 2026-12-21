@@ -2,7 +2,6 @@
 //// it exists before the first transaction and comes back after a crash.
 
 import check
-import folio
 import folio/error
 import folio/runtime
 import gleam/erlang/process
@@ -61,7 +60,7 @@ pub fn main() {
     let id = "after-" <> string.inspect(round)
     let #(_, outcome) =
       submit(fn() { runtime.submit(store, id, start, id) }, 50)
-    let assert folio.Accepted(_) = outcome
+    let assert runtime.Accepted(_) = outcome
   })
   io.println(
     "Admission manager started with the application, restarted five times under its supervisor, and turns resumed",

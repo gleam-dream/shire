@@ -81,7 +81,7 @@ pub fn main() -> Nil {
   )
   let hang_ms = s.millis() - began
   s.check(hang_ms < 1500 * 10, "delivery did not wait for the hung observer")
-  let assert Ok(_) = runtime.stop(other)
+  let assert Ok(_) = runtime.stop(other.data)
   process.unlink(stuck.pid)
   process.kill(stuck.pid)
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)

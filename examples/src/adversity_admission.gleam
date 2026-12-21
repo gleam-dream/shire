@@ -9,14 +9,15 @@
 import adversity_support as s
 import bank
 import check
-import folio
 import folio/data
 import folio/error
+import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import pog
 
 @external(erlang, "adversity_ffi", "kill_admission")
@@ -47,7 +48,7 @@ pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
   let app = bank.bank("adv_admission")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let key = fn(w: Int) {
     case w % 2 {
       0 -> "hot"
@@ -65,7 +66,10 @@ pub fn main() -> Nil {
       s.repeat(workers, fn(w) {
         fn() {
           s.repeat(per_worker, fn(i) {
-            #(id(w, i), folio.submit(store, id(w, i), app.credit, #(key(w), 1)))
+            #(
+              id(w, i),
+              runtime.submit(store, id(w, i), app.credit, #(key(w), 1)),
+            )
           })
         }
       }),
@@ -96,7 +100,7 @@ pub fn main() -> Nil {
     )
   list.each(first, fn(pair) {
     case pair.1 {
-      Ok(#(_, folio.Accepted(n))) ->
+      Ok(#(_, runtime.Accepted(n))) ->
         s.check(
           list.key_find(recorded, pair.0) == Ok(int.to_string(n)),
           "acknowledged answer matches the receipt for " <> pair.0,
@@ -117,13 +121,13 @@ pub fn main() -> Nil {
           _ -> panic as "bad id"
         }
         fn() {
-          let assert Ok(#(_, folio.Accepted(n))) =
+          let assert Ok(#(_, runtime.Accepted(n))) =
             s.settle_for(
-              fn() { folio.submit(store, pair.0, app.credit, #(key(w), 1)) },
+              fn() { runtime.submit(store, pair.0, app.credit, #(key(w), 1)) },
               30_000,
             )
           case pair.1 {
-            Ok(#(_, folio.Accepted(m))) ->
+            Ok(#(_, runtime.Accepted(m))) ->
               s.check(m == n, "redelivery returned the original answer")
             _ -> Nil
           }
@@ -134,7 +138,7 @@ pub fn main() -> Nil {
     )
   s.check(admission_alive(), "the manager restarted on demand")
   // Exactly once: per key the answers are the serial balances 1..n.
-  let assert Ok(balances) = folio.inspect(store, data.all(app.balances))
+  let assert Ok(balances) = runtime.inspect(store, data.all(app.balances))
   list.each(balances, fn(row) {
     let answers =
       list.filter_map(settled, fn(p) {

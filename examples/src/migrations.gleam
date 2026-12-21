@@ -2,7 +2,6 @@
 //// racing, and a migration that fails part way through its DDL.
 
 import check
-import folio
 import folio/codec
 import folio/context
 import folio/error
@@ -22,48 +21,48 @@ fn release(
   second: Bool,
 ) -> #(context.Definition, workflow.Address(String, Int, Nil)) {
   let ctx = context.rooted(name, codec.text)
-  let counts = storage.table(ctx, "counts", codec.text, codec.integer)
-  let audit = storage.table(ctx, "audit", codec.text, codec.integer)
-  let bump =
+  let #(ctx, counts) = storage.table(ctx, "counts", codec.text, codec.integer)
+  let #(ctx, bump) =
     workflow.at(
       ctx,
       "bump",
-      fn(id) { id },
-      codec.text,
-      codec.integer,
-      codec.unit,
-    )
-  let note =
-    workflow.at(
-      ctx,
-      "note",
-      fn(id) { id },
-      codec.text,
-      codec.integer,
-      codec.unit,
+      key: fn(id) { id },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let base =
     ctx
-    |> context.storage([storage.define(counts)])
     |> context.workflow(
       workflow.define(
         bump,
         storage.value(counts, fn(id) { id }, 0),
-        decide: fn(n, _, _, _) { folio.Accept(n + 1, 1) },
+        decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
         evolve: fn(n, d) { n + d },
         react: fn(_, _, _) { [] },
       ),
     )
+  // Release two declares its table and workflow on a builder derived from
+  // release one's.
+  let #(later, audit) = storage.table(base, "audit", codec.text, codec.integer)
+  let #(later, note) =
+    workflow.at(
+      later,
+      "note",
+      key: fn(id) { id },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
   let builder = case second {
     False -> base
     True ->
-      base
-      |> context.storage([storage.define(audit)])
+      later
       |> context.workflow(
         workflow.define(
           note,
           storage.value(audit, fn(id) { id }, 0),
-          decide: fn(n, _, _, _) { folio.Accept(n + 1, 1) },
+          decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
           evolve: fn(n, d) { n + d },
           react: fn(_, _, _) { [] },
         ),
@@ -104,7 +103,8 @@ pub fn main() {
   let results = together(list.repeat(fn() { runtime.migrate(one, admin) }, 12))
   let assert True = list.all(results, fn(r) { r == Ok(Nil) })
   let assert Ok(store) = runtime.open(one, admin)
-  let assert Ok(#(_, folio.Accepted(1))) = runtime.submit(store, "a", bump, "x")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(store, "a", bump, "x")
   // One history row per resource: three engine rows, one table, one workflow.
   let assert 5 = scalar(pool, "SELECT count(*) FROM race_same.folio_versions")
   io.println("Twelve concurrent migrations of one release installed it once")
@@ -141,7 +141,8 @@ pub fn main() {
     before == scalar(pool, "SELECT count(*) FROM halfway.folio_versions")
   let assert Error(error.SchemaChanged) = runtime.open(two, admin)
   let assert Ok(still) = runtime.open(one, admin)
-  let assert Ok(#(_, folio.Accepted(1))) = runtime.submit(still, "b", bump, "y")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(still, "b", bump, "y")
   exec(pool, "DROP TABLE halfway.audit")
   let assert Ok(Nil) = runtime.migrate(two, admin)
   let assert Ok(_) = runtime.open(two, admin)

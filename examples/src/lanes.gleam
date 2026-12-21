@@ -3,9 +3,9 @@
 //// order: an item that arrives after a later one is refused and recorded.
 
 import check
-import folio
 import folio/codec
 import folio/context
+import folio/data
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -33,7 +33,7 @@ fn scalar(pool: pog.Connection, statement: String) -> Int {
   n
 }
 
-fn drained(store: runtime.Store(folio.Postgres), attempts: Int) -> Nil {
+fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Nil {
   let assert Ok(runtime.Backlog(pending: pending, ..)) = runtime.backlog(store)
   case pending, attempts {
     0, _ -> Nil
@@ -45,7 +45,7 @@ fn drained(store: runtime.Store(folio.Postgres), attempts: Int) -> Nil {
   }
 }
 
-fn all_due(store: runtime.Store(folio.Postgres), count: Int, attempts: Int) {
+fn all_due(store: runtime.Store(runtime.Postgres), count: Int, attempts: Int) {
   let assert Ok(runtime.Backlog(due: ready, ..)) = runtime.backlog(store)
   case ready >= count, attempts {
     True, _ -> Nil
@@ -61,30 +61,36 @@ pub fn main() {
   let admin = check.connect()
   let pool = pog.named_connection(admin)
   let ctx = context.rooted("lanes", codec.text)
-  let last = storage.table(ctx, "last", codec.text, codec.integer)
-  let seeded = storage.table(ctx, "seeded", codec.text, codec.boolean)
-  let log =
+  let #(ctx, last) = storage.table(ctx, "last", codec.text, codec.integer)
+  let #(ctx, seeded) = storage.table(ctx, "seeded", codec.text, codec.boolean)
+  let #(ctx, log) =
     workflow.at(
       ctx,
       "log",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.unit,
-      codec.text,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.unit,
+      refusal: codec.text,
     )
-  let seed =
-    workflow.at(ctx, "seed", fn(k) { k }, codec.text, codec.unit, codec.unit)
+  let #(ctx, seed) =
+    workflow.at(
+      ctx,
+      "seed",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(last), storage.define(seeded)])
     |> context.workflow(
       workflow.define(
         log,
         storage.value(last, fn(c: #(String, Int)) { c.0 }, 0),
         decide: fn(previous, _, c: #(String, Int), _) {
           case c.1 == previous + 1 {
-            True -> folio.Accept(Nil, c.1)
-            False -> folio.Refuse("out of order")
+            True -> workflow.Accept(Nil, c.1)
+            False -> workflow.Refuse("out of order")
           }
         },
         evolve: fn(_, n) { n },
@@ -94,13 +100,18 @@ pub fn main() {
     |> context.workflow(workflow.define(
       seed,
       storage.value(seeded, fn(k) { k }, False),
-      decide: fn(_, _, k, _) { folio.Accept(Nil, k) },
+      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
       evolve: fn(_, _) { True },
       // Arm the items in reverse so insertion order differs from due order.
       react: fn(_, k, now) {
         list.reverse(upto(items))
         |> list.map(fn(i) {
-          workflow.arm("item" <> int.to_string(i), now + i, log, #(k, i))
+          workflow.arm(
+            log,
+            #(k, i),
+            slot: "item" <> int.to_string(i),
+            due: now + i,
+          )
         })
       },
     ))
@@ -109,7 +120,7 @@ pub fn main() {
   let assert Ok(store) = runtime.open(definition, admin)
   list.each(upto(instances), fn(n) {
     let k = "k" <> int.to_string(n)
-    let assert Ok(#(_, folio.Accepted(Nil))) =
+    let assert Ok(#(_, runtime.Accepted(Nil))) =
       runtime.submit(store, "seed-" <> k, seed, k)
   })
   // Every item is due within 40 ms of its seed turn. Start the worker once
@@ -117,11 +128,11 @@ pub fn main() {
   all_due(store, instances * items, 400)
   let assert Ok(runner) = runtime.start(store, 5)
   drained(store, 400)
-  let assert Ok(Nil) = runtime.stop(runner)
+  let assert Ok(Nil) = runtime.stop(runner.data)
   list.each(upto(instances), fn(n) {
     let k = "k" <> int.to_string(n)
     let assert Ok(option.Some(final)) =
-      runtime.inspect(store, storage.read(last)(k))
+      runtime.inspect(store, data.reader(last)(k))
     let assert True = final == items
   })
   let assert 0 =

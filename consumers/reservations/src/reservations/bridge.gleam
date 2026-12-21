@@ -9,7 +9,6 @@
 //// as a reply under a derived ID. Only spontaneous inventory facts (a hold
 //// lapsed) use inventory's own outlet.
 
-import folio
 import folio/error.{type Fault}
 import folio/runtime.{type Store}
 import gleam/result
@@ -29,21 +28,22 @@ pub fn reply_id(id: String) -> String {
 /// Translate inventory's recorded outcome into the reply orders expects.
 pub fn reply(
   command: HoldCommand,
-  outcome: folio.Outcome(HoldAnswer, HoldRefusal),
+  outcome: runtime.Outcome(HoldAnswer, HoldRefusal),
 ) -> Result(orders.HoldReply, Fault) {
   case command, outcome {
-    Place(..), folio.Accepted(_) -> Ok(orders.Granted)
-    Place(..), folio.Refused(r) -> Ok(orders.Rejected(contract.refusal_tag(r)))
-    Confirm(..), folio.Accepted(_) -> Ok(orders.ConfirmAccepted)
-    Confirm(..), folio.Refused(r) ->
+    Place(..), runtime.Accepted(_) -> Ok(orders.Granted)
+    Place(..), runtime.Refused(r) ->
+      Ok(orders.Rejected(contract.refusal_tag(r)))
+    Confirm(..), runtime.Accepted(_) -> Ok(orders.ConfirmAccepted)
+    Confirm(..), runtime.Refused(r) ->
       Ok(orders.ConfirmRejected(contract.refusal_tag(r)))
     // Released now, or already expired or released: nothing is held.
-    Cancel(..), folio.Accepted(_) | Cancel(..), folio.Refused(_) ->
+    Cancel(..), runtime.Accepted(_) | Cancel(..), runtime.Refused(_) ->
       Ok(orders.CancelDone)
     Expire(..), _ -> Error(error.Invalid("orders never send expire"))
-    _, folio.Owed
-    | _, folio.ReferenceViolation(_)
-    | _, folio.InvariantViolation(_)
+    _, runtime.Owed
+    | _, runtime.ReferenceViolation(_)
+    | _, runtime.InvariantViolation(_)
     -> Error(error.Invalid("unexpected inventory outcome"))
   }
 }
@@ -59,7 +59,11 @@ pub fn command(
   id: String,
   command: HoldCommand,
 ) -> Result(
-  #(Store(m), Store(n), folio.Outcome(orders.OrderStatus, orders.OrderRefusal)),
+  #(
+    Store(m),
+    Store(n),
+    runtime.Outcome(orders.OrderStatus, orders.OrderRefusal),
+  ),
   Fault,
 ) {
   use #(stock, outcome) <- result.try(runtime.submit(
@@ -86,7 +90,7 @@ pub fn event(
   id: String,
   event: HoldEvent,
 ) -> Result(
-  #(Store(n), folio.Outcome(orders.OrderStatus, orders.OrderRefusal)),
+  #(Store(n), runtime.Outcome(orders.OrderStatus, orders.OrderRefusal)),
   Fault,
 ) {
   runtime.submit(

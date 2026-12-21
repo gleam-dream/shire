@@ -3,14 +3,17 @@
 //// Every fixture runs in its own fresh schema.
 
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
 import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import pog
 import reminders
 import timing
@@ -35,30 +38,35 @@ fn refused(admin, label: String, statements: List(String)) -> Nil {
   Nil
 }
 
-fn linked(schema: String) -> folio.Program {
-  let ctx = folio.rooted(schema, codec.text)
-  let space = folio.space(ctx)
-  let users = data.table(space, "users", codec.text, codec.unit)
-  let tags = data.references(space, "tags", codec.text, users)
-  let touch =
-    folio.at(ctx, "touch", fn(k) { k }, codec.text, codec.unit, codec.unit)
-  let machine =
-    folio.machine(
-      touch,
-      fn(key) {
-        use tag <- data.read(data.get(tags, key))
-        data.yield(tag)
-      },
-      fn(_) { #(Nil, Nil) },
-      folio.rule(
-        fn(_, _, k, _) { folio.Accept(Nil, k) },
-        fn(_, _) { Nil },
-        fn(_, _, _) { [] },
-      ),
-      fn(_, _, _) { [] },
+fn linked(schema: String) -> context.Definition {
+  let ctx = context.rooted(schema, codec.text)
+  let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
+  let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)
+  let #(ctx, touch) =
+    workflow.at(
+      ctx,
+      "touch",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
     )
-  let assert Ok(program) =
-    folio.build(ctx, [data.define(tags), data.define(users)], [machine])
+  let machine =
+    workflow.define(
+      touch,
+      storage.rows(
+        load: fn(key) {
+          use tag <- data.read(data.get(tags, key))
+          data.yield(tag)
+        },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(_, _, _) { [] },
+      ),
+      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, _, _) { [] },
+    )
+  let assert Ok(program) = ctx |> context.workflow(machine) |> context.build
   program
 }
 
@@ -66,9 +74,9 @@ fn link_refused(admin, label: String, statements: List(String)) -> Nil {
   let pool = pog.named_connection(admin)
   let schema = "catalog_" <> label
   let program = linked(schema)
-  let assert Ok(_) = folio.postgres(program, admin)
+  let assert Ok(_) = installed.store(program, admin)
   list.each(statements, sql(pool, schema, _))
-  let assert Error(error.SchemaChanged) = folio.postgres(program, admin)
+  let assert Error(error.SchemaChanged) = installed.store(program, admin)
   Nil
 }
 
@@ -93,9 +101,9 @@ fn accepted(admin) -> Nil {
   let assert Ok(_) = runtime.deliver(s, w)
   let assert Ok(_) = runtime.inspect(s, read("one"))
   let program = linked("catalog_links_ok")
-  let assert Ok(_) = folio.postgres(program, admin)
+  let assert Ok(_) = installed.store(program, admin)
   sql(pool, "catalog_links_ok", "CREATE INDEX ON $s.tags (value)")
-  let assert Ok(_) = folio.postgres(program, admin)
+  let assert Ok(_) = installed.store(program, admin)
   Nil
 }
 

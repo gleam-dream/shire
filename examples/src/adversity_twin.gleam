@@ -11,14 +11,15 @@ import adversity_capacity as capacity
 import adversity_support as s
 import bank
 import check
-import folio
 import folio/data
 import folio/error
+import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import pog
 
 const ids = 48
@@ -43,9 +44,9 @@ fn requests(role: String) -> List(#(String, #(String, Int))) {
 fn setup(pool) -> Nil {
   let admin = pog.named_connection(pool)
   let app = bank.bank("adv_twin")
-  let assert Ok(_) = folio.postgres(app.program, pool)
+  let assert Ok(_) = installed.store(app.program, pool)
   let assert Ok(_) =
-    folio.postgres(capacity.seats("adv_twin_seats").program, pool)
+    installed.store(capacity.seats("adv_twin_seats").program, pool)
   s.sql(admin, "CREATE SCHEMA adv_twin_obs")
   s.sql(admin, "CREATE TABLE adv_twin_obs.barrier (role text PRIMARY KEY)")
   s.sql(
@@ -55,10 +56,10 @@ fn setup(pool) -> Nil {
   io.println("Twin setup ready")
 }
 
-fn describe(result: Result(#(a, folio.Outcome(Int, String)), error.Fault)) {
+fn describe(result: Result(#(a, runtime.Outcome(Int, String)), error.Fault)) {
   case result {
-    Ok(#(_, folio.Accepted(n))) -> "ok:" <> int.to_string(n)
-    Ok(#(_, folio.Refused(r))) -> "no:" <> r
+    Ok(#(_, runtime.Accepted(n))) -> "ok:" <> int.to_string(n)
+    Ok(#(_, runtime.Refused(r))) -> "no:" <> r
     Error(error.ReusedId) -> "reused"
     other -> "other:" <> string.inspect(other)
   }
@@ -67,7 +68,7 @@ fn describe(result: Result(#(a, folio.Outcome(Int, String)), error.Fault)) {
 fn contend(pool, role: String) -> Nil {
   let admin = pog.named_connection(pool)
   let app = bank.bank("adv_twin")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   s.sql(admin, "INSERT INTO adv_twin_obs.barrier VALUES ('" <> role <> "')")
   s.until(
     fn() { s.scalar(admin, "SELECT count(*) FROM adv_twin_obs.barrier") == 2 },
@@ -75,14 +76,14 @@ fn contend(pool, role: String) -> Nil {
     "the other VM never arrived",
   )
   let seats = capacity.seats("adv_twin_seats")
-  let assert Ok(seated) = folio.postgres(seats.program, pool)
+  let assert Ok(seated) = installed.store(seats.program, pool)
   let credits =
     list.map(requests(role), fn(r) {
       fn() {
         #(
           r.0,
           describe(s.settle(
-            fn() { folio.submit(store, r.0, app.credit, r.1) },
+            fn() { runtime.submit(store, r.0, app.credit, r.1) },
             60,
           )),
         )
@@ -94,8 +95,8 @@ fn contend(pool, role: String) -> Nil {
       let id = "dest-" <> int.to_string(i)
       let send = fn() {
         case role {
-          "a" -> folio.submit(store, id, app.credit, #("dest", 1))
-          _ -> folio.submit(store, id, app.move, #("dest", #("sink", 1)))
+          "a" -> runtime.submit(store, id, app.credit, #("dest", 1))
+          _ -> runtime.submit(store, id, app.move, #("dest", #("sink", 1)))
         }
       }
       fn() { #(id, describe(s.settle(send, 60))) }
@@ -109,7 +110,7 @@ fn contend(pool, role: String) -> Nil {
           "seat-" <> guest,
           describe(s.settle(
             fn() {
-              folio.submit(seated, "seat-" <> guest, seats.seat, #(
+              runtime.submit(seated, "seat-" <> guest, seats.seat, #(
                 "shared",
                 guest,
               ))
@@ -147,7 +148,7 @@ fn answer(o: String) -> Int {
 fn verify(pool) -> Nil {
   let admin = pog.named_connection(pool)
   let app = bank.bank("adv_twin")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let rows =
     s.pairs(admin, "SELECT role||'|'||id, outcome FROM adv_twin_obs.results")
   s.check(list.length(rows) == 2 * 5 * ids, "both VMs reported every ID")
@@ -184,7 +185,7 @@ fn verify(pool) -> Nil {
   let wins = fn(list: List(#(String, Int)), role) {
     list.count(list, fn(w) { w.0 == role })
   }
-  let assert Ok(balances) = folio.inspect(store, data.all(app.balances))
+  let assert Ok(balances) = runtime.inspect(store, data.all(app.balances))
   let balance = fn(k) {
     case list.key_find(balances, k) {
       Ok(n) -> n
@@ -258,14 +259,14 @@ fn verify(pool) -> Nil {
   )
   list.each(list.zip(numbered, split), fn(pair) {
     let #(n, #(role, _)) = pair
-    let assert Ok(#(_, folio.Accepted(_))) =
-      folio.submit(store, "split-" <> n, app.credit, #("k" <> role, 1))
+    let assert Ok(#(_, runtime.Accepted(_))) =
+      runtime.submit(store, "split-" <> n, app.credit, #("k" <> role, 1))
     let other = case role {
       "a" -> "kb"
       _ -> "ka"
     }
     let assert Error(error.ReusedId) =
-      folio.submit(store, "split-" <> n, app.credit, #(other, 1))
+      runtime.submit(store, "split-" <> n, app.credit, #(other, 1))
   })
   io.println(
     "Two VMs submitted "

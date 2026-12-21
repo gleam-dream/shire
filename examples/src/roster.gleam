@@ -1,10 +1,13 @@
 //// Everyone may join. Nobody may leave the last shift uncovered. The
 //// two people have disjoint rows, so checking row versions alone fails.
 
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/runtime
 import folio/simulation as sim
+import folio/storage
+import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
@@ -12,45 +15,47 @@ import gleam/option.{None}
 
 pub type Roster {
   Roster(
-    program: folio.Program,
-    members: data.Table(String, Int),
-    change: folio.Endpoint(#(String, Int), Nil, String),
+    program: context.Definition,
+    members: storage.Table(storage.Whole(storage.Keyed), String, Int),
+    change: workflow.Address(#(String, Int), Nil, String),
   )
 }
 
 pub fn roster(name: String) -> Roster {
-  let ctx = folio.rootless(name)
-  let members =
-    data.table(folio.space(ctx), "roster", codec.text, codec.integer)
-  let ep =
-    folio.apart(
+  let ctx = context.new(name)
+  let #(ctx, members) = storage.table(ctx, "roster", codec.text, codec.integer)
+  let #(ctx, ep) =
+    workflow.apart(
       ctx,
       "change",
-      codec.text,
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.unit,
+      refusal: codec.text,
     )
-  let rule = folio.rule(decide, fn(_, status) { status }, fn(_, _, _) { [] })
-  let machine =
-    folio.machine(
+  let changing =
+    workflow.define(
       ep,
-      fn(c) {
-        use cell <- data.read(data.get(members, c.0))
-        case c.1 {
-          0 -> {
-            use all <- data.read(data.all(members))
-            data.yield(#(cell, int.sum(list.map(all, fn(row) { row.1 }))))
+      storage.rows(
+        load: fn(c: #(String, Int)) {
+          use cell <- data.read(data.get(members, c.0))
+          case c.1 {
+            0 -> {
+              use all <- data.read(data.all(members))
+              data.yield(#(cell, int.sum(list.map(all, fn(row) { row.1 }))))
+            }
+            _ -> data.yield(#(cell, 0))
           }
-          _ -> data.yield(#(cell, 0))
-        }
-      },
-      fn(pair) { #(option.unwrap(data.value(pair.0), 0), pair.1) },
-      rule,
-      fn(pair, status, _) { [data.put(pair.0, status)] },
+        },
+        project: fn(pair) { #(option.unwrap(data.value(pair.0), 0), pair.1) },
+        save: fn(pair, status, _) { [data.put(pair.0, status)] },
+      ),
+      decide: decide,
+      evolve: fn(_, status) { status },
+      react: fn(_, _, _) { [] },
     )
-  let assert Ok(program) = folio.build(ctx, [data.define(members)], [machine])
+  let assert Ok(program) = ctx |> context.workflow(changing) |> context.build
   Roster(program, members, ep)
 }
 
@@ -59,21 +64,21 @@ fn decide(
   total: Int,
   cmd: #(String, Int),
   _: Int,
-) -> folio.Decision(Int, Nil, String) {
+) -> workflow.Decision(Nil, Int, String) {
   case cmd.1 {
-    1 -> folio.Accept(Nil, 1)
-    0 if on == 0 -> folio.Refuse("already away")
-    0 if total <= 1 -> folio.Refuse("last person")
-    0 -> folio.Accept(Nil, 0)
-    _ -> folio.Refuse("unknown status")
+    1 -> workflow.Accept(Nil, 1)
+    0 if on == 0 -> workflow.Refuse("already away")
+    0 if total <= 1 -> workflow.Refuse("last person")
+    0 -> workflow.Accept(Nil, 0)
+    _ -> workflow.Refuse("unknown status")
   }
 }
 
-pub fn prepare(s: folio.Store(mode), app: Roster) -> folio.Store(mode) {
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "first", app.change, #("a", 1))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "second", app.change, #("b", 1))
+pub fn prepare(s: runtime.Store(mode), app: Roster) -> runtime.Store(mode) {
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "first", app.change, #("a", 1))
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "second", app.change, #("b", 1))
   s
 }
 
@@ -91,18 +96,18 @@ pub fn qualify(count: Int) -> Nil {
     sim.request("late", app.change, #("c", 1)),
     sim.request("stay", app.change, #("c", 0)),
   ]
-  let start = prepare(folio.memory(app.program), app)
+  let start = prepare(runtime.memory(app.program), app)
   list.each(list.index_map(list.repeat(Nil, count), fn(_, i) { i }), fn(seed) {
     let assert Ok(run) = sim.explore(start, requests, seed, 100)
     let assert Ok(replay) =
-      sim.run(prepare(folio.memory(app.program), app), run.schedule)
-    let assert Ok(rows) = folio.inspect(run.store, data.all(app.members))
+      sim.run(prepare(runtime.memory(app.program), app), run.schedule)
+    let assert Ok(rows) = runtime.inspect(run.store, data.all(app.members))
     let assert True = int.sum(list.map(rows, fn(row) { row.1 })) >= 1
       as int.to_string(seed)
     let assert True = run.trace == replay.trace as int.to_string(seed)
     let assert True =
-      folio.inspect(replay.store, data.all(app.members)) == Ok(rows)
-    let assert Ok(record) = folio.audit(run.store, "away-b")
+      runtime.inspect(replay.store, data.all(app.members)) == Ok(rows)
+    let assert Ok(record) = runtime.audit(run.store, "away-b")
     let assert True = record != None
     Nil
   })

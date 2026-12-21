@@ -19,11 +19,9 @@
 //// `invoice` still read `standing` themselves, but only to answer with a
 //// typed `OverLimit` refusal or the remaining headroom.
 
-import folio
 import folio/codec
 import folio/context
 import folio/data
-import folio/mapping
 import folio/storage
 import folio/workflow.{type Address}
 import gleam/list
@@ -93,8 +91,8 @@ pub const credit_limit = "credit_limit"
 /// The one read behind the shared rule: the account cell and the open
 /// total over every invoice of the account, observed as a predicate.
 fn standing(
-  accounts: data.Table(String, Account),
-  invoices: data.Groups(String, String, Invoice),
+  accounts: storage.Table(storage.Whole(storage.Record), String, Account),
+  invoices: storage.Groups(String, String, Invoice),
   account: String,
 ) -> data.Read(#(data.Cell(Account), Int)) {
   use cell <- data.read(data.get(accounts, account))
@@ -106,95 +104,100 @@ fn standing(
 }
 
 /// The ledger, with the credit limit declared as a context invariant.
-pub fn new(name: String) -> Result(Ledger, folio.Problem) {
+pub fn new(name: String) -> Result(Ledger, context.Problem) {
   assemble(name, True)
 }
 
 /// The same workflows without the invariant: the negative control, where
 /// only the workflows that remember to read `standing` keep the limit.
-pub fn without_invariant(name: String) -> Result(Ledger, folio.Problem) {
+pub fn without_invariant(name: String) -> Result(Ledger, context.Problem) {
   assemble(name, False)
 }
 
-fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
+fn assemble(name: String, guarded: Bool) -> Result(Ledger, context.Problem) {
   let ctx = context.rooted(name, codec.text)
-  let accounts =
-    storage.records(ctx, "accounts", "account_id", wire.account_fields())
-  let invoices =
+  let #(ctx, accounts) =
+    storage.records(
+      ctx,
+      "accounts",
+      key_column: "account_id",
+      fields: wire.account_fields(),
+    )
+  let #(ctx, invoices) =
     storage.children(
       ctx,
       "invoices",
-      "account_id",
-      accounts,
-      "invoice_id",
-      wire.invoice_fields(),
+      group_column: "account_id",
+      parent: accounts,
+      key_column: "invoice_id",
+      fields: wire.invoice_fields(),
     )
-  let payments =
+  let #(ctx, payments) =
     storage.children(
       ctx,
       "payments",
-      "account_id",
-      accounts,
-      "payment_id",
-      wire.payment_fields(),
+      group_column: "account_id",
+      parent: accounts,
+      key_column: "payment_id",
+      fields: wire.payment_fields(),
     )
   let reason = wire.refusal()
 
-  let credit =
+  let #(ctx, credit) =
     workflow.at(
       ctx,
       "credit",
-      fn(c: CreditCommand) { c.account },
-      wire.credit_command(),
-      codec.integer,
-      reason,
+      key: fn(c: CreditCommand) { c.account },
+      command: wire.credit_command(),
+      answer: codec.integer,
+      refusal: reason,
     )
-  let invoice =
+  let #(ctx, invoice) =
     workflow.under(
       ctx,
       "invoice",
-      codec.text,
-      fn(c: InvoiceCommand) { #(c.account, c.invoice) },
-      wire.invoice_command(),
-      wire.invoice_answer(),
-      reason,
+      part: codec.text,
+      key: fn(c: InvoiceCommand) { #(c.account, c.invoice) },
+      command: wire.invoice_command(),
+      answer: wire.invoice_answer(),
+      refusal: reason,
     )
-  let payment =
+  let #(ctx, payment) =
     workflow.under(
       ctx,
       "payment",
-      codec.text,
-      fn(c: Pay) { #(c.account, c.invoice) },
-      wire.pay(),
-      wire.receipt(),
-      reason,
+      part: codec.text,
+      key: fn(c: Pay) { #(c.account, c.invoice) },
+      command: wire.pay(),
+      answer: wire.receipt(),
+      refusal: reason,
     )
-  let collection =
+  let #(ctx, collection) =
     workflow.under(
       ctx,
       "collection",
-      codec.text,
-      fn(c: Collect) { #(c.account, c.invoice) },
-      wire.collect(),
-      wire.stage(),
-      reason,
+      part: codec.text,
+      key: fn(c: Collect) { #(c.account, c.invoice) },
+      command: wire.collect(),
+      answer: wire.stage(),
+      refusal: reason,
     )
 
-  let reopen =
+  let #(ctx, reopen) =
     workflow.under(
       ctx,
       "reopen",
-      codec.text,
-      fn(c: Reopen) { #(c.account, c.invoice) },
-      wire.reopen(),
-      codec.integer,
-      reason,
+      part: codec.text,
+      key: fn(c: Reopen) { #(c.account, c.invoice) },
+      command: wire.reopen(),
+      answer: codec.integer,
+      refusal: reason,
     )
 
   let crediting =
     workflow.define(
       credit,
-      mapping.rows(
+      storage.rows(
         load: fn(c: CreditCommand) { standing(accounts, invoices, c.account) },
         project: fn(rows) { #(data.value(rows.0), rows.1) },
         save: fn(rows, _, account) { [data.put(rows.0, account)] },
@@ -207,7 +210,7 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
   let invoicing =
     workflow.define(
       invoice,
-      mapping.rows(
+      storage.rows(
         load: fn(c: InvoiceCommand) {
           use cell <- data.read(data.get(
             data.within(invoices, c.account),
@@ -236,10 +239,10 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
         case change {
           Issued(account, id, value) -> [
             workflow.arm(
-              "due",
-              value.due,
               collection,
               Collect(account, id, Remind),
+              slot: "due",
+              due: value.due,
             ),
           ]
           Withdrawn(..) -> [workflow.disarm("due")]
@@ -250,7 +253,7 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
   let paying =
     workflow.define(
       payment,
-      mapping.rows(
+      storage.rows(
         load: fn(c: Pay) {
           use account <- data.read(data.get(accounts, c.account))
           use invoice <- data.read(data.get(
@@ -291,7 +294,7 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
   let collecting =
     workflow.define(
       collection,
-      mapping.rows(
+      storage.rows(
         load: fn(c: Collect) {
           data.get(data.within(invoices, c.account), c.invoice)
         },
@@ -304,10 +307,10 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
         case e.value.stage {
           Reminded -> [
             workflow.arm(
-              "overdue",
-              e.value.due + grace,
               collection,
               Collect(e.account, e.invoice, MarkOverdue),
+              slot: "overdue",
+              due: e.value.due + grace,
             ),
           ]
           Current | Overdue -> []
@@ -320,7 +323,7 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
   let reopening =
     workflow.define(
       reopen,
-      mapping.rows(
+      storage.rows(
         load: fn(c: Reopen) {
           data.get(data.within(invoices, c.account), c.invoice)
         },
@@ -334,11 +337,6 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
 
   let builder =
     ctx
-    |> context.storage([
-      storage.define(accounts),
-      storage.grouped(invoices),
-      storage.grouped(payments),
-    ])
     |> context.workflow(crediting)
     |> context.workflow(invoicing)
     |> context.workflow(paying)
@@ -375,7 +373,7 @@ fn assemble(name: String, guarded: Bool) -> Result(Ledger, folio.Problem) {
           payment:,
           collection:,
           reopen:,
-          account: storage.read(accounts),
+          account: data.reader(accounts),
           invoices: fn(account) { data.all(data.within(invoices, account)) },
           payments: fn(account) { data.all(data.within(payments, account)) },
         ),
@@ -389,16 +387,16 @@ fn decide_credit(
   open: Int,
   command: CreditCommand,
   _now: Int,
-) -> folio.Decision(Account, Int, Refusal) {
+) -> workflow.Decision(Int, Account, Refusal) {
   case command, account {
-    _, _ if command.limit < 0 -> folio.Refuse(InvalidLimit)
-    OpenAccount(..), Some(_) -> folio.Refuse(policy.AccountExists)
-    OpenAccount(_, limit), None -> folio.Accept(limit, Account(limit, 0))
-    SetLimit(..), None -> folio.Refuse(UnknownAccount)
+    _, _ if command.limit < 0 -> workflow.Refuse(InvalidLimit)
+    OpenAccount(..), Some(_) -> workflow.Refuse(policy.AccountExists)
+    OpenAccount(_, limit), None -> workflow.Accept(limit, Account(limit, 0))
+    SetLimit(..), None -> workflow.Refuse(UnknownAccount)
     SetLimit(_, limit), Some(current) ->
       case policy.admit(limit, open, 0) {
-        Ok(headroom) -> folio.Accept(headroom, Account(..current, limit:))
-        Error(refusal) -> folio.Refuse(refusal)
+        Ok(headroom) -> workflow.Accept(headroom, Account(..current, limit:))
+        Error(refusal) -> workflow.Refuse(refusal)
       }
   }
 }
@@ -408,27 +406,29 @@ fn decide_invoice(
   exposure: Exposure,
   command: InvoiceCommand,
   _now: Int,
-) -> folio.Decision(InvoiceChange, InvoiceAnswer, Refusal) {
+) -> workflow.Decision(InvoiceAnswer, InvoiceChange, Refusal) {
   case command, current, exposure {
-    Issue(amount:, ..), _, _ if amount <= 0 -> folio.Refuse(InvalidAmount)
-    Issue(..), _, Known(None, _) -> folio.Refuse(UnknownAccount)
-    Issue(..), Some(_), _ -> folio.Refuse(InvoiceExists)
+    Issue(amount:, ..), _, _ if amount <= 0 -> workflow.Refuse(InvalidAmount)
+    Issue(..), _, Known(None, _) -> workflow.Refuse(UnknownAccount)
+    Issue(..), Some(_), _ -> workflow.Refuse(InvoiceExists)
     Issue(account, id, amount, due), None, Known(Some(limits), open) ->
       case policy.admit(limits.limit, open, amount) {
         Ok(headroom) ->
-          folio.Accept(
+          workflow.Accept(
             IssuedWithin(headroom),
             Issued(account, id, Invoice(amount, 0, due, Open, Current)),
           )
-        Error(refusal) -> folio.Refuse(refusal)
+        Error(refusal) -> workflow.Refuse(refusal)
       }
     // The loader reads the exposure for every Issue; the type cannot say so.
     Issue(..), None, Unread -> panic as "issue without exposure"
-    Cancel(..), None, _ -> folio.Refuse(UnknownInvoice)
-    Cancel(..), Some(value), _ if value.status != Open -> folio.Refuse(NotOpen)
-    Cancel(..), Some(value), _ if value.paid > 0 -> folio.Refuse(PartiallyPaid)
+    Cancel(..), None, _ -> workflow.Refuse(UnknownInvoice)
+    Cancel(..), Some(value), _ if value.status != Open ->
+      workflow.Refuse(NotOpen)
+    Cancel(..), Some(value), _ if value.paid > 0 ->
+      workflow.Refuse(PartiallyPaid)
     Cancel(account, id), Some(value), _ ->
-      folio.Accept(
+      workflow.Accept(
         Released(value.amount),
         Withdrawn(account, id, Invoice(..value, status: Cancelled)),
       )
@@ -440,11 +440,11 @@ fn decide_reopen(
   _: Nil,
   _: Reopen,
   _now: Int,
-) -> folio.Decision(Invoice, Int, Refusal) {
+) -> workflow.Decision(Int, Invoice, Refusal) {
   case current {
-    None -> folio.Refuse(UnknownInvoice)
-    Some(value) if value.status != Cancelled -> folio.Refuse(NotCancelled)
-    Some(value) -> folio.Accept(value.amount, Invoice(..value, status: Open))
+    None -> workflow.Refuse(UnknownInvoice)
+    Some(value) if value.status != Cancelled -> workflow.Refuse(NotCancelled)
+    Some(value) -> workflow.Accept(value.amount, Invoice(..value, status: Open))
   }
 }
 
@@ -453,14 +453,14 @@ fn decide_payment(
   _: Nil,
   command: Pay,
   _now: Int,
-) -> folio.Decision(Settlement, Receipt, Refusal) {
+) -> workflow.Decision(Receipt, Settlement, Refusal) {
   case state {
-    _ if command.amount <= 0 -> folio.Refuse(InvalidAmount)
-    Paying(None, _, _) -> folio.Refuse(UnknownAccount)
-    Paying(_, _, True) -> folio.Refuse(policy.DuplicatePayment)
-    Paying(_, None, _) -> folio.Refuse(UnknownInvoice)
+    _ if command.amount <= 0 -> workflow.Refuse(InvalidAmount)
+    Paying(None, _, _) -> workflow.Refuse(UnknownAccount)
+    Paying(_, _, True) -> workflow.Refuse(policy.DuplicatePayment)
+    Paying(_, None, _) -> workflow.Refuse(UnknownInvoice)
     Paying(_, Some(invoice), _) if invoice.status != Open ->
-      folio.Refuse(NotOpen)
+      workflow.Refuse(NotOpen)
     Paying(Some(account), Some(invoice), False) -> {
       let #(applied, credited) = policy.split_payment(invoice, command.amount)
       let paid = invoice.paid + applied
@@ -468,7 +468,7 @@ fn decide_payment(
         True -> Paid
         False -> Open
       }
-      folio.Accept(
+      workflow.Accept(
         Receipt(applied, credited, status == Paid),
         Settlement(
           Account(..account, credit: account.credit + credited),
@@ -485,15 +485,15 @@ fn decide_collection(
   _: Nil,
   command: Collect,
   now: Int,
-) -> folio.Decision(Escalation, Stage, Refusal) {
+) -> workflow.Decision(Stage, Escalation, Refusal) {
   case current {
-    None -> folio.Refuse(UnknownInvoice)
-    Some(value) if value.status != Open -> folio.Refuse(Settled)
+    None -> workflow.Refuse(UnknownInvoice)
+    Some(value) if value.status != Open -> workflow.Refuse(Settled)
     Some(value) ->
       case command.step, value.stage {
         // Anyone holding the address can submit; the deadline is not private.
         Remind, Current if now >= value.due ->
-          folio.Accept(
+          workflow.Accept(
             Reminded,
             Escalation(
               command.account,
@@ -502,7 +502,7 @@ fn decide_collection(
             ),
           )
         MarkOverdue, Reminded if now >= value.due + grace ->
-          folio.Accept(
+          workflow.Accept(
             Overdue,
             Escalation(
               command.account,
@@ -510,7 +510,7 @@ fn decide_collection(
               Invoice(..value, stage: Overdue),
             ),
           )
-        _, _ -> folio.Refuse(OutOfStep)
+        _, _ -> workflow.Refuse(OutOfStep)
       }
   }
 }

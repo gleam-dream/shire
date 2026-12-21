@@ -2,11 +2,12 @@ import bank
 import billing
 import booking
 import faults
-import folio
+import folio/runtime
 import folio_examples
 import gleam/erlang/process
 import gleam/io
 import gleam/otp/actor
+import installed
 import links
 import payout
 import pog
@@ -40,21 +41,21 @@ pub fn main() -> Nil {
   stress.run(pool)
   faults.run(pool)
   let docs = billing.app("billing_docs")
-  let assert Ok(doc_store) = folio.postgres(docs.documents, pool)
+  let assert Ok(doc_store) = installed.store(docs.documents, pool)
   let _ = billing.scenario(doc_store, docs)
   let b = billing.app("billing")
-  let assert Ok(db) = folio.postgres(b.program, pool)
+  let assert Ok(db) = installed.store(b.program, pool)
   let db = billing.scenario(db, b)
-  let reference = billing.scenario(folio.memory(b.program), b)
+  let reference = billing.scenario(runtime.memory(b.program), b)
   let assert True =
-    timing.untimed(folio.audit(db, "first"))
-    == timing.untimed(folio.audit(reference, "first"))
+    timing.untimed(runtime.audit(db, "first"))
+    == timing.untimed(runtime.audit(reference, "first"))
   let assert True =
-    timing.untimed(folio.audit(db, "payment"))
-    == timing.untimed(folio.audit(reference, "payment"))
+    timing.untimed(runtime.audit(db, "payment"))
+    == timing.untimed(runtime.audit(reference, "payment"))
   let again = billing.app("billing")
-  let assert Ok(db) = folio.postgres(again.program, pool)
-  let assert Ok(folio.Reproduced) = folio.replay(db, "payment")
+  let assert Ok(db) = installed.store(again.program, pool)
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "payment")
   io.println(
     "PostgreSQL billing mapped columns, snapshots and replay matched after reopen",
   )
@@ -65,24 +66,24 @@ pub fn main() -> Nil {
     "Two contexts recovered a lost acknowledgement without repeating the payout",
   )
   let app = booking.app("conference")
-  let assert Ok(pg) = folio.postgres(app.program, pool)
+  let assert Ok(pg) = installed.store(app.program, pool)
   let actual = folio_examples.scenario(pg, app, timing.database())
   let reference =
-    folio_examples.scenario(folio.memory(app.program), app, timing.memory())
+    folio_examples.scenario(runtime.memory(app.program), app, timing.memory())
   // PostgreSQL stamps its own time; the audits match relative to it.
   let assert True =
-    timing.untimed(folio.audit(actual, "first"))
-    == timing.untimed(folio.audit(reference, "first"))
+    timing.untimed(runtime.audit(actual, "first"))
+    == timing.untimed(runtime.audit(reference, "first"))
   let assert True =
-    timing.untimed(folio.audit(actual, "other"))
-    == timing.untimed(folio.audit(reference, "other"))
+    timing.untimed(runtime.audit(actual, "other"))
+    == timing.untimed(runtime.audit(reference, "other"))
   let accounts = bank.bank("accounts")
-  let assert Ok(pg) = folio.postgres(accounts.program, pool)
+  let assert Ok(pg) = installed.store(accounts.program, pool)
   let actual = bank.scenario(pg, accounts)
-  let reference = bank.scenario(folio.memory(accounts.program), accounts)
+  let reference = bank.scenario(runtime.memory(accounts.program), accounts)
   let assert True =
-    timing.untimed(folio.audit(actual, "debit"))
-    == timing.untimed(folio.audit(reference, "debit"))
+    timing.untimed(runtime.audit(actual, "debit"))
+    == timing.untimed(runtime.audit(reference, "debit"))
   io.println(
     "Booking and transfer passed on PostgreSQL and matched memory audit traces",
   )

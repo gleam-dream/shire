@@ -13,10 +13,10 @@
 import adversity_support as s
 import bank
 import check
-import folio
 import folio/data
 import folio/error.{type Fault}
 import folio/runtime
+import folio/workflow
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -24,6 +24,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/string
+import installed
 import pog
 import reminders
 
@@ -48,30 +49,30 @@ type Record {
 type Apps {
   Apps(
     bank: bank.Bank,
-    money: folio.Store(folio.Postgres),
-    start: folio.Endpoint(String, Nil, String),
-    timers: folio.Store(folio.Postgres),
+    money: runtime.Store(runtime.Postgres),
+    start: workflow.Address(String, Nil, String),
+    timers: runtime.Store(runtime.Postgres),
     read: fn(String) -> data.Read(option.Option(Int)),
   )
 }
 
-fn describe(outcome: folio.Outcome(a, r), show: fn(a) -> String) -> String {
+fn describe(outcome: runtime.Outcome(a, r), show: fn(a) -> String) -> String {
   case outcome {
-    folio.Accepted(a) -> "ok:" <> show(a)
-    folio.Refused(r) -> "no:" <> string.inspect(r)
-    folio.Owed -> "owe"
-    folio.ReferenceViolation(t) -> "reference:" <> t
-    folio.InvariantViolation(name) -> "invariant:" <> name
+    runtime.Accepted(a) -> "ok:" <> show(a)
+    runtime.Refused(r) -> "no:" <> string.inspect(r)
+    runtime.Owed -> "owe"
+    runtime.ReferenceViolation(t) -> "reference:" <> t
+    runtime.InvariantViolation(name) -> "invariant:" <> name
   }
 }
 
 fn call(apps: Apps, kind: Kind, id: String) -> Result(String, Fault) {
   case kind {
     Credit(key) ->
-      folio.submit(apps.money, id, apps.bank.credit, #(key, 1))
+      runtime.submit(apps.money, id, apps.bank.credit, #(key, 1))
       |> result_map(fn(o) { describe(o, int.to_string) })
     Transfer(from, to) ->
-      folio.submit(apps.money, id, apps.bank.move, #(from, #(to, 1)))
+      runtime.submit(apps.money, id, apps.bank.move, #(from, #(to, 1)))
       |> result_map(fn(o) { describe(o, int.to_string) })
     Timer(key) ->
       runtime.submit(apps.timers, id, apps.start, key)
@@ -80,8 +81,8 @@ fn call(apps: Apps, kind: Kind, id: String) -> Result(String, Fault) {
 }
 
 fn result_map(
-  r: Result(#(a, folio.Outcome(b, c)), Fault),
-  f: fn(folio.Outcome(b, c)) -> String,
+  r: Result(#(a, runtime.Outcome(b, c)), Fault),
+  f: fn(runtime.Outcome(b, c)) -> String,
 ) -> Result(String, Fault) {
   case r {
     Ok(#(_, o)) -> Ok(f(o))
@@ -192,7 +193,7 @@ pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
   let ledger = bank.bank("adv_restart")
-  let assert Ok(money) = folio.postgres(ledger.program, pool)
+  let assert Ok(money) = installed.store(ledger.program, pool)
   let #(definition, start, read) = reminders.app("adv_restart_timers")
   let assert Ok(_) = runtime.migrate(definition, pool)
   let assert Ok(timers) = runtime.open(definition, pool)
@@ -211,7 +212,7 @@ pub fn main() -> Nil {
   list.each(s.range(0, ring - 1), fn(r) {
     let key = "r" <> int.to_string(r)
     let assert Ok(_) =
-      folio.submit(money, "seed-" <> key, ledger.credit, #(key, 1000))
+      runtime.submit(money, "seed-" <> key, ledger.credit, #(key, 1000))
     Nil
   })
   let assert Ok(runner) = runtime.start(timers, 10)
@@ -323,7 +324,7 @@ pub fn main() -> Nil {
   // Credits: per key the answers are exactly the serial balances.
   let assert Ok(balances) =
     s.settle_for(
-      fn() { folio.inspect(money, data.all(ledger.balances)) },
+      fn() { runtime.inspect(money, data.all(ledger.balances)) },
       15_000,
     )
   list.each(balances, fn(row) {
@@ -439,7 +440,7 @@ pub fn main() -> Nil {
       == list.length(timers_sent),
     "one delivery receipt per deadline",
   )
-  let assert Ok(_) = runtime.stop(runner)
+  let assert Ok(_) = runtime.stop(runner.data)
   io.println(
     "phases ms: load "
     <> int.to_string(crashed - began)

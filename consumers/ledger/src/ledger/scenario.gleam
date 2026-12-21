@@ -1,7 +1,7 @@
 //// One deterministic business scenario, run unchanged on the memory
 //// reference store and on PostgreSQL.
 
-import folio
+import folio/codec
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -51,20 +51,20 @@ pub fn invoice(
 /// A collection outcome as the delivery recorded it, decoded with the
 /// collection address's own codecs.
 pub fn collected(
-  outcome: folio.Outcome(String, String),
-) -> folio.Outcome(Stage, Refusal) {
+  outcome: runtime.Outcome(String, String),
+) -> runtime.Outcome(Stage, Refusal) {
   case outcome {
-    folio.Accepted(text) -> {
-      let assert Ok(stage) = wire.stage().decode(text)
-      folio.Accepted(stage)
+    runtime.Accepted(text) -> {
+      let assert Ok(stage) = codec.decode(wire.stage(), text)
+      runtime.Accepted(stage)
     }
-    folio.Refused(text) -> {
-      let assert Ok(reason) = wire.refusal().decode(text)
-      folio.Refused(reason)
+    runtime.Refused(text) -> {
+      let assert Ok(reason) = codec.decode(wire.refusal(), text)
+      runtime.Refused(reason)
     }
-    folio.Owed -> folio.Owed
-    folio.ReferenceViolation(table) -> folio.ReferenceViolation(table)
-    folio.InvariantViolation(name) -> folio.InvariantViolation(name)
+    runtime.Owed -> runtime.Owed
+    runtime.ReferenceViolation(table) -> runtime.ReferenceViolation(table)
+    runtime.InvariantViolation(name) -> runtime.InvariantViolation(name)
   }
 }
 
@@ -72,11 +72,11 @@ pub fn collected(
 /// what each recorded.
 fn deliver_all(
   store: runtime.Store(m),
-) -> #(runtime.Store(m), List(folio.Outcome(Stage, Refusal))) {
+) -> #(runtime.Store(m), List(runtime.Outcome(Stage, Refusal))) {
   let assert Ok(tickets) = runtime.ready(store, 100)
   let #(store, outcomes) =
     list.fold(tickets, #(store, []), fn(acc, ticket) {
-      let assert Ok(#(s, folio.Delivered("collection", outcome))) =
+      let assert Ok(#(s, runtime.Recorded("collection", outcome))) =
         runtime.deliver(acc.0, ticket)
       #(s, [collected(outcome), ..acc.1])
     })
@@ -91,14 +91,14 @@ pub type Clock(m) {
   Waited(until: fn(runtime.Store(m), Int) -> runtime.Store(m))
 }
 
-pub fn memory() -> Clock(folio.Memory) {
+pub fn memory() -> Clock(runtime.Memory) {
   Stepped(fn(store, now) {
     let assert Ok(store) = runtime.at(store, now)
     store
   })
 }
 
-pub fn database() -> Clock(folio.Postgres) {
+pub fn database() -> Clock(runtime.Postgres) {
   Waited(fn(store, until) { wait(store, until, until + 5000) })
 }
 
@@ -131,18 +131,18 @@ pub fn run(
     Stepped(at) -> at(start, base)
     Waited(_) -> start
   }
-  let assert Ok(#(s, folio.Accepted(1000))) =
+  let assert Ok(#(s, runtime.Accepted(1000))) =
     runtime.submit(s, "open-acme", app.credit, OpenAccount("acme", 1000))
-  let assert Ok(#(s, folio.Refused(AccountExists))) =
+  let assert Ok(#(s, runtime.Refused(AccountExists))) =
     runtime.submit(s, "open-again", app.credit, OpenAccount("acme", 5))
-  let assert Ok(#(s, folio.Accepted(IssuedWithin(600)))) =
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(600)))) =
     runtime.submit(
       s,
       "inv-1",
       app.invoice,
       wire.Issue("acme", "1", 400, base + 100),
     )
-  let assert Ok(#(s, folio.Accepted(IssuedWithin(100)))) =
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(100)))) =
     runtime.submit(
       s,
       "inv-2",
@@ -150,44 +150,44 @@ pub fn run(
       wire.Issue("acme", "2", 500, base + 200),
     )
   // The shared rule refuses an issue and a limit change alike.
-  let assert Ok(#(s, folio.Refused(OverLimit(900, 1000)))) =
+  let assert Ok(#(s, runtime.Refused(OverLimit(900, 1000)))) =
     runtime.submit(
       s,
       "inv-3",
       app.invoice,
       wire.Issue("acme", "3", 200, base + 300),
     )
-  let assert Ok(#(s, folio.Refused(OverLimit(900, 800)))) =
+  let assert Ok(#(s, runtime.Refused(OverLimit(900, 800)))) =
     runtime.submit(s, "lower", app.credit, SetLimit("acme", 800))
-  let assert Ok(#(s, folio.Refused(UnknownAccount))) =
+  let assert Ok(#(s, runtime.Refused(UnknownAccount))) =
     runtime.submit(s, "ghost", app.invoice, wire.Issue("ghost", "1", 10, 10))
   // Partial payment, then an over-payment that becomes account credit.
-  let assert Ok(#(s, folio.Accepted(Receipt(150, 0, False)))) =
+  let assert Ok(#(s, runtime.Accepted(Receipt(150, 0, False)))) =
     runtime.submit(s, "p-1", app.payment, Pay("acme", "1", "p-1", 150))
-  let assert Ok(#(s, folio.Refused(PartiallyPaid))) =
+  let assert Ok(#(s, runtime.Refused(PartiallyPaid))) =
     runtime.submit(s, "cancel-1", app.invoice, Cancel("acme", "1"))
-  let assert Ok(#(s, folio.Accepted(Receipt(250, 50, True)))) =
+  let assert Ok(#(s, runtime.Accepted(Receipt(250, 50, True)))) =
     runtime.submit(s, "p-2", app.payment, Pay("acme", "1", "p-2", 300))
-  let assert Ok(#(s, folio.Refused(NotOpen))) =
+  let assert Ok(#(s, runtime.Refused(NotOpen))) =
     runtime.submit(s, "p-3", app.payment, Pay("acme", "1", "p-3", 10))
-  let assert Ok(#(s, folio.Refused(DuplicatePayment))) =
+  let assert Ok(#(s, runtime.Refused(DuplicatePayment))) =
     runtime.submit(s, "p-2-again", app.payment, Pay("acme", "2", "p-2", 10))
   let assert Ok(Some(Account(1000, 50))) =
     runtime.inspect(s, app.account("acme"))
   // Payment freed room under the limit for the third invoice.
-  let assert Ok(#(s, folio.Accepted(IssuedWithin(300)))) =
+  let assert Ok(#(s, runtime.Accepted(IssuedWithin(300)))) =
     runtime.submit(
       s,
       "inv-3b",
       app.invoice,
       wire.Issue("acme", "3", 200, base + 300),
     )
-  let assert Ok(#(s, folio.Accepted(Released(200)))) =
+  let assert Ok(#(s, runtime.Accepted(Released(200)))) =
     runtime.submit(s, "cancel-3", app.invoice, Cancel("acme", "3"))
-  let assert Ok(#(s, folio.Accepted(0))) =
+  let assert Ok(#(s, runtime.Accepted(0))) =
     runtime.submit(s, "lower-ok", app.credit, SetLimit("acme", 500))
   // The deadline target is an ordinary address: an early call is refused.
-  let assert Ok(#(s, folio.Refused(OutOfStep))) =
+  let assert Ok(#(s, runtime.Refused(OutOfStep))) =
     runtime.submit(s, "early", app.collection, Collect("acme", "2", Remind))
   let assert #(500, 500) = within_limit(s, app, "acme")
 
@@ -196,11 +196,12 @@ pub fn run(
   let s = case clock {
     Stepped(at) -> {
       let assert Ok([]) = runtime.ready(at(s, base + 99), 100)
-      let assert #(s, [folio.Refused(Settled)]) = deliver_all(at(s, base + 100))
-      let assert #(s, [folio.Accepted(Reminded)]) =
+      let assert #(s, [runtime.Refused(Settled)]) =
+        deliver_all(at(s, base + 100))
+      let assert #(s, [runtime.Accepted(Reminded)]) =
         deliver_all(at(s, base + 200))
       let assert #(s, []) = deliver_all(at(s, base + 300))
-      let assert #(s, [folio.Accepted(Overdue)]) =
+      let assert #(s, [runtime.Accepted(Overdue)]) =
         deliver_all(at(s, base + 200 + ledger.grace))
       s
     }
@@ -208,9 +209,9 @@ pub fn run(
     // open one's reminds, which arms an overdue step that is due already.
     Waited(until) -> {
       let s = until(s, base + 200 + ledger.grace)
-      let assert #(s, [folio.Refused(Settled), folio.Accepted(Reminded)]) =
+      let assert #(s, [runtime.Refused(Settled), runtime.Accepted(Reminded)]) =
         deliver_all(s)
-      let assert #(s, [folio.Accepted(Overdue)]) = deliver_all(s)
+      let assert #(s, [runtime.Accepted(Overdue)]) = deliver_all(s)
       s
     }
   }
@@ -218,7 +219,7 @@ pub fn run(
 
   // Recorded decisions reproduce under the current rules.
   list.each(["inv-1", "inv-3", "lower", "p-2", "cancel-3"], fn(id) {
-    let assert Ok(folio.Reproduced) = folio.replay(s, id)
+    let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
     Nil
   })
   let assert Ok(None) = runtime.inspect(s, app.account("ghost"))

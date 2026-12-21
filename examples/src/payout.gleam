@@ -3,12 +3,16 @@
 //// the award paid. The destination ID comes from the award, never the try.
 
 import bank
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/option.{None, Some}
 import gleam/result
+import installed
 import pog
 
 type Award =
@@ -16,108 +20,104 @@ type Award =
 
 type Awards {
   Awards(
-    program: folio.Program,
-    awards: data.Table(String, Award),
-    settled: data.Table(String, Nil),
-    grant: folio.Endpoint(#(String, Award), Nil, String),
-    acknowledge: folio.Endpoint(String, Nil, String),
+    program: context.Definition,
+    awards: storage.Table(storage.Whole(storage.Keyed), String, Award),
+    settled: storage.Table(storage.Whole(storage.Keyed), String, Nil),
+    grant: workflow.Address(#(String, Award), Nil, String),
+    acknowledge: workflow.Address(String, Nil, String),
   )
 }
 
 fn awards(name: String) -> Awards {
-  let ctx = folio.rootless(name)
-  let space = folio.space(ctx)
+  let ctx = context.new(name)
   let body = codec.pair(codec.text, codec.integer)
-  let awards = data.table(space, "awards", codec.text, body)
-  let settled = data.table(space, "settled", codec.text, codec.unit)
-  let grant =
-    folio.apart(
+  let #(ctx, awards) = storage.table(ctx, "awards", codec.text, body)
+  let #(ctx, settled) = storage.table(ctx, "settled", codec.text, codec.unit)
+  let #(ctx, grant) =
+    workflow.apart(
       ctx,
       "grant",
-      codec.text,
-      fn(c: #(String, Award)) { c.0 },
-      codec.pair(codec.text, body),
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(c: #(String, Award)) { c.0 },
+      command: codec.pair(codec.text, body),
+      answer: codec.unit,
+      refusal: codec.text,
     )
-  let ack =
-    folio.apart(
+  let #(ctx, ack) =
+    workflow.apart(
       ctx,
       "receipt",
-      codec.text,
-      fn(s) { s },
-      codec.text,
-      codec.unit,
-      codec.text,
+      identity: codec.text,
+      key: fn(s) { s },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.text,
     )
   let issue =
-    folio.machine(
+    workflow.define(
       grant,
-      fn(cmd) { data.get(awards, cmd.0) },
-      fn(cell) { #(data.value(cell), Nil) },
-      folio.rule(
-        fn(existing, _, cmd: #(String, Award), _) {
-          case existing, cmd.1.1 > 0 {
-            None, True -> folio.Owe(cmd.1)
-            _, False -> folio.Refuse("invalid amount")
-            _, _ -> folio.Refuse("already granted")
-          }
-        },
-        fn(_, change) { Some(change) },
-        fn(_, _, _) { [] },
+      storage.rows(
+        load: fn(cmd: #(String, Award)) { data.get(awards, cmd.0) },
+        project: fn(cell) { #(data.value(cell), Nil) },
+        save: fn(row, _, award) { [data.put(row, award)] },
       ),
-      fn(row, _, award) { [data.put(row, award)] },
+      decide: fn(existing, _, cmd: #(String, Award), _) {
+        case existing, cmd.1.1 > 0 {
+          None, True -> workflow.Owe(cmd.1)
+          _, False -> workflow.Refuse("invalid amount")
+          _, _ -> workflow.Refuse("already granted")
+        }
+      },
+      evolve: fn(_, change) { Some(change) },
+      react: fn(_, _, _) { [] },
     )
   let receipt =
-    folio.machine(
+    workflow.define(
       ack,
-      fn(id) {
-        use award <- data.read(data.reader(awards)(id))
-        use row <- data.read(data.get(settled, id))
-        data.yield(#(row, award))
-      },
-      fn(pair) { #(data.value(pair.0), pair.1) },
-      folio.rule(
-        fn(_, award, _, _) {
-          case award {
-            None -> folio.Refuse("unknown")
-            Some(_) -> folio.Accept(Nil, Nil)
-          }
+      storage.rows(
+        load: fn(id: String) {
+          use award <- data.read(data.reader(awards)(id))
+          use row <- data.read(data.get(settled, id))
+          data.yield(#(row, award))
         },
-        fn(_, _) { Some(Nil) },
-        fn(_, _, _) { [] },
+        project: fn(pair) { #(data.value(pair.0), pair.1) },
+        save: fn(pair, _, _) { [data.put(pair.0, Nil)] },
       ),
-      fn(pair, _, _) { [data.put(pair.0, Nil)] },
+      decide: fn(_, award, _, _) {
+        case award {
+          None -> workflow.Refuse("unknown")
+          Some(_) -> workflow.Accept(Nil, Nil)
+        }
+      },
+      evolve: fn(_, _) { Some(Nil) },
+      react: fn(_, _, _) { [] },
     )
   let assert Ok(program) =
-    folio.build(ctx, [data.define(awards), data.define(settled)], [
-      issue,
-      receipt,
-    ])
+    ctx |> context.workflow(issue) |> context.workflow(receipt) |> context.build
   Awards(program, awards, settled, grant, ack)
 }
 
 fn forward(
-  source: folio.Store(m),
-  receiver: folio.Store(n),
+  source: runtime.Store(m),
+  receiver: runtime.Store(n),
   a: Awards,
   b: bank.Bank,
   id: String,
-) -> Result(#(folio.Store(n), Int), String) {
+) -> Result(#(runtime.Store(n), Int), String) {
   use award <- result.try(
-    folio.inspect(source, data.reader(a.awards)(id))
+    runtime.inspect(source, data.reader(a.awards)(id))
     |> result.replace_error("source unavailable"),
   )
   case award {
     None -> Error("unknown award")
     Some(instruction) -> {
       use #(next, result) <- result.try(
-        folio.submit(receiver, "awards/" <> id, b.credit, instruction)
+        runtime.submit(receiver, "awards/" <> id, b.credit, instruction)
         |> result.replace_error("retry later"),
       )
       case result {
-        folio.Accepted(balance) -> Ok(#(next, balance))
-        folio.Refused(reason) -> Error(reason)
+        runtime.Accepted(balance) -> Ok(#(next, balance))
+        runtime.Refused(reason) -> Error(reason)
         _ -> Error("no acknowledgement")
       }
     }
@@ -127,35 +127,35 @@ fn forward(
 fn scenario(
   a: Awards,
   b: bank.Bank,
-  source: folio.Store(m),
-  destination: folio.Store(n),
+  source: runtime.Store(m),
+  destination: runtime.Store(n),
 ) -> Nil {
-  let assert Ok(#(s, folio.Owed)) =
-    folio.submit(source, "grant", a.grant, #("bonus", #("a", 75)))
+  let assert Ok(#(s, runtime.Owed)) =
+    runtime.submit(source, "grant", a.grant, #("bonus", #("a", 75)))
   let assert Ok(#(d, 75)) = forward(s, destination, a, b, "bonus")
   // Lose the acknowledgement. Unrelated business advances the destination.
-  let assert Ok(#(d, folio.Accepted(85))) =
-    folio.submit(d, "deposit", b.credit, #("a", 10))
+  let assert Ok(#(d, runtime.Accepted(85))) =
+    runtime.submit(d, "deposit", b.credit, #("a", 10))
   let assert Ok(#(d, 75)) = forward(s, d, a, b, "bonus")
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "ack", a.acknowledge, "bonus")
-  let assert Ok([#("a", 85)]) = folio.inspect(d, data.all(b.balances))
-  let assert Ok([#("bonus", Nil)]) = folio.inspect(s, data.all(a.settled))
-  let assert Ok(#(_, folio.Owed)) =
-    folio.submit(s, "grant", a.grant, #("bonus", #("a", 75)))
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "ack", a.acknowledge, "bonus")
+  let assert Ok([#("a", 85)]) = runtime.inspect(d, data.all(b.balances))
+  let assert Ok([#("bonus", Nil)]) = runtime.inspect(s, data.all(a.settled))
+  let assert Ok(#(_, runtime.Owed)) =
+    runtime.submit(s, "grant", a.grant, #("bonus", #("a", 75)))
   Nil
 }
 
 pub fn memory() -> Nil {
   let a = awards("awards")
   let b = bank.bank("bank")
-  scenario(a, b, folio.memory(a.program), folio.memory(b.program))
+  scenario(a, b, runtime.memory(a.program), runtime.memory(b.program))
 }
 
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   let a = awards("awards")
   let b = bank.bank("bank")
-  let assert Ok(source) = folio.postgres(a.program, pool)
-  let assert Ok(destination) = folio.postgres(b.program, pool)
+  let assert Ok(source) = installed.store(a.program, pool)
+  let assert Ok(destination) = installed.store(b.program, pool)
   scenario(a, b, source, destination)
 }

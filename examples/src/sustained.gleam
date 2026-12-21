@@ -7,7 +7,6 @@
 
 import bank
 import check
-import folio
 import folio/data
 import folio/error
 import folio/runtime
@@ -17,6 +16,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import installed
 import reminders
 
 @external(erlang, "check_ffi", "micros")
@@ -131,7 +131,7 @@ fn summary(label: String, s: Sample) -> String {
   <> int.to_string(s.gave_up)
 }
 
-fn drained(store: runtime.Store(folio.Postgres), attempts: Int) -> Int {
+fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Int {
   let assert Ok(runtime.Backlog(pending: pending, ..)) = runtime.backlog(store)
   case pending {
     0 -> 0
@@ -146,13 +146,13 @@ fn drained(store: runtime.Store(folio.Postgres), attempts: Int) -> Int {
 pub fn main() {
   let pool = check.connect()
   let app = bank.bank("sustained")
-  let assert Ok(money) = folio.postgres(app.program, pool)
+  let assert Ok(money) = installed.store(app.program, pool)
   let #(definition, start, _) = reminders.app("sustained_deadlines")
   let assert Ok(Nil) = runtime.migrate(definition, pool)
   let assert Ok(deadlines) = runtime.open(definition, pool)
   let assert Ok(runner) = runtime.start(deadlines, 20)
   let credit = fn(id: String, key: String) {
-    folio.submit(money, id, app.credit, #(key, 1))
+    runtime.submit(money, id, app.credit, #(key, 1))
   }
   let count = windows()
   collect()
@@ -274,7 +274,7 @@ pub fn main() {
     })
   let #(_, hot_total, control_total, spread_totals) = totals
   // Every acknowledged credit is in the balance, and nothing else is.
-  let assert Ok(rows) = folio.inspect(money, data.all(app.balances))
+  let assert Ok(rows) = runtime.inspect(money, data.all(app.balances))
   let balance = fn(key) { list.key_find(rows, key) |> result.unwrap(0) }
   let assert True = balance("hot") == hot_total
   let assert True = balance("control") == control_total
@@ -284,7 +284,7 @@ pub fn main() {
     })
     |> list.all(fn(ok) { ok })
   let left = drained(deadlines, 600)
-  let assert Ok(Nil) = runtime.stop(runner)
+  let assert Ok(Nil) = runtime.stop(runner.data)
   collect()
   io.println(
     "end memory_kb="

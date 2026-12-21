@@ -3,7 +3,6 @@
 //// durable SLA timer. Every timer carries the case revision it was armed
 //// for, so a stale or duplicated timer is refused instead of escalating.
 
-import folio
 import folio/codec.{type Codec}
 import folio/columns
 import folio/context
@@ -115,9 +114,7 @@ fn via(
   into: fn(a) -> b,
   from: fn(b) -> Result(a, Nil),
 ) -> Codec(a) {
-  codec.Codec(format, fn(a) { base.encode(into(a)) }, fn(s) {
-    result.try(base.decode(s), from)
-  })
+  codec.map(base, format: format, into: into, from: from)
 }
 
 fn text_int(
@@ -202,21 +199,29 @@ pub const absent = Case(New, 0, 0)
 /// Build the sealed definition. `name` is the context (PostgreSQL schema).
 pub fn app(name: String) -> Result(Desk, String) {
   let ctx = context.rooted(name, codec.text)
-  let cases = storage.records(ctx, "cases", "case_id", fields())
+  let #(ctx, cases) =
+    storage.records(ctx, "cases", key_column: "case_id", fields: fields())
   let reason = rejection_codec()
   let key = fn(c: Command) { c.case_id }
-  let manage =
-    workflow.at(ctx, "manage", key, command_codec(), reply_codec(), reason)
-  let deadline =
+  let #(ctx, manage) =
+    workflow.at(
+      ctx,
+      "manage",
+      key: key,
+      command: command_codec(),
+      answer: reply_codec(),
+      refusal: reason,
+    )
+  let #(ctx, deadline) =
     workflow.at(
       ctx,
       "deadline",
-      fn(c: Deadline) { c.case_id },
-      text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
+      key: fn(c: Deadline) { c.case_id },
+      command: text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
         #(c.case_id, c.revision)
       }),
-      codec.unit,
-      reason,
+      answer: codec.unit,
+      refusal: reason,
     )
 
   let evolve = fn(s: Case, change: Change) -> Case {
@@ -230,7 +235,12 @@ pub fn app(name: String) -> Result(Desk, String) {
   let react = fn(next: Case, change: Change, _now: Int) {
     case change {
       Opened(id, due) | Extended(id, _, due) -> [
-        workflow.arm("sla", due, deadline, Deadline(id, next.revision)),
+        workflow.arm(
+          deadline,
+          Deadline(id, next.revision),
+          slot: "sla",
+          due: due,
+        ),
       ]
       Closed(_) -> [workflow.disarm("sla")]
       Escalate -> []
@@ -246,26 +256,26 @@ pub fn app(name: String) -> Result(Desk, String) {
           OpenCase(id, ms) ->
             case s.status, valid(ms) {
               New, True ->
-                folio.Accept(Scheduled(now + ms), Opened(id, now + ms))
-              New, False -> folio.Refuse(InvalidDuration)
-              _, _ -> folio.Refuse(AlreadyExists)
+                workflow.Accept(Scheduled(now + ms), Opened(id, now + ms))
+              New, False -> workflow.Refuse(InvalidDuration)
+              _, _ -> workflow.Refuse(AlreadyExists)
             }
           Extend(id, ms) ->
             case s.status, valid(ms) {
-              New, _ -> folio.Refuse(UnknownCase)
+              New, _ -> workflow.Refuse(UnknownCase)
               Open, True ->
-                folio.Accept(
+                workflow.Accept(
                   Scheduled(s.due + ms),
                   Extended(id, s.revision + 1, s.due + ms),
                 )
-              Open, False -> folio.Refuse(InvalidDuration)
-              _, _ -> folio.Refuse(NotOpen)
+              Open, False -> workflow.Refuse(InvalidDuration)
+              _, _ -> workflow.Refuse(NotOpen)
             }
           Resolve(id) ->
             case s.status {
-              New -> folio.Refuse(UnknownCase)
-              Resolved -> folio.Refuse(NotOpen)
-              Open | Escalated -> folio.Accept(ClosedCase, Closed(id))
+              New -> workflow.Refuse(UnknownCase)
+              Resolved -> workflow.Refuse(NotOpen)
+              Open | Escalated -> workflow.Accept(ClosedCase, Closed(id))
             }
         }
       },
@@ -278,8 +288,8 @@ pub fn app(name: String) -> Result(Desk, String) {
       storage.value(cases, fn(c: Deadline) { c.case_id }, absent),
       decide: fn(s: Case, _, c: Deadline, now) {
         case s.status == Open && s.revision == c.revision && now >= s.due {
-          True -> folio.Accept(Nil, Escalate)
-          False -> folio.Refuse(StaleTimer)
+          True -> workflow.Accept(Nil, Escalate)
+          False -> workflow.Refuse(StaleTimer)
         }
       },
       evolve: evolve,
@@ -288,13 +298,12 @@ pub fn app(name: String) -> Result(Desk, String) {
 
   use definition <- result.map(
     ctx
-    |> context.storage([storage.define(cases)])
     |> context.workflow(managing)
     |> context.workflow(expiring)
     |> context.build
     |> result.replace_error("invalid case desk definition or PILOT_SCHEMA"),
   )
-  Desk(definition, manage, deadline, storage.read(cases))
+  Desk(definition, manage, deadline, data.reader(cases))
 }
 
 pub fn describe(c: Case) -> String {

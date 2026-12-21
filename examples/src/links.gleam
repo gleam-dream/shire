@@ -1,80 +1,98 @@
 //// A receiver creates two links before their parent. On failure, the
 //// entire proposal disappears while the incoming ticket stays consumed.
 
-import folio
 import folio/codec
 import folio/columns
+import folio/context
 import folio/data
 import folio/error
-import folio/mapping
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/string
+import installed
 import pog
 import timing
 
 pub fn check(pool: process.Name(pog.Message)) -> Nil {
   family(pool)
-  let ctx = folio.rooted("links", codec.text)
-  let space = folio.space(ctx)
-  let users = data.table(space, "users", codec.text, codec.unit)
-  let tags = data.references(space, "tags", codec.text, users)
-  let handles = data.references(space, "handles", codec.text, users)
-  let request =
-    folio.at(ctx, "request", fn(k) { k }, codec.text, codec.unit, codec.unit)
-  let create =
-    folio.at(ctx, "create", fn(k) { k }, codec.text, codec.unit, codec.unit)
+  let ctx = context.rooted("links", codec.text)
+  let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
+  let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)
+  let #(ctx, handles) = storage.references(ctx, "handles", codec.text, users)
+  let #(ctx, request) =
+    workflow.at(
+      ctx,
+      "request",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, create) =
+    workflow.at(
+      ctx,
+      "create",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
   let producer =
-    folio.member(
+    workflow.define(
       request,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, k, _) { folio.Accept(Nil, k) },
-        fn(_, _) { Nil },
-        fn(_, k, _) { [folio.send(create, k)] },
+      storage.rows(
+        load: fn(_) { data.yield(#(Nil, Nil)) },
+        project: fn(loaded) { loaded },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
+      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, k, _) { [workflow.send(create, k)] },
     )
   let receiver =
-    folio.machine(
+    workflow.define(
       create,
-      fn(key) {
-        use tag <- data.read(data.get(tags, key))
-        use handle <- data.read(data.get(handles, key))
-        use user <- data.read(data.get(users, key))
-        data.yield(#(tag, handle, user))
-      },
-      fn(_) { #(Nil, Nil) },
-      folio.rule(
-        fn(_, _, k, _) { folio.Accept(Nil, k) },
-        fn(_, _) { Nil },
-        fn(_, k, t) { [folio.arm("followup", t + 1, request, k)] },
+      storage.rows(
+        load: fn(key) {
+          use tag <- data.read(data.get(tags, key))
+          use handle <- data.read(data.get(handles, key))
+          use user <- data.read(data.get(users, key))
+          data.yield(#(tag, handle, user))
+        },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(rows, _, k) {
+          let owner = case k {
+            "oversize" -> string.repeat("z", 513)
+            "missing" -> "unknown"
+            _ -> k
+          }
+          [
+            data.put(rows.0, owner),
+            data.put(rows.1, owner),
+            data.put(rows.2, Nil),
+          ]
+        },
       ),
-      fn(rows, _, k) {
-        let owner = case k {
-          "oversize" -> string.repeat("z", 513)
-          "missing" -> "unknown"
-          _ -> k
-        }
-        [
-          data.put(rows.0, owner),
-          data.put(rows.1, owner),
-          data.put(rows.2, Nil),
-        ]
+      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, k, t) {
+        [workflow.arm(request, k, slot: "followup", due: t + 1)]
       },
     )
   let assert Ok(p) =
-    folio.build(
-      ctx,
-      [data.define(tags), data.define(handles), data.define(users)],
-      [producer, receiver],
-    )
-  let assert Ok(db) = folio.postgres(p, pool)
+    ctx
+    |> context.workflow(producer)
+    |> context.workflow(receiver)
+    |> context.build
+  let assert Ok(db) = installed.store(p, pool)
   run(db, timing.database(), request, create, users, tags, handles)
-  run(folio.memory(p), timing.memory(), request, create, users, tags, handles)
+  run(runtime.memory(p), timing.memory(), request, create, users, tags, handles)
 }
 
 fn run(
-  start: folio.Store(m),
+  start: runtime.Store(m),
   clock: timing.Clock(m),
   request,
   create,
@@ -83,25 +101,26 @@ fn run(
   handles,
 ) -> Nil {
   let assert Error(error.Invalid("tags")) =
-    folio.submit(start, "bad", create, "oversize")
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(start, "queue", request, "missing")
-  let assert Ok([ticket]) = folio.ready(s, 1)
-  let assert Ok(#(s, refused)) = folio.deliver(s, ticket)
-  let assert folio.Delivered(_, folio.ReferenceViolation("handles")) = refused
+    runtime.submit(start, "bad", create, "oversize")
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(start, "queue", request, "missing")
+  let assert Ok([ticket]) = runtime.ready(s, 1)
+  let assert Ok(#(s, refused)) = runtime.deliver(s, ticket)
+  let assert runtime.Recorded(_, runtime.ReferenceViolation("handles")) =
+    refused
   let s = clock.set(s, 1)
-  let assert Ok(#(s, again)) = folio.deliver(s, ticket)
+  let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
   let assert True = again == refused
-  let assert Ok(folio.ConstraintDecision("handles")) =
-    folio.replay_delivery(s, ticket)
-  let assert Ok([]) = folio.inspect(s, data.all(users))
-  let assert Ok([]) = folio.inspect(s, data.all(handles))
-  let assert Ok([]) = folio.inspect(s, data.all(tags))
-  let assert Ok([]) = folio.ready(clock.set(s, 10), 10)
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "linked", create, "user")
-  let assert Ok([#("user", "user")]) = folio.inspect(s, data.all(handles))
-  let assert Ok([#("user", "user")]) = folio.inspect(s, data.all(tags))
+  let assert Ok(runtime.ReferenceViolated("handles")) =
+    runtime.replay_delivery(s, ticket)
+  let assert Ok([]) = runtime.inspect(s, data.all(users))
+  let assert Ok([]) = runtime.inspect(s, data.all(handles))
+  let assert Ok([]) = runtime.inspect(s, data.all(tags))
+  let assert Ok([]) = runtime.ready(clock.set(s, 10), 10)
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "linked", create, "user")
+  let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(handles))
+  let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(tags))
   // The follow-up is armed one tick after the turn.
   let assert [_] = clock.ready(clock.set(s, 2), 1, 10)
   Nil
@@ -110,30 +129,40 @@ fn run(
 // Named-column links refer to the group key, while the original
 // key/value links refer to the value. Both are checked at end of turn.
 fn family(pool: process.Name(pog.Message)) -> Nil {
-  let ctx = folio.rooted("family", codec.unit)
-  let space = folio.space(ctx)
-  let parents = data.records(space, "parents", "id", columns.text("name"))
-  let children =
-    data.children(
-      space,
+  let ctx = context.rooted("family", codec.unit)
+  let #(ctx, parents) =
+    storage.records(
+      ctx,
+      "parents",
+      key_column: "id",
+      fields: columns.text("name"),
+    )
+  let #(ctx, ep) =
+    workflow.at(
+      ctx,
+      "change",
+      key: fn(_) { Nil },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  // The drift below declares another shape of `children` beside the same
+  // parents, on a builder derived from `base`.
+  let base = ctx
+  let #(ctx, children) =
+    storage.children(
+      ctx,
       "children",
-      "parent_id",
-      parents,
-      "id",
-      columns.boolean("active"),
+      group_column: "parent_id",
+      parent: parents,
+      key_column: "id",
+      fields: columns.boolean("active"),
     )
   let child = data.within(children, "p")
-  let ep =
-    folio.at(ctx, "change", fn(_) { Nil }, codec.text, codec.unit, codec.unit)
   let m =
-    folio.mapped(
+    workflow.define(
       ep,
-      folio.rule(
-        fn(_, _, cmd, _) { folio.Accept(Nil, cmd) },
-        fn(s, _) { s },
-        fn(_, _, _) { [] },
-      ),
-      mapping.rows(
+      storage.rows(
         load: fn(_) {
           use p <- data.read(data.get(parents, "p"))
           use c <- data.read(data.get(child, "c"))
@@ -149,38 +178,41 @@ fn family(pool: process.Name(pog.Message)) -> Nil {
           }
         },
       ),
+      decide: fn(_, _, cmd, _) { workflow.Accept(Nil, cmd) },
+      evolve: fn(s, _) { s },
+      react: fn(_, _, _) { [] },
     )
-  let assert Ok(p) =
-    folio.build(ctx, [data.grouped(children), data.define(parents)], [m])
-  let assert Ok(db) = folio.postgres(p, pool)
+  let assert Ok(p) = ctx |> context.workflow(m) |> context.build
+  let assert Ok(db) = installed.store(p, pool)
   check_family(db, ep, parents, child)
-  check_family(folio.memory(p), ep, parents, child)
-  let drift =
-    data.children(
-      space,
+  check_family(runtime.memory(p), ep, parents, child)
+  let #(drift, _) =
+    storage.children(
+      base,
       "children",
-      "parent_id",
-      parents,
-      "id",
-      columns.integer("active"),
+      group_column: "parent_id",
+      parent: parents,
+      key_column: "id",
+      fields: columns.integer("active"),
     )
-  let assert Ok(changed) =
-    folio.build(ctx, [data.grouped(drift), data.define(parents)], [m])
-  let assert Error(error.SchemaChanged) = folio.postgres(changed, pool)
+  let assert Ok(changed) = drift |> context.workflow(m) |> context.build
+  let assert Error(error.SchemaChanged) = installed.store(changed, pool)
   Nil
 }
 
-fn check_family(start: folio.Store(m), ep, parents, child) -> Nil {
-  let assert Ok(#(s, folio.ReferenceViolation("children"))) =
-    folio.submit(start, "a", ep, "orphan")
-  let assert Ok(#(s, folio.Accepted(Nil))) = folio.submit(s, "b", ep, "both")
-  let assert Ok(#(s, folio.ReferenceViolation("children"))) =
-    folio.submit(s, "c", ep, "delete")
-  let assert Ok([#("p", "parent")]) = folio.inspect(s, data.all(parents))
-  let assert Ok([#("c", True)]) = folio.inspect(s, data.all(child))
-  let assert Ok(#(s, folio.Accepted(Nil))) = folio.submit(s, "d", ep, "clear")
-  let assert Ok([]) = folio.inspect(s, data.all(parents))
-  let assert Ok([]) = folio.inspect(s, data.all(child))
-  let assert Ok(folio.Reproduced) = folio.replay(s, "d")
+fn check_family(start: runtime.Store(m), ep, parents, child) -> Nil {
+  let assert Ok(#(s, runtime.ReferenceViolation("children"))) =
+    runtime.submit(start, "a", ep, "orphan")
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "b", ep, "both")
+  let assert Ok(#(s, runtime.ReferenceViolation("children"))) =
+    runtime.submit(s, "c", ep, "delete")
+  let assert Ok([#("p", "parent")]) = runtime.inspect(s, data.all(parents))
+  let assert Ok([#("c", True)]) = runtime.inspect(s, data.all(child))
+  let assert Ok(#(s, runtime.Accepted(Nil))) =
+    runtime.submit(s, "d", ep, "clear")
+  let assert Ok([]) = runtime.inspect(s, data.all(parents))
+  let assert Ok([]) = runtime.inspect(s, data.all(child))
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "d")
   Nil
 }

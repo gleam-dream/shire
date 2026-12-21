@@ -8,11 +8,13 @@
 
 import adversity_support as s
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
 import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -35,73 +37,85 @@ const rows = 50_000
 
 type App {
   App(
-    program: folio.Program,
-    hop: folio.Endpoint(#(String, Int), Int, Nil),
-    total: folio.Endpoint(String, Int, Nil),
-    bounded: folio.Endpoint(String, Int, Nil),
-    steps: data.Table(String, Int),
-    items: data.Groups(String, String, Int),
+    program: context.Definition,
+    hop: workflow.Address(#(String, Int), Int, Nil),
+    total: workflow.Address(String, Int, Nil),
+    bounded: workflow.Address(String, Int, Nil),
+    steps: storage.Table(storage.Whole(storage.Keyed), String, Int),
+    items: storage.Groups(String, String, Int),
   )
 }
 
 fn app(name: String) -> App {
-  let ctx = folio.rooted(name, codec.text)
-  let space = folio.space(ctx)
-  let steps = data.table(space, "steps", codec.text, codec.integer)
-  let items = data.groups(space, "items", codec.text, codec.text, codec.integer)
-  let hop =
-    folio.at(
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, steps) = storage.table(ctx, "steps", codec.text, codec.integer)
+  let #(ctx, items) =
+    storage.groups(ctx, "items", codec.text, codec.text, codec.integer)
+  let #(ctx, hop) =
+    workflow.at(
       ctx,
       "hop",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.integer,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.integer,
+      refusal: codec.unit,
     )
-  let total =
-    folio.at(ctx, "total", fn(k) { k }, codec.text, codec.integer, codec.unit)
-  let bounded =
-    folio.at(ctx, "bounded", fn(k) { k }, codec.text, codec.integer, codec.unit)
+  let #(ctx, total) =
+    workflow.at(
+      ctx,
+      "total",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
+  let #(ctx, bounded) =
+    workflow.at(
+      ctx,
+      "bounded",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
   let chain =
-    folio.single(
+    workflow.define(
       hop,
-      fn(c) { data.get(steps, c.0) },
-      0,
-      folio.rule(
-        fn(n, _, c: #(String, Int), _) { folio.Accept(n + 1, c) },
-        fn(n, _) { n + 1 },
-        fn(_, c, _) {
-          case c.1 < hops {
-            True -> [folio.send(hop, #(c.0, c.1 + 1))]
-            False -> []
-          }
-        },
-      ),
+      storage.value(steps, fn(c: #(String, Int)) { c.0 }, 0),
+      decide: fn(n, _, c: #(String, Int), _) { workflow.Accept(n + 1, c) },
+      evolve: fn(n, _) { n + 1 },
+      react: fn(_, c, _) {
+        case c.1 < hops {
+          True -> [workflow.send(hop, #(c.0, c.1 + 1))]
+          False -> []
+        }
+      },
     )
   let summing = fn(ep, read) {
-    folio.member(
+    workflow.define(
       ep,
-      fn(k) {
-        use all <- data.read(read(data.within(items, k)))
-        data.yield(#(Nil, all))
-      },
-      folio.rule(
-        fn(_, all: List(#(String, Int)), _, _) {
-          let sum = list.fold(all, 0, fn(acc, row) { acc + row.1 })
-          folio.Accept(sum, Nil)
+      storage.rows(
+        load: fn(k) {
+          use all <- data.read(read(data.within(items, k)))
+          data.yield(#(Nil, all))
         },
-        fn(_, _) { Nil },
-        fn(_, _, _) { [] },
+        project: fn(loaded) { loaded },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
+      decide: fn(_, all: List(#(String, Int)), _, _) {
+        let sum = list.fold(all, 0, fn(acc, row) { acc + row.1 })
+        workflow.Accept(sum, Nil)
+      },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, _, _) { [] },
     )
   }
   let assert Ok(program) =
-    folio.build(ctx, [data.define(steps), data.grouped(items)], [
-      chain,
-      summing(total, data.all),
-      summing(bounded, fn(t) { data.at_most(t, 1000) }),
-    ])
+    ctx
+    |> context.workflow(chain)
+    |> context.workflow(summing(total, data.all))
+    |> context.workflow(summing(bounded, fn(t) { data.at_most(t, 1000) }))
+    |> context.build
   App(program, hop, total, bounded, steps, items)
 }
 
@@ -130,7 +144,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
     "the chain did not finish",
   )
   let elapsed = s.millis() - began
-  let assert Ok(_) = runtime.stop(run)
+  let assert Ok(_) = runtime.stop(run.data)
   let after = settled_memory()
   s.check(list.all(samples, fn(p) { p.0 <= 1 }), "at most one hop pending")
   let peak = list.fold(samples, 0, fn(acc, p) { int.max(acc, p.1) })
@@ -170,7 +184,7 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   )
   let before = settled_memory()
   let began = s.millis()
-  let assert Ok(#(_, folio.Accepted(sum))) =
+  let assert Ok(#(_, runtime.Accepted(sum))) =
     runtime.submit(db, "sum", app.total, "big")
   let elapsed = s.millis() - began
   let after = settled_memory()
@@ -186,10 +200,10 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   let assert Error(error.ReadLimit("items", 1000)) =
     runtime.submit(db, "bounded", app.bounded, "big")
   let refused = s.millis() - began
-  let assert Ok(folio.NotRecorded) = folio.replay(db, "bounded")
+  let assert Ok(runtime.NotRecorded) = runtime.replay(db, "bounded")
   // Replay of the big read uses only the recorded trace.
   let began = s.millis()
-  let assert Ok(folio.Reproduced) = folio.replay(db, "sum")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "sum")
   let replayed = s.millis() - began
   int.to_string(rows)
   <> "-row group read in "

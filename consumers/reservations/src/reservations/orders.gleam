@@ -9,12 +9,10 @@
 //// every line it holds, including lines already confirmed, and releases
 //// late grants as they arrive.
 
-import folio
 import folio/codec.{type Codec}
 import folio/columns.{type Fields}
 import folio/context
 import folio/data
-import folio/mapping
 import folio/storage
 import folio/workflow.{type Address}
 import gleam/list
@@ -81,7 +79,7 @@ pub type Orders {
   Orders(
     definition: context.Definition,
     order: Address(OrderCommand, OrderStatus, OrderRefusal),
-    commands: folio.Outlet(HoldCommand),
+    commands: workflow.Outlet(HoldCommand),
     read: fn(String) -> data.Read(Option(Order)),
     lines: fn(String) -> data.Read(List(#(String, Line))),
   )
@@ -140,26 +138,40 @@ fn line_fields() -> Fields(Line) {
   })
 }
 
-pub fn new(name: String) -> Result(Orders, folio.Problem) {
+pub fn new(name: String) -> Result(Orders, context.Problem) {
   let ctx = context.rooted(name, codec.text)
-  let orders = storage.records(ctx, "orders", "order_id", order_fields())
-  let lines =
-    storage.children(ctx, "lines", "order_id", orders, "sku", line_fields())
-  let commands = workflow.outlet(ctx, "hold_commands", contract.hold_command())
-  let order =
+  let #(ctx, orders) =
+    storage.records(
+      ctx,
+      "orders",
+      key_column: "order_id",
+      fields: order_fields(),
+    )
+  let #(ctx, lines) =
+    storage.children(
+      ctx,
+      "lines",
+      parent: orders,
+      group_column: "order_id",
+      key_column: "sku",
+      fields: line_fields(),
+    )
+  let #(ctx, commands) =
+    workflow.outlet(ctx, "hold_commands", contract.hold_command())
+  let #(ctx, order) =
     workflow.at(
       ctx,
       "order",
-      fn(c: OrderCommand) { c.order },
-      order_command(),
-      codec.enum(order_statuses),
-      order_refusal(),
+      key: fn(c: OrderCommand) { c.order },
+      command: order_command(),
+      answer: codec.enum(order_statuses),
+      refusal: order_refusal(),
     )
 
   let ordering =
     workflow.define(
       order,
-      mapping.rows(
+      storage.rows(
         load: fn(c: OrderCommand) {
           use order_cell <- data.read(data.get(orders, c.order))
           use line_cells <- data.map(data.cells(data.within(lines, c.order)))
@@ -186,9 +198,7 @@ pub fn new(name: String) -> Result(Orders, folio.Problem) {
 
   let builder =
     ctx
-    |> context.storage([storage.define(orders), storage.grouped(lines)])
     |> context.workflow(ordering)
-    |> context.outlet(commands)
   case context.build(builder) {
     Ok(definition) ->
       Ok(
@@ -196,7 +206,7 @@ pub fn new(name: String) -> Result(Orders, folio.Problem) {
           definition:,
           order:,
           commands:,
-          read: storage.read(orders),
+          read: data.reader(orders),
           lines: fn(id) { data.all(data.within(lines, id)) },
         ),
       )
@@ -221,15 +231,15 @@ pub fn decide(
   view: View,
   command: OrderCommand,
   _now: Int,
-) -> folio.Decision(Change, OrderStatus, OrderRefusal) {
+) -> workflow.Decision(OrderStatus, Change, OrderRefusal) {
   case command, view.order {
-    PlaceOrder(..), Some(_) -> folio.Refuse(OrderExists)
-    PlaceOrder(lines: [], ..), None -> folio.Refuse(EmptyOrder)
+    PlaceOrder(..), Some(_) -> workflow.Refuse(OrderExists)
+    PlaceOrder(lines: [], ..), None -> workflow.Refuse(EmptyOrder)
     PlaceOrder(order, customer, lines, expires_at), None ->
       case validate(lines, []) {
-        Error(refusal) -> folio.Refuse(refusal)
+        Error(refusal) -> workflow.Refuse(refusal)
         Ok(Nil) ->
-          folio.Accept(
+          workflow.Accept(
             Pending,
             Change(
               Order(customer, expires_at, Pending),
@@ -240,14 +250,14 @@ pub fn decide(
             ),
           )
       }
-    Reply(..), None -> folio.Refuse(UnknownOrder)
+    Reply(..), None -> workflow.Refuse(UnknownOrder)
     Reply(order, sku, reply), Some(current) ->
       case list.key_find(view.lines, sku) {
-        Error(Nil) -> folio.Refuse(Stale(sku))
+        Error(Nil) -> workflow.Refuse(Stale(sku))
         Ok(line) ->
           case answer(order, current, view.lines, sku, line, reply) {
-            Ok(change) -> folio.Accept(change.order.status, change)
-            Error(Nil) -> folio.Refuse(Stale(sku))
+            Ok(change) -> workflow.Accept(change.order.status, change)
+            Error(Nil) -> workflow.Refuse(Stale(sku))
           }
       }
   }

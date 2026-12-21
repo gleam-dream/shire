@@ -4,7 +4,6 @@
 //// (a missing privilege) is counted and quarantined after three attempts.
 
 import check
-import folio
 import folio/codec
 import folio/context
 import folio/error
@@ -43,23 +42,28 @@ pub fn main() {
   setup()
   let pool = check.connect()
   let ctx = context.rooted("delivery_faults", codec.text)
-  let out = workflow.outlet(ctx, "out", codec.text)
-  let emit =
-    workflow.at(ctx, "emit", fn(k) { k }, codec.text, codec.unit, codec.unit)
-  let emitted = storage.table(ctx, "emitted", codec.text, codec.boolean)
+  let #(ctx, out) = workflow.outlet(ctx, "out", codec.text)
+  let #(ctx, emit) =
+    workflow.at(
+      ctx,
+      "emit",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, emitted) = storage.table(ctx, "emitted", codec.text, codec.boolean)
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(emitted)])
     |> context.workflow(
       workflow.define(
         emit,
         storage.value(emitted, fn(k) { k }, False),
-        decide: fn(_, _, k, _) { folio.Accept(Nil, k) },
+        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
         evolve: fn(_, _) { True },
         react: fn(_, k, _) { [workflow.publish(out, k)] },
       ),
     )
-    |> context.outlet(out)
     |> context.build
   let assert Ok(Nil) = runtime.migrate(definition, pool)
   let assert Ok(store) = runtime.open(definition, pool)
@@ -67,12 +71,12 @@ pub fn main() {
     runtime.connect(store, out, fn(_, kind, _) { receive(kind) })
   let kinds = ["busy", "connection", "privilege", "flaky"]
   list.each(kinds, fn(kind) {
-    let assert Ok(#(_, folio.Accepted(Nil))) =
+    let assert Ok(#(_, runtime.Accepted(Nil))) =
       runtime.submit(store, kind, emit, kind)
   })
   let assert Ok(runner) = runtime.start(store, 10)
   process.sleep(1500)
-  let assert Ok(Nil) = runtime.stop(runner)
+  let assert Ok(Nil) = runtime.stop(runner.data)
 
   let busy = count("busy")
   let connection = count("connection")

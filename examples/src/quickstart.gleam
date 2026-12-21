@@ -1,33 +1,36 @@
-import folio
 import folio/codec
+import folio/context
 import folio/data
+import folio/runtime
+import folio/storage
+import folio/workflow
 
 pub fn main() -> Nil {
-  let ctx = folio.rooted("warehouse", codec.text)
-  let stock = data.table(folio.space(ctx), "stock", codec.text, codec.integer)
-  let receive =
-    folio.at(
+  let ctx = context.rooted("warehouse", codec.text)
+  let #(ctx, stock) = storage.table(ctx, "stock", codec.text, codec.integer)
+  let #(ctx, receive) =
+    workflow.at(
       ctx,
       "receive",
-      fn(sku) { sku },
-      codec.text,
-      codec.integer,
-      codec.unit,
+      key: fn(sku) { sku },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
-  let rule =
-    folio.rule(
-      decide: fn(n, _, _, _) { folio.Accept(n + 1, 1) },
+  let receiving =
+    workflow.define(
+      receive,
+      storage.value(stock, fn(sku) { sku }, 0),
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, delta) { n + delta },
       react: fn(_, _, _) { [] },
     )
-  let machine =
-    folio.single(receive, data.get(stock, _), initial: 0, rule: rule)
-  let assert Ok(program) = folio.build(ctx, [data.define(stock)], [machine])
-  let first = folio.memory(program)
-  let assert Ok(#(next, folio.Accepted(1))) =
-    folio.submit(first, "id", receive, "shoe")
-  let assert Ok(#(last, folio.Accepted(1))) =
-    folio.submit(next, "id", receive, "shoe")
-  let assert Ok([#("shoe", 1)]) = folio.inspect(last, data.all(stock))
+  let assert Ok(program) = ctx |> context.workflow(receiving) |> context.build
+  let first = runtime.memory(program)
+  let assert Ok(#(next, runtime.Accepted(1))) =
+    runtime.submit(first, "id", receive, "shoe")
+  let assert Ok(#(last, runtime.Accepted(1))) =
+    runtime.submit(next, "id", receive, "shoe")
+  let assert Ok([#("shoe", 1)]) = runtime.inspect(last, data.all(stock))
   Nil
 }

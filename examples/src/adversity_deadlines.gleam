@@ -9,97 +9,97 @@
 
 import adversity_support as s
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
+import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/string
+import installed
 import pog
 
 type Lease {
   Lease(
-    program: folio.Program,
-    lease: folio.Endpoint(#(String, Int), String, Nil),
-    fire: folio.Endpoint(#(String, Int), Int, Nil),
-    history: data.Table(String, String),
-    fired: data.Groups(String, Int, Int),
+    program: context.Definition,
+    lease: workflow.Address(#(String, Int), String, Nil),
+    fire: workflow.Address(#(String, Int), Int, Nil),
+    history: storage.Table(storage.Whole(storage.Keyed), String, String),
+    fired: storage.Groups(String, Int, Int),
   )
 }
 
 fn app(name: String) -> Lease {
-  let ctx = folio.rooted(name, codec.text)
-  let space = folio.space(ctx)
-  let history = data.table(space, "lease", codec.text, codec.text)
-  let fired =
-    data.groups(space, "fired", codec.text, codec.integer, codec.integer)
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, history) = storage.table(ctx, "lease", codec.text, codec.text)
+  let #(ctx, fired) =
+    storage.groups(ctx, "fired", codec.text, codec.integer, codec.integer)
   let command = codec.pair(codec.text, codec.integer)
-  let lease =
-    folio.at(
+  let #(ctx, lease) =
+    workflow.at(
       ctx,
       "lease",
-      fn(c: #(String, Int)) { c.0 },
-      command,
-      codec.text,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: command,
+      answer: codec.text,
+      refusal: codec.unit,
     )
-  let fire =
-    folio.at(
+  let #(ctx, fire) =
+    workflow.at(
       ctx,
       "fire",
-      fn(c: #(String, Int)) { c.0 },
-      command,
-      codec.integer,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: command,
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   // Version zero cancels. Any other version replaces the slot.
   let leasing =
-    folio.single(
+    workflow.define(
       lease,
-      fn(c) { data.get(history, c.0) },
-      "",
-      folio.rule(
-        fn(past, _, c: #(String, Int), _) {
-          let tag = case c.1 {
-            0 -> "c"
-            v -> "a" <> int.to_string(v)
-          }
-          let next = case past {
-            "" -> tag
-            _ -> past <> "," <> tag
-          }
-          folio.Accept(next, #(c, next))
-        },
-        fn(_, change) { change.1 },
-        fn(_, change, now) {
-          let #(c, _) = change
-          case c.1 {
-            0 -> [folio.disarm("expiry")]
-            _ -> [folio.arm("expiry", now, fire, c)]
-          }
-        },
-      ),
+      storage.value(history, fn(c: #(String, Int)) { c.0 }, ""),
+      decide: fn(past, _, c: #(String, Int), _) {
+        let tag = case c.1 {
+          0 -> "c"
+          v -> "a" <> int.to_string(v)
+        }
+        let next = case past {
+          "" -> tag
+          _ -> past <> "," <> tag
+        }
+        workflow.Accept(next, #(c, next))
+      },
+      evolve: fn(_, change) { change.1 },
+      react: fn(_, change, now) {
+        let #(c, _) = change
+        case c.1 {
+          0 -> [workflow.disarm("expiry")]
+          _ -> [workflow.arm(fire, c, slot: "expiry", due: now)]
+        }
+      },
     )
   let firing =
-    folio.machine(
+    workflow.define(
       fire,
-      fn(c: #(String, Int)) { data.get(data.within(fired, c.0), c.1) },
-      fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
-      folio.rule(
-        fn(n, _, _, _) { folio.Accept(n + 1, n + 1) },
-        fn(_, n) { n },
-        fn(_, _, _) { [] },
+      storage.rows(
+        load: fn(c: #(String, Int)) { data.get(data.within(fired, c.0), c.1) },
+        project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
+        save: fn(cell, n, _) { [data.put(cell, n)] },
       ),
-      fn(cell, n, _) { [data.put(cell, n)] },
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
+      evolve: fn(_, n) { n },
+      react: fn(_, _, _) { [] },
     )
   let assert Ok(program) =
-    folio.build(ctx, [data.define(history), data.grouped(fired)], [
-      leasing,
-      firing,
-    ])
+    ctx
+    |> context.workflow(leasing)
+    |> context.workflow(firing)
+    |> context.build
   Lease(program, lease, fire, history, fired)
 }
 
@@ -110,10 +110,10 @@ fn work_of(id: String) -> String {
   child_id("input:" <> id, 0)
 }
 
-fn ticket(store: folio.Store(m), id: String) -> folio.Ticket {
+fn ticket(store: runtime.Store(m), id: String) -> runtime.Ticket {
   let work = work_of(id)
-  let assert Ok(tickets) = folio.ready(store, 1000)
-  case list.find(tickets, fn(t) { folio.work_id(t) == work }) {
+  let assert Ok(tickets) = runtime.ready(store, 1000)
+  case list.find(tickets, fn(t) { runtime.id(t) == work }) {
     Ok(t) -> t
     Error(_) -> panic as { "no pending ticket for " <> id }
   }
@@ -121,13 +121,13 @@ fn ticket(store: folio.Store(m), id: String) -> folio.Ticket {
 
 fn fired(store, app: Lease, key: String) -> List(#(Int, Int)) {
   let assert Ok(rows) =
-    folio.inspect(store, data.all(data.within(app.fired, key)))
+    runtime.inspect(store, data.all(data.within(app.fired, key)))
   rows
 }
 
 fn lease(store, app: Lease, id: String, key: String, version: Int) {
-  let assert Ok(#(_, folio.Accepted(history))) =
-    s.settle(fn() { folio.submit(store, id, app.lease, #(key, version)) }, 40)
+  let assert Ok(#(_, runtime.Accepted(history))) =
+    s.settle(fn() { runtime.submit(store, id, app.lease, #(key, version)) }, 40)
   history
 }
 
@@ -144,7 +144,7 @@ fn pending(admin: pog.Connection, schema: String, ids: List(String)) -> Int {
 
 fn deterministic(pool, admin: pog.Connection) -> Nil {
   let app = app("adv_slots")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let k = "det"
   // The slot is armed for the turn's own time, so it is due at once: an
   // early delivery is covered by `clock_check` and the memory tests.
@@ -152,34 +152,34 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   let t1 = ticket(store, "v1")
   // Replaced before delivery: the fetched ticket is now stale.
   let _ = lease(store, app, "v2", k, 2)
-  let assert Error(error.Obsolete) = folio.deliver(store, t1)
+  let assert Error(error.Obsolete) = runtime.deliver(store, t1)
   s.check(pending(admin, "adv_slots", ["v1", "v2"]) == 1, "one item per slot")
   let t2 = ticket(store, "v2")
-  let assert Ok(_) = folio.deliver(store, t2)
-  let assert Ok(_) = folio.deliver(store, t2)
+  let assert Ok(_) = runtime.deliver(store, t2)
+  let assert Ok(_) = runtime.deliver(store, t2)
   // Delivering the replacement does not revive the stale ticket.
-  let assert Error(error.Obsolete) = folio.deliver(store, t1)
+  let assert Error(error.Obsolete) = runtime.deliver(store, t1)
   s.check(fired(store, app, k) == [#(2, 1)], "only v2 fired, once")
   // Cancelled before delivery.
   let _ = lease(store, app, "v3", k, 3)
   let t3 = ticket(store, "v3")
   let _ = lease(store, app, "cancel3", k, 0)
-  let assert Error(error.Obsolete) = folio.deliver(store, t3)
+  let assert Error(error.Obsolete) = runtime.deliver(store, t3)
   s.check(pending(admin, "adv_slots", ["v3"]) == 0, "cancelled slot is gone")
   // Out of order: a later arm, a late duplicate cancel with a new ID that
   // finds nothing to cancel, and the old ticket arriving last.
   let _ = lease(store, app, "v4", k, 4)
   let t4 = ticket(store, "v4")
-  let assert Ok(_) = folio.deliver(store, t4)
+  let assert Ok(_) = runtime.deliver(store, t4)
   let assert "a1,a2,a3,c,a4,c" = lease(store, app, "cancel4", k, 0)
-  let assert Error(error.Obsolete) = folio.deliver(store, t3)
-  let assert Ok(_) = folio.deliver(store, t4)
+  let assert Error(error.Obsolete) = runtime.deliver(store, t3)
+  let assert Ok(_) = runtime.deliver(store, t4)
   s.check(fired(store, app, k) == [#(2, 1), #(4, 1)], "v2 and v4 fired once")
   // A ticket is tied to the store that fetched it.
-  let assert Ok(reopened) = folio.postgres(app.program, pool)
-  let assert Error(error.Mismatch(_)) = folio.deliver(reopened, t4)
-  let assert Ok(folio.Reproduced) = folio.replay_delivery(store, t4)
-  let assert Ok([]) = folio.ready(store, 10)
+  let assert Ok(reopened) = installed.store(app.program, pool)
+  let assert Error(error.Mismatch(_)) = runtime.deliver(reopened, t4)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(store, t4)
+  let assert Ok([]) = runtime.ready(store, 10)
   Nil
 }
 
@@ -200,7 +200,7 @@ type Reply {
 
 fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
   let app = app("adv_race")
-  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok(store) = installed.store(app.program, pool)
   let keys = s.repeat(rounds, fn(i) { "k" <> int.to_string(i) })
   // Arm version one everywhere and fetch every ticket before racing.
   list.each(keys, fn(k) {
@@ -213,7 +213,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       let #(k, t1) = pair
       fn() {
         let deliver = fn() {
-          s.settle(fn() { folio.deliver(store, t1) }, 40)
+          s.settle(fn() { runtime.deliver(store, t1) }, 40)
           |> result_nil
         }
         let replies =
@@ -278,7 +278,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
           }
       }
       let assert Ok(Some(final)) =
-        folio.inspect(store, data.reader(app.history)(k))
+        runtime.inspect(store, data.reader(app.history)(k))
       s.check(
         string.ends_with(final, "," <> last),
         "final history ends with the later turn",
@@ -301,7 +301,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
           )
       }
       // The stale ticket keeps its verdict.
-      let again = folio.deliver(store, t1) |> result_nil
+      let again = runtime.deliver(store, t1) |> result_nil
       case delivered {
         True -> s.check(again == Ok(Nil), "redelivery returned the receipt")
         False -> s.check(again == Error(error.Obsolete), "still obsolete")
@@ -314,14 +314,14 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       }
     })
   // Drain what remains: only replacements armed last, each fires once.
-  let assert Ok(left) = folio.ready(store, 1000)
+  let assert Ok(left) = runtime.ready(store, 1000)
   s.check(
     list.length(left) == rounds - counts.2,
     "one pending per slot replaced last",
   )
   list.each(left, fn(t) {
-    let assert Ok(_) = folio.deliver(store, t)
-    let assert Ok(_) = folio.deliver(store, t)
+    let assert Ok(_) = runtime.deliver(store, t)
+    let assert Ok(_) = runtime.deliver(store, t)
   })
   list.each(keys, fn(k) {
     s.check(
@@ -329,7 +329,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       "no version fired twice",
     )
   })
-  let assert Ok([]) = folio.ready(store, 10)
+  let assert Ok([]) = runtime.ready(store, 10)
   counts
 }
 

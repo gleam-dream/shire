@@ -1,11 +1,13 @@
 //// Run in separate VMs against a source database and its restored copy.
 
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
 import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/option
@@ -16,34 +18,51 @@ import timing
 fn role() -> String
 
 fn app(command: codec.Codec(c), key: fn(c) -> String) {
-  let ctx = folio.rooted("recovery", codec.text)
-  let values =
-    data.table(folio.space(ctx), "aggregate", codec.text, codec.integer)
-  let record = folio.at(ctx, "record", key, command, codec.integer, codec.unit)
-  let schedule = folio.at(ctx, "schedule", key, command, codec.unit, codec.unit)
+  let ctx = context.rooted("recovery", codec.text)
+  let #(ctx, values) =
+    storage.table(ctx, "aggregate", codec.text, codec.integer)
+  let #(ctx, record) =
+    workflow.at(
+      ctx,
+      "record",
+      key: key,
+      command: command,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
+  let #(ctx, schedule) =
+    workflow.at(
+      ctx,
+      "schedule",
+      key: key,
+      command: command,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
   let m =
-    folio.single(
+    workflow.define(
       record,
-      fn(c) { data.get(values, key(c)) },
-      0,
-      folio.rule(
-        fn(n, _, _, _) { folio.Accept(n + 1, 1) },
-        fn(n, d) { n + d },
-        fn(_, _, _) { [] },
-      ),
+      storage.value(values, key, 0),
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
+      evolve: fn(n, d) { n + d },
+      react: fn(_, _, _) { [] },
     )
   let producer =
-    folio.member(
+    workflow.define(
       schedule,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, c, _) { folio.Accept(Nil, c) },
-        fn(_, _) { Nil },
-        fn(_, c, t) { [folio.arm("later", t + 10, record, c)] },
+      storage.rows(
+        load: fn(_) { data.yield(#(Nil, Nil)) },
+        project: fn(pair) { pair },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
+      decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, c, t) {
+        [workflow.arm(record, c, slot: "later", due: t + 10)]
+      },
     )
-  let assert Ok(p) = folio.build(ctx, [data.define(values)], [m, producer])
+  let assert Ok(p) =
+    ctx |> context.workflow(m) |> context.workflow(producer) |> context.build
   #(p, record, schedule, values)
 }
 
@@ -52,7 +71,7 @@ fn seed(pool: process.Name(pog.Message)) {
     app(codec.initial("booking", codec.text), fn(x) { x })
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
-  let assert Ok(#(_, folio.Accepted(1))) =
+  let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, "x")
   let assert Ok(_) = runtime.submit(db, "waiting", schedule, "x")
   io.println("Seeded a version-one receipt and undelivered deadline")
@@ -69,21 +88,21 @@ fn restore(pool: process.Name(pog.Message)) {
       }
     })
   let assert Ok(db) = runtime.open(p, pool)
-  let assert Ok(#(_, folio.Accepted(1))) =
+  let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, codec.Previous("x"))
   // Seeded ten milliseconds after the seed turn: due by the restore.
   let assert [w] = timing.ready(db, 1, 10)
   let assert Ok(_) = runtime.deliver(db, w)
-  let assert Ok(#(_, folio.Accepted(3))) =
+  let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(db, "new", record, codec.Current(#("x", 2)))
-  let assert Ok(folio.Reproduced) = folio.replay_delivery(db, w)
-  let assert Ok(folio.Reproduced) = folio.replay(db, "first")
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(db, w)
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "first")
   process.sleep(10)
   let assert Ok(1) = runtime.prune_traces(db, 1, 1)
   let assert Ok(3) = runtime.prune_traces(db, 1, 10)
   let assert Ok(0) = runtime.prune_traces(db, 1, 10)
-  let assert Error(error.TraceExpired) = folio.replay(db, "first")
-  let assert Ok(#(_, folio.Accepted(1))) =
+  let assert Error(error.TraceExpired) = runtime.replay(db, "first")
+  let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, codec.Previous("x"))
   let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(values)("x"))

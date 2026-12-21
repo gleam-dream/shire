@@ -9,11 +9,13 @@
 
 import adversity_support as s
 import check
-import folio
 import folio/codec
+import folio/context
 import folio/data
 import folio/error
 import folio/runtime
+import folio/storage
+import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
@@ -27,7 +29,9 @@ fn child_id(parent: String, index: Int) -> String
 const good = 200
 
 // Encodes only the magnitude, so a negative amount fails verification.
-const lossy = codec.Codec("lossy-int", encode_lossy, int.parse)
+fn lossy() -> codec.Codec(Int) {
+  codec.custom(format: "lossy-int", encode: encode_lossy, decode: int.parse)
+}
 
 fn encode_lossy(n: Int) -> String {
   int.to_string(int.absolute_value(n))
@@ -35,58 +39,59 @@ fn encode_lossy(n: Int) -> String {
 
 type App {
   App(
-    program: folio.Program,
-    relay: folio.Endpoint(#(String, Int), Nil, Nil),
-    credit: folio.Endpoint(#(String, Int), Int, Nil),
-    totals: data.Table(String, Int),
+    program: context.Definition,
+    relay: workflow.Address(#(String, Int), Nil, Nil),
+    credit: workflow.Address(#(String, Int), Int, Nil),
+    totals: storage.Table(storage.Whole(storage.Keyed), String, Int),
   )
 }
 
 fn app(name: String) -> App {
-  let ctx = folio.rooted(name, codec.text)
-  let totals = data.table(folio.space(ctx), "totals", codec.text, codec.integer)
-  let relay =
-    folio.at(
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, totals) = storage.table(ctx, "totals", codec.text, codec.integer)
+  let #(ctx, relay) =
+    workflow.at(
       ctx,
       "relay",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, codec.integer),
-      codec.unit,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, codec.integer),
+      answer: codec.unit,
+      refusal: codec.unit,
     )
-  let credit =
-    folio.at(
+  let #(ctx, credit) =
+    workflow.at(
       ctx,
       "credit",
-      fn(c: #(String, Int)) { c.0 },
-      codec.pair(codec.text, lossy),
-      codec.integer,
-      codec.unit,
+      key: fn(c: #(String, Int)) { c.0 },
+      command: codec.pair(codec.text, lossy()),
+      answer: codec.integer,
+      refusal: codec.unit,
     )
   let forwarding =
-    folio.member(
+    workflow.define(
       relay,
-      fn(_) { data.yield(#(Nil, Nil)) },
-      folio.rule(
-        fn(_, _, c, _) { folio.Accept(Nil, c) },
-        fn(_, _) { Nil },
-        fn(_, c, _) { [folio.send(credit, c)] },
+      storage.rows(
+        load: fn(_) { data.yield(#(Nil, Nil)) },
+        project: fn(loaded) { loaded },
+        save: fn(_, _, _) { [] },
       ),
-      fn(_, _, _) { [] },
+      decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, c, _) { [workflow.send(credit, c)] },
     )
   let crediting =
-    folio.single(
+    workflow.define(
       credit,
-      fn(c) { data.get(totals, c.0) },
-      0,
-      folio.rule(
-        fn(n, _, c: #(String, Int), _) { folio.Accept(n + c.1, c.1) },
-        fn(n, d) { n + d },
-        fn(_, _, _) { [] },
-      ),
+      storage.value(totals, fn(c: #(String, Int)) { c.0 }, 0),
+      decide: fn(n, _, c: #(String, Int), _) { workflow.Accept(n + c.1, c.1) },
+      evolve: fn(n, d) { n + d },
+      react: fn(_, _, _) { [] },
     )
   let assert Ok(program) =
-    folio.build(ctx, [data.define(totals)], [forwarding, crediting])
+    ctx
+    |> context.workflow(forwarding)
+    |> context.workflow(crediting)
+    |> context.build
   App(program, relay, credit, totals)
 }
 
@@ -109,12 +114,12 @@ pub fn main() -> Nil {
     admin,
     "INSERT INTO adv_poison.folio_pending(id,due,machine,command) VALUES ('work:poison-garbage',0,'credit','garbage'),('work:poison-canon',0,'credit','aw.KzU')",
   )
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-sick", app.relay, #("sick", 3))
   // An effect whose payload cannot be encoded aborts its whole turn.
   let assert Error(error.Invalid("credit")) =
     runtime.submit(db, "negative", app.relay, #("neg", -5))
-  let assert Ok(None) = folio.audit(db, "negative")
+  let assert Ok(None) = runtime.audit(db, "negative")
   let assert Error(error.Invalid("credit")) =
     runtime.submit(db, "negative", app.relay, #("neg", -5))
   s.check(
@@ -142,12 +147,12 @@ pub fn main() -> Nil {
       60_000,
     )
   list.each(replies, fn(r) {
-    let assert Ok(#(_, folio.Accepted(Nil))) = r
+    let assert Ok(#(_, runtime.Accepted(Nil))) = r
   })
   // A direct command on the corrupt key fails; others do not.
   let assert Error(error.Corrupt("totals")) =
     runtime.submit(db, "direct-sick", app.credit, #("sick", 1))
-  let assert Ok(None) = folio.audit(db, "direct-sick")
+  let assert Ok(None) = runtime.audit(db, "direct-sick")
   let sick = child_id("input:relay-sick", 0)
   let poisoned =
     list.sort(
@@ -202,7 +207,7 @@ pub fn main() -> Nil {
     20_000,
     "repaired item was not delivered or poison was not re-quarantined",
   )
-  let assert Ok(_) = runtime.stop(runner)
+  let assert Ok(_) = runtime.stop(runner.data)
   s.check(
     runtime.inspect(db, data.reader(app.totals)("k")) == Ok(None),
     "the non-canonical payload never applied",
@@ -219,12 +224,12 @@ pub fn main() -> Nil {
   )
   let assert Error(error.Corrupt(_)) =
     runtime.submit(db, "relay-0", app.relay, #("k0", 1))
-  let assert Error(error.Corrupt("journal")) = folio.replay(db, "relay-1")
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Error(error.Corrupt("journal")) = runtime.replay(db, "relay-1")
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-1", app.relay, #("k1", 1))
-  let assert Ok(#(_, folio.Accepted(Nil))) =
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-2", app.relay, #("k2", 1))
-  let assert Ok(folio.Reproduced) = folio.replay(db, "relay-2")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "relay-2")
   let assert Ok([]) = runtime.ready(db, 10)
   s.check(
     s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 2,
