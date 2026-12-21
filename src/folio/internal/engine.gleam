@@ -130,7 +130,7 @@ pub fn at(
     builder,
     name,
     "at." <> coding.format(root),
-    fn(c) { coding.verified(root, key(c)) },
+    fn(c) { coding.exact(root, key(c)) },
     command,
     answer,
     reason,
@@ -152,7 +152,7 @@ pub fn under(
     builder,
     name,
     "under." <> coding.format(compound),
-    fn(c) { coding.verified(compound, key(c)) },
+    fn(c) { coding.exact(compound, key(c)) },
     command,
     answer,
     reason,
@@ -173,7 +173,7 @@ pub fn apart(
     builder,
     name,
     "apart." <> coding.format(identity),
-    fn(c) { coding.verified(identity, key(c)) },
+    fn(c) { coding.exact(identity, key(c)) },
     command,
     answer,
     reason,
@@ -256,7 +256,7 @@ pub fn decode(c: Codec(t), body: String) -> Result(t, Fault) {
     coding.decode(c, body),
     error.Corrupt(coding.format(c)),
   ))
-  case coding.encode(c, value) == body {
+  case coding.encode(c, value).text == body {
     True -> Ok(value)
     False -> Error(error.Corrupt(coding.format(c)))
   }

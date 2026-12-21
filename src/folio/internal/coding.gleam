@@ -5,21 +5,40 @@
 
 import gleam/bit_array
 import gleam/int
-import gleam/list
 import gleam/result
 import gleam/string
 
 pub opaque type Codec(a) {
   Codec(
     format: String,
-    encode: fn(a) -> String,
+    encode: fn(a) -> Written,
     decode: fn(String) -> Result(a, Nil),
   )
+}
+
+/// A value's text, and whether PostgreSQL could store every text in it. A
+/// part is written in base64, which hides a NUL from who reads the whole, so
+/// the codec that wrote the part says so.
+pub type Written {
+  Written(text: String, storable: Bool)
+}
+
+pub fn written(text: String) -> Written {
+  Written(text, !string.contains(text, "\u{0000}"))
 }
 
 pub fn new(
   format: String,
   encode: fn(a) -> String,
+  decode: fn(String) -> Result(a, Nil),
+) -> Codec(a) {
+  Codec(format, fn(value) { written(encode(value)) }, decode)
+}
+
+/// A codec made of others.
+pub fn compound(
+  format: String,
+  encode: fn(a) -> Written,
   decode: fn(String) -> Result(a, Nil),
 ) -> Codec(a) {
   Codec(format, encode, decode)
@@ -28,20 +47,20 @@ pub fn new(
 // The scalar codecs are constants, so they are defined where the
 // constructor is.
 
-pub const text = Codec("text", encode_text, Ok)
+pub const text = Codec("text", written, Ok)
 
-pub const integer = Codec("integer", int.to_string, int.parse)
+pub const integer = Codec("integer", encode_integer, int.parse)
 
 pub const unit = Codec("unit", encode_unit, decode_unit)
 
 pub const boolean = Codec("boolean", encode_bool, decode_bool)
 
-fn encode_text(s: String) -> String {
-  s
+fn encode_integer(value: Int) -> Written {
+  written(int.to_string(value))
 }
 
-fn encode_unit(_: Nil) -> String {
-  ""
+fn encode_unit(_: Nil) -> Written {
+  written("")
 }
 
 fn decode_unit(s: String) -> Result(Nil, Nil) {
@@ -51,10 +70,10 @@ fn decode_unit(s: String) -> Result(Nil, Nil) {
   }
 }
 
-fn encode_bool(value: Bool) -> String {
+fn encode_bool(value: Bool) -> Written {
   case value {
-    True -> "true"
-    False -> "false"
+    True -> written("true")
+    False -> written("false")
   }
 }
 
@@ -72,7 +91,7 @@ pub fn format(codec: Codec(a)) -> String {
 
 /// The codec's own encoding, unchecked. Use `verified` for anything that
 /// is written.
-pub fn encode(codec: Codec(a), value: a) -> String {
+pub fn encode(codec: Codec(a), value: a) -> Written {
   codec.encode(value)
 }
 
@@ -83,13 +102,21 @@ pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
 }
 
 /// The encoding of a value that decodes back to the same value and holds no
-/// NUL, the only encoding the engine writes.
+/// NUL at any depth, the only encoding the engine writes.
 pub fn verified(codec: Codec(a), value: a) -> Result(String, Nil) {
-  let encoded = codec.encode(value)
-  case
-    !string.contains(encoded, "\u{0000}") && codec.decode(encoded) == Ok(value)
-  {
-    True -> Ok(encoded)
+  case codec.encode(value).storable {
+    True -> exact(codec, value)
+    False -> Error(Nil)
+  }
+}
+
+/// The encoding of a value that decodes back to the same value. The key of a
+/// stored command is written with it: an older release accepted a NUL inside
+/// a part, and that command is still read.
+pub fn exact(codec: Codec(a), value: a) -> Result(String, Nil) {
+  let text = codec.encode(value).text
+  case codec.decode(text) == Ok(value) {
+    True -> Ok(text)
     False -> Error(Nil)
   }
 }
@@ -98,7 +125,7 @@ pub fn verified(codec: Codec(a), value: a) -> Result(String, Nil) {
 /// value encodes back to the same text.
 pub fn canonical(codec: Codec(a), text: String) -> Result(a, Nil) {
   use value <- result.try(codec.decode(text))
-  case codec.encode(value) == text {
+  case codec.encode(value).text == text {
     True -> Ok(value)
     False -> Error(Nil)
   }
@@ -124,17 +151,7 @@ pub fn unpack(s: String) -> Result(#(String, String), Nil) {
   #(a, b)
 }
 
-/// The tag of a value in a closed set of payload-free variants. A value
-/// missing from the set gets a tag no decoding accepts, so it cannot
-/// round-trip and is refused before it is written. Shared by `codec.enum`
-/// and `columns.enum`.
-pub fn tag_of(cases: List(#(String, a)), value: a) -> String {
-  case list.find(cases, fn(c) { c.1 == value }) {
-    Ok(#(tag, _)) -> tag
-    Error(Nil) -> "\u{0000}"
-  }
-}
-
-pub fn of_tag(cases: List(#(String, a)), tag: String) -> Result(a, Nil) {
-  list.key_find(cases, tag)
+/// `pack` of two written values.
+pub fn join(a: Written, b: Written) -> Written {
+  Written(pack(a.text, b.text), a.storable && b.storable)
 }

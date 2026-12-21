@@ -4,6 +4,7 @@
 //// within its capacity.
 
 import folio/runtime.{Accepted, Refused}
+import gleam/bit_array
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -53,6 +54,24 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   io.println(
     "postgres: a state of many rows was changed, extended and cut row by row, one row left untouched; named-twice and unstorable rows were refused; audits matched memory and replayed",
   )
+
+  // An older release accepted such a command and may have left it pending. It
+  // is still read and run; here the order is full before anything is written.
+  let part = fn(s) {
+    bit_array.base64_url_encode(bit_array.from_string(s), False)
+  }
+  let change = fn(sku) { part(part(sku) <> "." <> part("some.1")) <> "." }
+  installed.execute(
+    pool,
+    "INSERT INTO shop.folio_pending (id, due, machine, command) VALUES ('old', 0, 'edit', '"
+      <> part("o")
+      <> "."
+      <> part(change("x\u{0000}") <> change("y"))
+      <> "')",
+  )
+  let assert Ok([ticket]) = runtime.ready(pg, 1)
+  let assert Ok(#(_, runtime.Recorded("edit", Refused("full")))) =
+    runtime.deliver(pg, ticket)
 
   let orders = 20
   let adds = 6

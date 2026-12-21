@@ -6,7 +6,7 @@
 //// caller's promise, and every value is still checked to round-trip before
 //// it is written.
 
-import folio/internal/coding
+import folio/internal/coding.{type Written, Written}
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -47,7 +47,7 @@ pub fn map(
   into into: fn(b) -> a,
   from from: fn(a) -> Result(b, Nil),
 ) -> Codec(b) {
-  coding.new(format, fn(b) { coding.encode(codec, into(b)) }, fn(s) {
+  coding.compound(format, fn(b) { coding.encode(codec, into(b)) }, fn(s) {
     result.try(coding.decode(codec, s), from)
   })
 }
@@ -57,8 +57,8 @@ pub fn format(codec: Codec(a)) -> String {
   coding.format(codec)
 }
 
-/// A value's encoding, if it decodes back to the same value: the text the
-/// engine would write.
+/// A value's encoding, if it decodes back to the same value and holds no NUL:
+/// the text the engine would write.
 pub fn encode(codec: Codec(a), value: a) -> Result(String, Nil) {
   coding.verified(codec, value)
 }
@@ -71,10 +71,10 @@ pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
 
 /// A reversible product. Neither component can inject the separator.
 pub fn pair(a: Codec(a), b: Codec(b)) -> Codec(#(a, b)) {
-  coding.new(
+  coding.compound(
     "pair." <> coding.pack(coding.format(a), coding.format(b)),
     fn(value: #(a, b)) {
-      coding.pack(coding.encode(a, value.0), coding.encode(b, value.1))
+      coding.join(coding.encode(a, value.0), coding.encode(b, value.1))
     },
     fn(s) {
       use #(x, y) <- result.try(coding.unpack(s))
@@ -85,6 +85,10 @@ pub fn pair(a: Codec(a), b: Codec(b)) -> Codec(#(a, b)) {
   )
 }
 
+/// No decoding accepts it and nothing may write it, so a value a codec does
+/// not list is refused.
+const unlisted = "\u{0000}"
+
 /// A closed set of payload-free variants, each written once with its
 /// stable tag. The tags are part of the format, so renaming or adding one is
 /// a contract change. A value missing from the list cannot round-trip, so it
@@ -93,8 +97,13 @@ pub fn enum(cases: List(#(String, a))) -> Codec(a) {
   let tags = list.map(cases, fn(c) { c.0 })
   coding.new(
     "enum." <> json.to_string(json.array(tags, json.string)),
-    coding.tag_of(cases, _),
-    coding.of_tag(cases, _),
+    fn(value) {
+      case list.find(cases, fn(c) { c.1 == value }) {
+        Ok(#(tag, _)) -> tag
+        Error(Nil) -> unlisted
+      }
+    },
+    list.key_find(cases, _),
   )
 }
 
@@ -104,11 +113,13 @@ pub fn enum(cases: List(#(String, a))) -> Codec(a) {
 /// is `.` and `["a", "b"]` with `text` is `YQ.Yg.`. An element its codec
 /// cannot round-trip makes the whole list fail to round-trip.
 pub fn list(item: Codec(a)) -> Codec(List(a)) {
-  coding.new(
+  coding.compound(
     "list." <> coding.format(item),
     fn(values) {
-      string.concat(
-        list.map(values, fn(v) { coding.part(coding.encode(item, v)) <> "." }),
+      let items = list.map(values, coding.encode(item, _))
+      Written(
+        string.concat(list.map(items, fn(w) { coding.part(w.text) <> "." })),
+        list.all(items, fn(w) { w.storable }),
       )
     },
     fn(s) {
@@ -129,12 +140,12 @@ pub fn list(item: Codec(a)) -> Codec(List(a)) {
 /// written `none` and `Some(x)` is written `some.` followed by the item's
 /// own encoding of `x`.
 pub fn option(item: Codec(a)) -> Codec(Option(a)) {
-  coding.new(
+  coding.compound(
     "option." <> coding.format(item),
     fn(value) {
       case value {
-        None -> "none"
-        Some(x) -> "some." <> coding.encode(item, x)
+        None -> coding.written("none")
+        Some(x) -> prefixed("some.", coding.encode(item, x))
       }
     },
     fn(s) {
@@ -145,6 +156,10 @@ pub fn option(item: Codec(a)) -> Codec(Option(a)) {
       }
     },
   )
+}
+
+fn prefixed(prefix: String, body: Written) -> Written {
+  Written(prefix <> body.text, coding.written(prefix).storable && body.storable)
 }
 
 /// One case of a custom type: a stable tag, the codec of its payload, and
@@ -170,7 +185,7 @@ pub fn constant(tag: String, value: a) -> Variant(a, Nil) {
 /// A value as its encoder tagged it: the case's tag and the payload's
 /// encoding.
 pub opaque type Tagged(a) {
-  Tagged(tag: String, body: String)
+  Tagged(tag: String, body: Written)
 }
 
 pub fn tag(variant: Variant(a, p), payload: p) -> Tagged(a) {
@@ -207,14 +222,14 @@ pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
     json.array(cases, fn(c) {
       json.preprocessed_array([json.string(c.tag), json.string(c.format)])
     })
-  coding.new(
+  coding.compound(
     "variants." <> json.to_string(described),
     fn(value) {
       let Tagged(tag, body) = encode(value)
       case list.any(cases, fn(c) { c.tag == tag }) {
-        False -> "\u{0000}"
-        True if body == "" -> tag
-        True -> tag <> "." <> body
+        False -> coding.written(unlisted)
+        True if body.text == "" -> coding.written(tag)
+        True -> prefixed(tag <> ".", body)
       }
     },
     fn(s) {
@@ -241,9 +256,9 @@ pub type Revision(a, b) {
 /// Establish a stable family before writing the first version. Roll out
 /// upgrade readers to all nodes before enabling Current producers.
 pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
-  coding.new(
+  coding.compound(
     "revision." <> coding.pack(family, coding.format(old)),
-    fn(a) { "1." <> coding.encode(old, a) },
+    fn(a) { prefixed("1.", coding.encode(old, a)) },
     fn(s) {
       case s {
         "1." <> body -> coding.decode(old, body)
@@ -261,13 +276,19 @@ pub fn upgrade(
   next: Codec(b),
 ) -> Codec(Revision(a, b)) {
   let first = initial(family, old)
-  coding.new(
+  coding.compound(
     coding.format(first),
     fn(v) {
       case v {
         Previous(a) -> coding.encode(first, a)
         Current(b) ->
-          "2." <> coding.pack(coding.format(next), coding.encode(next, b))
+          prefixed(
+            "2.",
+            coding.join(
+              coding.written(coding.format(next)),
+              coding.encode(next, b),
+            ),
+          )
       }
     },
     fn(s) {

@@ -5,6 +5,7 @@
 
 import folio/codec
 import folio/context
+import folio/error
 import folio/port.{type Memory, type Port, type Postgres, type Step}
 import folio/runtime.{Accepted, Refused}
 import folio/workflow.{type Address, Accept, Refuse}
@@ -70,15 +71,10 @@ fn decide(
   let skus = list.map(changes, fn(change) { change.0 })
   let after = list.length(apply(lines, changes))
   let named =
-    list.all(skus, fn(sku) {
-      sku != ""
-      && string.code_unit_size(sku) <= 64
-      && !string.contains(sku, "\u{0000}")
-    })
+    list.all(skus, fn(sku) { sku != "" && string.code_unit_size(sku) <= 64 })
   case list.unique(skus) == skus, named {
     // Two writes of one row would leave the last one.
     False, _ -> Refuse("twice")
-    // PostgreSQL stores no NUL in a text, and memory would.
     _, False -> Refuse("sku")
     _, _ if after > capacity -> Refuse("full")
     _, _ -> Accept(after, changes)
@@ -272,7 +268,6 @@ pub fn scenario(
       #("twice", "twice-1", [#("b", Some(6)), #("b", Some(7))]),
       #("twice", "twice-2", [#("b", Some(5)), #("b", Some(6))]),
       #("twice", "twice-3", [#("b", Some(6)), #("b", None)]),
-      #("sku", "nul", [#("d", None), #("x\u{0000}", Some(1))]),
       #("sku", "long", [#("d", None), #(string.repeat("k", 65), Some(1))]),
     ]
     |> list.fold(s, fn(s, case_) {
@@ -282,6 +277,16 @@ pub fn scenario(
       let assert True = found == reason as id
       s
     })
+  // PostgreSQL stores no NUL in a text and memory would, so a command that
+  // holds one is refused before its turn, however deep it is.
+  let assert Error(error.Invalid(_)) =
+    runtime.submit(
+      s,
+      "nul",
+      app.edit,
+      #("o", [#("b", None), #("x\u{0000}", Some(1))]),
+    )
+  let assert Ok(None) = runtime.audit(s, "nul")
   let assert True = lines(s) == after
   list.each(recorded, fn(id) {
     let assert Ok(runtime.Reproduced) = runtime.replay(s, id) as id
@@ -290,5 +295,5 @@ pub fn scenario(
 }
 
 pub const recorded = [
-  "create", "change", "over", "twice-1", "twice-2", "twice-3", "nul", "long",
+  "create", "change", "over", "twice-1", "twice-2", "twice-3", "long",
 ]

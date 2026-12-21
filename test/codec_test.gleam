@@ -12,7 +12,7 @@ fn round_trips(c: Codec(a), value: a) -> Nil {
 pub fn list_round_trip_test() -> Nil {
   let texts = codec.list(codec.text)
   list.each(
-    [[], [""], ["", ""], ["a"], ["a", "b.c", "", "é\u{0000}"], ["."]],
+    [[], [""], ["", ""], ["a"], ["a", "b.c", "", "é"], ["."]],
     round_trips(texts, _),
   )
   let assert "list.text" = codec.format(texts)
@@ -272,4 +272,44 @@ pub fn enum_codec_test() -> Nil {
   let renamed = codec.enum([#("open", Open), #("settled", Paid)])
   let assert True = codec.format(status) != codec.format(renamed)
   Nil
+}
+
+/// PostgreSQL stores no NUL in a text. One inside a part is written in
+/// base64, so only the codecs of the parts can see it.
+pub fn a_nul_is_refused_at_any_depth_test() -> Nil {
+  let nul = "a\u{0000}b"
+  let pairs = codec.pair(codec.text, codec.integer)
+  let tagged =
+    codec.variant("t", codec.pair(codec.integer, codec.text), fn(p) { p })
+  let variants =
+    codec.variants([codec.case_of(tagged)], fn(v) { codec.tag(tagged, v) })
+  let named = codec.variant(nul, codec.integer, fn(n) { n })
+  let badly =
+    codec.variants([codec.case_of(named)], fn(v) { codec.tag(named, v) })
+  assert codec.encode(badly, 1) == Error(Nil)
+  let own =
+    codec.custom(format: "own", encode: fn(s) { s }, decode: fn(s) { Ok(s) })
+  let mapped =
+    codec.map(
+      pairs,
+      format: "mapped",
+      into: fn(s) { #(s, 1) },
+      from: fn(p: #(String, Int)) { Ok(p.0) },
+    )
+  assert codec.encode(codec.text, nul) == Error(Nil)
+  assert codec.encode(own, nul) == Error(Nil)
+  assert codec.encode(pairs, #(nul, 1)) == Error(Nil)
+  assert codec.encode(codec.pair(codec.integer, own), #(1, nul)) == Error(Nil)
+  assert codec.encode(codec.list(codec.text), ["a", nul]) == Error(Nil)
+  assert codec.encode(codec.option(pairs), Some(#(nul, 1))) == Error(Nil)
+  assert codec.encode(variants, #(1, nul)) == Error(Nil)
+  assert codec.encode(mapped, nul) == Error(Nil)
+  assert codec.encode(codec.initial("f", pairs), #(nul, 1)) == Error(Nil)
+  let both = codec.upgrade("f", pairs, codec.list(pairs))
+  assert codec.encode(both, codec.Previous(#(nul, 1))) == Error(Nil)
+  assert codec.encode(both, codec.Current([#(nul, 1)])) == Error(Nil)
+  assert codec.encode(codec.list(codec.list(pairs)), [[], [#(nul, 1)]])
+    == Error(Nil)
+  // What an older release wrote is still read.
+  assert codec.decode(codec.list(codec.text), "YQBi.") == Ok([nul])
 }
