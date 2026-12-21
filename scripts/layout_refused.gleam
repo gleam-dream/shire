@@ -1,4 +1,4 @@
-//// Runs beside `layout_seed.gleam` once `test/upgrade.gleam` has upgraded
+//// Runs beside `layout_seed.gleam` once `test/adoption.gleam` has adopted
 //// the schema: the older engine neither opens nor migrates it.
 
 import alarm

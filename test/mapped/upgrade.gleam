@@ -20,7 +20,7 @@ const baseline_work =
   "work:c380a89866675011db8d8ff4f53fc16f7ba920dd5fc87fbc8b357a1b9c955b75"
 
 pub fn main() {
-  let pool = installed.connect("postgres", pog.pool_size(_, 4))
+  let pool = installed.connect("upgrading", pog.pool_size(_, 4))
   let #(p, ep, sums) = previous.definition()
   let assert Error(error.SchemaChanged) = runtime.open(p, pool)
   let assert Ok(_) = runtime.migrate(p, pool)
@@ -96,11 +96,14 @@ pub fn main() {
   named_claims(pool)
 }
 
-/// The turn each claimed instance of a schema names.
+/// The turn each claimed instance of a schema names, without the load that
+/// `scripts/check` inserted.
 fn claims(pool, schema: String) -> List(Option(String)) {
   let assert Ok(found) =
     pog.query(
-      "SELECT turn FROM " <> schema <> ".folio_instances ORDER BY owner",
+      "SELECT turn FROM "
+      <> schema
+      <> ".folio_instances WHERE NOT starts_with(owner, 'load:') ORDER BY owner",
     )
     |> pog.returning(d.at([0], d.optional(d.string)))
     |> pog.execute(pog.named_connection(pool))

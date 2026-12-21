@@ -7,3 +7,6 @@ pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/mapped.dump" map
 createdb -h "$tmp" -p 5432 -U folio_test mapped_restored
 pg_restore -h "$tmp" -p 5432 -U folio_test -d mapped_restored --exit-on-error "$tmp/mapped.dump"
 gleam run -m mapped/replay_restored
+if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
+  gleam run -m mapped/upgrade
+fi

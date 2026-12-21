@@ -1,7 +1,8 @@
-//// Runs in `scripts/migrations` once the installation that release 125af44
-//// made is adopted: this engine reads its pending work, a release copies its
-//// text tables into the application's own, and then an old ID answers with its
-//// old outcome and an old deadline is delivered.
+//// Runs in `scripts/migrations`, and in `adoption` over a million turns, once
+//// the installation that release 125af44 made is adopted: this engine reads
+//// its pending work, a release copies its text tables into the application's
+//// own, and then an old ID answers with its old outcome and an old deadline is
+//// delivered.
 
 import alarm
 import folio/error

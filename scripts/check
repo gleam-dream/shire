@@ -36,12 +36,27 @@ if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   git archive afa6f21 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/layout"
   cp scripts/layout_seed.gleam scripts/layout_refused.gleam "$tmp/layout/test/"
   (cd "$tmp/layout" && gleam run -m layout_seed)
+  mkdir "$tmp/last"
+  git archive 125af44 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/last"
+  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam "$tmp/last/test/"
+  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again)
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
     -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
     -c "ANALYZE legacy.totals"
+  # A million turns more, with the trace of a real one.
+  for old in "legacy input:start" "alarms input:quiet"; do
+    read -r schema turn <<< "$old"
+    psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+      -c "INSERT INTO $schema.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+        SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
+        FROM $schema.folio_journal, generate_series(1,1000000) AS i WHERE id = '$turn'" \
+      -c "INSERT INTO $schema.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1,1000000) AS i"
+  done
   pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
   resume_cluster
-  gleam run -m mapped/upgrade
+  # A copy for the upgrade by `runtime.migrate`, in `scripts/mapped`.
+  createdb -h "$tmp" -p 5432 -U folio_test -T postgres upgrading
+  gleam run -m adoption
   (cd "$tmp/layout" && gleam run -m layout_refused)
   (cd examples && gleam run -m qualify)
 fi
