@@ -1,0 +1,328 @@
+# Operating Folio on PostgreSQL
+
+Practical notes for running a Folio context in production. The
+[design](DESIGN.md) states the guarantees behind them. Where a statement
+rests on a test, the test is named. None of this has been exercised in a
+real deployment yet; see [RELEASE.md](RELEASE.md).
+
+## Deployment: migrate, then open
+
+Each release has two steps.
+
+1. **Migrate**, as the schema owner, during deployment:
+   `runtime.migrate(definition, pool)`. It installs the schema on first use
+   and afterwards only adds what the definition declares and the
+   installation lacks. It is safe to run repeatedly and from several
+   deployers at once; concurrent runs serialize on a per-schema advisory
+   lock (`examples/src/migrations.gleam`). A failure rolls back everything,
+   DDL included.
+2. **Open**, as the application role, at start:
+   `runtime.open(definition, pool)`. It runs no DDL. It refuses with
+   `SchemaChanged` unless the live catalog and the recorded resources match
+   the definition (`examples/src/deployment.gleam`,
+   `examples/src/catalog_checks.gleam`).
+
+Use a dedicated schema per context, UTF-8, and a database role you trust.
+The older `folio.postgres` combines both steps and needs DDL privileges at
+start; do not use it with a restricted role.
+
+### Rolling deploys
+
+For a release that only adds tables, workflows or outlets:
+
+1. Migrate the new definition while old instances keep running. Old handles
+   keep serving every contract they declare.
+2. Grant the application role access to any new tables (see
+   [Database roles](#database-roles)).
+3. Replace instances. Until a new instance runs, work addressed to a new
+   workflow waits in `folio_pending`. Old workers do not fetch it; `backlog`
+   counts it.
+
+To roll back, deploy the older release. Its definition is a subset of the
+installation, so it opens; migrating it again changes nothing. No schema
+rollback exists or is needed. Work queued for workflows only the newer
+release declares stays pending until the newer release runs again.
+
+A release that removes a workflow leaves it recorded. Pending work for it
+then waits forever, because no handle declares it. Drain that work before
+removing the workflow.
+
+A Folio upgrade that installs a new engine resource is different. Once it is
+migrated, every running handle built with the older Folio refuses every
+transaction with `SchemaChanged`, and the older release can no longer open
+the schema. Plan that upgrade as a stop of all old instances, and do not
+expect to roll the library back afterwards. The engine resources today are
+`engine`, `engine:delivery` and `engine:retention`. Releases built before
+the fence existed, such as the 0.1 baseline, are not fenced; stop them before
+migrating.
+
+### Locks during migration
+
+The migration transaction uses a five-second lock timeout. Creating a new
+table takes no lock on existing tables. Adding a child table whose parent
+already exists adds a foreign key, and PostgreSQL then blocks writes to the
+parent until the migration commits. Engine upgrades alter Folio's own
+tables and need exclusive locks on them. Under load, a migration that cannot
+take its locks retries a few times and then returns `Busy`; run it again.
+
+## Database roles
+
+The schema owner runs `migrate`. It needs to create the schema (or own an
+existing empty one) and create tables in it.
+
+The application role needs no DDL. These are the grants the gate uses for
+the `reminders` context in [`examples/src/deployment.gleam`](examples/src/deployment.gleam):
+
+```sql
+CREATE ROLE pilot_app LOGIN;
+GRANT USAGE ON SCHEMA pilot TO pilot_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA pilot TO pilot_app;
+GRANT INSERT, UPDATE, DELETE ON pilot.counts,pilot.started,pilot.folio_instances,pilot.folio_pending TO pilot_app;
+GRANT INSERT ON pilot.folio_journal TO pilot_app;
+```
+
+and for the pilot's case desk in [`scripts/check`](scripts/check):
+
+```sql
+CREATE ROLE desk_app LOGIN;
+GRANT USAGE ON SCHEMA casedesk TO desk_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA casedesk TO desk_app;
+GRANT INSERT, UPDATE, DELETE ON casedesk.cases, casedesk.folio_instances, casedesk.folio_pending TO desk_app;
+GRANT INSERT ON casedesk.folio_journal TO desk_app;
+```
+
+- `SELECT` on every table covers reads, receipts and `folio_versions`, which
+  the application role only reads.
+- `INSERT, UPDATE, DELETE` on the domain tables, `folio_instances` and
+  `folio_pending` covers turns, delivery, failure counting and `resume`.
+- `INSERT` alone on `folio_journal`: receipts are never changed by turns.
+- `runtime.prune_traces` updates `folio_journal`, so the application role
+  above cannot run it. Run it as the owner or a separate maintenance role
+  with `UPDATE` on `folio_journal`. (Not exercised by a test.)
+- `GRANT … ON ALL TABLES` covers only tables that exist when it runs. After
+  a migration that adds tables, grant on them before instances that use them
+  start, or set default privileges for the owner. (Not exercised by a test.)
+
+Keep everything else out of the schema. `open` refuses a schema that
+contains any function or operator, because one could take precedence over
+`pg_catalog` in Folio's SQL. Triggers and check constraints are not checked;
+a trigger can change outcomes behind Folio's back.
+
+## Supervision tree placement
+
+`folio` is an OTP application. Its supervisor `folio_sup` runs the
+admission manager; Gleam starts it before your `main`, and the first
+transaction starts it if your release did not
+(`examples/src/supervision.gleam`).
+
+In your own tree, start the `pog` pool first and the delivery worker after
+it, under a rest-for-one supervisor, so a pool restart also restarts the
+worker. Open the store inside the worker's start function, so every restart
+re-validates the schema. From [`pilot/src/pilot.gleam`](pilot/src/pilot.gleam):
+
+```gleam
+let worker =
+  supervision.worker(fn() {
+    case runtime.open(desk.definition, name) {
+      Ok(store) ->
+        runtime.supervised(store, settings.poll_ms, observe).start()
+      Error(f) -> Error(actor.InitFailed(fault("open")(f)))
+    }
+  })
+  |> supervision.timeout(10_000)
+supervisor.new(supervisor.RestForOne)
+|> supervisor.restart_tolerance(intensity: 5, period: 30)
+|> supervisor.add(pog.supervised(config.pool(settings, name)))
+|> supervisor.add(worker)
+|> supervisor.start
+```
+
+- `runtime.supervised(store, poll_ms, observe)` returns a child
+  specification with a ten-second shutdown timeout. On shutdown the worker
+  finishes its current delivery; undelivered work stays in PostgreSQL.
+  `poll_ms` must be 1 to 60,000, and every outlet must be connected, or the
+  child fails to start.
+- `runtime.start(store, poll_ms)` starts a linked one-for-one supervisor
+  with one worker and no observer; `runtime.stop` stops it. Use it for a
+  single context or in tests.
+- Add one worker per context. Several workers, on one VM or many, can serve
+  one schema; they race safely (`examples/src/automatic.gleam` runs two).
+- The observer runs on the worker between deliveries. Its exceptions are
+  caught and ignored (`examples/src/runtime_checks.gleam`), but a slow
+  observer slows delivery.
+
+## Pool sizing and backpressure
+
+On one VM, Folio admits at most 16 concurrent transactions per pool and
+schema: it starts at eight, halves on each serialization conflict and grows
+again after clean attempts. Turns, deliveries, `inspect`, `backlog`,
+`quarantined` and `now` all pass through this limit. A pool larger than 16
+does not add concurrency for one context on one VM; it can serve other
+contexts that share the pool. Each instance key admits one turn at a time.
+Each delivery worker uses one connection at a time.
+
+`Busy` is the backpressure signal. A caller gets it when a lane already
+holds 256 callers, when admission takes longer than five seconds, when five
+attempts all conflict, when the pool cannot provide a connection, or while
+the admission manager restarts. Back off and resubmit the same ID and
+command, with a bounded retry budget.
+
+Each transaction has a 750 ms lock timeout and a five-second statement
+timeout. [RESULTS.md](RESULTS.md) has one-machine measurements of latency
+under these limits.
+
+## Monitoring
+
+| Signal | Source | Watch for |
+| --- | --- | --- |
+| Backlog | `runtime.backlog(store)`: `pending` (all items, including paused and future ones, for every workflow in the schema), `due` (eligible now), `paused`, `oldest_due` | `due` or `now - oldest_due` growing: delivery is falling behind. `paused > 0`: quarantined work. |
+| Quarantine | `runtime.quarantined(store, limit)`: ID, destination, due time, failure count and reason; no payload | Any entry. |
+| Worker events | The `observe` callback of `runtime.supervised` | `Delayed(id, machine, fault)` repeating for one ID; `Unavailable(fault)`, which means polling itself fails; `Processed(id, machine, late_ms)` lateness. |
+| Callers | Your own counters of `Busy`, `Uncertain` and other faults | A sustained `Busy` rate. |
+| Clock | `runtime.now(store)` | Use it as `now` for submissions, so due times and the worker share one clock. |
+
+`backlog`, `quarantined`, `resume`, `now` and `prune_traces` need a
+PostgreSQL store. They run transactions, so a fenced handle gets
+`SchemaChanged` from them too.
+
+## Quarantine and repair
+
+The worker counts a delivery failure that retrying cannot fix: corrupt data,
+an exception in a receiver or rule, a missing protected row, a contract
+mismatch, or invalid input. After the first and second counted failures the
+item waits 100 ms and then 200 ms; the third pauses it. The reason is one of
+`corrupt`, `callback`, `guard`, `contract` or `invalid`. Transient faults
+(`Busy`, `Uncertain`, `Storage`) are retried without counting.
+
+1. List items with `runtime.quarantined(store, 100)`.
+2. Find the cause. The listing has no payload. The command is in
+   `folio_pending.command` and may be sensitive; read it as an operator only
+   when needed.
+3. Repair it: fix the data, deploy a fixed release, or connect the outlet.
+4. Resume each item with `runtime.resume(store, id)`. It clears the failure
+   count. If the item is not paused any more it returns `Obsolete`.
+
+A quarantined item does not block other items. A later turn that arms the
+same slot replaces it and clears its failures; `disarm` deletes it.
+`examples/src/automatic.gleam` quarantines a corrupt row, repairs it with
+SQL, resumes the item and delivers it.
+
+Repairing domain rows with SQL bypasses Folio: no receipt records the
+change and replay of later turns still uses their recorded reads. Prefer a
+workflow for corrections that are part of the domain.
+
+## Outlets and receiver deduplication
+
+An outlet is how a context reaches another system. The effect
+`workflow.publish(outlet, command)` commits with its turn.
+`runtime.connect(store, outlet, sink)` binds the receiver, and must be
+called before the worker starts.
+
+The worker calls `sink(id, command, now)` outside any transaction, then
+records the delivery. `id` is `folio:<schema>:<work item ID>`. It is stable
+across retries and workers, and, because work item IDs derive from the
+parent message ID, across a re-execution of the same message. The receiver:
+
+- must deduplicate by `id`, durably and atomically with its own effect;
+- must return `Ok(Nil)` only after it has durably accepted the command;
+- may return `Error(Busy)`, `Error(Uncertain)` or `Error(Storage(_))` to be
+  retried without counting; any other `Error`, or an exception, counts
+  toward quarantine.
+
+Expect the receiver to be called again after a crash between its
+acknowledgement and Folio's commit, and to be called concurrently by two
+workers. If the receiver is another Folio context, submit with `id` as the
+message ID; its receipts then deduplicate, as in
+[`examples/src/handoff.gleam`](examples/src/handoff.gleam).
+
+## Retention and erasure
+
+Receipts (`folio_journal`) keep the command, the outcome and a JSON trace of
+every read and write, so they copy domain data, including sensitive values.
+
+`runtime.prune_traces(store, older_than_ms, limit)` replaces up to `limit`
+(1 to 1,000) traces recorded more than `older_than_ms` ago, by database
+time, with `null`, and returns how many it changed. Call it repeatedly until
+it returns 0. After pruning, `replay` returns `TraceExpired`, and a
+resubmitted ID still returns its recorded outcome
+(`examples/src/recovery.gleam`).
+
+Pruning does not erase:
+
+- the receipt's ID, instance key, destination, command payload, time,
+  outcome and answer or refusal payload;
+- `folio_instances`, whose keys encode domain keys;
+- queued commands in `folio_pending`;
+- domain rows, which only your workflows can change;
+- backups, WAL archives and server logs.
+
+Folio has no API to delete receipts or instance rows; both grow without
+bound. Deleting receipts by hand shortens the deduplication window: a
+retried ID would be decided again. Design erasure into the domain, for
+example by keeping personal data in rows a workflow can remove and out of
+message IDs, keys and commands, and plan access to the journal like access
+to the data itself.
+
+## Backup and restore with pending work
+
+All of a context's state is in its schema: domain rows, receipts, pending
+work and the resource history. A dump of the schema taken in one snapshot,
+such as `pg_dump -Fc -n <schema>`, restores to a consistent point. The gate
+dumps the `recovery` schema with a pending deadline, restores it into
+another database, opens it with a newer release whose command codec was
+upgraded, delivers the deadline, replays the old receipt and prunes traces
+(`examples/src/recovery.gleam` with the `pg_dump` and `pg_restore` steps in
+`scripts/check`).
+
+After a restore:
+
+- Restore the roles and grants the schema expects.
+- Open with a release whose definition the restored history includes. If
+  the restored history is older than the release, migrate first.
+- Work whose due time passed during the outage is due at once.
+- Everything after the backup is gone, including receipts. Retried IDs from
+  that period are decided again, on the restored facts. Outlet deliveries
+  from that period may run again; if the same message is decided the same
+  way, the receiver sees the same IDs and can deduplicate them. Keep
+  receivers' deduplication records longer than your restore window.
+
+## Version evolution
+
+Recorded shapes include every codec format, so changing a command, answer,
+refusal or table codec is refused at `migrate` and `open`. Plan for change
+when you write the first version:
+
+1. Wrap a command codec that may change in `codec.initial(family, codec)`
+   from the start. Its format is fixed by the family and the first codec.
+2. When the command changes, replace it with
+   `codec.upgrade(family, old, next)`. The recorded format is the same, so
+   the address keeps its contract. The command type becomes
+   `codec.Revision(old, new)`: old queued commands and receipts decode as
+   `Previous(_)`, new ones are `Current(_)`.
+3. Deploy the upgraded decoder to every instance before any instance
+   produces `Current` commands.
+4. A resubmission of an old ID must send `Previous` with the original value,
+   or it is `ReusedId`.
+
+`examples/src/recovery.gleam` writes a version-one deadline, restores it
+under the upgraded codec and delivers it. Only one upgrade step can be
+expressed; a third revision has no supported path yet. Answer, refusal and
+keyed-table value codecs can use the same two functions, but no test
+exercises that.
+
+Tables and workflows evolve by addition: add a new table or address under a
+new name and migrate. Changing an installed table's columns is not
+supported, and Folio provides no data migration between tables.
+
+## On SchemaChanged
+
+`SchemaChanged` carries no detail. Find the cause from where it appeared:
+
+| Where | Likely cause | Action |
+| --- | --- | --- |
+| `open`, on a new schema | Not migrated | Run `migrate` with this definition as the owner. |
+| `open` after a release change | The definition declares a resource the installation lacks | Run `migrate` with this definition. |
+| `open` or `migrate` | A declared name is recorded with another shape: a codec format, column list, key kind or parent changed | Restore the original declaration, or use a new name for the new shape. |
+| `open` or `migrate` | The installation has an engine resource this library does not know | Upgrade Folio in this release. |
+| `open` or `migrate` | Catalog drift: a changed column, constraint, unique index, persistence, row-level security, or a function or operator in the schema | Compare with the generated tables ([DESIGN.md](DESIGN.md#migration-and-deployment)) and undo the manual change. |
+| Any call on a running handle | A newer engine was migrated, or the schema or `folio_versions` was dropped | Stop this instance and deploy a release built with the newer Folio. Refused submissions left their IDs unused; resubmit them there. The worker reports `Unavailable(SchemaChanged)` and backs off. |
