@@ -1,110 +1,125 @@
-import cells_check
+//// Every check that needs PostgreSQL, on the disposable cluster that
+//// `scripts/check` starts. Each makes its own schema.
+
 import clock_check
+import crew_check
 import delivery_check
-import dropped_check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
-import folio/runtime
-import folio/storage
+import folio/port.{type Postgres}
+import folio/runtime.{Accepted}
 import folio/workflow
+import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
 import gleam/option
-import gleam/otp/actor
+import gleam/result
 import installed
-import invariant_check
+import lines_check
 import pog
 import port_check
 import replay_check
 
-@external(erlang, "folio_test_ffi", "socket")
-fn socket() -> String
-
-pub fn connect() -> process.Name(pog.Message) {
-  configured(pog.pool_size(_, 12))
-}
-
-fn configured(
-  configure: fn(pog.Config) -> pog.Config,
-) -> process.Name(pog.Message) {
-  let assert True = socket() != ""
-  let name = process.new_name("folio_tests")
-  let config =
-    pog.default_config(name)
-    |> pog.host(socket())
-    |> pog.user("folio_test")
-    |> pog.database("postgres")
-    |> pog.port(5432)
-    |> configure
-  let assert Ok(actor.Started(_, _)) = pog.start(config)
-  name
-}
-
 pub fn main() -> Nil {
-  let pool = connect()
-  let ctx = context.new("first")
-  let #(ctx, tally) = storage.table(ctx, "tally", codec.text, codec.integer)
-  let #(ctx, inc) =
-    workflow.apart(
-      ctx,
-      "increment",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.integer,
-      refusal: codec.unit,
-    )
-  let machine =
-    workflow.define(
-      inc,
-      storage.rows(
-        load: fn(k) {
-          use cell <- data.read(data.get(tally, k))
-          data.yield(#(option.unwrap(data.value(cell), 0), cell))
-        },
-        project: fn(pair) { #(pair.0, pair.1) },
-        save: fn(pair, v, _) { [data.put(pair.1, v)] },
-      ),
-      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
-      evolve: fn(n, d) { n + d },
-      react: fn(_, _, _) { [] },
-    )
-  let assert Ok(program) =
-    ctx
-    |> context.workflow(machine)
-    |> context.build
-  let assert Ok(s) = installed.store(program, pool)
-  let assert Ok(#(_, runtime.Accepted(1))) = runtime.submit(s, "one", inc, "x")
-  let assert Ok(s) = installed.store(program, pool)
-  let assert Ok(#(_, runtime.Accepted(1))) = runtime.submit(s, "one", inc, "x")
-  let assert Ok(#(_, runtime.Accepted(2))) = runtime.submit(s, "two", inc, "x")
-  let assert Ok(runtime.Reproduced) = runtime.replay(s, "one")
-  let assert Ok([#("x", 2)]) = runtime.inspect(s, data.all(tally))
-  let #(extended, _) =
-    storage.table(ctx, "secondary", codec.integer, codec.text)
-  let assert Ok(extended) =
-    extended
-    |> context.workflow(machine)
-    |> context.build
-  let assert Ok(upgraded) = installed.store(extended, pool)
-  let assert Ok([#("x", 2)]) = runtime.inspect(upgraded, data.all(tally))
-  // The original definition declares a subset of the installation.
-  let assert Ok(original) = installed.store(program, pool)
-  let assert Ok([#("x", 2)]) = runtime.inspect(original, data.all(tally))
-  let #(drift, _) = storage.table(ctx, "secondary", codec.text, codec.text)
-  let assert Ok(drift) =
-    drift
-    |> context.workflow(machine)
-    |> context.build
-  let assert Error(error.SchemaChanged) = runtime.migrate(drift, pool)
-  io.println("PostgreSQL reopen, apply once and replay passed")
-  invariant_check.run(pool)
+  let configured = installed.connect("postgres", _)
+  let pool = configured(pog.pool_size(_, 12))
+  reopened(pool)
+  crew_check.run(pool)
   delivery_check.run(pool)
-  cells_check.run(pool)
+  lines_check.run(pool)
   clock_check.run(pool)
   replay_check.run(pool)
-  dropped_check.run(pool)
   port_check.run(pool, configured)
+}
+
+/// How often a word was counted.
+fn counts() -> port.Port(Postgres, String, Int, Nil, Int) {
+  port.postgres(
+    load: fn(db, word) {
+      use n <- result.map(port.optional(
+        pog.query("SELECT n FROM first.counts WHERE word = $1")
+        |> pog.parameter(pog.text(word))
+        |> pog.returning(d.at([0], d.int))
+        |> pog.execute(db),
+      ))
+      #(option.unwrap(n, 0), Nil)
+    },
+    save: fn(db, s) {
+      use n <- result.try(port.bigint(s.after))
+      pog.query(
+        "INSERT INTO first.counts (word, n) VALUES ($1, $2) ON CONFLICT (word) DO UPDATE SET n = excluded.n",
+      )
+      |> pog.parameter(pog.text(s.command))
+      |> pog.parameter(pog.int(n))
+      |> pog.execute(db)
+      |> port.wrote(rows: 1)
+    },
+  )
+}
+
+fn counting(
+  ctx: context.Builder(r, mode),
+  name: String,
+  answer: codec.Codec(Int),
+) {
+  workflow.apart(
+    ctx,
+    name,
+    identity: codec.text,
+    key: fn(k) { k },
+    command: codec.text,
+    answer:,
+    refusal: codec.unit,
+  )
+}
+
+fn counted(address: workflow.Address(String, Int, Nil)) {
+  workflow.define(
+    address,
+    counts() |> port.recorded(state: codec.integer, facts: codec.unit),
+    decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
+    evolve: fn(n, d) { n + d },
+    react: fn(_, _, _) { [] },
+  )
+}
+
+fn reopened(pool: process.Name(pog.Message)) -> Nil {
+  installed.new(pool, "first", 1, [
+    "CREATE TABLE first.counts (word text PRIMARY KEY, n bigint NOT NULL)",
+  ])
+  let ctx = context.new("first") |> context.revision(1)
+  let #(one, inc) = counting(ctx, "increment", codec.integer)
+  let assert Ok(program) =
+    one |> context.workflow(counted(inc)) |> context.build
+  let s = runtime.checked(installed.open(program, pool))
+  let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "one", inc, "x")
+  // Another handle answers from the receipt and goes on from the stored row.
+  let s = runtime.checked(installed.open(program, pool))
+  let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "one", inc, "x")
+  let assert Ok(#(_, Accepted(2))) = runtime.submit(s, "two", inc, "x")
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "one")
+  let assert 2 = installed.number(pool, "SELECT n FROM first.counts")
+  // A new workflow over the tables that are there needs no release, and the
+  // definition without it still opens and serves beside it.
+  let #(two, again) = counting(one, "again", codec.integer)
+  let assert Ok(extended) =
+    two
+    |> context.workflow(counted(inc))
+    |> context.workflow(counted(again))
+    |> context.build
+  let wider = runtime.checked(installed.open(extended, pool))
+  let assert Ok(#(_, Accepted(3))) = runtime.submit(wider, "three", again, "x")
+  let s = runtime.checked(installed.open(program, pool))
+  let assert Ok(#(_, Accepted(4))) = runtime.submit(s, "four", inc, "x")
+  // Another format at the same revision is a release without its number.
+  let doubled =
+    codec.custom(format: "doubled", encode: fn(_) { "" }, decode: fn(_) {
+      Error(Nil)
+    })
+  let #(other, changed) = counting(ctx, "increment", doubled)
+  let assert Ok(drift) =
+    other |> context.workflow(counted(changed)) |> context.build
+  let assert Error(error.SchemaChanged) = runtime.open(drift, pool)
+  io.println("PostgreSQL reopen, apply once and replay passed")
 }

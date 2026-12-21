@@ -7,7 +7,7 @@ import folio/storage
 import folio/workflow
 import gleam/list
 import gleam/option.{None, Some}
-import order_lines
+import mapped/order_lines
 
 pub fn child_cells_memory_test() -> Nil {
   let assert Ok(app) = order_lines.new("shop")

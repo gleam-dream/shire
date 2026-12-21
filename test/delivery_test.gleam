@@ -1,17 +1,25 @@
 import alarm
-import crew
+import folio/context
 import folio/port
 import folio/runtime
 import folio/simulation as sim
+import gleam/dict
 import gleam/option.{None, Some}
+import gleam/set
+
+fn checked(
+  definition: context.Definition(port.Memory(alarm.Clock)),
+) -> runtime.Store(port.Memory(alarm.Clock)) {
+  runtime.checked(runtime.memory(definition, alarm.silent()))
+}
 
 fn armed(
   id: String,
   key: String,
-) -> #(runtime.Store(port.Memory(Nil)), runtime.Ticket) {
-  let assert Ok(app) = alarm.new("alarm")
+) -> #(runtime.Store(port.Memory(alarm.Clock)), runtime.Ticket) {
+  let assert Ok(app) = alarm.new("alarm", alarm.memory())
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(runtime.memory(app.definition, Nil), id, app.set, key)
+    runtime.submit(checked(app.definition), id, app.set, key)
   let assert Ok([]) = runtime.ready(s, 10)
   let s = at(s, 10)
   let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -19,9 +27,9 @@ fn armed(
 }
 
 fn at(
-  s: runtime.Store(port.Memory(Nil)),
+  s: runtime.Store(port.Memory(alarm.Clock)),
   now: Int,
-) -> runtime.Store(port.Memory(Nil)) {
+) -> runtime.Store(port.Memory(alarm.Clock)) {
   let assert Ok(s) = runtime.at(s, now)
   s
 }
@@ -43,8 +51,8 @@ pub fn refused_delivery_returns_its_refusal_test() -> Nil {
 }
 
 pub fn redelivery_returns_the_original_outcome_test() -> Nil {
-  let assert Ok(app) = alarm.new("alarm")
-  let s = runtime.memory(app.definition, Nil)
+  let assert Ok(app) = alarm.new("alarm", alarm.memory())
+  let s = checked(app.definition)
   let assert Ok(#(s, _)) = runtime.submit(s, "first", app.set, "loud")
   let s = at(s, 10)
   let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -59,7 +67,9 @@ pub fn redelivery_returns_the_original_outcome_test() -> Nil {
   // The first ticket's receipt is returned, not a new decision.
   let assert Ok(#(s, again)) = runtime.deliver(at(s, 30), ticket)
   let assert True = again == first
-  let assert Ok(Some(2)) = runtime.inspect(s, app.rings("loud"))
+  let assert True =
+    runtime.data(s)
+    == alarm.Clock(set.from_list(["loud"]), dict.from_list([#("loud", 2)]))
   Nil
 }
 
@@ -82,25 +92,9 @@ pub fn delivery_audit_finds_the_outcome_test() -> Nil {
   Nil
 }
 
-pub fn breached_delivery_returns_the_invariant_test() -> Nil {
-  let assert Ok(app) = crew.new("crew", True)
-  let assert Ok(#(s, _)) =
-    runtime.submit(runtime.memory(app.definition, Nil), "open", app.open, #(
-      "a",
-      0,
-    ))
-  let assert Ok(#(s, _)) =
-    runtime.submit(at(s, 1), "invite", app.invite, #("a", "ann"))
-  let assert Ok([ticket]) = runtime.ready(s, 10)
-  let assert Ok(#(_, runtime.Recorded("join", runtime.InvariantViolation(name)))) =
-    runtime.deliver(s, ticket)
-  let assert True = name == crew.invariant
-  Nil
-}
-
 pub fn simulation_observes_the_outcome_test() -> Nil {
-  let assert Ok(app) = alarm.new("alarm")
-  let s = runtime.memory(app.definition, Nil)
+  let assert Ok(app) = alarm.new("alarm", alarm.memory())
+  let s = checked(app.definition)
   let assert Ok(run) =
     sim.run(s, [
       sim.Submit(sim.request("quiet", app.set, "quiet")),

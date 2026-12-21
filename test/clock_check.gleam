@@ -9,18 +9,20 @@ import folio/error
 import folio/internal/engine
 import folio/port
 import folio/runtime
-import folio/storage
 import folio/workflow
+import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
+import installed
 import pog
 
-type Clocks(mode) {
+type Clocks {
   Clocks(
-    definition: context.Definition(mode),
+    definition: context.Definition(port.Postgres),
     stamp: workflow.Address(#(String, Int), Int, Nil),
     published: workflow.Outlet(Int),
   )
@@ -28,9 +30,8 @@ type Clocks(mode) {
 
 // The answer is the turn's time. A positive delay arms a follow-up that many
 // milliseconds after the turn; a negative one publishes the turn's time.
-fn clocks() -> Clocks(mode) {
-  let ctx = context.rooted("clocks", codec.text)
-  let #(ctx, turns) = storage.table(ctx, "turns", codec.text, codec.integer)
+fn clocks() -> Clocks {
+  let ctx = context.rooted("clocks", codec.text) |> context.revision(1)
   let #(ctx, published) = workflow.outlet(ctx, "published", codec.integer)
   let #(ctx, stamp) =
     workflow.at(
@@ -44,7 +45,7 @@ fn clocks() -> Clocks(mode) {
   let stamping =
     workflow.define(
       stamp,
-      storage.value(turns, fn(c: #(String, Int)) { c.0 }, 0),
+      turns(),
       decide: fn(_, _, c, now) { workflow.Accept(now, c) },
       evolve: fn(n, _) { n + 1 },
       react: fn(_, c: #(String, Int), now) {
@@ -64,10 +65,38 @@ fn clocks() -> Clocks(mode) {
   Clocks(definition, stamp, published)
 }
 
+/// How many turns the key had.
+fn turns() -> port.Port(port.Postgres, #(String, Int), Int, Nil, #(String, Int)) {
+  port.postgres(
+    load: fn(db, c: #(String, Int)) {
+      use n <- result.map(port.optional(
+        pog.query("SELECT n FROM clocks.turns WHERE id = $1")
+        |> pog.parameter(pog.text(c.0))
+        |> pog.returning(d.at([0], d.int))
+        |> pog.execute(db),
+      ))
+      #(option.unwrap(n, 0), Nil)
+    },
+    save: fn(db, s) {
+      use n <- result.try(port.bigint(s.after))
+      pog.query(
+        "INSERT INTO clocks.turns (id, n) VALUES ($1, $2)
+          ON CONFLICT (id) DO UPDATE SET n = excluded.n",
+      )
+      |> pog.parameter(pog.text(s.command.0))
+      |> pog.parameter(pog.int(n))
+      |> pog.execute(db)
+      |> port.wrote(rows: 1)
+    },
+  )
+}
+
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
+  installed.new(pool, "clocks", 1, [
+    "CREATE TABLE clocks.turns (id text PRIMARY KEY, n bigint NOT NULL)",
+  ])
   let app = clocks()
-  let assert Ok(_) = runtime.migrate(app.definition, pool)
-  let assert Ok(db) = runtime.open(app.definition, pool)
+  let db = runtime.checked(installed.open(app.definition, pool))
   sequential(db, app)
   too_early(db, app)
   outlet(db, app)
@@ -79,7 +108,7 @@ fn moment(db: runtime.Store(port.Postgres), id: String) -> Int {
 }
 
 // Each turn's answer is the time it saw, and its journal row records it.
-fn sequential(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
+fn sequential(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let assert Ok(before) = runtime.now(db)
   let ids =
     int.range(from: 0, to: 40, with: [], run: fn(acc, i) {
@@ -102,7 +131,7 @@ fn sequential(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
 }
 
 // A ticket for work armed a minute ahead is refused, and stays pending.
-fn too_early(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
+fn too_early(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let assert Ok(#(_, runtime.Accepted(armed))) =
     runtime.submit(db, "arm-early", app.stamp, #("early", 60_000))
   let assert Ok([]) = runtime.ready(db, 10)
@@ -119,7 +148,7 @@ fn too_early(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
 
 // The receiver gets the time of the turn that forwards the message: after
 // the publishing turn, before the delivery's own recorded turn.
-fn outlet(db: runtime.Store(port.Postgres), app: Clocks(mode)) -> Nil {
+fn outlet(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let received = process.new_subject()
   let assert Ok(db) =
     runtime.connect(db, app.published, fn(id, published, time) {

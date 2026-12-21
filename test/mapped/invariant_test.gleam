@@ -1,4 +1,3 @@
-import crew
 import folio/codec
 import folio/columns
 import folio/context
@@ -10,6 +9,7 @@ import folio/storage
 import folio/workflow
 import gleam/option.{None, Some}
 import gleam/string
+import mapped/crew
 
 fn opened(
   app: crew.Crew(port.Memory(Nil)),

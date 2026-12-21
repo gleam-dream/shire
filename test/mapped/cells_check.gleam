@@ -11,8 +11,8 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
-import installed
-import order_lines.{type Lines}
+import mapped/installed
+import mapped/order_lines.{type Lines}
 import pog
 import timing
 

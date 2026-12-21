@@ -1,4 +1,3 @@
-import alarm
 import folio/codec
 import folio/data
 import folio/error
@@ -7,9 +6,10 @@ import gleam/dynamic/decode as d
 import gleam/io
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import installed
+import mapped/alarm
+import mapped/previous
 import pog
-import postgres_check
-import previous
 import timing
 
 /// The work the baseline armed in `scripts/previous_seed.gleam`: its
@@ -20,7 +20,7 @@ const baseline_work =
   "work:c380a89866675011db8d8ff4f53fc16f7ba920dd5fc87fbc8b357a1b9c955b75"
 
 pub fn main() {
-  let pool = postgres_check.connect()
+  let pool = installed.connect("postgres", pog.pool_size(_, 4))
   let #(p, ep, sums) = previous.definition()
   let assert Error(error.SchemaChanged) = runtime.open(p, pool)
   let assert Ok(_) = runtime.migrate(p, pool)

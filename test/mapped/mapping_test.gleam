@@ -134,86 +134,6 @@ pub fn named_schema_test() -> Nil {
   Nil
 }
 
-pub fn every_address_needs_a_workflow_test() -> Nil {
-  let ctx = context.new("registry")
-  let #(ctx, first) =
-    workflow.apart(
-      ctx,
-      "first",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let #(ctx, second) =
-    workflow.apart(
-      ctx,
-      "second",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let define = fn(address) {
-    workflow.define(
-      address,
-      storage.rows(
-        load: fn(_) { data.yield(Nil) },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(_, _, _) { [] },
-      ),
-      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
-      evolve: fn(_, _) { Nil },
-      react: fn(_, _, _) { [] },
-    )
-  }
-  // An address sent to but never defined would fail every turn.
-  let assert Error(context.Undefined("second")) =
-    ctx |> context.workflow(define(first)) |> context.build
-  let assert Error(context.Undefined("first")) = context.build(ctx)
-  let assert Ok(_) =
-    ctx
-    |> context.workflow(define(first))
-    |> context.workflow(define(second))
-    |> context.build
-  // An address declared on a dropped builder is not this context's.
-  let #(_, dropped) =
-    workflow.apart(
-      ctx,
-      "third",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let assert Error(context.ForeignDeclaration("third")) =
-    ctx
-    |> context.workflow(define(first))
-    |> context.workflow(define(second))
-    |> context.workflow(define(dropped))
-    |> context.build
-  // Two declarations of one name are a duplicate, defined or not.
-  let #(twice, _) =
-    workflow.apart(
-      ctx,
-      "first",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let assert Error(context.Duplicate("first")) =
-    twice
-    |> context.workflow(define(first))
-    |> context.workflow(define(second))
-    |> context.build
-  Nil
-}
-
 pub fn invalid_column_values_test() -> Nil {
   let ctx = context.rooted("numbers", codec.unit)
   let #(ctx, values) =
@@ -259,19 +179,6 @@ type Status {
   Open
   Paid
   Void
-}
-
-pub fn enum_codec_test() -> Nil {
-  let status = codec.enum([#("open", Open), #("paid", Paid)])
-  let assert Ok("paid") = codec.encode(status, Paid)
-  let assert Ok(Open) = codec.decode(status, "open")
-  let assert Error(Nil) = codec.decode(status, "void")
-  // A variant left out of the list cannot be written.
-  let assert Error(Nil) = codec.encode(status, Void)
-  // Tags are part of the durable format.
-  let renamed = codec.enum([#("open", Open), #("settled", Paid)])
-  let assert True = codec.format(status) != codec.format(renamed)
-  Nil
 }
 
 pub fn enum_column_test() -> Nil {

@@ -47,13 +47,11 @@ pub fn run(
   connect: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
 ) -> Nil {
   use_rules(plain)
-  let app = ported.new(3, ported.postgres(), rules)
-  let assert Ok(_) = installed.store(app.definition, look)
+  installed.new(look, "ported", 3, ported.tables)
   let on = Pools(connect(pog.pool_size(_, 1)), pog.named_connection(look))
-  list.each(ported.tables, execute(on.look, _))
   shared(on)
   io.println(
-    "postgres: a written port and a mapped workflow shared one definition, and a recorded port's turns reproduced and diverged as in memory",
+    "postgres: two workflows over written ports shared one definition, and a recorded port's turns reproduced and diverged as in memory",
   )
   evidence(on)
   io.println(
@@ -115,7 +113,7 @@ fn under(
   port: AddPort(Postgres),
   rules: fn() -> ported.Rules,
 ) -> #(Ported(Postgres), runtime.Store(Postgres)) {
-  let app = ported.new(revision, port, rules)
+  let app = ported.new(revision, port, ported.postgres_notes(), rules)
   let assert Ok(store) = runtime.open(app.definition, on.turn)
   #(app, store)
 }
@@ -171,6 +169,8 @@ fn shared(on: Pools) -> Nil {
   let _ =
     ported.scenario(s, app, fn(s, limit) { timing.ready(s, limit, limit) })
   let assert #([#("a", 16), #("b", 1)], #(6, 3, 0)) = left(on)
+  let assert Ok(pog.Returned(_, [1])) =
+    number("SELECT n FROM ported.notes WHERE id = 'b'", on.look)
   execute(on.look, "INSERT INTO ported.freezes VALUES ('now')")
   let assert Ok(#(_, Refused("frozen"))) =
     runtime.submit(s, "frozen", app.add, #("a", 5))

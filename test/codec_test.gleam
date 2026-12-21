@@ -254,3 +254,22 @@ pub fn custom_writes_only_what_round_trips_test() -> Nil {
   let assert Error(Nil) = codec.encode(shout, "a")
   Nil
 }
+
+type Status {
+  Open
+  Paid
+  Void
+}
+
+pub fn enum_codec_test() -> Nil {
+  let status = codec.enum([#("open", Open), #("paid", Paid)])
+  let assert Ok("paid") = codec.encode(status, Paid)
+  let assert Ok(Open) = codec.decode(status, "open")
+  let assert Error(Nil) = codec.decode(status, "void")
+  // A variant left out of the list cannot be written.
+  let assert Error(Nil) = codec.encode(status, Void)
+  // Tags are part of the durable format.
+  let renamed = codec.enum([#("open", Open), #("settled", Paid)])
+  let assert True = codec.format(status) != codec.format(renamed)
+  Nil
+}

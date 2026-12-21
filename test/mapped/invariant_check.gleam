@@ -2,7 +2,6 @@
 //// scenario as memory with matching audits and replays, duplicates, a race
 //// of turns that pass alone but breach together, and the cost of a check.
 
-import crew.{type Crew}
 import folio/error
 import folio/port
 import folio/runtime
@@ -11,7 +10,8 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
-import installed
+import mapped/crew.{type Crew}
+import mapped/installed
 import pog
 import timing
 

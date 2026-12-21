@@ -1,19 +1,20 @@
 //// A table declared on a dropped builder, on PostgreSQL: the migration
 //// never creates it, and a turn that reads it is refused before anything is
-//// recorded, as on the memory store (`folio_test.dropped_declaration_test`).
+//// recorded, as on the memory store (`declared_test.dropped_declaration_test`).
 
 import folio/data
 import folio/error
 import folio/runtime
-import folio_test
 import gleam/erlang/process
 import gleam/io
 import gleam/option
-import installed
+import mapped/declared_test
+import mapped/installed
 import pog
 
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
-  let #(definition, count, kept, dropped) = folio_test.dropped_table("dropping")
+  let #(definition, count, kept, dropped) =
+    declared_test.dropped_table("dropping")
   let assert Ok(store) = installed.store(definition, pool)
   let assert Error(error.Mismatch("dropped")) =
     runtime.submit(store, "one", count, "x")

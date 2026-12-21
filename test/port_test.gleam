@@ -22,7 +22,7 @@ fn store(
   runtime.Store(port.Memory(ported.Tallies)),
 ) {
   use_rules(plain)
-  let app = ported.new(3, port, rules)
+  let app = ported.new(3, port, ported.memory_notes(), rules)
   #(app, runtime.memory(app.definition, ported.none()))
 }
 
@@ -34,17 +34,22 @@ pub fn scenario_test() -> Nil {
       tickets
     })
   let assert True =
-    runtime.data(s) == Tallies(dict.from_list([#("a", 16), #("b", 1)]), False)
+    runtime.data(s)
+    == Tallies(
+      counts: dict.from_list([#("a", 16), #("b", 1)]),
+      notes: dict.from_list([#("b", 1)]),
+      frozen: False,
+    )
   Nil
 }
 
 pub fn facts_reach_decide_test() -> Nil {
   let #(app, _) = store(ported.memory())
-  let s = runtime.memory(app.definition, Tallies(dict.new(), True))
+  let s = runtime.memory(app.definition, Tallies(..ported.none(), frozen: True))
   let assert Ok(#(s, Refused("frozen"))) =
     runtime.submit(s, "x", app.add, #("a", 5))
   // A refusal saves nothing.
-  let assert True = runtime.data(s) == Tallies(dict.new(), True)
+  let assert True = runtime.data(s) == Tallies(..ported.none(), frozen: True)
   Nil
 }
 
@@ -78,7 +83,9 @@ pub fn a_duplicate_never_loads_test() -> Nil {
         let assert True = dict.is_empty(all.counts)
         #(0, False)
       },
-      save: fn(_, s) { Tallies(dict.from_list([#("a", s.after)]), False) },
+      save: fn(all, s) {
+        Tallies(..all, counts: dict.from_list([#("a", s.after)]))
+      },
     )
   let #(app, s) = store(once)
   let assert Ok(#(s, Accepted(5))) = runtime.submit(s, "x", app.add, #("a", 5))

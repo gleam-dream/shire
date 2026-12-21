@@ -1,14 +1,12 @@
-//// A context with one workflow over a written port and one still mapped, on
-//// either backend: `add` changes an account's tally unless the shared rules
-//// are frozen, and `note` counts a note in a declared table and sends an
-//// `add`. An addition of 10 arms another of 1 on the same account.
+//// A context of two workflows over written ports, on either backend: `add`
+//// changes an account's tally unless the shared rules are frozen, and `note`
+//// counts a note and sends an `add`. An addition of 10 arms another of 1 on
+//// the same account.
 
 import folio/codec
 import folio/context
-import folio/data
 import folio/port.{type Memory, type Port, type Postgres}
 import folio/runtime.{Accepted, Refused}
-import folio/storage
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
@@ -26,12 +24,15 @@ pub type Add =
 pub type AddPort(mode) =
   Port(mode, Add, Int, Bool, Int)
 
+/// The state is how often the note was made.
+pub type NotePort(mode) =
+  Port(mode, String, Int, Nil, String)
+
 pub type Ported(mode) {
   Ported(
     definition: context.Definition(mode),
     add: Address(Add, Int, String),
     note: Address(String, Nil, Nil),
-    notes: storage.Table(storage.Whole(storage.Keyed), String, Int),
   )
 }
 
@@ -46,10 +47,10 @@ pub const plain = Rules(0, 0, 0)
 pub fn new(
   revision: Int,
   port: AddPort(mode),
+  notes: NotePort(mode),
   rules: fn() -> Rules,
 ) -> Ported(mode) {
   let ctx = context.new("ported") |> context.revision(revision)
-  let #(ctx, notes) = storage.table(ctx, "notes", codec.text, codec.integer)
   let #(ctx, add) =
     workflow.apart(
       ctx,
@@ -94,7 +95,7 @@ pub fn new(
   let noting =
     workflow.define(
       note,
-      storage.value(notes, fn(c) { c }, 0),
+      notes,
       decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
       evolve: fn(n, _) { n + 1 },
       react: fn(_, c, _) { [workflow.send(add, #(c, 1))] },
@@ -104,7 +105,7 @@ pub fn new(
     |> context.workflow(adding)
     |> context.workflow(noting)
     |> context.build
-  Ported(definition, add, note, notes)
+  Ported(definition, add, note)
 }
 
 pub fn recorded(port: AddPort(mode)) -> AddPort(mode) {
@@ -114,11 +115,11 @@ pub fn recorded(port: AddPort(mode)) -> AddPort(mode) {
 // --- memory ----------------------------------------------------------------
 
 pub type Tallies {
-  Tallies(counts: Dict(String, Int), frozen: Bool)
+  Tallies(counts: Dict(String, Int), notes: Dict(String, Int), frozen: Bool)
 }
 
 pub fn none() -> Tallies {
-  Tallies(dict.new(), False)
+  Tallies(dict.new(), dict.new(), False)
 }
 
 pub fn memory() -> AddPort(Memory(Tallies)) {
@@ -132,9 +133,20 @@ pub fn memory() -> AddPort(Memory(Tallies)) {
   )
 }
 
+pub fn memory_notes() -> NotePort(Memory(Tallies)) {
+  port.memory(
+    load: fn(all: Tallies, c) {
+      #(dict.get(all.notes, c) |> result.unwrap(0), Nil)
+    },
+    save: fn(all, s) {
+      Tallies(..all, notes: dict.insert(all.notes, s.command, s.after))
+    },
+  )
+}
+
 // --- PostgreSQL ------------------------------------------------------------
 
-/// The application's own tables, created once Folio has made the schema.
+/// The application's own tables.
 pub const tables = [
   "CREATE TABLE ported.tallies (
     id text COLLATE \"C\" PRIMARY KEY,
@@ -143,6 +155,7 @@ pub const tables = [
     tally text NOT NULL CONSTRAINT mark_tally
       REFERENCES ported.tallies (id) DEFERRABLE INITIALLY DEFERRED)",
   "CREATE TABLE ported.freezes (at text PRIMARY KEY)",
+  "CREATE TABLE ported.notes (id text PRIMARY KEY, n bigint NOT NULL)",
 ]
 
 pub fn load(db: pog.Connection, c: Add) -> Result(#(Int, Bool), port.Failure) {
@@ -186,6 +199,30 @@ pub fn postgres() -> AddPort(Postgres) {
   port.postgres(load:, save:)
 }
 
+pub fn postgres_notes() -> NotePort(Postgres) {
+  port.postgres(
+    load: fn(db, c) {
+      use n <- result.map(port.optional(
+        pog.query("SELECT n FROM ported.notes WHERE id = $1")
+        |> pog.parameter(pog.text(c))
+        |> pog.returning(d.at([0], d.int))
+        |> pog.execute(db),
+      ))
+      #(option.unwrap(n, 0), Nil)
+    },
+    save: fn(db, s) {
+      use n <- result.try(port.bigint(s.after))
+      pog.query(
+        "INSERT INTO ported.notes (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
+      )
+      |> pog.parameter(pog.text(s.command))
+      |> pog.parameter(pog.int(n))
+      |> pog.execute(db)
+      |> port.wrote(rows: 1)
+    },
+  )
+}
+
 // --- scenarios for both backends -------------------------------------------
 
 @external(erlang, "folio_test_ffi", "raises")
@@ -211,9 +248,8 @@ pub fn scenario(
   // A redelivery answers from the receipt.
   let assert Ok(#(s, runtime.Recorded("add", Accepted("16")))) =
     runtime.deliver(s, more)
-  // A mapped turn's effect is a ported turn.
+  // The effect of one workflow is a turn of the other.
   let assert Ok(#(s, Accepted(Nil))) = runtime.submit(s, "note", app.note, "b")
-  let assert Ok([#("b", 1)]) = runtime.inspect(s, data.all(app.notes))
   let assert [sent] = ready(s, 1)
   let assert Ok(#(s, runtime.Recorded("add", Accepted("1")))) =
     runtime.deliver(s, sent)

@@ -1,12 +1,13 @@
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Memory}
 import folio/runtime
-import folio/storage
 import folio/workflow
+import gleam/dict
 import gleam/erlang/process
 import gleam/option.{Some}
+import gleam/result
 import gleeunit
 
 pub fn main() -> Nil {
@@ -17,71 +18,13 @@ fn quiet(_, _, _) {
   []
 }
 
-pub fn duplicate_declaration_test() -> Nil {
-  let ctx = context.new("warehouse")
-  let #(ctx, _) = storage.table(ctx, "stock", codec.text, codec.integer)
-  let #(ctx, _) = storage.table(ctx, "stock", codec.text, codec.text)
-  let assert Error(context.Duplicate("stock")) = context.build(ctx)
-  Nil
-}
-
-/// A context whose workflow reads a table declared on a builder that was
-/// then dropped: `let #(_, t) = storage.table(…)` compiles, and `build`
-/// cannot see a table it was never given. Returns the definition, the
-/// workflow's address and the dropped table.
-pub fn dropped_table(name: String) {
-  let ctx = context.new(name)
-  let #(ctx, kept) = storage.table(ctx, "kept", codec.text, codec.integer)
-  let #(_, dropped) = storage.table(ctx, "dropped", codec.text, codec.integer)
-  let #(ctx, count) =
-    workflow.apart(
-      ctx,
-      "count",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.integer,
-      refusal: codec.unit,
-    )
-  let assert Ok(definition) =
-    ctx
-    |> context.workflow(workflow.define(
-      count,
-      storage.rows(
-        load: fn(k) {
-          use cell <- data.read(data.get(kept, k))
-          use _ <- data.read(data.get(dropped, k))
-          data.yield(cell)
-        },
-        project: fn(cell) { #(option.unwrap(data.value(cell), 0), cell) },
-        save: fn(cell, n, _) { [data.put(cell, n)] },
-      ),
-      decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
-      evolve: fn(_, n) { n },
-      react: quiet,
-    ))
-    |> context.build
-  #(definition, count, kept, dropped)
-}
-
-/// Dropping the builder a declaration returns is refused at run time: a
-/// turn that reads the dropped table, and a read of it, fail with
-/// `Mismatch` and record nothing.
-pub fn dropped_declaration_test() -> Nil {
-  let #(definition, count, kept, dropped) = dropped_table("dropping")
-  let store = runtime.memory(definition, Nil)
-  let assert Error(error.Mismatch("dropped")) =
-    runtime.submit(store, "one", count, "x")
-  let assert Ok(option.None) = runtime.audit(store, "one")
-  let assert Error(error.Mismatch("dropped")) =
-    runtime.inspect(store, data.get(dropped, "x"))
-  let assert Ok(option.None) = runtime.inspect(store, data.reader(kept)("x"))
-  Nil
+/// The port of a workflow that keeps no data.
+fn nothing() -> port.Port(Memory(db), c, Nil, Nil, d) {
+  port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(db, _) { db })
 }
 
 pub fn transactional_memory_test() -> Nil {
   let ctx = context.rooted("stockroom", codec.text)
-  let #(ctx, table) = storage.table(ctx, "stock", codec.text, codec.integer)
   let #(ctx, add) =
     workflow.at(
       ctx,
@@ -91,24 +34,22 @@ pub fn transactional_memory_test() -> Nil {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let stock =
+    port.memory(
+      load: fn(stock, key) { #(dict.get(stock, key) |> result.unwrap(0), Nil) },
+      save: fn(stock, s) { dict.insert(stock, s.command, s.after) },
+    )
   let assert Ok(definition) =
     ctx
     |> context.workflow(workflow.define(
       add,
-      storage.rows(
-        load: fn(key) {
-          use row <- data.read(data.get(table, key))
-          data.yield(#(option.unwrap(data.value(row), 0), row))
-        },
-        project: fn(pair) { #(pair.0, pair.1) },
-        save: fn(pair, n, _) { [data.put(pair.1, n)] },
-      ),
+      stock,
       decide: fn(s, _, _, _) { workflow.Accept(s + 1, 1) },
       evolve: fn(s, d) { s + d },
       react: quiet,
     ))
     |> context.build
-  let initial = runtime.memory(definition, Nil)
+  let initial = runtime.memory(definition, dict.new())
   let assert Ok(#(store, runtime.Accepted(1))) =
     runtime.submit(initial, "a", add, "shoe")
   let assert Ok(#(store, runtime.Accepted(1))) =
@@ -116,8 +57,8 @@ pub fn transactional_memory_test() -> Nil {
   let assert Error(error.ReusedId) = runtime.submit(store, "a", add, "sock")
   let assert Ok(#(store, runtime.Accepted(2))) =
     runtime.submit(store, "b", add, "shoe")
-  let assert Ok([#("shoe", 2)]) = runtime.inspect(store, data.all(table))
-  let assert Ok([]) = runtime.inspect(initial, data.all(table))
+  assert runtime.data(store) == dict.from_list([#("shoe", 2)])
+  assert runtime.data(initial) == dict.new()
   Nil
 }
 
@@ -138,11 +79,8 @@ pub fn journal_test() -> Nil {
     |> context.workflow(
       workflow.define(
         ep,
-        storage.rows(
-          load: fn(_) { data.yield(Nil) },
-          project: fn(_) { #(0, Nil) },
-          save: fn(_, _, _) { [] },
-        ),
+        port.memory(load: fn(_, _) { #(0, Nil) }, save: fn(db, _) { db })
+          |> port.recorded(state: codec.integer, facts: codec.unit),
         decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
         evolve: fn(_, i) { i },
         react: fn(n, _, t) {
@@ -164,44 +102,6 @@ pub fn journal_test() -> Nil {
   let assert Ok(#(s, runtime.Recorded("timer", runtime.Accepted("10")))) =
     runtime.deliver(s, ticket)
   let assert Ok([_]) = runtime.ready(s, 5)
-  Nil
-}
-
-pub fn snapshot_cannot_authorize_test() -> Nil {
-  let ctx = context.new("accounts")
-  let #(ctx, table) = storage.table(ctx, "total", codec.text, codec.integer)
-  let #(ctx, ep) =
-    workflow.apart(
-      ctx,
-      "increment",
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let build = fn(load) {
-    let assert Ok(definition) =
-      ctx
-      |> context.workflow(workflow.define(
-        ep,
-        storage.rows(
-          load: load,
-          project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
-          save: fn(cell, value, _) { [data.put(cell, value)] },
-        ),
-        decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
-        evolve: fn(n, d) { n + d },
-        react: quiet,
-      ))
-      |> context.build
-    runtime.memory(definition, Nil)
-  }
-  let original = build(fn(k) { data.get(table, k) })
-  let assert Ok(cell) = runtime.inspect(original, data.get(table, "a"))
-  let later = build(fn(_) { data.yield(cell) })
-  let assert Error(error.StaleWrite("total")) =
-    runtime.submit(later, "a", ep, "a")
   Nil
 }
 
@@ -231,11 +131,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let member =
     workflow.define(
       local,
-      storage.rows(
-        load: fn(_) { data.yield(Nil) },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(_, _, _) { [] },
-      ),
+      nothing() |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, s, _) { workflow.Accept(Nil, s) },
       evolve: fn(_, _) { Nil },
       react: fn(_, s, _) {
@@ -286,62 +182,30 @@ pub fn absent_pool_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       inbox,
-      storage.rows(
-        load: fn(_) { data.yield(Nil) },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(_, _, _) { [] },
-      ),
+      port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
+        Ok(Nil)
+      }),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
     ))
     |> context.build
-  let assert Error(error.Busy) =
-    runtime.migrate(definition, process.new_name("absent_pool"))
   let assert Error(error.Busy) =
     runtime.open(definition, process.new_name("absent_pool"))
   Nil
 }
 
-pub fn ambiguity_and_codec_test() -> Nil {
-  let ctx = context.new("safe")
-  let #(ctx, t) = storage.table(ctx, "value", codec.text, codec.integer)
-  let #(ctx, ep) =
-    workflow.apart(
-      ctx,
-      "update",
-      identity: codec.text,
-      key: fn(key) { key },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let assert Ok(definition) =
-    ctx
-    |> context.workflow(workflow.define(
-      ep,
-      storage.rows(
-        load: fn(k) { data.get(t, k) },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(cell, _, _) { [data.put(cell, 1), data.remove(cell)] },
-      ),
-      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
-      evolve: fn(_, _) { Nil },
-      react: quiet,
-    ))
-    |> context.build
-  let start = runtime.memory(definition, Nil)
-  let assert Error(error.DuplicateWrite("value")) =
-    runtime.submit(start, "msg", ep, "x")
-  let assert Error(error.Invalid(_)) =
-    runtime.submit(start, "msg", ep, "a\u{0000}b")
-  let assert Ok(option.None) = runtime.audit(start, "msg")
+pub fn names_and_ids_test() -> Nil {
   let assert Error(context.InvalidName(_)) =
     context.build(context.new("x;drop"))
-  let #(_, elsewhere) =
-    storage.table(context.new("safe"), "value", codec.text, codec.integer)
-  let assert Error(error.Mismatch("value")) =
-    runtime.inspect(start, data.get(elsewhere, "x"))
+  let #(definition, ep) = stamped()
+  let start = runtime.memory(definition, Nil)
+  let assert Error(error.Invalid(_)) =
+    runtime.submit(start, "a\u{0000}b", ep, 0)
+  Nil
+}
+
+pub fn lossy_codec_test() -> Nil {
   let lossy =
     codec.custom(format: "lossy", encode: fn(_: Int) { "1" }, decode: fn(_) {
       Ok(1)
@@ -360,11 +224,7 @@ pub fn ambiguity_and_codec_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       bad,
-      storage.rows(
-        load: fn(_) { data.yield(Nil) },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(_, _, _) { [] },
-      ),
+      nothing(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
@@ -375,7 +235,10 @@ pub fn ambiguity_and_codec_test() -> Nil {
   Nil
 }
 
-fn stamped() -> #(context.Definition(mode), workflow.Address(Int, Int, Nil)) {
+fn stamped() -> #(
+  context.Definition(Memory(Nil)),
+  workflow.Address(Int, Int, Nil),
+) {
   let ctx = context.new("stamps")
   let #(ctx, ep) =
     workflow.apart(
@@ -392,11 +255,7 @@ fn stamped() -> #(context.Definition(mode), workflow.Address(Int, Int, Nil)) {
     |> context.workflow(
       workflow.define(
         ep,
-        storage.rows(
-          load: fn(_) { data.yield(Nil) },
-          project: fn(_) { #(Nil, Nil) },
-          save: fn(_, _, _) { [] },
-        ),
+        nothing(),
         decide: fn(_, _, delay, now) { workflow.Accept(now, delay) },
         evolve: fn(_, _) { Nil },
         react: fn(_, delay, now) {
@@ -464,5 +323,161 @@ pub fn early_delivery_is_too_early_test() -> Nil {
   let assert Error(error.TooEarly) = runtime.deliver(at_four, ticket)
   let assert Ok(#(_, runtime.Recorded(_, runtime.Accepted("5")))) =
     runtime.deliver(later, ticket)
+  Nil
+}
+
+pub fn every_address_needs_a_workflow_test() -> Nil {
+  let ctx = context.new("registry")
+  let #(ctx, first) =
+    workflow.apart(
+      ctx,
+      "first",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, second) =
+    workflow.apart(
+      ctx,
+      "second",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let define = fn(address) {
+    workflow.define(
+      address,
+      nothing(),
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: fn(_, _, _) { [] },
+    )
+  }
+  // An address sent to but never defined would fail every turn.
+  let assert Error(context.Undefined("second")) =
+    ctx |> context.workflow(define(first)) |> context.build
+  let assert Error(context.Undefined("first")) = context.build(ctx)
+  let assert Ok(_) =
+    ctx
+    |> context.workflow(define(first))
+    |> context.workflow(define(second))
+    |> context.build
+  // An address declared on a dropped builder is not this context's.
+  let #(_, dropped) =
+    workflow.apart(
+      ctx,
+      "third",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Error(context.ForeignDeclaration("third")) =
+    ctx
+    |> context.workflow(define(first))
+    |> context.workflow(define(second))
+    |> context.workflow(define(dropped))
+    |> context.build
+  // Two declarations of one name are a duplicate, defined or not.
+  let #(twice, _) =
+    workflow.apart(
+      ctx,
+      "first",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Error(context.Duplicate("first")) =
+    twice
+    |> context.workflow(define(first))
+    |> context.workflow(define(second))
+    |> context.build
+  Nil
+}
+
+type Draft {
+  Editing(List(String))
+  Locked(List(String))
+}
+
+fn draft_codec() -> codec.Codec(Draft) {
+  let editing = codec.variant("editing", codec.list(codec.text), Editing)
+  let locked = codec.variant("locked", codec.list(codec.text), Locked)
+  codec.variants([codec.case_of(editing), codec.case_of(locked)], fn(draft) {
+    case draft {
+      Editing(lines) -> codec.tag(editing, lines)
+      Locked(lines) -> codec.tag(locked, lines)
+    }
+  })
+}
+
+// One draft as a single document. The timer runs through the normal
+// delivery path, and branching from an older snapshot keeps it editable.
+pub fn document_timer_test() -> Nil {
+  let ctx = context.new("editor")
+  let #(ctx, edit) =
+    workflow.apart(
+      ctx,
+      "edit",
+      identity: codec.unit,
+      key: fn(_) { Nil },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.text,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        edit,
+        port.memory(load: fn(draft, _) { #(draft, Nil) }, save: fn(_, s) {
+          s.after
+        })
+          |> port.recorded(state: draft_codec(), facts: codec.unit),
+        decide: fn(draft, _, text, _) {
+          case draft, text {
+            Locked(_), _ -> workflow.Refuse("locked")
+            Editing(lines), "" -> workflow.Accept(0, Locked(lines))
+            Editing(lines), _ -> workflow.Accept(1, Editing([text, ..lines]))
+          }
+        },
+        evolve: fn(_, next) { next },
+        react: fn(next, _, now) {
+          case next {
+            Locked(_) -> []
+            Editing(_) -> [workflow.arm(edit, "", slot: "lock", due: now + 5)]
+          }
+        },
+      ),
+    )
+    |> context.build
+  let assert Ok(start) = runtime.at(runtime.memory(definition, Editing([])), 1)
+  let assert Ok(#(s, runtime.Accepted(1))) =
+    runtime.submit(start, "one", edit, "first")
+  let assert Ok([]) = runtime.ready(s, 10)
+  let assert Ok(at_six) = runtime.at(s, 6)
+  let assert Ok([ticket]) = runtime.ready(at_six, 10)
+  let assert Ok(#(done, _)) = runtime.deliver(at_six, ticket)
+  let assert Ok(done) = runtime.at(done, 7)
+  let assert Ok(#(done, _)) = runtime.deliver(done, ticket)
+  let assert Ok(done) = runtime.at(done, 100)
+  let assert Ok([]) = runtime.ready(done, 10)
+  let assert Ok(#(done, runtime.Refused("locked"))) =
+    runtime.submit(done, "two", edit, "second")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(s, "two", edit, "second")
+  let assert Ok(#(_, runtime.Accepted(1))) =
+    runtime.submit(done, "one", edit, "first")
+  assert runtime.data(done) == Locked(["first"])
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(done, ticket)
+  let assert Ok(runtime.Reproduced) = runtime.replay(done, "one")
+  let assert Ok(runtime.Reproduced) = runtime.replay(done, "two")
   Nil
 }

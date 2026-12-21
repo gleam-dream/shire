@@ -1,161 +1,117 @@
-//// Replay of turns whose proposal was refused, in memory: a breached
-//// invariant or a broken reference reproduces only when the current
-//// decision makes the same proposal: answer, writes and effects. Replay
-//// changes nothing, and a duplicate still returns the recorded outcome.
+//// Replay of recorded turns under changed rules, in memory: a refusal, an
+//// owed answer and an acceptance each reproduce only while the rules still
+//// come to the same reply, state and effects. Replay changes nothing, and a
+//// duplicate still returns the recorded outcome.
 
-import capped.{type Capped, Writer}
-import folio/port
-import folio/runtime
-import gleam/option.{None, Some}
-import gleam/string
+import capped.{type Capped, Rules, first}
+import folio/port.{type Memory}
+import folio/runtime.{Accepted, Diverged, Owed, Refused, Reproduced}
+import gleam/dict
+import gleam/list
 
 @external(erlang, "replay_test_ffi", "writer")
-fn writer() -> capped.Writer
+fn rules() -> capped.Rules
 
 @external(erlang, "replay_test_ffi", "use_writer")
-fn use_writer(writer: capped.Writer) -> Nil
+fn use_rules(rules: capped.Rules) -> Nil
 
-fn fixture() -> #(Capped(port.Memory(Nil)), runtime.Store(port.Memory(Nil))) {
-  let assert Ok(app) = capped.new("capped", writer)
-  #(app, runtime.memory(app.definition, Nil))
+type Store =
+  runtime.Store(Memory(capped.Kept))
+
+fn fixture() -> #(Capped(Memory(capped.Kept)), Store) {
+  let app = capped.new(capped.memory(), rules)
+  #(app, runtime.checked(runtime.memory(app.definition, capped.none())))
 }
 
-/// A breach recorded with the writer `first`, then replayed with the writer
-/// changed to `next`.
-fn breach_then(first: capped.Writer, next: capped.Writer) -> runtime.Replay {
-  use_writer(first)
+/// Record a turn under `before`, then replay it under each of the other
+/// rules. Whatever they say, replay leaves the data and the queue alone, and
+/// a duplicate answers what was recorded.
+fn replays(
+  before: capped.Rules,
+  submit: fn(Capped(Memory(capped.Kept)), Store) ->
+    #(Store, runtime.Outcome(Nil, String)),
+  recorded: runtime.Outcome(Nil, String),
+  queued: Int,
+  after: List(#(capped.Rules, runtime.Replay)),
+) -> Nil {
+  use_rules(before)
   let #(app, s) = fixture()
-  let assert Ok(#(s, runtime.InvariantViolation("cap"))) =
-    runtime.submit(s, "over", app.set, "a")
-  // The rejected write and effects were not applied.
-  let assert Ok(None) = runtime.inspect(s, app.level("a"))
-  let assert Ok([]) = runtime.ready(s, 10)
-  use_writer(next)
-  let assert Ok(replayed) = runtime.replay(s, "over")
-  // Replay wrote nothing and queued nothing; a duplicate returns the
-  // recorded breach whatever the current writer proposes.
-  let assert Ok(None) = runtime.inspect(s, app.level("a"))
-  let assert Ok([]) = runtime.ready(s, 10)
-  let assert Ok(#(_, runtime.InvariantViolation("cap"))) =
-    runtime.submit(s, "over", app.set, "a")
-  replayed
+  let #(s, outcome) = submit(app, s)
+  assert outcome == recorded
+  let data = runtime.data(s)
+  let assert Ok(tickets) = runtime.ready(s, 10)
+  assert list.length(tickets) == queued
+  use #(rules, expected) <- list.each(after)
+  use_rules(rules)
+  assert runtime.replay(s, "turn") == Ok(expected)
+  let #(s, again) = submit(app, s)
+  assert again == recorded
+  assert runtime.data(s) == data
+  assert runtime.ready(s, 10) == Ok(tickets)
 }
 
-pub fn lowered_proposal_diverges_test() -> Nil {
-  // The review's case: the same message would now be accepted.
-  let assert runtime.Diverged =
-    breach_then(Writer(11, "", "n", False), Writer(9, "", "n", False))
+fn set(app: Capped(m), s: runtime.Store(m)) {
+  let assert Ok(answer) = runtime.submit(s, "turn", app.set, "a")
+  answer
+}
+
+fn alias(app: Capped(m), s: runtime.Store(m)) {
+  let assert Ok(answer) = runtime.submit(s, "turn", app.alias, #("x", "ghost"))
+  answer
+}
+
+pub fn a_refusal_test() -> Nil {
+  replays(first, set, Refused("cap"), 0, [
+    #(first, Reproduced),
+    // The same message would now be accepted, or refused for another reason.
+    #(Rules(..first, level: 9), Diverged),
+    #(Rules(..first, level: 9, owes: True), Diverged),
+    #(Rules(..first, reason: "limit"), Diverged),
+    // A refusal proposes no level and no effects, so these are the same.
+    #(Rules(..first, level: 12), Reproduced),
+    #(Rules(..first, note: "m"), Reproduced),
+  ])
+}
+
+pub fn an_acceptance_test() -> Nil {
+  let low = Rules(..first, level: 9)
+  replays(low, set, Accepted(Nil), 2, [
+    #(low, Reproduced),
+    #(Rules(..low, level: 8), Diverged),
+    #(Rules(..low, note: "m"), Diverged),
+    #(Rules(..low, owes: True), Diverged),
+    #(first, Diverged),
+    #(Rules(..low, reason: "limit"), Reproduced),
+  ])
+}
+
+pub fn an_owed_answer_test() -> Nil {
+  let owing = Rules(..first, level: 9, owes: True)
+  replays(owing, set, Owed, 2, [
+    #(owing, Reproduced),
+    #(Rules(..owing, owes: False), Diverged),
+  ])
+}
+
+pub fn a_refusal_from_a_fact_test() -> Nil {
+  replays(first, alias, Refused("no owner"), 0, [
+    #(first, Reproduced),
+    #(Rules(..first, strict: False), Diverged),
+  ])
+}
+
+/// Replay decides from the recorded fact, not from what is there now.
+pub fn a_fact_that_changed_since_test() -> Nil {
+  use_rules(first)
   let #(app, s) = fixture()
-  let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "fresh", app.set, "a")
-  let assert Ok(Some(9)) = runtime.inspect(s, app.level("a"))
-  // Its effects are queued: the note and the publication.
-  let assert Ok([_, _]) = runtime.ready(s, 10)
-  Nil
-}
-
-pub fn raised_proposal_diverges_test() -> Nil {
-  // Still a breach of the same invariant, but of another proposal.
-  let assert runtime.Diverged =
-    breach_then(Writer(11, "", "n", False), Writer(12, "", "n", False))
-  Nil
-}
-
-pub fn changed_effects_diverge_test() -> Nil {
-  let assert runtime.Diverged =
-    breach_then(Writer(11, "", "n", False), Writer(11, "", "m", False))
-  Nil
-}
-
-pub fn owed_answer_diverges_test() -> Nil {
-  // The same writes and effects, but the decision now owes its answer.
-  let assert runtime.Diverged =
-    breach_then(Writer(11, "", "n", False), Writer(11, "", "n", True))
-  Nil
-}
-
-pub fn unchanged_breach_reproduces_test() -> Nil {
-  let assert runtime.Reproduced =
-    breach_then(Writer(11, "", "n", False), Writer(11, "", "n", False))
-  Nil
-}
-
-/// A broken reference recorded with the writer `first`, then replayed with
-/// the writer changed to `next`.
-fn broken_then(first: capped.Writer, next: capped.Writer) -> runtime.Replay {
-  use_writer(first)
-  let #(app, s) = fixture()
-  let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "ann", app.own, "ann")
-  let assert Ok(#(s, runtime.ReferenceViolation("aliases"))) =
-    runtime.submit(s, "early", app.alias, "x")
-  let assert Ok(None) = runtime.inspect(s, app.alias_of("x"))
-  let assert Ok([]) = runtime.ready(s, 10)
-  use_writer(next)
-  let assert Ok(replayed) = runtime.replay(s, "early")
-  let assert Ok(None) = runtime.inspect(s, app.alias_of("x"))
-  let assert Ok([]) = runtime.ready(s, 10)
-  let assert Ok(#(_, runtime.ReferenceViolation("aliases"))) =
-    runtime.submit(s, "early", app.alias, "x")
-  replayed
-}
-
-pub fn unchanged_broken_reference_reproduces_test() -> Nil {
-  let assert runtime.ReferenceViolated("aliases") =
-    broken_then(Writer(0, "ghost", "n", False), Writer(0, "ghost", "n", False))
-  Nil
-}
-
-pub fn repaired_reference_diverges_test() -> Nil {
-  // The writer now names an owner that exists: the turn would be accepted.
-  let assert runtime.Diverged =
-    broken_then(Writer(0, "ghost", "n", False), Writer(0, "ann", "n", False))
-  Nil
-}
-
-pub fn broken_reference_with_changed_effects_diverges_test() -> Nil {
-  let assert runtime.Diverged =
-    broken_then(Writer(0, "ghost", "n", False), Writer(0, "ghost", "m", False))
-  Nil
-}
-
-fn trace(s: runtime.Store(m), id: String) -> String {
-  let assert Ok(Some(audit)) = runtime.audit(s, id)
-  audit.trace
-}
-
-pub fn refused_trace_extends_the_previous_format_test() -> Nil {
-  use_writer(Writer(11, "ghost", "n", False))
-  let #(app, s) = fixture()
-  let assert Ok(#(s, _)) = runtime.submit(s, "over", app.set, "a")
-  let assert Ok(#(s, _)) = runtime.submit(s, "ann", app.own, "ann")
-  let assert Ok(#(s, _)) = runtime.submit(s, "early", app.alias, "x")
-  // The earlier text is kept, and the rejected proposal follows it as one
-  // versioned key: the answer, the writes and both effects.
-  let effects = fn(note, out) {
-    "\"effects\":[{\"id\":\"work:"
-    <> note
-    <> "\",\"target\":\"note\",\"body\":\"bg.bg\",\"due\":0,\"slot\":null},{\"id\":\"work:"
-    <> out
-    <> "\",\"target\":\"out\",\"body\":\"n\",\"due\":0,\"slot\":null}]}}"
-  }
-  let assert True =
-    trace(s, "over")
-    == string.drop_end(capped.breach_before, 1)
-    <> ",\"rejected\":{\"version\":1,\"answer\":\"\",\"writes\":[{\"table\":\"levels\",\"group\":\"\",\"key\":\"a\",\"value\":\"11\"}],"
-    <> effects(
-      "c09c22d636724f196924eb5e524909da179b210ada3abcdb4848bffcd705c1af",
-      "79122739b6641b2b459badbb4d0256ff123c9cb00b9bb232dfc319c5c911c840",
-    )
-  let assert True =
-    trace(s, "early")
-    == string.drop_end(capped.broken_before, 1)
-    <> ",\"rejected\":{\"version\":1,\"answer\":\"\",\"writes\":[{\"table\":\"aliases\",\"group\":\"\",\"key\":\"x\",\"value\":\"ghost\"}],"
-    <> effects(
-      "3a7e3c5c8bed402f3071244ebcb273bd3653f73c4a13fb9af4bfede3b168cd09",
-      "39ef22888047fad416207f5a3d56628aa754844ddb00f1667c8a87033ef20847",
-    )
-  // Accepted turns write the format they always did: no rejected key.
-  let assert False = string.contains(trace(s, "ann"), "rejected")
+  let #(s, _) = alias(app, s)
+  let assert Ok(#(s, Accepted(Nil))) =
+    runtime.submit(s, "own", app.own, "ghost")
+  let assert Ok(Reproduced) = runtime.replay(s, "turn")
+  let assert Ok(#(s, Refused("no owner"))) =
+    runtime.submit(s, "turn", app.alias, #("x", "ghost"))
+  let assert Ok(#(s, Accepted(Nil))) =
+    runtime.submit(s, "again", app.alias, #("x", "ghost"))
+  assert runtime.data(s).aliases == dict.from_list([#("x", "ghost")])
   Nil
 }
