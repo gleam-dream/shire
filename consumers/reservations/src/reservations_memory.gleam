@@ -394,6 +394,8 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
   let assert Ok(#(stock, runtime.Recorded("hold", expired))) =
     runtime.deliver(both.stock, deadline)
   let assert runtime.Accepted(contract.Now(contract.Expired)) = held(expired)
+  // What the expiry saved, not only what it answered.
+  let assert contract.Expired = status(stock, inv, "B", "o4")
   let assert Ok([event]) = runtime.ready(stock, 10)
   let assert "hold_events" = runtime.workflow(event)
   let assert Ok(#(book, runtime.Accepted(orders.Failed))) =
@@ -423,6 +425,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
   let assert orders.Released = readback.line(both.book, ord, "o4", "A")
   let assert orders.Lapsed = readback.line(both.book, ord, "o4", "B")
   let assert contract.Released = status(both.stock, inv, "A", "o4")
+  let assert contract.Expired = status(both.stock, inv, "B", "o4")
   let assert #(10, 0, 0) = readback.within_stock(both.stock, inv, "A")
   let assert #(5, 0, 0) = readback.within_stock(both.stock, inv, "B")
   io.println(
