@@ -10,6 +10,7 @@ import folio/runtime
 import folio/storage
 import folio/workflow
 import gleam/erlang/process
+import gleam/list
 import gleam/string
 import installed
 import pog
@@ -87,13 +88,33 @@ pub fn check(pool: process.Name(pog.Message)) -> Nil {
     |> context.workflow(receiver)
     |> context.build
   let assert Ok(db) = installed.store(p, pool)
-  run(db, timing.database(), request, create, users, tags, handles)
-  run(runtime.memory(p), timing.memory(), request, create, users, tags, handles)
+  // All work, due or future: the PostgreSQL backlog, and in memory what
+  // a far later snapshot of the store would find ready.
+  let backlog = fn(s) {
+    let assert Ok(runtime.Backlog(pending: n, ..)) = runtime.backlog(s)
+    n
+  }
+  let snapshot = fn(s) {
+    let assert Ok(tickets) = runtime.ready(timing.at(s, 1_000_000_000), 100)
+    list.length(tickets)
+  }
+  run(db, timing.database(), backlog, request, create, users, tags, handles)
+  run(
+    runtime.memory(p),
+    timing.memory(),
+    snapshot,
+    request,
+    create,
+    users,
+    tags,
+    handles,
+  )
 }
 
 fn run(
   start: runtime.Store(m),
   clock: timing.Clock(m),
+  pending: fn(runtime.Store(m)) -> Int,
   request,
   create,
   users,
@@ -116,9 +137,12 @@ fn run(
   let assert Ok([]) = runtime.inspect(s, data.all(users))
   let assert Ok([]) = runtime.inspect(s, data.all(handles))
   let assert Ok([]) = runtime.inspect(s, data.all(tags))
+  // The violation discarded the follow-up too, not only its due copy.
   let assert Ok([]) = runtime.ready(clock.set(s, 10), 10)
+  let assert 0 = pending(s)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "linked", create, "user")
+  let assert 1 = pending(s)
   let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(handles))
   let assert Ok([#("user", "user")]) = runtime.inspect(s, data.all(tags))
   // The follow-up is armed one tick after the turn.

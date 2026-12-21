@@ -11,6 +11,7 @@ import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/option
+import gleam/string
 import pog
 import timing
 
@@ -88,10 +89,16 @@ fn restore(pool: process.Name(pog.Message)) {
       }
     })
   let assert Ok(db) = runtime.open(p, pool)
+  // The restored copy holds exactly the seeded deadline, at the due time
+  // and with the ID its turn armed: ten milliseconds after that turn.
+  let assert Ok(option.Some(waiting)) = runtime.audit(db, "waiting")
+  let assert Ok(runtime.Backlog(pending: 1, ..)) = runtime.backlog(db)
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, codec.Previous("x"))
   // Seeded ten milliseconds after the seed turn: due by the restore.
   let assert [w] = timing.ready(db, 1, 10)
+  let assert True = runtime.due(w) == waiting.time + 10
+  let assert True = string.contains(waiting.trace, runtime.id(w))
   let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(db, "new", record, codec.Current(#("x", 2)))
@@ -107,6 +114,7 @@ fn restore(pool: process.Name(pog.Message)) {
   let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(values)("x"))
   let assert Ok([]) = runtime.ready(db, 10)
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   io.println(
     "Restored pending v1 deadline under v2, replayed it and retained deduplication after pruning",
   )

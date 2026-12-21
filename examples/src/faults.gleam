@@ -82,7 +82,8 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
           })
         })
       blocked(pool, "holds", 2, 200)
-      let assert Ok([]) = runtime.ready(s, 10)
+      // Neither turn has committed, so no work exists yet, due or future.
+      let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
       replies
     })
   let answers =
@@ -171,19 +172,24 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   let assert 5 = scalar(pool, "SELECT last_value FROM interrupted.tries")
   let assert Ok([]) =
     runtime.inspect(s, data.all(data.within(app.reservations, "r")))
-  let assert Ok([]) = runtime.ready(s, 10)
+  // Neither the notice nor the expiry a minute out survived a failed commit.
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
   let assert Ok(None) = runtime.audit(s, "go")
   sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
   let assert Ok(#(_, runtime.Owed)) =
     runtime.submit(s, "go", app.booking, booking.Hold("r", "b"))
   let assert Ok([work]) = runtime.ready(s, 10)
+  // The notice is due; the expiry is the one future item.
+  let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
   sql(pool, trigger)
   let assert Error(error.Busy) = runtime.deliver(s, work)
   let assert Ok([same]) = runtime.ready(s, 10)
   let assert True = same == work
+  let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
   let assert Ok([]) = runtime.inspect(s, data.all(app.counts))
   sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
   let assert Ok(_) = runtime.deliver(s, work)
+  let assert Ok(runtime.Backlog(pending: 1, due: 0, ..)) = runtime.backlog(s)
   io.println(
     "Ten failed commits rolled back rows, effects, receipts and delivery acknowledgements",
   )
