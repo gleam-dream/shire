@@ -945,6 +945,16 @@ keep. Document that new variants may be added only in a major version.
   meaning: a non-transient `Storage` or `Internal` fault is still
   `storage <text>`, and `MissingRow` is still `guard`.
 
+**Fix round (review R5).** A receiver no longer returns `Fault`: giving it
+the engine's whole vocabulary let a receiver's `Obsolete` or
+`SchemaChanged` drive the source worker. `runtime.connect` now takes
+`fn(id, command, now) -> Result(Nil, error.Declined)`, where `Declined` is
+`RetryLater(reason)` or `Rejected(reason)`, and `Fault` gains one variant,
+`Unacknowledged(Declined)`, which only a receiver's answer produces and
+which `deliver` returns for an outlet item the receiver did not
+acknowledge. The worker maps every `Fault` variant explicitly. 1.0 has not
+been released, so the freeze applies from the release.
+
 ### Decision 9. How are constraint outcomes named?
 
 A broken reference is `ReferenceViolation(table)`, an invariant breach is

@@ -181,7 +181,7 @@ same access, and `prune_traces` removes it with the trace (see
 | Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | The engine retries the attempt, up to five attempts, then returns `Busy`. The retry signal never reaches a caller. |
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
-| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
+| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A receiver that did not acknowledge: `Unacknowledged(declined)`, carrying its own answer. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
 | Replay | The trace was pruned: `TraceExpired`. Kept refused proposal does not decode: `Corrupt("journal")`. A refused turn's record without a kept proposal: `Ok(InsufficientEvidence)`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
@@ -472,6 +472,8 @@ lost race is `Obsolete` and skipped. Faults are handled by kind:
 | Fault | Worker behaviour |
 | --- | --- |
 | `Busy`, `Uncertain`, or `Storage` of class 08, 53, 57P, 40 or `55P03` | Postponed by a quarter of its lateness, between 100 ms and 10 s; not counted. |
+| `Unacknowledged(RetryLater(_))`: the receiver asked to be called later | Postponed the same way; not counted. |
+| `Unacknowledged(Rejected(reason))`: the receiver rejected the item | Counted with reason `rejected <reason>`, at most 200 characters of it. |
 | Any other `Storage(sqlstate)`, such as a missing privilege or a statement timeout, or `Internal(reason)` | Counted with reason `storage <sqlstate>` or `storage <reason>`. |
 | `Obsolete` | Skipped. |
 | `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
@@ -482,14 +484,23 @@ A paused item is quarantined. It stays in `folio_pending` until
 
 An outlet declares a typed destination outside the context
 (`workflow.outlet`, which registers it and the turn that forwards to it).
-`runtime.connect(store, outlet, sink)` binds a receiver on a PostgreSQL
+`runtime.connect(store, outlet, receiver)` binds a receiver on a PostgreSQL
 handle; `runtime.start` and `runtime.supervised` refuse to start until every
 outlet is connected. Delivering an outlet item:
 
 1. checks, in its own transaction, that the item is still pending and due;
-2. calls `sink(id, command, now)` outside any transaction, with the stable
-   ID `folio:<schema>:<work item ID>` and the database time of step 1;
-3. on `Ok`, runs the local turn that consumes the item and records it.
+2. calls `receiver(id, command, now)` outside any transaction, with the
+   stable ID `folio:<schema>:<work item ID>` and the database time of
+   step 1;
+3. on `Ok(Nil)`, runs the local turn that consumes the item and records it.
+
+A receiver answers with its own closed type, `Result(Nil, error.Declined)`,
+never with a `Fault`: `RetryLater(reason)` or `Rejected(reason)`. A delivery
+returns either as `Unacknowledged(declined)`, which only a receiver's answer
+produces, so nothing a receiver says, including a fault it got from another
+context, is read as the source context's own `Obsolete` or
+`SchemaChanged`. A receiver that forwards to another context maps that
+context's fault to one of the two itself.
 
 A failure or crash between 2 and 3 calls the receiver again with the same
 ID, and two workers can call it at the same time, because step 1 is not a

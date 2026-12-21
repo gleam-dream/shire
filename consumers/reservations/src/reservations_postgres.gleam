@@ -78,19 +78,30 @@ fn now(w: World) -> Int {
 
 // --- receivers ---------------------------------------------------------
 
+/// What a destination's fault means for the sender. A destination that is
+/// busy, unsure or being deployed is retried later; anything else is
+/// rejected and counted towards quarantine.
+fn declined(fault: Fault) -> error.Declined {
+  case fault {
+    error.Busy | error.Uncertain | error.SchemaChanged | error.Storage(_) ->
+      error.RetryLater(string.inspect(fault))
+    _ -> error.Rejected(string.inspect(fault))
+  }
+}
+
 /// The acknowledgement is lost once, after the receiver committed.
 fn lose_once(
   when: Bool,
   key: String,
-  next: fn() -> Result(Nil, Fault),
-) -> Result(Nil, Fault) {
+  next: fn() -> Result(Nil, error.Declined),
+) -> Result(Nil, error.Declined) {
   case when {
     False -> next()
     True ->
       case bump("lose:" <> key) {
         1 -> {
           note("lost-acks")
-          Error(error.Uncertain)
+          Error(error.RetryLater("acknowledgement lost"))
         }
         2 -> {
           note("recovered")
@@ -101,7 +112,7 @@ fn lose_once(
   }
 }
 
-/// Some receivers are not ready yet; they answer Busy and are retried.
+/// Some receivers are not ready yet; they ask to be called later.
 fn ready(w: World, command: HoldCommand, now: Int) -> Bool {
   case command {
     // Hold the second confirmation of o4 until its hold has expired.
@@ -125,16 +136,14 @@ fn command_sink(
   id: String,
   command: HoldCommand,
   now: Int,
-) -> Result(Nil, Fault) {
+) -> Result(Nil, error.Declined) {
   case ready(w, command, now) {
-    False -> Error(error.Busy)
+    False -> Error(error.RetryLater("not ready"))
     True -> {
-      use #(_, outcome) <- result.try(runtime.submit(
-        w.stock,
-        id,
-        w.inv.hold,
-        command,
-      ))
+      use #(_, outcome) <- result.try(
+        runtime.submit(w.stock, id, w.inv.hold, command)
+        |> result.map_error(declined),
+      )
       // A redelivery must see exactly the outcome first recorded.
       let seen = string.inspect(outcome)
       case remember(id, seen) == seen {
@@ -146,13 +155,18 @@ fn command_sink(
         _ -> False
       }
       use <- lose_once(command.hold == "o3" && is_place, "inventory:" <> id)
-      use reply <- result.try(bridge.reply(command, outcome))
-      use #(_, answered) <- result.try(runtime.submit(
-        w.book,
-        bridge.reply_id(id),
-        w.ord.order,
-        orders.Reply(command.hold, command.sku, reply),
-      ))
+      use reply <- result.try(
+        bridge.reply(command, outcome) |> result.map_error(declined),
+      )
+      use #(_, answered) <- result.try(
+        runtime.submit(
+          w.book,
+          bridge.reply_id(id),
+          w.ord.order,
+          orders.Reply(command.hold, command.sku, reply),
+        )
+        |> result.map_error(declined),
+      )
       case answered {
         runtime.Refused(orders.Stale(sku)) ->
           note("stale:" <> command.hold <> ":" <> sku)
@@ -164,8 +178,14 @@ fn command_sink(
   }
 }
 
-fn event_sink(w: World, id: String, event: HoldEvent) -> Result(Nil, Fault) {
-  use #(_, outcome) <- result.try(bridge.event(w.book, w.ord, id, event))
+fn event_sink(
+  w: World,
+  id: String,
+  event: HoldEvent,
+) -> Result(Nil, error.Declined) {
+  use #(_, outcome) <- result.try(
+    bridge.event(w.book, w.ord, id, event) |> result.map_error(declined),
+  )
   let seen = string.inspect(outcome)
   case remember(id, seen) == seen {
     True -> Nil
@@ -178,6 +198,8 @@ fn event_sink(w: World, id: String, event: HoldEvent) -> Result(Nil, Fault) {
 
 fn observe(event: runtime.Event) -> Nil {
   case event {
+    runtime.Delayed(_, workflow, error.Unacknowledged(error.RetryLater(why))) ->
+      note("retry:" <> workflow <> ":" <> why)
     runtime.Delayed(_, workflow, fault) ->
       note("delayed:" <> workflow <> ":" <> string.inspect(fault))
     runtime.Unavailable(fault) -> note("unavailable:" <> string.inspect(fault))
@@ -711,7 +733,7 @@ pub fn main() -> Nil {
     "postgres: "
     <> int.to_string(count("lost-acks"))
     <> " lost acknowledgements, all redelivered with the recorded outcome; "
-    <> int.to_string(count("delayed:hold_commands:Busy"))
+    <> int.to_string(count("retry:hold_commands:not ready"))
     <> " deliveries deferred while a receiver was not ready",
   )
   hot(w)

@@ -1076,7 +1076,7 @@ fn route(outlet: Outlet(c)) -> Member {
 pub fn connect(
   store: Store(Postgres),
   outlet: Outlet(c),
-  sink: fn(String, c, Int) -> Result(Nil, Fault),
+  receiver: fn(String, c, Int) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
   let ep = outlet.ep
   use member <- result.try(resolve(store.program, ep.id.name))
@@ -1085,7 +1085,10 @@ pub fn connect(
     True -> {
       let forward = fn(id, body, time) {
         use command <- result.try(decode(ep.command, body))
-        sink(id, command, time)
+        // The receiver's answer stays its own: the worker never reads it
+        // as a fault of this context.
+        receiver(id, command, time)
+        |> result.map_error(error.Unacknowledged)
       }
       Ok(Store(..store, sinks: dict.insert(store.sinks, ep.id.name, forward)))
     }

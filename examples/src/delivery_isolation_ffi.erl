@@ -1,6 +1,6 @@
-%% Call counters and a schema switch for delivery_isolation only.
+%% Call counters and a supervisor stop for delivery_isolation only.
 -module(delivery_isolation_ffi).
--export([setup/0, bump/1, count/1]).
+-export([setup/0, bump/1, count/1, stop/1]).
 
 setup() ->
     case ets:info(delivery_isolation) of
@@ -15,3 +15,6 @@ count(Key) ->
         [{_, N}] -> N;
         [] -> 0
     end.
+
+%% Stop a supervisor and wait for its workers to finish their page.
+stop(Pid) -> gen_server:stop(Pid, normal, 15000), nil.

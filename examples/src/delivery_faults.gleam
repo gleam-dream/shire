@@ -1,7 +1,8 @@
 //// How the delivery worker treats an outlet receiver that keeps failing.
-//// A transient fault (Busy, a lost connection) postpones the item with a
-//// growing delay and never quarantines it; a fault that repeats by nature
-//// (a missing privilege) is counted and quarantined after three attempts.
+//// A receiver that asks to be called later (busy, a lost connection)
+//// postpones the item with a growing delay and never quarantines it; a
+//// rejection (a missing privilege) is counted and quarantined after three
+//// attempts.
 
 import check
 import folio/codec
@@ -24,15 +25,15 @@ fn bump(key: String) -> Int
 @external(erlang, "delivery_faults_ffi", "count")
 fn count(key: String) -> Int
 
-fn receive(kind: String) -> Result(Nil, error.Fault) {
+fn receive(kind: String) -> Result(Nil, error.Declined) {
   let calls = bump(kind)
   case kind {
-    "busy" -> Error(error.Busy)
-    "connection" -> Error(error.Storage("08006"))
-    "privilege" -> Error(error.Storage("42501"))
+    "busy" -> Error(error.RetryLater("busy"))
+    "connection" -> Error(error.RetryLater("connection lost"))
+    "privilege" -> Error(error.Rejected("permission denied"))
     _ ->
       case calls <= 2 {
-        True -> Error(error.Busy)
+        True -> Error(error.RetryLater("busy"))
         False -> Ok(Nil)
       }
   }
@@ -85,8 +86,9 @@ pub fn main() {
   let assert True = connection >= 3 && connection <= 20
   let assert 3 = count("privilege")
   let assert 3 = count("flaky")
-  let assert Ok([runtime.Quarantined(failures: 3, reason: "storage 42501", ..)]) =
-    runtime.quarantined(store, 10)
+  let assert Ok([
+    runtime.Quarantined(failures: 3, reason: "rejected permission denied", ..),
+  ]) = runtime.quarantined(store, 10)
   let assert Ok(runtime.Backlog(pending: 3, paused: 1, ..)) =
     runtime.backlog(store)
   io.println(

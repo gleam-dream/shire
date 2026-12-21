@@ -77,7 +77,7 @@ fn gated(entered: process.Subject(Entered)) {
     process.send(entered, #(id, gate))
     case process.receive(gate, 20_000) {
       Ok(Nil) -> Ok(Nil)
-      Error(_) -> Error(error.Uncertain)
+      Error(_) -> Error(error.RetryLater("gate closed"))
     }
   }
 }

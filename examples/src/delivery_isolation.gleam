@@ -2,13 +2,16 @@
 ////
 //// A command whose decoder raises, or whose key function raises, gets a
 //// lane of its own and is quarantined by the counted-failure path while the
-//// rest of its page and the pages after it are delivered.
+//// rest of its page and the pages after it are delivered. An outlet
+//// receiver answers for itself: asking to retry, rejecting, or failing on
+//// its own destination's schema change never drives the source worker.
 
 import adversity_support as s
 import check
 import folio/codec
 import folio/context
 import folio/data
+import folio/error
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -17,6 +20,8 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{Some}
+import gleam/otp/static_supervisor as supervisor
+import gleam/string
 import pog
 
 // More than one page of 16, so healthy work sits inside and beyond the
@@ -169,8 +174,244 @@ fn wait(probe: fn() -> Bool, deadline: Int) -> Bool {
   }
 }
 
+@external(erlang, "delivery_isolation_ffi", "setup")
+fn setup() -> Nil
+
+@external(erlang, "delivery_isolation_ffi", "bump")
+fn bump(key: String) -> Int
+
+@external(erlang, "delivery_isolation_ffi", "count")
+fn count(key: String) -> Int
+
+@external(erlang, "delivery_isolation_ffi", "stop")
+fn stop(pid: process.Pid) -> Nil
+
+/// A destination context: each delivered item is one submission, by the
+/// outlet's stable ID, so its receipts show what the receiver accepted.
+fn destination(pool, name: String) {
+  let ctx = context.rooted(name, codec.text)
+  let #(ctx, seen) = storage.table(ctx, "seen", codec.text, codec.boolean)
+  let #(ctx, take) =
+    workflow.at(
+      ctx,
+      "take",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        take,
+        storage.value(seen, fn(k) { k }, False),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, True) },
+        evolve: fn(_, seen) { seen },
+        react: fn(_, _, _) { [] },
+      ),
+    )
+    |> context.build
+  let assert Ok(Nil) = runtime.migrate(definition, pool)
+  let assert Ok(db) = runtime.open(definition, pool)
+  #(db, take)
+}
+
+/// A source whose outlet carries a failing item, due first, and more than
+/// a page of healthy items behind it, all in the outlet's one lane.
+fn source(pool, admin: pog.Connection, schema: String) {
+  let ctx = context.rooted(schema, codec.text)
+  let #(ctx, out) = workflow.outlet(ctx, "out", codec.text)
+  let #(ctx, kick) =
+    workflow.at(
+      ctx,
+      "kick",
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, kicked) = storage.table(ctx, "kicked", codec.text, codec.boolean)
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        kick,
+        storage.value(kicked, fn(k) { k }, False),
+        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+        evolve: fn(_, _) { True },
+        react: fn(_, k, _) { [workflow.publish(out, k)] },
+      ),
+    )
+    |> context.build
+  let assert Ok(Nil) = runtime.migrate(definition, pool)
+  let assert Ok(db) = runtime.open(definition, pool)
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
+    runtime.submit(db, "fail", kick, "fail")
+  s.sql(
+    admin,
+    "UPDATE " <> schema <> ".folio_pending SET due=due-1000 WHERE machine='out'",
+  )
+  list.each(keys("h"), fn(k) {
+    let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(db, k, kick, k)
+  })
+  #(db, out)
+}
+
+/// Run one worker with an observer for `ms`, then stop it. Returns how
+/// many `Unavailable` events the source poller raised.
+fn serve(db: runtime.Store(runtime.Postgres), ms: Int) -> Int {
+  let events = process.new_subject()
+  let assert Ok(tree) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(
+      runtime.supervised(db, 10, fn(event) {
+        case event {
+          runtime.Unavailable(_) -> process.send(events, Nil)
+          _ -> Nil
+        }
+      }),
+    )
+    |> supervisor.start
+  process.sleep(ms)
+  process.unlink(tree.pid)
+  stop(tree.pid)
+  drain(events, 0)
+}
+
+fn drain(events: process.Subject(a), n: Int) -> Int {
+  case process.receive(events, 0) {
+    Ok(_) -> drain(events, n + 1)
+    Error(_) -> n
+  }
+}
+
+fn healthy_calls(case_: String) -> List(Int) {
+  list.map(keys("h"), fn(k) { count(case_ <> ":" <> k) })
+}
+
+/// R5: a receiver answers for itself. Asking to be called later, rejecting,
+/// or failing because its own destination's schema changed never drives
+/// the source poller, and the healthy items behind it keep flowing.
+fn receiver_failures(pool, admin: pog.Connection) -> Nil {
+  setup()
+  // The failing item's receiver keeps asking to be called later.
+  let #(db, out) = source(pool, admin, "iso_retry")
+  let assert Ok(db) =
+    runtime.connect(db, out, fn(_, k, _) {
+      let _ = bump("retry:" <> k)
+      case k {
+        "fail" -> Error(error.RetryLater("not now"))
+        _ -> Ok(Nil)
+      }
+    })
+  let unavailable = serve(db, 1500)
+  let retried = count("retry:fail")
+  s.check(
+    list.all(healthy_calls("retry"), fn(n) { n == 1 }),
+    "every healthy item behind a receiver asking to retry was delivered once",
+  )
+  s.check(unavailable == 0, "the source poller stayed available")
+  // At a 10 ms poll an item retried without delay is called ~150 times.
+  s.check(
+    retried >= 3 && retried <= 20,
+    "a receiver asking to retry was called again with a growing delay: "
+      <> int.to_string(retried)
+      <> " calls in 1.5 s",
+  )
+  let assert Ok(runtime.Backlog(pending: 1, paused: 0, ..)) =
+    runtime.backlog(db)
+
+  // The failing item's receiver rejects it.
+  let #(db, out) = source(pool, admin, "iso_reject")
+  let assert Ok(db) =
+    runtime.connect(db, out, fn(_, k, _) {
+      let _ = bump("reject:" <> k)
+      case k {
+        "fail" -> Error(error.Rejected("no such account"))
+        _ -> Ok(Nil)
+      }
+    })
+  let unavailable = serve(db, 1500)
+  s.check(
+    list.all(healthy_calls("reject"), fn(n) { n == 1 }),
+    "every healthy item behind a rejecting receiver was delivered once",
+  )
+  s.check(unavailable == 0, "the source poller stayed available")
+  s.check(count("reject:fail") == 3, "a rejection was counted three times")
+  let assert Ok([
+    runtime.Quarantined(failures: 3, reason: "rejected no such account", ..),
+  ]) = runtime.quarantined(db, 10)
+
+  // A real destination schema mismatch: the failing item's destination
+  // schema is gone from under its open handle. The receiver maps the
+  // destination's fault to its own answer.
+  let #(dest_ok, take) = destination(pool, "iso_dest_ok")
+  let #(dest_gone, take_gone) = destination(pool, "iso_dest_gone")
+  s.sql(admin, "ALTER SCHEMA iso_dest_gone RENAME TO iso_dest_moved")
+  let ids = process.new_subject()
+  let faults = process.new_subject()
+  let #(db, out) = source(pool, admin, "iso_destination")
+  let assert Ok(db) =
+    runtime.connect(db, out, fn(id, k, _) {
+      let _ = bump("destination:" <> k)
+      let #(target, address) = case k {
+        "fail" -> {
+          process.send(ids, id)
+          #(dest_gone, take_gone)
+        }
+        _ -> #(dest_ok, take)
+      }
+      case runtime.submit(target, id, address, k) {
+        Ok(_) -> Ok(Nil)
+        Error(fault) -> {
+          process.send(faults, fault)
+          case fault {
+            error.SchemaChanged | error.Busy | error.Uncertain ->
+              Error(error.RetryLater("destination unavailable"))
+            _ -> Error(error.Rejected("destination refused"))
+          }
+        }
+      }
+    })
+  let unavailable = serve(db, 1500)
+  s.check(
+    list.all(healthy_calls("destination"), fn(n) { n == 1 }),
+    "healthy items were delivered beside a destination schema mismatch: "
+      <> string.inspect(healthy_calls("destination")),
+  )
+  s.check(unavailable == 0, "the source poller stayed available")
+  s.check(
+    list.unique(collect(faults, [])) == [error.SchemaChanged],
+    "the destination answered SchemaChanged",
+  )
+  // Once the destination is back, the same stable ID delivers the item.
+  s.sql(admin, "ALTER SCHEMA iso_dest_moved RENAME TO iso_dest_gone")
+  let _ = serve(db, 1000)
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
+  let calls = collect(ids, [])
+  s.check(list.length(calls) >= 2, "the receiver was called again")
+  let assert [id] = list.unique(calls)
+  let assert Ok(Some(_)) = runtime.audit(dest_gone, id)
+  io.println(
+    "Receivers: a receiver asking to retry was called "
+    <> int.to_string(retried)
+    <> " times in 1.5 s, a rejection was quarantined after 3, and a destination schema mismatch was retried under one stable ID and delivered once the destination returned; the source stayed available and "
+    <> int.to_string(healthy)
+    <> " healthy items behind each failing item were delivered once",
+  )
+}
+
+fn collect(subject: process.Subject(a), acc: List(a)) -> List(a) {
+  case process.receive(subject, 0) {
+    Ok(item) -> collect(subject, [item, ..acc])
+    Error(_) -> list.reverse(acc)
+  }
+}
+
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
   raising_callbacks(pool, admin)
+  receiver_failures(pool, admin)
 }

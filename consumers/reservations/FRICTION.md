@@ -186,6 +186,14 @@ or refused `Invalid("time")`.
 
 ### R4. Repetitive/costly: a receiver that is not ready is retried at poll rate
 
+**Status: fixed.** A receiver now answers with its own closed type,
+`Result(Nil, error.Declined)`, never a `Fault`: `RetryLater(reason)` is
+postponed by a growing delay (a quarter of its lateness, 100 ms to 10 s)
+and never quarantined; `Rejected(reason)` is counted and quarantined on the
+third. The receivers here map inventory's and orders' faults to one of the
+two themselves, and the run prints `retry:hold_commands:not ready` where it
+printed `delayed:hold_commands:Busy`. The receiver cannot choose the delay.
+
 A receiver signals "retry later" by returning `Error(error.Busy)` (or
 `Uncertain`), learned from `runtime.attempt`'s source, not from `connect`'s
 documentation. The poller retries such items every poll with no backoff and

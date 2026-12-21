@@ -545,6 +545,53 @@ fn lane_key(store: Store(Postgres), ticket: Ticket) -> String {
   }
 }
 
+// What the worker does with a failed delivery. Every fault is named, so a
+// new kind of fault needs a decision here.
+type Handling {
+  // Another worker consumed the item first.
+  Skip
+  // The store cannot serve this definition: report and back off the worker.
+  Halt
+  // A later attempt can clear it: postpone without counting.
+  Postpone
+  // Count towards quarantine, with this reason.
+  Count(reason: String)
+}
+
+fn handling(fault: Fault) -> Handling {
+  case fault {
+    error.Obsolete -> Skip
+    error.SchemaChanged -> Halt
+    // A conflict is retried inside the attempt and surfaces as Busy;
+    // treat one that escapes the same way.
+    error.Busy | error.Uncertain | error.Internal("conflict") -> Postpone
+    error.Storage(code) ->
+      case transient(code) {
+        True -> Postpone
+        False -> Count("storage " <> code)
+      }
+    error.Internal(reason) -> Count("storage " <> reason)
+    // The receiver's own answer, never one of this context's faults.
+    error.Unacknowledged(error.RetryLater(_)) -> Postpone
+    error.Unacknowledged(error.Rejected(reason)) ->
+      Count("rejected " <> string.slice(reason, 0, 200))
+    error.Corrupt(_) -> Count("corrupt")
+    error.CallbackFailed -> Count("callback")
+    error.MissingRow(_) -> Count("guard")
+    error.Mismatch(_) -> Count("contract")
+    error.Unbound(_)
+    | error.TraceExpired
+    | error.Constraint(_)
+    | error.Invalid(_)
+    | error.ReadLimit(..)
+    | error.StaleWrite(_)
+    | error.DuplicateWrite(_)
+    | error.DuplicateSlot(_)
+    | error.ReusedId
+    | error.TooEarly -> Count("invalid")
+  }
+}
+
 fn attempt(
   store: Store(Postgres),
   ticket: Ticket,
@@ -560,36 +607,23 @@ fn attempt(
       safe_observe(observe, Processed(id, workflow, late, delivered.outcome))
       Ok(0)
     }
-    Error(error.Obsolete) -> Ok(0)
-    Error(fault) -> {
-      safe_observe(observe, Delayed(id, workflow, fault))
-      case fault {
-        error.SchemaChanged -> Error(fault)
-        // A conflict is retried inside the attempt and surfaces as Busy;
-        // treat one that escapes the same way.
-        error.Busy | error.Uncertain | error.Internal("conflict") ->
+    Error(fault) ->
+      case handling(fault) {
+        Skip -> Ok(0)
+        Halt -> {
+          safe_observe(observe, Delayed(id, workflow, fault))
+          Error(fault)
+        }
+        Postpone -> {
+          safe_observe(observe, Delayed(id, workflow, fault))
           postpone(store, ticket, t, idle)
-        error.Storage(code) ->
-          case transient(code) {
-            True -> postpone(store, ticket, t, idle)
-            False ->
-              result.replace(failed(store, ticket, t, "storage " <> code), 0)
-          }
-        error.Internal(reason) ->
-          result.replace(failed(store, ticket, t, "storage " <> reason), 0)
-        _ -> {
-          let kind = case fault {
-            error.Corrupt(_) -> "corrupt"
-            error.CallbackFailed -> "callback"
-            error.MissingRow(_) -> "guard"
-            error.Mismatch(_) -> "contract"
-            _ -> "invalid"
-          }
-          // Back off, then pause the item, so later work keeps flowing.
-          result.replace(failed(store, ticket, t, kind), 0)
+        }
+        // Back off, then pause the item, so later work keeps flowing.
+        Count(reason) -> {
+          safe_observe(observe, Delayed(id, workflow, fault))
+          result.replace(failed(store, ticket, t, reason), 0)
         }
       }
-    }
   }
 }
 
@@ -698,17 +732,20 @@ pub fn stop(runner: Runner) -> Result(Nil, Fault) {
   stop_supervisor(runner.supervisor)
 }
 
-/// The callback runs outside the database transaction. It must deduplicate
-/// by the supplied stable ID. Return Ok only after durable acknowledgement.
-/// A crash between acknowledgement and local commit can cause another call.
-/// Return Busy or Uncertain to be called again later, with a growing delay
-/// and without counting towards quarantine; any other fault is counted.
+/// The receiver runs outside the database transaction. It must deduplicate
+/// by the supplied stable ID, which is the same on every call for an item.
+/// Return `Ok(Nil)` only after durable acknowledgement. A crash between
+/// acknowledgement and local commit can cause another call. Answer
+/// `RetryLater(reason)` to be called again later, with a growing delay and
+/// without counting towards quarantine, or `Rejected(reason)` to count the
+/// failure; an exception counts too. A receiver that forwards to another
+/// context maps that context's fault to one of these itself.
 pub fn connect(
   store: Store(Postgres),
   outlet: workflow.Outlet(c),
-  sink: fn(String, c, Int) -> Result(Nil, Fault),
+  receiver: fn(String, c, Int) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
-  engine.connect(store, outlet, sink)
+  engine.connect(store, outlet, receiver)
 }
 
 /// Administrative operation. Remove full read/write traces in a bounded

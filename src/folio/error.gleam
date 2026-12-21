@@ -34,4 +34,20 @@ pub type Fault {
   Obsolete
   TooEarly
   SchemaChanged
+  /// An outlet's receiver did not acknowledge the delivery. Only a
+  /// delivery returns it, carrying the receiver's own answer.
+  Unacknowledged(declined: Declined)
+}
+
+/// What an outlet's receiver answers when it did not durably accept a
+/// command. A receiver returns `Ok(Nil)` once it did, or one of these; it
+/// never returns a `Fault`, so nothing it answers can be read as the
+/// source context's own failure.
+pub type Declined {
+  /// Not accepted now: call again later with the same ID. The worker
+  /// postpones the item with a growing delay and never quarantines it.
+  RetryLater(reason: String)
+  /// Not accepted: counted like any failed delivery. The third rejection
+  /// quarantines the item with reason `rejected <reason>`.
+  Rejected(reason: String)
 }

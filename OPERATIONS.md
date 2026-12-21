@@ -212,13 +212,16 @@ incident.
 ## Quarantine and repair
 
 The worker counts a delivery failure that retrying cannot fix: corrupt data,
-an exception in a receiver or rule, a missing protected row (`MissingRow`,
-reason `guard`), a contract mismatch, invalid input, or a `Storage` or
-`Internal` fault that is not transient (reason `storage <text>`). After the first and second counted failures the
-item waits 100 ms and then 200 ms; the third pauses it. The reason is one of
-`corrupt`, `callback`, `guard`, `contract` or `invalid`. Transient faults
-(`Busy`, `Uncertain`, and `Storage` of a connection, resource, shutdown or
-serialization class) are retried without counting.
+an exception in a receiver, a decoder, a key function or a rule, a missing
+protected row (`MissingRow`, reason `guard`), a contract mismatch, invalid
+input, a receiver's rejection (reason `rejected <its reason>`), or a
+`Storage` or `Internal` fault that is not transient (reason
+`storage <text>`). After the first and second counted failures the item
+waits 100 ms and then 200 ms; the third pauses it. Otherwise the reason is
+one of `corrupt`, `callback`, `guard`, `contract` or `invalid`. Transient
+faults (`Busy`, `Uncertain`, and `Storage` of a connection, resource,
+shutdown or serialization class) and a receiver's `RetryLater` are retried
+without counting.
 
 1. List items with `runtime.quarantined(store, 100)`.
 2. Find the cause. The listing has no payload. The command is in
@@ -241,10 +244,10 @@ workflow for corrections that are part of the domain.
 
 An outlet is how a context reaches another system. The effect
 `workflow.publish(outlet, command)` commits with its turn.
-`runtime.connect(store, outlet, sink)` binds the receiver, and must be
+`runtime.connect(store, outlet, receiver)` binds the receiver, and must be
 called before the worker starts.
 
-The worker calls `sink(id, command, now)` outside any transaction, then
+The worker calls `receiver(id, command, now)` outside any transaction, then
 records the delivery. `now` is the database time at which the worker found
 the item still pending and due. `id` is `folio:<schema>:<work item ID>`. It is stable
 across retries and workers, and, because work item IDs derive from the
@@ -252,12 +255,18 @@ parent message ID, across a re-execution of the same message. The receiver:
 
 - must deduplicate by `id`, durably and atomically with its own effect;
 - must return `Ok(Nil)` only after it has durably accepted the command;
-- may return `Error(Busy)`, `Error(Uncertain)`, or a `Storage` error of
-  class 08 (connection), 53 (resources), 57P (shutdown), 40 or `55P03`, to
-  be retried later without counting. The item is postponed by a quarter of
-  how late it already is, between 100 ms and 10 s, so a receiver that stays
-  unavailable is called less and less often. Any other `Error`, including
-  any other `Storage` code, or an exception, counts toward quarantine.
+- otherwise answers with its own type, `error.Declined`, never a `Fault`:
+  `Error(RetryLater(reason))` to be called again later without counting,
+  or `Error(Rejected(reason))` to count toward quarantine, which the third
+  rejection reaches with reason `rejected <reason>`. A retried item is
+  postponed by a quarter of how late it already is, between 100 ms and
+  10 s, so a receiver that stays unavailable is called less and less
+  often. An exception counts toward quarantine as `callback`;
+- maps a fault it gets from another system itself. A destination that is
+  busy, unsure or being deployed (`SchemaChanged`) is usually
+  `RetryLater`; a destination that refuses the command for good is
+  `Rejected`. Nothing a receiver answers stops or slows the source worker,
+  and the items behind a failing one keep flowing.
 
 Expect the receiver to be called again after a crash between its
 acknowledgement and Folio's commit, and to be called concurrently by two
