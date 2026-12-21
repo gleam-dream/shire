@@ -12,26 +12,32 @@
 ////   cannot convert, such as `einval`) is retried, not raised. The raise is
 ////   injected by `boundary_faults_ffi`, which wraps `pog_ffi` in this VM.
 //// - The driver raising once COMMIT is sent is `Uncertain`, not raised.
+//// - Before COMMIT the failing statement is once the application's, in the
+////   port that `step` saves with, and once Folio's: the receipt that `bare`
+////   goes on to, because its port runs no statement.
 //// - Inside an automatic delivery the raise is retried and not counted.
 //// - Every connection dying while COMMIT is outstanding is `Uncertain`, and
 ////   redelivery under the same ID settles it once.
 
 import adversity_support as s
+import boundary_faults/sql
 import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port
+import folio/port.{type Port, type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import installed
 import pog
+import stateless
 
 @external(erlang, "delivery_isolation_ffi", "setup")
 fn setup() -> Nil
@@ -67,22 +73,49 @@ type Returned {
   Shutdown
 }
 
-type App(mode) {
+type App {
   App(
-    db: runtime.Store(port.Postgres),
+    db: runtime.Store(Postgres),
     step: workflow.Address(String, Nil, Nil),
+    bare: workflow.Address(String, Nil, Nil),
     kick: workflow.Address(String, Nil, Nil),
   )
 }
 
-/// `step(key)` runs `hook(key)` in its decision, inside the turn's
-/// transaction. `kick(key)` sends `step(key)` for the delivery worker.
-fn app(pool, schema: String, hook: fn(String) -> Nil) -> App(mode) {
-  let ctx = context.rooted(schema, codec.text)
+/// The state is how many steps the key has made.
+fn progress() -> Port(Postgres, String, Int, Nil, Nil) {
+  port.postgres(
+    load: fn(db, key) {
+      use row <- result.map(port.optional(sql.steps(db, key)))
+      case row {
+        Some(row) -> #(row.steps, Nil)
+        None -> #(0, Nil)
+      }
+    },
+    save: fn(db, s) {
+      use steps <- result.try(port.bigint(s.after))
+      port.wrote(sql.put_steps(db, s.command, steps), rows: 1)
+    },
+  )
+}
+
+/// `step(key)` and `bare(key)` run `hook(key)` in their decision, inside the
+/// turn's transaction. `kick(key)` sends `step(key)` for the delivery worker.
+fn app(pool, hook: fn(String) -> Nil) -> App {
+  let ctx = context.rooted("boundary", codec.text) |> context.revision(1)
   let #(ctx, step) =
     workflow.at(
       ctx,
       "step",
+      key: fn(k: String) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, bare) =
+    workflow.at(
+      ctx,
+      "bare",
       key: fn(k: String) { k },
       command: codec.text,
       answer: codec.unit,
@@ -97,35 +130,43 @@ fn app(pool, schema: String, hook: fn(String) -> Nil) -> App(mode) {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, stepped) = storage.table(ctx, "stepped", codec.text, codec.boolean)
-  let #(ctx, kicked) = storage.table(ctx, "kicked", codec.text, codec.boolean)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
       workflow.define(
         step,
-        storage.value(stepped, fn(k: String) { k }, False),
+        progress(),
         decide: fn(_, _, k, _) {
           hook(k)
-          workflow.Accept(Nil, k)
+          workflow.Accept(Nil, Nil)
         },
-        evolve: fn(_, _) { True },
+        evolve: fn(steps, _) { steps + 1 },
+        react: fn(_, _, _) { [] },
+      ),
+    )
+    |> context.workflow(
+      workflow.define(
+        bare,
+        stateless.postgres(),
+        decide: fn(_, _, k, _) {
+          hook(k)
+          workflow.Accept(Nil, Nil)
+        },
+        evolve: fn(_, _) { Nil },
         react: fn(_, _, _) { [] },
       ),
     )
     |> context.workflow(
       workflow.define(
         kick,
-        storage.value(kicked, fn(k: String) { k }, False),
+        stateless.postgres(),
         decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-        evolve: fn(_, _) { True },
+        evolve: fn(_, _) { Nil },
         react: fn(_, k: String, _) { [workflow.send(step, k)] },
       ),
     )
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
-  App(db, step, kick)
+  App(runtime.checked(installed.open(definition, pool)), step, bare, kick)
 }
 
 fn once(key: String, act: fn() -> Nil) -> Nil {
@@ -135,23 +176,35 @@ fn once(key: String, act: fn() -> Nil) -> Nil {
   }
 }
 
-fn steps(admin: pog.Connection, schema: String) -> Int {
+/// How many steps committed, or -1 if the receipts and the port's own table
+/// disagree.
+fn steps(admin: pog.Connection) -> Int {
   s.scalar_eventually(
     admin,
-    "SELECT count(*) FROM " <> schema <> ".folio_journal WHERE machine='step'",
+    "SELECT CASE WHEN receipts = progress THEN receipts ELSE -1 END FROM
+      (SELECT count(*) AS receipts FROM boundary.folio_journal WHERE machine='step') a,
+      (SELECT coalesce(sum(steps), 0)::bigint AS progress FROM boundary.progress) b",
     20_000,
   )
 }
 
+fn bares(admin: pog.Connection) -> Int {
+  s.scalar(
+    admin,
+    "SELECT count(*) FROM boundary.folio_journal WHERE machine='bare'",
+  )
+}
+
 fn first_try(
-  app: App(mode),
+  app: App,
+  address: workflow.Address(String, Nil, Nil),
   id: String,
 ) -> Result(Result(runtime.Outcome(Nil, Nil), error.Fault), String) {
-  outcome(fn() { runtime.submit(app.db, id, app.step, id) })
+  outcome(fn() { runtime.submit(app.db, id, address, id) })
   |> result.map(result.map(_, fn(pair) { pair.1 }))
 }
 
-fn settle(app: App(mode), id: String) -> Nil {
+fn settle(app: App, id: String) -> Nil {
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     s.settle_for(
       fn() { runtime.submit(app.db, id, app.step, id) },
@@ -165,16 +218,23 @@ fn settle(app: App(mode), id: String) -> Nil {
 /// itself still usable, so the rollback succeeds. Nothing was committed:
 /// the turn is retried, not surfaced as `Busy` or `Storage("57P01")`.
 fn returned_loss(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_returned"
   let app =
-    app(pool, schema, fn(k) {
+    app(pool, fn(k) {
+      use <- once(k)
       case k {
-        "closed" -> once("closed", fn() { arm_returned(Closed) })
-        _ -> once("shutdown", fn() { arm_returned(Shutdown) })
+        "closed" | "closed receipt" -> arm_returned(Closed)
+        _ -> arm_returned(Shutdown)
       }
     })
-  list.each(["closed", "shutdown"], fn(id) {
-    case first_try(app, id) {
+  let attempts = [
+    #(app.step, "closed"),
+    #(app.step, "shutdown"),
+    #(app.bare, "closed receipt"),
+    #(app.bare, "shutdown receipt"),
+  ]
+  list.each(attempts, fn(attempt) {
+    let #(address, id) = attempt
+    case first_try(app, address, id) {
       Ok(Ok(runtime.Accepted(Nil))) -> Nil
       other ->
         panic as {
@@ -185,7 +245,8 @@ fn returned_loss(pool, admin: pog.Connection) -> Nil {
         }
     }
   })
-  s.check(steps(admin, schema) == 2, "each retried turn committed once")
+  s.check(steps(admin) == 2, "each retried turn committed once")
+  s.check(bares(admin) == 2, "each retried receipt committed once")
   io.println(
     "Boundary: a statement failing as a closed connection or a server shutdown before COMMIT was retried and committed once",
   )
@@ -193,16 +254,15 @@ fn returned_loss(pool, admin: pog.Connection) -> Nil {
 
 /// A backend terminated for real while its turn is in the decision.
 fn terminated(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_terminated"
   let app =
-    app(pool, schema, fn(_) {
+    app(pool, fn(_) {
       use <- once("terminated")
       s.sql(
         admin,
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND pid <> pg_backend_pid()",
       )
     })
-  case first_try(app, "x") {
+  case first_try(app, app.step, "x") {
     Ok(Ok(runtime.Accepted(Nil))) -> Nil
     other ->
       panic as {
@@ -210,7 +270,7 @@ fn terminated(pool, admin: pog.Connection) -> Nil {
         <> string.inspect(other)
       }
   }
-  s.check(steps(admin, schema) == 1, "committed once")
+  s.check(steps(admin) == 1, "committed once")
   io.println(
     "Boundary: a backend terminated mid-turn before COMMIT was retried and committed once",
   )
@@ -218,17 +278,20 @@ fn terminated(pool, admin: pog.Connection) -> Nil {
 
 /// The driver raises on a statement before COMMIT: retried, not raised.
 fn raise_before_commit(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_raise"
-  let app = app(pool, schema, fn(_) { once("raise", fn() { arm(Statement) }) })
-  case first_try(app, "x") {
-    Ok(Ok(runtime.Accepted(Nil))) -> Nil
-    other ->
-      panic as {
-        "a driver raise before COMMIT was retried, got "
-        <> string.inspect(other)
-      }
-  }
-  s.check(steps(admin, schema) == 1, "committed once")
+  let app = app(pool, fn(k) { once("raise " <> k, fn() { arm(Statement) }) })
+  list.each([#(app.step, "x"), #(app.bare, "receipt")], fn(attempt) {
+    let #(address, id) = attempt
+    case first_try(app, address, id) {
+      Ok(Ok(runtime.Accepted(Nil))) -> Nil
+      other ->
+        panic as {
+          "a driver raise before COMMIT was retried, got "
+          <> string.inspect(other)
+        }
+    }
+  })
+  s.check(steps(admin) == 1, "committed once")
+  s.check(bares(admin) == 1, "the receipt committed once")
   io.println(
     "Boundary: a driver raise on a statement before COMMIT was retried, not raised, and committed once",
   )
@@ -237,9 +300,8 @@ fn raise_before_commit(pool, admin: pog.Connection) -> Nil {
 /// The driver raises once COMMIT is sent: Uncertain, not raised, and
 /// redelivery under the same ID returns the committed answer.
 fn raise_at_commit(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_raise_commit"
-  let app = app(pool, schema, fn(_) { once("commit", fn() { arm(Commit) }) })
-  case first_try(app, "x") {
+  let app = app(pool, fn(_) { once("commit", fn() { arm(Commit) }) })
+  case first_try(app, app.step, "x") {
     Ok(Error(error.Uncertain)) -> Nil
     other ->
       panic as {
@@ -248,7 +310,7 @@ fn raise_at_commit(pool, admin: pog.Connection) -> Nil {
       }
   }
   settle(app, "x")
-  s.check(steps(admin, schema) == 1, "committed once")
+  s.check(steps(admin) == 1, "committed once")
   io.println(
     "Boundary: a driver raise while COMMIT was outstanding gave Uncertain; redelivery under the same ID found it committed once",
   )
@@ -256,9 +318,7 @@ fn raise_at_commit(pool, admin: pog.Connection) -> Nil {
 
 /// The same raise inside an automatic delivery is not a callback failure.
 fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_delivery"
-  let app =
-    app(pool, schema, fn(_) { once("delivery", fn() { arm(Statement) }) })
+  let app = app(pool, fn(_) { once("delivery", fn() { arm(Statement) }) })
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(app.db, "k", app.kick, "k")
   let delayed = process.new_subject()
@@ -274,7 +334,7 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
     )
     |> supervisor.start
   s.until(
-    fn() { steps(admin, schema) == 1 },
+    fn() { steps(admin) == 1 },
     10_000,
     "the item was delivered after a driver raise",
   )
@@ -289,7 +349,7 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
       }
   }
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM " <> schema <> ".folio_pending") == 0,
+    s.scalar(admin, "SELECT count(*) FROM boundary.folio_pending") == 0,
     "nothing pending",
   )
   io.println(
@@ -300,8 +360,7 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
 /// Every pool connection dies while COMMIT is outstanding, held open by a
 /// deferred trigger: Uncertain, and redelivery settles it once.
 fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
-  let schema = "boundary_commit"
-  let app = app(pool, schema, fn(_) { once("lost", fn() { sever_after(400) }) })
+  let app = app(pool, fn(_) { once("lost", fn() { sever_after(400) }) })
   s.sql(admin, "CREATE SCHEMA boundary_commit_hooks")
   s.sql(
     admin,
@@ -309,11 +368,9 @@ fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
   )
   s.sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON "
-      <> schema
-      <> ".folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION boundary_commit_hooks.slow()",
+    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON boundary.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION boundary_commit_hooks.slow()",
   )
-  case first_try(app, "x") {
+  case first_try(app, app.step, "x") {
     Ok(Error(error.Uncertain)) -> Nil
     other ->
       panic as {
@@ -321,27 +378,29 @@ fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
         <> string.inspect(other)
       }
   }
-  s.sql_eventually(
-    admin,
-    "DROP TRIGGER slow ON " <> schema <> ".folio_journal",
-    20_000,
-  )
+  s.sql_eventually(admin, "DROP TRIGGER slow ON boundary.folio_journal", 20_000)
   settle(app, "x")
-  s.check(steps(admin, schema) == 1, "settled once")
+  s.check(steps(admin) == 1, "settled once")
   io.println(
     "Boundary: every connection lost while COMMIT was outstanding gave Uncertain; redelivery under the same ID settled it once",
   )
 }
 
+/// These scenarios leave broken connections in the pool, which a turn gets
+/// past by running again. Statements of the test itself use another pool.
 pub fn main() -> Nil {
   setup()
   install()
   let pool = check.connect()
-  let admin = pog.named_connection(pool)
-  returned_loss(pool, admin)
-  terminated(pool, admin)
-  raise_before_commit(pool, admin)
-  raise_at_commit(pool, admin)
-  raise_in_delivery(pool, admin)
-  lost_at_commit(pool, admin)
+  let admin = check.connect()
+  use scenario <- list.each([
+    returned_loss,
+    terminated,
+    raise_before_commit,
+    raise_at_commit,
+    raise_in_delivery,
+    lost_at_commit,
+  ])
+  installed.emptied(admin, "boundary")
+  scenario(pool, pog.named_connection(admin))
 }
