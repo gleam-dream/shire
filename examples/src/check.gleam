@@ -68,6 +68,9 @@ pub fn main() -> Nil {
   let app = booking.app("conference")
   let assert Ok(pg) = installed.store(app.program, pool)
   let actual = folio_examples.scenario(pg, app, timing.database())
+  // Nothing is left, due or future: the cancelled hold's expiry was
+  // disarmed, not merely not yet due.
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(actual)
   let reference =
     folio_examples.scenario(runtime.memory(app.program), app, timing.memory())
   // PostgreSQL stamps its own time; the audits match relative to it.

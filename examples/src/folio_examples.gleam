@@ -62,6 +62,10 @@ pub fn scenario(
   let s = clock.set(s, 100)
   let assert Ok([notice]) = runtime.ready(s, 10)
   let assert Ok(#(s, _)) = runtime.deliver(s, notice)
+  // The second hold, taken at 99, would have expired at 109: the cancel
+  // disarmed it. PostgreSQL checks its total backlog after the scenario.
+  let s = clock.set(s, 110)
+  let assert Ok([]) = runtime.ready(s, 10)
   let assert Ok([#("a", 1), #("b", 1)]) =
     runtime.inspect(s, data.all(app.counts))
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "first")
