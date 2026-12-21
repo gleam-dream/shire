@@ -22,7 +22,6 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
 import gleam/string
 import installed
 import mapped_bank as bank
@@ -53,7 +52,6 @@ type Apps {
     money: runtime.Store(port.Postgres),
     start: workflow.Address(String, Nil, String),
     timers: runtime.Store(port.Postgres),
-    read: fn(String) -> data.Read(option.Option(Int)),
   )
 }
 
@@ -195,10 +193,9 @@ pub fn main() -> Nil {
   let admin = pog.named_connection(pool)
   let ledger = bank.bank("adv_restart")
   let assert Ok(money) = installed.store(ledger.program, pool)
-  let #(definition, start, read) = reminders.app("adv_restart_timers")
-  let assert Ok(_) = runtime.migrate(definition, pool)
-  let assert Ok(timers) = runtime.open(definition, pool)
-  let apps = Apps(ledger, money, start, timers, read)
+  let assert Ok(reviews) = reminders.new(reminders.postgres())
+  let timers = installed.open(reviews.program, pool) |> runtime.checked
+  let apps = Apps(ledger, money, reviews.start, timers)
   // Hold every money turn inside COMMIT for a moment, outside the Folio
   // schema, so the crash lands on transactions whose COMMIT is in flight.
   s.sql(admin, "CREATE SCHEMA adv_restart_hooks")
@@ -257,7 +254,7 @@ pub fn main() -> Nil {
     15_000,
   )
   let before = journal(admin, "adv_restart")
-  let timer_before = journal(admin, "adv_restart_timers")
+  let timer_before = journal(admin, "reminders")
   let recorded = fn(r: Record) {
     case r.kind {
       Timer(_) -> dict.get(timer_before, r.id)
@@ -425,13 +422,15 @@ pub fn main() -> Nil {
   let drained = s.millis()
   list.each(timers_sent, fn(key) {
     let seen =
-      s.settle_for(
-        fn() { runtime.inspect(timers, read(key)) },
+      s.pairs_eventually(
+        admin,
+        "SELECT item, count::text FROM reminders.counts WHERE item = '"
+          <> key
+          <> "'",
         15_000,
-        s.Outage,
       )
     s.check(
-      seen == Ok(Some(1)),
+      seen == [#(key, "1")],
       "deadline for "
         <> key
         <> " delivered exactly once: "
@@ -441,7 +440,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar_eventually(
       admin,
-      "SELECT count(*) FROM adv_restart_timers.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
       15_000,
     )
       == list.length(timers_sent),

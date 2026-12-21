@@ -14,8 +14,8 @@ import gleam/io
 import gleam/list
 import gleam/string
 import installed
+import mapped_reminders as reminders
 import pog
-import reminders
 import timing
 
 fn sql(pool: pog.Connection, schema: String, statement: String) -> Nil {

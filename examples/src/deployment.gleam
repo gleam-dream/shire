@@ -7,8 +7,8 @@ import gleam/erlang/process
 import gleam/io
 import gleam/option
 import gleam/otp/actor
+import mapped_reminders as reminders
 import pog
-import reminders
 import timing
 
 fn sql(pool: pog.Connection, statement: String) {

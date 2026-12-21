@@ -1,27 +1,40 @@
-//// A public-API consumer. A scheduled review resumes as a new turn.
+//// Two workflows in one context, the smallest use of a deadline: scheduling
+//// an item's review arms a reminder, which resumes ten milliseconds later as
+//// a turn of its own and counts itself. An item is scheduled once.
 
 import folio/codec
 import folio/context
-import folio/data
+import folio/port.{type Memory, type Port, type Postgres}
 import folio/runtime
-import folio/storage
-import folio/workflow
-import gleam/option
+import folio/workflow.{type Address, Accept, Refuse}
+import gleam/dict.{type Dict}
+import gleam/erlang/process
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/set.{type Set}
+import pog
+import reminders/sql
 
-pub fn app(name: String) {
-  let #(definition, start, read, _) = build(name, False)
-  #(definition, start, read)
+pub type Reminders(mode) {
+  Reminders(
+    program: context.Definition(mode),
+    start: Address(String, Nil, String),
+  )
 }
 
-// Add two workflows without modifying the original contracts. Reset hands
-// work to recount, which an older definition cannot deliver.
-pub fn expanded(name: String) {
-  build(name, True)
+/// Both commands are the item's name.
+pub type Ports(mode) {
+  Ports(
+    /// The state is whether the item's review is scheduled.
+    start: Port(mode, String, Bool, Nil, String),
+    /// The state is how often the item was reminded.
+    remind: Port(mode, String, Int, Nil, Int),
+  )
 }
 
-fn build(name: String, add_workflow: Bool) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, count) = storage.table(ctx, "counts", codec.text, codec.integer)
+/// Scheduling keeps evidence for replay; a reminder does not.
+pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
+  let ctx = context.rooted("reminders", codec.text) |> context.revision(1)
   let #(ctx, reminder) =
     workflow.at(
       ctx,
@@ -40,15 +53,14 @@ fn build(name: String, add_workflow: Bool) {
       answer: codec.unit,
       refusal: codec.text,
     )
-  let #(ctx, posted) = storage.table(ctx, "started", codec.text, codec.boolean)
   let schedule =
     workflow.define(
       start,
-      storage.value(posted, fn(id) { id }, False),
-      decide: fn(active, _, id, _) {
-        case active {
-          True -> workflow.Refuse("already scheduled")
-          False -> workflow.Accept(Nil, id)
+      ports.start |> port.recorded(state: codec.boolean, facts: codec.unit),
+      decide: fn(scheduled, _, id, _) {
+        case scheduled {
+          True -> Refuse("already scheduled")
+          False -> Accept(Nil, id)
         }
       },
       evolve: fn(_, _) { True },
@@ -59,70 +71,93 @@ fn build(name: String, add_workflow: Bool) {
   let notify =
     workflow.define(
       reminder,
-      storage.value(count, fn(id) { id }, 0),
-      decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
+      ports.remind,
+      decide: fn(n, _, _, _) { Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
       react: fn(_, _, _) { [] },
     )
-  let base =
+  use program <- result.map(
     ctx
     |> context.workflow(schedule)
     |> context.workflow(notify)
-  // Declared on a builder derived from `base`: the original definition
-  // leaves them out.
-  let #(expanded, reset) =
-    workflow.at(
-      base,
-      "reset",
-      key: fn(id) { id },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let #(expanded, recount) =
-    workflow.at(
-      expanded,
-      "recount",
-      key: fn(id) { id },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  let builder = case add_workflow {
-    False -> base
-    True ->
-      expanded
-      |> context.workflow(
-        workflow.define(
-          reset,
-          storage.value(count, fn(id) { id }, 0),
-          decide: fn(_, _, id, _) { workflow.Accept(Nil, id) },
-          evolve: fn(_, _) { 0 },
-          react: fn(_, id, _) { [workflow.send(recount, id)] },
-        ),
-      )
-      |> context.workflow(
-        workflow.define(
-          recount,
-          storage.value(count, fn(id) { id }, 0),
-          decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
-          evolve: fn(n, _) { n },
-          react: fn(_, _, _) { [] },
-        ),
-      )
+    |> context.build,
+  )
+  Reminders(program, start)
+}
+
+// --- memory ----------------------------------------------------------------
+
+pub type Reviews {
+  Reviews(scheduled: Set(String), counts: Dict(String, Int))
+}
+
+pub fn no_reviews() -> Reviews {
+  Reviews(scheduled: set.new(), counts: dict.new())
+}
+
+pub fn memory() -> Ports(Memory(Reviews)) {
+  Ports(
+    start: port.memory(
+      load: fn(db: Reviews, id) { #(set.contains(db.scheduled, id), Nil) },
+      save: fn(db, s) {
+        Reviews(..db, scheduled: set.insert(db.scheduled, s.command))
+      },
+    ),
+    remind: port.memory(
+      load: fn(db: Reviews, id) {
+        #(dict.get(db.counts, id) |> result.unwrap(0), Nil)
+      },
+      save: fn(db, s) {
+        Reviews(..db, counts: dict.insert(db.counts, s.command, s.after))
+      },
+    ),
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+pub fn postgres() -> Ports(Postgres) {
+  Ports(
+    start: port.postgres(
+      load: fn(db, id) {
+        use review <- result.map(port.one(sql.scheduled(db, id)))
+        #(review.found, Nil)
+      },
+      save: fn(db, s) { port.wrote(sql.schedule(db, s.command), rows: 1) },
+    ),
+    remind: port.postgres(
+      load: fn(db, id) {
+        use row <- result.map(port.optional(sql.count(db, id)))
+        case row {
+          Some(row) -> #(row.count, Nil)
+          None -> #(0, Nil)
+        }
+      },
+      save: fn(db, s) {
+        use count <- result.try(port.bigint(s.after))
+        port.wrote(sql.put_count(db, s.command, count), rows: 1)
+      },
+    ),
+  )
+}
+
+/// How often an item was reminded, read outside any turn; `None` is never.
+pub fn reminded(pool: process.Name(pog.Message), item: String) -> Option(Int) {
+  case sql.count(pog.named_connection(pool), item) {
+    Ok(pog.Returned(rows: [row], ..)) -> Some(row.count)
+    Ok(pog.Returned(rows: [], ..)) -> None
+    _ -> panic as { "the reminders of " <> item <> " cannot be read" }
   }
-  let assert Ok(definition) = context.build(builder)
-  #(definition, start, data.reader(count), reset)
 }
 
 pub fn main() -> Nil {
-  let #(definition, start, read) = app("reminders")
-  let s = runtime.memory(definition, Nil)
+  let assert Ok(app) = new(memory())
+  let s = runtime.memory(app.program, no_reviews()) |> runtime.checked
   let assert Ok(#(s, runtime.Accepted(Nil))) =
-    runtime.submit(s, "first", start, "one")
+    runtime.submit(s, "first", app.start, "one")
   let assert Ok(s) = runtime.at(s, 1)
   let assert Ok(#(s, runtime.Refused("already scheduled"))) =
-    runtime.submit(s, "second", start, "one")
+    runtime.submit(s, "second", app.start, "one")
   let assert Ok(s) = runtime.at(s, 9)
   let assert Ok([]) = runtime.ready(s, 10)
   let assert Ok(s) = runtime.at(s, 10)
@@ -132,6 +167,6 @@ pub fn main() -> Nil {
   let assert Ok(s) = runtime.at(s, 11)
   let assert Ok(#(s, runtime.Recorded("reminder", runtime.Accepted("1")))) =
     runtime.deliver(s, w)
-  let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
+  let assert Ok(1) = dict.get(runtime.data(s).counts, "one")
   Nil
 }

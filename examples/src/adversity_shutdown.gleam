@@ -10,19 +10,22 @@
 ////   change, receipt or acknowledgement; the item is delivered once later.
 //// - Graceful stop while a transaction waits on a lock commits it once.
 
+import adversity_shutdown/sql
 import adversity_support as s
 import check
 import folio/codec
 import folio/context
 import folio/error
+import folio/port
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/option.{Some}
 import gleam/otp/actor
+import gleam/result
+import installed
 import pog
 import reminders
 
@@ -35,8 +38,18 @@ fn kill(pid: process.Pid) -> Nil
 type Entered =
   #(String, process.Subject(Nil))
 
-fn outlet_app(name: String) {
-  let ctx = context.rooted(name, codec.text)
+type Grants {
+  Grants(
+    program: context.Definition(port.Postgres),
+    grant: workflow.Address(String, Nil, Nil),
+    pay: workflow.Outlet(#(String, Int)),
+  )
+}
+
+// A subscriber is granted once, and the grant is owed until it is paid.
+fn grants() -> Grants {
+  let ctx =
+    context.rooted("adversity_shutdown", codec.text) |> context.revision(1)
   let #(ctx, pay) =
     workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
   let #(ctx, grant) =
@@ -48,13 +61,18 @@ fn outlet_app(name: String) {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, given) = storage.table(ctx, "given", codec.text, codec.boolean)
-  let m =
+  let granting =
     workflow.define(
       grant,
-      storage.value(given, fn(s) { s }, False),
-      decide: fn(given, _, id, _) {
-        case given {
+      port.postgres(
+        load: fn(db, id) {
+          use grant <- result.map(port.one(sql.granted(db, id)))
+          #(grant.found, Nil)
+        },
+        save: fn(db, s) { port.wrote(sql.grant(db, s.command), rows: 1) },
+      ),
+      decide: fn(granted, _, id, _) {
+        case granted {
           True -> workflow.Refuse(Nil)
           False -> workflow.Owe(id)
         }
@@ -62,11 +80,11 @@ fn outlet_app(name: String) {
       evolve: fn(_, _) { True },
       react: fn(_, id, _) { [workflow.publish(pay, #(id, 10))] },
     )
-  let assert Ok(p) =
+  let assert Ok(program) =
     ctx
-    |> context.workflow(m)
+    |> context.workflow(granting)
     |> context.build
-  #(p, grant, pay)
+  Grants(program, grant, pay)
 }
 
 // The receiver announces each call and waits to be released, like a
@@ -106,50 +124,53 @@ fn stop_in_background(
 }
 
 fn outlet_stop(pool, admin: pog.Connection) -> Nil {
-  let #(p, grant, pay) = outlet_app("adv_stop_outlet")
-  let assert Ok(_) = runtime.migrate(p, pool)
-  let assert Ok(db) = runtime.open(p, pool)
+  let app = grants()
+  installed.emptied(pool, "adversity_shutdown")
+  let db = installed.open(app.program, pool) |> runtime.checked
   let entered = process.new_subject()
-  let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", grant, "user")
+  let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
+  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(id, gate)) = process.receive(entered, 10_000)
   let stopped = stop_in_background(run)
   // Stop waits for the callback; nothing is committed meanwhile.
   let assert Error(_) = process.receive(stopped, 300)
-  s.check(pending(admin, "adv_stop_outlet") == 1, "still pending in callback")
+  s.check(
+    pending(admin, "adversity_shutdown") == 1,
+    "still pending in callback",
+  )
   process.send(gate, Nil)
   let assert Ok(Ok(Nil)) = process.receive(stopped, 15_000)
-  s.check(pending(admin, "adv_stop_outlet") == 0, "drained item committed")
-  s.check(receipts(admin, "adv_stop_outlet", "pay") == 1, "one receipt")
+  s.check(pending(admin, "adversity_shutdown") == 0, "drained item committed")
+  s.check(receipts(admin, "adversity_shutdown", "pay") == 1, "one receipt")
   let assert Error(_) = process.receive(entered, 200)
   s.check(id != "", "stable id")
 }
 
 fn outlet_kill(pool, admin: pog.Connection) -> Nil {
-  let #(p, grant, pay) = outlet_app("adv_kill_outlet")
-  let assert Ok(_) = runtime.migrate(p, pool)
-  let assert Ok(db) = runtime.open(p, pool)
+  let app = grants()
+  installed.emptied(pool, "adversity_shutdown")
+  let db = installed.open(app.program, pool) |> runtime.checked
   let entered = process.new_subject()
-  let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", grant, "user")
+  let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
+  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(first, _)) = process.receive(entered, 10_000)
   // The receiver may already have acted. Killing the worker loses only
   // the local acknowledgement.
   kill(supervisor_worker(run.pid))
-  s.check(pending(admin, "adv_kill_outlet") == 1, "item still pending")
-  s.check(receipts(admin, "adv_kill_outlet", "pay") == 0, "no receipt")
+  s.check(pending(admin, "adversity_shutdown") == 1, "item still pending")
+  s.check(receipts(admin, "adversity_shutdown", "pay") == 0, "no receipt")
   // The supervisor restarts the worker, which calls again with the same ID.
   let assert Ok(#(second, gate)) = process.receive(entered, 10_000)
   s.check(first == second, "redelivery used the same stable ID")
   process.send(gate, Nil)
   s.until(
-    fn() { pending(admin, "adv_kill_outlet") == 0 },
+    fn() { pending(admin, "adversity_shutdown") == 0 },
     10_000,
     "redelivered item did not commit",
   )
-  s.check(receipts(admin, "adv_kill_outlet", "pay") == 1, "one receipt")
+  s.check(receipts(admin, "adversity_shutdown", "pay") == 1, "one receipt")
   let assert Ok(_) = runtime.stop(run.data)
   let assert Error(_) = process.receive(entered, 200)
   Nil
@@ -158,19 +179,15 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
 // Hold the counts table so the delivery's INSERT waits on a lock inside
 // its transaction, then act on the worker.
 fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
-  let schema = case graceful {
-    True -> "adv_stop_turn"
-    False -> "adv_kill_turn"
-  }
-  let #(definition, start, read) = reminders.app(schema)
-  let assert Ok(_) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  installed.emptied(pool, "reminders")
+  let db = installed.open(app.program, pool) |> runtime.checked
   let lock = process.new_subject()
   let release = process.new_subject()
   process.spawn(fn() {
     let assert Ok(_) =
       pog.transaction(admin, fn(conn) {
-        s.sql(conn, "LOCK TABLE " <> schema <> ".counts IN SHARE MODE")
+        s.sql(conn, "LOCK TABLE reminders.counts IN SHARE MODE")
         let inner = process.new_subject()
         process.send(lock, inner)
         let assert Ok(Nil) = process.receive(inner, 20_000)
@@ -179,12 +196,12 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
     process.send(release, Nil)
   })
   let assert Ok(unlock) = process.receive(lock, 5000)
-  let assert Ok(_) = runtime.submit(db, "s", start, "x")
+  let assert Ok(_) = runtime.submit(db, "s", app.start, "x")
   let assert Ok(run) = runtime.start(db, 5)
   let waiting = fn() {
     s.scalar(
       admin,
-      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO \"counts\"%'",
+      "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO reminders.counts%'",
     )
     >= 1
   }
@@ -194,7 +211,7 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
       let backend =
         s.scalar(
           admin,
-          "SELECT min(pid) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO \"counts\"%'",
+          "SELECT min(pid) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO reminders.counts%'",
         )
       kill(supervisor_worker(run.pid))
       // The pool disconnects the dead holder's session, which rolls back
@@ -216,7 +233,7 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
       // The killed attempt left nothing behind. The restarted worker
       // delivers the item exactly once.
       s.until(
-        fn() { runtime.inspect(db, read("x")) == Ok(Some(1)) },
+        fn() { reminders.reminded(pool, "x") == Some(1) },
         15_000,
         "killed turn was not redelivered",
       )
@@ -231,13 +248,13 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
       let assert Ok(Ok(Nil)) = process.receive(stopped, 15_000)
       // Stopped, and the drained turn committed once.
       s.check(
-        runtime.inspect(db, read("x")) == Ok(Some(1)),
+        reminders.reminded(pool, "x") == Some(1),
         "drained turn committed",
       )
     }
   }
-  s.check(pending(admin, schema) == 0, "nothing left pending")
-  s.check(receipts(admin, schema, "reminder") == 1, "one delivery receipt")
+  s.check(pending(admin, "reminders") == 0, "nothing left pending")
+  s.check(receipts(admin, "reminders", "reminder") == 1, "one delivery receipt")
   s.check(
     s.scalar(
       admin,

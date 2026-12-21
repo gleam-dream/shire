@@ -1,5 +1,8 @@
 //// Sequential single-turn latency on one connection-free path: the fixed
 //// cost Folio adds to every transaction (prelude, checks, receipts).
+//// A submit reads one row and writes one, keeps evidence for replay and arms
+//// one deadline. The store is not checked, as in production. A read is the
+//// application's own query, which Folio takes no part in.
 //// Run against a disposable cluster: `scripts/bench`.
 
 import check
@@ -8,7 +11,9 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option.{None}
 import gleam/string
+import installed
 import reminders
 
 @external(erlang, "check_ffi", "micros")
@@ -54,22 +59,19 @@ fn measure(label: String, count: Int, run: fn(Int) -> Nil) -> Nil {
 }
 
 pub fn main() {
-  let admin = check.connect()
-  let name = "overhead"
-  let #(definition, start, read) = reminders.app(name)
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  let assert Ok(store) = runtime.open(definition, admin)
+  let pool = check.connect()
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  let store = installed.open(app.program, pool)
   let rounds = 5
   list.each(upto(rounds), fn(round) {
     let prefix = int.to_string(round) <> ":"
     measure("submit round=" <> int.to_string(round), 2000, fn(i) {
       let key = prefix <> int.to_string(i)
-      let assert Ok(_) = runtime.submit(store, key, start, key)
+      let assert Ok(_) = runtime.submit(store, key, app.start, key)
       Nil
     })
-    measure("inspect round=" <> int.to_string(round), 2000, fn(i) {
-      let assert Ok(_) =
-        runtime.inspect(store, read(prefix <> int.to_string(i)))
+    measure("read round=" <> int.to_string(round), 2000, fn(i) {
+      let assert None = reminders.reminded(pool, prefix <> int.to_string(i))
       Nil
     })
   })

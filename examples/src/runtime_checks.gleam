@@ -1,4 +1,4 @@
-//// Runtime hardening checks against a fresh unique schema:
+//// Runtime hardening checks:
 //// - startup validation of poll_ms,
 //// - a crashing observer neither stops delivery nor crash-loops the tree,
 //// - a poisoned item is retried and quarantined while the backlog keeps
@@ -12,11 +12,9 @@ import gleam/io
 import gleam/option.{Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
+import installed
 import pog
 import reminders
-
-@external(erlang, "os", "system_time")
-fn system_time(unit: Int) -> Int
 
 fn until(probe: fn() -> Bool, attempts: Int, what: String) -> Nil {
   case probe(), attempts {
@@ -62,25 +60,25 @@ fn drain(events: process.Subject(runtime.Event), n: Int) -> Int {
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let name = "runtime_" <> int.to_string(system_time(1000))
-  let #(definition, start, read) = reminders.app(name)
-  let assert Ok(_) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  let db = installed.open(app.program, pool) |> runtime.checked
 
   // Startup refuses invalid polling intervals before spawning anything.
   let assert Error(actor.InitFailed(_)) = runtime.start(db, 0)
   let assert Error(actor.InitFailed(_)) = runtime.start(db, 60_001)
 
-  // Poisoned row: delivering its reminder fails with a corrupt value.
+  // Poisoned row: delivering its reminder fails with a value the port cannot
+  // read. The column must lose its constraint to hold one.
+  let assert Ok(_) = runtime.submit(db, "bad", app.start, "bad")
   let assert Ok(_) =
-    pog.execute(
-      pog.query("INSERT INTO " <> name <> ".counts VALUES ('','bad','broken')"),
-      admin,
-    )
-  let assert Ok(_) = runtime.submit(db, "bad", start, "bad")
+    pog.query("ALTER TABLE reminders.counts ALTER COLUMN count DROP NOT NULL")
+    |> pog.execute(admin)
+  let assert Ok(_) =
+    pog.query("INSERT INTO reminders.counts (item, count) VALUES ('bad', NULL)")
+    |> pog.execute(admin)
   // Preload a backlog behind the poisoned item.
   let done = process.new_subject()
-  let _ = produce(db, start, 0, 100, process.new_subject(), done)
+  let _ = produce(db, app.start, 0, 100, process.new_subject(), done)
   let assert Ok(100) = process.receive(done, 0)
 
   // Every observer call reports, then raises. Without isolation the worker
@@ -101,7 +99,7 @@ pub fn main() -> Nil {
     process.spawn(fn() {
       let stop = process.new_subject()
       process.send(feeder, stop)
-      produce(db, start, 100, 5000, stop, done)
+      produce(db, app.start, 100, 5000, stop, done)
     })
   let assert Ok(stop) = process.receive(feeder, 1000)
 
@@ -139,8 +137,8 @@ pub fn main() -> Nil {
     3000,
     "backlog did not drain past the poisoned item",
   )
-  let assert Ok(Some(1)) = runtime.inspect(db, read("k0"))
-  let assert Ok(Some(1)) = runtime.inspect(db, read("j99"))
+  let assert Some(1) = reminders.reminded(pool, "k0")
+  let assert Some(1) = reminders.reminded(pool, "j99")
   let observed = drain(events, 0)
   let assert True = observed >= produced
   let assert True = process.is_alive(tree.pid)

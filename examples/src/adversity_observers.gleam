@@ -15,6 +15,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
+import installed
 import pog
 import reminders
 
@@ -26,8 +27,8 @@ fn submit_batch(db, start, prefix: String, n: Int) -> List(String) {
   })
 }
 
-fn delivered_once(db, read, keys: List(String)) -> Bool {
-  list.all(keys, fn(key) { runtime.inspect(db, read(key)) == Ok(Some(1)) })
+fn delivered_once(pool, keys: List(String)) -> Bool {
+  list.all(keys, fn(key) { reminders.reminded(pool, key) == Some(1) })
 }
 
 fn observed(
@@ -53,9 +54,8 @@ fn drain(events: process.Subject(a), n: Int) -> Int {
 pub fn main() -> Nil {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let #(definition, start, read) = reminders.app("adv_observe")
-  let assert Ok(_) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  let db = installed.open(app.program, pool) |> runtime.checked
 
   // A slow observer that raises after every event.
   let events = process.new_subject()
@@ -64,13 +64,13 @@ pub fn main() -> Nil {
     process.sleep(20)
     panic as "observer failure"
   }
-  let first = submit_batch(db, start, "slow", 60)
+  let first = submit_batch(db, app.start, "slow", 60)
   let began = s.millis()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(runtime.supervised(db, 5, slow))
     |> supervisor.start
-  s.until(fn() { delivered_once(db, read, first) }, 20_000, "slow observer")
+  s.until(fn() { delivered_once(pool, first) }, 20_000, "slow observer")
   let slow_ms = s.millis() - began
   // The observer runs behind the worker: wait for it to catch up.
   let seen = observed(events, 0, 60, s.millis() + 10_000)
@@ -87,10 +87,10 @@ pub fn main() -> Nil {
     |> supervisor.add(runtime.supervised(db, 5, hang))
     |> supervisor.start
   let assert Ok(other) = runtime.start(db, 5)
-  let second = submit_batch(db, start, "hang", 60)
+  let second = submit_batch(db, app.start, "hang", 60)
   let began = s.millis()
   s.until(
-    fn() { delivered_once(db, read, second) },
+    fn() { delivered_once(pool, second) },
     20_000,
     "a hung observer held back the other worker",
   )
@@ -103,12 +103,12 @@ pub fn main() -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM adv_observe.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
     )
       == 120,
     "one delivery receipt per item",
   )
-  s.check(delivered_once(db, read, list.append(first, second)), "no repeats")
+  s.check(delivered_once(pool, list.append(first, second)), "no repeats")
   io.println(
     "Observers: a 20 ms raising observer delivered 60 items once in "
     <> int.to_string(slow_ms)

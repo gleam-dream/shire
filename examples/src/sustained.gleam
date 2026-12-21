@@ -186,9 +186,8 @@ pub fn main() {
   let pool = check.connect()
   let app = bank.bank("sustained")
   let assert Ok(money) = installed.store(app.program, pool)
-  let #(definition, start, reminded) = reminders.app("sustained_deadlines")
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(deadlines) = runtime.open(definition, pool)
+  let assert Ok(reviews) = reminders.new(reminders.postgres())
+  let deadlines = installed.open(reviews.program, pool)
   let assert Ok(runner) = runtime.start(deadlines, 20)
   let credit = fn(id: String, key: String) {
     runtime.submit(money, id, app.credit, #(key, 1))
@@ -257,7 +256,7 @@ pub fn main() {
                   use #(_, outcome) <- result.map(runtime.submit(
                     deadlines,
                     id,
-                    start,
+                    reviews.start,
                     id,
                   ))
                   // Every seed is a new key, so each must be scheduled.
@@ -414,7 +413,7 @@ pub fn main() {
         as { id <> " reminder has no delivery receipt" }
       let assert runtime.Recorded("reminder", runtime.Accepted("1")) =
         delivered.recorded
-      let assert Ok(Some(1)) = runtime.inspect(deadlines, reminded(id))
+      let assert Some(1) = reminders.reminded(pool, id)
       work
     })
   let distinct = set.size(set.from_list(receipts))
@@ -423,11 +422,11 @@ pub fn main() {
   // extra reminder turn, from an abandoned submission or a duplicate.
   let admin = pog.named_connection(pool)
   let assert True =
-    scalar(admin, "SELECT count(*) FROM sustained_deadlines.counts") == distinct
+    scalar(admin, "SELECT count(*) FROM reminders.counts") == distinct
   let assert True =
     scalar(
       admin,
-      "SELECT count(*) FROM sustained_deadlines.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
     )
     == distinct
   io.println(

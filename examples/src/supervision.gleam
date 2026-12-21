@@ -8,6 +8,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/string
+import installed
 import reminders
 
 @external(erlang, "supervision_ffi", "admission")
@@ -45,10 +46,9 @@ fn submit(work: fn() -> Result(a, error.Fault), attempts: Int) -> a {
 pub fn main() {
   let assert Ok(first) = admission()
   let assert True = supervised()
-  let admin = check.connect()
-  let #(definition, start, _) = reminders.app("supervision")
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  let assert Ok(store) = runtime.open(definition, admin)
+  let pool = check.connect()
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  let store = installed.open(app.program, pool) |> runtime.checked
   list.each([1, 2, 3, 4, 5], fn(round) {
     let previous = case admission() {
       Ok(pid) -> pid
@@ -59,7 +59,7 @@ pub fn main() {
     let assert True = supervised()
     let id = "after-" <> string.inspect(round)
     let #(_, outcome) =
-      submit(fn() { runtime.submit(store, id, start, id) }, 50)
+      submit(fn() { runtime.submit(store, id, app.start, id) }, 50)
     let assert runtime.Accepted(_) = outcome
   })
   io.println(

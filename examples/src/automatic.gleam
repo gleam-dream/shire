@@ -3,6 +3,7 @@ import folio/runtime
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{None, Some}
+import installed
 import pog
 import reminders
 
@@ -17,25 +18,27 @@ fn until(probe: fn() -> Bool, attempts: Int) {
   }
 }
 
+fn sql(admin: pog.Connection, statement: String) -> Nil {
+  let assert Ok(_) = pog.execute(pog.query(statement), admin)
+  Nil
+}
+
 @external(erlang, "check_ffi", "kill_poller")
 fn kill_poller(pid: process.Pid) -> Bool
 
 pub fn main() {
   let pool = check.connect()
   let admin = pog.named_connection(pool)
-  let #(definition, start, read) = reminders.app("automatic")
-  let assert Ok(_) = runtime.migrate(definition, pool)
-  let assert Ok(db) = runtime.open(definition, pool)
-  let assert Ok(_) =
-    pog.execute(
-      pog.query("INSERT INTO automatic.counts VALUES ('','bad','broken')"),
-      admin,
-    )
-  let assert Ok(_) = runtime.submit(db, "a", start, "bad")
-  let assert Ok(_) = runtime.submit(db, "b", start, "ok")
+  let assert Ok(app) = reminders.new(reminders.postgres())
+  let db = installed.open(app.program, pool) |> runtime.checked
+  let assert Ok(_) = runtime.submit(db, "a", app.start, "bad")
+  // A hand edit leaves a row the port cannot read.
+  sql(admin, "ALTER TABLE reminders.counts ALTER COLUMN count DROP NOT NULL")
+  sql(admin, "INSERT INTO reminders.counts (item, count) VALUES ('bad', NULL)")
+  let assert Ok(_) = runtime.submit(db, "b", app.start, "ok")
   let assert Ok(run) = runtime.start(db, 20)
   let assert True = kill_poller(run.pid)
-  until(fn() { runtime.inspect(db, read("ok")) == Ok(Some(1)) }, 300)
+  until(fn() { reminders.reminded(pool, "ok") == Some(1) }, 300)
   until(
     fn() {
       case runtime.quarantined(db, 10) {
@@ -48,21 +51,18 @@ pub fn main() {
   let assert Ok([stuck]) = runtime.quarantined(db, 10)
   let assert "corrupt" = stuck.reason
   let assert Ok(_) = runtime.stop(run.data)
-  let assert Ok(_) =
-    pog.execute(
-      pog.query("UPDATE automatic.counts SET value='0' WHERE item='bad'"),
-      admin,
-    )
+  sql(admin, "UPDATE reminders.counts SET count = 0 WHERE item = 'bad'")
+  sql(admin, "ALTER TABLE reminders.counts ALTER COLUMN count SET NOT NULL")
   let assert Ok(_) = runtime.resume(db, stuck.id)
-  let assert Ok(_) = runtime.submit(db, "c", start, "restart")
-  let assert Ok(None) = runtime.inspect(db, read("restart"))
-  let assert Ok(reopened) = runtime.open(definition, pool)
+  let assert Ok(_) = runtime.submit(db, "c", app.start, "restart")
+  let assert None = reminders.reminded(pool, "restart")
+  let reopened = installed.open(app.program, pool) |> runtime.checked
   let assert Ok(one) = runtime.start(reopened, 20)
   let assert Ok(two) = runtime.start(reopened, 20)
   until(
     fn() {
-      runtime.inspect(db, read("bad")) == Ok(Some(1))
-      && runtime.inspect(db, read("restart")) == Ok(Some(1))
+      reminders.reminded(pool, "bad") == Some(1)
+      && reminders.reminded(pool, "restart") == Some(1)
     },
     300,
   )
