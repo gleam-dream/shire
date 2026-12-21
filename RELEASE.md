@@ -1,16 +1,57 @@
 # Folio production track
 
-The local baseline branch is the unmodified 0.1 experiment. Work on production is incremental. A code milestone requires the consumer to compile and the disposable PostgreSQL gate to pass. A release additionally needs deployment evidence. Never publish or operate a live environment from the verification script.
+Folio is not ready for a 1.0 release. This page records the status of each
+area, the evidence it rests on, and what is still missing. Local evidence
+comes from `scripts/check` and `scripts/qualify` on a disposable PostgreSQL
+cluster, and from `scripts/bench` runs on one machine
+([RESULTS.md](RESULTS.md)). No area has been verified in a real deployment.
 
-| Work | Acceptance test | Status |
-| --- | --- | --- |
-| Context and workflow construction | External consumer builds a typed two-workflow context, exercises memory and PostgreSQL, rejects invalid clients | In progress |
-| Migrations | Explicit install, runtime open with restricted privileges, drift detection, version compatibility tests | Planned |
-| Supervised runtime | Deliver queued work and deadlines after process loss, bound retries and drain on stop | Planned |
-| Reliable integration | Cross-context handoff, crash after receiver success, retry and quarantine | Planned |
-| Operations | Inspect backlog and receipts, separate trace retention, instrument outcomes and worker health | Planned |
-| Upgrade | Read old messages and replies after change, safely refuse incompatible workers | Planned |
-| Qualification | Automated adversarial tests, multi-VM races, restore exercises, sustained representative load | Planned |
-| Pilot and release | Shadow a real application with external effects disabled, confirm recovery and ownership before enabling traffic | Requires deployment evidence |
+A code milestone needs the consumers to compile and the local gate to pass.
+A release also needs deployment evidence. The scripts never publish anything
+or touch a live environment.
 
-Scope is the four-part public API, the existing transaction engine, its memory and PostgreSQL interpreters, tests, example consumers, local release scripts and documentation. Keep the existing consumer suite working during migration. Re-run scripts/check after each integrated change. Record evidence here and separate local qualification from live service validation.
+## Status by area
+
+| Area | Status | Evidence | Missing |
+| --- | --- | --- | --- |
+| Context and workflow construction | Partial | `folio/context`, `folio/workflow`, `folio/storage`; `examples/src/reminders.gleam`; the ledger consumer; 14 compiler rejections in `scripts/rejections` | Decision and outcome constructors, `Problem`, `audit`, `replay` and native projections live only in `folio`. Keyed groups and references need `folio/data`. Effect targets are checked per turn, not at build. Open ledger findings 1, 3, 4, 6–10, 12 ([FRICTION.md](consumers/ledger/FRICTION.md)). |
+| Typed storage and mappings | Partial | `folio/columns` (`text`, `integer`, `boolean`, `enum`), `storage.records`, `storage.children`, `folio/mapping`; `examples/src/billing.gleam`, `test/mapping_test.gleam`, the ledger consumer | Nullable, numeric and time columns; grandchild tables; filtered reads and aggregates ([PROPOSALS.md](PROPOSALS.md) P2); changing an installed table. |
+| Transaction engine | Done locally | `internal/postgres.gleam`, `internal/sql.gleam`, `internal/memory.gleam`, `folio_admission.erl`; `examples/src/faults.gleam`, `stress.gleam`, `worker.gleam`, `bank.gleam`, `booking.gleam`, `roster.gleam`, `links.gleam`, `payout.gleam`, `network.gleam`; ledger concurrency checks | Evidence across hosts, with network latency, and through a database failover. |
+| Migrations and deployment | Done for additive change | `runtime.migrate`, `runtime.open`, the engine fence in `internal/sql.gleam`; `examples/src/deployment.gleam`, `migrations.gleam`, `catalog_checks.gleam`; `test/upgrade.gleam` from the 0.1 baseline after an abrupt stop (`scripts/qualify`) | Removing or reshaping tables, data migrations, a diagnostic for `SchemaChanged`, a rolling deploy under real traffic. |
+| Supervised delivery | Done locally | `runtime.start`, `supervised`, `stop`, `folio_poller.erl`, `folio_app.erl`; `examples/src/automatic.gleam`, `runtime_checks.gleam`, `supervision.gleam`, `sustained.gleam`; pilot `serve` with SIGTERM in `scripts/check` | Several pollers on several hosts under sustained load; delivery throughput beyond one worker per context. |
+| Reliable integration | Partial | `workflow.outlet`, `workflow.publish`, `context.outlet`, `runtime.connect`; `examples/src/handoff.gleam`, `payout.gleam` | A delivery's outcome is not returned and cannot be audited (P3); no deadline cancellation across instances (P4); outlets only on PostgreSQL. |
+| Operations | Partial | `runtime.backlog`, `quarantined`, `resume`, `now`, `prune_traces`, worker events; `examples/src/automatic.gleam`, `recovery.gleam` | Telemetry integration and attempt counts (P5); receipt and instance retention; erasure; operator tooling for quarantined payloads. |
+| Version upgrade | Partial | `codec.initial`, `codec.upgrade`; `examples/src/recovery.gleam` (restore under an upgraded codec); `test/upgrade.gleam` | A third revision of a codec; answer, refusal and table codecs under upgrade are untested. |
+| Backup and restore | Done locally | `pg_dump` and `pg_restore` of the `recovery` schema in `scripts/check` | A restore drill on production-sized data and point-in-time recovery. |
+| Qualification | Partial | `scripts/check`, `scripts/qualify` (100,000 simulated roster schedules, a million-row upgrade), `scripts/bench` | Multi-host races, network partitions, primary failover, power loss, large schemas, long runs. |
+| Pilot | Partial | `pilot/` builds, runs `smoke` and is packaged and run under a restricted role in `scripts/check` | Deployment; shadow traffic with external effects disabled; recovery and ownership drills. |
+| Context invariants | Proposed | [PROPOSALS.md](PROPOSALS.md) P1 | Everything. |
+| Public API surface | Not started | — | Decide whether the `folio` module stays public; `@internal` functions are reachable from other packages. |
+| Packaging | Not started | — | A license; publication (there is no Hex package). |
+
+## What a 1.0 still needs
+
+From the code:
+
+1. A decided public surface: the four modules self-sufficient, or `folio`
+   kept on purpose, with the open ledger findings fixed or accepted.
+2. A license and a publication channel.
+3. A diagnostic that says which resource caused `SchemaChanged`.
+4. Retention for receipts and instance rows, and a stated erasure story.
+
+From a real deployment only:
+
+1. Turn latency and delivery throughput at production pool sizes, over a
+   network, with production data volumes. Every number so far is from one
+   machine over a local socket.
+2. Behaviour through a managed PostgreSQL failover and connection loss
+   during commit, with `Uncertain` reconciliation by real callers.
+3. A rolling deploy and a rollback under traffic, including the lock impact
+   of migrations on a live schema.
+4. Several delivery workers on several hosts, and the quarantine and repair
+   procedure run by operators.
+5. A backup and restore drill with pending work at real volume.
+6. Growth of `folio_journal` and `folio_instances` over months, and the cost
+   of `prune_traces` at that size.
+7. A pilot that shadows a real application with external effects disabled,
+   then confirms recovery and ownership before taking traffic.
