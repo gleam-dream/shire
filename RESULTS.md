@@ -1,100 +1,145 @@
 # Folio verification report
 
-## Persistence mapping experiment
+All evidence here is local: one machine, a disposable socket-only
+PostgreSQL cluster created by the scripts, and no network between the BEAM
+and the database. Nothing here has been measured in a deployment. The first
+part is what the gate checks on every run; the second is single runs of the
+measurement modules, which are not assertions and vary between runs.
 
-Three consecutive full gates passed after adding native projections, document mappings and named columns. Each run included 12 unit tests and 12 compiler rejection probes. The previous workload suite continued to pass. The hot-key workload and its control each needed one caller redelivery in separate runs. Both recovered with the original ID.
+## Repeatable gate evidence
 
-- The same billing scenario ran against a native Gleam context, the memory reference interpreter for both relational and document programs, and both programs on PostgreSQL.
-- Each run compared the observable outcome traces of the three in-memory representations across the same 200 seeded schedules. These are repeated seeds, not 600 distinct schedules.
-- The relational memory and PostgreSQL audit traces for issuance and payment matched. A fresh program reopened PostgreSQL and replayed the payment.
-- A lock barrier forced a title edit and payment to race after loading the old invoice. Both changes survived. The replies matched a valid serial order, the SQL join found the expected paid amount and a trigger confirmed neither update named the amount column.
-- Both relational stores rejected an orphan and deletion of a referenced parent, allowed both rows to be created or deleted together, and replayed the deletion. PostgreSQL refused a changed child column type on reopen.
-- Native snapshots were branched, a deadline was delivered twice and the receipts and replay checks held.
+`scripts/check` passes or fails as a whole. It formats and builds the
+library, the examples and the pilot with warnings as errors, then runs the
+items below in order. The last recorded run, on the machine described under
+[measurements](#one-off-measurements), passed in 32 seconds with warm build
+caches.
 
-See [the mapping guide](MAPPINGS.md) for representations and limitations. The timings below are from the earlier write-order experiment. No speed comparison between storage mappings was made.
+| Check | Source | What must hold |
+| --- | --- | --- |
+| Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 14 tests: decisions, duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, native timers, named-schema rules, column bounds, enum codecs and columns, seeded simulation replay. |
+| Compiler rejections | `scripts/rejections` | 14 invalid client programs fail to compile with the expected diagnostic. |
+| Reopen and additive change | `test/postgres_check.gleam` | A receipt survives reopening; an added table keeps data; the original definition still opens; a table redeclared with another key codec is refused. |
+| Representations | `examples/src/billing.gleam` | Native, relational and document mappings give the same outcomes over 200 seeded schedules. |
+| Simulation | `examples/src/roster.gleam` | 1,000 explored roster schedules keep someone on duty and replay to identical traces. |
+| Two VMs | `examples/src/worker.gleam`, `stress.gleam` | Two VMs submit 96 credits with 72 distinct IDs to one account; a third reader verifies 72 and an old receipt. |
+| Load shapes | `examples/src/stress.gleam` | Hot-key, spread and transfer floods end with exact balances and receipt counts. Latencies are printed, not asserted. |
+| Races and locks | `examples/src/faults.gleam` | Write skew keeps the last person on duty; two empty-group readers yield one winner; a protected row blocks a closure; a reverse transfer waits on the first canonical row; a title edit and a payment on one row both survive without updating the amount column. |
+| Duplicates | `examples/src/faults.gleam` | 24 concurrent deliveries apply once; two payloads racing for one ID commit one credit and one `ReusedId`. |
+| Failure isolation | `examples/src/faults.gleam` | A corrupt row blocks only its readers; delivery passes a poisoned item and handles it after repair. |
+| Commit failures | `examples/src/faults.gleam` | Ten forced serialization failures at commit roll back rows, effects, receipts and acknowledgements and end in `Busy`. |
+| Crash and connection loss | `examples/src/faults.gleam`, `network.gleam` | A killed holder frees its lane; a session killed before commit is retried; a disconnect during COMMIT returns `Uncertain` and the same ID settles once. |
+| Conformance | `examples/src/check.gleam` (billing, booking, bank, links, payout) | The same scenarios on memory and PostgreSQL produce equal audit traces; replay reproduces after reopening; a lost payout acknowledgement does not repeat the payout. |
+| Deployment | `examples/src/deployment.gleam` | `open` fails before `migrate`; a restricted role opens and serves without DDL; an old handle keeps serving and does not fetch a new workflow's work after an additive migration; a fake newer engine fences open handles and leaves the refused ID unused; renaming a column is refused. |
+| Concurrent migrations | `examples/src/migrations.gleam` | Twelve concurrent migrations record each resource once; older and newer releases racing converge; a migration whose DDL fails records nothing and a retry completes it. |
+| Supervision | `examples/src/supervision.gleam` | The admission manager runs under `folio_sup`; killed five times, it restarts and turns resume. |
+| Catalog drift | `examples/src/catalog_checks.gleam` | `open` refuses collation, default, identity, uniqueness, index, link, durability and function-shadowing drift and accepts extra indexes. |
+| Outlets | `examples/src/handoff.gleam` | An unconnected outlet is `Unbound` and blocks `start`; a receiver that commits and then loses its acknowledgement is called again with the same ID and credits once. |
+| Delivery worker | `examples/src/automatic.gleam`, `runtime_checks.gleam` | A killed worker restarts; a corrupt item is quarantined with reason `corrupt`, repaired, resumed and delivered; two workers drain one schema; invalid `poll_ms` is refused; a raising observer neither stops nor restarts the worker; a poisoned item is quarantined while hundreds of new items keep arriving and all others drain. |
+| Backup and restore | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A pending version-one deadline restored into another database is delivered by a release with an upgraded codec; old receipts replay; after `prune_traces`, replay is `TraceExpired` and the old ID still deduplicates. |
+| Pilot | `pilot/`, pilot section of `scripts/check` | `smoke` in memory and on PostgreSQL; the packaged release migrates as owner and serves, submits and inspects as a role with the grants in [OPERATIONS.md](OPERATIONS.md#database-roles); SIGTERM stops it cleanly. |
+| Ledger consumer | `consumers/ledger/run.sh` | Memory scenario, a fixed schedule with lost replies, 300 explored schedules; six probes reproduce the API findings; on PostgreSQL, 48 concurrent issues against one limit give 10 acceptances and 38 typed refusals, a mixed race keeps the open total within the limit, and duplicate IDs behave as specified. The server log shows the serialization failures that arbitrated the races (27 in the last run). |
 
-## Original write-order baseline
+`scripts/qualify` runs the same gate with two additions:
 
-Six consecutive full gates passed with the final write ordering. Each run used a fresh socket-only cluster, Gleam 1.19.2, Erlang/OTP 29 and PostgreSQL 17.11 on the same machine. To reproduce a run, execute `./scripts/check` from this package. For six runs use `for i in 1 2 3 4 5 6; do ./scripts/check || break; done`.
+- a database written by the pre-production commit (`5e8e15a`), grown to a
+  million rows and stopped with `pg_ctl -m immediate`, is migrated, keeps its
+  receipts and resumes its timer chain (`test/previous.gleam`,
+  `test/upgrade.gleam`);
+- 100,000 explored roster schedules (`examples/src/qualify.gleam`).
 
-### What each baseline gate verified
+## One-off measurements
 
-| Exercise | Observation |
-| --- | --- |
-| Build and public API | Both packages formatted and compiled with warnings as errors. Nine unit tests passed and nine invalid programs failed for the expected compiler diagnostic. |
-| Simulation | 1,000 roster schedules and 100 timer schedules were replayed against fresh memory stores. Roster coverage held and the timer chain produced exactly five updates. |
-| Conformance | The same booking, transfer, deferred link and payout scenarios ran on both stores. Selected acceptance and refusal audit traces matched byte for byte. |
-| Schema evolution | An additive change retained data. Contract removal and a changed codec were refused on reopen. |
-| Multiple runtimes | Two VMs submitted 96 credits with 72 distinct IDs to one account. A third VM reopened the store, verified 72 and confirmed an old receipt survived. |
-| Write skew and empty groups | Barriers forced two concurrent decisions before allowing writes. The last worker stayed on duty. One guest won, one was refused, and only the winning notice and expiry became visible. |
-| Locks | A protected room blocked closure until the hold committed. A reverse transfer blocked on the first canonical key while the second remained available to a NOWAIT probe. |
-| Redelivery and ID collision | Twenty-four concurrent deliveries incremented one counter once. Two payloads racing for the same ID produced one credit and one ID conflict. |
-| Timers | A premature delivery failed. Renewal invalidated a fetched ticket. Cancellation removed the pending expiry. |
-| Failure isolation | A malformed row blocked its reader. Another key, a duplicate receipt and replay still worked. A paginated pump passed a poisoned item and handled it after repair. |
-| Commit failures | A deferred trigger raised five serialization failures for a command and five for a delivery. Both returned Busy. The checks covered state, journal, pending effects and the incoming acknowledgement. |
-| Database refusal | Two bad references produced the same typed table result on both backends. All proposed edits and the new deadline disappeared. The incoming message stayed consumed. Valid links could precede their parent in the same turn. |
-| Crash and connection loss | A killed BEAM holder freed its queue position. A database session terminated before commit was safely retried. Termination during a paused COMMIT returned Uncertain. Resubmission settled once. |
-| Lost reply after success | A payout receiver committed, a separate credit intervened and redelivery returned the original receipt without a second payout. |
+Single runs on one machine: Apple M2 Max (12 cores), 32 GB, macOS 27.3,
+Gleam 1.19.2, Erlang/OTP 29.1.1, PostgreSQL 17.11 with `initdb` defaults,
+Unix socket, `pog` pool of 16 connections. Reproduce with
+`scripts/bench overhead` and `scripts/bench sustained`. Expect different
+numbers on other hardware and on a network.
 
-The in-memory scheduler models whole turns, abandoned attempts, lost answers, duplicate deliveries and explicit time. It replays schedules within the same program using typed closures. It does not reproduce database internals or export a portable process trace. Real concurrent SQL tests use explicit barriers and inspect lock waiters. The COMMIT test interrupts a deferred trigger. The payout test separately covers the case where a successful commit is already durable.
+### Fixed cost of a turn
 
-## Load and timing
+`examples/src/overhead.gleam`: one sequential caller, 2,000 calls per round,
+after 200 warm-up calls. Each submit is a new instance of the `reminders`
+start workflow: it reads one row, writes one row, the instance revision, the
+receipt and one pending deadline.
 
-Each flood used a 16-connection pool. Sixty-four processes each submitted eight distinct credits sequentially. In the hot case all credited one account. In the spread case each process had its own account. A 65th process made 48 sequential calls to a separate account in the same schema. For each flood the checks verified final balances and a total of 560. The transfer workload used 16 processes making 12 calls each around eight accounts, with 96 distinct requests repeated twice. All eight final balances stayed at 1,000 and exactly 96 successful transfer receipts existed.
+| Round | submit p50 / p95 / p99 µs | submits/s | inspect p50 / p95 / p99 µs | inspects/s |
+| ---: | --- | ---: | --- | ---: |
+| 1 | 492 / 610 / 704 | 1,979 | 227 / 282 / 350 | 4,258 |
+| 2 | 466 / 574 / 680 | 2,083 | 218 / 287 / 346 | 4,548 |
+| 3 | 468 / 572 / 679 | 2,068 | 219 / 268 / 333 | 4,601 |
+| 4 | 508 / 665 / 1,620 | 1,850 | 221 / 293 / 426 | 4,440 |
+| 5 | 472 / 595 / 709 | 2,041 | 217 / 275 / 401 | 4,528 |
 
-| Workload | Observed p95 range in ms |
-| --- | ---: |
-| One hot key | 55.8–64.0 |
-| Independent control during hot load | 1.3–6.5 |
-| 64 distinct keys | 49.8–64.4 |
-| Independent control during spread load | 30.9–36.1 |
-| Overlapping transfers with duplicate IDs | 10.2–13.5 |
+### Sustained mixed load
 
-The hot key waits outside the pool. With many distinct keys the control still queues behind other work. Control p50 stayed below 0.6 ms in both floods, so measuring only the median would hide that cost. The control sample is small and may finish before the flood. These are short local observations. There is no production latency claim or comparison to a different implementation.
+`examples/src/sustained.gleam`: six 10-second windows, each running at once
+eight writers on one hot key, 24 writers on their own keys, one sequential
+control caller on its own key, and four callers submitting deadlines due
+10 ms later, all in one VM. One supervised worker delivers the deadlines
+(`poll_ms` 20). Callers resubmit on `Busy`. After each window every load
+process has exited before memory is sampled.
 
-## What changed during testing
+| Window | turns/s | hot p50 / p95 ms | spread p50 / p95 ms | control p50 / p95 ms | deadlines submitted | backlog after | VM memory MiB |
+| ---: | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 1 | 4,933 | 45.1 / 106.3 | 5.7 / 13.2 | 5.7 / 13.6 | 9,917 | 7,220 | 61.1 |
+| 2 | 5,140 | 44.4 / 91.8 | 5.6 / 11.5 | 5.6 / 11.9 | 9,764 | 14,492 | 61.6 |
+| 3 | 3,870 | 58.7 / 133.5 | 7.2 / 18.4 | 7.3 / 18.3 | 8,287 | 20,692 | 61.3 |
+| 4 | 3,780 | 58.7 / 159.4 | 7.3 / 20.3 | 7.2 / 20.2 | 8,300 | 27,008 | 59.3 |
+| 5 | 5,098 | 45.4 / 74.9 | 5.7 / 9.8 | 5.7 / 10.2 | 9,126 | 34,048 | 62.3 |
+| 6 | 3,900 | 57.5 / 150.1 | 7.0 / 19.8 | 7.0 / 20.0 | 8,004 | 40,303 | 61.8 |
 
-An exploratory spread run without per-schema admission produced 402 caller redeliveries and 250.6 ms p95 for 512 requests. A planner change still had 366 redeliveries. Fixed limits of four and two concurrent attempts yielded 90 and five respectively in single exploratory runs. The chosen policy adapts concurrency from conflicts and clean attempts, leaving the database planner alone. These single-run observations guided the design. They are not controlled speedup measurements.
+Turns per second count submitted turns, not deliveries. Across the run,
+callers saw one `Busy`, and no caller gave up.
 
-One later ring transfer run reached 769.7 ms p95, near the 750 ms lock timeout. A ring can acquire every source row before any destination is available. The store now sorts disjoint edits before applying them. The lock-order test exercises the specific inversion directly. The timing spike did not recur in the six runs below. Other lock cycles remain possible.
+- **Delivery.** Submissions outran the single worker, so the backlog grew.
+  Deadlines submitted minus backlog growth gives about 270, 250, 210, 200,
+  210 and 175 deliveries per second in the six windows. After the load
+  stopped, the 40,303 remaining deadlines drained within the module's limit
+  of 600 checks 100 ms apart, so at least about 650 per second without
+  competing load; the run does not record the exact drain time.
+- **Unrelated latency.** The control caller never contends on a row, yet
+  its latency tracks the spread writers'. That is consistent with every
+  transaction for the schema waiting in the same admission lane of at most
+  16 attempts. Under pool
+  saturation, unrelated work slows with total load.
+- **Memory.** VM memory was 52.9 MiB with 106 processes before the run,
+  59–62 MiB at every window boundary, and 53.8 MiB with 104 processes at
+  the end. Nothing grew from window to window.
+- **Correctness.** The run asserts that every acknowledged credit is in the
+  balances and that every deadline was delivered.
 
-## Raw aggregate measurements
+### Load shapes printed by the gate
 
-Wall time is for the entire workload, shared by flood and control. Latencies use nearest-rank percentiles in microseconds per logical call, including admission, internal retries and caller redelivery. Busy counts caller redeliveries only. Zero does not imply zero database conflicts. One development run saw a control call return Busy before a successful retry.
+`examples/src/stress.gleam` prints latencies on every gate run. From the
+last recorded run (16 connections; 64 processes each submitting eight
+credits; a 65th making 48 calls on another account; 16 processes making
+overlapping transfers with every request sent twice):
 
-| Run | Workload | Calls | Wall ms | p50 µs | p95 µs | p99 µs | Busy |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | hot | 512 | 301 | 32159 | 64042 | 70128 | 0 |
-| 1 | hot control | 48 | 301 | 521 | 2683 | 15254 | 0 |
-| 1 | spread | 512 | 287 | 30583 | 60102 | 64555 | 0 |
-| 1 | spread control | 48 | 287 | 487 | 30925 | 32357 | 0 |
-| 1 | transfers | 192 | 85 | 6281 | 11319 | 12285 | 0 |
-| 2 | hot | 512 | 290 | 31907 | 57766 | 66031 | 0 |
-| 2 | hot control | 48 | 290 | 514 | 4236 | 19352 | 0 |
-| 2 | spread | 512 | 310 | 32560 | 64429 | 73498 | 0 |
-| 2 | spread control | 48 | 310 | 555 | 35604 | 63137 | 0 |
-| 2 | transfers | 192 | 89 | 6513 | 12319 | 13062 | 0 |
-| 3 | hot | 512 | 292 | 31999 | 55836 | 66056 | 0 |
-| 3 | hot control | 48 | 292 | 521 | 1275 | 4050 | 0 |
-| 3 | spread | 512 | 286 | 30728 | 60351 | 65040 | 0 |
-| 3 | spread control | 48 | 286 | 486 | 30913 | 65365 | 0 |
-| 3 | transfers | 192 | 81 | 6154 | 10461 | 12539 | 0 |
-| 4 | hot | 512 | 292 | 32012 | 57398 | 65905 | 0 |
-| 4 | hot control | 48 | 292 | 508 | 6521 | 13580 | 0 |
-| 4 | spread | 512 | 292 | 30828 | 59685 | 65825 | 0 |
-| 4 | spread control | 48 | 292 | 492 | 31532 | 58942 | 0 |
-| 4 | transfers | 192 | 81 | 6145 | 10186 | 11880 | 0 |
-| 5 | hot | 512 | 296 | 32107 | 61261 | 68516 | 0 |
-| 5 | hot control | 48 | 296 | 504 | 4673 | 6667 | 0 |
-| 5 | spread | 512 | 327 | 35238 | 61456 | 74337 | 0 |
-| 5 | spread control | 48 | 327 | 556 | 36064 | 65481 | 0 |
-| 5 | transfers | 192 | 95 | 6929 | 13465 | 20605 | 0 |
-| 6 | hot | 512 | 293 | 32085 | 57164 | 65559 | 0 |
-| 6 | hot control | 48 | 293 | 562 | 3816 | 7750 | 0 |
-| 6 | spread | 512 | 289 | 31167 | 49827 | 90067 | 0 |
-| 6 | spread control | 48 | 289 | 485 | 31550 | 32390 | 0 |
-| 6 | transfers | 192 | 82 | 5961 | 11166 | 18533 | 0 |
+| Workload | Calls | p50 ms | p95 ms | Busy redeliveries |
+| --- | ---: | ---: | ---: | ---: |
+| One hot key | 512 | 41.9 | 56.6 | 0 |
+| Control during hot load | 48 | 0.7 | 27.9 | 1 |
+| 64 distinct keys | 512 | 33.8 | 64.5 | 0 |
+| Control during spread load | 48 | 0.6 | 34.4 | 0 |
+| Overlapping transfers with duplicates | 192 | 7.4 | 12.5 | 0 |
 
-## Scope of the evidence
+The control sample is small and can finish before the flood. Its median
+hides the cost; its p95 shows it.
 
-These runs cover two concurrent BEAM VMs on one host, one PostgreSQL server, small relations, short bursts and controlled failure windows. They leave sustained saturation, real network partitions, power loss, primary failover, mixed deployments, schema drift, retention and larger application schemas unverified. A useful comparison should keep the command mix, database settings, pool size, data volume and hardware fixed, measure idle controls too, and report refused outcomes separately from failed attempts.
+## History
+
+Two design choices came from earlier single exploratory runs on the 0.1
+engine. Without per-schema admission, a spread flood of 512 requests needed
+402 caller redeliveries; fixed limits of four and two concurrent attempts
+needed 90 and five. The adaptive lane replaced them. A ring of transfers once
+reached a p95 near the 750 ms lock timeout, because each transaction could
+hold its debit while waiting for the next; edits are now applied in
+canonical order, and `faults.gleam` tests that inversion directly. Other
+lock cycles remain possible. These were not controlled comparisons.
+
+## Not covered
+
+More than one host, real network latency, network partitions, primary
+failover, power loss, production-sized schemas and data, runs longer than a
+minute, several delivery workers under sustained load, and any comparison
+with another implementation.
