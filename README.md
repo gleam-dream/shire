@@ -127,7 +127,9 @@ let assert Ok(#(s, folio.Accepted(Nil))) =
   runtime.submit(s, "first", 2, start, "one")
 let assert Ok([]) = runtime.ready(s, 9, 10)
 let assert Ok([due]) = runtime.ready(s, 10, 10)
-let assert Ok(s) = runtime.deliver(s, due, 10)
+// A delivery returns what its turn recorded, as encoded text.
+let assert Ok(#(s, folio.Delivered("remind", folio.Accepted("1")))) =
+  runtime.deliver(s, due, 10)
 let assert Ok(Some(1)) = runtime.inspect(s, count("one"))
 ```
 

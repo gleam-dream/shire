@@ -130,7 +130,7 @@ fn delivery_outcome() -> Nil {
     runtime.submit(s, "pay", 2, app.payment, Pay("a", "1", "p", 10))
   let assert Ok([ticket]) = runtime.ready(s, 5, 10)
   // The collection turn refuses (Settled); deliver only returns the store.
-  let assert Ok(s) = runtime.deliver(s, ticket, 5)
+  let assert Ok(#(s, _)) = runtime.deliver(s, ticket, 5)
   let assert Ok(None) = folio.audit(s, folio.work_id(ticket))
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
   io.println(

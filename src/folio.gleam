@@ -743,7 +743,7 @@ pub fn page(
 }
 
 pub type Delivery {
-  Handled(ticket: Ticket)
+  Handled(ticket: Ticket, delivered: Delivered)
   Deferred(ticket: Ticket, fault: Fault)
 }
 
@@ -764,7 +764,7 @@ pub fn pump(
   let #(next, replies) =
     list.fold(tickets, #(store, []), fn(acc, w) {
       case deliver(acc.0, w, now) {
-        Ok(s) -> #(s, [Handled(w), ..acc.1])
+        Ok(#(s, delivered)) -> #(s, [Handled(w, delivered), ..acc.1])
         Error(e) -> #(acc.0, [Deferred(w, e), ..acc.1])
       }
     })
@@ -999,13 +999,32 @@ pub fn submit(
   }
 }
 
+/// What a delivery recorded: the destination workflow and its outcome. Each
+/// workflow has its own answer and refusal types, which a ticket does not
+/// carry, so they are the destination's encoded text. An outlet's delivery
+/// is `Accepted("")` once its receiver acknowledged it.
+pub type Delivered {
+  Delivered(destination: String, outcome: Outcome(String, String))
+}
+
+fn recorded_outcome(reply: p.Reply) -> Outcome(String, String) {
+  case reply {
+    p.Yes(answer) -> Accepted(answer)
+    p.Later -> Owed
+    p.No(reason) -> Refused(reason)
+    p.BrokenReference(table) -> ReferenceViolation(table)
+    p.Breached(name) -> InvariantViolation(name)
+  }
+}
+
 /// Consuming a queued message is part of its receiver's turn. Redelivery
-/// of an already committed ticket reuses its receipt.
+/// of an already committed ticket reuses its receipt and returns the
+/// outcome recorded first.
 pub fn deliver(
   store: Store(mode),
   ticket: Ticket,
   now: Int,
-) -> Result(Store(mode), Fault) {
+) -> Result(#(Store(mode), Delivered), Fault) {
   let work = ticket.work
   case ticket.lineage == store.lineage, now < work.due {
     False, _ -> Error(error.Mismatch(ticket.context))
@@ -1017,7 +1036,7 @@ pub fn deliver(
         False, _ -> Ok(Nil)
         True, _ -> forward(store, work, now)
       })
-      use #(next, _) <- result.map(execute(
+      use #(next, saved) <- result.map(execute(
         store,
         m,
         work.id,
@@ -1025,7 +1044,7 @@ pub fn deliver(
         work.message,
         Some(work),
       ))
-      next
+      #(next, Delivered(saved.message.target, recorded_outcome(saved.reply)))
     }
   }
 }
@@ -1037,6 +1056,7 @@ pub type Replay {
   NotRecorded
 }
 
+/// `outcome` holds the answer or refusal as the workflow's encoded text.
 pub type Audit {
   Audit(
     machine: String,
@@ -1044,6 +1064,7 @@ pub type Audit {
     command: String,
     time: Int,
     trace: String,
+    outcome: Outcome(String, String),
   )
 }
 
@@ -1057,12 +1078,38 @@ fn find_record(
   }
 }
 
+fn audited(e: p.Saved) -> Audit {
+  Audit(
+    e.message.target,
+    e.owner,
+    e.message.body,
+    e.time,
+    e.trace,
+    recorded_outcome(e.reply),
+  )
+}
+
 /// An audit is sensitive application data, including the originally read values.
 pub fn audit(store: Store(mode), id: String) -> Result(Option(Audit), Fault) {
   use row <- result.map(find_record(store, "input:" <> id))
-  option.map(row, fn(e) {
-    Audit(e.message.target, e.owner, e.message.body, e.time, e.trace)
-  })
+  option.map(row, audited)
+}
+
+/// The recorded turn that consumed a work item, by its work ID (`work_id`
+/// of a ticket, or the ID in a worker event or a quarantine listing). An ID
+/// is enough because the turn outlives its ticket and the open store.
+/// Submissions are audited with `audit`; their IDs find nothing here.
+pub fn audit_delivery(
+  store: Store(mode),
+  id: String,
+) -> Result(Option(Audit), Fault) {
+  case string.starts_with(id, "work:") {
+    False -> Ok(None)
+    True -> {
+      use row <- result.map(find_record(store, id))
+      option.map(row, audited)
+    }
+  }
 }
 
 /// Compare the current rules with the recorded turn. No live domain row

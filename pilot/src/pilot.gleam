@@ -132,14 +132,16 @@ fn migrate(settings: Settings) -> Result(Nil, String) {
 
 fn observe(event: runtime.Event) -> Nil {
   case event {
-    runtime.Processed(id, machine, late) ->
+    runtime.Processed(id, machine, late, outcome) ->
       io.println(
         "delivered id="
         <> id
         <> " to="
         <> machine
         <> " late_ms="
-        <> int.to_string(late),
+        <> int.to_string(late)
+        <> " outcome="
+        <> string.inspect(outcome),
       )
     runtime.Delayed(id, machine, f) ->
       io.println_error(
@@ -405,7 +407,9 @@ pub fn memory_smoke() -> Result(Nil, String) {
   ))
   use now <- result.try(ok("ready", runtime.ready(s, 150, 10)))
   use s <- result.try(
-    list.try_fold(now, s, fn(s, t) { ok("deliver", runtime.deliver(s, t, 150)) }),
+    list.try_fold(now, s, fn(s, t) {
+      ok("deliver", runtime.deliver(s, t, 150) |> result.map(fn(r) { r.0 }))
+    }),
   )
   use c <- result.try(ok("read", runtime.inspect(s, d.case_of("c1"))))
   use _ <- result.try(expect(

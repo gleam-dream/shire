@@ -45,7 +45,8 @@ pub type Observation {
   Tentative(String, String)
   Lost(String)
   Advanced
-  Delivered(Delivery)
+  /// The delivery and its recorded outcome, as encoded text.
+  Delivered(Delivery, folio.Outcome(String, String))
   Failed(Fault)
 }
 
@@ -70,8 +71,8 @@ fn deliver(
   now: Int,
   ticket: folio.Ticket,
 ) -> Result(#(State, Observation), Fault) {
-  use next <- result.map(folio.deliver(store, ticket, now))
-  #(next, Delivered(describe(ticket)))
+  use #(next, delivered) <- result.map(folio.deliver(store, ticket, now))
+  #(next, Delivered(describe(ticket), delivered.outcome))
 }
 
 fn apply(
@@ -91,7 +92,7 @@ fn apply(
       )
       case action {
         Duplicate(_) -> {
-          use next <- result.try(folio.deliver(store, t, now))
+          use #(next, _) <- result.try(folio.deliver(store, t, now))
           deliver(next, now, t)
         }
         _ -> deliver(store, now, t)

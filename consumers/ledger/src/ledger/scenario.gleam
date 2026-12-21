@@ -50,7 +50,7 @@ fn deliver_all(store: runtime.Store(m), now: Int) -> #(runtime.Store(m), Int) {
   let assert Ok(tickets) = runtime.ready(store, now, 100)
   let store =
     list.fold(tickets, store, fn(s, ticket) {
-      let assert Ok(s) = runtime.deliver(s, ticket, now)
+      let assert Ok(#(s, _)) = runtime.deliver(s, ticket, now)
       s
     })
   #(store, list.length(tickets))

@@ -48,12 +48,24 @@ pub fn ready(
   folio.ready(store, now, limit)
 }
 
+/// Returns the store and what the delivery recorded: the destination and
+/// its outcome, with the answer or refusal as encoded text. A redelivery of
+/// a committed ticket returns the outcome recorded first.
 pub fn deliver(
   store: Store(m),
   ticket: folio.Ticket,
   now: Int,
-) -> Result(Store(m), Fault) {
+) -> Result(#(Store(m), folio.Delivered), Fault) {
   folio.deliver(store, ticket, now)
+}
+
+/// The recorded turn that consumed a work item, by its work ID. An audit is
+/// sensitive application data, including the originally read values.
+pub fn audit_delivery(
+  store: Store(m),
+  id: String,
+) -> Result(Option(folio.Audit), Fault) {
+  folio.audit_delivery(store, id)
 }
 
 /// Run during deployment under the schema owner. Applies compatible
@@ -223,7 +235,13 @@ fn safe_observe(observe: fn(Event) -> Nil, event: Event) -> Nil
 fn protect(work: fn() -> a) -> Result(a, Nil)
 
 pub type Event {
-  Processed(id: String, machine: String, late_ms: Int)
+  /// A delivery committed, or had committed before, with this outcome.
+  Processed(
+    id: String,
+    machine: String,
+    late_ms: Int,
+    outcome: folio.Outcome(String, String),
+  )
   Delayed(id: String, machine: String, fault: Fault)
   Unavailable(Fault)
 }
@@ -369,8 +387,9 @@ fn attempt(
   let id = folio.work_id(ticket)
   let machine = folio.destination(ticket)
   case safe_delivery(fn() { folio.deliver(store, ticket, t) }) {
-    Ok(_) -> {
-      safe_observe(observe, Processed(id, machine, t - folio.due_at(ticket)))
+    Ok(#(_, delivered)) -> {
+      let late = t - folio.due_at(ticket)
+      safe_observe(observe, Processed(id, machine, late, delivered.outcome))
       Ok(0)
     }
     Error(error.Obsolete) -> Ok(0)

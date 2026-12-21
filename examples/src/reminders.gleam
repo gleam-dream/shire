@@ -107,8 +107,10 @@ pub fn main() -> Nil {
     runtime.submit(s, "second", 1, start, "one")
   let assert Ok([]) = runtime.ready(s, 9, 10)
   let assert Ok([w]) = runtime.ready(s, 10, 10)
-  let assert Ok(s) = runtime.deliver(s, w, 10)
-  let assert Ok(s) = runtime.deliver(s, w, 11)
+  let assert Ok(#(s, folio.Delivered("reminder", folio.Accepted("1")))) =
+    runtime.deliver(s, w, 10)
+  let assert Ok(#(s, folio.Delivered("reminder", folio.Accepted("1")))) =
+    runtime.deliver(s, w, 11)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
   Nil
 }

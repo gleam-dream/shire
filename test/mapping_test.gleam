@@ -49,8 +49,8 @@ pub fn native_timer_test() -> Nil {
   let assert Ok(#(s, folio.Accepted(1))) =
     folio.submit(start, "one", 1, edit, "first")
   let assert Ok([ticket]) = folio.ready(s, 6, 10)
-  let assert Ok(done) = folio.deliver(s, ticket, 6)
-  let assert Ok(done) = folio.deliver(done, ticket, 7)
+  let assert Ok(#(done, _)) = folio.deliver(s, ticket, 6)
+  let assert Ok(#(done, _)) = folio.deliver(done, ticket, 7)
   let assert Ok([]) = folio.ready(done, 100, 10)
   let assert Ok(#(done, folio.Refused("locked"))) =
     folio.submit(done, "two", 8, edit, "second")

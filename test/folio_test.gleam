@@ -97,8 +97,11 @@ pub fn journal_test() -> Nil {
     folio.submit(folio.memory(program), "job", 3, ep, 5)
   let assert Ok(folio.Reproduced) = folio.replay(s, "job")
   let assert Ok([ticket]) = folio.ready(s, 4, 1)
-  let assert Ok(s) = folio.deliver(s, ticket, 4)
-  let assert Ok(s) = folio.deliver(s, ticket, 5)
+  let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
+    folio.deliver(s, ticket, 4)
+  // A redelivery returns the receipt; deciding again would answer 11.
+  let assert Ok(#(s, folio.Delivered("timer", folio.Accepted("10")))) =
+    folio.deliver(s, ticket, 5)
   let assert Ok([_]) = folio.ready(s, 5, 5)
   Nil
 }
@@ -197,7 +200,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let assert Error(error.Mismatch("labels")) =
     folio.deliver(folio.memory(p), w, 0)
   let assert Ok(batch) = folio.pump(s, 0, 1, option.None)
-  let assert [folio.Handled(_)] = batch.results
+  let assert [folio.Handled(_, _)] = batch.results
   let assert Ok(folio.Reproduced) = folio.replay_delivery(batch.store, w)
   let assert Ok([_]) = folio.ready(batch.store, 0, 5)
   Nil

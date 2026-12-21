@@ -72,9 +72,9 @@ fn fixed(app: Ledger) -> Nil {
     sim.Frame(_, sim.Answer("x", "Accepted(IssuedWithin(200))"), _),
     sim.Frame(_, sim.Tentative("y", "Refused(OverLimit(100, 300))"), _),
     sim.Frame(10, sim.Advanced, [_]),
-    sim.Frame(10, sim.Delivered(_), []),
+    sim.Frame(10, sim.Delivered(_, _), []),
     sim.Frame(1010, sim.Advanced, [_]),
-    sim.Frame(1010, sim.Delivered(_), []),
+    sim.Frame(1010, sim.Delivered(_, _), []),
     sim.Frame(1010, sim.Answer("late", "Refused(OutOfStep)"), []),
   ] = run.trace
   Nil

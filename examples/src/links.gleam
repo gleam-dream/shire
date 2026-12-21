@@ -78,8 +78,10 @@ fn run(start: folio.Store(m), request, create, users, tags, handles) -> Nil {
   let assert Ok(#(s, folio.Accepted(Nil))) =
     folio.submit(start, "queue", 0, request, "missing")
   let assert Ok([ticket]) = folio.ready(s, 0, 1)
-  let assert Ok(s) = folio.deliver(s, ticket, 0)
-  let assert Ok(s) = folio.deliver(s, ticket, 1)
+  let assert Ok(#(s, refused)) = folio.deliver(s, ticket, 0)
+  let assert folio.Delivered(_, folio.ReferenceViolation("handles")) = refused
+  let assert Ok(#(s, again)) = folio.deliver(s, ticket, 1)
+  let assert True = again == refused
   let assert Ok(folio.ConstraintDecision("handles")) =
     folio.replay_delivery(s, ticket)
   let assert Ok([]) = folio.inspect(s, data.all(users))

@@ -262,12 +262,12 @@ fn poison(name: process.Name(pog.Message)) -> Nil {
   let assert Ok(page) = folio.pump(s, 3, 1, None)
   let assert [folio.Deferred(_, error.Corrupt("notices"))] = page.results
   let assert Ok(page) = folio.pump(s, 3, 1, page.cursor)
-  let assert [folio.Handled(ticket)] = page.results
+  let assert [folio.Handled(ticket, _)] = page.results
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
   let assert Ok([_]) = folio.ready(s, 3, 2)
   sql(pool, "UPDATE poison.notices SET value='0' WHERE item='sick'")
   let assert Ok(page) = folio.pump(s, 4, 2, None)
-  let assert [folio.Handled(_)] = page.results
+  let assert [folio.Handled(_, _)] = page.results
   let assert Ok([#("healthy", 1), #("sick", 1)]) =
     folio.inspect(s, data.all(app.counts))
   io.println(

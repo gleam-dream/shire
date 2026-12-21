@@ -55,7 +55,7 @@ fn answers(run: sim.Run) -> List(String) {
       sim.Tentative(id, answer) -> Ok(id <> " ~" <> answer)
       sim.Lost(id) -> Ok(id <> " lost")
       sim.Failed(fault) -> Ok("failed " <> string.inspect(fault))
-      sim.Advanced | sim.Delivered(_) -> Error(Nil)
+      sim.Advanced | sim.Delivered(_, _) -> Error(Nil)
     }
   })
 }
@@ -151,7 +151,7 @@ fn explored(inv: Inventory) -> Nil {
       let expired =
         list.count(run.trace, fn(f) {
           case f.observation {
-            sim.Delivered(_) -> True
+            sim.Delivered(_, _) -> True
             _ -> False
           }
         })
@@ -183,7 +183,7 @@ fn stuck_outlet(inv: Inventory) -> Nil {
   let assert [
     _,
     _,
-    sim.Frame(10, sim.Delivered(_), [sim.Delivery(_, 10, "hold_events")]),
+    sim.Frame(10, sim.Delivered(_, _), [sim.Delivery(_, 10, "hold_events")]),
     sim.Frame(10, sim.Failed(error.Unbound("hold_events")), [_]),
     _,
     sim.Frame(1010, sim.Failed(error.Unbound("hold_events")), [_]),
@@ -330,7 +330,7 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       folio.Accepted(orders.Confirming),
     )
   let assert Ok([deadline]) = runtime.ready(both.stock, 50, 10)
-  let assert Ok(stock) = runtime.deliver(both.stock, deadline, 50)
+  let assert Ok(#(stock, _)) = runtime.deliver(both.stock, deadline, 50)
   let assert contract.Expired = status(stock, inv, "B", "o4")
   let assert Ok([event]) = runtime.ready(stock, 50, 10)
   let assert "hold_events" = folio.destination(event)

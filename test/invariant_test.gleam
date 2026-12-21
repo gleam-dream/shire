@@ -117,12 +117,16 @@ pub fn breached_delivery_is_consumed_test() -> Nil {
   let assert Ok(#(s, folio.Accepted(Nil))) =
     runtime.submit(s, "invite", 1, app.invite, #("a", "ann"))
   let assert Ok([ticket]) = runtime.ready(s, 1, 10)
-  let assert Ok(s) = runtime.deliver(s, ticket, 1)
+  let assert Ok(#(s, folio.Delivered("join", breach))) =
+    runtime.deliver(s, ticket, 1)
+  let assert folio.InvariantViolation("within_capacity") = breach
   let assert Ok([]) = runtime.ready(s, 1, 10)
   let assert Ok(0) = runtime.inspect(s, app.staff("a"))
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
   // Redelivery reuses the receipt.
-  let assert Ok(_) = runtime.deliver(s, ticket, 2)
+  let assert Ok(#(_, folio.Delivered("join", again))) =
+    runtime.deliver(s, ticket, 2)
+  let assert True = again == breach
   Nil
 }
 

@@ -1,3 +1,4 @@
+import delivery_check
 import folio
 import folio/codec
 import folio/data
@@ -78,4 +79,5 @@ pub fn main() -> Nil {
   let assert Error(error.SchemaChanged) = folio.postgres(drift, pool)
   io.println("PostgreSQL reopen, apply once and replay passed")
   invariant_check.run(pool)
+  delivery_check.run(pool)
 }
