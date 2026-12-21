@@ -3,9 +3,17 @@ import folio/error
 import folio/runtime
 import gleam/io
 import gleam/option
+import gleam/string
 import postgres_check
 import previous
 import timing
+
+/// The work the baseline armed in `scripts/previous_seed.gleam`: its
+/// acceptance at caller time 5 armed slot `next` due at 6. The ID is the
+/// baseline engine's own, so finding it unchanged shows the upgrade kept the
+/// timer rather than arming a new one.
+const baseline_work =
+  "work:c380a89866675011db8d8ff4f53fc16f7ba920dd5fc87fbc8b357a1b9c955b75"
 
 pub fn main() {
   let pool = postgres_check.connect()
@@ -13,17 +21,42 @@ pub fn main() {
   let assert Error(error.SchemaChanged) = runtime.open(p, pool)
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
+  // What the baseline recorded, read before anything new is submitted: a
+  // resubmission would record a missing turn afresh and hide its loss.
+  let assert Ok(option.Some(start)) = runtime.audit(db, "start")
+  let assert runtime.Audit(
+    recorded: runtime.Recorded("step", runtime.Accepted("1")),
+    time: 5,
+    ..,
+  ) = start
+  let assert True = string.contains(start.trace, baseline_work)
+  let assert Ok(option.Some(negative)) = runtime.audit(db, "negative")
+  let assert runtime.Audit(
+    recorded: runtime.Recorded("step", runtime.Refused(_)),
+    time: 5,
+    ..,
+  ) = negative
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "start")
+  let assert Ok(runtime.Reproduced) = runtime.replay(db, "negative")
+  let assert Ok(runtime.Backlog(pending: 1, oldest_due: option.Some(6), ..)) =
+    runtime.backlog(db)
+  // The baseline armed its timer at its caller's time 6: long due by the
+  // database clock.
+  let assert Ok([old]) = runtime.ready(db, 2)
+  let assert True = runtime.id(old) == baseline_work
+  let assert 6 = runtime.due(old)
+  let assert "step" = runtime.workflow(old)
+  // Duplicates of the baseline's submissions answer what it recorded.
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "start", ep, #("x", 2))
   let assert Ok(#(_, runtime.Refused("negative"))) =
     runtime.submit(db, "negative", ep, #("x", -1))
-  let assert Ok(runtime.Reproduced) = runtime.replay(db, "start")
-  let assert Ok(runtime.Reproduced) = runtime.replay(db, "negative")
-  // The baseline armed its timer at its caller's time 6: long due by the
-  // database clock. Its successor is armed one millisecond after this turn.
-  let assert Ok([old]) = runtime.ready(db, 2)
+  let assert Ok(option.Some(again)) = runtime.audit(db, "start")
+  let assert True = again == start
+  // Its successor is armed one millisecond after this turn.
   let assert Ok(_) = runtime.deliver(db, old)
   let assert Ok(_) = runtime.deliver(db, old)
+  let assert Ok(runtime.Backlog(pending: 1, ..)) = runtime.backlog(db)
   let assert [fresh] = timing.ready(db, 1, 2)
   let assert Ok(_) = runtime.deliver(db, fresh)
   let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(sums)("x"))
@@ -33,8 +66,10 @@ pub fn main() {
   let assert Error(error.ReadLimit("totals", 20)) =
     runtime.inspect(db, data.at_most(sums, 20))
   let assert Ok([]) = runtime.ready(db, 1)
+  // Nothing remains, due or future.
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   io.println(
-    "Crash recovery and baseline migration retained both outcomes and resumed the timer on a million-row table",
+    "Crash recovery and baseline migration retained both recorded outcomes at their original time, kept the baseline timer and resumed it on a million-row table",
   )
   refused_before_kept(pool)
 }
