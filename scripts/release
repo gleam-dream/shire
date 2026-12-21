@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# Build and verify private release artifacts from the committed HEAD.
+# Build, reproduce and verify private release artifacts of `production`.
 #
 #   scripts/release            build into build/release/<version>-<commit>/
 #
 # Produces: a source archive (tracked files only), API documentation, an
 # Erlang shipment of the pilot built from that archive, a Git bundle with
-# the production and baseline history and checkpoint tags, and SHA256SUMS.
-# Nothing is published. A Hex package is not built: the package has no
-# licence yet, which Hex requires and which only the owner can choose.
+# the production and baseline history and checkpoint tags, SHA256SUMS and a
+# MANIFEST of the pinned refs. Nothing is published. A Hex package is not
+# built: the package has no licence yet, which Hex requires and which only
+# the owner can choose.
+#
+# The release is of the committed HEAD, which must be `production`. The
+# refs are pinned before anything is built. Everything is built twice from
+# clean into a staging directory and the two builds must agree byte for
+# byte; then the bundle is cloned into a temporary directory, the pinned
+# commit checked out there, and the qualification run from that clone. Only
+# then is the staging directory promoted, so a failed run keeps the last
+# good release of the same commit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,19 +25,30 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   exit 1
 fi
 
+# Pin every input ref before building.
+head=$(git rev-parse --verify HEAD)
+production=$(git rev-parse --verify refs/heads/production)
+baseline=$(git rev-parse --verify refs/heads/baseline)
+checkpoints=$(git for-each-ref --sort=refname --format='%(objectname) %(refname)' 'refs/tags/checkpoint/*')
+if [[ "$head" != "$production" ]]; then
+  echo "release: HEAD $head is not production $production; the bundle would not hold the released source" >&2
+  exit 1
+fi
+
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gleam.toml)
-commit=$(git rev-parse --short=12 HEAD)
-stamp=$(git log -1 --format=%ct HEAD)
+commit=${head:0:12}
+stamp=$(git log -1 --format=%ct "$head")
 name="folio-$version"
 out="build/release/$version-$commit"
-rm -rf -- "$out"
-mkdir -p "$out"
+stage="build/release/.staging-$commit"
+rm -rf -- "$stage"
+mkdir -p "$stage"
 # A fixed build path: BEAM debug info records source paths, so the same
 # commit reproduces byte for byte only when built at the same path.
 work="$PWD/build/release-work"
-rm -rf -- "$work"
-mkdir -p "$work"
-trap 'rm -rf -- "$work"' EXIT
+check=$(mktemp -d /tmp/folio-release.XXXXXXXX)
+cleanup() { rm -rf -- "$work" "$stage" "$check"; }
+trap cleanup EXIT
 
 # Deterministic tar.gz: sorted entries, fixed owner and commit time.
 pack() { # pack <source-dir> <prefix> <output>
@@ -54,40 +74,86 @@ with open(out, "wb") as f:
 PY
 }
 
-# 1. Source: tracked files of HEAD only (no build/, no worktrees, no secrets).
-git archive --format=tar --prefix="$name/" HEAD | gzip -n > "$out/$name-src.tar.gz"
-tar -xzf "$out/$name-src.tar.gz" -C "$work"
-src="$work/$name"
+build() { # build <output-dir>: every artifact, from clean
+  local dir=$1
+  rm -rf -- "$work"
+  mkdir -p "$work" "$dir"
+  # 1. Source: tracked files of the pinned commit only.
+  git archive --format=tar --prefix="$name/" "$head" | gzip -n > "$dir/$name-src.tar.gz"
+  tar -xzf "$dir/$name-src.tar.gz" -C "$work"
+  local src="$work/$name"
+  # 2. API documentation, built from the archived source. Gleam stamps
+  #    asset URLs with the build time; use the commit time instead.
+  (cd "$src" && gleam docs build >/dev/null)
+  find "$src/build/dev/docs/folio" -name '*.html' -exec \
+    perl -pi -e "s/\\?v=\\d+/?v=$stamp/g" {} +
+  pack "$src/build/dev/docs/folio" "$name-docs" "$dir/$name-docs.tar.gz"
+  # 3. Pilot shipment, built from the archived source.
+  (cd "$src/pilot" && gleam export erlang-shipment >/dev/null)
+  pack "$src/pilot/build/erlang-shipment" "folio-pilot-$version" "$dir/folio-pilot-$version-shipment.tar.gz"
+  # 4. History from the pinned refs, packed single-threaded: delta search
+  #    across threads makes the pack, and so the bundle, vary between runs.
+  # shellcheck disable=SC2046
+  git -c pack.threads=1 bundle create "$dir/$name.bundle" \
+    refs/heads/production refs/heads/baseline \
+    $(awk '{print $2}' <<< "$checkpoints") 2>/dev/null
+  # 5. The source archive alone builds cleanly and passes the unit suite.
+  (cd "$src" && gleam build --warnings-as-errors >/dev/null && gleam test >/dev/null)
+  (cd "$src/examples" && gleam build --warnings-as-errors >/dev/null)
+  (cd "$dir" && shasum -a 256 ./*.tar.gz ./*.bundle | sed 's#\./##' > SHA256SUMS)
+}
 
-# 2. API documentation, built from the archived source.
-(cd "$src" && gleam docs build >/dev/null)
-# Gleam stamps asset URLs with the build time; use the commit time instead.
-find "$src/build/dev/docs/folio" -name '*.html' -exec \
-  perl -pi -e "s/\\?v=\\d+/?v=$stamp/g" {} +
-pack "$src/build/dev/docs/folio" "$name-docs" "$out/$name-docs.tar.gz"
+build "$stage/first"
+build "$stage/second"
+if ! diff -u "$stage/first/SHA256SUMS" "$stage/second/SHA256SUMS" >&2; then
+  echo "release: two clean builds of $commit differ" >&2
+  exit 1
+fi
+(cd "$stage/second" && shasum -a 256 -c SHA256SUMS >/dev/null)
 
-# 3. Pilot shipment, built from the archived source.
-(cd "$src/pilot" && gleam export erlang-shipment >/dev/null)
-pack "$src/pilot/build/erlang-shipment" "folio-pilot-$version" "$out/folio-pilot-$version-shipment.tar.gz"
+# The refs must not have moved while building, and the bundle must hold
+# exactly the pinned ones.
+bundle="$stage/second/$name.bundle"
+git bundle verify "$bundle" >/dev/null 2>&1
+expected=$(printf '%s refs/heads/production\n%s refs/heads/baseline\n%s\n' "$production" "$baseline" "$checkpoints" | sed '/^$/d' | sort)
+listed=$(git bundle list-heads "$bundle" | sort)
+if [[ "$listed" != "$expected" ]]; then
+  echo "release: the bundle's refs differ from the refs pinned before building" >&2
+  diff <(echo "$expected") <(echo "$listed") >&2 || true
+  exit 1
+fi
 
-# 4. History: production, baseline and checkpoint tags, for the baseline
-#    migration qualification and for rollback.
-git bundle create "$out/$name.bundle" production baseline --tags=checkpoint/* 2>/dev/null
-git bundle verify "$out/$name.bundle" >/dev/null 2>&1
+# Qualify from the bundle alone: clone it, check out the pinned commit, and
+# run the upgrade qualification and the gate there. The source archive
+# lacks the baseline history this needs.
+git clone -q --no-checkout "$bundle" "$check/folio"
+git -C "$check/folio" checkout -q --detach "$head"
+(cd "$check/folio" && scripts/qualify > "$check/qualify.log" 2>&1) || {
+  tail -n 60 "$check/qualify.log" >&2
+  echo "release: qualification from the bundle failed" >&2
+  exit 1
+}
 
-# 5. Verify the source archive alone: clean build and the unit suite.
-(cd "$src" && gleam build --warnings-as-errors >/dev/null && gleam test >/dev/null)
-(cd "$src/examples" && gleam build --warnings-as-errors >/dev/null)
+mv "$stage/second/"* "$stage/"
+rm -rf -- "$stage/first" "$stage/second"
+{
+  echo "folio $version"
+  echo "commit $head"
+  echo "production $production"
+  echo "baseline $baseline"
+  sed 's/^\([0-9a-f]*\) refs\/tags\/\(.*\)$/tag \2 \1/' <<< "$checkpoints"
+  echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "gleam $(gleam --version | awk '{print $2}')"
+  echo "erlang $(erl -noshell -eval 'io:format("~s",[erlang:system_info(otp_release)]),halt().')"
+  echo "git $(git --version | awk '{print $3}')"
+  echo "reproduced: two clean builds agreed; qualified from a clone of the bundle"
+  echo "not built: Hex package (no licence chosen)"
+} > "$stage/MANIFEST"
 
-(cd "$out" && shasum -a 256 ./*.tar.gz ./*.bundle | sed 's#\./##' > SHA256SUMS)
-cat > "$out/MANIFEST" <<EOF
-folio $version
-commit $(git rev-parse HEAD)
-built $(date -u +%Y-%m-%dT%H:%M:%SZ)
-gleam $(gleam --version | awk '{print $2}')
-erlang $(erl -noshell -eval 'io:format("~s",[erlang:system_info(otp_release)]),halt().')
-not built: Hex package (no licence chosen)
-EOF
-(cd "$out" && shasum -a 256 -c SHA256SUMS >/dev/null)
+# Promote: the previous release of this commit is replaced only now.
+rm -rf -- "$out.previous"
+if [[ -d "$out" ]]; then mv "$out" "$out.previous"; fi
+mv "$stage" "$out"
+rm -rf -- "$out.previous"
 echo "Release artifacts in $out"
 cat "$out/SHA256SUMS"
