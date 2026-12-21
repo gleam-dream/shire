@@ -11,12 +11,13 @@
 
 import folio/codec.{type Codec}
 import folio/context
+import folio/error.{type Fault}
 import folio/port.{
   type Failure, type Memory, type Port, type Postgres, type Step,
 }
+import folio/runtime.{type Store}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
-import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -470,11 +471,8 @@ pub fn postgres() -> OrderPort(Postgres) {
 }
 
 /// One order as the tables hold it, outside any turn.
-pub fn stored(
-  pool: process.Name(pog.Message),
-  id: String,
-) -> Result(View, Failure) {
-  read(pog.named_connection(pool), id)
+pub fn stored(store: Store(Postgres), id: String) -> Result(View, Fault) {
+  runtime.read(store, read(_, id))
 }
 
 fn read(db: pog.Connection, id: String) -> Result(View, Failure) {

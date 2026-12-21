@@ -99,19 +99,19 @@ fn open(
 }
 
 fn sku(w: World, id: String) -> Option(Sku) {
-  let assert Ok(sku) = inventory.stored(w.stock_pool, id)
+  let assert Ok(sku) = inventory.stored(w.stock, id)
   sku
 }
 
 fn view(w: World, id: String) -> View {
-  let assert Ok(view) = orders.stored(w.book_pool, id)
+  let assert Ok(view) = orders.stored(w.book, id)
   view
 }
 
 /// The rule for one SKU, and for every SKU that the counter a placement
 /// reads is the sum of the holds.
 fn within_stock(w: World, id: String) -> #(Int, Int, Int) {
-  let assert Ok([]) = inventory.audit(w.stock_pool)
+  let assert Ok([]) = inventory.audit(w.stock)
   readback.within_stock(sku(w, id))
 }
 
@@ -593,7 +593,7 @@ fn hot(w: World) -> Nil {
       fn() {
         let found =
           list.repeat(Nil, 10)
-          |> list.map(fn(_) { inventory.audit(w.stock_pool) })
+          |> list.map(fn(_) { inventory.audit(w.stock) })
         case list.all(found, fn(f) { f == Ok([]) }) {
           True -> Balanced
           False -> Other(string.inspect(found))

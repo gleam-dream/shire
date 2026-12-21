@@ -135,14 +135,14 @@ fn refused(f: Fault) -> String {
   }
 }
 
-/// Read outside any turn: unlike the store's own calls, it does not check
-/// that the schema is still at this program's release.
+/// Read outside any turn, and only while the schema is at this program's
+/// release.
 fn case_of(
   opened: Opened,
   id: String,
 ) -> Result(Option(casedesk.Case), String) {
-  casedesk.find(pog.named_connection(opened.pool), id)
-  |> result.map_error(fn(f) { "read failed: " <> string.inspect(f) })
+  runtime.read(opened.store, casedesk.find(_, id))
+  |> result.map_error(fault("read"))
 }
 
 // ---------------------------------------------------------------- migrate

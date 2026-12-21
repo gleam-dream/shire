@@ -14,12 +14,13 @@
 
 import folio/codec.{type Codec}
 import folio/context
+import folio/error.{type Fault}
 import folio/port.{
   type Failure, type Memory, type Port, type Postgres, type Step,
 }
+import folio/runtime.{type Store}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
-import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -402,10 +403,10 @@ fn stored_hold(
 
 /// One SKU as the tables hold it, outside any turn.
 pub fn stored(
-  pool: process.Name(pog.Message),
+  store: Store(Postgres),
   sku: String,
-) -> Result(Option(Sku), Failure) {
-  let db = pog.named_connection(pool)
+) -> Result(Option(Sku), Fault) {
+  use db <- runtime.read(store)
   use shelf <- result.try(port.optional(sql.shelf(db, sku)))
   use rows <- result.try(port.rows(sql.holds(db, sku)))
   use holds <- result.map(
@@ -419,8 +420,7 @@ pub fn stored(
 
 /// The SKUs whose counter is not what their holds take, with both numbers.
 /// To be run on a schedule: any row means a writer broke the rule.
-pub fn audit(
-  pool: process.Name(pog.Message),
-) -> Result(List(sql.AuditRow), Failure) {
-  port.rows(sql.audit(pog.named_connection(pool)))
+pub fn audit(store: Store(Postgres)) -> Result(List(sql.AuditRow), Fault) {
+  use db <- runtime.read(store)
+  port.rows(sql.audit(db))
 }
