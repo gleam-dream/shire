@@ -715,7 +715,8 @@ fn start_worker(
 /// The observer runs in a process of its own, one event at a time, so it
 /// never holds a delivery. Its exceptions are ignored. If 256 events are
 /// waiting for it, further events are dropped and counted, and it gets
-/// `Dropped(n)` before its next event.
+/// `Dropped(n)` before its next event. If its process is killed, a new one
+/// takes over; the events that were queued for the old one are lost.
 ///
 /// On shutdown the worker starts no new poll or item, waits up to 8 s for
 /// the current page and then kills it; unfinished work stays pending.

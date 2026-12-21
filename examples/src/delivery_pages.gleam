@@ -24,6 +24,7 @@ import gleam/io
 import gleam/list
 import gleam/option
 import gleam/otp/static_supervisor as supervisor
+import gleam/result
 import pog
 
 @external(erlang, "delivery_isolation_ffi", "setup")
@@ -373,6 +374,49 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
   )
 }
 
+/// R6: an observer whose process is killed is replaced. What it was handling
+/// and what waited for it are lost; later events are observed again, and
+/// delivery never stops.
+fn killed_observer(pool, admin: pog.Connection) -> Nil {
+  let schema = "pages_observer_killed"
+  let source = source(pool, schema, ["out"])
+  let db = connect(source.db, source, "out", fn(_, _, _) { Ok(Nil) })
+  let seen = process.new_subject()
+  let observe = fn(event) {
+    case event {
+      runtime.Processed(id: id, ..) ->
+        case bump("observer:killed") {
+          1 -> {
+            process.send(seen, id)
+            process.kill(process.self())
+          }
+          _ -> process.send(seen, id)
+        }
+      _ -> Nil
+    }
+  }
+  let assert Ok(tree) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(runtime.supervised(db, 10, observe))
+    |> supervisor.start
+  publish(source, "out", "first")
+  let assert Ok(_) = process.receive(seen, 10_000)
+  process.sleep(50)
+  publish(source, "out", "second")
+  s.until(
+    fn() { receipts(admin, schema, "out") == 2 },
+    10_000,
+    "both items were delivered around the killed observer",
+  )
+  let again = process.receive(seen, 5000)
+  process.unlink(tree.pid)
+  stop_tree(tree.pid)
+  s.check(result.is_ok(again), "a replaced observer sees later events")
+  io.println(
+    "Pages: an observer killed on its first event was replaced; delivery went on and the next event was observed",
+  )
+}
+
 /// R6: a receiver call that outlives its deadline is ended and treated as
 /// uncertain: its late success acknowledges nothing, and the item is
 /// offered again under the same ID.
@@ -651,6 +695,7 @@ pub fn main() -> Nil {
   barrier_on_stop(pool, admin)
   timing(pool, admin)
   hung_observer(pool, admin)
+  killed_observer(pool, admin)
   receiver_deadline(pool, admin)
   bounded_stop(pool, admin)
   twin_failure(pool, admin)

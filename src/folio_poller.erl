@@ -18,7 +18,7 @@
 -define(HALT, 1).
 -define(DROPPED, 2).
 
--record(state, {tick, poll, timer, page, flags, sink}).
+-record(state, {tick, poll, timer, page, flags, observe, sink}).
 
 start(Initial, Observe, Tick) ->
     case gen_server:start_link(?MODULE, {Initial,Observe,Tick}, []) of
@@ -130,9 +130,11 @@ emitter(Sink, Flags) ->
 init({Initial,Observe,Tick}) ->
     process_flag(trap_exit,true),
     Flags = atomics:new(2, []),
-    Sink = spawn_link(fun() -> sink(Observe, Flags) end),
-    State = #state{tick=Tick, poll=Initial, flags=Flags, sink=Sink},
-    {ok,schedule(State,0)}.
+    State = #state{tick=Tick, poll=Initial, flags=Flags, observe=Observe},
+    {ok,schedule(start_sink(State),0)}.
+
+start_sink(State=#state{observe=Observe, flags=Flags}) ->
+    State#state{sink=spawn_link(fun() -> sink(Observe, Flags) end)}.
 
 schedule(State,Delay) ->
     Ref = make_ref(),
@@ -158,6 +160,11 @@ handle_info({folio_page,Tag,{Next,Delay}},State=#state{page={_,Ref,Tag}}) ->
 handle_info({'DOWN',Ref,process,_,_},State=#state{page={_,Ref,_},flags=Flags,sink=Sink}) ->
     (emitter(Sink, Flags))({unavailable,{internal,<<"delivery page">>}}),
     {noreply,schedule(State#state{page=undefined},1000)};
+%% The observer's process was killed, or died with something it linked to:
+%% replace it. Its queued events are gone; those emitted until now were
+%% counted as dropped, and the new process reports them.
+handle_info({'EXIT',Sink,_},State=#state{sink=Sink}) ->
+    {noreply,start_sink(State)};
 handle_info(_,State) -> {noreply,State}.
 handle_call(_,_,State) -> {reply,unsupported,State}.
 handle_cast(_,State) -> {noreply,State}.

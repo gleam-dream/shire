@@ -151,7 +151,8 @@ supervisor.new(supervisor.RestForOne)
   exceptions are caught and ignored (`examples/src/runtime_checks.gleam`).
   If it falls 256 events behind, further events are dropped and counted,
   and it receives `Dropped(n)` before its next event; a slow or hung
-  observer loses telemetry, never delivery
+  observer loses telemetry, never delivery. If its process is killed, a new
+  one takes over and the events queued for the old one are lost
   (`examples/src/delivery_pages.gleam`).
 - On stop, a worker starts no new poll and no new item, waits up to 8 s for
   the page in flight and then kills it. Unfinished work stays pending and is
