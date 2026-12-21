@@ -191,8 +191,11 @@ fn foreign_results(
   let assert True = rows() == before
 
   let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "again", app.set, "z")
-  let assert Ok([ticket, ..]) = runtime.ready(s, 10)
-  let assert Ok(_) = runtime.deliver(s, ticket)
+  let assert Ok([ticket, ..others]) = runtime.ready(s, 10)
+  // `replay_restored` expects a copy without pending work.
+  list.each([ticket, ..others], fn(ticket) {
+    let assert Ok(_) = runtime.deliver(s, ticket)
+  })
   let before = rows()
   recorded_as(pool, runtime.id(ticket), "invariant", "cap")
   let breached = Error(error.Corrupt("invariant cap"))
