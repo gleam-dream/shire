@@ -122,7 +122,7 @@ fn watch(
 @external(erlang, "folio_ffi", "remember")
 fn remember(failure: Failure) -> Failure
 
-fn watched(work: fn() -> Result(a, Failure)) -> Result(a, Fault) {
+pub fn watched(work: fn() -> Result(a, Failure)) -> Result(a, Fault) {
   case watch(work, retry_raised) {
     // A failure a helper made ends the turn even if the port dropped it.
     Returned(Error(failure), _) | Returned(Ok(_), Some(failure)) ->

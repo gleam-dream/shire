@@ -18,6 +18,8 @@
 //// - Inside an automatic delivery the raise is retried and not counted.
 //// - Every connection dying while COMMIT is outstanding is `Uncertain`, and
 ////   redelivery under the same ID settles it once.
+//// - A `runtime.read` commits nothing, so each of these failures, also one at
+////   its COMMIT, is retried.
 
 import adversity_support as s
 import boundary_faults/sql
@@ -357,6 +359,38 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
   )
 }
 
+/// The same failures in a read: before its own statement and at its COMMIT.
+fn reads(pool, _admin: pog.Connection) -> Nil {
+  let app = app(pool, fn(_) { Nil })
+  settle(app, "x")
+  list.each(
+    [
+      #("raises on a statement", fn() { arm(Statement) }),
+      #("raises at COMMIT", fn() { arm(Commit) }),
+      #("reports a closed connection", fn() { arm_returned(Closed) }),
+      #("reports a shutdown", fn() { arm_returned(Shutdown) }),
+    ],
+    fn(fault) {
+      let #(label, arm) = fault
+      let read =
+        outcome(fn() {
+          use db <- runtime.read(app.db)
+          once(label, arm)
+          use row <- result.map(port.optional(sql.steps(db, "x")))
+          option.map(row, fn(row) { row.steps })
+        })
+      s.check(
+        read == Ok(Ok(Some(1))),
+        "a read was retried when the driver " <> label,
+      )
+      s.check(bump(label) == 3, label <> " cost one attempt")
+    },
+  )
+  io.println(
+    "Boundary: a read was retried after a driver raise, also at its COMMIT, and after a lost connection",
+  )
+}
+
 /// Every pool connection dies while COMMIT is outstanding, held open by a
 /// deferred trigger: Uncertain, and redelivery settles it once.
 fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
@@ -399,6 +433,7 @@ pub fn main() -> Nil {
     raise_before_commit,
     raise_at_commit,
     raise_in_delivery,
+    reads,
     lost_at_commit,
   ])
   installed.emptied(admin, "boundary")

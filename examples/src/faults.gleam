@@ -1,7 +1,6 @@
 //// These fixtures alone use raw SQL, against a disposable cluster. The
 //// barrier waits for PostgreSQL to report actual lock waiters.
 
-import adversity_support as support
 import bank
 import bank/sql as bank_sql
 import billing
@@ -15,7 +14,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import installed
 import pog
 import roster
@@ -385,17 +384,19 @@ pub fn disconnect(name: process.Name(pog.Message)) -> Nil {
   let assert Ok(#(_, runtime.Accepted(10))) =
     runtime.submit(s, "network", app.credit, #("a", 10))
   list.each(list.repeat(Nil, 40), fn(_) {
-    let assert Ok(Some(_)) = runtime.audit(s, "network")
+    let assert Ok([bank_sql.AccountsRow("a", 10)]) = balances(s)
     Nil
   })
-  let assert [bank_sql.AccountsRow("a", 10)] = accounts_eventually(pool)
   io.println("Terminating the waiting database session allowed safe redelivery")
 }
 
-/// The bank's own query, tried again: unlike a call to Folio, it fails when
-/// it meets a connection that the server has closed.
-fn accounts_eventually(pool: pog.Connection) -> List(bank_sql.AccountsRow) {
-  support.rows_eventually(fn() { bank_sql.accounts(pool) }, 5000)
+/// The bank's own query, which goes on to another connection where it meets
+/// one that the server has closed.
+fn balances(
+  store: runtime.Store(Postgres),
+) -> Result(List(bank_sql.AccountsRow), error.Fault) {
+  use db <- runtime.read(store)
+  port.rows(bank_sql.accounts(db))
 }
 
 fn committing(pool: pog.Connection, left: Int) -> Nil {
@@ -435,8 +436,7 @@ pub fn cut_commit(
   sql(admin, "DROP TRIGGER pause ON bank.folio_journal")
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(store, "original", app.credit, #("x", 3))
-  let assert [bank_sql.AccountsRow("x", 3)] =
-    accounts_eventually(pog.named_connection(name))
+  let assert Ok([bank_sql.AccountsRow("x", 3)]) = balances(store)
   io.println(
     "Disconnect during COMMIT returned Uncertain. The same ID settled once",
   )

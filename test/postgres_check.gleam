@@ -19,6 +19,7 @@ import installed
 import lines_check
 import pog
 import port_check
+import read_check
 import replay_check
 import unread_check
 
@@ -32,6 +33,7 @@ pub fn main() -> Nil {
   clock_check.run(pool)
   replay_check.run(pool)
   unread_check.run(pool)
+  read_check.run(pool, configured)
   port_check.run(pool, configured)
 }
 

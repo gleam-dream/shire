@@ -118,6 +118,13 @@ pub fn bad(p:port.Port(port.Postgres,Int,Int,Nil,Nil)){port.recorded(p,state:cod
 reject 'the data of a PostgreSQL store' 'import folio/port
 import folio/runtime
 pub fn bad(s:runtime.Store(port.Postgres)){runtime.data(s)}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
+reject 'a query of a memory store' 'import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Memory(Int))){runtime.read(s,fn(_){Ok(Nil)})}' 'Type mismatch' 'runtime.Store(port.Postgres)' 'runtime.Store(port.Memory(Int))'
+reject 'a query error as the failure of a read' 'import folio/port
+import folio/runtime
+import pog
+pub fn bad(s:runtime.Store(port.Postgres),ask:fn(pog.Connection)->Result(Int,pog.QueryError)){runtime.read(s,ask)}' 'Type mismatch' 'fn(pog.Connection) -> Result(Int, port.Failure)' 'fn(pog.Connection) -> Result(Int, pog.QueryError)'
 reject 'a request to a memory store of another value' 'import folio/port
 import folio/runtime
 import folio/simulation

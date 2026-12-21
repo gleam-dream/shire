@@ -247,20 +247,6 @@ fn revision_view(revision: Int) -> String {
 
 /// Like `stamped`, with more columns from a join in the same statement:
 /// `columns` start with a comma, and `decoder` reads them from index 2.
-///
-/// This statement is the release fence. It names the engine and the revision
-/// this handle was built for, and does three things at once:
-///
-/// - Names resolve in the current catalog. If either is gone, a release has
-///   replaced it: `SchemaChanged`, before anything is loaded or taken.
-/// - Reading a view locks its name until the transaction ends. A release's
-///   rename waits for this transaction, and this statement waits for a rename
-///   that is not committed. That wait is contention, bounded by the lock
-///   timeout the prelude has already set.
-/// - The prelude took the transaction's snapshot, which can be older than a
-///   release that committed since. `pg_class`, read as data, follows that
-///   snapshot: if it does not hold the name, this transaction would read the
-///   previous release's rows, so it runs again.
 pub fn beside(
   pool: pog.Connection,
   schema: p.Schema,
@@ -276,10 +262,68 @@ pub fn beside(
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", []),
   )
+  use #(now, value) <- result.try(fence(
+    tx,
+    schema,
+    columns,
+    join,
+    args,
+    decoder,
+  ))
+  run(tx, now, value)
+}
+
+/// One snapshot behind the release fence, in which PostgreSQL refuses every
+/// write. Nothing depends on its COMMIT, so one that is lost is a lost
+/// connection like any other.
+pub fn snapshot(
+  pool: pog.Connection,
+  schema: p.Schema,
+  run: fn(Tx) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  use <- retry(5)
+  use <- slot(#(pool, schema.name))
+  let ended = {
+    use tx <- transaction(pool)
+    use _ <- result.try(
+      exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY", []),
+    )
+    use _ <- result.try(fence(tx, schema, "", "", [], d.success(Nil)))
+    run(tx)
+  }
+  case ended {
+    Done(Error(error.Uncertain)) -> Lost
+    _ -> ended
+  }
+}
+
+/// Take the release fence, after the statement that sets the isolation level.
+///
+/// The statement names the engine and the revision this handle was built for,
+/// and does three things at once:
+///
+/// - Names resolve in the current catalog. If either is gone, a release has
+///   replaced it: `SchemaChanged`, before anything is loaded or taken.
+/// - Reading a view locks its name until the transaction ends. A release's
+///   rename waits for this transaction, and this statement waits for a rename
+///   that is not committed. That wait is contention, bounded by the lock
+///   timeout the prelude has already set.
+/// - The prelude took the transaction's snapshot, which can be older than a
+///   release that committed since. `pg_class`, read as data, follows that
+///   snapshot: if it does not hold the name, this transaction would read the
+///   previous release's rows, so it runs again.
+fn fence(
+  tx: Tx,
+  schema: p.Schema,
+  columns: String,
+  join: String,
+  args: List(pog.Value),
+  decoder: d.Decoder(b),
+) -> Result(#(Int, b), Fault) {
   use _ <- result.try(prelude(tx, schema))
   let name = revision_view(schema.revision)
   let view = quoted(schema.name) <> "." <> name
-  use rows <- result.try(
+  use rows <- result.map(
     query(
       tx,
       "SELECT floor(date_part('epoch',clock_timestamp())*1000)::bigint,(SELECT relname::text='"
@@ -306,7 +350,7 @@ pub fn beside(
     |> result.map_error(absent),
   )
   case rows {
-    [#(now, Some(True), value)] -> run(tx, now, value)
+    [#(now, Some(True), value)] -> #(now, value)
     _ -> contend()
   }
 }

@@ -76,6 +76,7 @@ fn fenced(
   let assert Error(error.SchemaChanged) = runtime.replay(store, "none")
   let assert Error(error.SchemaChanged) = runtime.prune_traces(store, 1, 1)
   let assert Error(error.SchemaChanged) = runtime.now(store)
+  let assert Error(error.SchemaChanged) = runtime.read(store, fn(_) { Ok(Nil) })
   let assert Error(error.SchemaChanged) = runtime.open(definition, pool)
   Nil
 }

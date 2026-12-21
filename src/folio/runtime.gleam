@@ -124,6 +124,22 @@ fn recorded(saved: p.Saved) -> Result(Recorded, Fault) {
   Recorded(saved.message.target, outcome)
 }
 
+/// Run the application's own queries on a store: in one read-only snapshot,
+/// behind the release fence, and tried again after contention or a lost
+/// connection. PostgreSQL refuses a write in it with `Storage("25006")`.
+/// `query` follows the rules of `folio/port` for a `load`, and may run
+/// several times. Its failures end as a port's do.
+///
+/// A plain query on the pool stays allowed, and is several times faster.
+/// Use `read` where old code could meet the tables of a new release, where a
+/// lost connection must be retried, or where several queries must agree.
+pub fn read(
+  store: Store(Postgres),
+  query: fn(pog.Connection) -> Result(a, port.Failure),
+) -> Result(a, Fault) {
+  engine.read(store, query)
+}
+
 /// Work due by the store's time, oldest first.
 pub fn ready(store: Store(m), limit: Int) -> Result(List(Ticket), Fault) {
   engine.ready(store, limit)

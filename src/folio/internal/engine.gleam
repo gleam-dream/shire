@@ -933,6 +933,20 @@ pub fn database(
   }
 }
 
+pub fn read(
+  store: Store(Postgres),
+  query: fn(pog.Connection) -> Result(a, port.Failure),
+) -> Result(a, Fault) {
+  case store.db {
+    Pool(pool, _) -> {
+      use tx <- sql.snapshot(pool, store.program.schema)
+      use <- port.watched
+      query(sql.connection(tx))
+    }
+    Snapshot(_, _, _) -> Error(error.Mismatch("postgres"))
+  }
+}
+
 pub opaque type Outlet(c) {
   Outlet(ep: Endpoint(c, Nil, Nil))
 }
