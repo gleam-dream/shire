@@ -61,11 +61,17 @@ fn action(a: p.Action) -> j.Json {
 }
 
 pub fn save(e: p.Entry) -> p.Saved {
+  // A turn that wrote no guarded row keeps the trace it always had.
+  let checks = case e.batch.checks {
+    [] -> []
+    observed -> [#("invariants", j.array(observed, observation))]
+  }
   let trace =
     j.object([
       #("reads", j.array(e.batch.reads, observation)),
       #("writes", j.array(e.batch.writes, edit)),
       #("effects", j.array(e.batch.actions, action)),
+      ..checks
     ])
     |> j.to_string
   p.Saved(e.id, e.owner, e.message, e.time, e.batch.reply, trace)
@@ -94,5 +100,15 @@ fn facts() -> d.Decoder(p.Observation) {
 
 pub fn reads(trace: String) -> Result(List(p.Observation), Fault) {
   j.parse(trace, d.at(["reads"], d.list(facts())))
+  |> result.replace_error(error.Corrupt("journal"))
+}
+
+/// The invariant observations on the post-write image, if any were made.
+pub fn checks(trace: String) -> Result(List(p.Observation), Fault) {
+  let decoder = {
+    use observed <- d.optional_field("invariants", [], d.list(facts()))
+    d.success(observed)
+  }
+  j.parse(trace, decoder)
   |> result.replace_error(error.Corrupt("journal"))
 }

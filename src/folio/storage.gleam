@@ -49,6 +49,18 @@ pub fn children(
   )
 }
 
+/// Guard an invariant on rows whose key is the context's root, such as the
+/// root's own records row.
+pub fn by_key(table: data.Table(k, v)) -> data.Guard(k) {
+  data.by_key(table)
+}
+
+/// Guard an invariant on rows whose group is the context's root, such as
+/// the children of the root's records row.
+pub fn by_group(groups: data.Groups(g, k, v)) -> data.Guard(g) {
+  data.by_group(groups)
+}
+
 pub fn define(table: data.Table(k, v)) -> data.Definition {
   data.define(table)
 }

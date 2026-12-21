@@ -125,15 +125,28 @@ pub fn transact(
       },
       lookup(state, _),
     )
-  use attempt <- result.map(run(session))
+  use attempt <- result.try(run(session))
   case attempt {
-    p.Replay(entry) -> #(state, entry, None)
-    p.Commit(entry, extra) -> {
+    p.Replay(entry) -> Ok(#(state, entry, None))
+    p.Commit(entry, check, extra) -> {
       let changed = list.fold(entry.batch.writes, state.rows, apply)
-      let #(rows, entry) = case validate(changed, schema.relations) {
-        Ok(_) -> #(changed, entry)
-        Error(name) -> #(state.rows, p.blocked(entry, name))
-      }
+      use #(rows, entry) <- result.map(
+        case validate(changed, schema.relations), check {
+          Error(name), _ -> Ok(#(state.rows, p.blocked(entry, name)))
+          Ok(_), None -> Ok(#(changed, entry))
+          // Invariants read the image with this turn's edits applied.
+          Ok(_), Some(check) -> {
+            use verdict <- result.map(
+              check(lookup(State(..state, rows: changed), _)),
+            )
+            let rows = case verdict.breach {
+              None -> changed
+              Some(_) -> state.rows
+            }
+            #(rows, p.conclude(entry, verdict))
+          }
+        },
+      )
       let remaining = case request.source {
         None -> state.pending
         Some(work) -> dict.delete(state.pending, work.id)

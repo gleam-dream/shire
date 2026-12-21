@@ -1,7 +1,7 @@
 import folio/error.{type Fault}
 import gleam/erlang/reference.{type Reference}
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/string
 
 pub type Kind {
@@ -100,14 +100,20 @@ pub type Reply {
   Later
   No(String)
   BrokenReference(String)
+  /// A context invariant, by name, failed on the turn's post-write image.
+  Breached(String)
 }
 
+/// `checks` are the observations of context invariants on the post-write
+/// image. They are kept apart from `reads`, which see the image before the
+/// turn's own writes, so replay can answer each from the right snapshot.
 pub type Batch {
   Batch(
     reply: Reply,
     reads: List(Observation),
     writes: List(Edit),
     actions: List(Action),
+    checks: List(Observation),
   )
 }
 
@@ -125,7 +131,19 @@ pub type Session {
 
 pub type Attempt(extra) {
   Replay(Saved)
-  Commit(Entry, extra)
+  /// `check` is None when the turn writes no guarded row: the backend then
+  /// runs no invariant read and needs no savepoint for one.
+  Commit(entry: Entry, check: Option(Check), extra: extra)
+}
+
+/// The invariants a turn's writes can break, evaluated by the backend after
+/// those writes are applied and referential checks have passed.
+pub type Check =
+  fn(fn(Query) -> Result(Rows, Fault)) -> Result(Verdict, Fault)
+
+/// Every invariant observation, and the first invariant that failed.
+pub type Verdict {
+  Verdict(observations: List(Observation), breach: Option(String))
 }
 
 pub type Schema {
@@ -156,7 +174,18 @@ pub fn known(relations: List(Relation), relation: Relation) -> Bool {
 }
 
 pub fn blocked(e: Entry, table: String) -> Entry {
-  Entry(..e, batch: Batch(BrokenReference(table), e.batch.reads, [], []))
+  Entry(..e, batch: Batch(BrokenReference(table), e.batch.reads, [], [], []))
+}
+
+/// Record the invariant observations. A breach discards domain edits and
+/// effects, exactly like a broken reference.
+pub fn conclude(e: Entry, verdict: Verdict) -> Entry {
+  let batch = case verdict.breach {
+    None -> Batch(..e.batch, checks: verdict.observations)
+    Some(name) ->
+      Batch(Breached(name), e.batch.reads, [], [], verdict.observations)
+  }
+  Entry(..e, batch: batch)
 }
 
 pub type Saved {

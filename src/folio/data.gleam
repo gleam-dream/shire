@@ -158,6 +158,36 @@ pub fn grouped(groups: Groups(g, k, v)) -> Definition {
   groups.base.definition
 }
 
+/// Rows whose key, or whose group, is the root of a rooted context. A guard
+/// names the rows an invariant constrains: an edit to any of them makes the
+/// runtime check the invariant for that row's root.
+pub opaque type Guard(root) {
+  Guard(relation: p.Relation, component: Component, format: String)
+}
+
+@internal
+pub type Component {
+  ByKey
+  ByGroup
+}
+
+@internal
+pub fn by_key(table: Table(k, v)) -> Guard(k) {
+  Guard(table.definition.relation, ByKey, table.key.format)
+}
+
+@internal
+pub fn by_group(groups: Groups(g, k, v)) -> Guard(g) {
+  Guard(groups.base.definition.relation, ByGroup, groups.group.format)
+}
+
+/// The guarded relation, which component of a row is the root, and that
+/// component's codec format.
+@internal
+pub fn guarded(guard: Guard(r)) -> #(p.Relation, Component, String) {
+  #(guard.relation, guard.component, guard.format)
+}
+
 @internal
 pub type Rejected {
   ForeignSpace(table: String)

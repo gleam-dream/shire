@@ -53,6 +53,10 @@ pub type Outcome(answer, reason) {
   Owed
   Refused(reason)
   ReferenceViolation(table: String)
+  /// A context invariant failed on the turn's post-write image. Like a
+  /// broken reference, the domain edits and effects were discarded, the
+  /// incoming work was consumed and the receipt records the name.
+  InvariantViolation(invariant: String)
 }
 
 pub opaque type Rule(c, s, f, d, a, r) {
@@ -373,7 +377,7 @@ fn plan(
   case evaluate(rule, loaded.state, loaded.facts, command, input.now) {
     Denied(reason) -> {
       use body <- result.map(checked(ep.reason, reason))
-      #(p.Batch(p.No(body), log, [], []), None)
+      #(p.Batch(p.No(body), log, [], [], []), None)
     }
     Applied(answer, next, change, effects) -> {
       use reply <- result.try(case answer {
@@ -382,7 +386,7 @@ fn plan(
         _ -> Error(error.Invalid("decision"))
       })
       use actions <- result.map(compile_effects(input, effects, known))
-      #(p.Batch(reply, log, [], actions), Some(loaded.save(next, change)))
+      #(p.Batch(reply, log, [], actions, []), Some(loaded.save(next, change)))
     }
   }
 }
@@ -475,10 +479,42 @@ pub type Problem {
   /// (or, for a reference, a declared single-key table) of this context.
   InvalidParent(String)
   Empty
+  /// An invariant without guards would never be checked.
+  Unguarded(invariant: String)
+  /// An invariant guards a table this context does not declare.
+  UndeclaredGuard(invariant: String, table: String)
+  /// The guarded key or group is stored in another format than the root.
+  GuardFormat(invariant: String, table: String)
+}
+
+/// A rule over shared rows, checked after every turn that edits a guarded
+/// row, for the root that row belongs to. Built by `context.invariant`.
+pub opaque type Invariant {
+  Invariant(
+    name: String,
+    format: String,
+    guards: List(#(p.Relation, data.Component, String)),
+    check: fn(String) -> Result(data.Read(Bool), Nil),
+  )
+}
+
+@internal
+pub fn invariant(
+  ctx: Context(Root(k)),
+  name: String,
+  over: fn(k) -> data.Read(a),
+  holds: fn(a) -> Bool,
+  guards: List(data.Guard(k)),
+) -> Invariant {
+  let root = ctx.root.codec
+  Invariant(name, root.format, list.map(guards, data.guarded), fn(encoded) {
+    use key <- result.map(result.replace_error(decode(root, encoded), Nil))
+    data.map(over(key), holds)
+  })
 }
 
 pub opaque type Program {
-  Program(schema: p.Schema, members: List(Member))
+  Program(schema: p.Schema, members: List(Member), invariants: List(Invariant))
 }
 
 fn valid_name(s: String) -> Bool {
@@ -517,6 +553,34 @@ pub fn build(
   ctx: Context(root),
   tables: List(data.Definition),
   members: List(Member),
+) -> Result(Program, Problem) {
+  assemble(ctx, tables, members, [])
+}
+
+fn guards_declared(
+  relations: List(p.Relation),
+  invariant: Invariant,
+) -> Result(Nil, Problem) {
+  case invariant.guards {
+    [] -> Error(Unguarded(invariant.name))
+    guards ->
+      list.try_each(guards, fn(guard) {
+        let #(relation, _, format) = guard
+        case p.known(relations, relation), format == invariant.format {
+          False, _ -> Error(UndeclaredGuard(invariant.name, relation.name))
+          _, False -> Error(GuardFormat(invariant.name, relation.name))
+          True, True -> Ok(Nil)
+        }
+      })
+  }
+}
+
+@internal
+pub fn assemble(
+  ctx: Context(root),
+  tables: List(data.Definition),
+  members: List(Member),
+  invariants: List(Invariant),
 ) -> Result(Program, Problem) {
   use _ <- result.try(names([ctx.name]))
   use relations <- result.try(
@@ -559,6 +623,8 @@ pub fn build(
     }),
   )
   use _ <- result.try(names(list.map(members, fn(m) { m.id.name })))
+  use _ <- result.try(names(list.map(invariants, fn(i) { i.name })))
+  use _ <- result.try(list.try_each(invariants, guards_declared(relations, _)))
   case members, list.find(members, fn(m) { m.id.space != ctx.space }) {
     [], _ -> Error(Empty)
     _, Ok(m) -> Error(WrongSpace(m.id.name))
@@ -568,7 +634,7 @@ pub fn build(
       // refusal even when modules registered in a different order.
       let ordered =
         list.sort(relations, fn(a, b) { string.compare(a.name, b.name) })
-      Ok(Program(p.Schema(ctx.name, ordered, contracts), members))
+      Ok(Program(p.Schema(ctx.name, ordered, contracts), members, invariants))
     }
   }
 }
@@ -755,11 +821,12 @@ fn attempt(
         p.Source(reference.new(), program.schema.relations, session.lookup)
       let input =
         Input(dispatch.id, dispatch.owner, dispatch.now, dispatch.command.body)
-      use #(batch, continuation) <- result.map(member.prepare(
+      use #(batch, continuation) <- result.try(member.prepare(
         source,
         input,
         list.map(program.members, fn(m) { m.id }),
       ))
+      use check <- result.map(guard(program, batch.writes))
       p.Commit(
         p.Entry(
           dispatch.id,
@@ -768,10 +835,80 @@ fn attempt(
           dispatch.now,
           batch,
         ),
+        check,
         continuation,
       )
     }
   }
+}
+
+// The roots each invariant must be checked for: every distinct key or group
+// of an edited row in a guarded table. A root that does not decode is a
+// fault. No edit to a guarded row means no check, and no extra query.
+fn guard(
+  program: Program,
+  writes: List(p.Edit),
+) -> Result(Option(p.Check), Fault) {
+  use pending <- result.map(
+    list.try_map(program.invariants, fn(invariant) {
+      let roots =
+        list.filter_map(writes, fn(edit) {
+          list.find_map(invariant.guards, fn(guard) {
+            case guard {
+              #(relation, data.ByKey, _) if relation.name == edit.row.table ->
+                Ok(#(edit.row.item, relation.name))
+              #(relation, data.ByGroup, _) if relation.name == edit.row.table ->
+                Ok(#(edit.row.group, relation.name))
+              _ -> Error(Nil)
+            }
+          })
+        })
+        // A root reached through two guarded tables is checked once.
+        |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+        |> list.fold([], fn(seen, root) {
+          case seen {
+            [#(previous, _), ..] if previous == root.0 -> seen
+            _ -> [root, ..seen]
+          }
+        })
+        |> list.reverse
+      list.try_map(roots, fn(root) {
+        let #(encoded, table) = root
+        use read <- result.map(result.replace_error(
+          invariant.check(encoded),
+          error.Invalid(table),
+        ))
+        #(invariant.name, encoded, read)
+      })
+    }),
+  )
+  case list.flatten(pending) {
+    [] -> None
+    checks -> Some(verdict(checks, program.schema.relations, _))
+  }
+}
+
+// Declaration order, then root order. The first failure ends the check.
+fn verdict(
+  checks: List(#(String, String, data.Read(Bool))),
+  relations: List(p.Relation),
+  lookup: fn(p.Query) -> Result(p.Rows, Fault),
+) -> Result(p.Verdict, Fault) {
+  let source = p.Source(reference.new(), relations, lookup)
+  list.try_fold(checks, p.Verdict([], None), fn(acc, check) {
+    let #(name, _, read) = check
+    case acc.breach {
+      Some(_) -> Ok(acc)
+      None -> {
+        use #(holds, observed) <- result.map(data.run(read, source))
+        let breach = case holds {
+          True -> None
+          False -> Some(name)
+        }
+        p.Verdict(list.append(acc.observations, observed), breach)
+      }
+    }
+  })
 }
 
 fn execute(
@@ -829,6 +966,7 @@ fn typed(
     p.No(v) -> result.map(decode(ep.reason, v), Refused)
     p.Later -> Ok(Owed)
     p.BrokenReference(table) -> Ok(ReferenceViolation(table))
+    p.Breached(name) -> Ok(InvariantViolation(name))
   }
 }
 
@@ -966,24 +1104,44 @@ fn check_record(store: Store(mode), id: String) -> Result(Replay, Fault) {
   }
 }
 
+fn recorded(
+  observed: List(p.Observation),
+) -> fn(p.Query) -> Result(p.Rows, Fault) {
+  fn(q) {
+    use observation <- result.map(
+      list.find(observed, fn(o) { o.query == q })
+      |> result.replace_error(error.Mismatch("recorded reads")),
+    )
+    observation.rows
+  }
+}
+
+// The decision answers from the recorded reads, the invariants from the
+// recorded post-write observations, so a pass and a breach both replay.
 fn reproduce(program: Program, e: p.Saved) -> Result(Replay, Fault) {
   use member <- result.try(resolve(program, e.message.target))
   use observed <- result.try(ledger.reads(e.trace))
+  use checked <- result.try(ledger.checks(e.trace))
   let source =
-    p.Source(reference.new(), program.schema.relations, fn(q) {
-      use observation <- result.map(
-        list.find(observed, fn(o) { o.query == q })
-        |> result.replace_error(error.Mismatch("recorded reads")),
-      )
-      observation.rows
-    })
+    p.Source(reference.new(), program.schema.relations, recorded(observed))
   use owner <- result.try(member.owner(e.message.body))
   let input = Input(e.id, owner, e.time, e.message.body)
-  case
-    member.prepare(source, input, list.map(program.members, fn(m) { m.id }))
-  {
-    Ok(#(batch, _)) ->
-      case ledger.save(p.Entry(e.id, owner, e.message, e.time, batch)) == e {
+  let decided = {
+    use #(batch, _) <- result.try(member.prepare(
+      source,
+      input,
+      list.map(program.members, fn(m) { m.id }),
+    ))
+    let entry = p.Entry(e.id, owner, e.message, e.time, batch)
+    use check <- result.try(guard(program, batch.writes))
+    case check {
+      None -> Ok(entry)
+      Some(check) -> result.map(check(recorded(checked)), p.conclude(entry, _))
+    }
+  }
+  case decided {
+    Ok(entry) ->
+      case ledger.save(entry) == e {
         True -> Ok(Reproduced)
         False -> Ok(Diverged)
       }
@@ -1069,7 +1227,7 @@ pub fn publish(outlet: Outlet(c), command: c) -> Effect {
 pub fn route(outlet: Outlet(c)) -> Member {
   let ep = outlet.ep
   Member(ep.id, owner(ep, _), fn(_, _, _) {
-    Ok(#(p.Batch(p.Yes(""), [], [], []), Relational))
+    Ok(#(p.Batch(p.Yes(""), [], [], [], []), Relational))
   })
 }
 

@@ -179,6 +179,7 @@ fn saved() -> d.Decoder(p.Saved) {
     "owe" -> d.success(record(p.Later))
     "no" -> d.success(record(p.No(detail)))
     "reference" -> d.success(record(p.BrokenReference(detail)))
+    "invariant" -> d.success(record(p.Breached(detail)))
     _ -> d.failure(record(p.Later), "result tag")
   }
 }
@@ -199,6 +200,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
     p.No(body) -> #("no", body)
     p.Later -> #("owe", "")
     p.BrokenReference(table) -> #("reference", table)
+    p.Breached(name) -> #("invariant", name)
   }
   use count <- result.try(
     exec(
@@ -222,44 +224,61 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   }
 }
 
-fn edits(tx: Tx, schema: p.Schema, e: p.Entry) -> Result(p.Entry, Fault) {
-  case e.batch.writes {
-    [] -> Ok(e)
-    changes -> {
-      let refs = list.filter(schema.relations, fn(r) { r.parent != None })
-      case refs {
-        [] -> list.try_each(changes, write(tx, schema, _)) |> result.replace(e)
-        _ -> {
-          use _ <- result.try(exec(tx, "SAVEPOINT domain_writes", []))
-          use _ <- result.try(list.try_each(changes, write(tx, schema, _)))
-          // Only the generated constraint names have domain meaning. The
-          // inbox take precedes this savepoint and survives a typed refusal.
-          case
-            list.try_each(refs, fn(r) {
-              exec(
-                tx,
-                "SET CONSTRAINTS "
-                  <> quoted("folio_fk_" <> r.name)
-                  <> " IMMEDIATE",
-                [],
-              )
-              |> result.replace(Nil)
-            })
-          {
-            Ok(_) -> Ok(e)
-            Error(error.Constraint("folio_fk_" <> name)) -> {
-              use _ <- result.try(
-                list.find(refs, fn(r) { r.name == name })
-                |> result.replace_error(error.Storage("unexpected constraint")),
-              )
-              use _ <- result.map(
-                exec(tx, "ROLLBACK TO SAVEPOINT domain_writes", []),
-              )
-              p.blocked(e, name)
-            }
-            Error(other) -> Error(other)
-          }
+fn edits(
+  tx: Tx,
+  schema: p.Schema,
+  e: p.Entry,
+  check: Option(p.Check),
+) -> Result(p.Entry, Fault) {
+  let refs = list.filter(schema.relations, fn(r) { r.parent != None })
+  case e.batch.writes, refs, check {
+    [], _, _ -> Ok(e)
+    // A turn that writes no guarded row into a context without references
+    // pays for its writes only.
+    changes, [], None ->
+      list.try_each(changes, write(tx, schema, _)) |> result.replace(e)
+    changes, _, _ -> {
+      use _ <- result.try(exec(tx, "SAVEPOINT domain_writes", []))
+      use _ <- result.try(list.try_each(changes, write(tx, schema, _)))
+      let discard = fn(entry) {
+        use _ <- result.map(exec(tx, "ROLLBACK TO SAVEPOINT domain_writes", []))
+        entry
+      }
+      // Only the generated constraint names have domain meaning. The
+      // inbox take precedes this savepoint and survives a typed refusal.
+      case
+        list.try_each(refs, fn(r) {
+          exec(
+            tx,
+            "SET CONSTRAINTS " <> quoted("folio_fk_" <> r.name) <> " IMMEDIATE",
+            [],
+          )
+          |> result.replace(Nil)
+        })
+      {
+        Error(error.Constraint("folio_fk_" <> name)) -> {
+          use _ <- result.try(
+            list.find(refs, fn(r) { r.name == name })
+            |> result.replace_error(error.Storage("unexpected constraint")),
+          )
+          discard(p.blocked(e, name))
         }
+        Error(other) -> Error(other)
+        Ok(_) ->
+          case check {
+            None -> Ok(e)
+            // Invariants read the post-write image inside this serializable
+            // transaction, so a concurrent turn that would break one together
+            // with this turn conflicts with it instead of committing.
+            Some(check) -> {
+              use verdict <- result.try(check(lookup(tx, schema, _)))
+              let concluded = p.conclude(e, verdict)
+              case verdict.breach {
+                None -> Ok(concluded)
+                Some(_) -> discard(concluded)
+              }
+            }
+          }
       }
     }
   }
@@ -296,8 +315,8 @@ pub fn transact(
   )
   case attempt {
     p.Replay(e) -> Ok(e)
-    p.Commit(e, _) -> {
-      use e <- result.try(edits(tx, schema, e))
+    p.Commit(e, check, _) -> {
+      use e <- result.try(edits(tx, schema, e, check))
       let stored = ledger.save(e)
       use _ <- result.try(record(tx, stored))
       use _ <- result.map(list.try_each(e.batch.actions, pending(tx, _)))
