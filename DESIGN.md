@@ -51,12 +51,15 @@ guarantees:
   domain edits and no effects.
 - **Durable reference violations.** If a generated foreign key fails, the
   turn commits `ReferenceViolation(table)`, consumes incoming work and
-  discards every domain edit and effect.
+  discards every domain edit and effect. The trace keeps the discarded
+  proposal as evidence; it is never applied or delivered.
 - **Faults commit nothing.** Every other error rolls back. The message ID
   stays unused, except after `Uncertain`, where the commit may have happened.
-- **Replay.** The receipt's trace holds every read and its result. `replay`
-  recomputes the decision from those recorded reads, never from present
-  rows, and compares the complete result.
+- **Replay.** The receipt's trace holds every read and its result, and the
+  proposed writes and effects, applied or refused. `replay` recomputes the
+  decision from those recorded reads, never from present rows, and compares
+  the complete result, a refused proposal included. See
+  [Replay](#replay).
 - **Stamped time.** The database gives the turn its time (see
   [Time](#time)). The decision sees it as `now`, the receipt records it, and
   due work is selected and taken against it in the same transaction.
@@ -104,21 +107,50 @@ cross-root writes are covered. For each invariant in declaration order and
 each root in order, it reads `over` on the turn's post-write state inside
 the same transaction, after the reference checks, and stops at the first
 failure. A breach is durable like a broken reference: domain edits and
-effects are discarded, incoming work is consumed, and the caller gets
-`InvariantViolation(name)`. Because the post-write read is a serializable
-read, two turns that each pass alone but together break the rule cannot
-both commit; one retries and sees the other.
+effects are discarded and kept in the trace only as evidence, incoming
+work is consumed, and the caller gets `InvariantViolation(name)`. Because
+the post-write read is a serializable read, two turns that each pass alone
+but together break the rule cannot both commit; one retries and sees the
+other.
 
 The observations join the trace under `invariants`, beside the decision's
 own reads, so replay answers each from the right snapshot and reproduces a
-pass or a breach. A turn that edits no guarded row runs no check, issues no
-extra statement and keeps its previous trace. Adding an invariant later
-changes the rules: replaying an older turn that edited a guarded row then
-reports `Diverged`.
+pass or a breach. Replay reuses those post-write observations only for the
+proposal that produced them (see [Replay](#replay)). A turn that edits no
+guarded row runs no check, issues no extra statement and keeps its previous
+trace. Adding an invariant later changes the rules: replaying an older turn
+that edited a guarded row then reports `Diverged`.
 
 An invariant is a backstop, not a replacement for a read. A caller that
 needs a typed refusal with detail, such as the headroom left, still reads
 the rows in its own load; the invariant catches the workflow that forgot.
+
+### Replay
+
+`runtime.replay` and `replay_delivery` compare the current definition with
+a recorded turn without reading a live row or delivering anything. The
+decision runs again on the recorded reads. A read the trace does not hold,
+another reply, or another proposal of writes and effects is `Diverged`.
+
+A refused turn's proposal is part of what is compared. A broken reference
+or a breached invariant discards the proposal, and the trace keeps it under
+`rejected`, a versioned key after the existing ones, as evidence only:
+those writes are never applied and those effects never queued. Without it
+a changed decision could match the recorded refusal: under a cap of 10, a
+writer changed from proposing 11 to 9 would replay its old breach as
+reproduced although the same command is now accepted. The post-write
+invariant observations describe the image of the recorded proposal only,
+so replay first requires the same proposal, then lets the current
+invariants answer from those observations. A broken reference replays as
+`ReferenceViolated(table)` when the proposal is the same: the same writes on
+the same recorded image break the same reference.
+
+Records written before refused proposals were kept, by 0.1 or by earlier
+builds of this release, hold a broken reference or a breach without that
+evidence. They replay as `Unverifiable`, never `Reproduced`. Their text is
+unchanged, and they audit and deduplicate as before. Accepted, owed and
+refused turns record no `rejected` key and keep the trace format they
+always had.
 
 ## Where errors are caught
 
@@ -138,7 +170,7 @@ the rows in its own load; the invariant catches the workflow that forgot.
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
 | Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
-| Replay | The trace was pruned: `TraceExpired`. | The receipt still deduplicates. |
+| Replay | The trace was pruned: `TraceExpired`. A refused turn's record predates kept proposals: `Ok(Unverifiable)`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
 for a missing privilege or `Storage("57014")` when a statement exceeds the
@@ -210,10 +242,11 @@ validation and receipt code over a dictionary, without steps 1 and 2.
    insert only when no row exists. If the context declares any reference,
    the edits run inside a savepoint and each generated foreign key is checked
    in table-name order. A failure rolls back to the savepoint and records
-   `ReferenceViolation(table)` with no effects. Other constraint failures
+   `ReferenceViolation(table)` with no effects, keeping the proposal in the
+   trace. Other constraint failures
    are faults. Then each invariant guarding an edited row reads the
    post-write state; a breach rolls back to the same savepoint and records
-   `InvariantViolation(name)`.
+   `InvariantViolation(name)`, keeping the proposal and the observations.
 8. Insert the receipt and trace. Queue work, replace the work in each armed
    slot, and delete each disarmed slot. Commit. A duplicate racing on another
    instance cannot commit a second receipt for the same ID: the insert finds
@@ -277,7 +310,7 @@ Folio creates and checks every table in the context's schema
 | Child table (`storage.children`) | The group column, the key column and the fields; primary key `(group, key)`; the group column references the parent's key. |
 | `folio_versions` | The append-only history of recorded resources and their shapes. |
 | `folio_instances` | One revision row per instance that has run a new turn. |
-| `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace of reads, edits and effects, and `recorded_at`. |
+| `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace of reads, edits and effects (and of a refused proposal), and `recorded_at`. |
 | `folio_pending` | Queued commands and deadlines: due time, destination, command, optional slot, and the delivery worker's `available`, `failures`, `paused` and `reason`. |
 
 Generated foreign keys are named `folio_fk_<table>` and are

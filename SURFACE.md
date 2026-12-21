@@ -962,6 +962,11 @@ already defines `Outcome.ReferenceViolation`, and one Gleam module cannot
 hold two constructors with one name. Deliveries reuse
 `ReferenceViolation` and `InvariantViolation` through `Outcome`.
 
+After review finding R3, `Replay` also has `Unverifiable`: a broken
+reference or a breach whose record predates the kept refused proposal
+cannot be compared with the current decision, so it is not reported as
+`Reproduced` or `ReferenceViolated`. See [DESIGN.md](DESIGN.md#replay).
+
 ### Decision 10. Is `folio/data` one of the front-door modules?
 
 The README names four modules. Every workflow with storage needs `data` to

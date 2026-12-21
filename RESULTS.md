@@ -20,6 +20,7 @@ joined it.
 | --- | --- | --- |
 | Unit tests | `test/folio_test.gleam`, `mapping_test.gleam`, `simulation_test.gleam` | 17 tests: duplicate declarations, memory transactions, the journal, stale cells, cross-context use and slots, a missing pool, ambiguous writes and lossy codecs, the memory clock, document timers, named-schema rules, an address with no workflow and foreign or duplicate addresses, column bounds, enum codecs and columns, seeded simulation replay. |
 | Compiler rejections | `scripts/rejections` | 22 invalid client programs fail to compile with the expected diagnostic, among them a declaration whose builder is dropped, a group or the wrong kind of table as a parent or guard, and a codec built directly. |
+| Replay of refused turns | `test/replay_test.gleam`, `test/replay_check.gleam` | In memory and on PostgreSQL, a breach under a cap of 10 replays as `Diverged` once its writer proposes 9 or 12 or sends another effect, and as `Reproduced` when unchanged; a broken reference replays as `ReferenceViolated` only for the same proposal. The refused writes and effects are kept in the trace and never applied or queued. Records carrying the traces 125af44 wrote replay as `Unverifiable`, audit with their original text and still deduplicate. |
 | Reopen and additive change | `test/postgres_check.gleam` | A receipt survives reopening; an added table keeps data; the original definition still opens; a table redeclared with another key codec is refused. |
 | Representations | `examples/src/billing.gleam` | Relational and document mappings give the same outcomes over 200 seeded schedules. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored roster schedules keep someone on duty and replay to identical traces. |
@@ -45,7 +46,8 @@ joined it.
 
 - a database written by the pre-production commit (`5e8e15a`), grown to a
   million rows and stopped with `pg_ctl -m immediate`, is migrated, keeps its
-  receipts and resumes its timer chain (`test/previous.gleam`,
+  receipts and resumes its timer chain, and its broken reference audits with
+  the trace it recorded and replays as `Unverifiable` (`test/previous.gleam`,
   `scripts/previous_seed.gleam`, `test/upgrade.gleam`);
 - 100,000 explored roster schedules (`examples/src/qualify.gleam`).
 
