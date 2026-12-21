@@ -360,7 +360,7 @@ fn connect(role: String, size: Int) -> process.Name(pog.Message) {
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
     |> pog.user(role)
-    |> pog.database("postgres")
+    |> pog.database(check.own_database())
     |> pog.host(check.socket())
     |> pog.port(5432)
     |> pog.pool_size(size)

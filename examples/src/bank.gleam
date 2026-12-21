@@ -2,7 +2,8 @@
 //// written ports, one set for each backend. Credits and transfers have
 //// independent identities; a transfer reads both balances before it decides
 //// and writes both together. PostgreSQL keeps the data in two tables of the
-//// application's own, created by `sql/bank.sql`.
+//// application's own: `priv/migrations` creates them, and each query is a
+//// file in `bank/sql/`, from which Squirrel generates `bank/sql.gleam`.
 
 import bank/sql
 import folio/codec
@@ -14,7 +15,9 @@ import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
+import gleam/string
 import pog
 
 /// An account and an amount to add.
@@ -51,11 +54,8 @@ pub type Ports(mode) {
 
 /// The same rules for either backend. Transfers and aliases keep evidence
 /// for replay; credits do not.
-pub fn new(
-  name: String,
-  ports: Ports(mode),
-) -> Result(Bank(mode), context.Problem) {
-  let ctx = context.new(name)
+pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
+  let ctx = context.new("bank") |> context.revision(1)
   let amount = codec.pair(codec.text, codec.integer)
   let #(ctx, credit) =
     workflow.apart(
@@ -228,9 +228,17 @@ pub fn postgres() -> Ports(Postgres) {
         use to <- result.map(read(db, c.1.0))
         #(#(from, to), Nil)
       },
+      // In the order of the accounts' names: two transfers that cross would
+      // otherwise each hold the row the other waits for.
       save: fn(db, s) {
-        use _ <- result.try(write(db, s.command.0, s.after.0))
-        write(db, s.command.1.0, s.after.1)
+        let from = #(s.command.0, s.after.0)
+        let to = #(s.command.1.0, s.after.1)
+        let #(first, second) = case string.compare(from.0, to.0) {
+          order.Gt -> #(to, from)
+          order.Lt | order.Eq -> #(from, to)
+        }
+        use _ <- result.try(write(db, first.0, first.1))
+        write(db, second.0, second.1)
       },
     ),
     assign: port.postgres(

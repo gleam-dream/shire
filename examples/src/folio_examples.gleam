@@ -13,7 +13,7 @@ import timing
 pub fn main() -> Nil {
   roster.sweep()
   payout.memory()
-  let assert Ok(ledger) = bank.new("bank", bank.memory())
+  let assert Ok(ledger) = bank.new(bank.memory())
   let _ =
     bank.scenario(
       runtime.memory(ledger.program, bank.no_books()),

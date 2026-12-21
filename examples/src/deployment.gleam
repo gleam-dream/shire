@@ -37,7 +37,7 @@ pub fn main() {
     pog.default_config(name)
     |> pog.host(check.socket())
     |> pog.user("pilot_app")
-    |> pog.database("postgres")
+    |> pog.database(check.own_database())
     |> pog.pool_size(6)
     |> pog.start
   let assert Ok(s) = runtime.open(definition, name)

@@ -33,20 +33,52 @@ resume_cluster() {
   pg_ctl -D "$tmp/db" -l "$tmp/log" -w start > /dev/null
 }
 
-# squirrel <project folder> [check]
-# Generate the project's queries, or check the generated code, on a database
-# of the project's own that holds what its migrations make.
-squirrel() {
+# migrated <project folder>
+# Make the database generate_<project>, which holds what the project's
+# migrations make and no rows.
+migrated() {
   local folder database
   folder=$(cd "$1" && pwd)
   database="generate_$(basename "$folder")"
   dropdb -h "$tmp" -p 5432 -U folio_test --if-exists "$database" 2> /dev/null
   createdb -h "$tmp" -p 5432 -U folio_test "$database"
+  if [[ -d "$folder/priv/migrations" ]]; then
+    (cd "$folder" && DATABASE_URL=$(database_url "$database") gleam run -m cigogne all)
+  fi
+}
+
+# squirrel <project folder> [check]
+# Generate the project's queries, or check the generated code, on the
+# database that `migrated` makes.
+squirrel() {
+  local folder
+  folder=$(cd "$1" && pwd)
+  migrated "$folder"
   (
     cd "$folder"
-    DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/$database"
+    DATABASE_URL=$(database_url "generate_$(basename "$folder")")
     export DATABASE_URL
-    if [[ -d priv/migrations ]]; then gleam run -m cigogne all; fi
     gleam run -m squirrel "${@:2}"
   )
+}
+
+database_url() {
+  echo "postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/$1"
+}
+
+# example <module>, in the folder examples, after `migrated examples`
+# Run an example module in a database of its own, named after the module: a
+# new copy of the migrated one.
+example() {
+  copied "$1" && again "$1"
+}
+
+# copied <module>: only make the module's database.
+copied() {
+  createdb -h "$tmp" -p 5432 -U folio_test -T generate_examples "$1"
+}
+
+# again <module>: run it in the database it already has.
+again() {
+  FOLIO_DATABASE="$1" gleam run -m "$1"
 }

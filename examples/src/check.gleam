@@ -17,12 +17,17 @@ import timing
 @external(erlang, "check_ffi", "socket")
 pub fn socket() -> String
 
+/// The database this example runs in: its own copy of the examples'
+/// template, which `example` in `scripts/cluster` makes and names.
+@external(erlang, "check_ffi", "database")
+pub fn own_database() -> String
+
 pub fn connect() -> process.Name(pog.Message) {
-  database("postgres")
+  database(own_database())
 }
 
 pub fn database(database: String) -> process.Name(pog.Message) {
-  let assert True = socket() != ""
+  let assert True = socket() != "" && database != ""
   let name = process.new_name("folio_tests")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
@@ -37,7 +42,6 @@ pub fn database(database: String) -> process.Name(pog.Message) {
 
 pub fn main() -> Nil {
   let pool = connect()
-  stress.restarted(pool)
   stress.run(pool)
   faults.run(pool)
   let docs = billing.app("billing_docs")
@@ -86,11 +90,10 @@ pub fn main() -> Nil {
   let assert True =
     timing.untimed(runtime.audit(actual, "other"))
     == timing.untimed(runtime.audit(reference, "other"))
-  let assert Ok(accounts) = bank.new("bank", bank.postgres())
-  let assert Ok(pg) = installed.store(accounts.program, pool)
-  installed.tables(pool, "sql/bank.sql")
+  let assert Ok(accounts) = bank.new(bank.postgres())
+  let pg = installed.open(accounts.program, pool)
   let actual = bank.scenario(pg, accounts, fn(_) { bank.stored(pool) })
-  let assert Ok(memory) = bank.new("bank", bank.memory())
+  let assert Ok(memory) = bank.new(bank.memory())
   let reference =
     bank.scenario(
       runtime.memory(memory.program, bank.no_books()),

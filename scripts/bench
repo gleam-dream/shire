@@ -15,5 +15,6 @@ trap cleanup EXIT
 export FOLIO_SOCKET="$tmp"
 source scripts/cluster
 start_cluster
+migrated examples
 cd examples
-gleam run -m "$module"
+example "$module"

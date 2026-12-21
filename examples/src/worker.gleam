@@ -1,3 +1,6 @@
+//// Two VMs, FOLIO_ROLE a and b, submit to one database at once, half of it
+//// under the same IDs. A third, `verify`, then reads what they left.
+
 import check
 import stress
 
@@ -5,6 +8,12 @@ import stress
 fn role() -> String
 
 pub fn main() -> Nil {
-  let assert True = role() != ""
-  stress.worker(check.connect(), role())
+  let pool = check.connect()
+  case role() {
+    "verify" -> stress.restarted(pool)
+    role -> {
+      let assert True = role != ""
+      stress.worker(pool, role)
+    }
+  }
 }
