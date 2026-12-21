@@ -41,8 +41,10 @@ pub fn reply(
     Cancel(..), folio.Accepted(_) | Cancel(..), folio.Refused(_) ->
       Ok(orders.CancelDone)
     Expire(..), _ -> Error(error.Invalid("orders never send expire"))
-    _, folio.Owed | _, folio.ReferenceViolation(_) ->
-      Error(error.Invalid("unexpected inventory outcome"))
+    _, folio.Owed
+    | _, folio.ReferenceViolation(_)
+    | _, folio.InvariantViolation(_)
+    -> Error(error.Invalid("unexpected inventory outcome"))
   }
 }
 
