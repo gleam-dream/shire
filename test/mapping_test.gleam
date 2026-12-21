@@ -1,0 +1,111 @@
+import folio
+import folio/codec
+import folio/columns
+import folio/data
+import folio/error
+import folio/mapping
+import gleam/option
+
+type Draft {
+  Editing(List(String))
+  Locked(List(String))
+}
+
+// No Codec(Draft) and no database tables. Even the timer runs through the
+// normal delivery path. Branching from an older snapshot keeps it editable.
+pub fn native_timer_test() -> Nil {
+  let ctx = folio.rootless("editor")
+  let edit =
+    folio.apart(
+      ctx,
+      "edit",
+      codec.unit,
+      fn(_) { Nil },
+      codec.text,
+      codec.integer,
+      codec.text,
+    )
+  let rule =
+    folio.rule(
+      fn(draft, _, text, _) {
+        case draft, text {
+          Locked(_), _ -> folio.Refuse("locked")
+          Editing(lines), "" -> folio.Accept(0, Locked(lines))
+          Editing(lines), _ -> folio.Accept(1, Editing([text, ..lines]))
+        }
+      },
+      fn(_, next) { next },
+      fn(next, _, now) {
+        case next {
+          Locked(_) -> []
+          Editing(_) -> [folio.arm("lock", now + 5, edit, "")]
+        }
+      },
+    )
+  let assert Ok(start) =
+    folio.native(ctx, Editing([]), [
+      folio.projected(edit, rule, mapping.whole()),
+    ])
+  let assert Ok(#(s, folio.Accepted(1))) =
+    folio.submit(start, "one", 1, edit, "first")
+  let assert Ok([ticket]) = folio.ready(s, 6, 10)
+  let assert Ok(done) = folio.deliver(s, ticket, 6)
+  let assert Ok(done) = folio.deliver(done, ticket, 7)
+  let assert Ok([]) = folio.ready(done, 100, 10)
+  let assert Ok(#(done, folio.Refused("locked"))) =
+    folio.submit(done, "two", 8, edit, "second")
+  let assert Ok(#(_, folio.Accepted(1))) =
+    folio.submit(s, "two", 8, edit, "second")
+  let assert Ok(#(_, folio.Accepted(1))) =
+    folio.submit(done, "one", 9, edit, "first")
+  let assert Ok(folio.Reproduced) = folio.replay_delivery(done, ticket)
+  let assert Ok(folio.Reproduced) = folio.replay(done, "one")
+  let assert Ok(folio.Reproduced) = folio.replay(done, "two")
+  Nil
+}
+
+pub fn named_schema_test() -> Nil {
+  let ctx = folio.rootless("schema_test")
+  let space = folio.space(ctx)
+  let bad = data.records(space, "items", "id", columns.boolean("id"))
+  let assert Error(folio.Duplicate("id")) =
+    folio.build(ctx, [data.define(bad)], [])
+  let bad = data.records(space, "items", "id", columns.text("bad name"))
+  let assert Error(folio.InvalidName("bad name")) =
+    folio.build(ctx, [data.define(bad)], [])
+  let wrong = data.table(space, "parent", codec.text, codec.integer)
+  let child =
+    data.children(space, "items", "parent", wrong, "id", columns.text("title"))
+  let assert Error(folio.WrongSpace(_)) =
+    folio.build(ctx, [data.define(wrong), data.grouped(child)], [])
+  Nil
+}
+
+pub fn invalid_column_values_test() -> Nil {
+  let ctx = folio.rooted("numbers", codec.unit)
+  let values =
+    data.records(folio.space(ctx), "amounts", "id", columns.integer("n"))
+  let ep =
+    folio.at(ctx, "set", fn(_) { Nil }, codec.integer, codec.unit, codec.unit)
+  let m =
+    folio.single(
+      ep,
+      fn(_) { data.get(values, "x") },
+      0,
+      folio.rule(
+        fn(_, _, n, _) { folio.Accept(Nil, n) },
+        fn(_, n) { n },
+        fn(_, _, _) { [] },
+      ),
+    )
+  let assert Ok(p) = folio.build(ctx, [data.define(values)], [m])
+  let s = folio.memory(p)
+  let assert Error(error.Invalid("amounts")) =
+    folio.submit(s, "id", 0, ep, 9_223_372_036_854_775_808)
+  let assert Ok(option.None) = folio.audit(s, "id")
+  let assert Ok(#(s, _)) =
+    folio.submit(s, "id", 1, ep, -9_223_372_036_854_775_808)
+  let assert Ok([#("x", -9_223_372_036_854_775_808)]) =
+    folio.inspect(s, data.all(values))
+  Nil
+}

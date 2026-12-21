@@ -1,0 +1,194 @@
+//// Timings include admission, serialization retries and caller redelivery.
+
+import bank
+import folio
+import folio/data
+import folio/error
+import gleam/dynamic/decode
+import gleam/erlang/process
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/result
+import gleam/string
+import pog
+
+@external(erlang, "check_ffi", "micros")
+fn micros() -> Int
+
+fn repeat(n: Int, f: fn(Int) -> a) -> List(a) {
+  list.index_map(list.repeat(Nil, n), fn(_, i) { f(i) })
+}
+
+fn submit(
+  work: fn() -> Result(a, error.Fault),
+  redeliveries: Int,
+) -> #(a, Int) {
+  case work(), redeliveries {
+    Error(error.Busy), n if n < 12 -> {
+      process.sleep(n + 1)
+      submit(work, n + 1)
+    }
+    Ok(answer), _ -> #(answer, redeliveries)
+    Error(e), _ -> panic as string.inspect(#("submission failed", e))
+  }
+}
+
+fn concurrent(n: Int, work: fn(Int) -> a) -> List(a) {
+  repeat(n, fn(i) {
+    let response = process.new_subject()
+    process.spawn(fn() { process.send(response, work(i)) })
+    response
+  })
+  |> list.map(fn(subject) {
+    let assert Ok(value) = process.receive(subject, 60_000)
+    value
+  })
+}
+
+fn percentile(values: List(Int), pct: Int) -> Int {
+  let index = { list.length(values) * pct + 99 } / 100 - 1
+  list.sort(values, int.compare)
+  |> list.drop(index)
+  |> list.first
+  |> result.unwrap(0)
+}
+
+fn report(label: String, elapsed: Int, results: List(#(Int, Int))) -> Nil {
+  let latencies = list.map(results, fn(p) { p.0 })
+  let retries = int.sum(list.map(results, fn(p) { p.1 }))
+  io.println(
+    label
+    <> "  calls="
+    <> int.to_string(list.length(results))
+    <> "  wall_ms="
+    <> int.to_string(elapsed / 1000)
+    <> "  p50_us="
+    <> int.to_string(percentile(latencies, 50))
+    <> "  p95_us="
+    <> int.to_string(percentile(latencies, 95))
+    <> "  p99_us="
+    <> int.to_string(percentile(latencies, 99))
+    <> "  busy="
+    <> int.to_string(retries),
+  )
+}
+
+fn timed(run: fn() -> Result(a, error.Fault)) -> #(Int, Int) {
+  let before = micros()
+  let #(_, busy) = submit(run, 0)
+  #(micros() - before, busy)
+}
+
+fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
+  let app = bank.bank(name)
+  let assert Ok(s) = folio.postgres(app.program, pool)
+  let before = micros()
+  let results =
+    concurrent(65, fn(worker) {
+      let key = case worker, distinct {
+        64, _ -> "control"
+        _, True -> int.to_string(worker)
+        _, False -> "shared"
+      }
+      let n = case worker {
+        64 -> 48
+        _ -> 8
+      }
+      repeat(n, fn(i) {
+        let id = int.to_string(worker) <> "-" <> int.to_string(i)
+        timed(fn() { folio.submit(s, id, 0, app.credit, #(key, 1)) })
+      })
+    })
+  let elapsed = micros() - before
+  let assert [control] = list.drop(results, 64)
+  report(name, elapsed, list.flatten(list.take(results, 64)))
+  report(name <> " control", elapsed, control)
+  let assert Ok(rows) = folio.inspect(s, data.all(app.balances))
+  let assert True =
+    list.all(rows, fn(row) {
+      case row.0, distinct {
+        "control", _ -> row.1 == 48
+        _, True -> row.1 == 8
+        _, False -> row.1 == 512
+      }
+    })
+  let assert 560 = int.sum(list.map(rows, fn(r) { r.1 }))
+  Nil
+}
+
+fn transfers(pool: process.Name(pog.Message)) -> Nil {
+  let app = bank.bank("crossing")
+  let assert Ok(s) = folio.postgres(app.program, pool)
+  let _ =
+    repeat(8, fn(i) {
+      let id = int.to_string(i)
+      let assert Ok(_) = folio.submit(s, id, 0, app.credit, #(id, 1000))
+      Nil
+    })
+  let before = micros()
+  let results =
+    concurrent(16, fn(i) {
+      let from = int.to_string(i % 8)
+      let to = int.to_string({ i + 1 } % 8)
+      repeat(12, fn(j) {
+        let id = "transfer-" <> int.to_string(i % 8) <> "-" <> int.to_string(j)
+        timed(fn() { folio.submit(s, id, 1, app.move, #(from, #(to, 1))) })
+      })
+    })
+    |> list.flatten
+  report("overlapping transfers with duplicates", micros() - before, results)
+  let assert Ok(rows) = folio.inspect(s, data.all(app.balances))
+  let assert 8 = list.length(rows)
+  let assert True = list.all(rows, fn(row) { row.1 == 1000 })
+  let assert 96 =
+    scalar(
+      pool,
+      "SELECT count(*) FROM crossing.folio_journal WHERE machine='move' AND result='ok'",
+    )
+  Nil
+}
+
+fn scalar(pool: process.Name(pog.Message), statement: String) -> Int {
+  let assert Ok(pog.Returned(rows: [n], ..)) =
+    pog.query(statement)
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(pog.named_connection(pool))
+  n
+}
+
+pub fn run(pool: process.Name(pog.Message)) -> Nil {
+  flood(pool, "hot", False)
+  flood(pool, "spread", True)
+  transfers(pool)
+}
+
+pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
+  let app = bank.bank("separate")
+  let assert Ok(store) = folio.postgres(app.program, pool)
+  let _ =
+    repeat(48, fn(i) {
+      let id =
+        case i % 2 {
+          0 -> "duplicate"
+          _ -> role
+        }
+        <> int.to_string(i)
+      let _ =
+        submit(fn() { folio.submit(store, id, 0, app.credit, #("one", 1)) }, 0)
+      Nil
+    })
+  Nil
+}
+
+pub fn restarted(pool: process.Name(pog.Message)) -> Nil {
+  let app = bank.bank("separate")
+  let assert Ok(store) = folio.postgres(app.program, pool)
+  let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
+  let assert Ok(#(_, folio.Accepted(_))) =
+    folio.submit(store, "duplicate0", 99, app.credit, #("one", 1))
+  let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
+  io.println(
+    "Two VMs and a fresh reader verified 72 distinct IDs across 96 submissions",
+  )
+}

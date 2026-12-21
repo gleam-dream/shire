@@ -1,0 +1,288 @@
+import folio/error.{type Fault}
+import folio/internal/ledger
+import folio/internal/protocol as p
+import folio/internal/records
+import folio/internal/sql.{type Tx, exec, query, quoted}
+import gleam/dynamic/decode as d
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import pog
+
+@external(erlang, "folio_admission", "with_key")
+fn queued(
+  key: #(pog.Connection, String, String),
+  work: fn() -> Result(a, Fault),
+) -> Result(a, Fault)
+
+pub fn lookup(tx: Tx, schema: p.Schema, q: p.Query) -> Result(p.Rows, Fault) {
+  let table = case q {
+    p.Point(row, _) -> row.table
+    p.Range(table, _) -> table
+  }
+  use layout <- result.try(records.layout(schema, table))
+  case layout {
+    Some(l) -> records.lookup(tx, l, q)
+    None -> default_lookup(tx, q)
+  }
+}
+
+fn default_lookup(tx: Tx, q: p.Query) -> Result(p.Rows, Fault) {
+  case q {
+    p.Point(row, protect) -> {
+      let lock = case protect {
+        True -> " FOR SHARE"
+        False -> ""
+      }
+      query(
+        tx,
+        "SELECT item,value FROM "
+          <> quoted(row.table)
+          <> " WHERE bucket=$1 AND item=$2"
+          <> lock,
+        [pog.text(row.group), pog.text(row.item)],
+        sql.pair(),
+      )
+    }
+    p.Range(table, group) ->
+      query(
+        tx,
+        "SELECT item,value FROM "
+          <> quoted(table)
+          <> " WHERE bucket=$1 ORDER BY item",
+        [pog.text(group)],
+        sql.pair(),
+      )
+  }
+}
+
+fn write(tx: Tx, schema: p.Schema, edit: p.Edit) -> Result(Nil, Fault) {
+  use layout <- result.try(records.layout(schema, edit.row.table))
+  case layout {
+    Some(l) -> records.write(tx, l, edit)
+    None -> default_write(tx, edit)
+  }
+}
+
+fn default_write(tx: Tx, edit: p.Edit) -> Result(Nil, Fault) {
+  let row = edit.row
+  let table = quoted(row.table)
+  let key = [pog.text(row.group), pog.text(row.item)]
+  case edit.value {
+    None ->
+      exec(tx, "DELETE FROM " <> table <> " WHERE bucket=$1 AND item=$2", key)
+    Some(v) ->
+      exec(
+        tx,
+        "INSERT INTO "
+          <> table
+          <> "(bucket,item,value) VALUES($1,$2,$3) ON CONFLICT(bucket,item) DO UPDATE SET value=excluded.value",
+        list.append(key, [pog.text(v)]),
+      )
+  }
+  |> result.replace(Nil)
+}
+
+fn work() -> d.Decoder(p.Work) {
+  use id <- d.field(0, d.string)
+  use due <- d.field(1, d.int)
+  use target <- d.field(2, d.string)
+  use body <- d.field(3, d.string)
+  use slot <- d.field(4, d.optional(d.string))
+  d.success(p.Work(id, due, p.Envelope(target, body), slot))
+}
+
+fn params(w: p.Work) -> List(pog.Value) {
+  [
+    pog.text(w.id),
+    pog.int(w.due),
+    pog.text(w.message.target),
+    pog.text(w.message.body),
+    pog.nullable(pog.text, w.slot),
+  ]
+}
+
+pub fn due(
+  tx: Tx,
+  now: Int,
+  limit: Int,
+  after: Int,
+  id: String,
+) -> Result(List(p.Work), Fault) {
+  query(
+    tx,
+    "SELECT id,due,machine,command,slot FROM folio_pending WHERE due <= $1 AND (due,id) > ($3,$4) ORDER BY due,id LIMIT $2",
+    [pog.int(now), pog.int(limit), pog.int(after), pog.text(id)],
+    work(),
+  )
+}
+
+fn take(tx: Tx, w: p.Work) -> Result(Nil, Fault) {
+  use count <- result.try(exec(
+    tx,
+    "DELETE FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5",
+    params(w),
+  ))
+  case count {
+    1 -> Ok(Nil)
+    _ -> Error(error.Obsolete)
+  }
+}
+
+fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
+  case action {
+    p.Cancel(slot) ->
+      exec(tx, "DELETE FROM folio_pending WHERE slot=$1", [pog.text(slot)])
+    p.Queue(w) ->
+      exec(
+        tx,
+        "INSERT INTO folio_pending(id,due,machine,command,slot) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,due=excluded.due,machine=excluded.machine,command=excluded.command",
+        params(w),
+      )
+  }
+  |> result.replace(Nil)
+}
+
+fn saved() -> d.Decoder(p.Saved) {
+  use id <- d.field(0, d.string)
+  use owner <- d.field(1, d.string)
+  use target <- d.field(2, d.string)
+  use command <- d.field(3, d.string)
+  use now <- d.field(4, d.int)
+  use result <- d.field(5, d.string)
+  use detail <- d.field(6, d.string)
+  use trace <- d.field(7, d.string)
+  let record = fn(reply) {
+    p.Saved(id, owner, p.Envelope(target, command), now, reply, trace)
+  }
+  case result {
+    "ok" -> d.success(record(p.Yes(detail)))
+    "owe" -> d.success(record(p.Later))
+    "no" -> d.success(record(p.No(detail)))
+    "reference" -> d.success(record(p.BrokenReference(detail)))
+    _ -> d.failure(record(p.Later), "result tag")
+  }
+}
+
+pub fn receipt(tx: Tx, id: String) -> Result(Option(p.Saved), Fault) {
+  use rows <- result.map(query(
+    tx,
+    "SELECT id,owner,machine,command,moment,result,detail,trace::text FROM folio_journal WHERE id=$1",
+    [pog.text(id)],
+    saved(),
+  ))
+  option.from_result(list.first(rows))
+}
+
+fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
+  let #(tag, detail) = case e.reply {
+    p.Yes(body) -> #("ok", body)
+    p.No(body) -> #("no", body)
+    p.Later -> #("owe", "")
+    p.BrokenReference(table) -> #("reference", table)
+  }
+  use count <- result.try(
+    exec(
+      tx,
+      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::json) ON CONFLICT(id) DO NOTHING",
+      [
+        pog.text(e.id),
+        pog.text(e.owner),
+        pog.text(e.message.target),
+        pog.text(e.message.body),
+        pog.int(e.time),
+        pog.text(tag),
+        pog.text(detail),
+        pog.text(e.trace),
+      ],
+    ),
+  )
+  case count {
+    1 -> Ok(Nil)
+    _ -> Error(error.Conflict)
+  }
+}
+
+fn edits(tx: Tx, schema: p.Schema, e: p.Entry) -> Result(p.Entry, Fault) {
+  case e.batch.writes {
+    [] -> Ok(e)
+    changes -> {
+      let refs = list.filter(schema.relations, fn(r) { r.parent != None })
+      case refs {
+        [] -> list.try_each(changes, write(tx, schema, _)) |> result.replace(e)
+        _ -> {
+          use _ <- result.try(exec(tx, "SAVEPOINT domain_writes", []))
+          use _ <- result.try(list.try_each(changes, write(tx, schema, _)))
+          // Only the generated constraint names have domain meaning. The
+          // inbox take precedes this savepoint and survives a typed refusal.
+          case
+            list.try_each(refs, fn(r) {
+              exec(
+                tx,
+                "SET CONSTRAINTS "
+                  <> quoted("folio_fk_" <> r.name)
+                  <> " IMMEDIATE",
+                [],
+              )
+              |> result.replace(Nil)
+            })
+          {
+            Ok(_) -> Ok(e)
+            Error(error.Constraint("folio_fk_" <> name)) -> {
+              use _ <- result.try(
+                list.find(refs, fn(r) { r.name == name })
+                |> result.replace_error(error.Storage("unexpected constraint")),
+              )
+              use _ <- result.map(
+                exec(tx, "ROLLBACK TO SAVEPOINT domain_writes", []),
+              )
+              p.blocked(e, name)
+            }
+            Error(other) -> Error(other)
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn transact(
+  pool: pog.Connection,
+  schema: p.Schema,
+  dispatch: p.Dispatch,
+  run: p.Run(extra),
+) -> Result(p.Saved, Fault) {
+  use <- queued(#(pool, schema.name, dispatch.owner))
+  use tx <- sql.serial(pool, schema)
+  let load = fn(id) {
+    use existing <- result.try(receipt(tx, id))
+    case existing {
+      Some(_) -> Ok(existing)
+      None -> {
+        // Updating the instance row fences a waiter whose snapshot
+        // predates the previous holder's commit, including on another VM.
+        use _ <- result.map(
+          exec(
+            tx,
+            "INSERT INTO folio_instances(owner,revision) VALUES ($1,1) ON CONFLICT(owner) DO UPDATE SET revision=folio_instances.revision+1",
+            [pog.text(dispatch.owner)],
+          ),
+        )
+        None
+      }
+    }
+  }
+  use attempt <- result.try(
+    run(p.Session(load, take(tx, _), lookup(tx, schema, _))),
+  )
+  case attempt {
+    p.Replay(e) -> Ok(e)
+    p.Commit(e, _) -> {
+      use e <- result.try(edits(tx, schema, e))
+      let stored = ledger.save(e)
+      use _ <- result.try(record(tx, stored))
+      use _ <- result.map(list.try_each(e.batch.actions, pending(tx, _)))
+      stored
+    }
+  }
+}

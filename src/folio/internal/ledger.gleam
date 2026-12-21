@@ -1,0 +1,86 @@
+//// V1. Preserve the exact JSON text so replay can compare the complete
+//// proposed write set and outgoing work without executing either.
+
+import folio/error.{type Fault}
+import folio/internal/protocol as p
+import gleam/dynamic/decode as d
+import gleam/json as j
+import gleam/option.{None, Some}
+import gleam/result
+
+fn observation(o: p.Observation) -> j.Json {
+  let #(table, group, key, guard) = case o.query {
+    p.Point(row, b) -> #(row.table, row.group, Some(row.item), b)
+    p.Range(table, group) -> #(table, group, None, False)
+  }
+  j.object([
+    #("table", j.string(table)),
+    #("group", j.string(group)),
+    #("key", j.nullable(key, j.string)),
+    #("guard", j.bool(guard)),
+    #(
+      "rows",
+      j.array(o.rows, fn(row) {
+        j.preprocessed_array([j.string(row.0), j.string(row.1)])
+      }),
+    ),
+  ])
+}
+
+fn edit(e: p.Edit) -> j.Json {
+  j.object([
+    #("table", j.string(e.row.table)),
+    #("group", j.string(e.row.group)),
+    #("key", j.string(e.row.item)),
+    #("value", j.nullable(e.value, j.string)),
+  ])
+}
+
+fn action(a: p.Action) -> j.Json {
+  case a {
+    p.Cancel(slot) -> j.object([#("cancel", j.string(slot))])
+    p.Queue(w) ->
+      j.object([
+        #("id", j.string(w.id)),
+        #("target", j.string(w.message.target)),
+        #("body", j.string(w.message.body)),
+        #("due", j.int(w.due)),
+        #("slot", j.nullable(w.slot, j.string)),
+      ])
+  }
+}
+
+pub fn save(e: p.Entry) -> p.Saved {
+  let trace =
+    j.object([
+      #("reads", j.array(e.batch.reads, observation)),
+      #("writes", j.array(e.batch.writes, edit)),
+      #("effects", j.array(e.batch.actions, action)),
+    ])
+    |> j.to_string
+  p.Saved(e.id, e.owner, e.message, e.time, e.batch.reply, trace)
+}
+
+fn pair() -> d.Decoder(#(String, String)) {
+  use a <- d.field(0, d.string)
+  use b <- d.field(1, d.string)
+  d.success(#(a, b))
+}
+
+fn facts() -> d.Decoder(p.Observation) {
+  use table <- d.field("table", d.string)
+  use group <- d.field("group", d.string)
+  use key <- d.field("key", d.optional(d.string))
+  use guard <- d.field("guard", d.bool)
+  use rows <- d.field("rows", d.list(pair()))
+  let q = case key {
+    None -> p.Range(table, group)
+    Some(k) -> p.Point(p.Location(table, group, k), guard)
+  }
+  d.success(p.Observation(q, rows))
+}
+
+pub fn reads(trace: String) -> Result(List(p.Observation), Fault) {
+  j.parse(trace, d.at(["reads"], d.list(facts())))
+  |> result.replace_error(error.Corrupt("journal"))
+}

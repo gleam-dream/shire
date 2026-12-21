@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v gleam >/dev/null || ! command -v initdb >/dev/null || ! command -v rebar3 >/dev/null; then
+  pkg="github:NixOS/nixpkgs/f20cd90e28fe0403873f473b29e42662cd86e8c4"
+  exec nix shell "$pkg#gleam" "$pkg#beam29Packages.erlang" "$pkg#beam29Packages.rebar3" "$pkg#postgresql_17" --command bash scripts/check
+fi
+gleam format --check src test
+gleam build --warnings-as-errors
+gleam test
+tmp=$(mktemp -d /tmp/folio.XXXXXXXX)
+cleanup() {
+  if [[ -f "$tmp/db/postmaster.pid" ]]; then
+    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+scripts/rejections "$tmp"
+export FOLIO_SOCKET="$tmp"
+initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
+pg_ctl -D "$tmp/db" -l "$tmp/log" -w start -o "-k $tmp -p 5432 -c listen_addresses=''" >/dev/null
+gleam run -m postgres_check
+(
+  cd examples
+  gleam format --check src
+  gleam build --warnings-as-errors
+  gleam run -m quickstart
+  gleam run -m billing
+  gleam run
+  FOLIO_ROLE=a gleam run -m worker & first=$!
+  FOLIO_ROLE=b gleam run -m worker & second=$!
+  status=0
+  wait "$first" || status=$?
+  wait "$second" || status=$?
+  if [[ "$status" -ne 0 ]]; then exit "$status"; fi
+  gleam run -m check
+  # Killing a session deliberately makes the connection supervisor log its restart.
+  if ! gleam run -m network > "$tmp/network.log" 2>&1; then
+    cat "$tmp/network.log"
+    exit 1
+  fi
+  grep -E "^(Terminating|Disconnect during)" "$tmp/network.log"
+)

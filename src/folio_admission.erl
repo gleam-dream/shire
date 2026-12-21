@@ -1,0 +1,100 @@
+%% Admission runs before checkout. PostgreSQL remains the authority across
+%% VMs. No command payload or pool connection is sent to the queue manager.
+-module(folio_admission).
+-behaviour(gen_server).
+-export([with_key/2, with_slot/2, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+-record(lane, {limit, clean = 0, running = 0, queue = []}).
+
+with_key(Key, Work) -> enter({key,Key}, Work).
+with_slot(Scope, Work) -> enter({schema,Scope}, Work).
+
+enter(Key, Work) ->
+    Token = make_ref(),
+    case acquire(Key,Token) of
+        {ok,Server} ->
+            try Work() of
+                Result ->
+                    Feedback = case Result of
+                        {error,conflict} -> conflict;
+                        {ok,_} -> success;
+                        _ -> neutral
+                    end,
+                    gen_server:cast(Server,{remove,Key,Token,Feedback}),
+                    Result
+            catch Class:Reason:Stack ->
+                gen_server:cast(Server,{remove,Key,Token,neutral}),
+                erlang:raise(Class,Reason,Stack)
+            end;
+        busy -> {error,busy}
+    end.
+
+acquire(Key,Token) ->
+    Server = case whereis(?MODULE) of
+        undefined ->
+            case gen_server:start({local,?MODULE},?MODULE,[],[]) of
+                {ok,P} -> P;
+                {error,{already_started,P}} -> P
+            end;
+        P -> P
+    end,
+    try gen_server:call(Server,{take,Key,Token},5000) of
+        granted -> {ok,Server};
+        busy -> busy
+    catch exit:_ -> gen_server:cast(Server,{remove,Key,Token,neutral}), busy end.
+
+init([]) -> {ok,{#{},#{}}}.
+
+initial({key,_}) -> #lane{limit=1};
+initial({schema,_}) -> #lane{limit=8}.
+
+handle_call({take,K,T},From={Pid,_},State={Keys,Refs}) ->
+    Lane = maps:get(K,Keys,initial(K)),
+    Queue = Lane#lane.queue,
+    case length(Queue) >= 256 of
+        true -> {reply,busy,State};
+        false ->
+            M = monitor(process,Pid),
+            Next = grant(Lane#lane{queue=Queue ++ [{T,From,M}]}),
+            {noreply,{Keys#{K => Next},Refs#{M => {K,T}}}}
+    end.
+
+handle_cast({remove,K,T,Feedback},State) -> {noreply,remove(K,T,Feedback,State)}.
+handle_info({'DOWN',M,process,_,_},State={_,Refs}) ->
+    case maps:find(M,Refs) of
+        {ok,{K,T}} -> {noreply,remove(K,T,neutral,State)};
+        error -> {noreply,State}
+    end;
+handle_info(_,State) -> {noreply,State}.
+
+%% During a burst, halve admission after an SSI abort and probe one extra
+%% slot after twelve successes. Never interrupt a holder when reducing it.
+adjust({key,_},_,Lane) -> Lane;
+adjust(_,conflict,L=#lane{limit=N}) -> L#lane{limit=max(1,N div 2),clean=0};
+adjust(_,success,L=#lane{clean=11,limit=N}) -> L#lane{limit=min(16,N+1),clean=0};
+adjust(_,success,L=#lane{clean=C}) -> L#lane{clean=C+1};
+adjust(_,neutral,L) -> L.
+
+grant(L=#lane{limit=Limit,running=N,queue=Q}) ->
+    Count = max(0,min(Limit,length(Q))-N),
+    lists:foreach(fun({_,From,_}) -> gen_server:reply(From,granted) end,
+                  lists:sublist(Q,N+1,Count)),
+    L#lane{running=N+Count}.
+
+remove(K,T,Feedback,State={Keys,Refs}) ->
+    Lane = maps:get(K,Keys,initial(K)),
+    #lane{queue=Queue,running=N} = Lane,
+    case lists:keytake(T,1,Queue) of
+        false -> State;
+        {value,{_,_,M},Rest} ->
+            demonitor(M,[flush]),
+            New = case lists:keymember(T,1,lists:sublist(Queue,N)) of
+                true -> adjust(K,Feedback,Lane#lane{running=N-1});
+                false -> Lane
+            end,
+            Updated = case Rest of
+                [] -> maps:remove(K,Keys);
+                _ -> Keys#{K := grant(New#lane{queue=Rest})}
+            end,
+            {Updated,maps:remove(M,Refs)}
+    end.

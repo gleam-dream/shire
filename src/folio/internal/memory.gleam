@@ -1,0 +1,169 @@
+import folio/error.{type Fault}
+import folio/internal/ledger
+import folio/internal/protocol as p
+import gleam/dict.{type Dict}
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/order
+import gleam/result
+import gleam/string
+
+type Rows =
+  Dict(p.Location, String)
+
+pub opaque type State {
+  State(
+    rows: Rows,
+    entries: Dict(String, p.Saved),
+    pending: Dict(String, p.Work),
+  )
+}
+
+pub fn empty() -> State {
+  State(dict.new(), dict.new(), dict.new())
+}
+
+pub fn lookup(state: State, q: p.Query) -> Result(p.Rows, Fault) {
+  case q {
+    p.Point(row, _) ->
+      case dict.get(state.rows, row) {
+        Ok(v) -> Ok([#(row.item, v)])
+        _ -> Ok([])
+      }
+    p.Range(table, group) ->
+      Ok(
+        state.rows
+        |> dict.to_list
+        |> list.filter_map(fn(pair) {
+          let #(row, value) = pair
+          case row.table == table && row.group == group {
+            True -> Ok(#(row.item, value))
+            False -> Error(Nil)
+          }
+        })
+        |> list.sort(fn(a, b) { string.compare(a.0, b.0) }),
+      )
+  }
+}
+
+fn clear(pending: Dict(String, p.Work), slot: String) -> Dict(String, p.Work) {
+  dict.filter(pending, fn(_, w) { w.slot != Some(slot) })
+}
+
+fn change(
+  pending: Dict(String, p.Work),
+  action: p.Action,
+) -> Dict(String, p.Work) {
+  case action {
+    p.Cancel(slot) -> clear(pending, slot)
+    p.Queue(work) -> {
+      let remaining = case work.slot {
+        None -> pending
+        Some(slot) -> clear(pending, slot)
+      }
+      dict.insert(remaining, work.id, work)
+    }
+  }
+}
+
+fn apply(rows: Rows, edit: p.Edit) -> Rows {
+  case edit.value {
+    None -> dict.delete(rows, edit.row)
+    Some(value) -> dict.insert(rows, edit.row, value)
+  }
+}
+
+// Validate the final image, including references to parents created in this turn.
+fn validate(rows: Rows, relations: List(p.Relation)) -> Result(Nil, String) {
+  list.try_each(relations, fn(r) {
+    case r.parent {
+      None -> Ok(Nil)
+      Some(#(parent, _)) -> {
+        let broken =
+          list.any(dict.to_list(rows), fn(pair) {
+            let foreign = case r.layout {
+              None -> pair.1
+              Some(_) -> pair.0.group
+            }
+            pair.0.table == r.name
+            && !dict.has_key(rows, p.Location(parent, "", foreign))
+          })
+        case broken {
+          True -> Error(r.name)
+          False -> Ok(Nil)
+        }
+      }
+    }
+  })
+}
+
+pub fn transact(
+  state: State,
+  schema: p.Schema,
+  request: p.Dispatch,
+  run: p.Run(extra),
+) -> Result(#(State, p.Saved, option.Option(extra)), Fault) {
+  let session =
+    p.Session(
+      fn(id) { Ok(option.from_result(dict.get(state.entries, id))) },
+      fn(work) {
+        case dict.get(state.pending, work.id) == Ok(work) {
+          True -> Ok(Nil)
+          False -> Error(error.Obsolete)
+        }
+      },
+      lookup(state, _),
+    )
+  use attempt <- result.map(run(session))
+  case attempt {
+    p.Replay(entry) -> #(state, entry, None)
+    p.Commit(entry, extra) -> {
+      let changed = list.fold(entry.batch.writes, state.rows, apply)
+      let #(rows, entry) = case validate(changed, schema.relations) {
+        Ok(_) -> #(changed, entry)
+        Error(name) -> #(state.rows, p.blocked(entry, name))
+      }
+      let remaining = case request.source {
+        None -> state.pending
+        Some(work) -> dict.delete(state.pending, work.id)
+      }
+      let pending = list.fold(entry.batch.actions, remaining, change)
+      let entry = ledger.save(entry)
+      #(
+        State(rows, dict.insert(state.entries, entry.id, entry), pending),
+        entry,
+        Some(extra),
+      )
+    }
+  }
+}
+
+pub fn due(
+  state: State,
+  now: Int,
+  limit: Int,
+  after: Int,
+  id: String,
+) -> List(p.Work) {
+  state.pending
+  |> dict.values
+  |> list.filter(fn(w) {
+    w.due <= now
+    && {
+      w.due > after
+      || { w.due == after && string.compare(w.id, id) == order.Gt }
+    }
+  })
+  |> list.sort(fn(a, b) {
+    case int.compare(a.due, b.due) {
+      order.Eq -> string.compare(a.id, b.id)
+      other -> other
+    }
+  })
+  |> list.take(limit)
+}
+
+pub fn entry(state: State, id: String) -> option.Option(p.Saved) {
+  option.from_result(dict.get(state.entries, id))
+}

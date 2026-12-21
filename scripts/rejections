@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Compile each invalid client alone and require the intended diagnostic.
+set -eu
+probe="$1/client"
+mkdir -p "$probe/src"
+cp examples/gleam.toml examples/manifest.toml "$probe/"
+sed -i.bak "s@path = \"..\"@path = \"$PWD\"@" "$probe/gleam.toml" "$probe/manifest.toml"
+cd "$probe"
+reject() {
+  printf '%s\n' "$2" > src/invalid.gleam
+  if gleam check > error.log 2>&1; then
+    echo "Unexpectedly accepted $1" >&2
+    exit 1
+  fi
+  grep -Fq "$3" error.log || { cat error.log >&2; exit 1; }
+  echo "Rejected $1"
+}
+reject 'a root-relative machine without a root' 'import folio
+import folio/codec
+pub fn bad(){folio.at(folio.rootless("shop"),"sale",fn(i){i},codec.integer,codec.unit,codec.unit)}' 'Independent'
+reject 'wrong message type' 'import folio
+pub fn bad(ep:folio.Endpoint(Int,String,Nil)){folio.send(ep,"1")}' 'Type mismatch'
+reject 'wrong row value' 'import folio/data
+pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
+reject 'a write from a bare key' 'import folio/data
+pub fn bad(t:data.Table(String,Int)){data.put(t,4)}' 'Type mismatch'
+reject 'SQL passed to the read interpreter' 'import folio
+pub fn bad(s:folio.Store(folio.Postgres)){folio.inspect(s,"commit")}' 'Type mismatch'
+reject 'writes in a refusal' 'import folio
+pub fn bad(){folio.Refuse("no",[])}' 'Incorrect arity'
+reject 'a live database in simulation' 'import folio
+import folio/simulation
+pub fn bad(s:folio.Store(folio.Postgres)){simulation.run(s,[])}' 'Type mismatch'
+reject 'an existing transaction as a pool' 'import folio
+import pog
+pub fn bad(p:folio.Program,tx:pog.Connection){folio.postgres(p,tx)}' 'Type mismatch'
+reject 'a write through a read-only projection' 'import folio/data
+pub fn bad(t:data.Table(String,Int)){
+  let read = data.reader(t)
+  use value <- data.read(read("x"))
+  data.yield(data.put(value,1))
+}' 'Type mismatch'
+reject 'unrelated models in one native context' 'import folio
+pub fn bad(a:folio.Projection(Int), b:folio.Projection(String)){
+  folio.native(folio.rootless("shop"),0,[a,b])
+}' 'Type mismatch'
+reject 'a mapping with the wrong decision state' 'import folio
+import folio/mapping
+pub fn bad(ep:folio.Endpoint(Int,Nil,Nil), r:folio.Rule(Int,Int,Nil,Nil,Nil,Nil), m:mapping.Rows(Int,String,Nil,Nil)){
+  folio.mapped(ep,r,m)
+}' 'Type mismatch'
+reject 'a native projection in a SQL program' 'import folio
+pub fn bad(p:folio.Projection(Int)){
+  folio.build(folio.rootless("shop"),[],[p])
+}' 'Type mismatch'

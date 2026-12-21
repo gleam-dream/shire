@@ -1,0 +1,108 @@
+//// Everyone may join. Nobody may leave the last shift uncovered. The
+//// two people have disjoint rows, so checking row versions alone fails.
+
+import folio
+import folio/codec
+import folio/data
+import folio/simulation as sim
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/option.{None}
+
+pub type Roster {
+  Roster(
+    program: folio.Program,
+    members: data.Table(String, Int),
+    change: folio.Endpoint(#(String, Int), Nil, String),
+  )
+}
+
+pub fn roster(name: String) -> Roster {
+  let ctx = folio.rootless(name)
+  let members =
+    data.table(folio.space(ctx), "roster", codec.text, codec.integer)
+  let ep =
+    folio.apart(
+      ctx,
+      "change",
+      codec.text,
+      fn(c: #(String, Int)) { c.0 },
+      codec.pair(codec.text, codec.integer),
+      codec.unit,
+      codec.text,
+    )
+  let rule = folio.rule(decide, fn(_, status) { status }, fn(_, _, _) { [] })
+  let machine =
+    folio.machine(
+      ep,
+      fn(c) {
+        use cell <- data.read(data.get(members, c.0))
+        case c.1 {
+          0 -> {
+            use all <- data.read(data.all(members))
+            data.yield(#(cell, int.sum(list.map(all, fn(row) { row.1 }))))
+          }
+          _ -> data.yield(#(cell, 0))
+        }
+      },
+      fn(pair) { #(option.unwrap(data.value(pair.0), 0), pair.1) },
+      rule,
+      fn(pair, status, _) { [data.put(pair.0, status)] },
+    )
+  let assert Ok(program) = folio.build(ctx, [data.define(members)], [machine])
+  Roster(program, members, ep)
+}
+
+fn decide(
+  on: Int,
+  total: Int,
+  cmd: #(String, Int),
+  _: Int,
+) -> folio.Decision(Int, Nil, String) {
+  case cmd.1 {
+    1 -> folio.Accept(Nil, 1)
+    0 if on == 0 -> folio.Refuse("already away")
+    0 if total <= 1 -> folio.Refuse("last person")
+    0 -> folio.Accept(Nil, 0)
+    _ -> folio.Refuse("unknown status")
+  }
+}
+
+pub fn prepare(s: folio.Store(mode), app: Roster) -> folio.Store(mode) {
+  let assert Ok(#(s, folio.Accepted(Nil))) =
+    folio.submit(s, "first", 0, app.change, #("a", 1))
+  let assert Ok(#(s, folio.Accepted(Nil))) =
+    folio.submit(s, "second", 0, app.change, #("b", 1))
+  s
+}
+
+pub fn sweep() -> Nil {
+  let app = roster("night")
+  let requests = [
+    sim.request("away-a", app.change, #("a", 0)),
+    sim.request("away-b", app.change, #("b", 0)),
+    sim.request("away-b", app.change, #("b", 0)),
+    sim.request("return", app.change, #("b", 1)),
+    sim.request("late", app.change, #("c", 1)),
+    sim.request("stay", app.change, #("c", 0)),
+  ]
+  let start = prepare(folio.memory(app.program), app)
+  list.each(list.index_map(list.repeat(Nil, 1000), fn(_, i) { i }), fn(seed) {
+    let assert Ok(run) = sim.explore(start, requests, seed, 100)
+    let assert Ok(replay) =
+      sim.run(prepare(folio.memory(app.program), app), run.schedule)
+    let assert Ok(rows) = folio.inspect(run.store, data.all(app.members))
+    let assert True = int.sum(list.map(rows, fn(row) { row.1 })) >= 1
+      as int.to_string(seed)
+    let assert True = run.trace == replay.trace as int.to_string(seed)
+    let assert True =
+      folio.inspect(replay.store, data.all(app.members)) == Ok(rows)
+    let assert Ok(record) = folio.audit(run.store, "away-b")
+    let assert True = record != None
+    Nil
+  })
+  io.println(
+    "1,000 roster schedules preserved coverage and replayed on fresh stores",
+  )
+}
