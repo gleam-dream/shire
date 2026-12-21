@@ -2,19 +2,25 @@
 //// commit with exactly the same id and payload.
 
 pub type Fault {
+  /// Nothing was committed and the engine's retries are spent: contention,
+  /// a full admission lane or pool, or a connection that failed before
+  /// COMMIT was sent. Redeliver later.
   Busy
   Unbound(name: String)
   TraceExpired
   CallbackFailed
+  /// The connection failed, by an error or a driver exception, while
+  /// COMMIT was outstanding: the turn may or may not have committed.
+  /// Redeliver with the same id and payload to learn which.
   Uncertain
-  /// PostgreSQL refused a statement with this SQLSTATE. A turn retries
-  /// only serialization failures (40001), deadlocks (40P01), lock timeouts
-  /// (55P03), and a connection lost or shut down while beginning or
-  /// committing (class 08, 57P01), up to five attempts, then returns
-  /// `Busy`; those codes never surface here from that point. Any other
-  /// code, including a connection lost during a statement, surfaces here.
-  /// The delivery worker additionally postpones classes 08, 40, 53 and 57P
-  /// and 55P03 instead of counting them towards quarantine.
+  /// PostgreSQL refused a statement with this SQLSTATE. A connection
+  /// failure (classes 08 and 57P0, a closed socket, or a driver exception)
+  /// never surfaces here: before COMMIT is sent it is retried within the
+  /// budget and then `Busy`, and while COMMIT is outstanding it is
+  /// `Uncertain`. Serialization failures, deadlocks and lock timeouts are
+  /// retried the same way.
+  /// Of the codes that do surface, the delivery worker postpones classes
+  /// 40, 53 and 57P instead of counting them towards quarantine.
   Storage(sqlstate: String)
   /// The engine could not complete an attempt for a reason of its own,
   /// such as a row it wrote that it cannot read back. The reason is

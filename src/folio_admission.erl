@@ -9,7 +9,8 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 -record(lane, {limit, clean = 0, running = 0, queue = []}).
 
 %% A key lane wraps a Result; a schema lane wraps one transaction attempt,
-%% {done, Result} or contended, whose contention narrows the lane.
+%% {done, Result}, contended, whose contention narrows the lane, or lost,
+%% a connection failure before COMMIT, which leaves the lane as it is.
 with_key(Key, Work) -> enter({key,Key}, Work, {error,busy}).
 with_slot(Scope, Work) -> enter({schema,Scope}, Work, {done,{error,busy}}).
 

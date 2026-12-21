@@ -22,11 +22,21 @@ import pog
 @external(erlang, "folio_ffi", "contend")
 pub fn contend() -> a
 
+/// The connection failed before COMMIT was sent, so nothing was committed:
+/// raised like `contend`, retried like it, but not read by admission as
+/// contention.
+@external(erlang, "folio_ffi", "lose")
+fn lose() -> a
+
 /// How one transaction attempt ended.
 type Attempt(a) {
   Done(Result(a, Fault))
   Contended
+  Lost
 }
+
+@external(erlang, "folio_ffi", "driver")
+fn driver(work: fn() -> a) -> Result(a, Nil)
 
 @external(erlang, "folio_ffi", "attempt")
 fn attempt(work: fn() -> Result(a, Fault)) -> Attempt(a)
@@ -40,10 +50,30 @@ fn classify(e: pog.QueryError) -> Fault {
     pog.PostgresqlError("40001", _, _)
     | pog.PostgresqlError("40P01", _, _)
     | pog.PostgresqlError("55P03", _, _) -> contend()
+    _ ->
+      case connection_lost(e) {
+        True -> lose()
+        False -> refused(e)
+      }
+  }
+}
+
+/// The connection is gone or going: the statement did not run, and
+/// neither will anything else in this transaction.
+fn connection_lost(e: pog.QueryError) -> Bool {
+  case e {
+    pog.ConnectionUnavailable | pog.QueryTimeout -> True
+    pog.PostgresqlError("57P0" <> _, _, _)
+    | pog.PostgresqlError("08" <> _, _, _) -> True
+    _ -> False
+  }
+}
+
+fn refused(e: pog.QueryError) -> Fault {
+  case e {
     pog.PostgresqlError(code, _, _) -> error.Storage(code)
     pog.ConstraintViolated(_, constraint, _) -> error.Constraint(constraint)
     pog.UnexpectedResultType(_) -> error.Corrupt("sql row")
-    pog.ConnectionUnavailable | pog.QueryTimeout -> error.Busy
     _ -> error.Internal("query parameters")
   }
 }
@@ -83,27 +113,35 @@ fn transaction(
   use <- checkout_guard()
   // Only a callback that returned Ok can have sent COMMIT. The callback
   // runs synchronously in this process. Drain its private marker on every
-  // normal return, including a failed BEGIN or ROLLBACK.
+  // return, including a failed BEGIN or ROLLBACK and a driver raise.
   let marker = process.new_subject()
   let response =
-    pog.transaction(pool, fn(c) {
-      use value <- result.map(work(Tx(c)))
-      process.send(marker, Nil)
-      value
+    driver(fn() {
+      pog.transaction(pool, fn(c) {
+        use value <- result.map(work(Tx(c)))
+        process.send(marker, Nil)
+        value
+      })
     })
   let committing = process.receive(marker, 0) == Ok(Nil)
+  // One rule for a failure on the way to the database, returned or raised:
+  // before COMMIT was sent nothing was committed, so the attempt is retried;
+  // while COMMIT is outstanding the outcome is unknown.
+  let failed = fn() {
+    case committing {
+      True -> Error(error.Uncertain)
+      False -> lose()
+    }
+  }
   case response {
-    Ok(value) -> Ok(value)
-    Error(pog.TransactionRolledBack(f)) -> Error(f)
-    Error(pog.TransactionQueryError(pog.QueryTimeout))
-    | Error(pog.TransactionQueryError(pog.ConnectionUnavailable))
-    | Error(pog.TransactionQueryError(pog.PostgresqlError("57P01", _, _)))
-    | Error(pog.TransactionQueryError(pog.PostgresqlError("08" <> _, _, _))) ->
-      case committing {
-        True -> Error(error.Uncertain)
-        False -> contend()
+    Error(Nil) -> failed()
+    Ok(Ok(value)) -> Ok(value)
+    Ok(Error(pog.TransactionRolledBack(f))) -> Error(f)
+    Ok(Error(pog.TransactionQueryError(e))) ->
+      case connection_lost(e) {
+        True -> failed()
+        False -> Error(classify(e))
       }
-    Error(pog.TransactionQueryError(e)) -> Error(classify(e))
   }
 }
 
@@ -113,11 +151,11 @@ fn scope(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
 
 fn retry(remaining: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
   case run() {
-    Contended if remaining > 1 -> {
+    Contended | Lost if remaining > 1 -> {
       process.sleep(int.random(2 + { 6 - remaining } * { 6 - remaining }))
       retry(remaining - 1, run)
     }
-    Contended -> Error(error.Busy)
+    Contended | Lost -> Error(error.Busy)
     Done(result) -> result
   }
 }

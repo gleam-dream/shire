@@ -66,6 +66,7 @@ gleam run -m replay_restored
   gleam run -m delivery_faults
   gleam run -m delivery_isolation
   gleam run -m delivery_pages
+  gleam run -m boundary_faults
   gleam run -m doc_readme
   # One short window of mixed load: every scheduled reminder delivered once.
   FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 gleam run -m sustained

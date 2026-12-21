@@ -1,5 +1,5 @@
 -module(folio_ffi).
--export([child_id/2, checkout_guard/1, contend/0, attempt/1]).
+-export([child_id/2, checkout_guard/1, contend/0, lose/0, attempt/1, driver/1]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Parent, Index) ->
@@ -20,9 +20,50 @@ checkout_guard(Work) ->
 %% no returned fault can be mistaken for it. The driver rolls back first.
 contend() -> throw(folio_contention).
 
+%% The connection failed before COMMIT was sent: nothing was committed.
+lose() -> throw(folio_lost).
+
 attempt(Work) ->
     try Work() of
         Result -> {done, Result}
     catch
-        throw:folio_contention -> contended
+        throw:folio_contention -> contended;
+        throw:folio_lost -> lost
     end.
+
+%% Run one transaction through the driver: {ok, Result}, or {error, nil}
+%% if the driver itself raised. pog 4.1 raises for pgo errors it cannot
+%% convert (function_clause in pog_ffi:convert_error/1, for instance on
+%% einval or enotconn after a restart) and when its own rollback fails
+%% (a let assert in pog). Exceptions raised by application code, Folio's
+%% private signals and checkout exits pass through unchanged.
+driver(Work) ->
+    try Work() of
+        Result -> {ok, Result}
+    catch
+        Class:Reason:Stack ->
+            case driver_fault(Class, Reason, Stack) of
+                true -> {error, nil};
+                false -> erlang:raise(Class, Reason, Stack)
+            end
+    end.
+
+driver_fault(throw, _, _) -> false;
+driver_fault(exit, {_, {pgo_pool, checkout, _}}, _) -> false;
+driver_fault(error, #{gleam_error := _, module := <<"pog">>}, _) -> true;
+driver_fault(_, _, Stack) ->
+    case [M || {M, _, _, _} <- Stack, not plumbing(M)] of
+        [M | _] -> driver_module(atom_to_binary(M));
+        [] -> false
+    end.
+
+driver_module(<<"pog", _/binary>>) -> true;
+driver_module(<<"pgo", _/binary>>) -> true;
+driver_module(<<"pg_types", _/binary>>) -> true;
+driver_module(_) -> false.
+
+%% Library frames that may sit above the driver's own.
+plumbing(M) ->
+    lists:member(M, [erlang, prim_inet, inet, gen_tcp, ssl, gen, gen_server,
+                     gen_statem, proc_lib, lists, maps, proplists, io_lib,
+                     unicode, binary]).
