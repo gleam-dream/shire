@@ -9,9 +9,9 @@ import gleam/list
 import gleam/option.{None, Some}
 import ledger.{type Ledger}
 import ledger/policy.{
-  type Invoice, type Refusal, type Stage, Account, AccountExists,
-  DuplicatePayment, NotOpen, OutOfStep, OverLimit, Overdue, PartiallyPaid,
-  Reminded, Settled, UnknownAccount,
+  type Invoice, type Refusal, type Stage, Account, AccountExists, Cancelled,
+  Current, DuplicatePayment, NotOpen, Open, OutOfStep, OverLimit, Overdue, Paid,
+  PartiallyPaid, Reminded, Settled, UnknownAccount,
 }
 import ledger/wire.{
   Cancel, Collect, IssuedWithin, OpenAccount, Pay, Receipt, Released, Remind,
@@ -46,6 +46,19 @@ pub fn invoice(
   let assert Ok(rows) = runtime.inspect(store, app.invoices(account))
   let assert Ok(value) = list.key_find(rows, id)
   value
+}
+
+/// The persisted status and collection stage of each of the scenario's
+/// invoices, read back from the store. A delivery's reply says what the
+/// decision answered; this says what the turn saved.
+fn stages(
+  store: runtime.Store(m),
+  app: Ledger,
+) -> List(#(policy.Status, Stage)) {
+  list.map(["1", "2", "3"], fn(id) {
+    let value = invoice(store, app, "acme", id)
+    #(value.status, value.stage)
+  })
 }
 
 /// A collection outcome as the delivery recorded it, decoded with the
@@ -99,17 +112,25 @@ pub fn memory() -> Clock(runtime.Memory) {
 }
 
 pub fn database() -> Clock(runtime.Postgres) {
-  Waited(fn(store, until) { wait(store, until, until + 5000) })
+  Waited(fn(store, until) {
+    let assert Ok(now) = runtime.now(store)
+    wait(store, until, monotonic_ms() + int.max(until - now, 0) + 5000)
+  })
 }
 
-// Poll the database clock in short steps, up to five seconds past `until`.
+@external(erlang, "ledger_ffi", "monotonic_ms")
+fn monotonic_ms() -> Int
+
+// Poll the database clock in short steps. The bound is on this VM's
+// monotonic clock, five seconds past the expected wait, so a database clock
+// that stalls or lags fails the scenario instead of waiting forever.
 fn wait(
   store: runtime.Store(m),
   until: Int,
   deadline: Int,
 ) -> runtime.Store(m) {
   let assert Ok(now) = runtime.now(store)
-  case now >= until, now > deadline {
+  case now >= until, monotonic_ms() > deadline {
     True, _ -> store
     _, True -> panic as "the database clock did not reach the deadline"
     _, _ -> {
@@ -192,15 +213,24 @@ pub fn run(
   let assert #(500, 500) = within_limit(s, app, "acme")
 
   // Deadlines: invoice 1 is paid, 2 escalates, 3 was cancelled (disarmed).
+  // After every stage, both what the delivery answered and what it saved.
   let assert Ok([]) = runtime.ready(s, 100)
+  let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
+    stages(s, app)
   let s = case clock {
     Stepped(at) -> {
       let assert Ok([]) = runtime.ready(at(s, base + 99), 100)
       let assert #(s, [runtime.Refused(Settled)]) =
         deliver_all(at(s, base + 100))
+      let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
+        stages(s, app)
       let assert #(s, [runtime.Accepted(Reminded)]) =
         deliver_all(at(s, base + 200))
+      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
+        stages(s, app)
       let assert #(s, []) = deliver_all(at(s, base + 300))
+      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
+        stages(s, app)
       let assert #(s, [runtime.Accepted(Overdue)]) =
         deliver_all(at(s, base + 200 + ledger.grace))
       s
@@ -211,10 +241,14 @@ pub fn run(
       let s = until(s, base + 200 + ledger.grace)
       let assert #(s, [runtime.Refused(Settled), runtime.Accepted(Reminded)]) =
         deliver_all(s)
+      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
+        stages(s, app)
       let assert #(s, [runtime.Accepted(Overdue)]) = deliver_all(s)
       s
     }
   }
+  let assert [#(Paid, Current), #(Open, Overdue), #(Cancelled, Current)] =
+    stages(s, app)
   let assert Ok([]) = runtime.ready(s, 100)
 
   // Recorded decisions reproduce under the current rules.

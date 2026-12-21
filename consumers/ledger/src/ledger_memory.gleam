@@ -9,7 +9,9 @@ import gleam/int
 import gleam/io
 import gleam/list
 import ledger.{type Ledger}
-import ledger/policy.{Cancelled, OutOfStep, OverLimit, Overdue, Reminded}
+import ledger/policy.{
+  Cancelled, Current, Open, OutOfStep, OverLimit, Overdue, Reminded,
+}
 import ledger/scenario
 import ledger/wire.{
   Cancel, Collect, Issue, IssuedWithin, MarkOverdue, OpenAccount, Pay, Released,
@@ -86,6 +88,16 @@ fn fixed(app: Ledger) -> Nil {
   let assert Ok(run) = sim.run(fresh(app), schedule)
   let assert Ok(again) = sim.run(fresh(app), schedule)
   let assert True = run.trace == again.trace
+  // What each stage saved, read back after the schedule's prefix up to it.
+  let saved = fn(steps) {
+    let assert Ok(prefix) = sim.run(fresh(app), list.take(schedule, steps))
+    let invoice = scenario.invoice(prefix.store, app, "acme", "x")
+    #(invoice.status, invoice.stage)
+  }
+  let assert #(Open, Current) = saved(3)
+  let assert #(Open, Reminded) = saved(5)
+  let assert #(Open, Overdue) = saved(7)
+  let assert #(Open, Overdue) = saved(8)
   // The speculative issue left no row behind.
   let assert #(100, 300) = scenario.within_limit(run.store, app, "acme")
   let assert [
