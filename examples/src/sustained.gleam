@@ -4,14 +4,17 @@
 //// the reported VM memory and process count are what the library keeps.
 //// Run on a disposable cluster: `scripts/bench sustained`.
 //// FOLIO_WINDOWS sets the number of windows (default 6) and FOLIO_WINDOW_MS
-//// their length (default 10 seconds). `scripts/check` runs one short window
-//// for its delivery evidence.
+//// their length (default 10 seconds). Submissions abandoned after twelve
+//// Busy answers are reported per caller; FOLIO_REQUIRE_SETTLED=1 requires
+//// none. `scripts/check` runs one short window that way for its delivery
+//// evidence. Reconciliation runs after the windows, outside their timing.
 
 import bank
 import check
 import folio/data
 import folio/error
 import folio/runtime
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -21,6 +24,7 @@ import gleam/result
 import gleam/set
 import gleam/string
 import installed
+import pog
 import reminders
 
 @external(erlang, "check_ffi", "micros")
@@ -37,6 +41,9 @@ fn windows() -> Int
 
 @external(erlang, "sustained_ffi", "window_ms")
 fn window_ms() -> Int
+
+@external(erlang, "sustained_ffi", "require_settled")
+fn require_settled() -> Bool
 
 @external(erlang, "sustained_ffi", "collect")
 fn collect() -> Nil
@@ -154,6 +161,14 @@ fn summary(label: String, s: Sample) -> String {
   <> int.to_string(s.gave_up)
 }
 
+fn scalar(pool: pog.Connection, statement: String) -> Int {
+  let assert Ok(pog.Returned(rows: [n], ..)) =
+    pog.query(statement)
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(pool)
+  n
+}
+
 fn drained(store: runtime.Store(runtime.Postgres), attempts: Int) -> Int {
   let assert Ok(runtime.Backlog(pending: pending, ..)) = runtime.backlog(store)
   case pending {
@@ -188,9 +203,16 @@ pub fn main() {
     <> int.to_string(baseline_processes),
   )
   let totals =
-    list.fold(list.repeat(Nil, count), #(0, 0, 0, [], [], 0), fn(acc, _) {
-      let #(window, hot_total, control_total, spread_totals, seeds, gave_up) =
-        acc
+    list.fold(list.repeat(Nil, count), #(0, 0, 0, [], [], [], []), fn(acc, _) {
+      let #(
+        window,
+        hot_total,
+        control_total,
+        spread_totals,
+        seeds,
+        per_window,
+        abandoned,
+      ) = acc
       let tag = int.to_string(window) <> ":"
       let stop = micros() + window_ms() * 1000
       let hot =
@@ -302,10 +324,56 @@ pub fn main() {
         control_total + list.length(control.latencies),
         spread_totals,
         list.append(timers.done, seeds),
-        gave_up + timers.gave_up,
+        [list.length(timers.done), ..per_window],
+        [
+          #("hot", hot.gave_up),
+          #("spread", spread.gave_up),
+          #("deadline", timers.gave_up),
+          #("control", control.gave_up),
+          ..abandoned
+        ],
       )
     })
-  let #(_, hot_total, control_total, spread_totals, seeds, gave_up) = totals
+  let #(
+    _,
+    hot_total,
+    control_total,
+    spread_totals,
+    seeds,
+    per_window,
+    abandoned,
+  ) = totals
+  let abandoned_by = fn(caller) {
+    list.fold(abandoned, 0, fn(n, pair) {
+      case pair.0 == caller {
+        True -> n + pair.1
+        False -> n
+      }
+    })
+  }
+  let abandoned_counts =
+    list.map(["hot", "spread", "deadline", "control"], fn(caller) {
+      #(caller, abandoned_by(caller))
+    })
+  io.println(
+    "abandoned "
+    <> string.join(
+      list.map(abandoned_counts, fn(pair) {
+        pair.0 <> "=" <> int.to_string(pair.1)
+      }),
+      " ",
+    )
+    <> " deadline_acknowledged_per_window="
+    <> string.join(list.map(list.reverse(per_window), int.to_string), ","),
+  )
+  case require_settled() {
+    True -> {
+      let assert True = list.all(abandoned_counts, fn(pair) { pair.1 == 0 })
+        as "a submission was abandoned after twelve Busy answers"
+      Nil
+    }
+    False -> Nil
+  }
   // Every acknowledged credit is in the balance, and nothing else is.
   let assert Ok(rows) = runtime.inspect(money, data.all(app.balances))
   let balance = fn(key) { list.key_find(rows, key) |> result.unwrap(0) }
@@ -331,7 +399,6 @@ pub fn main() {
   // An empty queue is not proof of delivery: work never armed leaves it
   // empty too. Every acknowledged seed armed exactly one reminder, whose
   // own delivery receipt incremented that seed's key once.
-  let assert 0 = gave_up
   let assert Ok([]) = runtime.quarantined(deadlines, 10)
   let receipts =
     list.map(seeds, fn(id) {
@@ -351,12 +418,23 @@ pub fn main() {
     })
   let distinct = set.size(set.from_list(receipts))
   let assert True = distinct == list.length(seeds) && distinct > 0
+  // Nothing beyond the acknowledged seeds: no extra counted key and no
+  // extra reminder turn, from an abandoned submission or a duplicate.
+  let admin = pog.named_connection(pool)
+  let assert True =
+    scalar(admin, "SELECT count(*) FROM sustained_deadlines.counts") == distinct
+  let assert True =
+    scalar(
+      admin,
+      "SELECT count(*) FROM sustained_deadlines.folio_journal WHERE machine='reminder'",
+    )
+    == distinct
   io.println(
     "deadline_seeds="
     <> int.to_string(list.length(seeds))
     <> " distinct_reminder_receipts="
     <> int.to_string(distinct)
-    <> " deadline_gave_up=0 quarantined=0",
+    <> " extra_keys=0 quarantined=0",
   )
   io.println(
     "Sustained load: every acknowledged turn is in the balances and every scheduled reminder was delivered once and counted once",

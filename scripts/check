@@ -66,7 +66,7 @@ gleam run -m replay_restored
   gleam run -m delivery_faults
   gleam run -m doc_readme
   # One short window of mixed load: every scheduled reminder delivered once.
-  FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 gleam run -m sustained
+  FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 gleam run -m sustained
   FOLIO_ROLE=seed gleam run -m recovery
   pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n recovery -f "$tmp/recovery.dump" postgres
   createdb -h "$tmp" -p 5432 -U folio_test restored
