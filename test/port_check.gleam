@@ -342,7 +342,7 @@ fn failures(on: Pools) -> Nil {
     on,
     "an unexpected row",
     loading(fn(_) { Error(port.unexpected("a status nobody knows")) }),
-    refused("a status nobody knows"),
+    error.Corrupt("a status nobody knows"),
   )
   // Integers. The driver would store the first as 5.
   faults(
@@ -688,6 +688,10 @@ fn counted(on: Pools) -> Nil {
   repaired(
     "invalid",
     saving(fn(db) { port.wrote(ported.put(db, "a", -1), rows: 1) }),
+  )
+  repaired(
+    "corrupt",
+    loading(fn(_) { Error(port.unexpected("a status nobody knows")) }),
   )
   repaired("callback", loading(fn(_) { panic as "a raise in load" }))
 }

@@ -255,7 +255,7 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   s.check(after - before < 64 * 1024 * 1024, "no retained memory after read")
   // A bounded read refuses before decoding, leaving no receipt.
   let began = s.millis()
-  let assert Error(error.Port("more than 1000 items")) =
+  let assert Error(error.Corrupt("more than 1000 items")) =
     runtime.submit(db, "bounded", app.bounded, "big")
   let refused = s.millis() - began
   let assert Ok(runtime.NotRecorded) = runtime.replay(db, "bounded")

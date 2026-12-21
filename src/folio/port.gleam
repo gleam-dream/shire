@@ -136,8 +136,10 @@ pub fn integer(n: Int) -> Result(Int, Failure) {
   port.integer(n)
 }
 
-/// A row the port can read but not make sense of. Unlike a failure the
-/// other functions make, this one ends the turn only if the port returns it.
+/// A stored row that the port can read but not make sense of, such as a
+/// status nobody knows. The turn ends with `Corrupt(reason)`, as it does for a
+/// row that does not decode. Unlike a failure the other functions make, this
+/// one ends the turn only if the port returns it.
 pub fn unexpected(reason: String) -> Failure {
   port.unexpected(reason)
 }

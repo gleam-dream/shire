@@ -151,14 +151,15 @@ fn retry_raised(
   }
 }
 
+/// The port broke its contract.
 fn odd(reason: String) -> Failure {
-  remember(unexpected(reason))
+  remember(Failure(sql.Refusal(error.Port(reason))))
 }
 
-/// Not remembered: a port may build one before it knows it needs it, as an
-/// argument.
+/// The stored row is at fault, as one that does not decode is. Not remembered: a
+/// port may build one before it knows it needs it, as an argument.
 pub fn unexpected(reason: String) -> Failure {
-  Failure(sql.Refusal(error.Port(reason)))
+  Failure(sql.Refusal(error.Corrupt(reason)))
 }
 
 fn failed(e: pog.QueryError) -> Failure {
