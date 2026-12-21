@@ -1,3 +1,4 @@
+import cells_check
 import delivery_check
 import folio
 import folio/codec
@@ -80,4 +81,5 @@ pub fn main() -> Nil {
   io.println("PostgreSQL reopen, apply once and replay passed")
   invariant_check.run(pool)
   delivery_check.run(pool)
+  cells_check.run(pool)
 }

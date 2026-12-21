@@ -252,25 +252,91 @@ pub fn value(cell: Cell(v)) -> Option(v) {
 }
 
 pub fn put(cell: Cell(v), value: v) -> Write {
-  // A child stores its parent key as an indexed value. Apply the same
-  // encoded key limit before either backend attempts to write the row.
-  let encoded = {
-    use text <- result.try(codec.verified(cell.codec, value))
-    case cell.foreign_key && !p.bounded(text) {
-      True -> Error(Nil)
-      False -> Ok(Some(text))
-    }
-  }
   Write(
     cell.stamp,
     cell.row,
-    encoded,
+    encode(cell.codec, cell.foreign_key, value),
     option.map(cell.value, cell.codec.encode),
   )
 }
 
+fn encode(
+  c: Codec(v),
+  foreign_key: Bool,
+  value: v,
+) -> Result(Option(String), Nil) {
+  // A child stores its parent key as an indexed value. Apply the same
+  // encoded key limit before either backend attempts to write the row.
+  use text <- result.try(codec.verified(c, value))
+  case foreign_key && !p.bounded(text) {
+    True -> Error(Nil)
+    False -> Ok(Some(text))
+  }
+}
+
 pub fn remove(cell: Cell(v)) -> Write {
   Write(cell.stamp, cell.row, Ok(None), None)
+}
+
+/// A whole group read with write authority over every key in it, present
+/// or absent. The read records the group's predicate, so an absent key can
+/// be inserted as safely as through a point cell for it.
+pub opaque type Cells(k, v) {
+  Cells(
+    stamp: Reference,
+    table: String,
+    group: String,
+    key: Codec(k),
+    value: Codec(v),
+    foreign_key: Bool,
+    rows: List(#(k, v)),
+    stored: List(#(String, String)),
+  )
+}
+
+/// The rows read, in canonical key order.
+pub fn entries(cells: Cells(k, v)) -> List(#(k, v)) {
+  cells.rows
+}
+
+fn write_at(cells: Cells(k, v), key: k, value: Option(v)) -> Write {
+  let #(item, key_ok) = case codec.verified(cells.key, key) {
+    Ok(text) -> #(text, p.bounded(text))
+    Error(Nil) -> #(cells.key.encode(key), False)
+  }
+  let before = case value {
+    None -> None
+    Some(_) -> option.from_result(list.key_find(cells.stored, item))
+  }
+  let encoded = case key_ok, value {
+    False, _ -> Error(Nil)
+    True, None -> Ok(None)
+    True, Some(v) -> encode(cells.value, cells.foreign_key, v)
+  }
+  Write(
+    cells.stamp,
+    p.Location(cells.table, cells.group, item),
+    encoded,
+    before,
+  )
+}
+
+/// Write each row whose value differs from the one read, inserting rows
+/// whose key was absent. Rows equal to what was read produce no write. A
+/// key listed twice is always written twice, so the turn fails with
+/// `DuplicateWrite` instead of choosing one.
+pub fn upsert(cells: Cells(k, v), rows: List(#(k, v))) -> List(Write) {
+  let writes = list.map(rows, fn(row) { write_at(cells, row.0, Some(row.1)) })
+  list.filter(writes, fn(w) {
+    let unchanged = option.is_some(w.before) && w.encoded == Ok(w.before)
+    !unchanged || list.count(writes, fn(other) { other.row == w.row }) > 1
+  })
+}
+
+/// Delete the row with this key from the group. An absent key deletes
+/// nothing.
+pub fn delete(cells: Cells(k, v), key: k) -> Write {
+  write_at(cells, key, None)
 }
 
 @internal
@@ -421,6 +487,41 @@ pub fn all(table: Table(k, v)) -> Read(List(#(k, v))) {
       #(k, v)
     })
   })
+}
+
+/// Read the current group as `Cells`: its rows, and the authority to write
+/// any key of the group in this attempt. Includes the empty range.
+pub fn cells(table: Table(k, v)) -> Read(Cells(k, v)) {
+  let relation = table.definition.relation
+  let name = relation.name
+  let foreign_key = relation.parent != None && relation.layout == None
+  fetch(
+    table,
+    fn(table, group) { Ok(p.Range(table, group)) },
+    fn(stamp, query, rows) {
+      use group <- result.try(case query {
+        p.Range(_, group) -> Ok(group)
+        _ -> Error(error.Corrupt(name))
+      })
+      use decoded <- result.map(
+        list.try_map(rows, fn(row) {
+          use k <- result.try(canonical(table.key, row.0, name))
+          use v <- result.map(canonical(table.value, row.1, name))
+          #(k, v)
+        }),
+      )
+      Cells(
+        stamp,
+        name,
+        group,
+        table.key,
+        table.value,
+        foreign_key,
+        decoded,
+        rows,
+      )
+    },
+  )
 }
 
 /// Pass only this capability to code that must observe a point without
