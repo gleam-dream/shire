@@ -21,7 +21,6 @@ fn fresh(app: Ledger) -> runtime.Store(folio.Memory) {
     runtime.submit(
       runtime.memory(app.definition),
       "open",
-      0,
       app.credit,
       OpenAccount("acme", 300),
     )
@@ -91,16 +90,15 @@ fn forgetful_reopen() -> Nil {
       runtime.submit(
         runtime.memory(app.definition),
         "open",
-        0,
         app.credit,
         OpenAccount("acme", 300),
       )
     let assert Ok(#(s, folio.Accepted(IssuedWithin(100)))) =
-      runtime.submit(s, "a", 1, app.invoice, Issue("acme", "a", 200, 50))
+      runtime.submit(s, "a", app.invoice, Issue("acme", "a", 200, 50))
     let assert Ok(#(s, folio.Accepted(Released(200)))) =
-      runtime.submit(s, "cancel-a", 2, app.invoice, Cancel("acme", "a"))
+      runtime.submit(s, "cancel-a", app.invoice, Cancel("acme", "a"))
     let assert Ok(#(s, folio.Accepted(IssuedWithin(100)))) =
-      runtime.submit(s, "b", 3, app.invoice, Issue("acme", "b", 200, 50))
+      runtime.submit(s, "b", app.invoice, Issue("acme", "b", 200, 50))
     s
   }
   let assert Ok(control) = ledger.without_invariant("ledger")
@@ -108,7 +106,6 @@ fn forgetful_reopen() -> Nil {
     runtime.submit(
       setup(control),
       "reopen",
-      4,
       control.reopen,
       Reopen("acme", "a"),
     )
@@ -116,17 +113,17 @@ fn forgetful_reopen() -> Nil {
   let assert Ok(app) = ledger.new("ledger")
   let s = setup(app)
   let assert Ok(#(s, folio.InvariantViolation("credit_limit"))) =
-    runtime.submit(s, "reopen", 4, app.reopen, Reopen("acme", "a"))
+    runtime.submit(s, "reopen", app.reopen, Reopen("acme", "a"))
   let assert #(200, 300) = scenario.within_limit(s, app, "acme")
   let assert Cancelled = scenario.invoice(s, app, "acme", "a").status
   let assert Ok(folio.Reproduced) = folio.replay(s, "reopen")
   // Paying b frees room; the duplicate still returns the recorded breach.
   let assert Ok(#(s, folio.Accepted(_))) =
-    runtime.submit(s, "pay-b", 5, app.payment, Pay("acme", "b", "p", 200))
+    runtime.submit(s, "pay-b", app.payment, Pay("acme", "b", "p", 200))
   let assert Ok(#(s, folio.InvariantViolation("credit_limit"))) =
-    runtime.submit(s, "reopen", 6, app.reopen, Reopen("acme", "a"))
+    runtime.submit(s, "reopen", app.reopen, Reopen("acme", "a"))
   let assert Ok(#(s, folio.Accepted(200))) =
-    runtime.submit(s, "reopen-2", 7, app.reopen, Reopen("acme", "a"))
+    runtime.submit(s, "reopen-2", app.reopen, Reopen("acme", "a"))
   let assert #(200, 300) = scenario.within_limit(s, app, "acme")
   io.println(
     "memory: forgetful reopen broke the limit without the invariant (open 400 > 300) and was refused with InvariantViolation(credit_limit) with it",
@@ -135,7 +132,8 @@ fn forgetful_reopen() -> Nil {
 
 pub fn main() -> Nil {
   let assert Ok(app) = ledger.new("ledger")
-  let _ = scenario.run(runtime.memory(app.definition), app)
+  let _ =
+    scenario.run(runtime.memory(app.definition), app, 0, scenario.memory())
   io.println("memory: scenario passed")
   fixed(app)
   io.println("memory: fixed schedule replayed with identical trace")

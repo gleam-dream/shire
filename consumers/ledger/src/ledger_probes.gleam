@@ -112,10 +112,12 @@ fn foreign_disarm() -> Nil {
     |> context.build
   let s = runtime.memory(definition)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "start", 0, start, "a")
+    runtime.submit(s, "start", start, "a")
+  let assert Ok(s) = runtime.at(s, 1)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "stop", 1, stop, "a")
-  let assert Ok([_]) = runtime.ready(s, 10, 10)
+    runtime.submit(s, "stop", stop, "a")
+  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok([_]) = runtime.ready(s, 10)
   io.println("probe slot: disarm from another workflow was a silent no-op")
 }
 
@@ -125,15 +127,16 @@ fn delivery_outcome() -> Nil {
   let assert Ok(app) = ledger.new("probe_delivery")
   let s = runtime.memory(app.definition)
   let assert Ok(#(s, _)) =
-    runtime.submit(s, "open", 0, app.credit, OpenAccount("a", 100))
+    runtime.submit(s, "open", app.credit, OpenAccount("a", 100))
   let assert Ok(#(s, _)) =
-    runtime.submit(s, "issue", 1, app.invoice, Issue("a", "1", 10, 5))
+    runtime.submit(s, "issue", app.invoice, Issue("a", "1", 10, 5))
   let assert Ok(#(s, folio.Accepted(_))) =
-    runtime.submit(s, "pay", 2, app.payment, Pay("a", "1", "p", 10))
-  let assert Ok([ticket]) = runtime.ready(s, 5, 10)
+    runtime.submit(s, "pay", app.payment, Pay("a", "1", "p", 10))
+  let assert Ok(s) = runtime.at(s, 5)
+  let assert Ok([ticket]) = runtime.ready(s, 10)
   // The collection turn refuses: the invoice was paid.
   let assert Ok(#(s, folio.Delivered("collection", refused))) =
-    runtime.deliver(s, ticket, 5)
+    runtime.deliver(s, ticket)
   let assert folio.Refused(policy.Settled) = scenario.collected(refused)
   let id = folio.work_id(ticket)
   let assert Ok(Some(audit)) = runtime.audit_delivery(s, id)
@@ -171,7 +174,7 @@ fn lossy_refusal() -> Nil {
     )
     |> context.build
   let assert Error(error.Invalid("probe.reason.v1")) =
-    runtime.submit(runtime.memory(definition), "x", 0, address, "a")
+    runtime.submit(runtime.memory(definition), "x", address, "a")
   io.println("probe codec: a non-round-tripping refusal became Invalid fault")
 }
 
@@ -222,11 +225,11 @@ fn bounded_history() -> Nil {
     )
     |> context.build
   let s = runtime.memory(definition)
-  let assert Ok(#(s, _)) = runtime.submit(s, "1", 0, add, #("p", "1"))
-  let assert Ok(#(s, _)) = runtime.submit(s, "2", 0, add, #("p", "2"))
-  let assert Ok(#(s, _)) = runtime.submit(s, "3", 0, add, #("p", "3"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "1", add, #("p", "1"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "2", add, #("p", "2"))
+  let assert Ok(#(s, _)) = runtime.submit(s, "3", add, #("p", "3"))
   let assert Error(error.ReadLimit("items", 2)) =
-    runtime.submit(s, "4", 0, add, #("p", "4"))
+    runtime.submit(s, "4", add, #("p", "4"))
   io.println(
     "probe history: the fourth row turned every later turn into ReadLimit",
   )
@@ -255,7 +258,7 @@ fn unregistered_target() -> Nil {
     )
     |> context.build
   let assert Error(error.Mismatch("target")) =
-    runtime.submit(runtime.memory(definition), "x", 0, start, "a")
+    runtime.submit(runtime.memory(definition), "x", start, "a")
   io.println(
     "probe target: an unregistered deadline target built fine and faulted every turn",
   )

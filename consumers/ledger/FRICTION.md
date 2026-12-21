@@ -29,8 +29,16 @@ Run `./run.sh` (toolchain on PATH). It runs `src/ledger_memory.gleam`,
   invoices commits one row and one `DuplicatePayment`, with no duplicate-key
   fault.
 - **Memory and PostgreSQL agree.** The same scenario runs on both; audits
-  match; `replay` reproduces recorded decisions after reopening; 300 explored
-  schedules replay to identical traces and keep the invariant.
+  match apart from the turn time; `replay` reproduces recorded decisions
+  after reopening; 300 explored schedules replay to identical traces and
+  keep the invariant.
+- **Stamped time.** PostgreSQL stamps each turn with the database clock
+  (P6), and invoice due dates are absolute, so the scenario takes a base:
+  PostgreSQL picks one a second ahead of the database clock, runs its
+  business turns before any deadline, then waits until all have passed and
+  delivers them in due order; memory runs the same commands from the same
+  base and steps its clock through each deadline (settled, reminded,
+  nothing, overdue after grace).
 - **Typed state works for relational rows.** `columns.map` gives `Account`,
   `Invoice` (with `Status` and `Stage` ADTs) and `Payment` records; rules see
   only application types.

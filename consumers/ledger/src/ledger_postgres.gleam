@@ -10,6 +10,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option.{Some}
 import gleam/otp/actor
 import gleam/string
 import ledger.{type Ledger}
@@ -104,7 +105,7 @@ fn count(kinds: List(Kind), keep: fn(Kind) -> Bool) -> Int {
 /// Exactly ten may commit and every other answer is a typed OverLimit.
 fn hot_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   let assert Ok(#(_, folio.Accepted(1000))) =
-    runtime.submit(store, "hot-open", 0, app.credit, OpenAccount("hot", 1000))
+    runtime.submit(store, "hot-open", app.credit, OpenAccount("hot", 1000))
   let n = 48
   let jobs =
     int.range(from: 0, to: n, with: [], run: fn(acc, i) {
@@ -114,7 +115,7 @@ fn hot_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
         fn() {
           let #(result, busy) =
             redeliver(
-              fn() { runtime.submit(store, id, 1, app.invoice, command) },
+              fn() { runtime.submit(store, id, app.invoice, command) },
               0,
             )
           #(id, command, result, busy)
@@ -145,7 +146,7 @@ fn hot_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   // Resubmitting each ID afterwards returns its original outcome.
   list.each(results, fn(r) {
     let assert True =
-      outcome(runtime.submit(store, r.0, 99, app.invoice, r.1)) == outcome(r.2)
+      outcome(runtime.submit(store, r.0, app.invoice, r.1)) == outcome(r.2)
   })
   io.println(
     "postgres: "
@@ -164,17 +165,11 @@ fn hot_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
 /// The open total stays within the final limit and is conserved.
 fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   let assert Ok(#(store, folio.Accepted(1000))) =
-    runtime.submit(store, "mix-open", 0, app.credit, OpenAccount("mix", 1000))
+    runtime.submit(store, "mix-open", app.credit, OpenAccount("mix", 1000))
   let seeded = ["s0", "s1", "s2", "s3", "s4", "s5"]
   list.each(seeded, fn(i) {
     let assert Ok(#(_, folio.Accepted(_))) =
-      runtime.submit(
-        store,
-        "mix-" <> i,
-        1,
-        app.invoice,
-        Issue("mix", i, 100, 50),
-      )
+      runtime.submit(store, "mix-" <> i, app.invoice, Issue("mix", i, 100, 50))
   })
   let issue = fn(i: Int) {
     fn() {
@@ -182,7 +177,7 @@ fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
       let #(r, _) =
         redeliver(
           fn() {
-            runtime.submit(store, id, 2, app.invoice, Issue("mix", id, 100, 60))
+            runtime.submit(store, id, app.invoice, Issue("mix", id, 100, 60))
           },
           0,
         )
@@ -197,7 +192,6 @@ fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "mix-pay-" <> i,
-              2,
               app.payment,
               Pay("mix", i, "p-" <> i, 100),
             )
@@ -215,7 +209,6 @@ fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "mix-cancel-" <> i,
-              2,
               app.invoice,
               Cancel("mix", i),
             )
@@ -236,7 +229,6 @@ fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "mix-limit-" <> int.to_string(n),
-              2,
               app.credit,
               SetLimit("mix", n),
             )
@@ -303,21 +295,20 @@ fn mixed_account(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
 /// changed; same ID with another payload or destination is rejected.
 fn duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   let assert Ok(#(s, folio.Accepted(100))) =
-    runtime.submit(store, "dup-open", 0, app.credit, OpenAccount("dup", 100))
+    runtime.submit(store, "dup-open", app.credit, OpenAccount("dup", 100))
   let first = Issue("dup", "1", 100, 10)
-  let original = runtime.submit(s, "dup-1", 1, app.invoice, first)
+  let original = runtime.submit(s, "dup-1", app.invoice, first)
   let assert Ok(#(s, folio.Accepted(IssuedWithin(0)))) = original
   let assert Ok(#(s, folio.Refused(OverLimit(100, 100)))) =
-    runtime.submit(s, "dup-2", 2, app.invoice, Issue("dup", "2", 1, 10))
+    runtime.submit(s, "dup-2", app.invoice, Issue("dup", "2", 1, 10))
   // A later retry of the first ID would now be over the limit if decided
   // again; it returns the recorded acceptance instead.
   let assert True =
-    outcome(runtime.submit(s, "dup-1", 3, app.invoice, first))
-    == outcome(original)
+    outcome(runtime.submit(s, "dup-1", app.invoice, first)) == outcome(original)
   let assert Error(error.ReusedId) =
-    runtime.submit(s, "dup-1", 4, app.invoice, Issue("dup", "1", 50, 10))
+    runtime.submit(s, "dup-1", app.invoice, Issue("dup", "1", 50, 10))
   let assert Error(error.ReusedId) =
-    runtime.submit(s, "dup-1", 5, app.credit, SetLimit("dup", 500))
+    runtime.submit(s, "dup-1", app.credit, SetLimit("dup", 500))
   let assert #(100, 100) = scenario.within_limit(s, app, "dup")
   io.println(
     "postgres: duplicate ID returned the original outcome; changed payload and destination were rejected with ReusedId",
@@ -328,7 +319,7 @@ fn duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
 /// The same IDs submitted at the same moment from many processes.
 fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
   let assert Ok(#(_, folio.Accepted(1000))) =
-    runtime.submit(store, "race-open", 0, app.credit, OpenAccount("race", 1000))
+    runtime.submit(store, "race-open", app.credit, OpenAccount("race", 1000))
   // Identical envelopes: one decision, one row, one answer for everybody.
   let same =
     concurrently(list.repeat(
@@ -338,7 +329,6 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "race-same",
-              1,
               app.invoice,
               Issue("race", "same", 100, 10),
             )
@@ -362,7 +352,6 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
                 runtime.submit(
                   store,
                   "race-diff",
-                  1,
                   app.invoice,
                   Issue("race", "d" <> int.to_string(i), 10, 10),
                 )
@@ -384,7 +373,6 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
     runtime.submit(
       store,
       "race-inv-2",
-      2,
       app.invoice,
       Issue("race", "two", 100, 10),
     )
@@ -396,7 +384,6 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "race-pay-a",
-              3,
               app.payment,
               Pay("race", "same", "P", 40),
             )
@@ -411,7 +398,6 @@ fn racing_duplicates(store: runtime.Store(folio.Postgres), app: Ledger) -> Nil {
             runtime.submit(
               store,
               "race-pay-b",
-              3,
               app.payment,
               Pay("race", "two", "P", 40),
             )
@@ -461,7 +447,6 @@ fn forgetful(
     runtime.submit(
       store,
       account <> "-open",
-      0,
       app.credit,
       OpenAccount(account, 1000),
     )
@@ -470,7 +455,6 @@ fn forgetful(
       runtime.submit(
         store,
         account <> "-" <> id,
-        1,
         app.invoice,
         Issue(account, id, 100, 1_000_000),
       )
@@ -481,7 +465,6 @@ fn forgetful(
           runtime.submit(
             store,
             account <> "-cancel-" <> id,
-            1,
             app.invoice,
             Cancel(account, id),
           )
@@ -496,7 +479,6 @@ fn forgetful(
     runtime.submit(
       store,
       account <> "-fill",
-      2,
       app.invoice,
       Issue(account, "fill", 200, 1_000_000),
     )
@@ -504,7 +486,6 @@ fn forgetful(
     outcome(runtime.submit(
       store,
       account <> "-serial",
-      3,
       app.reopen,
       Reopen(account, "c5"),
     ))
@@ -518,7 +499,6 @@ fn forgetful(
     runtime.submit(
       store,
       account <> "-unfill",
-      4,
       app.invoice,
       Cancel(account, "fill"),
     )
@@ -529,7 +509,6 @@ fn forgetful(
           runtime.submit(
             store,
             account <> "-reopen-" <> id,
-            5,
             app.reopen,
             Reopen(account, id),
           )
@@ -548,7 +527,6 @@ fn forgetful(
           runtime.submit(
             store,
             account <> "-issue-" <> id,
-            5,
             app.invoice,
             Issue(account, id, 100, 1_000_000),
           )
@@ -632,10 +610,22 @@ pub fn main() -> Nil {
   let assert Ok(Nil) = runtime.migrate(app.definition, pool)
   let assert Ok(Nil) = runtime.migrate(app.definition, pool)
   let assert Ok(store) = runtime.open(app.definition, pool)
-  let pg = scenario.run(store, app)
-  let mem = scenario.run(runtime.memory(app.definition), app)
+  // The invoices fall due a second after the scenario starts, so its
+  // business turns all run first; memory runs it from the same base.
+  let assert Ok(now) = runtime.now(store)
+  let base = now + 1000
+  let pg = scenario.run(store, app, base, scenario.database())
+  let mem =
+    scenario.run(runtime.memory(app.definition), app, base, scenario.memory())
+  // Only the turn time differs: PostgreSQL stamps its own.
+  let untimed = fn(audit) {
+    let assert Ok(Some(audit)) = audit
+    folio.Audit(..audit, time: 0)
+  }
   list.each(["inv-1", "inv-3", "lower", "p-2", "cancel-3", "early"], fn(id) {
-    let assert True = folio.audit(pg, id) == folio.audit(mem, id) as id
+    let assert True =
+      untimed(folio.audit(pg, id)) == untimed(folio.audit(mem, id))
+      as id
   })
   io.println("postgres: scenario passed and audits matched memory")
   // A second handle from a fresh definition opens the same schema.
