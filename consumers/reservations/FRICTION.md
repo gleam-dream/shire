@@ -34,11 +34,13 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   20); stock cuts were refused `BelowConfirmed`/`BelowCommitted` 6 of 8
   times. Only the serializable predicate read of the SKU's holds group
   protects the rule.
-- **Confirm racing expiry has exactly one winner.** 30 confirmations
-  stamped one tick before expiry, released at the edge of the expiry, race
-  the deadline the supervised runtime delivers: 23 to 28 confirmed and 2 to
-  7 expired per run, never both, never neither; the confirmation's outcome
-  always matches the stored status. Because confirm, cancel and expire
+- **Confirm racing expiry has exactly one winner.** 30 confirmations,
+  released at the edge of the expiry, race the deadline the supervised
+  runtime delivers: 23 to 28 confirmed and 2 to 7 expired per run, never
+  both, never neither; the confirmation's outcome always matches the stored
+  status. (Since P6 the database stamps each confirmation, so one that
+  lands after the expiry time is refused `Lapsed` before the deadline
+  expires the hold, and fewer win: 5 of 30 in the run after the change.) Because confirm, cancel and expire
   share the hold's address, they serialize on one instance and confirm can
   disarm the deadline (`src/reservations/inventory.gleam:192`).
 - **Handoff.** An order for two SKUs is confirmed in inventory; an order
@@ -148,6 +150,14 @@ receiver can publish "refused" through its own outlet.
 
 ### R3. Unsafe: turn time is caller-supplied and can run backwards on one instance (*probe*)
 
+**Status: fixed** (PROPOSALS.md P6). The store owns turn time: PostgreSQL
+stamps each turn with the database clock and `runtime.submit` takes no
+time, and a memory store's clock is set with `runtime.at`, which refuses an
+earlier time with `Invalid("time")`. The probe now shows that `at` refuses
+99 after 150, so the later confirmation is decided at 150 and stays
+`Lapsed`; a PostgreSQL store cannot be given a time at all. The finding as
+filed:
+
 `runtime.submit` takes `now` from the caller and Folio accepts a turn whose
 `now` is earlier than a previous turn on the same instance.
 `src/reservations_probes.gleam`: a confirmation at `now=150` is refused
@@ -166,7 +176,8 @@ Related: the `now` handed to an outlet receiver is the sender's database
 clock, and the receiver passes it to its own context, so with two database
 servers inventory decides `AlreadyExpired` with the orders server's clock.
 Using the receiver's own clock costs an extra `runtime.now` round trip per
-message.
+message. (Fixed too: the receiver's turn is stamped by its own database;
+the `now` the receiver gets is only information.)
 
 Proposal: the store stamps turn time (database time on PostgreSQL, the
 simulation clock in memory), or at least enforces per-instance monotonic
@@ -259,7 +270,8 @@ panics (`:279`), exactly ledger finding 4.
 What this domain adds to proposal P1 (context invariants):
 
 - The invariant's natural form is time-dependent; `holds: fn(a) -> Bool`
-  would need the turn's `now`, which is unsafe while R3 stands.
+  would need the turn's `now`, which was unsafe while R3 stood; with
+  stamped time (P6) it is monotonic per instance.
 - A breach reported as `Violated(name)` is not enough for a caller: orders
   and direct callers want `Oversubscribed(requested, available)`. So the
   placement would still read capacity to answer well, and the invariant
@@ -324,4 +336,4 @@ alone.
 | exactly one of confirm / expire wins | one instance per hold, serializable turn, disarm |
 | a delivered message changes a receiver at most once | the outlet's stable ID submitted as the receiver's message ID |
 | an order is all confirmed or all released | the orders decision (`fail`, late-grant release); proven on PostgreSQL only (R1) |
-| a hold request after expiry is refused | inventory compares `expires_at` with caller-supplied `now` (R3) |
+| a hold request after expiry is refused | inventory compares `expires_at` with the turn's stamped `now` (R3, fixed) |

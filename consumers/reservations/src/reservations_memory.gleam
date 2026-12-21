@@ -35,7 +35,6 @@ fn stocked(
       runtime.submit(
         s,
         "stock-" <> level.0,
-        0,
         inv.stock,
         SetStock(level.0, level.1),
       )
@@ -223,7 +222,14 @@ type Both {
   Both(stock: Store(folio.Memory), book: Store(folio.Memory))
 }
 
-/// Play the transport by hand for one orders command, and check the reply.
+/// Move a memory store's clock forward.
+fn at(store: Store(folio.Memory), now: Int) -> Store(folio.Memory) {
+  let assert Ok(store) = runtime.at(store, now)
+  store
+}
+
+/// Play the transport by hand for one orders command at a logical time,
+/// and check the reply.
 fn carry(
   both: Both,
   inv: Inventory,
@@ -234,7 +240,14 @@ fn carry(
   expect: folio.Outcome(orders.OrderStatus, orders.OrderRefusal),
 ) -> Both {
   let assert Ok(#(stock, book, outcome)) =
-    bridge.command(both.stock, inv, both.book, ord, id, command, now)
+    bridge.command(
+      at(both.stock, now),
+      inv,
+      at(both.book, now),
+      ord,
+      id,
+      command,
+    )
   let assert True = outcome == expect
     as { id <> ": " <> string.inspect(outcome) }
   Both(stock, book)
@@ -249,19 +262,17 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
   // An order whose second SKU is refused releases the first hold.
   let assert Ok(#(book, folio.Accepted(orders.Pending))) =
     runtime.submit(
-      both.book,
+      at(both.book, 1),
       "o2",
-      1,
       ord.order,
       orders.PlaceOrder("o2", "ana", [#("A", 2), #("C", 5)], 100),
     )
-  let assert Ok([t1, t2]) = runtime.ready(book, 1, 10)
+  let assert Ok([t1, t2]) = runtime.ready(book, 10)
   let assert #("hold_commands", "hold_commands") = #(
     folio.destination(t1),
     folio.destination(t2),
   )
-  let assert Error(error.Unbound("hold_commands")) =
-    runtime.deliver(book, t1, 1)
+  let assert Error(error.Unbound("hold_commands")) = runtime.deliver(book, t1)
   let both = Both(..both, book:)
   let both =
     carry(
@@ -317,9 +328,8 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
   // stale and the confirmed line is released.
   let assert Ok(#(book, folio.Accepted(orders.Pending))) =
     runtime.submit(
-      both.book,
+      at(both.book, 5),
       "o4",
-      5,
       ord.order,
       orders.PlaceOrder("o4", "bia", [#("A", 1), #("B", 1)], 50),
     )
@@ -354,14 +364,16 @@ fn handoff(inv: Inventory, ord: Orders) -> Nil {
       10,
       folio.Accepted(orders.Confirming),
     )
-  let assert Ok([deadline]) = runtime.ready(both.stock, 50, 10)
+  let assert Ok([]) = runtime.ready(both.stock, 10)
+  let both = Both(..both, stock: at(both.stock, 50))
+  let assert Ok([deadline]) = runtime.ready(both.stock, 10)
   let assert Ok(#(stock, folio.Delivered("hold", expired))) =
-    runtime.deliver(both.stock, deadline, 50)
+    runtime.deliver(both.stock, deadline)
   let assert folio.Accepted(contract.Now(contract.Expired)) = held(expired)
-  let assert Ok([event]) = runtime.ready(stock, 50, 10)
+  let assert Ok([event]) = runtime.ready(stock, 10)
   let assert "hold_events" = folio.destination(event)
   let assert Ok(#(book, folio.Accepted(orders.Failed))) =
-    bridge.event(both.book, ord, "e1", HoldLapsed("B", "o4", "o4"), 50)
+    bridge.event(at(both.book, 50), ord, "e1", HoldLapsed("B", "o4", "o4"))
   let both = Both(stock, book)
   let both =
     carry(

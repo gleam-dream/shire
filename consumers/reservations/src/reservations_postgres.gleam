@@ -133,7 +133,6 @@ fn command_sink(
       use #(_, outcome) <- result.try(runtime.submit(
         w.stock,
         id,
-        now,
         w.inv.hold,
         command,
       ))
@@ -152,7 +151,6 @@ fn command_sink(
       use #(_, answered) <- result.try(runtime.submit(
         w.book,
         bridge.reply_id(id),
-        now,
         w.ord.order,
         orders.Reply(command.hold, command.sku, reply),
       ))
@@ -167,13 +165,8 @@ fn command_sink(
   }
 }
 
-fn event_sink(
-  w: World,
-  id: String,
-  event: HoldEvent,
-  now: Int,
-) -> Result(Nil, Fault) {
-  use #(_, outcome) <- result.try(bridge.event(w.book, w.ord, id, event, now))
+fn event_sink(w: World, id: String, event: HoldEvent) -> Result(Nil, Fault) {
+  use #(_, outcome) <- result.try(bridge.event(w.book, w.ord, id, event))
   let seen = string.inspect(outcome)
   case remember(id, seen) == seen {
     True -> Nil
@@ -238,12 +231,9 @@ fn concurrently(jobs: List(fn() -> a)) -> List(a) {
 fn hold_outcome(
   w: World,
   id: String,
-  now: Int,
   command: HoldCommand,
 ) -> folio.Outcome(contract.HoldAnswer, contract.HoldRefusal) {
-  case
-    redeliver(fn() { runtime.submit(w.stock, id, now, w.inv.hold, command) }, 0)
-  {
+  case redeliver(fn() { runtime.submit(w.stock, id, w.inv.hold, command) }, 0) {
     Ok(#(_, outcome)) -> outcome
     Error(fault) -> panic as { id <> " faulted: " <> string.inspect(fault) }
   }
@@ -251,13 +241,7 @@ fn hold_outcome(
 
 fn set_stock(w: World, sku: String, level: Int) -> Nil {
   let assert Ok(#(_, folio.Accepted(_))) =
-    runtime.submit(
-      w.stock,
-      "stock-" <> sku,
-      now(w),
-      w.inv.stock,
-      SetStock(sku, level),
-    )
+    runtime.submit(w.stock, "stock-" <> sku, w.inv.stock, SetStock(sku, level))
   Nil
 }
 
@@ -272,7 +256,6 @@ fn place_order(
     runtime.submit(
       w.book,
       id,
-      t,
       w.ord.order,
       orders.PlaceOrder(id, "customer-" <> id, lines, t + ttl),
     )
@@ -427,10 +410,7 @@ fn hot(w: World) -> Nil {
         fn() {
           #(
             id,
-            kind(
-              hold_outcome(w, id, t, Place("HOT", id, "", q, t + 600_000)),
-              q,
-            ),
+            kind(hold_outcome(w, id, Place("HOT", id, "", q, t + 600_000)), q),
           )
         },
         ..acc
@@ -480,12 +460,10 @@ fn hot(w: World) -> Nil {
       case p.1 % 4 {
         0 | 2 ->
           Ok(fn() {
-            kind(hold_outcome(w, "hc-" <> p.0, t2, Confirm("HOT", p.0)), 0)
+            kind(hold_outcome(w, "hc-" <> p.0, Confirm("HOT", p.0)), 0)
           })
         1 ->
-          Ok(fn() {
-            kind(hold_outcome(w, "hx-" <> p.0, t2, Cancel("HOT", p.0)), 0)
-          })
+          Ok(fn() { kind(hold_outcome(w, "hx-" <> p.0, Cancel("HOT", p.0)), 0) })
         _ -> Error(Nil)
       }
     })
@@ -495,10 +473,7 @@ fn hot(w: World) -> Nil {
       let id = "hot2-" <> int.to_string(i)
       [
         fn() {
-          kind(
-            hold_outcome(w, id, t2, Place("HOT", id, "", q, t2 + 600_000)),
-            q,
-          )
+          kind(hold_outcome(w, id, Place("HOT", id, "", q, t2 + 600_000)), q)
         },
         ..acc
       ]
@@ -510,13 +485,7 @@ fn hot(w: World) -> Nil {
         case
           redeliver(
             fn() {
-              runtime.submit(
-                w.stock,
-                id,
-                t2,
-                w.inv.stock,
-                SetStock("HOT", level),
-              )
+              runtime.submit(w.stock, id, w.inv.stock, SetStock("HOT", level))
             },
             0,
           )
@@ -560,12 +529,14 @@ fn hot(w: World) -> Nil {
 }
 
 /// Confirmations submitted at the edge of expiry race the deadline the
-/// runtime delivers. Each hold must end with exactly one winner.
+/// runtime delivers. Each hold must end with exactly one winner. The
+/// database stamps each confirmation, so one that lands after the expiry
+/// time but before the deadline is delivered is refused as lapsed and the
+/// deadline then expires the hold: a loss like the one the deadline wins.
 fn race(w: World) -> Nil {
   set_stock(w, "RACE", 100)
   let n = 30
-  let t = now(w)
-  let e = t + 1500
+  let e = now(w) + 1500
   let ids =
     int.range(from: 0, to: n, with: [], run: fn(acc, i) {
       ["r" <> int.to_string(i), ..acc]
@@ -573,7 +544,7 @@ fn race(w: World) -> Nil {
   let placed =
     concurrently(
       list.map(ids, fn(id) {
-        fn() { hold_outcome(w, "rp-" <> id, t, Place("RACE", id, "", 1, e)) }
+        fn() { hold_outcome(w, "rp-" <> id, Place("RACE", id, "", 1, e)) }
       }),
     )
   let assert True =
@@ -593,7 +564,7 @@ fn race(w: World) -> Nil {
       list.map(ids, fn(id) {
         fn() {
           process.sleep(int.random(50))
-          #(id, hold_outcome(w, "rc-" <> id, e - 1, Confirm("RACE", id)))
+          #(id, hold_outcome(w, "rc-" <> id, Confirm("RACE", id)))
         }
       }),
     )
@@ -613,6 +584,7 @@ fn race(w: World) -> Nil {
         folio.Accepted(_), Some(contract.Confirmed) -> #(acc.0 + 1, acc.1)
         folio.Refused(contract.NotHeld(contract.Expired)),
           Some(contract.Expired)
+        | folio.Refused(contract.Lapsed), Some(contract.Expired)
         -> #(acc.0, acc.1 + 1)
         other, status ->
           panic as {
@@ -710,8 +682,8 @@ pub fn main() -> Nil {
   let assert Ok(book) = runtime.open(ord.definition, ord_pool)
   let w = World(inv, ord, stock, book)
   let assert Ok(stock_rt) =
-    runtime.connect(stock, inv.events, fn(id, event, t) {
-      event_sink(w, id, event, t)
+    runtime.connect(stock, inv.events, fn(id, event, _) {
+      event_sink(w, id, event)
     })
   let assert Ok(book_rt) =
     runtime.connect(book, ord.commands, fn(id, command, t) {

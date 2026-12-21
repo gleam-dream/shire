@@ -50,6 +50,7 @@ pub fn reply(
 
 /// Deliver one orders command to inventory and its answer back to orders.
 /// Returns both stores (they change only in memory) and the reply outcome.
+/// Each context stamps its own turn: no sender's clock is passed on.
 pub fn command(
   stock: Store(m),
   inv: Inventory,
@@ -57,7 +58,6 @@ pub fn command(
   ord: Orders,
   id: String,
   command: HoldCommand,
-  now: Int,
 ) -> Result(
   #(Store(m), Store(n), folio.Outcome(orders.OrderStatus, orders.OrderRefusal)),
   Fault,
@@ -65,7 +65,6 @@ pub fn command(
   use #(stock, outcome) <- result.try(runtime.submit(
     stock,
     id,
-    now,
     inv.hold,
     command,
   ))
@@ -73,7 +72,6 @@ pub fn command(
   use #(book, outcome) <- result.map(runtime.submit(
     book,
     reply_id(id),
-    now,
     ord.order,
     orders.Reply(command.hold, command.sku, answer),
   ))
@@ -87,7 +85,6 @@ pub fn event(
   ord: Orders,
   id: String,
   event: HoldEvent,
-  now: Int,
 ) -> Result(
   #(Store(n), folio.Outcome(orders.OrderStatus, orders.OrderRefusal)),
   Fault,
@@ -95,7 +92,6 @@ pub fn event(
   runtime.submit(
     book,
     id,
-    now,
     ord.order,
     orders.Reply(event.reference, event.sku, orders.Expired),
   )
