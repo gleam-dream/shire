@@ -52,3 +52,40 @@ pub fn definition() {
     |> context.build
   #(p, ep, sums)
 }
+
+/// The trace the baseline recorded for its broken reference.
+pub const broken_reference_trace =
+  "{\"reads\":[{\"table\":\"aliases\",\"group\":\"\",\"key\":\"x\",\"guard\":false,\"rows\":[]}],\"writes\":[],\"effects\":[]}"
+
+/// The baseline's second context, whose seeded turn broke the reference.
+pub fn linked() {
+  let ctx = context.rooted("legacy_links", codec.text)
+  let #(ctx, owners) = storage.table(ctx, "owners", codec.text, codec.text)
+  let #(ctx, aliases) = storage.references(ctx, "aliases", codec.text, owners)
+  let #(ctx, assign) =
+    workflow.at(
+      ctx,
+      "assign",
+      key: fn(c: #(String, String)) { c.0 },
+      command: codec.pair(codec.text, codec.text),
+      answer: codec.unit,
+      refusal: codec.text,
+    )
+  let m =
+    workflow.define(
+      assign,
+      storage.rows(
+        load: fn(c: #(String, String)) { data.get(aliases, c.0) },
+        project: fn(_) { #(Nil, Nil) },
+        save: fn(cell, _, owner) { [data.put(cell, owner)] },
+      ),
+      decide: fn(_, _, c: #(String, String), _) { workflow.Accept(Nil, c.1) },
+      evolve: fn(s, _) { s },
+      react: fn(_, _, _) { [] },
+    )
+  let assert Ok(p) =
+    ctx
+    |> context.workflow(m)
+    |> context.build
+  #(p, assign)
+}

@@ -36,4 +36,35 @@ pub fn main() {
   io.println(
     "Crash recovery and baseline migration retained both outcomes and resumed the timer on a million-row table",
   )
+  refused_before_kept(pool)
+}
+
+/// A broken reference the baseline recorded, before refused proposals were
+/// kept: it audits and deduplicates as before, and replay cannot verify it.
+fn refused_before_kept(pool) -> Nil {
+  let #(p, assign) = previous.linked()
+  let assert Ok(_) = runtime.migrate(p, pool)
+  let assert Ok(db) = runtime.open(p, pool)
+  let assert Ok(option.Some(audit)) = runtime.audit(db, "early")
+  let assert runtime.Audit(
+    runtime.Recorded("assign", runtime.ReferenceViolation("aliases")),
+    _,
+    _,
+    5,
+    trace,
+  ) = audit
+  let assert True = trace == previous.broken_reference_trace as trace
+  let assert Ok(runtime.Unverifiable) = runtime.replay(db, "early")
+  let assert Ok(#(_, runtime.ReferenceViolation("aliases"))) =
+    runtime.submit(db, "early", assign, #("x", "ghost"))
+  let assert Error(error.ReusedId) =
+    runtime.submit(db, "early", assign, #("x", "other"))
+  // The same refusal recorded now keeps its proposal and reproduces.
+  let assert Ok(#(_, runtime.ReferenceViolation("aliases"))) =
+    runtime.submit(db, "late", assign, #("y", "ghost"))
+  let assert Ok(runtime.ReferenceViolated("aliases")) =
+    runtime.replay(db, "late")
+  io.println(
+    "A broken reference the baseline recorded audited and deduplicated as before and replayed as unverifiable",
+  )
 }

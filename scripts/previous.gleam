@@ -45,3 +45,36 @@ pub fn definition() {
   let assert Ok(p) = folio.build(ctx, [data.define(sums)], [m])
   #(p, ep, sums)
 }
+
+/// A second baseline context. Its seeded turn breaks the reference, so the
+/// qualification replays a refused turn recorded before refused proposals
+/// were kept.
+pub fn linked() {
+  let ctx = folio.rooted("legacy_links", codec.text)
+  let owners = data.table(folio.space(ctx), "owners", codec.text, codec.text)
+  let aliases = data.references(folio.space(ctx), "aliases", codec.text, owners)
+  let ep =
+    folio.at(
+      ctx,
+      "assign",
+      fn(c: #(String, String)) { c.0 },
+      codec.pair(codec.text, codec.text),
+      codec.unit,
+      codec.text,
+    )
+  let m =
+    folio.machine(
+      ep,
+      load: fn(c: #(String, String)) { data.get(aliases, c.0) },
+      project: fn(_) { #(Nil, Nil) },
+      rule: folio.rule(
+        fn(_, _, c: #(String, String), _) { folio.Accept(Nil, c.1) },
+        fn(s, _) { s },
+        fn(_, _, _) { [] },
+      ),
+      persist: fn(cell, _, owner) { [data.put(cell, owner)] },
+    )
+  let assert Ok(p) =
+    folio.build(ctx, [data.define(owners), data.define(aliases)], [m])
+  #(p, ep)
+}
