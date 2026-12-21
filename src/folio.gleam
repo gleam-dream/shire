@@ -644,6 +644,7 @@ pub fn page(
         Pool(pool) ->
           sql.serial(pool, store.program.schema, pg.due(
             _,
+            machines(store.program),
             now,
             limit,
             after,
@@ -703,6 +704,10 @@ pub fn inspect(store: Store(mode), read: data.Read(a)) -> Result(a, Fault) {
         run(pg.lookup(tx, store.program.schema, _))
       })
   }
+}
+
+fn machines(program: Program) -> List(String) {
+  list.map(program.schema.contracts, fn(contract) { contract.0 })
 }
 
 fn resolve(program: Program, name: String) -> Result(Member, Fault) {
@@ -1114,7 +1119,7 @@ pub fn poll(
     Some(t) -> #(t.work.due, t.work.id)
   }
   use tx <- database(store)
-  use rows <- result.map(pg.poll(tx, limit, after, id))
+  use rows <- result.map(pg.poll(tx, machines(store.program), limit, after, id))
   list.map(rows, fn(pair) {
     #(pair.0, Ticket(store.program.schema.name, store.lineage, pair.1))
   })

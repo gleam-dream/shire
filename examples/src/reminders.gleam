@@ -9,10 +9,12 @@ import folio/workflow
 import gleam/option
 
 pub fn app(name: String) {
-  build(name, False)
+  let #(definition, start, read, _) = build(name, False)
+  #(definition, start, read)
 }
 
-// Add a third address without modifying the two original contracts.
+// Add two workflows without modifying the original contracts. Reset hands
+// work to recount, which an older definition cannot deliver.
 pub fn expanded(name: String) {
   build(name, True)
 }
@@ -58,32 +60,42 @@ fn build(name: String, add_workflow: Bool) {
     |> context.storage([storage.define(posted), storage.define(count)])
     |> context.workflow(schedule)
     |> context.workflow(notify)
+  let reset =
+    workflow.at(ctx, "reset", fn(id) { id }, codec.text, codec.unit, codec.unit)
+  let recount =
+    workflow.at(
+      ctx,
+      "recount",
+      fn(id) { id },
+      codec.text,
+      codec.unit,
+      codec.unit,
+    )
   let builder = case add_workflow {
     False -> base
-    True -> {
-      let reset =
-        workflow.at(
-          ctx,
-          "reset",
-          fn(id) { id },
-          codec.text,
-          codec.unit,
-          codec.unit,
-        )
-      context.workflow(
-        base,
+    True ->
+      base
+      |> context.workflow(
         workflow.define(
           reset,
           storage.value(count, fn(id) { id }, 0),
-          decide: fn(_, _, _, _) { folio.Accept(Nil, Nil) },
+          decide: fn(_, _, id, _) { folio.Accept(Nil, id) },
           evolve: fn(_, _) { 0 },
+          react: fn(_, id, _) { [workflow.send(recount, id)] },
+        ),
+      )
+      |> context.workflow(
+        workflow.define(
+          recount,
+          storage.value(count, fn(id) { id }, 0),
+          decide: fn(_, _, _, _) { folio.Accept(Nil, Nil) },
+          evolve: fn(n, _) { n },
           react: fn(_, _, _) { [] },
         ),
       )
-    }
   }
   let assert Ok(definition) = context.build(builder)
-  #(definition, start, storage.read(count))
+  #(definition, start, storage.read(count), reset)
 }
 
 pub fn main() -> Nil {

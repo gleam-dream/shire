@@ -45,27 +45,50 @@ pub fn main() {
   let assert Ok(_) = runtime.deliver(s, w, 10)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
   let assert Ok(folio.Reproduced) = folio.replay(s, "id")
-  // This process still has a live store and a prefetched ticket.
+  // This process keeps a live store and a prefetched ticket across a migration.
   let assert Ok(_) = runtime.submit(s, "pending", 20, start, "two")
   let assert Ok([ticket]) = runtime.ready(s, 30, 10)
-  let #(next, begin, read_next) = reminders.expanded("pilot")
+  let #(next, begin, read_next, reset) = reminders.expanded("pilot")
   let assert Error(error.SchemaChanged) = runtime.open(next, name)
   let assert Ok(Nil) = runtime.migrate(next, admin)
-  let assert Error(error.SchemaChanged) = runtime.open(definition, name)
-  let assert Error(error.SchemaChanged) = runtime.migrate(definition, admin)
-  let assert Error(error.SchemaChanged) =
-    runtime.submit(s, "after", 31, start, "three")
-  let assert Error(error.SchemaChanged) = runtime.deliver(s, ticket, 31)
-  let assert Error(error.SchemaChanged) = runtime.ready(s, 31, 10)
+  // The older definition declares a subset of the installation: it still
+  // opens, and migrating it again changes nothing (a code rollback).
+  let assert Ok(older) = runtime.open(definition, name)
+  let assert Ok(Nil) = runtime.migrate(definition, admin)
   let assert Ok(fresh) = runtime.open(next, name)
-  let assert Ok([again]) = runtime.ready(fresh, 31, 10)
-  let assert Ok(_) = runtime.deliver(fresh, again, 31)
-  let assert Ok(option.Some(1)) = runtime.inspect(fresh, read_next("two"))
+  // Reset queues work for recount, which only the new definition declares.
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(fresh, "after", 32, begin, "different")
+    runtime.submit(fresh, "reset", 31, reset, "one")
+  // Older handles keep serving their own contracts and never fetch it.
+  let assert Ok(_) = runtime.deliver(s, ticket, 31)
+  let assert Ok(option.Some(1)) = runtime.inspect(s, read("two"))
+  let assert Ok(#(_, folio.Accepted(_))) =
+    runtime.submit(s, "after", 32, start, "three")
+  let assert Ok([]) = runtime.ready(s, 40, 10)
+  let assert Ok([]) = runtime.ready(older, 40, 10)
+  let assert Ok(runtime.Backlog(pending: 2, due: _, paused: 0, oldest_due: _)) =
+    runtime.backlog(older)
+  let assert Ok([recount]) = runtime.ready(fresh, 40, 10)
+  let assert Ok(_) = runtime.deliver(fresh, recount, 40)
+  let assert Ok(option.Some(1)) = runtime.inspect(fresh, read_next("two"))
   io.println(
-    "Stale handles refused new turns and prefetched delivery after an additive migration",
+    "Older handles kept their own contracts and left new workflows' work after an additive migration",
   )
+  // A newer engine fences every handle built for this one, mid-flight.
+  sql(
+    pool,
+    "INSERT INTO pilot.folio_versions(resource,shape) VALUES ('engine:future','1')",
+  )
+  let assert Error(error.SchemaChanged) =
+    runtime.submit(s, "fenced", 50, start, "four")
+  let assert Error(error.SchemaChanged) = runtime.ready(fresh, 50, 10)
+  let assert Error(error.SchemaChanged) = runtime.open(next, name)
+  let assert Error(error.SchemaChanged) = runtime.migrate(next, admin)
+  sql(pool, "DELETE FROM pilot.folio_versions WHERE resource='engine:future'")
+  // The fenced submission left its message ID unused.
+  let assert Ok(#(_, folio.Accepted(_))) =
+    runtime.submit(fresh, "fenced", 51, begin, "five")
+  io.println("A newer engine fenced open handles without consuming message IDs")
   sql(pool, "ALTER TABLE pilot.counts RENAME COLUMN value TO drift")
   let assert Error(error.SchemaChanged) = runtime.open(next, name)
   io.println(

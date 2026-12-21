@@ -67,7 +67,9 @@ pub fn main() -> Nil {
     folio.build(ctx, [data.define(tally), data.define(other)], [machine])
   let assert Ok(upgraded) = folio.postgres(extended, pool)
   let assert Ok([#("x", 2)]) = folio.inspect(upgraded, data.all(tally))
-  let assert Error(error.SchemaChanged) = folio.postgres(program, pool)
+  // The original program declares a subset of the installation.
+  let assert Ok(original) = folio.postgres(program, pool)
+  let assert Ok([#("x", 2)]) = folio.inspect(original, data.all(tally))
   let replacement =
     data.table(folio.space(ctx), "secondary", codec.text, codec.text)
   let assert Ok(drift) =

@@ -111,8 +111,12 @@ fn params(w: p.Work) -> List(pog.Value) {
   ]
 }
 
+/// Only work addressed to a workflow this definition declares. A database
+/// migrated by a newer definition can hold work an older handle must leave
+/// for a handle that knows its destination.
 pub fn due(
   tx: Tx,
+  machines: List(String),
   now: Int,
   limit: Int,
   after: Int,
@@ -120,8 +124,14 @@ pub fn due(
 ) -> Result(List(p.Work), Fault) {
   query(
     tx,
-    "SELECT id,due,machine,command,slot FROM folio_pending WHERE NOT paused AND available <= $1 AND due <= $1 AND (due,id) > ($3,$4) ORDER BY due,id LIMIT $2",
-    [pog.int(now), pog.int(limit), pog.int(after), pog.text(id)],
+    "SELECT id,due,machine,command,slot FROM folio_pending WHERE NOT paused AND available <= $1 AND due <= $1 AND (due,id) > ($3,$4) AND machine = ANY($5::text[]) ORDER BY due,id LIMIT $2",
+    [
+      pog.int(now),
+      pog.int(limit),
+      pog.int(after),
+      pog.text(id),
+      pog.array(pog.text, machines),
+    ],
     work(),
   )
 }
@@ -312,6 +322,7 @@ pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {
 /// work. Reading an empty queue costs a single statement.
 pub fn poll(
   tx: Tx,
+  machines: List(String),
   limit: Int,
   after: Int,
   id: String,
@@ -326,8 +337,14 @@ pub fn poll(
     FROM folio_pending CROSS JOIN
       (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS tick) clock
     WHERE NOT paused AND available<=tick AND due<=tick AND (due,id)>($1,$2)
+      AND machine = ANY($4::text[])
     ORDER BY due,id LIMIT $3",
-    [pog.int(after), pog.text(id), pog.int(limit)],
+    [
+      pog.int(after),
+      pog.text(id),
+      pog.int(limit),
+      pog.array(pog.text, machines),
+    ],
     decoder,
   )
 }

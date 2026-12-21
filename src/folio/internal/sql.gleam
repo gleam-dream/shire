@@ -108,22 +108,20 @@ fn slot(
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault)
 
-// Opening checks every contract. Installations can only append resources,
-// so subsequent snapshots only need to check the size of that history.
-// A handle predating an addition must not quarantine an unknown workflow.
+// A definition serves a database whose declared resources include its own.
+// Migrations only append, so a handle opened before an additive migration
+// stays correct for every contract it declares, and polling never hands it
+// work for a workflow it does not know. Only the engine is fenced: once a
+// newer engine is installed, a handle built for the older one refuses every
+// transaction. Each transaction reads that generation in the same round trip
+// that sets its limits and scope, so the fence adds no statement.
 pub fn serial(
   pool: pog.Connection,
   schema: p.Schema,
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx <- scoped(pool, schema)
-  use versions <- result.try(query(
-    tx,
-    "SELECT count(*) FROM folio_versions",
-    [],
-    d.at([0], d.int),
-  ))
-  case versions == [list.length(resources(schema))] {
+  use tx, generation <- scoped(pool, schema)
+  case generation == list.length(engine(resources(schema))) {
     True -> run(tx)
     False -> Error(error.SchemaChanged)
   }
@@ -132,7 +130,7 @@ pub fn serial(
 fn scoped(
   pool: pog.Connection,
   schema: p.Schema,
-  run: fn(Tx) -> Result(a, Fault),
+  run: fn(Tx, Int) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use <- retry(5)
   use <- slot(#(pool, schema.name))
@@ -140,10 +138,29 @@ fn scoped(
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", []),
   )
-  use _ <- result.try(exec(tx, "SET LOCAL lock_timeout='750ms'", []))
-  use _ <- result.try(exec(tx, "SET LOCAL statement_timeout='5s'", []))
-  use _ <- result.try(scope(tx, schema))
-  run(tx)
+  // Every name is qualified: the role's own search_path is still in force
+  // while this statement runs.
+  use rows <- result.try(prelude(tx, schema))
+  case rows {
+    [generation] -> run(tx, generation)
+    _ -> Error(error.Storage("prelude"))
+  }
+}
+
+fn prelude(tx: Tx, schema: p.Schema) -> Result(List(Int), Fault) {
+  query(tx, "SELECT pg_catalog.set_config('lock_timeout','750ms',true),
+      pg_catalog.set_config('statement_timeout','5s',true),
+      pg_catalog.set_config('search_path',$1::text,true),
+      (SELECT pg_catalog.count(*) FROM " <> quoted(schema.name) <> ".folio_versions WHERE pg_catalog.starts_with(resource,'engine'))", [
+    pog.text(quoted(schema.name) <> ",pg_temp"),
+  ], d.at([3], d.int))
+  |> result.map_error(fn(fault) {
+    case fault {
+      // Not installed, or dropped since opening.
+      error.Storage("42P01") | error.Storage("3F000") -> error.SchemaChanged
+      other -> other
+    }
+  })
 }
 
 const base = [
@@ -297,8 +314,7 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
   ))
   let wanted = resources(schema)
   case
-    list.all(previous, fn(d) { list.contains(wanted, d) })
-    && list.contains(previous, #("engine", "1"))
+    compatible(previous, wanted) && list.contains(previous, #("engine", "1"))
   {
     False -> Error(error.SchemaChanged)
     True -> {
@@ -328,6 +344,29 @@ pub fn install(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
       catalog(tx, schema)
     }
   }
+}
+
+// An installation may hold resources a definition does not declare, added by
+// a newer definition. It must not hold an engine resource this library does
+// not know, or give a declared name a different shape.
+fn compatible(
+  installed: List(#(String, String)),
+  wanted: List(#(String, String)),
+) -> Bool {
+  list.all(installed, fn(item) {
+    case list.key_find(wanted, item.0) {
+      Ok(shape) -> shape == item.1
+      Error(Nil) -> !is_engine(item)
+    }
+  })
+}
+
+fn is_engine(item: #(String, String)) -> Bool {
+  string.starts_with(item.0, "engine")
+}
+
+fn engine(items: List(#(String, String))) -> List(#(String, String)) {
+  list.filter(items, is_engine)
 }
 
 fn resources(schema: p.Schema) -> List(#(String, String)) {
@@ -572,7 +611,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 }
 
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use tx <- scoped(pool, schema)
+  use tx, _ <- scoped(pool, schema)
   use _ <- result.try(catalog(tx, schema))
   use previous <- result.try(query(
     tx,
@@ -582,8 +621,8 @@ pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
   ))
   let wanted = resources(schema)
   case
-    list.length(previous) == list.length(wanted)
-    && list.all(wanted, fn(d) { list.contains(previous, d) })
+    list.all(wanted, fn(d) { list.contains(previous, d) })
+    && compatible(previous, wanted)
   {
     True -> Ok(Nil)
     False -> Error(error.SchemaChanged)
