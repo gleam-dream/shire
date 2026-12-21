@@ -127,7 +127,7 @@ pub fn new(ports: Ports(mode)) -> Lines(mode) {
         evidence(ports.edit),
         decide: fn(lines, _, c: Edit, _) { decide(lines, c.1) },
         evolve: apply,
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(
@@ -136,7 +136,7 @@ pub fn new(ports: Ports(mode)) -> Lines(mode) {
         evidence(ports.add),
         decide: fn(lines, _, c: Add, _) { decide(lines, [#(c.1, Some(1))]) },
         evolve: apply,
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build

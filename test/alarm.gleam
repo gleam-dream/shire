@@ -30,7 +30,7 @@ pub type Alarm(mode) {
 pub type Ports(mode) {
   Ports(
     /// Whether the alarm was ever set.
-    set: Port(mode, String, Bool, Nil, String),
+    set: Port(mode, String, Bool, Nil, Nil),
     /// How often it rang.
     ring: Port(mode, String, Int, Nil, Int),
   )
@@ -63,9 +63,11 @@ pub fn new(
     workflow.define(
       set,
       ports.set,
-      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { True },
-      react: fn(_, k, t) { [workflow.arm(ring, k, slot: "ring", due: t + 10)] },
+      react: fn(s, t) {
+        [workflow.arm(ring, s.command, slot: "ring", due: t + 10)]
+      },
     )
   let ringing =
     workflow.define(
@@ -78,7 +80,7 @@ pub fn new(
         }
       },
       evolve: fn(n, d) { n + d },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let builder =
     ctx

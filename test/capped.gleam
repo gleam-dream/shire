@@ -137,7 +137,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
           }
         },
         evolve: fn(_, rules: Rules) { Some(rules.level) },
-        react: fn(_, rules, _) { tells(rules) },
+        react: fn(s, _) { tells(s.change) },
       ),
     )
     |> context.workflow(
@@ -156,7 +156,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
           }
         },
         evolve: fn(_, change: #(String, Rules)) { Some(change.0) },
-        react: fn(_, change: #(String, Rules), _) { tells(change.1) },
+        react: fn(s, _) { tells(s.change.1) },
       ),
     )
     |> context.workflow(
@@ -165,7 +165,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
         ports.own,
         decide: fn(_, _, _, _) { Accept(Nil, Nil) },
         evolve: fn(_, _) { True },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(
@@ -174,7 +174,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
         ports.note,
         decide: fn(_, _, _, _) { Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build

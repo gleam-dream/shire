@@ -31,13 +31,10 @@ pub type Member {
   Known
 }
 
-/// `react` sees no command, so the change names the book.
-pub type Change {
-  Change(book: String, loan: Option(Loan))
-}
-
+/// The state is the loan, or `None` while the book is in. A change is the loan
+/// it becomes.
 pub type LoanPort(mode) =
-  Port(mode, Command, Option(Loan), Member, Change)
+  Port(mode, Command, Option(Loan), Member, Option(Loan))
 
 pub type Loans(mode) {
   Loans(
@@ -64,22 +61,22 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
       decide: fn(loan, member, command, now) {
         case command, loan, member {
           Lend(due:, ..), None, Known if due <= now -> Refuse("due in the past")
-          Lend(book, member, due), None, Known ->
-            Accept(Nil, Change(book, Some(Loan(member, due, late: False))))
+          Lend(member:, due:, ..), None, Known ->
+            Accept(Nil, Some(Loan(member, due, late: False)))
           Lend(..), None, _ -> Refuse("unknown member")
           Lend(..), Some(_), _ -> Refuse("already lent")
-          Return(book), Some(_), _ -> Accept(Nil, Change(book, None))
-          Overdue(book), Some(loan), _ ->
-            Accept(Nil, Change(book, Some(Loan(..loan, late: True))))
+          Return(_), Some(_), _ -> Accept(Nil, None)
+          Overdue(_), Some(loan), _ ->
+            Accept(Nil, Some(Loan(..loan, late: True)))
           Return(_), None, _ | Overdue(_), None, _ -> Refuse("not lent")
         }
       },
-      evolve: fn(_, change: Change) { change.loan },
-      react: fn(after, change: Change, _now) {
-        case after {
+      evolve: fn(_, next) { next },
+      react: fn(step, _now) {
+        case step.after {
           Some(Loan(late: True, ..)) -> []
           Some(Loan(due:, ..)) -> [
-            workflow.arm(loan, Overdue(change.book), slot: "due", due:),
+            workflow.arm(loan, Overdue(step.command.book), slot: "due", due:),
           ]
           None -> [workflow.disarm("due")]
         }
@@ -136,7 +133,7 @@ fn load(
 
 fn save(
   db: pog.Connection,
-  s: Step(Command, Option(Loan), Change),
+  s: Step(Command, Option(Loan), Option(Loan)),
 ) -> Result(Nil, Failure) {
   case s.after {
     Some(Loan(member, due, late)) -> {

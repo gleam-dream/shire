@@ -65,17 +65,17 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
       changes(key),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let producer =
     workflow.define(
       schedule,
       stateless.postgres()
         |> port.recorded(state: codec.unit, facts: codec.unit),
-      decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, c, t) {
-        [workflow.arm(record, c, slot: "later", due: t + 10)]
+      react: fn(s, t) {
+        [workflow.arm(record, s.command, slot: "later", due: t + 10)]
       },
     )
   let assert Ok(p) =

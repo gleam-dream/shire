@@ -60,9 +60,9 @@ pub fn main() {
       workflow.define(
         emit,
         stateless.postgres(),
-        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, k, _) { [workflow.publish(out, k)] },
+        react: fn(s, _) { [workflow.publish(out, s.command)] },
       ),
     )
     |> context.build

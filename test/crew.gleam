@@ -62,11 +62,11 @@ pub type Ports(mode) {
     /// The state is whether the person is on each shift; the fact is the
     /// shift they join.
     move: Port(mode, Move, #(Bool, Bool), Option(Shift), Nil),
-    nothing: Port(mode, Place, Nil, Nil, Place),
+    nothing: Port(mode, Place, Nil, Nil, Nil),
   )
 }
 
-fn quiet(_, _, _) {
+fn quiet(_, _) {
   []
 }
 
@@ -183,7 +183,7 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       },
       evolve: fn(_, _) { True },
       // An effect a refusal never has.
-      react: fn(_, _, _) { [workflow.send(note, #("joined", "yes"))] },
+      react: fn(_, _) { [workflow.send(note, #("joined", "yes"))] },
     ))
     |> context.workflow(workflow.define(
       leave,
@@ -220,15 +220,15 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       workflow.define(
         invite,
         ports.nothing,
-        decide: fn(_, _, c, _) { Accept(Nil, c) },
+        decide: fn(_, _, _, _) { Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, c, _) { [workflow.send(join, c)] },
+        react: fn(s, _) { [workflow.send(join, s.command)] },
       ),
     )
     |> context.workflow(workflow.define(
       note,
       ports.nothing,
-      decide: fn(_, _, c, _) { Accept(Nil, c) },
+      decide: fn(_, _, _, _) { Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
     ))

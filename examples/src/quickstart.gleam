@@ -31,7 +31,7 @@ pub fn main() -> Nil {
       ),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, delta) { n + delta },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) = ctx |> context.workflow(receiving) |> context.build
   let first = runtime.checked(runtime.memory(program, dict.new()))

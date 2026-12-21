@@ -45,7 +45,7 @@ type Links(mode) {
 
 type Ports(mode) {
   Ports(
-    request: Port(mode, Create, Nil, Nil, Create),
+    request: Port(mode, Create, Nil, Nil, Nil),
     /// The fact: the owner is a user already. The change is the command.
     create: Port(mode, Create, Held, Bool, Create),
     /// The fact: another name's link belongs to this user.
@@ -98,9 +98,9 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
     workflow.define(
       request,
       ports.request,
-      decide: fn(_, _, c, _) { Accept(Nil, c) },
+      decide: fn(_, _, _, _) { Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, c, _) { [workflow.send(create, c)] },
+      react: fn(s, _) { [workflow.send(create, s.command)] },
     )
   let creating =
     workflow.define(
@@ -114,8 +114,8 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
         }
       },
       evolve: fn(_, c) { Held(True, Some(c.1), Some(c.1)) },
-      react: fn(_, c, t) {
-        [workflow.arm(request, c, slot: "followup", due: t + 1)]
+      react: fn(s, t) {
+        [workflow.arm(request, s.command, slot: "followup", due: t + 1)]
       },
     )
   let removing =
@@ -130,7 +130,7 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
         }
       },
       evolve: fn(_, _) { nothing },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   use program <- result.map(
     ctx

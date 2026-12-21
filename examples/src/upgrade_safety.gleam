@@ -135,7 +135,7 @@ fn set(
     rows,
     decide: fn(_, _, _, _) { workflow.Accept(Nil, to) },
     evolve: fn(_, after) { after },
-    react: fn(_, _, _) { [] },
+    react: fn(_, _) { [] },
   )
 }
 
@@ -211,7 +211,7 @@ fn items(second: Bool) -> Items {
         }
       },
       evolve: fn(_, _) { Nil },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let retiring =
     workflow.define(
@@ -219,10 +219,10 @@ fn items(second: Bool) -> Items {
       port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
         Ok(Nil)
       }),
-      decide: fn(_, _, id, _) { workflow.Accept(Nil, id) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, id, _) {
-        [workflow.send(drop, id), workflow.publish(notices, id)]
+      react: fn(s, _) {
+        [workflow.send(drop, s.command), workflow.publish(notices, s.command)]
       },
     )
   let ctx =
@@ -408,7 +408,7 @@ fn totals(
           }
         },
         evolve: fn(_: Option(Int), n) { Some(n) },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build
@@ -531,7 +531,7 @@ fn painted(revision: Int, tag: String) -> Painted {
         rows,
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Some(tag) },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build
@@ -627,10 +627,10 @@ fn queue(revision: Int) -> Queue {
             ])
           },
         ),
-        decide: fn(_, _, n, _) { workflow.Accept(Nil, n) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, n, _) {
-          process.send(done, n)
+        react: fn(s, _) {
+          process.send(done, s.command)
           []
         },
       ),
@@ -641,11 +641,11 @@ fn queue(revision: Int) -> Queue {
         port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
           Ok(Nil)
         }),
-        decide: fn(_, _, n, _) { workflow.Accept(Nil, n) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, n, _) {
+        react: fn(s, _) {
           list.repeat(Nil, 12)
-          |> list.index_map(fn(_, i) { workflow.send(item, n + i) })
+          |> list.index_map(fn(_, i) { workflow.send(item, s.command + i) })
         },
       ),
     )

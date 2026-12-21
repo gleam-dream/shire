@@ -53,7 +53,7 @@ type App {
 }
 
 /// The state is how many hops the chain has made.
-fn hopping() -> Port(Postgres, #(String, Int), Int, Nil, #(String, Int)) {
+fn hopping() -> Port(Postgres, #(String, Int), Int, Nil, Nil) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
       use row <- result.map(port.optional(sql.hops(db, c.0)))
@@ -136,9 +136,10 @@ fn app() -> App {
     workflow.define(
       hop,
       hopping(),
-      decide: fn(n, _, c: #(String, Int), _) { workflow.Accept(n + 1, c) },
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, Nil) },
       evolve: fn(n, _) { n + 1 },
-      react: fn(_, c, _) {
+      react: fn(s, _) {
+        let c: #(String, Int) = s.command
         case c.1 < hops {
           True -> [workflow.send(hop, #(c.0, c.1 + 1))]
           False -> []
@@ -154,7 +155,7 @@ fn app() -> App {
         workflow.Accept(sum, Nil)
       },
       evolve: fn(_, _) { Nil },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   }
   let assert Ok(program) =

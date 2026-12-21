@@ -26,7 +26,7 @@ pub type Reminders(mode) {
 pub type Ports(mode) {
   Ports(
     /// The state is whether the item's review is scheduled.
-    start: Port(mode, String, Bool, Nil, String),
+    start: Port(mode, String, Bool, Nil, Nil),
     /// The state is how often the item was reminded.
     remind: Port(mode, String, Int, Nil, Int),
   )
@@ -57,15 +57,15 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
     workflow.define(
       start,
       ports.start |> port.recorded(state: codec.boolean, facts: codec.unit),
-      decide: fn(scheduled, _, id, _) {
+      decide: fn(scheduled, _, _, _) {
         case scheduled {
           True -> Refuse("already scheduled")
-          False -> Accept(Nil, id)
+          False -> Accept(Nil, Nil)
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(_, id, t) {
-        [workflow.arm(reminder, id, slot: "review", due: t + 10)]
+      react: fn(s, t) {
+        [workflow.arm(reminder, s.command, slot: "review", due: t + 10)]
       },
     )
   let notify =
@@ -74,7 +74,7 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
       ports.remind,
       decide: fn(n, _, _, _) { Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   use program <- result.map(
     ctx

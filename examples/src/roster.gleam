@@ -58,7 +58,7 @@ pub fn new(port: ChangePort(mode)) -> Result(Roster(mode), context.Problem) {
         }
       },
       evolve: fn(_, on) { on },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   use program <- result.map(ctx |> context.workflow(changing) |> context.build)
   Roster(program, change)

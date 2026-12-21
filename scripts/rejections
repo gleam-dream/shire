@@ -78,7 +78,7 @@ import folio/port
 import folio/workflow
 import gleam/int
 pub fn client(c:context.Builder(r,port.Postgres),a:workflow.Address(Int,Nil,Nil),p:port.Port($1)){
-  context.workflow(c,workflow.define(a,$2decide:fn(n:Int,_:Bool,_:Int,_){workflow.Accept(Nil,int.to_string(n))},evolve:fn(n,_:String){n},react:fn(_,_,_){[]}))
+  context.workflow(c,workflow.define(a,$2decide:fn(n:Int,_:Bool,_:Int,_){workflow.Accept(Nil,int.to_string(n))},evolve:fn(n,_:String){n},react:fn(_,_){[]}))
 }"
 }
 accept 'workflow over its port' "$(over_port 'port.Postgres,Int,Int,Bool,String' 'p,')"

@@ -141,7 +141,7 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
       evolve: fn(account, line) {
         Account(account.balance + line.cents, Some(line))
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let collecting =
     workflow.define(
@@ -161,7 +161,7 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
           option.map(account.invoice, fn(line) { Line(..line, status: Paid) }),
         )
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let editing =
     workflow.define(
@@ -177,7 +177,7 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
       evolve: fn(line, title) {
         option.map(line, fn(line) { Line(..line, title:) })
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   use program <- result.map(
     ctx

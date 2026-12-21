@@ -79,9 +79,10 @@ fn source(pool, names: List(String)) -> Source {
       workflow.define(
         kick,
         stateless.postgres(),
-        decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, c: #(String, String), _) {
+        react: fn(s, _) {
+          let c: #(String, String) = s.command
           let assert Ok(outlet) = dict.get(outlets, c.0)
           [workflow.publish(outlet, c.1)]
         },

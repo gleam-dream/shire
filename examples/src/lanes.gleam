@@ -111,21 +111,21 @@ pub fn main() {
           }
         },
         evolve: fn(_, n) { n },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(workflow.define(
       seed,
       stateless.postgres(),
-      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       // Arm the items in reverse so insertion order differs from due order.
-      react: fn(_, k, now) {
+      react: fn(s, now) {
         list.reverse(upto(items))
         |> list.map(fn(i) {
           workflow.arm(
             log,
-            #(k, i),
+            #(s.command, i),
             slot: "item" <> int.to_string(i),
             due: now + i,
           )

@@ -164,9 +164,7 @@ pub fn new(port: OrderPort(mode)) -> Result(Orders(mode), context.Problem) {
       evolve: fn(view: View, change: Change) {
         View(Some(change.order), merge(view.lines, change.lines))
       },
-      react: fn(_, change: Change, _) {
-        list.map(change.send, workflow.publish(commands, _))
-      },
+      react: fn(s, _) { list.map(s.change.send, workflow.publish(commands, _)) },
     )
 
   use definition <- result.map(

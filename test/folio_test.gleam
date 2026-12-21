@@ -8,13 +8,14 @@ import gleam/dict
 import gleam/erlang/process
 import gleam/option.{Some}
 import gleam/result
+import gleam/string
 import gleeunit
 
 pub fn main() -> Nil {
   gleeunit.main()
 }
 
-fn quiet(_, _, _) {
+fn quiet(_, _) {
   []
 }
 
@@ -83,8 +84,8 @@ pub fn journal_test() -> Nil {
           |> port.recorded(state: codec.integer, facts: codec.unit),
         decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
         evolve: fn(_, i) { i },
-        react: fn(n, _, t) {
-          [workflow.arm(ep, n + 1, slot: "due", due: t + 1)]
+        react: fn(s, t) {
+          [workflow.arm(ep, s.after + 1, slot: "due", due: t + 1)]
         },
       ),
     )
@@ -132,10 +133,10 @@ pub fn cross_context_and_slot_test() -> Nil {
     workflow.define(
       local,
       nothing() |> port.recorded(state: codec.unit, facts: codec.unit),
-      decide: fn(_, _, s, _) { workflow.Accept(Nil, s) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, s, _) {
-        case s {
+      react: fn(s, _) {
+        case s.command {
           "foreign" -> [workflow.send(target, "message")]
           "conflict" -> [
             workflow.disarm("alarm"),
@@ -256,11 +257,11 @@ fn stamped() -> #(
       workflow.define(
         ep,
         nothing(),
-        decide: fn(_, _, delay, now) { workflow.Accept(now, delay) },
+        decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, delay, now) {
-          case delay > 0 {
-            True -> [workflow.arm(ep, 0, slot: "later", due: now + delay)]
+        react: fn(s, now) {
+          case s.command > 0 {
+            True -> [workflow.arm(ep, 0, slot: "later", due: now + s.command)]
             False -> []
           }
         },
@@ -354,7 +355,7 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
       nothing(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   }
   // An address sent to but never defined would fail every turn.
@@ -449,8 +450,8 @@ pub fn document_timer_test() -> Nil {
           }
         },
         evolve: fn(_, next) { next },
-        react: fn(next, _, now) {
-          case next {
+        react: fn(s, now) {
+          case s.after {
             Locked(_) -> []
             Editing(_) -> [workflow.arm(edit, "", slot: "lock", due: now + 5)]
           }
@@ -480,4 +481,56 @@ pub fn document_timer_test() -> Nil {
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "one")
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "two")
   Nil
+}
+
+/// `react` sees what `save` sees, and the turn's time.
+pub fn react_is_given_the_whole_step_test() -> Nil {
+  let #(ctx, note) =
+    workflow.apart(
+      context.new("steps"),
+      "note",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, ep) =
+    workflow.apart(
+      ctx,
+      "add",
+      identity: codec.unit,
+      key: fn(_) { Nil },
+      command: codec.integer,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        ep,
+        port.memory(load: fn(n, _) { #(n, Nil) }, save: fn(_, s) { s.after }),
+        decide: fn(_, _, n, _) { workflow.Accept(Nil, n * 10) },
+        evolve: fn(n, change) { n + change },
+        react: fn(s, now) {
+          let seen = [s.command, s.before, s.change, s.after, now]
+          [workflow.send(note, string.inspect(seen))]
+        },
+      ),
+    )
+    |> context.workflow(workflow.define(
+      note,
+      nothing(),
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: quiet,
+    ))
+    |> context.build
+  let assert Ok(s) = runtime.at(runtime.memory(definition, 7), 3)
+  let assert Ok(#(s, runtime.Accepted(Nil))) = runtime.submit(s, "a", ep, 2)
+  let assert Ok([ticket]) = runtime.ready(s, 2)
+  let assert Ok(#(s, _)) = runtime.deliver(s, ticket)
+  let assert Ok(Some(audit)) = runtime.audit_delivery(s, runtime.id(ticket))
+  assert audit.command == "[2, 7, 20, 27, 3]"
 }

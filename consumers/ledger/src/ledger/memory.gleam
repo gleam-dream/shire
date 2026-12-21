@@ -4,10 +4,7 @@
 import folio/port.{type Memory, type Port, type Step}
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, None, Some}
-import ledger.{
-  type Escalation, type InvoiceChange, type Paying, type Ports, type Reopened,
-  type Settlement, Paying, Ports,
-}
+import ledger.{type Paying, type Ports, type Settlement, Paying, Ports}
 import ledger/policy.{
   type Account, type Book, type Invoice, type Standing, Book, Standing,
 }
@@ -36,8 +33,8 @@ pub fn ports() -> Ports(Memory(Books)) {
         }
         #(invoice(books, c.account, c.invoice), standing)
       },
-      save: fn(books, s: Step(InvoiceCommand, Option(Invoice), InvoiceChange)) {
-        put_invoice(books, s.command.account, s.command.invoice, s.change.value)
+      save: fn(books, s: Step(InvoiceCommand, Option(Invoice), Invoice)) {
+        put_invoice(books, s.command.account, s.command.invoice, s.change)
       },
     ),
     payment: port.memory(
@@ -70,8 +67,8 @@ pub fn ports() -> Ports(Memory(Books)) {
       load: fn(books, c: Collect) {
         #(invoice(books, c.account, c.invoice), Nil)
       },
-      save: fn(books, s: Step(Collect, Option(Invoice), Escalation)) {
-        put_invoice(books, s.command.account, s.command.invoice, s.change.value)
+      save: fn(books, s: Step(Collect, Option(Invoice), Invoice)) {
+        put_invoice(books, s.command.account, s.command.invoice, s.change)
       },
     ),
     reopen: reopen(fn(books, c) {
@@ -83,13 +80,10 @@ pub fn ports() -> Ports(Memory(Books)) {
 /// The `reopen` port over another load, which only a test needs.
 pub fn reopen(
   load: fn(Books, Reopen) -> #(Option(Invoice), Standing),
-) -> Port(Memory(Books), Reopen, Option(Invoice), Standing, Reopened) {
-  port.memory(
-    load:,
-    save: fn(books, s: Step(Reopen, Option(Invoice), Reopened)) {
-      put_invoice(books, s.command.account, s.command.invoice, s.change.value)
-    },
-  )
+) -> Port(Memory(Books), Reopen, Option(Invoice), Standing, Invoice) {
+  port.memory(load:, save: fn(books, s: Step(Reopen, Option(Invoice), Invoice)) {
+    put_invoice(books, s.command.account, s.command.invoice, s.change)
+  })
 }
 
 /// The read behind the credit limit.

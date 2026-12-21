@@ -84,7 +84,7 @@ fn counted(address: workflow.Address(String, Int, Nil)) {
     counts() |> port.recorded(state: codec.integer, facts: codec.unit),
     decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
     evolve: fn(n, d) { n + d },
-    react: fn(_, _, _) { [] },
+    react: fn(_, _) { [] },
   )
 }
 

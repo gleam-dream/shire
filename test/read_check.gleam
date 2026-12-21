@@ -59,7 +59,7 @@ fn words() -> #(context.Definition(Postgres), Address(String, Nil, Nil)) {
         ),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build

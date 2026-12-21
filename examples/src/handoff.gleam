@@ -51,14 +51,14 @@ pub fn main() {
         },
         save: fn(db, s) { port.wrote(sql.give(db, s.command), rows: 1) },
       ),
-      decide: fn(given, _, id, _) {
+      decide: fn(given, _, _, _) {
         case given {
           True -> workflow.Refuse(Nil)
-          False -> workflow.Owe(id)
+          False -> workflow.Owe(Nil)
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(_, id, _) { [workflow.publish(credit, #(id, 10))] },
+      react: fn(s, _) { [workflow.publish(credit, #(s.command, 10))] },
     )
   let assert Ok(p) =
     ctx

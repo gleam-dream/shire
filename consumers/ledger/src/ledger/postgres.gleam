@@ -6,10 +6,7 @@ import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import ledger.{
-  type Escalation, type InvoiceChange, type Paying, type Ports, type Reopened,
-  type Settlement, Paying, Ports,
-}
+import ledger.{type Paying, type Ports, type Settlement, Paying, Ports}
 import ledger/policy.{
   type Account, type Book, type Invoice, type Standing, Account, Book, Invoice,
   Payment, Standing,
@@ -41,8 +38,8 @@ pub fn ports() -> Ports(Postgres) {
           Cancel(..) -> Ok(#(invoice, None))
         }
       },
-      save: fn(db, s: Step(InvoiceCommand, Option(Invoice), InvoiceChange)) {
-        put_invoice(db, s.command.account, s.command.invoice, s.change.value)
+      save: fn(db, s: Step(InvoiceCommand, Option(Invoice), Invoice)) {
+        put_invoice(db, s.command.account, s.command.invoice, s.change)
       },
     ),
     payment: port.postgres(
@@ -80,8 +77,8 @@ pub fn ports() -> Ports(Postgres) {
         use invoice <- result.map(invoice(db, c.account, c.invoice))
         #(invoice, Nil)
       },
-      save: fn(db, s: Step(Collect, Option(Invoice), Escalation)) {
-        put_invoice(db, s.command.account, s.command.invoice, s.change.value)
+      save: fn(db, s: Step(Collect, Option(Invoice), Invoice)) {
+        put_invoice(db, s.command.account, s.command.invoice, s.change)
       },
     ),
     reopen: reopen(load_reopen),
@@ -92,9 +89,9 @@ pub fn ports() -> Ports(Postgres) {
 pub fn reopen(
   load: fn(pog.Connection, Reopen) ->
     Result(#(Option(Invoice), Standing), Failure),
-) -> Port(Postgres, Reopen, Option(Invoice), Standing, Reopened) {
-  port.postgres(load:, save: fn(db, s: Step(Reopen, Option(Invoice), Reopened)) {
-    put_invoice(db, s.command.account, s.command.invoice, s.change.value)
+) -> Port(Postgres, Reopen, Option(Invoice), Standing, Invoice) {
+  port.postgres(load:, save: fn(db, s: Step(Reopen, Option(Invoice), Invoice)) {
+    put_invoice(db, s.command.account, s.command.invoice, s.change)
   })
 }
 

@@ -68,17 +68,12 @@ pub type Ports(mode) {
       InvoiceCommand,
       Option(Invoice),
       Option(Standing),
-      InvoiceChange,
+      Invoice,
     ),
     payment: Port(mode, Pay, Paying, Nil, Settlement),
-    collection: Port(mode, Collect, Option(Invoice), Nil, Escalation),
-    reopen: Port(mode, Reopen, Option(Invoice), Standing, Reopened),
+    collection: Port(mode, Collect, Option(Invoice), Nil, Invoice),
+    reopen: Port(mode, Reopen, Option(Invoice), Standing, Invoice),
   )
-}
-
-pub type InvoiceChange {
-  Issued(value: Invoice, account: String, invoice: String)
-  Withdrawn(value: Invoice)
 }
 
 pub type Paying {
@@ -87,14 +82,6 @@ pub type Paying {
 
 pub type Settlement {
   Settlement(account: Account, invoice: Invoice, payment: Payment)
-}
-
-pub type Escalation {
-  Escalation(account: String, invoice: String, value: Invoice)
-}
-
-pub type Reopened {
-  Reopened(account: String, invoice: String, value: Invoice)
 }
 
 /// The ledger over one backend's ports. Every workflow keeps evidence for
@@ -163,7 +150,7 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
         ),
       decide: decide_credit,
       evolve: fn(_, account) { Some(account) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let invoicing =
     workflow.define(
@@ -174,18 +161,18 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
           facts: codec.option(wire.standing()),
         ),
       decide: decide_invoice,
-      evolve: fn(_, change: InvoiceChange) { Some(change.value) },
-      react: fn(_, change, _) {
-        case change {
-          Issued(value, account, id) -> [
+      evolve: fn(_, next) { Some(next) },
+      react: fn(s, _) {
+        case s.command {
+          Issue(account:, invoice:, ..) -> [
             workflow.arm(
               collection,
-              Collect(account, id, Remind),
+              Collect(account, invoice, Remind),
               slot: "due",
-              due: value.due,
+              due: s.change.due,
             ),
           ]
-          Withdrawn(_) -> [workflow.disarm("due")]
+          Cancel(..) -> [workflow.disarm("due")]
         }
       },
     )
@@ -197,22 +184,22 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       evolve: fn(_, s: Settlement) {
         Paying(Some(s.account), Some(s.invoice), True)
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let collecting =
     workflow.define(
       collection,
       ports.collection |> port.recorded(state: one_invoice, facts: codec.unit),
       decide: decide_collection,
-      evolve: fn(_, e: Escalation) { Some(e.value) },
-      react: fn(_, e: Escalation, _) {
-        case e.value.stage {
+      evolve: fn(_, next) { Some(next) },
+      react: fn(s, _) {
+        case s.change.stage {
           Reminded -> [
             workflow.arm(
               collection,
-              Collect(e.account, e.invoice, MarkOverdue),
+              Collect(s.command.account, s.command.invoice, MarkOverdue),
               slot: "overdue",
-              due: e.value.due + grace,
+              due: s.change.due + grace,
             ),
           ]
           Current | Overdue -> []
@@ -225,25 +212,25 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ports.reopen
         |> port.recorded(state: one_invoice, facts: wire.standing()),
       decide: decide_reopen,
-      evolve: fn(_, r: Reopened) { Some(r.value) },
+      evolve: fn(_, next) { Some(next) },
       // The slot is this instance's own. A later cancellation cannot disarm
       // it, and `collection` then refuses the step.
-      react: fn(_, r: Reopened, _) {
-        case r.value.stage {
+      react: fn(s, _) {
+        case s.change.stage {
           Current -> [
             workflow.arm(
               collection,
-              Collect(r.account, r.invoice, Remind),
+              Collect(s.command.account, s.command.invoice, Remind),
               slot: "collect",
-              due: r.value.due,
+              due: s.change.due,
             ),
           ]
           Reminded -> [
             workflow.arm(
               collection,
-              Collect(r.account, r.invoice, MarkOverdue),
+              Collect(s.command.account, s.command.invoice, MarkOverdue),
               slot: "collect",
-              due: r.value.due + grace,
+              due: s.change.due + grace,
             ),
           ]
           Overdue -> []
@@ -298,17 +285,17 @@ fn decide_invoice(
   standing: Option(Standing),
   command: InvoiceCommand,
   _now: Int,
-) -> workflow.Decision(InvoiceAnswer, InvoiceChange, Refusal) {
+) -> workflow.Decision(InvoiceAnswer, Invoice, Refusal) {
   case command, current, standing {
     Issue(amount:, ..), _, _ if amount <= 0 -> workflow.Refuse(InvalidAmount)
     Issue(..), _, Some(Standing(None, _)) -> workflow.Refuse(UnknownAccount)
     Issue(..), Some(_), _ -> workflow.Refuse(InvoiceExists)
-    Issue(account, id, amount, due), None, Some(Standing(Some(limits), open)) ->
+    Issue(amount:, due:, ..), None, Some(Standing(Some(limits), open)) ->
       case policy.admit(limits.limit, open, amount) {
         Ok(headroom) ->
           workflow.Accept(
             IssuedWithin(headroom),
-            Issued(Invoice(amount, 0, due, Open, Current), account, id),
+            Invoice(amount, 0, due, Open, Current),
           )
         Error(refusal) -> workflow.Refuse(refusal)
       }
@@ -322,7 +309,7 @@ fn decide_invoice(
     Cancel(..), Some(value), _ ->
       workflow.Accept(
         Released(value.amount),
-        Withdrawn(Invoice(..value, status: Cancelled)),
+        Invoice(..value, status: Cancelled),
       )
   }
 }
@@ -332,9 +319,9 @@ fn decide_invoice(
 fn decide_reopen(
   current: Option(Invoice),
   standing: Standing,
-  command: Reopen,
+  _: Reopen,
   _now: Int,
-) -> workflow.Decision(Int, Reopened, Refusal) {
+) -> workflow.Decision(Int, Invoice, Refusal) {
   case current, standing {
     None, _ -> workflow.Refuse(UnknownInvoice)
     Some(_), Standing(None, _) -> workflow.Refuse(UnknownAccount)
@@ -343,11 +330,7 @@ fn decide_reopen(
       let value = Invoice(..value, status: Open)
       let amount = policy.outstanding(value)
       case policy.admit(limits.limit, open, amount) {
-        Ok(_) ->
-          workflow.Accept(
-            amount,
-            Reopened(command.account, command.invoice, value),
-          )
+        Ok(_) -> workflow.Accept(amount, value)
         Error(refusal) -> workflow.Refuse(refusal)
       }
     }
@@ -391,7 +374,7 @@ fn decide_collection(
   _: Nil,
   command: Collect,
   now: Int,
-) -> workflow.Decision(Stage, Escalation, Refusal) {
+) -> workflow.Decision(Stage, Invoice, Refusal) {
   case current {
     None -> workflow.Refuse(UnknownInvoice)
     Some(value) if value.status != Open -> workflow.Refuse(Settled)
@@ -399,23 +382,9 @@ fn decide_collection(
       case command.step, value.stage {
         // Anyone holding the address can submit; the deadline is not private.
         Remind, Current if now >= value.due ->
-          workflow.Accept(
-            Reminded,
-            Escalation(
-              command.account,
-              command.invoice,
-              Invoice(..value, stage: Reminded),
-            ),
-          )
+          workflow.Accept(Reminded, Invoice(..value, stage: Reminded))
         MarkOverdue, Reminded if now >= value.due + grace ->
-          workflow.Accept(
-            Overdue,
-            Escalation(
-              command.account,
-              command.invoice,
-              Invoice(..value, stage: Overdue),
-            ),
-          )
+          workflow.Accept(Overdue, Invoice(..value, stage: Overdue))
         _, _ -> workflow.Refuse(OutOfStep)
       }
   }

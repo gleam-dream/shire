@@ -26,7 +26,7 @@ pub type AddPort(mode) =
 
 /// The state is how often the note was made.
 pub type NotePort(mode) =
-  Port(mode, String, Int, Nil, String)
+  Port(mode, String, Int, Nil, Nil)
 
 pub type Ported(mode) {
   Ported(
@@ -83,8 +83,8 @@ pub fn new(
         }
       },
       evolve: fn(tally, n) { tally + n + rules().drift },
-      react: fn(_, n, now) {
-        case n {
+      react: fn(s, now) {
+        case s.change {
           10 -> [
             workflow.arm(add, #("a", 1), slot: "more", due: now + rules().delay),
           ]
@@ -96,9 +96,9 @@ pub fn new(
     workflow.define(
       note,
       notes,
-      decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(n, _) { n + 1 },
-      react: fn(_, c, _) { [workflow.send(add, #(c, 1))] },
+      react: fn(s, _) { [workflow.send(add, #(s.command, 1))] },
     )
   let assert Ok(definition) =
     ctx

@@ -83,7 +83,7 @@ pub fn seats(port: Port(mode, #(String, String), Option(Int), Int, Int)) {
         }
       },
       evolve: fn(_, place) { Some(place) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) = ctx |> context.workflow(machine) |> context.build
   Seats(program, seat)

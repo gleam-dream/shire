@@ -65,11 +65,12 @@ pub fn definition() -> #(
         decide: fn(n, _, c: #(String, Int), _) {
           case c.1 < 0 {
             True -> workflow.Refuse("negative")
-            False -> workflow.Accept(n + 1, c)
+            False -> workflow.Accept(n + 1, Nil)
           }
         },
         evolve: fn(n, _) { n + 1 },
-        react: fn(_, c, t) {
+        react: fn(s, t) {
+          let c: #(String, Int) = s.command
           case c.1 {
             0 -> []
             _ -> [workflow.arm(step, #(c.0, c.1 - 1), slot: "next", due: t + 1)]
@@ -160,7 +161,7 @@ pub fn linked() -> #(
           }
         },
         evolve: fn(_, owner) { Some(owner) },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build

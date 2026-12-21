@@ -71,14 +71,14 @@ fn grants() -> Grants {
         },
         save: fn(db, s) { port.wrote(sql.grant(db, s.command), rows: 1) },
       ),
-      decide: fn(granted, _, id, _) {
+      decide: fn(granted, _, _, _) {
         case granted {
           True -> workflow.Refuse(Nil)
-          False -> workflow.Owe(id)
+          False -> workflow.Owe(Nil)
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(_, id, _) { [workflow.publish(pay, #(id, 10))] },
+      react: fn(s, _) { [workflow.publish(pay, #(s.command, 10))] },
     )
   let assert Ok(program) =
     ctx

@@ -92,16 +92,12 @@ pub type Shelf {
   Shelf(stock: Int, taken: Int)
 }
 
-pub type HoldChange {
-  HoldChange(sku: String, hold: String, value: Hold)
-}
-
 /// The state of `stock` is the SKU's level and its change the next one; that
-/// of `hold` is the hold. Usage and shelf are facts: only read.
+/// of `hold` is the hold, and so is its change. Usage and shelf are facts: only read.
 pub type Ports(mode) {
   Ports(
     stock: Port(mode, StockCommand, Option(Int), Usage, Int),
-    hold: Port(mode, HoldCommand, Option(Hold), Shelf, HoldChange),
+    hold: Port(mode, HoldCommand, Option(Hold), Shelf, Hold),
   )
 }
 
@@ -137,7 +133,7 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
       ports.stock,
       decide: decide_stock,
       evolve: fn(_, stock) { Some(stock) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
 
   let holding =
@@ -146,25 +142,26 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
       ports.hold
         |> port.recorded(state: codec.option(hold_state()), facts: shelf()),
       decide: decide_hold,
-      evolve: fn(_, change: HoldChange) { Some(change.value) },
-      react: fn(_, change: HoldChange, _) {
-        case change.value.status {
+      evolve: fn(_, next) { Some(next) },
+      react: fn(s, _) {
+        let #(sku, id) = #(s.command.sku, s.command.hold)
+        case s.change.status {
           Held -> [
             workflow.arm(
               hold,
-              Expire(change.sku, change.hold),
+              Expire(sku, id),
               slot: "expiry",
-              due: change.value.expires_at,
+              due: s.change.expires_at,
             ),
           ]
           Confirmed | Released -> [workflow.disarm("expiry")]
           Expired ->
-            case change.value.reference {
+            case s.change.reference {
               "" -> []
               reference -> [
                 workflow.publish(
                   events,
-                  contract.HoldLapsed(change.sku, change.hold, reference),
+                  contract.HoldLapsed(sku, id, reference),
                 ),
               ]
             }
@@ -210,8 +207,7 @@ fn decide_hold(
   shelf: Shelf,
   command: HoldCommand,
   now: Int,
-) -> workflow.Decision(HoldAnswer, HoldChange, HoldRefusal) {
-  let change = fn(value) { HoldChange(command.sku, command.hold, value) }
+) -> workflow.Decision(HoldAnswer, Hold, HoldRefusal) {
   case command, current, shelf {
     Place(quantity:, ..), _, _ if quantity <= 0 ->
       workflow.Refuse(contract.InvalidQuantity)
@@ -224,7 +220,7 @@ fn decide_hold(
         Ok(left) ->
           workflow.Accept(
             contract.Placed(left),
-            change(Hold(reference, quantity, expires_at, Held)),
+            Hold(reference, quantity, expires_at, Held),
           )
         Error(available) ->
           workflow.Refuse(contract.Oversubscribed(quantity, available))
@@ -237,15 +233,9 @@ fn decide_hold(
     Confirm(..), Some(h), _ if now >= h.expires_at ->
       workflow.Refuse(contract.Lapsed)
     Confirm(..), Some(h), _ ->
-      workflow.Accept(
-        contract.Now(Confirmed),
-        change(Hold(..h, status: Confirmed)),
-      )
+      workflow.Accept(contract.Now(Confirmed), Hold(..h, status: Confirmed))
     Cancel(..), Some(h), _ if h.status == Held || h.status == Confirmed ->
-      workflow.Accept(
-        contract.Now(Released),
-        change(Hold(..h, status: Released)),
-      )
+      workflow.Accept(contract.Now(Released), Hold(..h, status: Released))
     Cancel(..), Some(h), _ -> workflow.Refuse(contract.NotHeld(h.status))
     Expire(..), Some(h), _ if h.status != Held ->
       workflow.Refuse(contract.NotHeld(h.status))
@@ -253,7 +243,7 @@ fn decide_hold(
     Expire(..), Some(h), _ if now < h.expires_at ->
       workflow.Refuse(contract.NotYetDue)
     Expire(..), Some(h), _ ->
-      workflow.Accept(contract.Now(Expired), change(Hold(..h, status: Expired)))
+      workflow.Accept(contract.Now(Expired), Hold(..h, status: Expired))
   }
 }
 
@@ -325,10 +315,9 @@ pub fn memory() -> Ports(Memory(Dict(String, Sku))) {
         #(option.from_result(hold), shelf)
       },
       save: fn(skus: Dict(String, Sku), s) {
-        let HoldChange(id, hold, value) = s.change
-        let assert Ok(sku) = dict.get(skus, id)
-        let holds = dict.insert(sku.holds, hold, value)
-        dict.insert(skus, id, Sku(..sku, holds:))
+        let assert Ok(sku) = dict.get(skus, s.command.sku)
+        let holds = dict.insert(sku.holds, s.command.hold, s.change)
+        dict.insert(skus, s.command.sku, Sku(..sku, holds:))
       },
     ),
   )
@@ -384,9 +373,9 @@ fn load_hold(
 /// The SKU first and then the hold, so every turn writes in one order.
 fn save_hold(
   db: pog.Connection,
-  s: Step(HoldCommand, Option(Hold), HoldChange),
+  s: Step(HoldCommand, Option(Hold), Hold),
 ) -> Result(Nil, Failure) {
-  let HoldChange(sku, id, hold) = s.change
+  let #(sku, id, hold) = #(s.command.sku, s.command.hold, s.change)
   let before = option.map(s.before, takes) |> option.unwrap(0)
   use moved <- result.try(port.bigint(takes(hold) - before))
   use _ <- result.try(case moved {

@@ -49,15 +49,10 @@ pub type Rejection {
   StaleTimer
 }
 
-/// What an accepted command makes of its case. The state is the case, or
-/// `None` before it is opened.
-pub type Change {
-  Change(case_id: String, next: Case)
-}
-
-/// How a workflow reaches the case its command names.
+/// How a workflow reaches the case its command names. The state is the case,
+/// or `None` before it is opened; a change is the case as it becomes.
 pub type CasePort(mode, command) =
-  Port(mode, command, Option(Case), Nil, Change)
+  Port(mode, command, Option(Case), Nil, Case)
 
 pub type Ports(mode) {
   Ports(manage: CasePort(mode, Command), deadline: CasePort(mode, Deadline))
@@ -224,54 +219,33 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       refusal:,
     )
 
-  let evolve = fn(_, change: Change) { Some(change.next) }
-  let react = fn(_, change: Change, _now) {
-    let Change(id, next) = change
-    case next.status {
-      Open -> [
-        workflow.arm(
-          deadline,
-          Deadline(id, next.revision),
-          slot: "sla",
-          due: next.due,
-        ),
-      ]
-      Resolved -> [workflow.disarm("sla")]
-      Escalated -> []
-    }
-  }
-
   let managing =
     workflow.define(
       manage,
       evidence(ports.manage),
       decide: fn(found, _, command, now) {
         case command, found {
-          OpenCase(id, ms), None ->
+          OpenCase(sla_ms: ms, ..), None ->
             case valid(ms) {
-              True ->
-                Accept(Scheduled(now + ms), Change(id, Case(Open, 1, now + ms)))
+              True -> Accept(Scheduled(now + ms), Case(Open, 1, now + ms))
               False -> Refuse(InvalidDuration)
             }
           OpenCase(..), Some(_) -> Refuse(AlreadyExists)
-          Extend(id, ms), Some(Case(Open, revision, due)) ->
+          Extend(extra_ms: ms, ..), Some(Case(Open, revision, due)) ->
             case valid(ms) {
               True ->
-                Accept(
-                  Scheduled(due + ms),
-                  Change(id, Case(Open, revision + 1, due + ms)),
-                )
+                Accept(Scheduled(due + ms), Case(Open, revision + 1, due + ms))
               False -> Refuse(InvalidDuration)
             }
           Extend(..), None | Resolve(_), None -> Refuse(UnknownCase)
           Extend(..), Some(_) | Resolve(_), Some(Case(status: Resolved, ..)) ->
             Refuse(NotOpen)
-          Resolve(id), Some(Case(_, revision, due)) ->
-            Accept(ClosedCase, Change(id, Case(Resolved, revision + 1, due)))
+          Resolve(_), Some(Case(_, revision, due)) ->
+            Accept(ClosedCase, Case(Resolved, revision + 1, due))
         }
       },
-      evolve:,
-      react:,
+      evolve: fn(_, next) { Some(next) },
+      react: fn(s, _now) { timer(deadline, s.command.case_id, s.change) },
     )
   let expiring =
     workflow.define(
@@ -281,16 +255,12 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
         case found {
           Some(Case(Open, revision, due))
             if revision == timer.revision && now >= due
-          ->
-            Accept(
-              Nil,
-              Change(timer.case_id, Case(Escalated, revision + 1, due)),
-            )
+          -> Accept(Nil, Case(Escalated, revision + 1, due))
           _ -> Refuse(StaleTimer)
         }
       },
-      evolve:,
-      react:,
+      evolve: fn(_, next) { Some(next) },
+      react: fn(s, _now) { timer(deadline, s.command.case_id, s.change) },
     )
 
   ctx
@@ -301,6 +271,26 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
   |> result.map_error(fn(problem) {
     "invalid case desk definition: " <> string.inspect(problem)
   })
+}
+
+/// An open case has a deadline, and a resolved one has none.
+fn timer(
+  deadline: Address(Deadline, Nil, Rejection),
+  case_id: String,
+  next: Case,
+) -> List(workflow.Effect) {
+  case next.status {
+    Open -> [
+      workflow.arm(
+        deadline,
+        Deadline(case_id, next.revision),
+        slot: "sla",
+        due: next.due,
+      ),
+    ]
+    Resolved -> [workflow.disarm("sla")]
+    Escalated -> []
+  }
 }
 
 fn evidence(port: CasePort(mode, command)) -> CasePort(mode, command) {
@@ -327,10 +317,7 @@ fn in_memory(
     load: fn(cases, command) {
       #(dict.get(cases, case_id(command)) |> option.from_result, Nil)
     },
-    save: fn(cases, s) {
-      let Change(id, next) = s.change
-      dict.insert(cases, id, next)
-    },
+    save: fn(cases, s) { dict.insert(cases, case_id(s.command), s.change) },
   )
 }
 
@@ -350,11 +337,11 @@ fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
       #(found, Nil)
     },
     save: fn(db, s) {
-      let Change(id, Case(status, revision, due)) = s.change
+      let Case(status, revision, due) = s.change
       use revision <- result.try(port.bigint(revision))
       use due <- result.try(port.bigint(due))
       port.wrote(
-        sql.put_case(db, id, status_name(status), revision, due),
+        sql.put_case(db, case_id(s.command), status_name(status), revision, due),
         rows: 1,
       )
     },

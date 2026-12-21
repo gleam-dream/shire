@@ -101,9 +101,9 @@ fn app() -> App {
       relay,
       stateless.postgres()
         |> port.recorded(state: codec.unit, facts: codec.unit),
-      decide: fn(_, _, c, _) { workflow.Accept(Nil, c) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, c, _) { [workflow.send(credit, c)] },
+      react: fn(s, _) { [workflow.send(credit, s.command)] },
     )
   let crediting =
     workflow.define(
@@ -118,7 +118,7 @@ fn app() -> App {
       evolve: fn(account, amount) {
         Account(..account, total: account.total + amount)
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) =
     ctx

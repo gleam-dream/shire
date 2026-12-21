@@ -99,9 +99,9 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
       workflow.define(
         kick,
         stateless.postgres(),
-        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, k, _) { [workflow.send(bump, k)] },
+        react: fn(s, _) { [workflow.send(bump, s.command)] },
       ),
     )
     |> context.workflow(
@@ -110,7 +110,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
         counter(),
         decide: fn(n, _, _, _) { workflow.Accept(Nil, n + 1) },
         evolve: fn(_, n) { n },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build
@@ -252,7 +252,7 @@ fn destination(pool, name: String) {
         stateless.postgres(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build
@@ -280,9 +280,9 @@ fn source(pool, admin: pog.Connection) {
       workflow.define(
         kick,
         stateless.postgres(),
-        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, k, _) { [workflow.publish(out, k)] },
+        react: fn(s, _) { [workflow.publish(out, s.command)] },
       ),
     )
     |> context.build

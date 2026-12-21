@@ -61,17 +61,17 @@ fn foreign_disarm() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
         evolve: fn(n, d) { n + d },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(
       workflow.define(
         start,
         tally(),
-        decide: fn(_, _, id, _) { workflow.Accept(Nil, #(id, 0)) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, 0) },
         evolve: fn(n, _) { n },
-        react: fn(_, d: #(String, Int), t) {
-          [workflow.arm(fire, d.0, slot: "due", due: t + 10)]
+        react: fn(s, t) {
+          [workflow.arm(fire, s.command, slot: "due", due: t + 10)]
         },
       ),
     )
@@ -81,7 +81,7 @@ fn foreign_disarm() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 0) },
         evolve: fn(n, _) { n },
-        react: fn(_, _, _) { [workflow.disarm("due")] },
+        react: fn(_, _) { [workflow.disarm("due")] },
       ),
     )
     |> context.build
@@ -151,7 +151,7 @@ fn lossy_refusal() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Refuse(#("over_limit", 900)) },
         evolve: fn(n, d) { n + d },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build
@@ -190,9 +190,7 @@ fn unregistered_target() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
         evolve: fn(n, d) { n + d },
-        react: fn(_, _, t) {
-          [workflow.arm(target, "x", slot: "due", due: t + 1)]
-        },
+        react: fn(_, t) { [workflow.arm(target, "x", slot: "due", due: t + 1)] },
       ),
     )
     |> context.build

@@ -37,11 +37,11 @@ fn counter(
       port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
         Ok(Nil)
       }),
-      decide: fn(_, _, n, _) { workflow.Accept(Nil, n) },
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, n, _) {
-        case n > 0 {
-          True -> [workflow.send(count, n - 1)]
+      react: fn(s, _) {
+        case s.command > 0 {
+          True -> [workflow.send(count, s.command - 1)]
           False -> []
         }
       },

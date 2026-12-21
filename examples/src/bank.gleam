@@ -98,7 +98,7 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
         }
       },
       evolve: fn(balance, amount) { balance + amount },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let transfer =
     workflow.define(
@@ -120,7 +120,7 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
       evolve: fn(balances: #(Int, Int), amount) {
         #(balances.0 - amount, balances.1 + amount)
       },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let alias =
     workflow.define(
@@ -135,7 +135,7 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
         }
       },
       evolve: fn(_, owner) { Some(owner) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   use program <- result.map(
     ctx

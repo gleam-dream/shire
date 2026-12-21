@@ -74,7 +74,7 @@ fn awards(ports: Ports(mode)) -> Awards(mode) {
         }
       },
       evolve: fn(_, change) { Some(change) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let receipt =
     workflow.define(
@@ -87,7 +87,7 @@ fn awards(ports: Ports(mode)) -> Awards(mode) {
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) =
     ctx |> context.workflow(issue) |> context.workflow(receipt) |> context.build

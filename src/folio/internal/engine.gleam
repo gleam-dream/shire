@@ -8,7 +8,9 @@ import folio/error.{type Fault}
 import folio/internal/coding.{type Codec}
 import folio/internal/ledger
 import folio/internal/memory as mem
-import folio/internal/port.{type Memory, type Port, type Postgres}
+import folio/internal/port.{
+  type Memory, type Port, type Postgres, type Step, Step,
+}
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
 import folio/internal/sql
@@ -330,10 +332,10 @@ fn compile_effects(
   list.reverse(actions)
 }
 
-/// What a decision came to: the reply, and unless it was refused, the change
-/// with the evolved state and the outgoing work.
-type Plan(s, d) {
-  Plan(reply: p.Reply, next: Option(#(d, s)), actions: List(p.Action))
+/// What a decision came to: the reply, and unless it was refused, the step to
+/// save and the outgoing work.
+type Plan(c, s, d) {
+  Plan(reply: p.Reply, step: Option(Step(c, s, d)), actions: List(p.Action))
 }
 
 /// Bind pure decide, evolve and react functions to a port. A refusal never
@@ -343,7 +345,7 @@ pub fn define(
   over: Port(mode, c, s, f, d),
   decide: fn(s, f, c, Int) -> Choice(a, d, r),
   evolve: fn(s, d) -> s,
-  react: fn(s, d, Int) -> List(Effect),
+  react: fn(Step(c, s, d), Int) -> List(Effect),
 ) -> Member(mode) {
   let plan = fn(state, facts, command, input: Input) {
     let apply = fn(answer, change) {
@@ -351,10 +353,10 @@ pub fn define(
         Some(a) -> result.map(checked(ep.answer, a), p.Yes)
         None -> Ok(p.Later)
       })
-      let next = evolve(state, change)
-      let effects = react(next, change, input.now)
+      let step = Step(command, state, change, evolve(state, change))
+      let effects = react(step, input.now)
       use actions <- result.map(compile_effects(input, effects))
-      Plan(reply, Some(#(change, next)), actions)
+      Plan(reply, Some(step), actions)
     }
     case decide(state, facts, command, input.now) {
       Declined(reason) -> {
@@ -366,11 +368,11 @@ pub fn define(
     }
   }
   let recorded = port.codecs(over)
-  let turn = fn(state, facts, plan: Plan(s, d), input: Input) {
+  let turn = fn(state, facts, plan: Plan(c, s, d), input: Input) {
     use evidence <- result.map(case recorded {
       None -> Ok(None)
       Some(codecs) -> {
-        let next = option.map(plan.next, fn(next) { next.1 })
+        let next = option.map(plan.step, fn(step) { step.after })
         result.map(evidence(codecs, state, facts, next), Some)
       }
     })
@@ -382,17 +384,13 @@ pub fn define(
     use #(state, facts) <- result.try(port.load(over, data, command))
     use plan <- result.try(plan(state, facts, command, input))
     use turn <- result.try(turn(state, facts, plan, input))
-    use data <- result.map(case plan.next {
+    use data <- result.map(case plan.step {
       None -> Ok(data)
-      Some(#(change, next)) -> {
-        use data <- result.try(port.save(
-          over,
-          data,
-          port.Step(command, state, change, next),
-        ))
+      Some(step) -> {
+        use data <- result.try(port.save(over, data, step))
         use <- bool.guard(!check, Ok(data))
         use #(again, _) <- result.try(port.load(over, data, command))
-        case again == next {
+        case again == step.after {
           True -> Ok(data)
           False ->
             Error(error.Port(
@@ -987,7 +985,7 @@ fn route(outlet: Outlet(c)) -> Member(mode) {
     port.none() |> port.recorded(coding.unit, coding.unit),
     fn(_, _, _, _) { Chose(Nil, Nil) },
     fn(_, _) { Nil },
-    fn(_, _, _) { [] },
+    fn(_, _) { [] },
   )
 }
 

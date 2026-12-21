@@ -205,14 +205,14 @@ fn statements() -> Statements {
         },
         save: fn(_, _) { Ok(Nil) },
       ),
-      decide: fn(_, balance, id, _) {
+      decide: fn(_, balance, _, _) {
         case balance {
-          Some(balance) -> workflow.Accept(balance, #(id, balance))
+          Some(balance) -> workflow.Accept(balance, balance)
           None -> workflow.Refuse("unknown account")
         }
       },
       evolve: fn(_, _) { Nil },
-      react: fn(_, statement, _) { [workflow.send(write, statement)] },
+      react: fn(s, _) { [workflow.send(write, #(s.command, s.change))] },
     )
   let writing =
     workflow.define(
@@ -241,7 +241,7 @@ fn statements() -> Statements {
       ),
       decide: fn(_, _, c: #(String, Int), _) { workflow.Accept(Nil, c.1) },
       evolve: fn(_, balance) { Some(balance) },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) =
     ctx

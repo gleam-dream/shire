@@ -103,10 +103,10 @@ fn ticks(schema: String, revision: Int, wrong: process.Subject(Int)) -> Tick {
       workflow.define(
         tick,
         counted,
-        decide: fn(n, _, id, _) { workflow.Accept(n + 1, id) },
+        decide: fn(n, _, _, _) { workflow.Accept(n + 1, Nil) },
         evolve: fn(n, _) { n + 1 },
-        react: fn(_, id, _) {
-          case id {
+        react: fn(s, _) {
+          case s.command {
             "twice" -> [workflow.send(tick, "again")]
             _ -> []
           }

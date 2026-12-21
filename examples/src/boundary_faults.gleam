@@ -143,7 +143,7 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
           workflow.Accept(Nil, Nil)
         },
         evolve: fn(steps, _) { steps + 1 },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(
@@ -155,16 +155,16 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
           workflow.Accept(Nil, Nil)
         },
         evolve: fn(_, _) { Nil },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.workflow(
       workflow.define(
         kick,
         stateless.postgres(),
-        decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(_, k: String, _) { [workflow.send(step, k)] },
+        react: fn(s, _) { [workflow.send(step, s.command)] },
       ),
     )
     |> context.build

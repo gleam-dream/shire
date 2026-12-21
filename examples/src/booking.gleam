@@ -36,8 +36,8 @@ pub type Room {
 }
 
 pub type Change {
-  New(Request)
-  Renew(Request)
+  New
+  Renew
   Vacate
 }
 
@@ -153,7 +153,7 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       ports.room,
       decide: fn(_, _, c: #(String, Bool), _) { workflow.Accept(Nil, c.1) },
       evolve: fn(_, open) { open },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let notify =
     workflow.define(
@@ -161,7 +161,7 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       ports.notice |> port.recorded(state: codec.integer, facts: codec.unit),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, 1) },
       evolve: fn(n, d) { n + d },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let handle =
     workflow.define(
@@ -169,14 +169,14 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       ports.booking |> port.recorded(state: codec.boolean, facts: facts()),
       decide: decide,
       evolve: fn(_, change) { change != Vacate },
-      react: fn(_, change, now) {
-        case change {
+      react: fn(s, now) {
+        case s.change {
           Vacate -> [workflow.disarm("expires")]
-          New(c) -> [
-            workflow.send(notice, c.guest),
-            expiry(booking, c, now + hold),
+          New -> [
+            workflow.send(notice, s.command.guest),
+            expiry(booking, s.command, now + hold),
           ]
-          Renew(c) -> [expiry(booking, c, now + hold)]
+          Renew -> [expiry(booking, s.command, now + hold)]
         }
       },
     )
@@ -213,9 +213,9 @@ fn decide(
     Release(..), False, _ -> workflow.Refuse(Absent)
     Hold(..), _, Missing | Hold(..), _, Unread -> workflow.Refuse(Unknown)
     Hold(..), _, Shut -> workflow.Refuse(Closed)
-    Hold(..), True, _ -> workflow.Owe(Renew(cmd))
+    Hold(..), True, _ -> workflow.Owe(Renew)
     Hold(..), False, Held -> workflow.Refuse(Busy)
-    Hold(..), False, Vacant -> workflow.Owe(New(cmd))
+    Hold(..), False, Vacant -> workflow.Owe(New)
   }
 }
 

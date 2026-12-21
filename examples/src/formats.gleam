@@ -70,11 +70,11 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
         decide: fn(_, _, c, _) {
           case formats.payment(c).1 {
             amount if amount < 0 -> workflow.Refuse("negative")
-            amount -> workflow.Accept(amount, c)
+            amount -> workflow.Accept(amount, Nil)
           }
         },
         evolve: fn(_, _) { Nil },
-        react: fn(_, c, _) { [workflow.arm(pay, c, slot: "timer", due:)] },
+        react: fn(s, _) { [workflow.arm(pay, s.command, slot: "timer", due:)] },
       ),
     )
     |> context.build

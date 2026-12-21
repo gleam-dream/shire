@@ -46,9 +46,10 @@ fn clocks() -> Clocks {
     workflow.define(
       stamp,
       turns(),
-      decide: fn(_, _, c, now) { workflow.Accept(now, c) },
+      decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
       evolve: fn(n, _) { n + 1 },
-      react: fn(_, c: #(String, Int), now) {
+      react: fn(s, now) {
+        let c: #(String, Int) = s.command
         case c.1 {
           0 -> []
           delay if delay > 0 -> [
@@ -66,7 +67,7 @@ fn clocks() -> Clocks {
 }
 
 /// How many turns the key had.
-fn turns() -> port.Port(port.Postgres, #(String, Int), Int, Nil, #(String, Int)) {
+fn turns() -> port.Port(port.Postgres, #(String, Int), Int, Nil, Nil) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
       use n <- result.map(port.optional(

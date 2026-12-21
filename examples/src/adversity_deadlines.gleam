@@ -66,13 +66,13 @@ fn app() -> Lease {
       lease,
       history(),
       decide: fn(past, _, c: Change, _) {
-        workflow.Accept(describe(list.append(past, [c.1])), c)
+        workflow.Accept(describe(list.append(past, [c.1])), c.1)
       },
-      evolve: fn(past, c: Change) { list.append(past, [c.1]) },
-      react: fn(_, c: Change, now) {
-        case c.1 {
+      evolve: fn(past, version) { list.append(past, [version]) },
+      react: fn(s, now) {
+        case s.change {
           0 -> [workflow.disarm("expiry")]
-          _ -> [workflow.arm(fire, c, slot: "expiry", due: now)]
+          _ -> [workflow.arm(fire, s.command, slot: "expiry", due: now)]
         }
       },
     )
@@ -82,7 +82,7 @@ fn app() -> Lease {
       times() |> port.recorded(state: codec.integer, facts: codec.unit),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
       evolve: fn(_, n) { n },
-      react: fn(_, _, _) { [] },
+      react: fn(_, _) { [] },
     )
   let assert Ok(program) =
     ctx
@@ -103,7 +103,7 @@ fn describe(versions: List(Int)) -> String {
 }
 
 /// The versions a lease was given, in order. A change adds one row.
-fn history() -> Port(port.Postgres, Change, List(Int), Nil, Change) {
+fn history() -> Port(port.Postgres, Change, List(Int), Nil, Int) {
   port.postgres(
     load: fn(db, c: Change) {
       use rows <- result.map(port.rows(sql.changes(db, c.0)))

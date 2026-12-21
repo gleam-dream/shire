@@ -70,7 +70,7 @@ fn rooms(port: RoomPort) -> Rooms {
           }
         },
         evolve: fn(_, _) { True },
-        react: fn(_, _, _) { [] },
+        react: fn(_, _) { [] },
       ),
     )
     |> context.build

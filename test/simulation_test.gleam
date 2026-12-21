@@ -24,11 +24,13 @@ pub fn seed_replay_test() -> Nil {
       workflow.define(
         tick,
         port.memory(load: fn(n, _) { #(n, Nil) }, save: fn(_, s) { s.after }),
-        decide: fn(n, _, remaining, _) { workflow.Accept(n + 1, remaining) },
+        decide: fn(n, _, _, _) { workflow.Accept(n + 1, Nil) },
         evolve: fn(n, _) { n + 1 },
-        react: fn(_, left, now) {
-          case left > 0 {
-            True -> [workflow.arm(tick, left - 1, slot: "tick", due: now + 2)]
+        react: fn(s, now) {
+          case s.command > 0 {
+            True -> [
+              workflow.arm(tick, s.command - 1, slot: "tick", due: now + 2),
+            ]
             False -> []
           }
         },
