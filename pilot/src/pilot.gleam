@@ -213,6 +213,7 @@ fn show(
     folio.Owed -> "owed"
     folio.Refused(r) -> "refused " <> casedesk.rejection_name(r)
     folio.ReferenceViolation(t) -> "reference_violation " <> t
+    folio.InvariantViolation(name) -> "invariant_violation " <> name
   }
 }
 
