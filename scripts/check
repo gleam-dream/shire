@@ -67,3 +67,38 @@ gleam run -m postgres_check
   fi
   grep -E "^(Terminating|Disconnect during)" "$tmp/network.log"
 )
+(
+  cd pilot
+  unset PGPASSWORD
+  export PGPORT=5432 PGDATABASE=postgres PGUSER=folio_test PILOT_SCHEMA=casedesk PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
+  gleam format --check src
+  gleam build --warnings-as-errors
+  gleam run -- smoke
+  gleam export erlang-shipment
+  pilot=./build/erlang-shipment/entrypoint.sh
+  "$pilot" run migrate
+  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres <<'SQL'
+CREATE ROLE desk_app LOGIN;
+GRANT USAGE ON SCHEMA casedesk TO desk_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA casedesk TO desk_app;
+GRANT INSERT, UPDATE, DELETE ON casedesk.cases, casedesk.folio_instances, casedesk.folio_pending TO desk_app;
+GRANT INSERT ON casedesk.folio_journal TO desk_app;
+SQL
+  export PGUSER=desk_app
+  first=$("$pilot" run submit same open test-case 100)
+  [[ "$first" == accepted* && "$first" == "$("$pilot" run submit same open test-case 100)" ]]
+  "$pilot" run serve 1
+  "$pilot" run inspect test-case | grep 'status=escalated revision=2'
+  "$pilot" run submit next resolve test-case | grep '^accepted'
+  "$pilot" run serve 15 > "$tmp/serve.log" 2>&1 & server=$!
+  for _ in {1..100}; do
+    if grep -q '^serving' "$tmp/serve.log"; then break; fi
+    sleep 0.05
+  done
+  if grep -q '^serving' "$tmp/serve.log"; then kill -TERM "$server"; fi
+  wait "$server" || { cat "$tmp/serve.log"; exit 1; }
+  grep 'stopping (SIGTERM)' "$tmp/serve.log"
+  grep '^stopped' "$tmp/serve.log"
+  "$pilot" run inspect test-case | grep 'status=resolved revision=3'
+  echo "Packaged pilot passed under the application role"
+)
