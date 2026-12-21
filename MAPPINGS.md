@@ -148,7 +148,52 @@ the evolved state and the change, and returns writes: `data.put(cell, value)`
 or `data.remove(cell)`. A write is accepted only through a cell read in the
 same attempt; each retry runs `load` again. A whole-group read records the
 predicate, even when the group is empty, so a concurrent insert into it
-conflicts. Inserting a row still needs a point cell for the absent key.
+conflicts.
+
+### Writable child sets
+
+When a workflow writes a set of child rows whose keys it learns only from
+the group itself or from the command, read the group with `data.cells`.
+It is the same whole-group read as `data.all`, and it also carries write
+authority over every key of the group, present or absent: because the
+read records the group's predicate, inserting an absent key is as safe as
+through a point cell for it.
+
+- `data.entries(cells)` gives the rows read, in canonical key order.
+- `data.upsert(cells, rows)` returns one write per row whose value differs
+  from the one read, inserting rows whose key was absent. Rows equal to
+  what was read produce no write. A key listed twice is always written
+  twice, so the turn fails with `DuplicateWrite` rather than picking one.
+- `data.delete(cells, key)` removes a row of the group.
+
+The writes carry the attempt that read the group, so cells kept from an
+earlier attempt fail with `StaleWrite`; a key its codec or the 512-byte
+bound refuses is `Invalid`. There is no "changed but not loaded" case to
+handle. From the reservations consumer's orders workflow
+([`consumers/reservations/src/reservations/orders.gleam`](consumers/reservations/src/reservations/orders.gleam)),
+whose change carries the order row and only the lines that changed:
+
+```gleam
+mapping.rows(
+  load: fn(c: OrderCommand) {
+    use order_cell <- data.read(data.get(orders, c.order))
+    use line_cells <- data.map(data.cells(data.within(lines, c.order)))
+    Bundle(order_cell, line_cells)
+  },
+  project: fn(b: Bundle) {
+    #(View(data.value(b.order), data.entries(b.lines)), Nil)
+  },
+  save: fn(b: Bundle, _, change: Change) {
+    [data.put(b.order, change.order), ..data.upsert(b.lines, change.lines)]
+  },
+)
+```
+
+`data.cells` reads the whole group like `data.all`; it has no bound, so
+use it for groups that stay small, such as an order's lines.
+[`test/cells_check.gleam`](test/cells_check.gleam) runs concurrent inserts
+of distinct new lines into one order on PostgreSQL and checks that the
+group read alone keeps each order within its capacity.
 
 On PostgreSQL an update sends only the columns that changed, and an update
 that changes nothing writes nothing. Two turns that change different
@@ -170,8 +215,47 @@ example in the [README](README.md#a-first-example) uses it.
 `storage.read(table)` gives other code a read-only view of a value.
 
 Codecs ([`folio/codec`](src/folio/codec.gleam)) are named pairs of functions.
-The format name is part of the recorded shape. `codec.text`, `codec.integer`,
-`codec.boolean`, `codec.unit`, `codec.pair` and `codec.enum` are provided;
+The format name is part of the recorded shape and of an address's contract.
+`codec.text`, `codec.integer`, `codec.boolean`, `codec.unit`, `codec.pair`
+and `codec.enum` are provided, with three that compose any codec:
+
+| Codec | Format | Encoding |
+| --- | --- | --- |
+| `codec.list(item)` | `list.<item format>` | each element's encoding in base64url without padding, followed by `.`: `[]` is empty, `["a", "b"]` of text is `YQ.Yg.` |
+| `codec.option(item)` | `option.<item format>` | `none`, or `some.` followed by the item's encoding |
+| `codec.variants(cases, encode)` | `variants.` and a JSON array of `[tag, payload format]` pairs in listed order | the tag, then `.` and the payload's encoding unless that is empty: `lapsed`, `not_held.expired` |
+
+`codec.variants` encodes a custom type whose cases carry payloads. Declare
+each case once with `codec.variant(tag, payload_codec, build)` or
+`codec.constant(tag, value)`, list it with `codec.case_of`, and tag each
+value in one exhaustive `case`. The compiler checks that the encoder
+covers every constructor, and the decoder is derived from the listed
+cases, so no case is written twice. From
+[`consumers/reservations/src/reservations/contract.gleam`](consumers/reservations/src/reservations/contract.gleam):
+
+```gleam
+pub fn hold_answer() -> Codec(HoldAnswer) {
+  let placed = codec.variant("placed", codec.integer, Placed)
+  let now = codec.variant("now", status(), Now)
+  codec.variants([codec.case_of(placed), codec.case_of(now)], fn(a) {
+    case a {
+      Placed(available) -> codec.tag(placed, available)
+      Now(status) -> codec.tag(now, status)
+    }
+  })
+}
+```
+
+Renaming, adding, removing or reordering a case, or changing a payload
+codec, changes the format, and with it the table's shape or the address's
+contract. What the types cannot check fails the round-trip check and is
+refused before anything is written: a value tagged with a case that is not
+listed, a tag that repeats an earlier one, a tag containing `.`, and a
+value of `codec.enum` outside its list, including inside a list, an option
+or another variant. A record with one constructor is a `codec.variants`
+with one case. A recursive type has no finite format and needs a
+hand-written codec.
+
 `codec.initial` and `codec.upgrade` version a command format (see
 [OPERATIONS.md](OPERATIONS.md#version-evolution)). Any hand-written codec must
 round-trip: every value Folio encodes is decoded and compared before it is

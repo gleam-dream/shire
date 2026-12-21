@@ -276,7 +276,8 @@ parent. A keyed `references` table links its value to the parent's key and
 gets an index on it.
 
 The read language is closed: `data.get` (a point), `data.protect` (a point
-held `FOR SHARE`), `data.all` (a whole group, or a whole table), `data.count`
+held `FOR SHARE`), `data.all` (a whole group, or a whole table), `data.cells`
+(the same read, returning cells for every key of the group), `data.count`
 (a group's size, recording only the number) and `data.at_most` (a count,
 then the group if it is within the bound). Both stores implement each
 operation, and the journal records each observation.

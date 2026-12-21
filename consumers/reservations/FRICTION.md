@@ -196,6 +196,14 @@ runtime.connect(store, outlet, fn(id, c, now) -> Delivery)
 
 ### R5. Unsafe/repetitive: writing a dynamic set of child rows
 
+**Status: fixed** (PROPOSALS.md P8). `data.cells(table)` reads the group
+with write authority over every key in it, present or absent;
+`data.upsert(cells, rows)` writes only the rows that changed and
+`data.delete(cells, key)` removes one. The orders workflow now loads the
+order cell and `data.cells` of its lines, and saves with `data.upsert`:
+the `cells` traversal and the `panic` are gone. No `data.traverse` was
+added; nothing here needs one any more.
+
 An order writes the order row and any subset of its lines; the line keys
 are known only after reading the group (replies) or from the command
 (placement). `data.all` returns values, not cells, and `data` has no
@@ -214,6 +222,16 @@ data.upsert(table, key, value) -> data.Write                // within an observe
 ```
 
 ### R6. Repetitive: no list codec and no codec for variants with payloads (extends ledger 5)
+
+**Status: fixed** (PROPOSALS.md P8). `codec.list`, `codec.option` and
+`codec.variants` replace `wire.gleam` (deleted, 47 lines) and every
+two-way hand-written codec: `contract.gleam` went from 287 to 238 lines
+and `orders.gleam` from 475 to 439 (codecs and the traversal of R5), and
+the consumer no longer depends on `gleam_json`. Each case is declared
+once and the decoders are derived. Remains: a payload-free case is still
+named three times (declaration, list, encoder branch), so the codecs are
+safer more than they are shorter; both contexts still share one contract
+module, because an outlet carries the sender's codec.
 
 An order carries a list of lines; `folio/codec` has no list. I wrote
 `wire.list` and a JSON-array `wire.fields` helper
@@ -287,13 +305,12 @@ What this domain adds to proposal P1 (context invariants):
 | Import | Why |
 | --- | --- |
 | `folio` | `Accept`/`Refuse`, `Outcome` (`Accepted`, `Refused`, `Owed`, `ReferenceViolation`), `Problem`, `Memory`/`Postgres`, `Outlet(c)` (the type `workflow.outlet` returns has no alias in `workflow`), `destination` on tickets, `replay` |
-| `folio/codec` | `text`, `integer`, `pair`, `enum`, and the public `Codec` record to write list and variant codecs |
+| `folio/codec` | `text`, `integer`, `pair`, `enum`, `list`, and `variants` with `variant`, `constant`, `case_of`, `tag` |
 | `folio/columns` | typed fields for four tables, `enum` statuses |
-| `folio/data` | `Read`, `Cell`, `get`, `all`, `within`, `put`, `read`, `map`, `yield`, `value`, `Table`, `Groups` |
+| `folio/data` | `Read`, `Cell`, `Cells`, `get`, `all`, `cells`, `entries`, `upsert`, `within`, `put`, `read`, `map`, `yield`, `value`, `Table`, `Groups` |
 | `folio/mapping` | `mapping.rows` for every workflow (each reads more than one row) |
 | `folio/error` | a receiver must return `Busy`/`Uncertain` to be retried; matching `Unbound`; `Invalid` for impossible outcomes |
 | `folio/simulation` | replayable inventory schedules |
-| `gleam_json` (not Folio) | list and variant codecs (R6) |
 | `gleam/otp/static_supervisor` | to run both contexts' `runtime.supervised` workers |
 
 As for the ledger, no workflow here can be written with the four modules

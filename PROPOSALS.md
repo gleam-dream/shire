@@ -130,6 +130,18 @@ Evidence: `consumers/reservations/FRICTION.md` findings 1 and 2.
 
 ## P8. Writable child sets and collection codecs
 
+**Status: implemented.** `codec.list(item)`, `codec.option(item)` and
+`codec.variants(cases, encode)` with `codec.variant`, `codec.constant`,
+`codec.case_of` and `codec.tag`; formats `list.<item>`, `option.<item>`
+and `variants.<JSON array of [tag, payload format]>`. `data.cells(table)`
+reads a group as writable cells, `data.entries` gives its rows,
+`data.upsert` writes only changed or new rows and `data.delete` removes
+one; no engine change. See MAPPINGS.md, "Writable child sets" and "Keyed
+values". Both consumers were rewritten: ledger 41 lines shorter,
+reservations 132 lines shorter and without the `panic`. Not done: a
+build-time self-test of codecs on sample values, and a bounded variant of
+`data.cells`.
+
 Evidence: `consumers/reservations/FRICTION.md` findings 5 and 6, ledger
 finding 5. Writing a dynamic set of child rows needs a hand traversal and a
 `panic` for an unloaded row; a group read that returns writable cells would

@@ -42,7 +42,7 @@ Status after review in production (2026-12-21):
 | Finding | Status |
 | --- | --- |
 | 2 | Fixed: `storage.children` and `storage.grouped`; the ledger no longer reaches `context.scope`. |
-| 5 | Partly: `codec.enum` and `columns.enum` state each payload-free variant once; tagged variants with payloads remain hand-written. |
+| 5 | Fixed: `codec.variants` declares each case once (`codec.variant`, `codec.constant`); the encoder is one exhaustive `case` and the decoder is derived, so a missing or wrong decode branch can no longer compile. `src/ledger/wire.gleam` went from 298 to 257 lines and lost `via` and the hand-written step and stage name functions; formats are now structural (`variants.[...]`) instead of named (`ledger.credit.v1`). Remains: a case left out of the list is refused at write time (`Invalid`), not at build, and there is no build-time self-test on sample values; the single shared `Refusal` type is still the consumer's choice. |
 | 11 | Fixed: `folio.build` reports `InvalidParent(<table>)`. Grandchild tables remain unsupported. |
 | 1 | Fixed: `context.invariant` declares `credit_limit` once, guarded by `storage.by_key(accounts)` and `storage.by_group(invoices)`. A deliberately forgetful `reopen` workflow is refused with `InvariantViolation("credit_limit")` serially and under concurrency; without the invariant it breaks the limit. |
 | 8 | Fixed: `runtime.deliver` returns `Delivered(destination, outcome)` and `runtime.audit_delivery(store, work_id)` finds the turn. |
