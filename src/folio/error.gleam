@@ -4,6 +4,7 @@
 pub type Fault {
   Busy
   Unbound(name: String)
+  TraceExpired
   CallbackFailed
   Uncertain
   Storage(String)

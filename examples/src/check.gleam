@@ -16,12 +16,16 @@ import stress
 pub fn socket() -> String
 
 pub fn connect() -> process.Name(pog.Message) {
+  database("postgres")
+}
+
+pub fn database(database: String) -> process.Name(pog.Message) {
   let assert True = socket() != ""
   let name = process.new_name("folio_tests")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
     |> pog.user("folio_test")
-    |> pog.database("postgres")
+    |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)
     |> pog.pool_size(16)

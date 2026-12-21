@@ -39,6 +39,11 @@ gleam run -m postgres_check
   gleam run -m deployment
   gleam run -m handoff
   gleam run -m automatic
+  FOLIO_ROLE=seed gleam run -m recovery
+  pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n recovery -f "$tmp/recovery.dump" postgres
+  createdb -h "$tmp" -p 5432 -U folio_test restored
+  pg_restore -h "$tmp" -p 5432 -U folio_test -d restored --exit-on-error "$tmp/recovery.dump"
+  FOLIO_ROLE=restore gleam run -m recovery
   # Killing a session deliberately makes the connection supervisor log its restart.
   if ! gleam run -m network > "$tmp/network.log" 2>&1; then
     cat "$tmp/network.log"

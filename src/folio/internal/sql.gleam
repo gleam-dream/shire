@@ -310,11 +310,30 @@ fn resources(schema: p.Schema) -> List(#(String, String)) {
   [
     #("engine", "1"),
     #("engine:delivery", "2"),
+    #("engine:retention", "1"),
     ..list.append(list.map(schema.relations, spec), endpoints)
   ]
 }
 
 fn upgrade(tx: Tx, previous: List(#(String, String))) -> Result(Nil, Fault) {
+  use _ <- result.try(case list.contains(previous, #("engine:retention", "1")) {
+    True -> Ok(Nil)
+    False -> {
+      use _ <- result.try(
+        exec(
+          tx,
+          "ALTER TABLE folio_journal ADD COLUMN recorded_at timestamptz NOT NULL DEFAULT statement_timestamp()",
+          [],
+        ),
+      )
+      exec(
+        tx,
+        "CREATE INDEX folio_trace_age ON folio_journal (recorded_at,id) WHERE trace::text <> 'null'",
+        [],
+      )
+      |> result.replace(Nil)
+    }
+  })
   case list.contains(previous, #("engine:delivery", "2")) {
     True -> Ok(Nil)
     False ->
@@ -354,7 +373,7 @@ const system_tables = [
   ),
   #(
     "folio_journal",
-    "id:text,owner:text,machine:text,command:text,moment:bigint,result:text,detail:text,trace:json|id",
+    "id:text,owner:text,machine:text,command:text,moment:bigint,result:text,detail:text,trace:json,recorded_at:timestamp with time zone|id",
   ),
 ]
 

@@ -78,6 +78,10 @@ pub fn prepare(s: folio.Store(mode), app: Roster) -> folio.Store(mode) {
 }
 
 pub fn sweep() -> Nil {
+  qualify(1000)
+}
+
+pub fn qualify(count: Int) -> Nil {
   let app = roster("night")
   let requests = [
     sim.request("away-a", app.change, #("a", 0)),
@@ -88,7 +92,7 @@ pub fn sweep() -> Nil {
     sim.request("stay", app.change, #("c", 0)),
   ]
   let start = prepare(folio.memory(app.program), app)
-  list.each(list.index_map(list.repeat(Nil, 1000), fn(_, i) { i }), fn(seed) {
+  list.each(list.index_map(list.repeat(Nil, count), fn(_, i) { i }), fn(seed) {
     let assert Ok(run) = sim.explore(start, requests, seed, 100)
     let assert Ok(replay) =
       sim.run(prepare(folio.memory(app.program), app), run.schedule)
@@ -103,6 +107,7 @@ pub fn sweep() -> Nil {
     Nil
   })
   io.println(
-    "1,000 roster schedules preserved coverage and replayed on fresh stores",
+    int.to_string(count)
+    <> " roster schedules preserved coverage and replayed on fresh stores",
   )
 }

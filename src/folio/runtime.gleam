@@ -308,3 +308,36 @@ pub fn connect(
 ) -> Result(Store(folio.Postgres), Fault) {
   folio.connect(store, outlet, sink)
 }
+
+/// Administrative operation. Remove full read/write traces in a bounded
+/// batch, retaining the envelope, outcome and original ID for deduplication.
+/// Use the database insertion time, never a caller-supplied logical tick.
+pub fn prune_traces(
+  store: Store(folio.Postgres),
+  older_than_ms: Int,
+  limit: Int,
+) -> Result(Int, Fault) {
+  case
+    older_than_ms > 0
+    && older_than_ms <= 3_155_760_000_000
+    && limit > 0
+    && limit <= 1000
+  {
+    False -> Error(error.Invalid("retention"))
+    True -> {
+      use tx <- folio.database(store)
+      sql.exec(
+        tx,
+        "
+        WITH batch AS (
+          SELECT id FROM folio_journal
+          WHERE trace::text <> 'null'
+            AND recorded_at < statement_timestamp() - $1::bigint * interval '1 millisecond'
+          ORDER BY recorded_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE folio_journal j SET trace='null'::json FROM batch WHERE j.id=batch.id",
+        [pog.int(older_than_ms), pog.int(limit)],
+      )
+    }
+  }
+}

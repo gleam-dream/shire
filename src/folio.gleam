@@ -922,6 +922,7 @@ fn check_record(store: Store(mode), id: String) -> Result(Replay, Fault) {
   use stored <- result.try(find_record(store, id))
   case stored {
     None -> Ok(NotRecorded)
+    Some(e) if e.trace == "null" -> Error(error.TraceExpired)
     Some(e) ->
       case e.reply {
         p.BrokenReference(table) -> Ok(ConstraintDecision(table))

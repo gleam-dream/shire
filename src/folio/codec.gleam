@@ -95,3 +95,56 @@ fn decode_bool(s: String) -> Result(Bool, Nil) {
     _ -> Error(Nil)
   }
 }
+
+/// Versioned commands retain their original wire revision. Resubmitting an
+/// old ID must preserve its variant, even after a deployment.
+pub type Revision(a, b) {
+  Previous(a)
+  Current(b)
+}
+
+/// Establish a stable family before writing the first version. Roll out
+/// upgrade readers to all nodes before enabling Current producers.
+pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
+  Codec(
+    "revision." <> pack(family, old.format),
+    fn(a) { "1." <> old.encode(a) },
+    fn(s) {
+      case s {
+        "1." <> body -> old.decode(body)
+        _ -> Error(Nil)
+      }
+    },
+  )
+}
+
+/// Keep the old canonical bytes for queued commands and receipts. A new
+/// variant carries its codec format so a mismatched decoder fails closed.
+pub fn upgrade(
+  family: String,
+  old: Codec(a),
+  next: Codec(b),
+) -> Codec(Revision(a, b)) {
+  let first = initial(family, old)
+  Codec(
+    first.format,
+    fn(v) {
+      case v {
+        Previous(a) -> first.encode(a)
+        Current(b) -> "2." <> pack(next.format, next.encode(b))
+      }
+    },
+    fn(s) {
+      case s {
+        "2." <> packed -> {
+          use #(format, body) <- result.try(unpack(packed))
+          case format == next.format {
+            True -> result.map(next.decode(body), Current)
+            False -> Error(Nil)
+          }
+        }
+        _ -> result.map(first.decode(s), Previous)
+      }
+    },
+  )
+}
