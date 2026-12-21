@@ -1,0 +1,16 @@
+-module(sustained_ffi).
+-export([memory_kb/0, processes/0, windows/0, collect/0]).
+
+memory_kb() -> erlang:memory(total) div 1024.
+processes() -> erlang:system_info(process_count).
+
+windows() ->
+    case string:to_integer(os:getenv("FOLIO_WINDOWS", "6")) of
+        {N, _} when is_integer(N), N > 0 -> N;
+        _ -> 6
+    end.
+
+%% Collect every process so memory reflects what is retained.
+collect() ->
+    [erlang:garbage_collect(P) || P <- erlang:processes()],
+    nil.
