@@ -25,9 +25,9 @@ pub fn main() -> Nil {
   let assert Ok(program) = folio.build(ctx, [data.define(stock)], [machine])
   let first = folio.memory(program)
   let assert Ok(#(next, folio.Accepted(1))) =
-    folio.submit(first, "id", 1, receive, "shoe")
+    folio.submit(first, "id", receive, "shoe")
   let assert Ok(#(last, folio.Accepted(1))) =
-    folio.submit(next, "id", 2, receive, "shoe")
+    folio.submit(next, "id", receive, "shoe")
   let assert Ok([#("shoe", 1)]) = folio.inspect(last, data.all(stock))
   Nil
 }

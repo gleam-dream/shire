@@ -17,14 +17,10 @@ import gleam/otp/static_supervisor as supervisor
 import pog
 import reminders
 
-@external(erlang, "os", "system_time")
-fn system_time(unit: Int) -> Int
-
 fn submit_batch(db, start, prefix: String, n: Int) -> List(String) {
-  let t = system_time(1000) - 100
   s.repeat(n, fn(i) {
     let key = prefix <> int.to_string(i)
-    let assert Ok(_) = runtime.submit(db, key, t, start, key)
+    let assert Ok(_) = runtime.submit(db, key, start, key)
     key
   })
 }

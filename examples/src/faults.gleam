@@ -14,6 +14,7 @@ import gleam/list
 import gleam/option.{None}
 import pog
 import roster
+import timing
 
 fn sql(pool: pog.Connection, statement: String) -> Nil {
   let assert Ok(_) = pog.execute(pog.query(statement), pool)
@@ -70,17 +71,15 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   let app = booking.app("racing")
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "open", 0, app.room, #("r", 1))
+  let assert Ok(_) = folio.submit(s, "open", app.room, #("r", 1))
   let replies =
     behind(pool, "racing.holds", fn() {
       let replies =
         list.map(["a", "b"], fn(id) {
-          start(fn() {
-            folio.submit(s, id, 1, app.booking, booking.Hold("r", id))
-          })
+          start(fn() { folio.submit(s, id, app.booking, booking.Hold("r", id)) })
         })
       blocked(pool, "holds", 2, 200)
-      let assert Ok([]) = folio.ready(s, 100, 10)
+      let assert Ok([]) = folio.ready(s, 10)
       replies
     })
   let answers =
@@ -92,13 +91,11 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
   let assert True = list.contains(answers, folio.Refused(booking.Busy))
   let assert Ok([_]) =
     folio.inspect(s, data.all(data.within(app.reservations, "r")))
-  let assert Ok([w, t]) = folio.ready(s, 11, 20)
-  let assert 1 = folio.due_at(w)
-  let assert 11 = folio.due_at(t)
+  // The notice is due with the turn, the expiry ten milliseconds later.
+  let assert [w, t] = timing.ready(s, 2, 20)
+  let assert 10 = folio.due_at(t) - folio.due_at(w)
   let workers =
-    list.map(list.repeat(w, 24), fn(w) {
-      start(fn() { folio.deliver(s, w, 10) })
-    })
+    list.map(list.repeat(w, 24), fn(w) { start(fn() { folio.deliver(s, w) }) })
   list.each(workers, fn(worker) {
     let assert Ok(_) = wait(worker)
     Nil
@@ -113,23 +110,22 @@ fn pin(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   let app = booking.app("pinned")
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "open", 0, app.room, #("r", 1))
+  let assert Ok(_) = folio.submit(s, "open", app.room, #("r", 1))
   let #(hold, close) =
     behind(pool, "pinned.holds", fn() {
       let first =
         start(fn() {
-          folio.submit(s, "hold", 1, app.booking, booking.Hold("r", "a"))
+          folio.submit(s, "hold", app.booking, booking.Hold("r", "a"))
         })
       blocked(pool, "holds", 1, 200)
-      let second =
-        start(fn() { folio.submit(s, "close", 2, app.room, #("r", 0)) })
+      let second = start(fn() { folio.submit(s, "close", app.room, #("r", 0)) })
       blocked(pool, "rooms", 1, 200)
       #(first, second)
     })
   let assert Ok(#(_, folio.Owed)) = wait(hold)
   let assert Ok(#(_, folio.Accepted(Nil))) = wait(close)
   let assert Ok(#(_, folio.Refused(booking.Closed))) =
-    folio.submit(s, "late", 3, app.booking, booking.Hold("r", "b"))
+    folio.submit(s, "late", app.booking, booking.Hold("r", "b"))
   io.println("A protected room stayed open through the booking commit")
 }
 
@@ -137,15 +133,15 @@ fn corrupt(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   let app = bank.bank("damage")
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "known", 1, app.credit, #("a", 10))
+  let assert Ok(_) = folio.submit(s, "known", app.credit, #("a", 10))
   sql(pool, "UPDATE damage.balances SET value='bad' WHERE item='a'")
   let assert Error(error.Corrupt("balances")) =
-    folio.submit(s, "broken", 2, app.credit, #("a", 1))
+    folio.submit(s, "broken", app.credit, #("a", 1))
   let assert Ok(None) = folio.audit(s, "broken")
   let assert Ok(#(_, folio.Accepted(10))) =
-    folio.submit(s, "known", 3, app.credit, #("a", 10))
+    folio.submit(s, "known", app.credit, #("a", 10))
   let assert Ok(#(_, folio.Accepted(1))) =
-    folio.submit(s, "healthy", 3, app.credit, #("b", 1))
+    folio.submit(s, "healthy", app.credit, #("b", 1))
   let assert Ok(folio.Reproduced) = folio.replay(s, "known")
   io.println(
     "Bad data stopped its reader. Unrelated keys, receipts and journal replay remained available",
@@ -154,9 +150,10 @@ fn corrupt(name: process.Name(pog.Message)) -> Nil {
 
 fn deferred(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
-  let app = booking.app("interrupted")
+  // Holds outlast the check, so only the notice ever becomes due.
+  let app = booking.holding("interrupted", 60_000)
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "open", 0, app.room, #("r", 1))
+  let assert Ok(_) = folio.submit(s, "open", app.room, #("r", 1))
   sql(pool, "CREATE SEQUENCE interrupted.tries")
   sql(
     pool,
@@ -166,23 +163,23 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
     "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON interrupted.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION interrupted.fail()"
   sql(pool, trigger)
   let assert Error(error.Busy) =
-    folio.submit(s, "go", 2, app.booking, booking.Hold("r", "b"))
+    folio.submit(s, "go", app.booking, booking.Hold("r", "b"))
   let assert 5 = scalar(pool, "SELECT last_value FROM interrupted.tries")
   let assert Ok([]) =
     folio.inspect(s, data.all(data.within(app.reservations, "r")))
-  let assert Ok([]) = folio.ready(s, 100, 10)
+  let assert Ok([]) = folio.ready(s, 10)
   let assert Ok(None) = folio.audit(s, "go")
   sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
   let assert Ok(#(_, folio.Owed)) =
-    folio.submit(s, "go", 2, app.booking, booking.Hold("r", "b"))
-  let assert Ok([work]) = folio.ready(s, 2, 10)
+    folio.submit(s, "go", app.booking, booking.Hold("r", "b"))
+  let assert Ok([work]) = folio.ready(s, 10)
   sql(pool, trigger)
-  let assert Error(error.Busy) = folio.deliver(s, work, 3)
-  let assert Ok([same]) = folio.ready(s, 3, 10)
+  let assert Error(error.Busy) = folio.deliver(s, work)
+  let assert Ok([same]) = folio.ready(s, 10)
   let assert True = same == work
   let assert Ok([]) = folio.inspect(s, data.all(app.counts))
   sql(pool, "DROP TRIGGER abort ON interrupted.folio_journal")
-  let assert Ok(_) = folio.deliver(s, work, 4)
+  let assert Ok(_) = folio.deliver(s, work)
   io.println(
     "Ten failed commits rolled back rows, effects, receipts and delivery acknowledgements",
   )
@@ -196,7 +193,7 @@ fn collision(name: process.Name(pog.Message)) -> Nil {
     behind(pool, "collision.balances", fn() {
       let jobs =
         list.map(["a", "b"], fn(id) {
-          start(fn() { folio.submit(s, "same", 0, app.credit, #(id, 100)) })
+          start(fn() { folio.submit(s, "same", app.credit, #(id, 100)) })
         })
       blocked(pool, "balances", 2, 200)
       jobs
@@ -231,7 +228,7 @@ fn write_skew(name: process.Name(pog.Message)) -> Nil {
     behind(pool, "shift.roster", fn() {
       let jobs =
         list.map(["a", "b"], fn(id) {
-          start(fn() { folio.submit(s, id, 5, app.change, #(id, 0)) })
+          start(fn() { folio.submit(s, id, app.change, #(id, 0)) })
         })
       blocked(pool, "roster", 2, 200)
       jobs
@@ -249,24 +246,25 @@ fn write_skew(name: process.Name(pog.Message)) -> Nil {
 }
 
 fn poison(name: process.Name(pog.Message)) -> Nil {
-  let app = booking.app("poison")
+  // Holds outlast the check, so only the notices ever become due.
+  let app = booking.holding("poison", 60_000)
   let pool = pog.named_connection(name)
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "a", 0, app.room, #("room_a", 1))
-  let assert Ok(_) = folio.submit(s, "b", 0, app.room, #("room_b", 1))
+  let assert Ok(_) = folio.submit(s, "a", app.room, #("room_a", 1))
+  let assert Ok(_) = folio.submit(s, "b", app.room, #("room_b", 1))
   let assert Ok(_) =
-    folio.submit(s, "first", 1, app.booking, booking.Hold("room_a", "sick"))
+    folio.submit(s, "first", app.booking, booking.Hold("room_a", "sick"))
   let assert Ok(_) =
-    folio.submit(s, "next", 2, app.booking, booking.Hold("room_b", "healthy"))
+    folio.submit(s, "next", app.booking, booking.Hold("room_b", "healthy"))
   sql(pool, "INSERT INTO poison.notices VALUES ('','sick','bad')")
-  let assert Ok(page) = folio.pump(s, 3, 1, None)
+  let assert Ok(page) = folio.pump(s, 1, None)
   let assert [folio.Deferred(_, error.Corrupt("notices"))] = page.results
-  let assert Ok(page) = folio.pump(s, 3, 1, page.cursor)
+  let assert Ok(page) = folio.pump(s, 1, page.cursor)
   let assert [folio.Handled(ticket, _)] = page.results
   let assert Ok(folio.Reproduced) = folio.replay_delivery(s, ticket)
-  let assert Ok([_]) = folio.ready(s, 3, 2)
+  let assert Ok([_]) = folio.ready(s, 2)
   sql(pool, "UPDATE poison.notices SET value='0' WHERE item='sick'")
-  let assert Ok(page) = folio.pump(s, 4, 2, None)
+  let assert Ok(page) = folio.pump(s, 2, None)
   let assert [folio.Handled(_, _)] = page.results
   let assert Ok([#("healthy", 1), #("sick", 1)]) =
     folio.inspect(s, data.all(app.counts))
@@ -283,18 +281,18 @@ fn killed(name: process.Name(pog.Message)) -> Nil {
     behind(pool, "killed.balances", fn() {
       let pid =
         process.spawn_unlinked(fn() {
-          folio.submit(s, "original", 1, app.credit, #("a", 5))
+          folio.submit(s, "original", app.credit, #("a", 5))
         })
       blocked(pool, "balances", 1, 200)
       let waiting =
-        start(fn() { folio.submit(s, "second", 2, app.credit, #("a", 10)) })
+        start(fn() { folio.submit(s, "second", app.credit, #("a", 10)) })
       process.send_abnormal_exit(pid, "interrupted during write")
       waiting
     })
   let assert Ok(#(_, folio.Accepted(10))) = wait(reply)
   let assert Ok(None) = folio.audit(s, "original")
   let assert Ok(#(_, folio.Accepted(15))) =
-    folio.submit(s, "original", 3, app.credit, #("a", 5))
+    folio.submit(s, "original", app.credit, #("a", 5))
   io.println(
     "A killed holder released its key and its interrupted request could run again",
   )
@@ -317,7 +315,7 @@ pub fn disconnect(name: process.Name(pog.Message)) -> Nil {
   let result =
     behind(pool, "network.balances", fn() {
       let job =
-        start(fn() { folio.submit(s, "network", 0, app.credit, #("a", 10)) })
+        start(fn() { folio.submit(s, "network", app.credit, #("a", 10)) })
       blocked(pool, "balances", 1, 200)
       let pid =
         scalar(
@@ -334,7 +332,7 @@ pub fn disconnect(name: process.Name(pog.Message)) -> Nil {
     _ -> False
   }
   let assert Ok(#(_, folio.Accepted(10))) =
-    folio.submit(s, "network", 1, app.credit, #("a", 10))
+    folio.submit(s, "network", app.credit, #("a", 10))
   let assert Ok([#("a", 10)]) = folio.inspect(s, data.all(app.balances))
   list.each(list.repeat(Nil, 40), fn(_) {
     let assert Ok([#("a", 10)]) = folio.inspect(s, data.all(app.balances))
@@ -374,12 +372,12 @@ pub fn cut_commit(
     "CREATE CONSTRAINT TRIGGER pause AFTER INSERT ON cut_commit.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cut_commit.pause()",
   )
   let job =
-    start(fn() { folio.submit(store, "original", 1, app.credit, #("x", 3)) })
+    start(fn() { folio.submit(store, "original", app.credit, #("x", 3)) })
   committing(admin, 200)
   let assert Error(error.Uncertain) = wait(job)
   sql(admin, "DROP TRIGGER pause ON cut_commit.folio_journal")
   let assert Ok(#(_, folio.Accepted(3))) =
-    folio.submit(store, "original", 1, app.credit, #("x", 3))
+    folio.submit(store, "original", app.credit, #("x", 3))
   let assert Ok([#("x", 3)]) = folio.inspect(store, data.all(app.balances))
   io.println(
     "Disconnect during COMMIT returned Uncertain. The same ID settled once",
@@ -390,17 +388,15 @@ fn lock_order(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   let app = bank.bank("ordered")
   let assert Ok(s) = folio.postgres(app.program, name)
-  let assert Ok(_) = folio.submit(s, "a", 0, app.credit, #("a", 10))
-  let assert Ok(_) = folio.submit(s, "b", 0, app.credit, #("b", 10))
+  let assert Ok(_) = folio.submit(s, "a", app.credit, #("a", 10))
+  let assert Ok(_) = folio.submit(s, "b", app.credit, #("b", 10))
   // The command proposes b then a. Hold a and prove it waits there
   // before taking b, without assuming a particular execution time.
   let assert Ok(job) =
     pog.transaction(pool, fn(conn) {
       sql(conn, "SELECT item FROM ordered.balances WHERE item='a' FOR UPDATE")
       let job =
-        start(fn() {
-          folio.submit(s, "reverse", 1, app.move, #("b", #("a", 5)))
-        })
+        start(fn() { folio.submit(s, "reverse", app.move, #("b", #("a", 5))) })
       blocked(pool, "balances", 1, 200)
       sql(
         conn,
@@ -423,7 +419,7 @@ fn mapped_race(name: process.Name(pog.Message)) -> Nil {
   let a = billing.app("mapped_race")
   let assert Ok(db) = folio.postgres(a.program, name)
   let assert Ok(_) =
-    folio.submit(db, "issued", 1, a.issue, #("c", #("i", #("old", 120))))
+    folio.submit(db, "issued", a.issue, #("c", #("i", #("old", 120))))
   sql(
     pool,
     "CREATE FUNCTION mapped_race.no_amount_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rewrote an unrelated column'; END $$",
@@ -438,10 +434,10 @@ fn mapped_race(name: process.Name(pog.Message)) -> Nil {
         conn,
         "SELECT invoice_id FROM mapped_race.invoices WHERE customer_id='c' AND invoice_id='i' FOR UPDATE",
       )
-      let pay = start(fn() { folio.submit(db, "pay", 2, a.pay, #("c", "i")) })
+      let pay = start(fn() { folio.submit(db, "pay", a.pay, #("c", "i")) })
       let edit =
         start(fn() {
-          folio.submit(db, "rename", 2, a.rename, #("c", #("i", "new")))
+          folio.submit(db, "rename", a.rename, #("c", #("i", "new")))
         })
       waiting_updates(pool, 200)
       Ok(#(pay, edit))

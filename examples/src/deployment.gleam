@@ -10,6 +10,7 @@ import gleam/option
 import gleam/otp/actor
 import pog
 import reminders
+import timing
 
 fn sql(pool: pog.Connection, statement: String) {
   let assert Ok(_) = pog.execute(pog.query(statement), pool)
@@ -40,14 +41,15 @@ pub fn main() {
     |> pog.pool_size(6)
     |> pog.start
   let assert Ok(s) = runtime.open(definition, name)
-  let assert Ok(_) = runtime.submit(s, "id", 0, start, "one")
-  let assert Ok([w]) = runtime.ready(s, 10, 10)
-  let assert Ok(_) = runtime.deliver(s, w, 10)
+  let assert Ok(_) = runtime.submit(s, "id", start, "one")
+  // The reminder is armed ten milliseconds after the turn.
+  let assert [w] = timing.ready(s, 1, 10)
+  let assert Ok(_) = runtime.deliver(s, w)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
   let assert Ok(folio.Reproduced) = folio.replay(s, "id")
   // This process keeps a live store and a prefetched ticket across a migration.
-  let assert Ok(_) = runtime.submit(s, "pending", 20, start, "two")
-  let assert Ok([ticket]) = runtime.ready(s, 30, 10)
+  let assert Ok(_) = runtime.submit(s, "pending", start, "two")
+  let assert [ticket] = timing.ready(s, 1, 10)
   let #(next, begin, read_next, reset) = reminders.expanded("pilot")
   let assert Error(error.SchemaChanged) = runtime.open(next, name)
   let assert Ok(Nil) = runtime.migrate(next, admin)
@@ -58,18 +60,20 @@ pub fn main() {
   let assert Ok(fresh) = runtime.open(next, name)
   // Reset queues work for recount, which only the new definition declares.
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(fresh, "reset", 31, reset, "one")
+    runtime.submit(fresh, "reset", reset, "one")
   // Older handles keep serving their own contracts and never fetch it.
-  let assert Ok(_) = runtime.deliver(s, ticket, 31)
+  let assert Ok(_) = runtime.deliver(s, ticket)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("two"))
+  let assert Ok([]) = runtime.ready(s, 10)
+  let assert Ok([]) = runtime.ready(older, 10)
+  let assert Ok([recount]) = runtime.ready(fresh, 10)
+  // Older handles keep accepting their own commands; the reminder this
+  // arms waits beside the recount they cannot deliver.
   let assert Ok(#(_, folio.Accepted(_))) =
-    runtime.submit(s, "after", 32, start, "three")
-  let assert Ok([]) = runtime.ready(s, 40, 10)
-  let assert Ok([]) = runtime.ready(older, 40, 10)
+    runtime.submit(s, "after", start, "three")
   let assert Ok(runtime.Backlog(pending: 2, due: _, paused: 0, oldest_due: _)) =
     runtime.backlog(older)
-  let assert Ok([recount]) = runtime.ready(fresh, 40, 10)
-  let assert Ok(_) = runtime.deliver(fresh, recount, 40)
+  let assert Ok(_) = runtime.deliver(fresh, recount)
   let assert Ok(option.Some(1)) = runtime.inspect(fresh, read_next("two"))
   io.println(
     "Older handles kept their own contracts and left new workflows' work after an additive migration",
@@ -80,14 +84,14 @@ pub fn main() {
     "INSERT INTO pilot.folio_versions(resource,shape) VALUES ('engine:future','1')",
   )
   let assert Error(error.SchemaChanged) =
-    runtime.submit(s, "fenced", 50, start, "four")
-  let assert Error(error.SchemaChanged) = runtime.ready(fresh, 50, 10)
+    runtime.submit(s, "fenced", start, "four")
+  let assert Error(error.SchemaChanged) = runtime.ready(fresh, 10)
   let assert Error(error.SchemaChanged) = runtime.open(next, name)
   let assert Error(error.SchemaChanged) = runtime.migrate(next, admin)
   sql(pool, "DELETE FROM pilot.folio_versions WHERE resource='engine:future'")
   // The fenced submission left its message ID unused.
   let assert Ok(#(_, folio.Accepted(_))) =
-    runtime.submit(fresh, "fenced", 51, begin, "five")
+    runtime.submit(fresh, "fenced", begin, "five")
   io.println("A newer engine fenced open handles without consuming message IDs")
   sql(pool, "ALTER TABLE pilot.counts RENAME COLUMN value TO drift")
   let assert Error(error.SchemaChanged) = runtime.open(next, name)

@@ -65,10 +65,7 @@ pub fn main() -> Nil {
       s.repeat(workers, fn(w) {
         fn() {
           s.repeat(per_worker, fn(i) {
-            #(
-              id(w, i),
-              folio.submit(store, id(w, i), 1, app.credit, #(key(w), 1)),
-            )
+            #(id(w, i), folio.submit(store, id(w, i), app.credit, #(key(w), 1)))
           })
         }
       }),
@@ -122,7 +119,7 @@ pub fn main() -> Nil {
         fn() {
           let assert Ok(#(_, folio.Accepted(n))) =
             s.settle_for(
-              fn() { folio.submit(store, pair.0, 2, app.credit, #(key(w), 1)) },
+              fn() { folio.submit(store, pair.0, app.credit, #(key(w), 1)) },
               30_000,
             )
           case pair.1 {

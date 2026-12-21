@@ -112,7 +112,7 @@ fn forward(
     None -> Error("unknown award")
     Some(instruction) -> {
       use #(next, result) <- result.try(
-        folio.submit(receiver, "awards/" <> id, 1, b.credit, instruction)
+        folio.submit(receiver, "awards/" <> id, b.credit, instruction)
         |> result.replace_error("retry later"),
       )
       case result {
@@ -131,18 +131,18 @@ fn scenario(
   destination: folio.Store(n),
 ) -> Nil {
   let assert Ok(#(s, folio.Owed)) =
-    folio.submit(source, "grant", 0, a.grant, #("bonus", #("a", 75)))
+    folio.submit(source, "grant", a.grant, #("bonus", #("a", 75)))
   let assert Ok(#(d, 75)) = forward(s, destination, a, b, "bonus")
   // Lose the acknowledgement. Unrelated business advances the destination.
   let assert Ok(#(d, folio.Accepted(85))) =
-    folio.submit(d, "deposit", 2, b.credit, #("a", 10))
+    folio.submit(d, "deposit", b.credit, #("a", 10))
   let assert Ok(#(d, 75)) = forward(s, d, a, b, "bonus")
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "ack", 3, a.acknowledge, "bonus")
+    folio.submit(s, "ack", a.acknowledge, "bonus")
   let assert Ok([#("a", 85)]) = folio.inspect(d, data.all(b.balances))
   let assert Ok([#("bonus", Nil)]) = folio.inspect(s, data.all(a.settled))
   let assert Ok(#(_, folio.Owed)) =
-    folio.submit(s, "grant", 4, a.grant, #("bonus", #("a", 75)))
+    folio.submit(s, "grant", a.grant, #("bonus", #("a", 75)))
   Nil
 }
 

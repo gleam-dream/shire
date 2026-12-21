@@ -46,36 +46,30 @@ pub fn main() {
     |> context.build
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "a", 1, grant, "user")
-  let assert Ok([w]) = runtime.ready(db, 2, 5)
-  let assert Error(error.Unbound("pay")) = runtime.deliver(db, w, 2)
+  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "a", grant, "user")
+  let assert Ok([w]) = runtime.ready(db, 5)
+  let assert Error(error.Unbound("pay")) = runtime.deliver(db, w)
   let assert Error(_) = runtime.start(db, 10)
   let assert Ok(first) =
-    runtime.connect(db, credit, fn(id, cmd, t) {
-      use _ <- result.try(runtime.submit(dest, id, t, bank.credit, cmd))
+    runtime.connect(db, credit, fn(id, cmd, _) {
+      use _ <- result.try(runtime.submit(dest, id, bank.credit, cmd))
       Error(error.Uncertain)
     })
-  let assert Error(error.Uncertain) = runtime.deliver(first, w, 2)
+  let assert Error(error.Uncertain) = runtime.deliver(first, w)
   let assert Ok(#(_, folio.Accepted(11))) =
-    runtime.submit(dest, "other", 3, bank.credit, #("user", 1))
+    runtime.submit(dest, "other", bank.credit, #("user", 1))
   let assert Ok(reopened) = runtime.open(p, pool)
   let assert Ok(next) =
-    runtime.connect(reopened, credit, fn(id, cmd, t) {
-      use #(_, outcome) <- result.map(runtime.submit(
-        dest,
-        id,
-        t,
-        bank.credit,
-        cmd,
-      ))
+    runtime.connect(reopened, credit, fn(id, cmd, _) {
+      use #(_, outcome) <- result.map(runtime.submit(dest, id, bank.credit, cmd))
       let assert folio.Accepted(10) = outcome
       Nil
     })
-  let assert Ok([again]) = runtime.ready(next, 4, 1)
-  let assert Ok(_) = runtime.deliver(next, again, 4)
-  let assert Ok(_) = runtime.deliver(next, again, 5)
+  let assert Ok([again]) = runtime.ready(next, 1)
+  let assert Ok(_) = runtime.deliver(next, again)
+  let assert Ok(_) = runtime.deliver(next, again)
   let assert Ok(folio.Reproduced) = folio.replay_delivery(next, again)
-  let assert Ok([]) = runtime.ready(next, 5, 1)
+  let assert Ok([]) = runtime.ready(next, 1)
   let assert Ok([#("user", 11)]) =
     runtime.inspect(dest, data.all(bank.balances))
   io.println(

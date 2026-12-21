@@ -60,7 +60,7 @@ pub fn main() {
     let assert True = supervised()
     let id = "after-" <> string.inspect(round)
     let #(_, outcome) =
-      submit(fn() { runtime.submit(store, id, round, start, id) }, 50)
+      submit(fn() { runtime.submit(store, id, start, id) }, 50)
     let assert folio.Accepted(_) = outcome
   })
   io.println(

@@ -45,6 +45,18 @@ fn drained(store: runtime.Store(folio.Postgres), attempts: Int) -> Nil {
   }
 }
 
+fn all_due(store: runtime.Store(folio.Postgres), count: Int, attempts: Int) {
+  let assert Ok(runtime.Backlog(due: ready, ..)) = runtime.backlog(store)
+  case ready >= count, attempts {
+    True, _ -> Nil
+    _, 0 -> panic as "seeded items did not become due"
+    _, _ -> {
+      process.sleep(5)
+      all_due(store, count, attempts - 1)
+    }
+  }
+}
+
 pub fn main() {
   let admin = check.connect()
   let pool = pog.named_connection(admin)
@@ -95,12 +107,14 @@ pub fn main() {
     |> context.build
   let assert Ok(Nil) = runtime.migrate(definition, admin)
   let assert Ok(store) = runtime.open(definition, admin)
-  let assert Ok(now) = runtime.now(store)
   list.each(upto(instances), fn(n) {
     let k = "k" <> int.to_string(n)
     let assert Ok(#(_, folio.Accepted(Nil))) =
-      runtime.submit(store, "seed-" <> k, now - 1000, seed, k)
+      runtime.submit(store, "seed-" <> k, seed, k)
   })
+  // Every item is due within 40 ms of its seed turn. Start the worker once
+  // all are due, so its pages hold many lanes at once.
+  all_due(store, instances * items, 400)
   let assert Ok(runner) = runtime.start(store, 5)
   drained(store, 400)
   let assert Ok(Nil) = runtime.stop(runner)

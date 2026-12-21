@@ -10,6 +10,7 @@ import folio/mapping
 import gleam/erlang/process
 import gleam/string
 import pog
+import timing
 
 pub fn check(pool: process.Name(pog.Message)) -> Nil {
   family(pool)
@@ -68,31 +69,41 @@ pub fn check(pool: process.Name(pog.Message)) -> Nil {
       [producer, receiver],
     )
   let assert Ok(db) = folio.postgres(p, pool)
-  run(db, request, create, users, tags, handles)
-  run(folio.memory(p), request, create, users, tags, handles)
+  run(db, timing.database(), request, create, users, tags, handles)
+  run(folio.memory(p), timing.memory(), request, create, users, tags, handles)
 }
 
-fn run(start: folio.Store(m), request, create, users, tags, handles) -> Nil {
+fn run(
+  start: folio.Store(m),
+  clock: timing.Clock(m),
+  request,
+  create,
+  users,
+  tags,
+  handles,
+) -> Nil {
   let assert Error(error.Invalid("tags")) =
-    folio.submit(start, "bad", 0, create, "oversize")
+    folio.submit(start, "bad", create, "oversize")
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(start, "queue", 0, request, "missing")
-  let assert Ok([ticket]) = folio.ready(s, 0, 1)
-  let assert Ok(#(s, refused)) = folio.deliver(s, ticket, 0)
+    folio.submit(start, "queue", request, "missing")
+  let assert Ok([ticket]) = folio.ready(s, 1)
+  let assert Ok(#(s, refused)) = folio.deliver(s, ticket)
   let assert folio.Delivered(_, folio.ReferenceViolation("handles")) = refused
-  let assert Ok(#(s, again)) = folio.deliver(s, ticket, 1)
+  let s = clock.set(s, 1)
+  let assert Ok(#(s, again)) = folio.deliver(s, ticket)
   let assert True = again == refused
   let assert Ok(folio.ConstraintDecision("handles")) =
     folio.replay_delivery(s, ticket)
   let assert Ok([]) = folio.inspect(s, data.all(users))
   let assert Ok([]) = folio.inspect(s, data.all(handles))
   let assert Ok([]) = folio.inspect(s, data.all(tags))
-  let assert Ok([]) = folio.ready(s, 10, 10)
+  let assert Ok([]) = folio.ready(clock.set(s, 10), 10)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "linked", 1, create, "user")
+    folio.submit(s, "linked", create, "user")
   let assert Ok([#("user", "user")]) = folio.inspect(s, data.all(handles))
   let assert Ok([#("user", "user")]) = folio.inspect(s, data.all(tags))
-  let assert Ok([_]) = folio.ready(s, 2, 10)
+  // The follow-up is armed one tick after the turn.
+  let assert [_] = clock.ready(clock.set(s, 2), 1, 10)
   Nil
 }
 
@@ -161,14 +172,13 @@ fn family(pool: process.Name(pog.Message)) -> Nil {
 
 fn check_family(start: folio.Store(m), ep, parents, child) -> Nil {
   let assert Ok(#(s, folio.ReferenceViolation("children"))) =
-    folio.submit(start, "a", 0, ep, "orphan")
-  let assert Ok(#(s, folio.Accepted(Nil))) = folio.submit(s, "b", 1, ep, "both")
+    folio.submit(start, "a", ep, "orphan")
+  let assert Ok(#(s, folio.Accepted(Nil))) = folio.submit(s, "b", ep, "both")
   let assert Ok(#(s, folio.ReferenceViolation("children"))) =
-    folio.submit(s, "c", 2, ep, "delete")
+    folio.submit(s, "c", ep, "delete")
   let assert Ok([#("p", "parent")]) = folio.inspect(s, data.all(parents))
   let assert Ok([#("c", True)]) = folio.inspect(s, data.all(child))
-  let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "d", 3, ep, "clear")
+  let assert Ok(#(s, folio.Accepted(Nil))) = folio.submit(s, "d", ep, "clear")
   let assert Ok([]) = folio.inspect(s, data.all(parents))
   let assert Ok([]) = folio.inspect(s, data.all(child))
   let assert Ok(folio.Reproduced) = folio.replay(s, "d")

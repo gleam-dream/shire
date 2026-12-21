@@ -78,7 +78,14 @@ fn refusal() -> codec.Codec(Refusal) {
   )
 }
 
+/// Holds expire ten ticks after the turn that places or renews them.
 pub fn app(name: String) -> App {
+  holding(name, 10)
+}
+
+/// Holds expire `hold` ticks after the turn: milliseconds on PostgreSQL,
+/// where the database stamps each turn.
+pub fn holding(name: String, hold: Int) -> App {
   let ctx = folio.rooted(name, codec.text)
   let space = folio.space(ctx)
   let rooms = data.table(space, "rooms", codec.text, codec.integer)
@@ -160,8 +167,11 @@ pub fn app(name: String) -> App {
         fn(_, change, now) {
           case change {
             Vacate -> [folio.disarm("expires")]
-            New(c) -> [folio.send(notice, c.guest), expiry(booking, c, now)]
-            Renew(c) -> [expiry(booking, c, now)]
+            New(c) -> [
+              folio.send(notice, c.guest),
+              expiry(booking, c, now + hold),
+            ]
+            Renew(c) -> [expiry(booking, c, now + hold)]
           }
         },
       ),
@@ -184,9 +194,9 @@ pub fn app(name: String) -> App {
 fn expiry(
   ep: folio.Endpoint(Request, Nil, Refusal),
   request: Request,
-  now: Int,
+  due: Int,
 ) -> folio.Effect {
-  folio.arm("expires", now + 10, ep, Release(request.room, request.guest))
+  folio.arm("expires", due, ep, Release(request.room, request.guest))
 }
 
 fn decide(

@@ -102,15 +102,19 @@ pub fn main() -> Nil {
   let #(definition, start, read) = app("reminders")
   let s = runtime.memory(definition)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "first", 0, start, "one")
+    runtime.submit(s, "first", start, "one")
+  let assert Ok(s) = runtime.at(s, 1)
   let assert Ok(#(s, folio.Refused("already scheduled"))) =
-    runtime.submit(s, "second", 1, start, "one")
-  let assert Ok([]) = runtime.ready(s, 9, 10)
-  let assert Ok([w]) = runtime.ready(s, 10, 10)
+    runtime.submit(s, "second", start, "one")
+  let assert Ok(s) = runtime.at(s, 9)
+  let assert Ok([]) = runtime.ready(s, 10)
+  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok([w]) = runtime.ready(s, 10)
   let assert Ok(#(s, folio.Delivered("reminder", folio.Accepted("1")))) =
-    runtime.deliver(s, w, 10)
+    runtime.deliver(s, w)
+  let assert Ok(s) = runtime.at(s, 11)
   let assert Ok(#(s, folio.Delivered("reminder", folio.Accepted("1")))) =
-    runtime.deliver(s, w, 11)
+    runtime.deliver(s, w)
   let assert Ok(option.Some(1)) = runtime.inspect(s, read("one"))
   Nil
 }

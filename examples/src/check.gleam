@@ -11,6 +11,7 @@ import links
 import payout
 import pog
 import stress
+import timing
 
 @external(erlang, "check_ffi", "socket")
 pub fn socket() -> String
@@ -45,9 +46,12 @@ pub fn main() -> Nil {
   let assert Ok(db) = folio.postgres(b.program, pool)
   let db = billing.scenario(db, b)
   let reference = billing.scenario(folio.memory(b.program), b)
-  let assert True = folio.audit(db, "first") == folio.audit(reference, "first")
   let assert True =
-    folio.audit(db, "payment") == folio.audit(reference, "payment")
+    timing.untimed(folio.audit(db, "first"))
+    == timing.untimed(folio.audit(reference, "first"))
+  let assert True =
+    timing.untimed(folio.audit(db, "payment"))
+    == timing.untimed(folio.audit(reference, "payment"))
   let again = billing.app("billing")
   let assert Ok(db) = folio.postgres(again.program, pool)
   let assert Ok(folio.Reproduced) = folio.replay(db, "payment")
@@ -62,18 +66,23 @@ pub fn main() -> Nil {
   )
   let app = booking.app("conference")
   let assert Ok(pg) = folio.postgres(app.program, pool)
-  let actual = folio_examples.scenario(pg, app)
-  let reference = folio_examples.scenario(folio.memory(app.program), app)
+  let actual = folio_examples.scenario(pg, app, timing.database())
+  let reference =
+    folio_examples.scenario(folio.memory(app.program), app, timing.memory())
+  // PostgreSQL stamps its own time; the audits match relative to it.
   let assert True =
-    folio.audit(actual, "first") == folio.audit(reference, "first")
+    timing.untimed(folio.audit(actual, "first"))
+    == timing.untimed(folio.audit(reference, "first"))
   let assert True =
-    folio.audit(actual, "other") == folio.audit(reference, "other")
+    timing.untimed(folio.audit(actual, "other"))
+    == timing.untimed(folio.audit(reference, "other"))
   let accounts = bank.bank("accounts")
   let assert Ok(pg) = folio.postgres(accounts.program, pool)
   let actual = bank.scenario(pg, accounts)
   let reference = bank.scenario(folio.memory(accounts.program), accounts)
   let assert True =
-    folio.audit(actual, "debit") == folio.audit(reference, "debit")
+    timing.untimed(folio.audit(actual, "debit"))
+    == timing.untimed(folio.audit(reference, "debit"))
   io.println(
     "Booking and transfer passed on PostgreSQL and matched memory audit traces",
   )

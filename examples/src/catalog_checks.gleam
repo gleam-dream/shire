@@ -13,6 +13,7 @@ import gleam/list
 import gleam/string
 import pog
 import reminders
+import timing
 
 fn sql(pool: pog.Connection, schema: String, statement: String) -> Nil {
   let statement = string.replace(statement, "$s", schema)
@@ -87,9 +88,9 @@ fn accepted(admin) -> Nil {
   )
   let assert Ok(Nil) = runtime.migrate(definition, admin)
   let assert Ok(s) = runtime.open(definition, admin)
-  let assert Ok(_) = runtime.submit(s, "id", 0, start, "one")
-  let assert Ok([w]) = runtime.ready(s, 10, 10)
-  let assert Ok(_) = runtime.deliver(s, w, 10)
+  let assert Ok(_) = runtime.submit(s, "id", start, "one")
+  let assert [w] = timing.ready(s, 1, 10)
+  let assert Ok(_) = runtime.deliver(s, w)
   let assert Ok(_) = runtime.inspect(s, read("one"))
   let program = linked("catalog_links_ok")
   let assert Ok(_) = folio.postgres(program, admin)

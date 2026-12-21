@@ -140,22 +140,22 @@ fn decide(
 pub fn scenario(start: folio.Store(m), app: Bank) -> folio.Store(m) {
   let alias = #("merchant", "a")
   let assert Ok(#(s, folio.ReferenceViolation("aliases"))) =
-    folio.submit(start, "early", 0, app.assign, alias)
+    folio.submit(start, "early", app.assign, alias)
   let assert Ok([]) = folio.inspect(s, data.all(app.aliases))
   let assert Ok(#(s, folio.Accepted(100))) =
-    folio.submit(s, "credit", 1, app.credit, #("a", 100))
+    folio.submit(s, "credit", app.credit, #("a", 100))
   let assert Ok(#(s, folio.ReferenceViolation("aliases"))) =
-    folio.submit(s, "early", 2, app.assign, alias)
+    folio.submit(s, "early", app.assign, alias)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "new", 3, app.assign, alias)
+    folio.submit(s, "new", app.assign, alias)
   let assert Ok(#(s, folio.Refused("taken"))) =
-    folio.submit(s, "other", 4, app.assign, #("merchant", "b"))
+    folio.submit(s, "other", app.assign, #("merchant", "b"))
   let assert Ok(#(s, folio.Accepted(20))) =
-    folio.submit(s, "debit", 5, app.move, #("a", #("b", 80)))
+    folio.submit(s, "debit", app.move, #("a", #("b", 80)))
   let assert Ok(#(s, folio.Refused("insufficient funds"))) =
-    folio.submit(s, "again", 6, app.move, #("a", #("b", 80)))
+    folio.submit(s, "again", app.move, #("a", #("b", 80)))
   let assert Ok(#(s, folio.Refused("same account"))) =
-    folio.submit(s, "self", 7, app.move, #("b", #("b", 1)))
+    folio.submit(s, "self", app.move, #("b", #("b", 1)))
   let assert Ok([#("a", 20), #("b", 80)]) =
     folio.inspect(s, data.all(app.balances))
   let assert Ok(folio.ConstraintDecision("aliases")) = folio.replay(s, "early")

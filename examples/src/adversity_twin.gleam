@@ -82,7 +82,7 @@ fn contend(pool, role: String) -> Nil {
         #(
           r.0,
           describe(s.settle(
-            fn() { folio.submit(store, r.0, 1, app.credit, r.1) },
+            fn() { folio.submit(store, r.0, app.credit, r.1) },
             60,
           )),
         )
@@ -94,8 +94,8 @@ fn contend(pool, role: String) -> Nil {
       let id = "dest-" <> int.to_string(i)
       let send = fn() {
         case role {
-          "a" -> folio.submit(store, id, 1, app.credit, #("dest", 1))
-          _ -> folio.submit(store, id, 1, app.move, #("dest", #("sink", 1)))
+          "a" -> folio.submit(store, id, app.credit, #("dest", 1))
+          _ -> folio.submit(store, id, app.move, #("dest", #("sink", 1)))
         }
       }
       fn() { #(id, describe(s.settle(send, 60))) }
@@ -109,7 +109,7 @@ fn contend(pool, role: String) -> Nil {
           "seat-" <> guest,
           describe(s.settle(
             fn() {
-              folio.submit(seated, "seat-" <> guest, 1, seats.seat, #(
+              folio.submit(seated, "seat-" <> guest, seats.seat, #(
                 "shared",
                 guest,
               ))
@@ -259,13 +259,13 @@ fn verify(pool) -> Nil {
   list.each(list.zip(numbered, split), fn(pair) {
     let #(n, #(role, _)) = pair
     let assert Ok(#(_, folio.Accepted(_))) =
-      folio.submit(store, "split-" <> n, 9, app.credit, #("k" <> role, 1))
+      folio.submit(store, "split-" <> n, app.credit, #("k" <> role, 1))
     let other = case role {
       "a" -> "kb"
       _ -> "ka"
     }
     let assert Error(error.ReusedId) =
-      folio.submit(store, "split-" <> n, 9, app.credit, #(other, 1))
+      folio.submit(store, "split-" <> n, app.credit, #(other, 1))
   })
   io.println(
     "Two VMs submitted "

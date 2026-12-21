@@ -112,7 +112,7 @@ fn work_of(id: String) -> String {
 
 fn ticket(store: folio.Store(m), id: String) -> folio.Ticket {
   let work = work_of(id)
-  let assert Ok(tickets) = folio.ready(store, 1_000_000, 1000)
+  let assert Ok(tickets) = folio.ready(store, 1000)
   case list.find(tickets, fn(t) { folio.work_id(t) == work }) {
     Ok(t) -> t
     Error(_) -> panic as { "no pending ticket for " <> id }
@@ -125,12 +125,9 @@ fn fired(store, app: Lease, key: String) -> List(#(Int, Int)) {
   rows
 }
 
-fn lease(store, app: Lease, id: String, key: String, version: Int, now: Int) {
+fn lease(store, app: Lease, id: String, key: String, version: Int) {
   let assert Ok(#(_, folio.Accepted(history))) =
-    s.settle(
-      fn() { folio.submit(store, id, now, app.lease, #(key, version)) },
-      40,
-    )
+    s.settle(fn() { folio.submit(store, id, app.lease, #(key, version)) }, 40)
   history
 }
 
@@ -149,40 +146,40 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   let app = app("adv_slots")
   let assert Ok(store) = folio.postgres(app.program, pool)
   let k = "det"
-  let _ = lease(store, app, "v1", k, 1, 10)
+  // The slot is armed for the turn's own time, so it is due at once: an
+  // early delivery is covered by `clock_check` and the memory tests.
+  let _ = lease(store, app, "v1", k, 1)
   let t1 = ticket(store, "v1")
-  // Delivered before due: refused without effect.
-  let assert Error(error.TooEarly) = folio.deliver(store, t1, 9)
   // Replaced before delivery: the fetched ticket is now stale.
-  let _ = lease(store, app, "v2", k, 2, 11)
-  let assert Error(error.Obsolete) = folio.deliver(store, t1, 20)
+  let _ = lease(store, app, "v2", k, 2)
+  let assert Error(error.Obsolete) = folio.deliver(store, t1)
   s.check(pending(admin, "adv_slots", ["v1", "v2"]) == 1, "one item per slot")
   let t2 = ticket(store, "v2")
-  let assert Ok(_) = folio.deliver(store, t2, 20)
-  let assert Ok(_) = folio.deliver(store, t2, 21)
+  let assert Ok(_) = folio.deliver(store, t2)
+  let assert Ok(_) = folio.deliver(store, t2)
   // Delivering the replacement does not revive the stale ticket.
-  let assert Error(error.Obsolete) = folio.deliver(store, t1, 22)
+  let assert Error(error.Obsolete) = folio.deliver(store, t1)
   s.check(fired(store, app, k) == [#(2, 1)], "only v2 fired, once")
   // Cancelled before delivery.
-  let _ = lease(store, app, "v3", k, 3, 30)
+  let _ = lease(store, app, "v3", k, 3)
   let t3 = ticket(store, "v3")
-  let _ = lease(store, app, "cancel3", k, 0, 31)
-  let assert Error(error.Obsolete) = folio.deliver(store, t3, 40)
+  let _ = lease(store, app, "cancel3", k, 0)
+  let assert Error(error.Obsolete) = folio.deliver(store, t3)
   s.check(pending(admin, "adv_slots", ["v3"]) == 0, "cancelled slot is gone")
   // Out of order: a later arm, a late duplicate cancel with a new ID that
   // finds nothing to cancel, and the old ticket arriving last.
-  let _ = lease(store, app, "v4", k, 4, 50)
+  let _ = lease(store, app, "v4", k, 4)
   let t4 = ticket(store, "v4")
-  let assert Ok(_) = folio.deliver(store, t4, 50)
-  let assert "a1,a2,a3,c,a4,c" = lease(store, app, "cancel4", k, 0, 51)
-  let assert Error(error.Obsolete) = folio.deliver(store, t3, 52)
-  let assert Ok(_) = folio.deliver(store, t4, 53)
+  let assert Ok(_) = folio.deliver(store, t4)
+  let assert "a1,a2,a3,c,a4,c" = lease(store, app, "cancel4", k, 0)
+  let assert Error(error.Obsolete) = folio.deliver(store, t3)
+  let assert Ok(_) = folio.deliver(store, t4)
   s.check(fired(store, app, k) == [#(2, 1), #(4, 1)], "v2 and v4 fired once")
   // A ticket is tied to the store that fetched it.
   let assert Ok(reopened) = folio.postgres(app.program, pool)
-  let assert Error(error.Mismatch(_)) = folio.deliver(reopened, t4, 60)
+  let assert Error(error.Mismatch(_)) = folio.deliver(reopened, t4)
   let assert Ok(folio.Reproduced) = folio.replay_delivery(store, t4)
-  let assert Ok([]) = folio.ready(store, 1_000_000, 10)
+  let assert Ok([]) = folio.ready(store, 10)
   Nil
 }
 
@@ -207,7 +204,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
   let keys = s.repeat(rounds, fn(i) { "k" <> int.to_string(i) })
   // Arm version one everywhere and fetch every ticket before racing.
   list.each(keys, fn(k) {
-    let _ = lease(store, app, "a1-" <> k, k, 1, 1)
+    let _ = lease(store, app, "a1-" <> k, k, 1)
     Nil
   })
   let tickets = list.map(keys, fn(k) { #(k, ticket(store, "a1-" <> k)) })
@@ -216,7 +213,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       let #(k, t1) = pair
       fn() {
         let deliver = fn() {
-          s.settle(fn() { folio.deliver(store, t1, 5) }, 40)
+          s.settle(fn() { folio.deliver(store, t1) }, 40)
           |> result_nil
         }
         let replies =
@@ -225,8 +222,8 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
               fn() { Delivery(deliver()) },
               fn() { Delivery(deliver()) },
               fn() { Delivery(deliver()) },
-              fn() { Replaced(lease(store, app, "a2-" <> k, k, 2, 2)) },
-              fn() { Cancelled(lease(store, app, "c-" <> k, k, 0, 3)) },
+              fn() { Replaced(lease(store, app, "a2-" <> k, k, 2)) },
+              fn() { Cancelled(lease(store, app, "c-" <> k, k, 0)) },
             ],
             30_000,
           )
@@ -304,7 +301,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
           )
       }
       // The stale ticket keeps its verdict.
-      let again = folio.deliver(store, t1, 6) |> result_nil
+      let again = folio.deliver(store, t1) |> result_nil
       case delivered {
         True -> s.check(again == Ok(Nil), "redelivery returned the receipt")
         False -> s.check(again == Error(error.Obsolete), "still obsolete")
@@ -317,14 +314,14 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       }
     })
   // Drain what remains: only replacements armed last, each fires once.
-  let assert Ok(left) = folio.ready(store, 1_000_000, 1000)
+  let assert Ok(left) = folio.ready(store, 1000)
   s.check(
     list.length(left) == rounds - counts.2,
     "one pending per slot replaced last",
   )
   list.each(left, fn(t) {
-    let assert Ok(_) = folio.deliver(store, t, 1_000_000)
-    let assert Ok(_) = folio.deliver(store, t, 1_000_001)
+    let assert Ok(_) = folio.deliver(store, t)
+    let assert Ok(_) = folio.deliver(store, t)
   })
   list.each(keys, fn(k) {
     s.check(
@@ -332,7 +329,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
       "no version fired twice",
     )
   })
-  let assert Ok([]) = folio.ready(store, 2_000_000, 10)
+  let assert Ok([]) = folio.ready(store, 10)
   counts
 }
 
@@ -350,7 +347,7 @@ pub fn main() -> Nil {
   let rounds = 32
   let #(delivered, superseded, cancelled) = race(pool, admin, rounds)
   io.println(
-    "Deadline slot: stale, early, cancelled and out-of-order tickets had no effect; "
+    "Deadline slot: stale, cancelled and out-of-order tickets had no effect; "
     <> int.to_string(rounds)
     <> " races of 3 deliveries vs replace vs cancel gave "
     <> int.to_string(delivered)

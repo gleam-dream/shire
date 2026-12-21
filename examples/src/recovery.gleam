@@ -10,6 +10,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/option
 import pog
+import timing
 
 @external(erlang, "check_ffi", "role")
 fn role() -> String
@@ -52,8 +53,8 @@ fn seed(pool: process.Name(pog.Message)) {
   let assert Ok(_) = runtime.migrate(p, pool)
   let assert Ok(db) = runtime.open(p, pool)
   let assert Ok(#(_, folio.Accepted(1))) =
-    runtime.submit(db, "first", 0, record, "x")
-  let assert Ok(_) = runtime.submit(db, "waiting", 1, schedule, "x")
+    runtime.submit(db, "first", record, "x")
+  let assert Ok(_) = runtime.submit(db, "waiting", schedule, "x")
   io.println("Seeded a version-one receipt and undelivered deadline")
 }
 
@@ -69,11 +70,12 @@ fn restore(pool: process.Name(pog.Message)) {
     })
   let assert Ok(db) = runtime.open(p, pool)
   let assert Ok(#(_, folio.Accepted(1))) =
-    runtime.submit(db, "first", 8, record, codec.Previous("x"))
-  let assert Ok([w]) = runtime.ready(db, 11, 10)
-  let assert Ok(_) = runtime.deliver(db, w, 11)
+    runtime.submit(db, "first", record, codec.Previous("x"))
+  // Seeded ten milliseconds after the seed turn: due by the restore.
+  let assert [w] = timing.ready(db, 1, 10)
+  let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(#(_, folio.Accepted(3))) =
-    runtime.submit(db, "new", 12, record, codec.Current(#("x", 2)))
+    runtime.submit(db, "new", record, codec.Current(#("x", 2)))
   let assert Ok(folio.Reproduced) = folio.replay_delivery(db, w)
   let assert Ok(folio.Reproduced) = folio.replay(db, "first")
   process.sleep(10)
@@ -82,10 +84,10 @@ fn restore(pool: process.Name(pog.Message)) {
   let assert Ok(0) = runtime.prune_traces(db, 1, 10)
   let assert Error(error.TraceExpired) = folio.replay(db, "first")
   let assert Ok(#(_, folio.Accepted(1))) =
-    runtime.submit(db, "first", 20, record, codec.Previous("x"))
-  let assert Ok(_) = runtime.deliver(db, w, 20)
+    runtime.submit(db, "first", record, codec.Previous("x"))
+  let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(option.Some(3)) = runtime.inspect(db, data.reader(values)("x"))
-  let assert Ok([]) = runtime.ready(db, 100, 10)
+  let assert Ok([]) = runtime.ready(db, 10)
   io.println(
     "Restored pending v1 deadline under v2, replayed it and retained deduplication after pruning",
   )

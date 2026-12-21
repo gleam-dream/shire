@@ -64,7 +64,7 @@ pub fn main() {
     let prefix = int.to_string(round) <> ":"
     measure("submit round=" <> int.to_string(round), 2000, fn(i) {
       let key = prefix <> int.to_string(i)
-      let assert Ok(_) = runtime.submit(store, key, 0, start, key)
+      let assert Ok(_) = runtime.submit(store, key, start, key)
       Nil
     })
     measure("inspect round=" <> int.to_string(round), 2000, fn(i) {

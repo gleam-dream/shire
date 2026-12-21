@@ -62,17 +62,20 @@ pub fn memory() -> Nil {
   let #(definition, start, count) = reminders("doc_readme")
   let s = runtime.memory(definition)
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "first", 0, start, "one")
+    runtime.submit(s, "first", start, "one")
   let assert Ok(#(s, folio.Refused("already scheduled"))) =
-    runtime.submit(s, "second", 1, start, "one")
+    runtime.submit(s, "second", start, "one")
   // The same ID and command returns the recorded outcome.
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    runtime.submit(s, "first", 2, start, "one")
-  let assert Ok([]) = runtime.ready(s, 9, 10)
-  let assert Ok([due]) = runtime.ready(s, 10, 10)
+    runtime.submit(s, "first", start, "one")
+  // A memory store's clock starts at 0 and only moves forward.
+  let assert Ok(s) = runtime.at(s, 9)
+  let assert Ok([]) = runtime.ready(s, 10)
+  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok([due]) = runtime.ready(s, 10)
   // A delivery returns what its turn recorded, as encoded text.
   let assert Ok(#(s, folio.Delivered("remind", folio.Accepted("1")))) =
-    runtime.deliver(s, due, 10)
+    runtime.deliver(s, due)
   let assert Ok(Some(1)) = runtime.inspect(s, count("one"))
   Nil
 }
@@ -84,10 +87,9 @@ pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   // Application start: checks the live schema, runs no DDL.
   let assert Ok(store) = runtime.open(definition, pool)
   let assert Ok(runner) = runtime.start(store, 50)
-  // Deliveries use database time, so submit with it too.
-  let assert Ok(now) = runtime.now(store)
+  // The database stamps each turn with its own clock.
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(store, "first", now, start, "one")
+    runtime.submit(store, "first", start, "one")
   let delivered =
     wait(fn() { runtime.inspect(store, count("one")) == Ok(Some(1)) }, 200)
   let assert Ok(Nil) = runtime.stop(runner)

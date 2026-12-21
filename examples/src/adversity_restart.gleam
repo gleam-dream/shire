@@ -33,9 +33,6 @@ fn write_marker(path: String) -> Nil
 @external(erlang, "adversity_ffi", "marker_exists")
 fn marker_exists(path: String) -> Bool
 
-@external(erlang, "os", "system_time")
-fn system_time(unit: Int) -> Int
-
 const ring = 8
 
 type Kind {
@@ -71,13 +68,13 @@ fn describe(outcome: folio.Outcome(a, r), show: fn(a) -> String) -> String {
 fn call(apps: Apps, kind: Kind, id: String) -> Result(String, Fault) {
   case kind {
     Credit(key) ->
-      folio.submit(apps.money, id, 1, apps.bank.credit, #(key, 1))
+      folio.submit(apps.money, id, apps.bank.credit, #(key, 1))
       |> result_map(fn(o) { describe(o, int.to_string) })
     Transfer(from, to) ->
-      folio.submit(apps.money, id, 1, apps.bank.move, #(from, #(to, 1)))
+      folio.submit(apps.money, id, apps.bank.move, #(from, #(to, 1)))
       |> result_map(fn(o) { describe(o, int.to_string) })
     Timer(key) ->
-      runtime.submit(apps.timers, id, system_time(1000), apps.start, key)
+      runtime.submit(apps.timers, id, apps.start, key)
       |> result_map(fn(o) { describe(o, fn(_) { "" }) })
   }
 }
@@ -214,7 +211,7 @@ pub fn main() -> Nil {
   list.each(s.range(0, ring - 1), fn(r) {
     let key = "r" <> int.to_string(r)
     let assert Ok(_) =
-      folio.submit(money, "seed-" <> key, 0, ledger.credit, #(key, 1000))
+      folio.submit(money, "seed-" <> key, ledger.credit, #(key, 1000))
     Nil
   })
   let assert Ok(runner) = runtime.start(timers, 10)

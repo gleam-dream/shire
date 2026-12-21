@@ -33,12 +33,10 @@ fn produce(db, start, n: Int, limit: Int, stop, done: process.Subject(Int)) {
   case process.receive(stop, 0), n >= limit {
     Ok(Nil), _ | _, True -> process.send(done, n)
     _, False -> {
-      let assert Ok(t) = runtime.now(db)
       let assert Ok(_) =
         runtime.submit(
           db,
           "p" <> int.to_string(n),
-          t,
           start,
           "k" <> int.to_string(n),
         )
@@ -46,7 +44,6 @@ fn produce(db, start, n: Int, limit: Int, stop, done: process.Subject(Int)) {
         runtime.submit(
           db,
           "q" <> int.to_string(n),
-          t,
           start,
           "j" <> int.to_string(n),
         )
@@ -80,8 +77,7 @@ pub fn main() -> Nil {
       pog.query("INSERT INTO " <> name <> ".counts VALUES ('','bad','broken')"),
       admin,
     )
-  let assert Ok(t0) = runtime.now(db)
-  let assert Ok(_) = runtime.submit(db, "bad", t0 - 100, start, "bad")
+  let assert Ok(_) = runtime.submit(db, "bad", start, "bad")
   // Preload a backlog behind the poisoned item.
   let done = process.new_subject()
   let _ = produce(db, start, 0, 100, process.new_subject(), done)

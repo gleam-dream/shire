@@ -32,8 +32,8 @@ pub fn main() {
       pog.query("INSERT INTO automatic.counts VALUES ('','bad','broken')"),
       admin,
     )
-  let assert Ok(_) = runtime.submit(db, "a", 0, start, "bad")
-  let assert Ok(_) = runtime.submit(db, "b", 1, start, "ok")
+  let assert Ok(_) = runtime.submit(db, "a", start, "bad")
+  let assert Ok(_) = runtime.submit(db, "b", start, "ok")
   let assert Ok(run) = runtime.start(db, 20)
   let assert True = kill_poller(run.pid)
   until(fn() { runtime.inspect(db, read("ok")) == Ok(Some(1)) }, 300)
@@ -55,7 +55,7 @@ pub fn main() {
       admin,
     )
   let assert Ok(_) = runtime.resume(db, stuck.id)
-  let assert Ok(_) = runtime.submit(db, "c", 2, start, "restart")
+  let assert Ok(_) = runtime.submit(db, "c", start, "restart")
   let assert Ok(None) = runtime.inspect(db, read("restart"))
   let assert Ok(reopened) = runtime.open(definition, pool)
   let assert Ok(one) = runtime.start(reopened, 20)

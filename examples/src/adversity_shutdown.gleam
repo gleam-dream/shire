@@ -33,9 +33,6 @@ fn supervisor_worker(sup: process.Pid) -> process.Pid
 @external(erlang, "adversity_ffi", "kill")
 fn kill(pid: process.Pid) -> Nil
 
-@external(erlang, "os", "system_time")
-fn system_time(unit: Int) -> Int
-
 type Entered =
   #(String, process.Subject(Nil))
 
@@ -109,7 +106,7 @@ fn outlet_stop(pool, admin: pog.Connection) -> Nil {
   let assert Ok(db) = runtime.open(p, pool)
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", 0, grant, "user")
+  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(id, gate)) = process.receive(entered, 10_000)
   let stopped = stop_in_background(run)
@@ -130,7 +127,7 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
   let assert Ok(db) = runtime.open(p, pool)
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, pay, gated(entered))
-  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", 0, grant, "user")
+  let assert Ok(#(_, folio.Owed)) = runtime.submit(db, "g", grant, "user")
   let assert Ok(run) = runtime.start(db, 10)
   let assert Ok(#(first, _)) = process.receive(entered, 10_000)
   // The receiver may already have acted. Killing the worker loses only
@@ -177,8 +174,7 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
     process.send(release, Nil)
   })
   let assert Ok(unlock) = process.receive(lock, 5000)
-  let assert Ok(_) =
-    runtime.submit(db, "s", system_time(1000) - 100, start, "x")
+  let assert Ok(_) = runtime.submit(db, "s", start, "x")
   let assert Ok(run) = runtime.start(db, 5)
   let waiting = fn() {
     s.scalar(

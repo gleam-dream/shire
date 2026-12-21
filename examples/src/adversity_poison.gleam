@@ -110,13 +110,13 @@ pub fn main() -> Nil {
     "INSERT INTO adv_poison.folio_pending(id,due,machine,command) VALUES ('work:poison-garbage',0,'credit','garbage'),('work:poison-canon',0,'credit','aw.KzU')",
   )
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(db, "relay-sick", 0, app.relay, #("sick", 3))
+    runtime.submit(db, "relay-sick", app.relay, #("sick", 3))
   // An effect whose payload cannot be encoded aborts its whole turn.
   let assert Error(error.Invalid("credit")) =
-    runtime.submit(db, "negative", 0, app.relay, #("neg", -5))
+    runtime.submit(db, "negative", app.relay, #("neg", -5))
   let assert Ok(None) = folio.audit(db, "negative")
   let assert Error(error.Invalid("credit")) =
-    runtime.submit(db, "negative", 1, app.relay, #("neg", -5))
+    runtime.submit(db, "negative", app.relay, #("neg", -5))
   s.check(
     s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 3,
     "the failed effect queued nothing",
@@ -130,7 +130,7 @@ pub fn main() -> Nil {
           let key = "k" <> int.to_string(i % 20)
           s.settle(
             fn() {
-              runtime.submit(db, "relay-" <> int.to_string(i), 2, app.relay, #(
+              runtime.submit(db, "relay-" <> int.to_string(i), app.relay, #(
                 key,
                 1,
               ))
@@ -146,7 +146,7 @@ pub fn main() -> Nil {
   })
   // A direct command on the corrupt key fails; others do not.
   let assert Error(error.Corrupt("totals")) =
-    runtime.submit(db, "direct-sick", 3, app.credit, #("sick", 1))
+    runtime.submit(db, "direct-sick", app.credit, #("sick", 1))
   let assert Ok(None) = folio.audit(db, "direct-sick")
   let sick = child_id("input:relay-sick", 0)
   let poisoned =
@@ -218,14 +218,14 @@ pub fn main() -> Nil {
     "UPDATE adv_poison.folio_journal SET trace='{\"reads\":7}'::json WHERE id='input:relay-1'",
   )
   let assert Error(error.Corrupt(_)) =
-    runtime.submit(db, "relay-0", 9, app.relay, #("k0", 1))
+    runtime.submit(db, "relay-0", app.relay, #("k0", 1))
   let assert Error(error.Corrupt("journal")) = folio.replay(db, "relay-1")
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(db, "relay-1", 9, app.relay, #("k1", 1))
+    runtime.submit(db, "relay-1", app.relay, #("k1", 1))
   let assert Ok(#(_, folio.Accepted(Nil))) =
-    runtime.submit(db, "relay-2", 9, app.relay, #("k2", 1))
+    runtime.submit(db, "relay-2", app.relay, #("k2", 1))
   let assert Ok(folio.Reproduced) = folio.replay(db, "relay-2")
-  let assert Ok([]) = runtime.ready(db, 1_000_000_000_000_000, 10)
+  let assert Ok([]) = runtime.ready(db, 10)
   s.check(
     s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 2,
     "nothing new was queued by the poisoned receipts",

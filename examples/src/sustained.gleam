@@ -152,7 +152,7 @@ pub fn main() {
   let assert Ok(deadlines) = runtime.open(definition, pool)
   let assert Ok(runner) = runtime.start(deadlines, 20)
   let credit = fn(id: String, key: String) {
-    folio.submit(money, id, 0, app.credit, #(key, 1))
+    folio.submit(money, id, app.credit, #(key, 1))
   }
   let count = windows()
   collect()
@@ -202,8 +202,7 @@ pub fn main() {
               run_until(stop, fn(i) {
                 let id =
                   "r" <> tag <> int.to_string(w) <> ":" <> int.to_string(i)
-                let assert Ok(now) = runtime.now(deadlines)
-                runtime.submit(deadlines, id, now, start, id)
+                runtime.submit(deadlines, id, start, id)
               })
             }
           }),

@@ -228,34 +228,21 @@ fn reply(r: casedesk.Reply) -> String {
 
 fn submit(settings: Settings, request: String, rest: List(String)) {
   use #(desk, store) <- result.try(open(settings))
-  use now <- result.try(runtime.now(store) |> result.map_error(fault("clock")))
   let sent = case rest {
     ["open", id, sla] -> {
       use sla <- result.try(parse_ms(sla))
-      runtime.submit(
-        store,
-        request,
-        now,
-        desk.manage,
-        casedesk.OpenCase(id, sla),
-      )
+      runtime.submit(store, request, desk.manage, casedesk.OpenCase(id, sla))
       |> result.map(fn(r) { show(r.1, reply) })
       |> result.map_error(fault("submit"))
     }
     ["extend", id, extra] -> {
       use extra <- result.try(parse_ms(extra))
-      runtime.submit(
-        store,
-        request,
-        now,
-        desk.manage,
-        casedesk.Extend(id, extra),
-      )
+      runtime.submit(store, request, desk.manage, casedesk.Extend(id, extra))
       |> result.map(fn(r) { show(r.1, reply) })
       |> result.map_error(fault("submit"))
     }
     ["resolve", id] ->
-      runtime.submit(store, request, now, desk.manage, casedesk.Resolve(id))
+      runtime.submit(store, request, desk.manage, casedesk.Resolve(id))
       |> result.map(fn(r) { show(r.1, reply) })
       |> result.map_error(fault("submit"))
     _ -> Error(usage)
@@ -339,16 +326,17 @@ pub fn memory_smoke() -> Result(Nil, String) {
   let open = casedesk.OpenCase("c1", 100)
   use #(s, first) <- result.try(ok(
     "open",
-    runtime.submit(s, "r1", 0, d.manage, open),
+    runtime.submit(s, "r1", d.manage, open),
   ))
   use _ <- result.try(expect(
     "open",
     first,
     folio.Accepted(casedesk.Scheduled(100)),
   ))
+  use s <- result.try(ok("clock", runtime.at(s, 5)))
   use #(s, again) <- result.try(ok(
     "repeat",
-    runtime.submit(s, "r1", 5, d.manage, open),
+    runtime.submit(s, "r1", d.manage, open),
   ))
   use _ <- result.try(expect("idempotent repeat", again, first))
   use _ <- result.try(expect(
@@ -356,28 +344,26 @@ pub fn memory_smoke() -> Result(Nil, String) {
     result.is_error(runtime.submit(
       s,
       "r1",
-      5,
       d.manage,
       casedesk.OpenCase("c1", 7),
     )),
     True,
   ))
-  use #(s, dup) <- result.try(ok(
-    "dup",
-    runtime.submit(s, "r2", 1, d.manage, open),
-  ))
+  use #(s, dup) <- result.try(ok("dup", runtime.submit(s, "r2", d.manage, open)))
   use _ <- result.try(expect(
     "duplicate case",
     dup,
     folio.Refused(casedesk.AlreadyExists),
   ))
-  use early <- result.try(ok("ready", runtime.ready(s, 99, 10)))
+  use s <- result.try(ok("clock", runtime.at(s, 99)))
+  use early <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("nothing early", early, []))
-  use old <- result.try(ok("ready", runtime.ready(s, 100, 10)))
+  use s <- result.try(ok("clock", runtime.at(s, 100)))
+  use old <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("one deadline", list.length(old), 1))
   use #(s, ext) <- result.try(ok(
     "extend",
-    runtime.submit(s, "r3", 100, d.manage, casedesk.Extend("c1", 50)),
+    runtime.submit(s, "r3", d.manage, casedesk.Extend("c1", 50)),
   ))
   use _ <- result.try(expect(
     "extend",
@@ -387,7 +373,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   // A timer fetched before the extension must not escalate.
   use _ <- result.try(
     list.try_each(old, fn(t) {
-      expect("stale ticket", runtime.deliver(s, t, 100), Error(error.Obsolete))
+      expect("stale ticket", runtime.deliver(s, t), Error(error.Obsolete))
     }),
   )
   use c <- result.try(ok("read", runtime.inspect(s, d.case_of("c1"))))
@@ -396,19 +382,21 @@ pub fn memory_smoke() -> Result(Nil, String) {
     c,
     Some(casedesk.Case(casedesk.Open, 2, 150)),
   ))
+  use s <- result.try(ok("clock", runtime.at(s, 120)))
   use #(s, stale) <- result.try(ok(
     "stale",
-    runtime.submit(s, "r4", 120, d.deadline, casedesk.Deadline("c1", 1)),
+    runtime.submit(s, "r4", d.deadline, casedesk.Deadline("c1", 1)),
   ))
   use _ <- result.try(expect(
     "stale timer",
     stale,
     folio.Refused(casedesk.StaleTimer),
   ))
-  use now <- result.try(ok("ready", runtime.ready(s, 150, 10)))
+  use s <- result.try(ok("clock", runtime.at(s, 150)))
+  use due <- result.try(ok("ready", runtime.ready(s, 10)))
   use s <- result.try(
-    list.try_fold(now, s, fn(s, t) {
-      ok("deliver", runtime.deliver(s, t, 150) |> result.map(fn(r) { r.0 }))
+    list.try_fold(due, s, fn(s, t) {
+      ok("deliver", runtime.deliver(s, t) |> result.map(fn(r) { r.0 }))
     }),
   )
   use c <- result.try(ok("read", runtime.inspect(s, d.case_of("c1"))))
@@ -417,24 +405,32 @@ pub fn memory_smoke() -> Result(Nil, String) {
     c,
     Some(casedesk.Case(casedesk.Escalated, 3, 150)),
   ))
-  use #(s, _) <- result.try(ok(
+  // The clock only moves forward: c2 opens at 150, due at 250.
+  use #(s, opened) <- result.try(ok(
     "open c2",
-    runtime.submit(s, "r5", 0, d.manage, casedesk.OpenCase("c2", 100)),
+    runtime.submit(s, "r5", d.manage, casedesk.OpenCase("c2", 100)),
   ))
+  use _ <- result.try(expect(
+    "open c2",
+    opened,
+    folio.Accepted(casedesk.Scheduled(250)),
+  ))
+  use s <- result.try(ok("clock", runtime.at(s, 160)))
   use #(s, res) <- result.try(ok(
     "resolve",
-    runtime.submit(s, "r6", 10, d.manage, casedesk.Resolve("c2")),
+    runtime.submit(s, "r6", d.manage, casedesk.Resolve("c2")),
   ))
   use _ <- result.try(expect(
     "resolve",
     res,
     folio.Accepted(casedesk.ClosedCase),
   ))
-  use left <- result.try(ok("ready", runtime.ready(s, 10_000, 10)))
+  use s <- result.try(ok("clock", runtime.at(s, 10_000)))
+  use left <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("resolve disarms", left, []))
   use #(s, again) <- result.try(ok(
     "resolve again",
-    runtime.submit(s, "r7", 11, d.manage, casedesk.Resolve("c2")),
+    runtime.submit(s, "r7", d.manage, casedesk.Resolve("c2")),
   ))
   use _ <- result.try(expect(
     "resolve again",
@@ -443,7 +439,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   ))
   use #(s, late) <- result.try(ok(
     "extend escalated",
-    runtime.submit(s, "r8", 200, d.manage, casedesk.Extend("c1", 10)),
+    runtime.submit(s, "r8", d.manage, casedesk.Extend("c1", 10)),
   ))
   use _ <- result.try(expect(
     "extend escalated",
@@ -452,7 +448,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
   ))
   use #(_, bad) <- result.try(ok(
     "invalid",
-    runtime.submit(s, "r9", 0, d.manage, casedesk.OpenCase("c3", 0)),
+    runtime.submit(s, "r9", d.manage, casedesk.OpenCase("c3", 0)),
   ))
   use _ <- result.map(expect(
     "invalid sla",
@@ -499,7 +495,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   use _ <- result.try(migrate(settings))
   use _ <- result.try(migrate(settings))
   use #(d, store) <- result.try(open(settings))
-  use now <- result.try(ok("clock", runtime.now(store)))
+  use before <- result.try(ok("clock", runtime.now(store)))
   let run = unique()
   let a = run <> "-a"
   let b = run <> "-b"
@@ -507,40 +503,42 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   let req = fn(n) { run <> "-req-" <> n }
   use #(_, first) <- result.try(ok(
     "open a",
-    runtime.submit(store, req("1"), now, d.manage, casedesk.OpenCase(a, 300)),
+    runtime.submit(store, req("1"), d.manage, casedesk.OpenCase(a, 300)),
   ))
-  use _ <- result.try(expect(
-    "open a",
-    first,
-    folio.Accepted(casedesk.Scheduled(now + 300)),
-  ))
+  use after <- result.try(ok("clock", runtime.now(store)))
+  // The database stamps the turn: its deadline is 300 ms after a time
+  // between the clock readings around it.
+  use _ <- result.try(case first {
+    folio.Accepted(casedesk.Scheduled(due))
+      if due >= before + 300 && due <= after + 300
+    -> Ok(Nil)
+    _ -> Error("smoke: open a scheduled " <> string.inspect(first))
+  })
   use #(_, again) <- result.try(ok(
     "repeat a",
-    runtime.submit(
-      store,
-      req("1"),
-      now + 50,
-      d.manage,
-      casedesk.OpenCase(a, 300),
-    ),
+    runtime.submit(store, req("1"), d.manage, casedesk.OpenCase(a, 300)),
   ))
   use _ <- result.try(expect("idempotent repeat", again, first))
-  use #(_, _) <- result.try(ok(
+  use #(_, opened_b) <- result.try(ok(
     "open b",
-    runtime.submit(store, req("2"), now, d.manage, casedesk.OpenCase(b, 300)),
+    runtime.submit(store, req("2"), d.manage, casedesk.OpenCase(b, 300)),
   ))
   use #(_, ext) <- result.try(ok(
     "extend b",
-    runtime.submit(store, req("3"), now, d.manage, casedesk.Extend(b, 600_000)),
+    runtime.submit(store, req("3"), d.manage, casedesk.Extend(b, 600_000)),
   ))
+  use b_due <- result.try(case opened_b {
+    folio.Accepted(casedesk.Scheduled(due)) -> Ok(due + 600_000)
+    _ -> Error("smoke: open b answered " <> string.inspect(opened_b))
+  })
   use _ <- result.try(expect(
     "extend b",
     ext,
-    folio.Accepted(casedesk.Scheduled(now + 600_300)),
+    folio.Accepted(casedesk.Scheduled(b_due)),
   ))
   use #(_, stale) <- result.try(ok(
     "stale b",
-    runtime.submit(store, req("4"), now, d.deadline, casedesk.Deadline(b, 1)),
+    runtime.submit(store, req("4"), d.deadline, casedesk.Deadline(b, 1)),
   ))
   use _ <- result.try(expect(
     "stale timer",
@@ -549,11 +547,11 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   ))
   use #(_, _) <- result.try(ok(
     "open c",
-    runtime.submit(store, req("5"), now, d.manage, casedesk.OpenCase(c, 300)),
+    runtime.submit(store, req("5"), d.manage, casedesk.OpenCase(c, 300)),
   ))
   use #(_, res) <- result.try(ok(
     "resolve c",
-    runtime.submit(store, req("6"), now, d.manage, casedesk.Resolve(c)),
+    runtime.submit(store, req("6"), d.manage, casedesk.Resolve(c)),
   ))
   use _ <- result.try(expect(
     "resolve c",
@@ -569,7 +567,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
   use _ <- result.try(expect(
     "b untouched",
     bc,
-    Some(casedesk.Case(casedesk.Open, 2, now + 600_300)),
+    Some(casedesk.Case(casedesk.Open, 2, b_due)),
   ))
   use cc <- result.try(ok("read c", runtime.inspect(store, d.case_of(c))))
   use _ <- result.try(expect(

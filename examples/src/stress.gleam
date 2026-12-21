@@ -97,7 +97,7 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
       }
       repeat(n, fn(i) {
         let id = int.to_string(worker) <> "-" <> int.to_string(i)
-        timed(fn() { folio.submit(s, id, 0, app.credit, #(key, 1)) })
+        timed(fn() { folio.submit(s, id, app.credit, #(key, 1)) })
       })
     })
   let elapsed = micros() - before
@@ -123,7 +123,7 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
   let _ =
     repeat(8, fn(i) {
       let id = int.to_string(i)
-      let assert Ok(_) = folio.submit(s, id, 0, app.credit, #(id, 1000))
+      let assert Ok(_) = folio.submit(s, id, app.credit, #(id, 1000))
       Nil
     })
   let before = micros()
@@ -133,7 +133,7 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
       let to = int.to_string({ i + 1 } % 8)
       repeat(12, fn(j) {
         let id = "transfer-" <> int.to_string(i % 8) <> "-" <> int.to_string(j)
-        timed(fn() { folio.submit(s, id, 1, app.move, #(from, #(to, 1))) })
+        timed(fn() { folio.submit(s, id, app.move, #(from, #(to, 1))) })
       })
     })
     |> list.flatten
@@ -175,7 +175,7 @@ pub fn worker(pool: process.Name(pog.Message), role: String) -> Nil {
         }
         <> int.to_string(i)
       let _ =
-        submit(fn() { folio.submit(store, id, 0, app.credit, #("one", 1)) }, 0)
+        submit(fn() { folio.submit(store, id, app.credit, #("one", 1)) }, 0)
       Nil
     })
   Nil
@@ -186,7 +186,7 @@ pub fn restarted(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(store) = folio.postgres(app.program, pool)
   let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
   let assert Ok(#(_, folio.Accepted(_))) =
-    folio.submit(store, "duplicate0", 99, app.credit, #("one", 1))
+    folio.submit(store, "duplicate0", app.credit, #("one", 1))
   let assert Ok([#("one", 72)]) = folio.inspect(store, data.all(app.balances))
   io.println(
     "Two VMs and a fresh reader verified 72 distinct IDs across 96 submissions",

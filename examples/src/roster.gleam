@@ -71,9 +71,9 @@ fn decide(
 
 pub fn prepare(s: folio.Store(mode), app: Roster) -> folio.Store(mode) {
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "first", 0, app.change, #("a", 1))
+    folio.submit(s, "first", app.change, #("a", 1))
   let assert Ok(#(s, folio.Accepted(Nil))) =
-    folio.submit(s, "second", 0, app.change, #("b", 1))
+    folio.submit(s, "second", app.change, #("b", 1))
   s
 }
 

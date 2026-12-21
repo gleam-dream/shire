@@ -67,9 +67,8 @@ pub fn main() {
     runtime.connect(store, out, fn(_, kind, _) { receive(kind) })
   let kinds = ["busy", "connection", "privilege", "flaky"]
   list.each(kinds, fn(kind) {
-    let assert Ok(now) = runtime.now(store)
     let assert Ok(#(_, folio.Accepted(Nil))) =
-      runtime.submit(store, kind, now, emit, kind)
+      runtime.submit(store, kind, emit, kind)
   })
   let assert Ok(runner) = runtime.start(store, 10)
   process.sleep(1500)

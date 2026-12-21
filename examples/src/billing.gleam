@@ -385,32 +385,29 @@ pub fn app(name: String) -> App {
 pub fn scenario(start: folio.Store(m), a: App) -> folio.Store(m) {
   let cmd = #("acme", #("one", #("first", 120)))
   let assert Ok(#(s, folio.Refused("missing"))) =
-    folio.submit(start, "absent", 0, a.pay, #("acme", "one"))
+    folio.submit(start, "absent", a.pay, #("acme", "one"))
   let assert Ok(#(s, folio.Accepted(120))) =
-    folio.submit(s, "first", 1, a.issue, cmd)
+    folio.submit(s, "first", a.issue, cmd)
   let assert Ok(#(s, folio.Accepted(150))) =
-    folio.submit(s, "second", 2, a.issue, #("acme", #("two", #("next", 30))))
+    folio.submit(s, "second", a.issue, #("acme", #("two", #("next", 30))))
   let assert Ok(#(s, folio.Accepted(5))) =
-    folio.submit(s, "other", 2, a.issue, #(
-      "other",
-      #("one", #("independent", 5)),
-    ))
+    folio.submit(s, "other", a.issue, #("other", #("one", #("independent", 5))))
   let assert Ok(#(s, folio.Refused("duplicate"))) =
-    folio.submit(s, "dupe", 3, a.issue, cmd)
+    folio.submit(s, "dupe", a.issue, cmd)
   let assert Ok(#(s, folio.Accepted(False))) =
-    folio.submit(s, "title", 4, a.rename, #("acme", #("one", "Fatura 'α'")))
+    folio.submit(s, "title", a.rename, #("acme", #("one", "Fatura 'α'")))
   let assert Ok(#(s, folio.Accepted(#("Fatura 'α'", 30)))) =
-    folio.submit(s, "payment", 5, a.pay, #("acme", "one"))
+    folio.submit(s, "payment", a.pay, #("acme", "one"))
   let assert Ok(#(s, folio.Refused("already paid"))) =
-    folio.submit(s, "later", 6, a.pay, #("acme", "one"))
+    folio.submit(s, "later", a.pay, #("acme", "one"))
   let assert Ok(#(s, folio.Accepted(True))) =
-    folio.submit(s, "change", 7, a.rename, #("acme", #("one", "amended")))
+    folio.submit(s, "change", a.rename, #("acme", #("one", "amended")))
   let assert Ok(#(s, folio.Accepted(#("Fatura 'α'", 30)))) =
-    folio.submit(s, "payment", 8, a.pay, #("acme", "one"))
+    folio.submit(s, "payment", a.pay, #("acme", "one"))
   let assert Ok(#(s, folio.Accepted(#("independent", 0)))) =
-    folio.submit(s, "other_pay", 9, a.pay, #("other", "one"))
+    folio.submit(s, "other_pay", a.pay, #("other", "one"))
   let assert Ok(#(s, folio.Refused("missing"))) =
-    folio.submit(s, "absent", 10, a.pay, #("acme", "one"))
+    folio.submit(s, "absent", a.pay, #("acme", "one"))
   list.each(["absent", "first", "payment", "change", "dupe"], fn(id) {
     let assert Ok(folio.Reproduced) = folio.replay(s, id)
     Nil

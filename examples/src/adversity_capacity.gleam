@@ -91,9 +91,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   let replies =
     s.concurrent(
       list.map(requests, fn(r) {
-        fn() {
-          s.settle(fn() { folio.submit(store, id(r), 1, app.seat, r) }, 40)
-        }
+        fn() { s.settle(fn() { folio.submit(store, id(r), app.seat, r) }, 40) }
       }),
       60_000,
     )
@@ -149,7 +147,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   // Durable refusals: the same IDs return the original refusal and replay.
   list.each(list.take(requests, guests), fn(r) {
     let original = list.key_find(paired, r)
-    let assert Ok(again) = folio.submit(store, id(r), 99, app.seat, r)
+    let assert Ok(again) = folio.submit(store, id(r), app.seat, r)
     let assert Ok(Ok(first)) = original
     s.check(again.1 == first.1, "resubmission returned the original outcome")
     let assert Ok(folio.Reproduced) = folio.replay(store, id(r))
@@ -178,7 +176,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
             #(
               id,
               s.settle(
-                fn() { folio.submit(store, id, 1, app.credit, #("hot", 1)) },
+                fn() { folio.submit(store, id, app.credit, #("hot", 1)) },
                 40,
               )
                 |> result.map(fn(pair) { pair.1 }),
@@ -222,7 +220,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
     "one receipt per distinct ID",
   )
   let assert Error(error.ReusedId) =
-    folio.submit(store, "shared-0", 2, app.credit, #("hot", 2))
+    folio.submit(store, "shared-0", app.credit, #("hot", 2))
   list.length(replies)
 }
 

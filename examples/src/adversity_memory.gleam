@@ -114,7 +114,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
   let began = s.millis()
   let assert Ok(run) = runtime.start(db, 1)
   let worker = supervisor_worker(run.pid)
-  let assert Ok(_) = runtime.submit(db, "chain", 0, app.hop, #("c", 1))
+  let assert Ok(_) = runtime.submit(db, "chain", app.hop, #("c", 1))
   // Sample while the chain runs: at most one hop pending, bounded worker.
   let samples =
     list.map(s.repeat(10, fn(i) { i }), fn(_) {
@@ -171,7 +171,7 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   let before = settled_memory()
   let began = s.millis()
   let assert Ok(#(_, folio.Accepted(sum))) =
-    runtime.submit(db, "sum", 1, app.total, "big")
+    runtime.submit(db, "sum", app.total, "big")
   let elapsed = s.millis() - began
   let after = settled_memory()
   s.check(sum == rows, "the read saw every row")
@@ -184,7 +184,7 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   // A bounded read refuses before decoding, leaving no receipt.
   let began = s.millis()
   let assert Error(error.ReadLimit("items", 1000)) =
-    runtime.submit(db, "bounded", 2, app.bounded, "big")
+    runtime.submit(db, "bounded", app.bounded, "big")
   let refused = s.millis() - began
   let assert Ok(folio.NotRecorded) = folio.replay(db, "bounded")
   // Replay of the big read uses only the recorded trace.
