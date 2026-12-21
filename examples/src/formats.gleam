@@ -64,9 +64,7 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
     |> context.workflow(
       workflow.define(
         pay,
-        port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-          Ok(Nil)
-        }),
+        port.none(),
         decide: fn(_, _, c, _) {
           case formats.payment(c).1 {
             amount if amount < 0 -> workflow.Refuse("negative")

@@ -15,7 +15,6 @@ import gleam/string
 import installed
 import pog
 import recovery/sql
-import stateless
 import timing
 
 @external(erlang, "check_ffi", "role")
@@ -70,7 +69,7 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
   let producer =
     workflow.define(
       schedule,
-      stateless.postgres()
+      port.none()
         |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },

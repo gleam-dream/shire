@@ -28,7 +28,6 @@ import gleam/result
 import gleam/string
 import installed
 import pog
-import stateless
 
 @external(erlang, "folio_ffi", "child_id")
 fn child_id(parent: String, index: Int) -> String
@@ -99,7 +98,7 @@ fn app() -> App {
   let forwarding =
     workflow.define(
       relay,
-      stateless.postgres()
+      port.none()
         |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },

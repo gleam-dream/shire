@@ -34,9 +34,7 @@ fn counter(
   let counting =
     workflow.define(
       count,
-      port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-        Ok(Nil)
-      }),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: fn(s, _) {

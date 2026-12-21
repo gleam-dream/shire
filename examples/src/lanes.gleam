@@ -22,7 +22,6 @@ import gleam/string
 import installed
 import lanes/sql
 import pog
-import stateless
 
 const instances = 12
 
@@ -116,7 +115,7 @@ pub fn main() {
     )
     |> context.workflow(workflow.define(
       seed,
-      stateless.postgres(),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       // Arm the items in reverse so insertion order differs from due order.

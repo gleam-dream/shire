@@ -76,6 +76,12 @@ pub fn postgres(
   port.postgres(load, save)
 }
 
+/// The port of a workflow that keeps no data, on either backend: it only
+/// sends work, or its receipt is all the record it needs.
+pub fn none() -> Port(mode, c, Nil, Nil, d) {
+  port.none()
+}
+
 /// Keep evidence for `runtime.replay` in each receipt: the state and facts
 /// as loaded, a digest of the state after, and the effects. Without it a
 /// receipt stores the command, the time and the outcome, which audit and

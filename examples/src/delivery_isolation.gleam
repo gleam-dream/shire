@@ -25,7 +25,6 @@ import gleam/result
 import gleam/string
 import installed
 import pog
-import stateless
 
 // More than one page of 16, so healthy work sits inside and beyond the
 // page that holds the poison.
@@ -98,7 +97,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
     |> context.workflow(
       workflow.define(
         kick,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) { [workflow.send(bump, s.command)] },
@@ -249,7 +248,7 @@ fn destination(pool, name: String) {
     |> context.workflow(
       workflow.define(
         take,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(_, _) { [] },
@@ -279,7 +278,7 @@ fn source(pool, admin: pog.Connection) {
     |> context.workflow(
       workflow.define(
         kick,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) { [workflow.publish(out, s.command)] },

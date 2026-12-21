@@ -216,9 +216,7 @@ fn items(second: Bool) -> Items {
   let retiring =
     workflow.define(
       retire,
-      port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-        Ok(Nil)
-      }),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: fn(s, _) {
@@ -638,9 +636,7 @@ fn queue(revision: Int) -> Queue {
     |> context.workflow(
       workflow.define(
         fill,
-        port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-          Ok(Nil)
-        }),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) {

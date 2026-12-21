@@ -45,7 +45,6 @@ type Links(mode) {
 
 type Ports(mode) {
   Ports(
-    request: Port(mode, Create, Nil, Nil, Nil),
     /// The fact: the owner is a user already. The change is the command.
     create: Port(mode, Create, Held, Bool, Create),
     /// The fact: another name's link belongs to this user.
@@ -97,7 +96,7 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
   let requesting =
     workflow.define(
       request,
-      ports.request,
+      port.none(),
       decide: fn(_, _, _, _) { Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: fn(s, _) { [workflow.send(create, s.command)] },
@@ -171,9 +170,6 @@ fn owns_others(links: Dict(String, String), user: String) -> Bool {
 
 fn memory() -> Ports(Memory(Names)) {
   Ports(
-    request: port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(names, _) {
-      names
-    }),
     create: port.memory(
       load: fn(names: Names, c: Create) {
         #(find(names, c.0), set.contains(names.users, c.1))
@@ -234,9 +230,6 @@ fn postgres(facts: Facts) -> Ports(Postgres) {
     Held(row.user, row.tag, row.handle)
   }
   Ports(
-    request: port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-      Ok(Nil)
-    }),
     create: port.postgres(
       load: fn(db, c: Create) {
         use held <- result.try(held(db, c.0))

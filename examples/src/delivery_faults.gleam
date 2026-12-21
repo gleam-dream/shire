@@ -8,6 +8,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
+import folio/port
 import folio/runtime
 import folio/workflow
 import gleam/erlang/process
@@ -15,7 +16,6 @@ import gleam/int
 import gleam/io
 import gleam/list
 import installed
-import stateless
 
 @external(erlang, "delivery_faults_ffi", "setup")
 fn setup() -> Nil
@@ -59,7 +59,7 @@ pub fn main() {
     |> context.workflow(
       workflow.define(
         emit,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) { [workflow.publish(out, s.command)] },

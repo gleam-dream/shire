@@ -63,7 +63,6 @@ pub type Ports(mode) {
     /// command names exists.
     alias: Port(mode, Alias, Option(String), Bool, #(String, Rules)),
     own: Port(mode, String, Bool, Nil, Nil),
-    note: Port(mode, String, Nil, Nil, Nil),
   )
 }
 
@@ -171,7 +170,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
     |> context.workflow(
       workflow.define(
         note,
-        ports.note,
+        port.none(),
         decide: fn(_, _, _, _) { Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(_, _) { [] },
@@ -224,7 +223,6 @@ pub fn memory() -> Ports(Memory(Kept)) {
         Kept(..kept, owners: set.insert(kept.owners, s.command))
       },
     ),
-    note: port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(kept, _) { kept }),
   )
 }
 
@@ -301,8 +299,5 @@ pub fn postgres() -> Ports(Postgres) {
         |> port.wrote(rows: 1)
       },
     ),
-    note: port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-      Ok(Nil)
-    }),
   )
 }

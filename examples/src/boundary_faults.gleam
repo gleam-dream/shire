@@ -39,7 +39,6 @@ import gleam/result
 import gleam/string
 import installed
 import pog
-import stateless
 
 @external(erlang, "delivery_isolation_ffi", "setup")
 fn setup() -> Nil
@@ -149,7 +148,7 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
     |> context.workflow(
       workflow.define(
         bare,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, k, _) {
           hook(k)
           workflow.Accept(Nil, Nil)
@@ -161,7 +160,7 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
     |> context.workflow(
       workflow.define(
         kick,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) { [workflow.send(step, s.command)] },

@@ -27,7 +27,6 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import installed
 import pog
-import stateless
 
 @external(erlang, "delivery_isolation_ffi", "setup")
 fn setup() -> Nil
@@ -78,7 +77,7 @@ fn source(pool, names: List(String)) -> Source {
     |> context.workflow(
       workflow.define(
         kick,
-        stateless.postgres(),
+        port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) {

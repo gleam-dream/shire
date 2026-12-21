@@ -19,11 +19,6 @@ fn quiet(_, _) {
   []
 }
 
-/// The port of a workflow that keeps no data.
-fn nothing() -> port.Port(Memory(db), c, Nil, Nil, d) {
-  port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(db, _) { db })
-}
-
 pub fn transactional_memory_test() -> Nil {
   let ctx = context.rooted("stockroom", codec.text)
   let #(ctx, add) =
@@ -132,7 +127,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let member =
     workflow.define(
       local,
-      nothing() |> port.recorded(state: codec.unit, facts: codec.unit),
+      port.none() |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: fn(s, _) {
@@ -183,9 +178,7 @@ pub fn absent_pool_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       inbox,
-      port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-        Ok(Nil)
-      }),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
@@ -225,7 +218,7 @@ pub fn lossy_codec_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       bad,
-      nothing(),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
@@ -256,7 +249,7 @@ fn stamped() -> #(
     |> context.workflow(
       workflow.define(
         ep,
-        nothing(),
+        port.none(),
         decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, now) {
@@ -352,7 +345,7 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
   let define = fn(address) {
     workflow.define(
       address,
-      nothing(),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: fn(_, _) { [] },
@@ -521,7 +514,7 @@ pub fn react_is_given_the_whole_step_test() -> Nil {
     )
     |> context.workflow(workflow.define(
       note,
-      nothing(),
+      port.none(),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,

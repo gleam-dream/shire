@@ -62,7 +62,6 @@ pub type Ports(mode) {
     /// The state is whether the person is on each shift; the fact is the
     /// shift they join.
     move: Port(mode, Move, #(Bool, Bool), Option(Shift), Nil),
-    nothing: Port(mode, Place, Nil, Nil, Nil),
   )
 }
 
@@ -219,7 +218,7 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
     |> context.workflow(
       workflow.define(
         invite,
-        ports.nothing,
+        port.none(),
         decide: fn(_, _, _, _) { Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, _) { [workflow.send(join, s.command)] },
@@ -227,7 +226,7 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
     )
     |> context.workflow(workflow.define(
       note,
-      ports.nothing,
+      port.none(),
       decide: fn(_, _, _, _) { Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
       react: quiet,
@@ -290,9 +289,6 @@ pub fn memory() -> Ports(Memory(Rota)) {
         Rota(..rota, on:)
       },
     ),
-    nothing: port.memory(load: fn(_, _) { #(Nil, Nil) }, save: fn(rota, _) {
-      rota
-    }),
   )
 }
 
@@ -437,8 +433,5 @@ fn joining(
         arrive(db, #(to, person))
       },
     ),
-    nothing: port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
-      Ok(Nil)
-    }),
   )
 }
