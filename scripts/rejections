@@ -61,3 +61,5 @@ pub fn bad(a:workflow.Address(Int,Nil,Nil)){
 reject 'an unsealed context' 'import folio/context
 import folio/runtime
 pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
+reject 'a clock set on a PostgreSQL store' 'import folio
+pub fn bad(s:folio.Store(folio.Postgres)){folio.set_time(s,1)}' 'Type mismatch'

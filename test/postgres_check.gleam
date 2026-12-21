@@ -1,4 +1,5 @@
 import cells_check
+import clock_check
 import delivery_check
 import folio
 import folio/codec
@@ -82,4 +83,5 @@ pub fn main() -> Nil {
   invariant_check.run(pool)
   delivery_check.run(pool)
   cells_check.run(pool)
+  clock_check.run(pool)
 }

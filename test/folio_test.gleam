@@ -3,7 +3,7 @@ import folio/codec
 import folio/data
 import folio/error
 import gleam/erlang/process
-import gleam/option
+import gleam/option.{Some}
 import gleeunit
 
 pub fn main() -> Nil {
@@ -305,5 +305,94 @@ pub fn ambiguity_and_codec_test() -> Nil {
   let assert Ok(program) = folio.build(ctx, [], [binding])
   let assert Error(error.Invalid("lossy")) =
     folio.submit(folio.memory(program), "bad", bad, 2)
+  Nil
+}
+
+fn stamped_program() -> #(folio.Program, folio.Endpoint(Int, Int, Nil)) {
+  let ctx = folio.rootless("stamps")
+  let ep =
+    folio.apart(
+      ctx,
+      "stamp",
+      codec.text,
+      fn(_) { "one" },
+      codec.integer,
+      codec.integer,
+      codec.unit,
+    )
+  let m =
+    folio.member(
+      ep,
+      fn(_) { data.yield(#(Nil, Nil)) },
+      folio.rule(
+        fn(_, _, delay, now) { folio.Accept(now, delay) },
+        fn(_, _) { Nil },
+        fn(_, delay, now) {
+          case delay > 0 {
+            True -> [folio.arm("later", now + delay, ep, 0)]
+            False -> []
+          }
+        },
+      ),
+      fn(_, _, _) { [] },
+    )
+  let assert Ok(program) = folio.build(ctx, [], [m])
+  #(program, ep)
+}
+
+pub fn memory_clock_moves_only_forward_test() -> Nil {
+  let #(program, _) = stamped_program()
+  let store = folio.memory(program)
+  let assert Ok(0) = folio.now(store)
+  let assert Ok(store) = folio.set_time(store, 50)
+  let assert Ok(store) = folio.set_time(store, 50)
+  let assert Ok(50) = folio.now(store)
+  let assert Error(error.Invalid("time")) = folio.set_time(store, 49)
+  let assert Error(error.Invalid("time")) = folio.set_time(store, -1)
+  let assert Error(error.Invalid("time")) =
+    folio.set_time(folio.memory(program), -1)
+  let assert Ok(_) =
+    folio.set_time(folio.memory(program), 9_223_372_036_854_775_807)
+  let assert Error(error.Invalid("time")) =
+    folio.set_time(folio.memory(program), 9_223_372_036_854_775_808)
+  // A refused time leaves the clock where it was.
+  let assert Ok(50) = folio.now(store)
+  Nil
+}
+
+pub fn turns_see_the_set_clock_test() -> Nil {
+  let #(program, ep) = stamped_program()
+  let assert Ok(store) = folio.set_time(folio.memory(program), 1000)
+  let assert Ok(#(store, folio.Accepted(1000))) =
+    folio.submit(store, "first", ep, 5)
+  let assert Ok(Some(entry)) = folio.audit(store, "first")
+  let assert 1000 = entry.time
+  let assert Ok([]) = folio.ready(store, 10)
+  let assert Ok(store) = folio.set_time(store, 1004)
+  let assert Ok([]) = folio.ready(store, 10)
+  let assert Ok(store) = folio.set_time(store, 1005)
+  let assert Ok([ticket]) = folio.ready(store, 10)
+  let assert 1005 = folio.due_at(ticket)
+  let assert Ok(store) = folio.set_time(store, 1007)
+  let assert Ok(#(store, folio.Delivered("stamp", folio.Accepted("1007")))) =
+    folio.deliver(store, ticket)
+  let assert Ok(Some(audit)) =
+    folio.audit_delivery(store, folio.work_id(ticket))
+  let assert 1007 = audit.time
+  Nil
+}
+
+pub fn early_delivery_is_too_early_test() -> Nil {
+  let #(program, ep) = stamped_program()
+  let assert Ok(#(store, _)) =
+    folio.submit(folio.memory(program), "first", ep, 5)
+  let assert Ok(later) = folio.set_time(store, 5)
+  let assert Ok([ticket]) = folio.ready(later, 10)
+  // The same ticket, delivered from the store whose clock is still 0.
+  let assert Error(error.TooEarly) = folio.deliver(store, ticket)
+  let assert Ok(at_four) = folio.set_time(store, 4)
+  let assert Error(error.TooEarly) = folio.deliver(at_four, ticket)
+  let assert Ok(#(_, folio.Delivered(_, folio.Accepted("5")))) =
+    folio.deliver(later, ticket)
   Nil
 }
