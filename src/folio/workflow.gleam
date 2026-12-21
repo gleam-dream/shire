@@ -5,7 +5,7 @@
 import folio/codec.{type Codec}
 import folio/context.{type Builder, type Root}
 import folio/internal/engine
-import folio/internal/rows
+import folio/storage
 
 /// Where a command is sent: a workflow's name, how a command finds its
 /// instance, and the codecs of its command, answer and refusal.
@@ -74,7 +74,7 @@ pub fn apart(
 /// lists the effects of the evolved state.
 pub fn define(
   address: Address(c, a, r),
-  storage: rows.Mapping(c, s, f, d),
+  storage: storage.Mapping(c, s, f, d),
   decide decide: fn(s, f, c, Int) -> Decision(a, d, r),
   evolve evolve: fn(s, d) -> s,
   react react: fn(s, d, Int) -> List(Effect),

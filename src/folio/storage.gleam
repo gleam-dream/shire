@@ -7,7 +7,7 @@ import folio/columns
 import folio/context.{type Builder}
 import folio/internal/engine
 import folio/internal/rows
-import gleam/option.{type Option}
+import gleam/option
 
 /// A declared table, or one group of one. `kind` is `Whole(Keyed)`,
 /// `Whole(Record)` or `Slice`, so a group cannot be passed where a whole
@@ -118,11 +118,21 @@ pub fn by_group(groups: Groups(g, k, v)) -> Guard(g) {
   rows.by_group(groups)
 }
 
+/// How a workflow's decision is read from and written to storage. `load`
+/// reads what the decision needs, and the mapping projects the decision's
+/// state and facts from it and saves the evolved state. The workflow never
+/// sees the rows.
+pub type Mapping(command, state, facts, change) =
+  rows.Mapping(command, state, facts, change)
+
+/// One value per key: the decision's state is the table's value at the
+/// command's key, `initial` when absent, and an accepted or owed decision
+/// writes the evolved state back.
 pub fn value(
   table: Table(kind, k, s),
   key: fn(c) -> k,
   initial: s,
-) -> rows.Mapping(c, s, Nil, d) {
+) -> Mapping(c, s, Nil, d) {
   rows.mapping(
     fn(cmd) { rows.get(table, key(cmd)) },
     fn(row) { #(option.unwrap(rows.value(row), initial), Nil) },
@@ -130,6 +140,38 @@ pub fn value(
   )
 }
 
-pub fn read(table: Table(kind, k, v)) -> fn(k) -> rows.Read(Option(v)) {
-  rows.reader(table)
+/// Reconstruct a decision's state from any bundle of reads. `save`
+/// receives the bundle read in this attempt, the evolved state and the
+/// change, and returns the writes.
+pub fn rows(
+  load load: fn(c) -> rows.Read(bundle),
+  project project: fn(bundle) -> #(s, f),
+  save save: fn(bundle, s, d) -> List(rows.Write),
+) -> Mapping(c, s, f, d) {
+  rows.mapping(load, project, save)
+}
+
+/// Store one aggregate as a single keyed document. Its table supplies the
+/// codec; a missing document starts at `initial`. `project` derives the
+/// decision's state and facts from the document and the command, and
+/// `save` the next document from the evolved state and change. Only an
+/// accepted or owed decision saves, and a save replaces the whole document.
+pub fn document(
+  table: Table(kind, k, doc),
+  key key: fn(c) -> k,
+  initial initial: doc,
+  project project: fn(doc, c) -> #(s, f),
+  save save: fn(doc, c, s, d) -> doc,
+) -> Mapping(c, s, f, d) {
+  rows.mapping(
+    fn(cmd) {
+      use cell <- rows.map(rows.get(table, key(cmd)))
+      #(cmd, cell, option.unwrap(rows.value(cell), initial))
+    },
+    fn(bundle) { project(bundle.2, bundle.0) },
+    fn(bundle, next, change) {
+      let #(cmd, cell, doc) = bundle
+      [rows.put(cell, save(doc, cmd, next, change))]
+    },
+  )
 }

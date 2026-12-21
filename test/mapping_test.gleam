@@ -3,7 +3,6 @@ import folio/columns
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -45,7 +44,7 @@ pub fn document_timer_test() -> Nil {
     |> context.workflow(
       workflow.define(
         edit,
-        mapping.document(
+        storage.document(
           drafts,
           key: fn(_) { Nil },
           initial: Editing([]),
@@ -144,7 +143,7 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
   let define = fn(address) {
     workflow.define(
       address,
-      mapping.rows(
+      storage.rows(
         load: fn(_) { data.yield(Nil) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(_, _, _) { [] },
@@ -275,7 +274,7 @@ pub fn enum_column_test() -> Nil {
     |> context.workflow(
       workflow.define(
         ep,
-        mapping.rows(
+        storage.rows(
           load: fn(cmd: #(String, Status)) { data.get(invoices, cmd.0) },
           project: fn(cell) { #(cell, Nil) },
           save: fn(cell, _, status) { [data.put(cell, status)] },

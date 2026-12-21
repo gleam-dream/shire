@@ -7,7 +7,6 @@ import folio/codec
 import folio/columns
 import folio/context
 import folio/data
-import folio/mapping
 import folio/storage
 import folio/workflow.{type Address}
 import gleam/option.{type Option, None, Some}
@@ -126,7 +125,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     ctx
     |> context.workflow(workflow.define(
       open,
-      mapping.rows(
+      storage.rows(
         load: fn(c: #(String, Int)) { data.get(shifts, c.0) },
         project: fn(_) { #(None, Nil) },
         save: fn(cell, _, cap) { [data.put(cell, cap)] },
@@ -137,7 +136,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     ))
     |> context.workflow(workflow.define(
       join,
-      mapping.rows(
+      storage.rows(
         load: place,
         project: fn(cell) { #(data.value(cell), Nil) },
         save: fn(cell, _, _) { [data.put(cell, "crew")] },
@@ -154,7 +153,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     ))
     |> context.workflow(workflow.define(
       leave,
-      mapping.rows(
+      storage.rows(
         load: place,
         project: fn(cell) { #(data.value(cell), Nil) },
         save: fn(cell, _, _) { [data.remove(cell)] },
@@ -170,7 +169,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     ))
     |> context.workflow(workflow.define(
       move,
-      mapping.rows(
+      storage.rows(
         load: fn(c: #(String, #(String, String))) {
           let #(person, #(from, to)) = c
           use leaving <- data.read(place(#(from, person)))
@@ -194,7 +193,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     |> context.workflow(
       workflow.define(
         invite,
-        mapping.rows(
+        storage.rows(
           load: fn(_) { data.yield(Nil) },
           project: fn(_) { #(None, Nil) },
           save: fn(_, _, _) { [] },
@@ -206,7 +205,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
     )
     |> context.workflow(workflow.define(
       note,
-      mapping.rows(
+      storage.rows(
         load: fn(c: #(String, String)) { data.get(notes, c.0) },
         project: fn(_) { #(None, Nil) },
         save: fn(cell, _, text) { [data.put(cell, text)] },
@@ -247,7 +246,7 @@ pub fn new(name: String, guarded: Bool) -> Result(Crew, context.Problem) {
         invite:,
         note:,
         staff: fn(shift) { data.count(data.within(staff, shift)) },
-        notes: storage.read(notes),
+        notes: data.reader(notes),
       ))
   }
 }

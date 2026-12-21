@@ -44,9 +44,9 @@ pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
   use value <- data.read(read("x"))
   data.yield(data.put(value,1))
 }' 'Type mismatch'
-reject 'a mapping with the wrong decision state' 'import folio/mapping
+reject 'a mapping with the wrong decision state' 'import folio/storage
 import folio/workflow
-pub fn bad(a:workflow.Address(Int,Nil,Nil),m:mapping.Rows(Int,String,Nil,Nil)){
+pub fn bad(a:workflow.Address(Int,Nil,Nil),m:storage.Mapping(Int,String,Nil,Nil)){
   workflow.define(a,m,decide:fn(n:Int,_,_,_){workflow.Accept(Nil,n)},evolve:fn(n,_){n},react:fn(_,_,_){[]})
 }' 'Type mismatch'
 reject 'an unfinished workflow address' 'import folio/context

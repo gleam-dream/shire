@@ -4,7 +4,6 @@ import folio/columns
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -150,7 +149,7 @@ pub fn untouched_turn_runs_no_check_test() -> Nil {
     |> context.workflow(
       workflow.define(
         put,
-        mapping.rows(
+        storage.rows(
           load: fn(k) { data.get(other, k) },
           project: fn(_) { #(Nil, Nil) },
           save: fn(cell, _, _) { [data.put(cell, "x")] },
@@ -197,7 +196,7 @@ fn shell(
   let member =
     workflow.define(
       put,
-      mapping.rows(
+      storage.rows(
         load: fn(k) { data.get(rows, k) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(cell, _, _) { [data.put(cell, "x")] },
@@ -289,7 +288,7 @@ pub fn undecodable_root_is_a_fault_test() -> Nil {
     |> context.workflow(
       workflow.define(
         put,
-        mapping.rows(
+        storage.rows(
           load: fn(k) { data.get(rows, k) },
           project: fn(_) { #(Nil, Nil) },
           save: fn(cell, _, _) { [data.put(cell, "x")] },

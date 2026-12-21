@@ -8,7 +8,6 @@
 import folio/codec
 import folio/context
 import folio/data
-import folio/mapping
 import folio/storage
 import folio/workflow
 import gleam/option
@@ -28,7 +27,7 @@ pub fn definition() {
   let m =
     workflow.define(
       ep,
-      mapping.rows(
+      storage.rows(
         load: fn(c: #(String, Int)) { data.get(sums, c.0) },
         project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
         save: fn(cell, n, _) { [data.put(cell, n)] },

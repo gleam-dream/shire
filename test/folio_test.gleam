@@ -2,7 +2,6 @@ import folio/codec
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -35,7 +34,7 @@ pub fn transactional_memory_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       add,
-      mapping.rows(
+      storage.rows(
         load: fn(key) {
           use row <- data.read(data.get(table, key))
           data.yield(#(option.unwrap(data.value(row), 0), row))
@@ -78,7 +77,7 @@ pub fn journal_test() -> Nil {
     |> context.workflow(
       workflow.define(
         ep,
-        mapping.rows(
+        storage.rows(
           load: fn(_) { data.yield(Nil) },
           project: fn(_) { #(0, Nil) },
           save: fn(_, _, _) { [] },
@@ -123,7 +122,7 @@ pub fn snapshot_cannot_authorize_test() -> Nil {
       ctx
       |> context.workflow(workflow.define(
         ep,
-        mapping.rows(
+        storage.rows(
           load: load,
           project: fn(cell) { #(option.unwrap(data.value(cell), 0), Nil) },
           save: fn(cell, value, _) { [data.put(cell, value)] },
@@ -169,7 +168,7 @@ pub fn cross_context_and_slot_test() -> Nil {
   let member =
     workflow.define(
       local,
-      mapping.rows(
+      storage.rows(
         load: fn(_) { data.yield(Nil) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(_, _, _) { [] },
@@ -224,7 +223,7 @@ pub fn absent_pool_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       inbox,
-      mapping.rows(
+      storage.rows(
         load: fn(_) { data.yield(Nil) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(_, _, _) { [] },
@@ -258,7 +257,7 @@ pub fn ambiguity_and_codec_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       ep,
-      mapping.rows(
+      storage.rows(
         load: fn(k) { data.get(t, k) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(cell, _, _) { [data.put(cell, 1), data.remove(cell)] },
@@ -298,7 +297,7 @@ pub fn ambiguity_and_codec_test() -> Nil {
     ctx
     |> context.workflow(workflow.define(
       bad,
-      mapping.rows(
+      storage.rows(
         load: fn(_) { data.yield(Nil) },
         project: fn(_) { #(Nil, Nil) },
         save: fn(_, _, _) { [] },
@@ -330,7 +329,7 @@ fn stamped() -> #(context.Definition, workflow.Address(Int, Int, Nil)) {
     |> context.workflow(
       workflow.define(
         ep,
-        mapping.rows(
+        storage.rows(
           load: fn(_) { data.yield(Nil) },
           project: fn(_) { #(Nil, Nil) },
           save: fn(_, _, _) { [] },

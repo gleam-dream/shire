@@ -5,7 +5,6 @@ import folio/codec
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -51,7 +50,7 @@ pub fn main() -> Nil {
   let machine =
     workflow.define(
       inc,
-      mapping.rows(
+      storage.rows(
         load: fn(k) {
           use cell <- data.read(data.get(tally, k))
           data.yield(#(option.unwrap(data.value(cell), 0), cell))

@@ -2,7 +2,6 @@ import folio/codec
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow
@@ -66,7 +65,7 @@ pub fn stale_child_cells_test() -> Nil {
       |> context.workflow(
         workflow.define(
           ep,
-          mapping.rows(
+          storage.rows(
             load: load,
             project: fn(cells) { #(data.entries(cells), Nil) },
             save: fn(cells, _, _) { data.upsert(cells, [#("x", 1)]) },

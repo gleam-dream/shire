@@ -58,5 +58,5 @@ pub fn new(name: String) -> Result(Alarm, context.Problem) {
     |> context.workflow(arming)
     |> context.workflow(ringing)
   use definition <- result.map(context.build(builder))
-  Alarm(definition, set, ring, storage.read(rings))
+  Alarm(definition, set, ring, data.reader(rings))
 }

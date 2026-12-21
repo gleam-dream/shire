@@ -8,7 +8,6 @@ import folio/columns
 import folio/context
 import folio/data
 import folio/error
-import folio/mapping
 import folio/runtime
 import folio/storage
 import folio/workflow.{type Address}
@@ -119,7 +118,7 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
     |> context.workflow(
       workflow.define(
         edit,
-        mapping.rows(
+        storage.rows(
           load: fn(c: #(String, List(#(String, Option(Int))))) { load(c.0) },
           project: fn(b: #(data.Cell(Int), data.Cells(String, Int))) {
             #(data.entries(b.1), Nil)
@@ -136,7 +135,7 @@ pub fn new(name: String) -> Result(Lines, context.Problem) {
     |> context.workflow(
       workflow.define(
         add,
-        mapping.rows(
+        storage.rows(
           load: fn(c: #(String, String)) { load(c.0) },
           project: fn(b: #(data.Cell(Int), data.Cells(String, Int))) {
             #(data.entries(b.1), Nil)
