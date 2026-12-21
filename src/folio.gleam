@@ -622,6 +622,18 @@ pub fn work_id(ticket: Ticket) -> String {
   ticket.work.id
 }
 
+/// The workflow instance a ticket is addressed to. Work whose destination
+/// or payload cannot be read gets a lane of its own.
+@internal
+pub fn instance_of(store: Store(mode), ticket: Ticket) -> String {
+  let fallback = "work:" <> ticket.work.id
+  case resolve(store.program, ticket.work.message.target) {
+    Ok(member) ->
+      member.owner(ticket.work.message.body) |> result.unwrap(fallback)
+    Error(_) -> fallback
+  }
+}
+
 /// Return a bounded page, oldest due time first. A ticket is tied to
 /// this open store. Fetch again after reopening a persistent store.
 pub fn ready(

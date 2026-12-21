@@ -6,6 +6,7 @@ import folio/data
 import folio/error.{type Fault}
 import folio/internal/sql
 import folio/workflow
+import gleam/dict
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -223,9 +224,9 @@ fn step(
   observe: fn(Event) -> Nil,
 ) -> Result(#(Poll, Int), Fault) {
   case poll.batch {
-    [#(t, ticket), ..rest] -> {
-      use delay <- result.map(attempt(store, ticket, t, idle, observe))
-      #(Poll(..poll, batch: rest, pass: poll.pass + 1), delay)
+    [_, ..] as page -> {
+      use delay <- result.map(deliver_page(store, page, idle, observe))
+      #(Poll(..poll, batch: [], pass: poll.pass + list.length(page)), delay)
     }
     [] -> {
       let revisit = poll.pass >= pass_limit
@@ -250,6 +251,75 @@ fn step(
       }
     }
   }
+}
+
+// A page is split into lanes, one per workflow instance, in due order.
+// Lanes run concurrently; a lane delivers its items one at a time and
+// stops at a transient fault, so an instance never sees a later item
+// before an earlier one that is still retrying. The page completes before
+// the next poll, so stopping the worker drains in-flight turns.
+fn deliver_page(
+  store: Store(folio.Postgres),
+  page: List(#(Int, folio.Ticket)),
+  idle: Int,
+  observe: fn(Event) -> Nil,
+) -> Result(Int, Fault) {
+  let replies =
+    lanes(store, page)
+    |> list.map(fn(lane) {
+      let reply = process.new_subject()
+      process.spawn(fn() {
+        let outcome = case
+          protect(fn() { run_lane(store, lane, idle, observe) })
+        {
+          Ok(outcome) -> outcome
+          Error(Nil) -> Error(error.Storage("delivery lane"))
+        }
+        process.send(reply, outcome)
+      })
+      reply
+    })
+  list.try_fold(replies, 0, fn(delay, reply) {
+    use lane_delay <- result.map(process.receive_forever(reply))
+    int.max(delay, lane_delay)
+  })
+}
+
+fn run_lane(
+  store: Store(folio.Postgres),
+  lane: List(#(Int, folio.Ticket)),
+  idle: Int,
+  observe: fn(Event) -> Nil,
+) -> Result(Int, Fault) {
+  case lane {
+    [] -> Ok(0)
+    [#(t, ticket), ..rest] -> {
+      use delay <- result.try(attempt(store, ticket, t, idle, observe))
+      case delay {
+        0 -> run_lane(store, rest, idle, observe)
+        _ -> Ok(delay)
+      }
+    }
+  }
+}
+
+fn lanes(
+  store: Store(folio.Postgres),
+  page: List(#(Int, folio.Ticket)),
+) -> List(List(#(Int, folio.Ticket))) {
+  let #(order, grouped) =
+    list.fold(page, #([], dict.new()), fn(acc, item) {
+      let #(order, grouped) = acc
+      let key = folio.instance_of(store, item.1)
+      case dict.get(grouped, key) {
+        Ok(items) -> #(order, dict.insert(grouped, key, [item, ..items]))
+        Error(Nil) -> #([key, ..order], dict.insert(grouped, key, [item]))
+      }
+    })
+  list.reverse(order)
+  |> list.map(fn(key) {
+    dict.get(grouped, key) |> result.unwrap([]) |> list.reverse
+  })
 }
 
 fn attempt(
@@ -321,8 +391,10 @@ fn start_worker(
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
-/// Observer exceptions are contained and ignored, but keep it fast: it runs
-/// on the worker between deliveries. Each worker owns one turn at a time.
+/// Each poll delivers its page in concurrent lanes, one per workflow
+/// instance; an instance still sees its items one at a time in due order.
+/// Observer exceptions are contained and ignored, but keep the observer
+/// fast and safe to call from several lanes at once.
 pub fn supervised(
   store: Store(folio.Postgres),
   poll_ms: Int,
