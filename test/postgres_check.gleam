@@ -6,6 +6,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/option
 import gleam/otp/actor
+import invariant_check
 import pog
 
 @external(erlang, "folio_test_ffi", "socket")
@@ -76,4 +77,5 @@ pub fn main() -> Nil {
     folio.build(ctx, [data.define(tally), data.define(replacement)], [machine])
   let assert Error(error.SchemaChanged) = folio.postgres(drift, pool)
   io.println("PostgreSQL reopen, apply once and replay passed")
+  invariant_check.run(pool)
 }
