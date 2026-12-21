@@ -2,9 +2,20 @@
 # Generate the code of a project's queries (`src/**/sql/*.sql`) with Squirrel,
 # on a disposable cluster that holds what the project's migrations make.
 # Usage: scripts/generate <project folder>   (for example examples)
+# It runs from any folder. The project is looked for there, then in this
+# repository.
 set -euo pipefail
-project=$(cd "$1" && pwd)
-cd "$(dirname "$0")/.."
+root=$(cd "$(dirname "$0")/.." && pwd)
+named=${1:?name a project folder, for example examples}
+project=
+for folder in "$named" "$root/$named"; do
+  if [[ -z "$project" && -f "$folder/gleam.toml" ]]; then project=$(cd "$folder" && pwd); fi
+done
+if [[ -z "$project" ]]; then
+  echo "generate: no $named/gleam.toml here or in $root" >&2
+  exit 1
+fi
+cd "$root"
 tmp=$(mktemp -d /tmp/folio-generate.XXXXXXXX)
 cleanup() {
   if [[ -f "$tmp/db/postmaster.pid" ]]; then
