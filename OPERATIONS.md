@@ -180,6 +180,12 @@ attempts all conflict or lose their connection before COMMIT, when the pool
 cannot provide a connection, or while the admission manager restarts. Back
 off and resubmit the same ID and command, with a bounded retry budget.
 
+Keep the pool's `queue_target` and `queue_interval` at the driver's defaults. A
+turn then waits at most about 2.5 seconds for a connection before it is tried
+again. The driver closes a connection five seconds after it was asked for, so
+with a longer queue a turn that mostly waited can end with `Storage("57014")`,
+which a worker counts as a failure.
+
 ### Telling failures apart
 
 | What happened | What the caller or operator sees | What to do |

@@ -139,6 +139,11 @@ fn clock() -> Int
 /// The driver reports a socket it closed at its checkout deadline like any
 /// other closed socket. A connection lost after that long is a turn that
 /// takes too long: running it again would only take as long again.
+///
+/// Both clocks start when a connection is asked for, so time in the pool's
+/// queue counts. With the driver's own queue settings a waiting turn is
+/// turned away, and retried, after about 2.5 s; only a turn that itself runs
+/// for seconds can end here.
 fn transaction(
   pool: pog.Connection,
   work: fn(Tx) -> Result(a, Fault),
