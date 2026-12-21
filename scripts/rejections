@@ -153,3 +153,9 @@ reject 'a codec constructed directly' 'import folio/codec
 pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module value'
 reject 'an unchecked encoder read from a codec' 'import folio/codec
 pub fn bad(c:codec.Codec(Int)){c.encode(1)}' 'Unknown record field'
+reject 'a receiver answering with an engine fault' 'import folio/error
+import folio/runtime
+import folio/workflow
+pub fn bad(s:runtime.Store(runtime.Postgres),o:workflow.Outlet(Int)){
+  runtime.connect(s,o,fn(_,_,_){Error(error.SchemaChanged)})
+}' 'Type mismatch'

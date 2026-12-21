@@ -13,12 +13,11 @@ import folio/workflow
 import gleam/io
 
 /// The receiver decides what the bank's own fault means for the sender: a
-/// bank that is busy, unsure or being deployed is retried later; anything
-/// else is rejected and counted.
+/// busy or unsure bank is retried later; anything else, including a bank
+/// handle that no longer matches its schema, is rejected and counted.
 fn declined(fault: error.Fault) -> error.Declined {
   case fault {
-    error.Busy | error.Uncertain | error.SchemaChanged | error.Storage(_) ->
-      error.RetryLater("bank unavailable")
+    error.Busy | error.Uncertain -> error.RetryLater("bank busy")
     _ -> error.Rejected("bank refused the delivery")
   }
 }

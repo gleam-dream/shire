@@ -548,14 +548,23 @@ fn lanes(
   })
 }
 
+// A page's lanes: one per workflow instance, and one per ticket whose
+// instance cannot be derived. The tag keeps the two apart, so an unreadable
+// ticket never shares a lane with a real instance.
+type Lane {
+  Instance(owner: String)
+  Unreadable(work: String)
+}
+
 // Deriving the lane runs application code: the command's decoder, its
-// canonical re-encoding and the key function. If any of them raises, the
-// ticket gets a lane of its own, keyed by its work ID, and its delivery
-// fails the same way and is counted like any other callback failure.
-fn lane_key(store: Store(Postgres), ticket: Ticket) -> String {
+// canonical re-encoding and the key function. If any of them fails or
+// raises, the ticket gets a lane of its own; its delivery fails the same
+// way inside the protected attempt and is counted like any other callback
+// failure, while valid siblings go on.
+fn lane_key(store: Store(Postgres), ticket: Ticket) -> Lane {
   case protect(fn() { engine.instance_of(store, ticket) }) {
-    Ok(key) -> key
-    Error(Nil) -> engine.solitary(ticket)
+    Ok(Ok(owner)) -> Instance(owner)
+    Ok(Error(Nil)) | Error(Nil) -> Unreadable(engine.work_id(ticket))
   }
 }
 

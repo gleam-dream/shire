@@ -262,11 +262,14 @@ parent message ID, across a re-execution of the same message. The receiver:
   postponed by a quarter of how late it already is, between 100 ms and
   10 s, so a receiver that stays unavailable is called less and less
   often. An exception counts toward quarantine as `callback`;
-- maps a fault it gets from another system itself. A destination that is
-  busy, unsure or being deployed (`SchemaChanged`) is usually
-  `RetryLater`; a destination that refuses the command for good is
-  `Rejected`. Nothing a receiver answers stops or slows the source worker,
-  and the items behind a failing one keep flowing.
+- maps a fault it gets from another system itself. A busy or unsure
+  destination (`Busy`, `Uncertain`, a lost connection, a timeout) is
+  `RetryLater`. A destination that refuses the command, or whose handle no
+  longer matches its schema (`SchemaChanged`, which only reopening a
+  matching definition clears), is `Rejected`: the item is quarantined
+  after three calls and an operator resumes it once the destination is
+  repaired, under the same ID. Nothing a receiver answers stops or slows
+  the source worker, and the items behind a failing one keep flowing.
 
 Expect the receiver to be called again after a crash between its
 acknowledgement and Folio's commit, and to be called concurrently by two

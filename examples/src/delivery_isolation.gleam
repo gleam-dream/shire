@@ -150,10 +150,38 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
     list.all(quarantined, fn(q) { q.failures == 3 && q.reason == "callback" }),
     "each poison item was counted three times as a callback failure",
   )
+  s.check(list.length(quarantined) == 2, "both poison items paused")
+  // Repair the stored commands and resume the same IDs: each is delivered
+  // once, under its original work ID.
+  s.sql(
+    admin,
+    "UPDATE iso_raise.folio_pending SET command='poison-a' WHERE command='decoder-raises'",
+  )
+  s.sql(
+    admin,
+    "UPDATE iso_raise.folio_pending SET command='poison-b' WHERE command='key-raises'",
+  )
+  list.each(quarantined, fn(q) {
+    let assert Ok(Nil) = runtime.resume(db, q.id)
+  })
+  let assert Ok(runner) = runtime.start(db, 5)
+  s.until(
+    fn() {
+      runtime.inspect(db, read("poison-a")) == Ok(Some(1))
+      && runtime.inspect(db, read("poison-b")) == Ok(Some(1))
+    },
+    10_000,
+    "the repaired items were delivered after resume",
+  )
+  let assert Ok(Nil) = runtime.stop(runner.data)
+  list.each(quarantined, fn(q) {
+    let assert Ok(Some(_)) = runtime.audit_delivery(db, q.id)
+  })
+  let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   io.println(
     "Isolation: a raising decoder and a raising key function were quarantined after 3 counted attempts while "
     <> int.to_string(healthy)
-    <> " healthy items inside and beyond their page were delivered once, on one worker",
+    <> " healthy items inside and beyond their page were delivered once, on one worker; repaired and resumed, each was delivered under its original ID",
   )
 }
 
@@ -345,7 +373,8 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
 
   // A real destination schema mismatch: the failing item's destination
   // schema is gone from under its open handle. The receiver maps the
-  // destination's fault to its own answer.
+  // destination's fault to its own answer: a destination that cannot serve
+  // its handle is an item failure for the operator, not a retry loop.
   let #(dest_ok, take) = destination(pool, "iso_dest_ok")
   let #(dest_gone, take_gone) = destination(pool, "iso_dest_gone")
   s.sql(admin, "ALTER SCHEMA iso_dest_gone RENAME TO iso_dest_moved")
@@ -367,8 +396,10 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         Error(fault) -> {
           process.send(faults, fault)
           case fault {
-            error.SchemaChanged | error.Busy | error.Uncertain ->
-              Error(error.RetryLater("destination unavailable"))
+            error.Busy | error.Uncertain ->
+              Error(error.RetryLater("destination busy"))
+            error.SchemaChanged ->
+              Error(error.Rejected("destination schema changed"))
             _ -> Error(error.Rejected("destination refused"))
           }
         }
@@ -385,18 +416,30 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
     list.unique(collect(faults, [])) == [error.SchemaChanged],
     "the destination answered SchemaChanged",
   )
-  // Once the destination is back, the same stable ID delivers the item.
+  s.check(count("destination:fail") == 3, "the mismatch was counted 3 times")
+  let assert Ok([
+    runtime.Quarantined(
+      id: work,
+      failures: 3,
+      reason: "rejected destination schema changed",
+      ..,
+    ),
+  ]) = runtime.quarantined(db, 10)
+  // Once the destination is back, resuming the same work ID delivers it
+  // under the same stable ID.
   s.sql(admin, "ALTER SCHEMA iso_dest_moved RENAME TO iso_dest_gone")
+  let assert Ok(Nil) = runtime.resume(db, work)
   let _ = serve(db, 1000)
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   let calls = collect(ids, [])
-  s.check(list.length(calls) >= 2, "the receiver was called again")
+  s.check(list.length(calls) == 4, "three counted calls and one after resume")
   let assert [id] = list.unique(calls)
+  s.check(id == "folio:iso_destination:" <> work, "one stable ID")
   let assert Ok(Some(_)) = runtime.audit(dest_gone, id)
   io.println(
     "Receivers: a receiver asking to retry was called "
     <> int.to_string(retried)
-    <> " times in 1.5 s, a rejection was quarantined after 3, and a destination schema mismatch was retried under one stable ID and delivered once the destination returned; the source stayed available and "
+    <> " times in 1.5 s, a rejection was quarantined after 3, and a destination schema mismatch was quarantined after 3 and, once the destination returned and the item was resumed, delivered under the same stable ID; the source stayed available and "
     <> int.to_string(healthy)
     <> " healthy items behind each failing item were delivered once",
   )

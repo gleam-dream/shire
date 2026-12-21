@@ -78,13 +78,12 @@ fn now(w: World) -> Int {
 
 // --- receivers ---------------------------------------------------------
 
-/// What a destination's fault means for the sender. A destination that is
-/// busy, unsure or being deployed is retried later; anything else is
-/// rejected and counted towards quarantine.
+/// What a destination's fault means for the sender. A busy or unsure
+/// destination is retried later; anything else, including a handle that no
+/// longer matches its schema, is rejected and counted towards quarantine.
 fn declined(fault: Fault) -> error.Declined {
   case fault {
-    error.Busy | error.Uncertain | error.SchemaChanged | error.Storage(_) ->
-      error.RetryLater(string.inspect(fault))
+    error.Busy | error.Uncertain -> error.RetryLater(string.inspect(fault))
     _ -> error.Rejected(string.inspect(fault))
   }
 }
