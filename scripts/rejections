@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Compile each invalid client alone and require the intended diagnostic.
+# Where a case names the expected and found types, both must be the ones the
+# compiler reports, so a client that fails for another reason fails here.
+# A valid twin beside a case shows the same client compiles once corrected.
 set -eu
 probe="$1/client"
 mkdir -p "$probe/src"
@@ -13,7 +16,21 @@ reject() {
     exit 1
   fi
   grep -Fq "$3" error.log || { cat error.log >&2; exit 1; }
+  if [ "$#" -ge 5 ]; then
+    expected=$(awk '/^Expected type:/{getline; getline; sub(/^ +/, ""); print; exit}' error.log)
+    found=$(awk '/^Found type:/{getline; getline; sub(/^ +/, ""); print; exit}' error.log)
+    if [ "$expected" != "$4" ] || [ "$found" != "$5" ]; then
+      echo "Rejected $1 for another reason" >&2
+      cat error.log >&2
+      exit 1
+    fi
+  fi
   echo "Rejected $1"
+}
+accept() {
+  printf '%s\n' "$2" > src/invalid.gleam
+  gleam check > error.log 2>&1 || { cat error.log >&2; echo "Rejected the valid $1" >&2; exit 1; }
+  echo "Accepted the valid $1"
 }
 reject 'a root-relative address without a root' 'import folio/codec
 import folio/context
@@ -23,9 +40,13 @@ reject 'wrong message type' 'import folio/workflow
 pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mismatch'
 reject 'wrong row value' 'import folio/data
 pub fn bad(cell:data.Cell(Int)){data.put(cell,"five")}' 'Type mismatch'
-reject 'a write from a bare key' 'import folio/data
+reject 'a write to a whole table' 'import folio/data
 import folio/storage
 pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){data.put(t,4)}' 'Type mismatch'
+reject 'a write from a bare key' 'import folio/data
+pub fn bad(){data.put("x",4)}' 'Type mismatch' 'data.Cell(Int)' 'String'
+accept 'write through a cell' 'import folio/data
+pub fn good(cell:data.Cell(Int)){data.put(cell,4)}'
 reject 'SQL passed to the read interpreter' 'import folio/runtime
 pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.inspect(s,"commit")}' 'Type mismatch'
 reject 'writes in a refusal' 'import folio/workflow
@@ -59,27 +80,51 @@ import folio/runtime
 pub fn bad(){runtime.memory(context.new("c"))}' 'Type mismatch'
 reject 'a clock set on a PostgreSQL store' 'import folio/runtime
 pub fn bad(s:runtime.Store(runtime.Postgres)){runtime.at(s,1)}' 'Type mismatch'
-reject 'a declaration whose registering builder is ignored' 'import folio/codec
+# A declaration returns the builder beside the table, so its result is not a
+# table until the pair is taken apart. Binding the builder to `_` compiles:
+# folio_test's dropped_declaration_test shows the run-time refusal.
+reject 'a declaration result used as its table' 'import folio/codec
 import folio/context
 import folio/data
 import folio/storage
 pub fn bad(){
   let t = storage.table(context.new("c"),"t",codec.text,codec.text)
   data.get(t,"x")
-}' 'Type mismatch'
+}' 'Type mismatch' 'storage.Table(a, String, b)' '#(context.Builder(context.Rootless), storage.Table(storage.Whole(storage.Keyed), String, String))'
+accept 'declaration taken apart' 'import folio/codec
+import folio/context
+import folio/data
+import folio/storage
+pub fn good(){
+  let #(c, t) = storage.table(context.new("c"),"t",codec.text,codec.text)
+  #(c, data.get(t,"x"))
+}'
 reject 'a key-value table as a children parent' 'import folio/columns
 import folio/context
 import folio/storage
 pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
-  storage.children(context.new("c"),"lines","order",t,"id",columns.integer("n"))
-}' 'Type mismatch'
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Whole(storage.Keyed), String, Int)'
+accept 'records table as a children parent' 'import folio/columns
+import folio/context
+import folio/storage
+pub fn good(t:storage.Table(storage.Whole(storage.Record),String,Int)){
+  storage.children(context.new("c"),"lines",parent:t,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}'
 reject 'a slice as a children parent' 'import folio/columns
 import folio/context
 import folio/data
 import folio/storage
 pub fn bad(g:storage.Groups(String,String,Int)){
-  storage.children(context.new("c"),"lines","order",data.within(g,"a"),"id",columns.integer("n"))
-}' 'Type mismatch'
+  storage.children(context.new("c"),"lines",parent:data.within(g,"a"),group_column:"order",key_column:"id",fields:columns.integer("n"))
+}' 'Type mismatch' 'storage.Table(storage.Whole(storage.Record), String, a)' 'storage.Table(storage.Slice, String, Int)'
+accept 'children of a declared records table' 'import folio/columns
+import folio/context
+import folio/storage
+pub fn good(){
+  let #(c, orders) = storage.records(context.new("c"),"orders",key_column:"id",fields:columns.integer("total"))
+  storage.children(c,"lines",parent:orders,group_column:"order",key_column:"id",fields:columns.integer("n"))
+}'
 reject 'a slice as a references parent' 'import folio/codec
 import folio/context
 import folio/data

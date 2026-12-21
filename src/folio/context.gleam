@@ -1,8 +1,12 @@
 //// A context is declared on a builder, then sealed by `build`. Each
 //// declaration (`storage.table`, `workflow.at`, `workflow.outlet`, …)
-//// returns the builder with the declaration registered, so a table or an
-//// address cannot be declared and forgotten. Opening a store only accepts
-//// a sealed definition.
+//// returns the builder with the declaration registered beside what it
+//// declared, so a declaration's result is not a table or an address until
+//// that pair is taken apart. Binding the returned builder to `_` still
+//// compiles: `build` then rejects a workflow, parent or guard declared on
+//// the dropped builder, and a turn or read that reaches a table declared on
+//// it fails with `Mismatch`. Opening a store only accepts a sealed
+//// definition.
 
 import folio/codec.{type Codec}
 import folio/internal/engine

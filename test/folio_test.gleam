@@ -25,6 +25,60 @@ pub fn duplicate_declaration_test() -> Nil {
   Nil
 }
 
+/// A context whose workflow reads a table declared on a builder that was
+/// then dropped: `let #(_, t) = storage.table(…)` compiles, and `build`
+/// cannot see a table it was never given. Returns the definition, the
+/// workflow's address and the dropped table.
+pub fn dropped_table(name: String) {
+  let ctx = context.new(name)
+  let #(ctx, kept) = storage.table(ctx, "kept", codec.text, codec.integer)
+  let #(_, dropped) = storage.table(ctx, "dropped", codec.text, codec.integer)
+  let #(ctx, count) =
+    workflow.apart(
+      ctx,
+      "count",
+      identity: codec.text,
+      key: fn(k) { k },
+      command: codec.text,
+      answer: codec.integer,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(workflow.define(
+      count,
+      storage.rows(
+        load: fn(k) {
+          use cell <- data.read(data.get(kept, k))
+          use _ <- data.read(data.get(dropped, k))
+          data.yield(cell)
+        },
+        project: fn(cell) { #(option.unwrap(data.value(cell), 0), cell) },
+        save: fn(cell, n, _) { [data.put(cell, n)] },
+      ),
+      decide: fn(n, _, _, _) { workflow.Accept(n + 1, n + 1) },
+      evolve: fn(_, n) { n },
+      react: quiet,
+    ))
+    |> context.build
+  #(definition, count, kept, dropped)
+}
+
+/// Dropping the builder a declaration returns is refused at run time: a
+/// turn that reads the dropped table, and a read of it, fail with
+/// `Mismatch` and record nothing.
+pub fn dropped_declaration_test() -> Nil {
+  let #(definition, count, kept, dropped) = dropped_table("dropping")
+  let store = runtime.memory(definition)
+  let assert Error(error.Mismatch("dropped")) =
+    runtime.submit(store, "one", count, "x")
+  let assert Ok(option.None) = runtime.audit(store, "one")
+  let assert Error(error.Mismatch("dropped")) =
+    runtime.inspect(store, data.get(dropped, "x"))
+  let assert Ok(option.None) = runtime.inspect(store, data.reader(kept)("x"))
+  Nil
+}
+
 pub fn transactional_memory_test() -> Nil {
   let ctx = context.rooted("stockroom", codec.text)
   let #(ctx, table) = storage.table(ctx, "stock", codec.text, codec.integer)

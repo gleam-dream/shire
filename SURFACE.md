@@ -798,10 +798,15 @@ finding 10 is fixed. Differences from the proposal:
   other builder: another context, or a builder value this one was not
   derived from, such as one that was dropped.
 - A table declared on a dropped builder and only read is not visible to
-  `build`; it still fails at run time with `Mismatch`. Guarded or used as a
-  parent, it is caught as `UndeclaredGuard` or `InvalidParent`.
-- Ignoring the builder a declaration returns does not compile; this is a
-  new case in `scripts/rejections`.
+  `build`; it still fails at run time with `Mismatch`
+  (`folio_test.dropped_declaration_test` and `test/dropped_check.gleam` on
+  PostgreSQL). Guarded or used as a parent, it is caught as
+  `UndeclaredGuard` or `InvalidParent`.
+- Registration is not linear. A declaration's result is a pair, so using
+  it as a table or address without taking the builder apart does not
+  compile (a case in `scripts/rejections`). Taking it apart and binding the
+  builder to `_` (`let #(_, t) = storage.table(…)`) does compile; the
+  run-time and build checks above are what catch that table or address.
 
 ### Decision 3. Should a table's kind be in its type?
 

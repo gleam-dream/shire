@@ -1,6 +1,7 @@
 import cells_check
 import clock_check
 import delivery_check
+import dropped_check
 import folio/codec
 import folio/context
 import folio/data
@@ -97,4 +98,5 @@ pub fn main() -> Nil {
   cells_check.run(pool)
   clock_check.run(pool)
   replay_check.run(pool)
+  dropped_check.run(pool)
 }
