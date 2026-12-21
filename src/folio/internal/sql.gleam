@@ -130,7 +130,7 @@ pub fn exec(tx: Tx, sql: String, args: List(pog.Value)) -> Result(Int, Fault) {
   |> result.map(fn(r) { r.count })
 }
 
-pub fn quoted(name: String) -> String {
+fn quoted(name: String) -> String {
   "\"" <> string.replace(name, "\"", "\"\"") <> "\""
 }
 

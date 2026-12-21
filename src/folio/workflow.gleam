@@ -1,6 +1,11 @@
-//// A typed address can be shared before the workflow is defined, including
-//// in cycles. Declaring an address registers it on the builder it returns;
-//// `context.build` rejects an address with no workflow defined for it.
+//// A workflow is an address, a port and three pure functions. The address
+//// says which commands it takes and which instance each is for. The port loads
+//// what a decision needs and saves what it changed. `define` binds them.
+////
+//// Declare every address first and define the workflows after: two workflows
+//// can then send to each other. Declaring an address registers it on the
+//// builder it returns, and `context.build` rejects an address with no workflow
+//// defined for it.
 
 import folio/codec.{type Codec}
 import folio/context.{type Builder, type Root}
@@ -74,10 +79,17 @@ pub fn apart(
   engine.apart(builder, name, identity, key, command, answer, refusal)
 }
 
-/// Bind an address to its port and its pure rules. `decide` sees the state
-/// and facts the port loads, the command and the turn's time; `evolve` folds
-/// an accepted or owed change into the state; `react` lists the effects of
-/// the step, which is what `save` is given, at the turn's time.
+/// Bind an address to its port and its pure rules, which run in this order:
+///
+/// - `decide(state, facts, command, now)` sees what the port loaded and the
+///   turn's time. It must refuse a number that the port cannot store: see
+///   `port.bigint`.
+/// - `evolve(state, change)` gives the state after an accepted or owed change.
+/// - `react(step, now)` lists the effects. The step is what `save` is given:
+///   the `command`, the state `before`, the `change` and the state `after`.
+///   The change therefore needs no copy of the command's keys.
+///
+/// They may run several times for one turn, and again in a replay.
 pub fn define(
   address: Address(c, a, r),
   port: Port(mode, c, s, f, d),
@@ -100,12 +112,15 @@ pub fn define(
   )
 }
 
+/// Send `command` to `to` once the turn commits.
 pub fn send(to: Address(c, a, r), command: c) -> Effect {
   engine.send(to, command)
 }
 
 /// Send `command` to `to` at `due`, unless the slot is disarmed or armed
 /// again first. A slot names one pending deadline of this instance.
+/// Another instance, or another workflow with the same key, has slots of its
+/// own.
 pub fn arm(
   to: Address(c, a, r),
   command: c,
@@ -115,12 +130,13 @@ pub fn arm(
   engine.arm(slot, due, to, command)
 }
 
+/// Cancel this instance's pending deadline in `slot`, if there is one.
 pub fn disarm(slot: String) -> Effect {
   engine.disarm(slot)
 }
 
-/// Declares a typed destination outside this context, and registers it.
-/// Connect an idempotent receiver at runtime with `runtime.connect`.
+/// Declare a destination outside this context, and register it. Connect its
+/// receiver to the open store with `runtime.connect`.
 pub fn outlet(
   builder: Builder(r, mode),
   name: String,
@@ -129,7 +145,7 @@ pub fn outlet(
   engine.outlet(builder, name, command)
 }
 
-/// Record an intent atomically. Only the runtime invokes the receiver.
+/// Queue `command` for the outlet's receiver once the turn commits.
 pub fn publish(outlet: Outlet(c), command: c) -> Effect {
   engine.publish(outlet, command)
 }

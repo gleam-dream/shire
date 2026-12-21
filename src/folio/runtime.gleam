@@ -1,4 +1,14 @@
-//// Use immutable snapshots in tests and the same submit contract on PostgreSQL.
+//// Run a definition: submit commands, deliver the work they queued, and look
+//// at what was recorded. A store is in memory, for tests, or on PostgreSQL.
+////
+//// `submit` runs one turn: load, decide, save and record, in one transaction.
+//// The ID names the request. The same ID with the same command returns the
+//// outcome recorded first, so a caller that got no answer sends it again.
+//// `supervised` delivers queued work and deadlines in an application.
+////
+//// Every call that reaches the database checks first that it is at the
+//// definition's `context.revision`, and answers `SchemaChanged` otherwise.
+//// Only `unreadable` takes a definition at any revision.
 
 import folio/context
 import folio/error.{type Fault}
@@ -77,9 +87,15 @@ pub fn data(store: Store(Memory(db))) -> db {
 /// The same store, checking its ports: after each `save` the turn loads
 /// again and faults with `Port` unless the state is the evolved one. Wrap
 /// the store in every test that runs a port, on both backends; not in
-/// production, where it doubles the reads. It does not see a fact that
-/// `load` missed or read wrongly, a mistake that `load` and `save` share, a
-/// write to a table `load` does not read, or a race.
+/// production, where it doubles the reads. It does not see:
+///
+/// - a fact that `load` missed or read wrongly;
+/// - a mistake that `load` and `save` share;
+/// - anything that `save` writes beside the state, such as a counter on
+///   another row. That needs a test, and a query that compares the counter
+///   with the rows it counts;
+/// - in memory, a wrong `evolve`, if the port saves `after` as it is;
+/// - a race.
 pub fn checked(store: Store(m)) -> Store(m) {
   engine.check_saves(store)
 }
@@ -130,8 +146,9 @@ fn recorded(saved: p.Saved) -> Result(Recorded, Fault) {
 /// `query` follows the rules that `folio/port` gives `load`, and may run
 /// several times. Its failures end as a port's do.
 ///
-/// A plain query on the pool stays allowed and costs about a fifth. Use `read` where old code could meet the tables of a new release, where a
-/// lost connection must be retried, or where several queries must agree.
+/// A plain query on the pool stays allowed and costs about a fifth. Use
+/// `read` where old code could meet the tables of a new release, where a lost
+/// connection must be retried, or where several queries must agree.
 pub fn read(
   store: Store(Postgres),
   query: fn(pog.Connection) -> Result(a, port.Failure),
@@ -738,6 +755,10 @@ fn start_worker(
 /// order, and a lane stops at its first fault. Transient faults postpone an
 /// item without counting it; other faults count towards quarantine.
 ///
+/// Work of one instance is not always done in due order. While an item is
+/// postponed or quarantined, later items of its instance are delivered and
+/// overtake it. `decide` must expect either order.
+///
 /// The observer runs in a process of its own, one event at a time, so it
 /// never holds a delivery. Its exceptions are ignored. If 256 events are
 /// waiting for it, further events are dropped and counted, and it gets
@@ -752,39 +773,38 @@ pub fn supervised(
   observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
   supervision.worker(fn() {
-    case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
-      False ->
-        Error(actor.InitFailed(
-          "connect all outlets and set poll_ms between 1 and 60000",
-        ))
-      True ->
-        start_worker(fresh, observe, fn(poll, emit, halted) {
-          turn(store, poll, poll_ms, Hooks(emit, halted))
-        })
-    }
+    use Nil <- result.try(runnable(store, poll_ms))
+    start_worker(fresh, observe, fn(poll, emit, halted) {
+      turn(store, poll, poll_ms, Hooks(emit, halted))
+    })
   })
   |> supervision.timeout(10_000)
+}
+
+fn runnable(
+  store: Store(Postgres),
+  poll_ms: Int,
+) -> Result(Nil, actor.StartError) {
+  case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
+    True -> Ok(Nil)
+    False ->
+      Error(actor.InitFailed(
+        "connect all outlets and set poll_ms between 1 and 60000",
+      ))
+  }
 }
 
 pub opaque type Runner {
   Runner(supervisor: process.Pid)
 }
 
-/// Start a linked supervisor for a single context. Use supervised for
-/// multiple contexts or custom telemetry in your application's OTP tree.
+/// Start a linked supervisor for a single context. Use `supervised` for
+/// several contexts, or to observe events, in your application's OTP tree.
 pub fn start(
   store: Store(Postgres),
   poll_ms: Int,
 ) -> actor.StartResult(Runner) {
-  use _ <- result.try(
-    case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
-      True -> Ok(Nil)
-      False ->
-        Error(actor.InitFailed(
-          "connect all outlets and set poll_ms between 1 and 60000",
-        ))
-    },
-  )
+  use Nil <- result.try(runnable(store, poll_ms))
   use started <- result.map(
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(supervised(store, poll_ms, fn(_) { Nil }))
@@ -817,9 +837,10 @@ pub fn connect(
   engine.connect(store, outlet, receiver)
 }
 
-/// Administrative operation. Remove full traces in a bounded
-/// batch, retaining the envelope, outcome and original ID for deduplication.
-/// Use the database insertion time, never a caller-supplied logical tick.
+/// Remove the traces of at most `limit` receipts that were written more than
+/// `older_than_ms` ago by the database clock, and return how many. A receipt
+/// keeps its ID, command, time and outcome, so it still answers a repeated ID.
+/// Its replay is then `TraceExpired`.
 pub fn prune_traces(
   store: Store(Postgres),
   older_than_ms: Int,

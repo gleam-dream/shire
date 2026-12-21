@@ -23,7 +23,9 @@
 //// 6. Name the schema in the SQL. An unqualified name resolves to the
 ////    context's own schema and nothing else, not even `public`.
 //// 7. Any other program that writes a table a decision reads must write it
-////    in a serializable transaction, or through a workflow.
+////    in a serializable transaction, or through a workflow. Where it does
+////    not, read that fact with `SELECT … FOR SHARE`: the row then cannot
+////    change until the turn commits.
 //// 8. The state holds no value the database generates, such as a default
 ////    timestamp.
 //// 9. A duplicate-key fault means some writer did not read that key first.
@@ -34,6 +36,13 @@
 ////     such a command.
 //// 12. A list in the state needs one order on both sides: `COLLATE "C"` with
 ////     `ORDER BY` in SQL, and a sort in `evolve`.
+//// 13. Write several rows in one fixed order, such as by key. Two turns that
+////     write the same rows in different orders wait for each other: transfers
+////     between two accounts took about 770 ms at the 95th percentile, against
+////     14 ms with the accounts in one order.
+//// 14. Where a command may leave the state as it was, compare `before` with
+////     `after` and skip the write. A write that changes nothing can still
+////     conflict with other turns.
 
 import folio/codec.{type Codec}
 import folio/internal/port
@@ -126,12 +135,16 @@ pub fn wrote(
 
 /// An integer for a `bigint` parameter. The driver silently wraps one that
 /// does not fit in 64 bits, so pass every such parameter through this.
+///
+/// `save` cannot refuse, so a number that does not fit ends the turn with the
+/// fault `Port`, and nothing is recorded. In memory the same number is
+/// accepted. `decide` must therefore bound every number that a command brings,
+/// and refuse the others.
 pub fn bigint(n: Int) -> Result(Int, Failure) {
   port.bigint(n)
 }
 
-/// An integer for an `integer` parameter, which holds 32 bits. The driver
-/// silently wraps one that does not fit.
+/// Like `bigint`, for an `integer` parameter, which holds 32 bits.
 pub fn integer(n: Int) -> Result(Int, Failure) {
   port.integer(n)
 }
