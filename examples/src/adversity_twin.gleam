@@ -7,6 +7,7 @@
 ////   same instance: exactly one VM commits and the other gets ReusedId.
 //// The verifier checks the journal, balances and serial answers.
 
+import adversity_capacity as capacity
 import adversity_support as s
 import bank
 import check
@@ -43,6 +44,8 @@ fn setup(pool) -> Nil {
   let admin = pog.named_connection(pool)
   let app = bank.bank("adv_twin")
   let assert Ok(_) = folio.postgres(app.program, pool)
+  let assert Ok(_) =
+    folio.postgres(capacity.seats("adv_twin_seats").program, pool)
   s.sql(admin, "CREATE SCHEMA adv_twin_obs")
   s.sql(admin, "CREATE TABLE adv_twin_obs.barrier (role text PRIMARY KEY)")
   s.sql(
@@ -55,6 +58,7 @@ fn setup(pool) -> Nil {
 fn describe(result: Result(#(a, folio.Outcome(Int, String)), error.Fault)) {
   case result {
     Ok(#(_, folio.Accepted(n))) -> "ok:" <> int.to_string(n)
+    Ok(#(_, folio.Refused(r))) -> "no:" <> r
     Error(error.ReusedId) -> "reused"
     other -> "other:" <> string.inspect(other)
   }
@@ -70,21 +74,53 @@ fn contend(pool, role: String) -> Nil {
     30_000,
     "the other VM never arrived",
   )
-  let outcomes =
-    s.concurrent(
-      list.map(requests(role), fn(r) {
-        fn() {
-          #(
-            r.0,
-            describe(s.settle(
-              fn() { folio.submit(store, r.0, 1, app.credit, r.1) },
-              60,
-            )),
-          )
+  let seats = capacity.seats("adv_twin_seats")
+  let assert Ok(seated) = folio.postgres(seats.program, pool)
+  let credits =
+    list.map(requests(role), fn(r) {
+      fn() {
+        #(
+          r.0,
+          describe(s.settle(
+            fn() { folio.submit(store, r.0, 1, app.credit, r.1) },
+            60,
+          )),
+        )
+      }
+    })
+  // The same ID addressed to a different workflow on each VM.
+  let destinations =
+    s.repeat(ids, fn(i) {
+      let id = "dest-" <> int.to_string(i)
+      let send = fn() {
+        case role {
+          "a" -> folio.submit(store, id, 1, app.credit, #("dest", 1))
+          _ -> folio.submit(store, id, 1, app.move, #("dest", #("sink", 1)))
         }
-      }),
-      120_000,
-    )
+      }
+      fn() { #(id, describe(s.settle(send, 60))) }
+    })
+  // Distinct guests from both VMs compete for one capacity.
+  let places =
+    s.repeat(ids, fn(i) {
+      let guest = role <> int.to_string(i)
+      fn() {
+        #(
+          "seat-" <> guest,
+          describe(s.settle(
+            fn() {
+              folio.submit(seated, "seat-" <> guest, 1, seats.seat, #(
+                "shared",
+                guest,
+              ))
+            },
+            60,
+          )),
+        )
+      }
+    })
+  let outcomes =
+    s.concurrent(list.flatten([credits, destinations, places]), 120_000)
   list.each(outcomes, fn(pair) {
     let assert Ok(_) =
       pog.query("INSERT INTO adv_twin_obs.results VALUES ($1,$2,$3)")
@@ -114,7 +150,7 @@ fn verify(pool) -> Nil {
   let assert Ok(store) = folio.postgres(app.program, pool)
   let rows =
     s.pairs(admin, "SELECT role||'|'||id, outcome FROM adv_twin_obs.results")
-  s.check(list.length(rows) == 2 * 3 * ids, "both VMs reported every ID")
+  s.check(list.length(rows) == 2 * 5 * ids, "both VMs reported every ID")
   let numbered = s.repeat(ids, int.to_string)
   // Same payload: both VMs got the identical original outcome.
   let same =
@@ -162,10 +198,63 @@ fn verify(pool) -> Nil {
     balance("amount") == wins(amount, "a") + 2 * wins(amount, "b"),
     "amount holds exactly the winners' amounts",
   )
+  // Different workflow under one ID: one decision (accepted or refused),
+  // and the other VM got ReusedId.
+  let destination =
+    list.map(numbered, fn(n) {
+      let a = outcome(rows, "a", "dest-" <> n)
+      let b = outcome(rows, "b", "dest-" <> n)
+      case a, b {
+        "ok:" <> _, "reused" -> "credit"
+        "reused", "ok:" <> _ -> "move"
+        "reused", "no:insufficient funds" -> "refused"
+        _, _ ->
+          panic as {
+            "dest-" <> n <> " was not decided once: " <> a <> " / " <> b
+          }
+      }
+    })
+  let kinds = fn(kind) { list.count(destination, fn(d) { d == kind }) }
+  s.check(
+    balance("dest") == kinds("credit") - kinds("move"),
+    "dest moved by exactly the winning credits and transfers",
+  )
+  s.check(balance("sink") == kinds("move"), "sink holds the winning moves")
   // The journal recorded the winning payload, once per ID.
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_twin.folio_journal") == 3 * ids,
+    s.scalar(admin, "SELECT count(*) FROM adv_twin.folio_journal") == 4 * ids,
     "one receipt per ID",
+  )
+  // One capacity shared by guests booking from both VMs.
+  let seated =
+    list.filter_map(rows, fn(row) {
+      case string.split_once(row.0, "|seat-") {
+        Ok(_) -> Ok(row.1)
+        Error(_) -> Error(Nil)
+      }
+    })
+  let won =
+    list.filter_map(seated, fn(o) {
+      case o {
+        "ok:" <> n -> int.parse(n)
+        _ -> Error(Nil)
+      }
+    })
+  s.check(
+    list.sort(won, int.compare) == s.range(1, capacity.capacity),
+    "exactly the capacity won across VMs, in a serial order",
+  )
+  s.check(
+    list.count(seated, fn(o) { o == "no:full" }) == 2 * ids - capacity.capacity,
+    "every other guest was durably refused",
+  )
+  s.check(
+    s.scalar(
+      admin,
+      "SELECT count(*) FROM adv_twin_seats.seats WHERE bucket='shared'",
+    )
+      == capacity.capacity,
+    "stored seats equal capacity",
   )
   list.each(list.zip(numbered, split), fn(pair) {
     let #(n, #(role, _)) = pair
@@ -180,8 +269,8 @@ fn verify(pool) -> Nil {
   })
   io.println(
     "Two VMs submitted "
-    <> int.to_string(3 * ids)
-    <> " IDs each at once: same-payload duplicates returned identical outcomes; split instances won a="
+    <> int.to_string(5 * ids)
+    <> " requests each at once: same-payload duplicates returned identical outcomes; split instances won a="
     <> int.to_string(wins(split, "a"))
     <> "/b="
     <> int.to_string(wins(split, "b"))
@@ -189,7 +278,15 @@ fn verify(pool) -> Nil {
     <> int.to_string(wins(amount, "a"))
     <> "/b="
     <> int.to_string(wins(amount, "b"))
-    <> " with every loser ReusedId and one receipt per ID",
+    <> ", different workflows under one ID decided once ("
+    <> int.to_string(kinds("credit"))
+    <> " credits/"
+    <> int.to_string(kinds("move") + kinds("refused"))
+    <> " transfers), every loser ReusedId, one receipt per ID; "
+    <> int.to_string(2 * ids)
+    <> " guests from both VMs filled capacity "
+    <> int.to_string(capacity.capacity)
+    <> " exactly",
   )
 }
 

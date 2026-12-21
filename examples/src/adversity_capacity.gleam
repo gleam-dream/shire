@@ -21,13 +21,13 @@ import gleam/result
 import gleam/string
 import pog
 
-const capacity = 7
+pub const capacity = 7
 
 const events = 4
 
 const guests = 40
 
-type Seats {
+pub type Seats {
   Seats(
     program: folio.Program,
     seat: folio.Endpoint(#(String, String), Int, String),
@@ -35,7 +35,7 @@ type Seats {
   )
 }
 
-fn seats(name: String) -> Seats {
+pub fn seats(name: String) -> Seats {
   let ctx = folio.rooted(name, codec.text)
   let space = folio.space(ctx)
   let taken = data.groups(space, "seats", codec.text, codec.text, codec.integer)
