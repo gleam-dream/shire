@@ -97,12 +97,9 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
   let ctx = context.rooted(name, codec.text)
   let accounts =
     storage.records(ctx, "accounts", "account_id", wire.account_fields())
-  // `storage` has no parent-child declaration; `data.children` needs the
-  // context's space, reachable only through the @internal `context.scope`.
-  let space = folio.space(context.scope(ctx))
   let invoices =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "invoices",
       "account_id",
       accounts,
@@ -110,8 +107,8 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
       wire.invoice_fields(),
     )
   let payments =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "payments",
       "account_id",
       accounts,
@@ -288,8 +285,8 @@ pub fn new(name: String) -> Result(Ledger, folio.Problem) {
     ctx
     |> context.storage([
       storage.define(accounts),
-      data.grouped(invoices),
-      data.grouped(payments),
+      storage.grouped(invoices),
+      storage.grouped(payments),
     ])
     |> context.workflow(crediting)
     |> context.workflow(invoicing)

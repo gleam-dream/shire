@@ -18,15 +18,14 @@ import gleam/option.{None}
 import ledger
 import ledger/wire.{Issue, OpenAccount, Pay}
 
-/// F-grandchild: a child of a child table compiles and fails at build with
-/// WrongSpace naming the context, not the offending table.
+/// F-grandchild: a child of a child table compiles and is rejected at build
+/// with InvalidParent naming the offending table.
 fn grandchild() -> Nil {
   let ctx = context.rooted("probe_grandchild", codec.text)
-  let space = folio.space(context.scope(ctx))
   let accounts = storage.records(ctx, "accounts", "id", columns.integer("n"))
   let invoices =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "invoices",
       "account_id",
       accounts,
@@ -35,8 +34,8 @@ fn grandchild() -> Nil {
     )
   // `data.within` yields a Table(String, v), which `children` accepts.
   let payments =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "payments",
       "invoice_id",
       data.within(invoices, "acme"),
@@ -45,12 +44,12 @@ fn grandchild() -> Nil {
     )
   let address =
     workflow.at(ctx, "noop", fn(c) { c }, codec.text, codec.unit, codec.unit)
-  let assert Error(folio.WrongSpace("probe_grandchild")) =
+  let assert Error(folio.InvalidParent("payments")) =
     ctx
     |> context.storage([
       storage.define(accounts),
-      data.grouped(invoices),
-      data.grouped(payments),
+      storage.grouped(invoices),
+      storage.grouped(payments),
     ])
     |> context.workflow(
       workflow.define(
@@ -62,7 +61,7 @@ fn grandchild() -> Nil {
       ),
     )
     |> context.build
-  io.println("probe grandchild: build failed with WrongSpace(context name)")
+  io.println("probe grandchild: build refused with InvalidParent(\"payments\")")
 }
 
 /// F-slot: a slot is owned by the arming instance. Another workflow at the
@@ -172,11 +171,10 @@ fn lossy_refusal() -> Nil {
 /// Once an account has more rows than the bound, every issue faults.
 fn bounded_history() -> Nil {
   let ctx = context.rooted("probe_history", codec.text)
-  let space = folio.space(context.scope(ctx))
   let parents = storage.records(ctx, "parents", "id", columns.integer("n"))
   let items =
-    data.children(
-      space,
+    storage.children(
+      ctx,
       "items",
       "parent_id",
       parents,
@@ -195,7 +193,7 @@ fn bounded_history() -> Nil {
     )
   let assert Ok(definition) =
     ctx
-    |> context.storage([storage.define(parents), data.grouped(items)])
+    |> context.storage([storage.define(parents), storage.grouped(items)])
     |> context.workflow(
       workflow.define(
         add,

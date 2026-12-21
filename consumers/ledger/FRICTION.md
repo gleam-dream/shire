@@ -37,6 +37,15 @@ Run `./run.sh` (toolchain on PATH). It runs `src/ledger_memory.gleam`,
 
 ## Findings, by severity
 
+Status after review in production (2026-12-21):
+
+| Finding | Status |
+| --- | --- |
+| 2 | Fixed: `storage.children` and `storage.grouped`; the ledger no longer reaches `context.scope`. |
+| 5 | Partly: `codec.enum` and `columns.enum` state each payload-free variant once; tagged variants with payloads remain hand-written. |
+| 11 | Fixed: `folio.build` reports `InvalidParent(<table>)`. Grandchild tables remain unsupported. |
+| 1, 3, 4, 6, 7, 8, 9, 10, 12 | Open; design work tracked in the production work log. |
+
 ### 1. Unsafe: the cross-row invariant lives in each writer's loader, not in the context
 
 Tried: state "open total ≤ limit" once. Wrote the rule once

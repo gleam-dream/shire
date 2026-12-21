@@ -104,3 +104,5 @@ SQL
   "$pilot" run inspect test-case | grep 'status=resolved revision=3'
   echo "Packaged pilot passed under the application role"
 )
+# An independent consumer with its own disposable cluster.
+consumers/ledger/run.sh

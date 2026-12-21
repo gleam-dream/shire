@@ -6,11 +6,10 @@ import folio/codec.{type Codec}
 import folio/columns.{type Fields}
 import gleam/result
 import ledger/policy.{
-  type Account, type Invoice, type Refusal, type Stage, type Status, Account,
-  AccountExists, Cancelled, Current, DuplicatePayment, InvalidAmount,
-  InvalidLimit, Invoice, InvoiceExists, NotOpen, Open, OutOfStep, OverLimit,
-  Overdue, Paid, PartiallyPaid, Reminded, Settled, UnknownAccount,
-  UnknownInvoice,
+  type Account, type Invoice, type Refusal, type Stage, Account, AccountExists,
+  Cancelled, Current, DuplicatePayment, InvalidAmount, InvalidLimit, Invoice,
+  InvoiceExists, NotOpen, Open, OutOfStep, OverLimit, Overdue, Paid,
+  PartiallyPaid, Reminded, Settled, UnknownAccount, UnknownInvoice,
 }
 
 pub type CreditCommand {
@@ -184,35 +183,17 @@ pub fn stage_name(stage: Stage) -> String {
   }
 }
 
-fn parse_stage(s: String) -> Result(Stage, Nil) {
-  case s {
-    "current" -> Ok(Current)
-    "reminded" -> Ok(Reminded)
-    "overdue" -> Ok(Overdue)
-    _ -> Error(Nil)
-  }
-}
-
 pub fn stage() -> Codec(Stage) {
-  via(codec.text, "ledger.stage.v1", stage_name, parse_stage)
+  codec.enum(stages)
 }
 
-fn status_name(status: Status) -> String {
-  case status {
-    Open -> "open"
-    Paid -> "paid"
-    Cancelled -> "cancelled"
-  }
-}
+const stages = [
+  #("current", Current),
+  #("reminded", Reminded),
+  #("overdue", Overdue),
+]
 
-fn parse_status(s: String) -> Result(Status, Nil) {
-  case s {
-    "open" -> Ok(Open)
-    "paid" -> Ok(Paid)
-    "cancelled" -> Ok(Cancelled)
-    _ -> Error(Nil)
-  }
-}
+const statuses = [#("open", Open), #("paid", Paid), #("cancelled", Cancelled)]
 
 pub fn refusal() -> Codec(Refusal) {
   via(
@@ -266,22 +247,18 @@ pub fn invoice_fields() -> Fields(Invoice) {
     columns.pair(columns.integer("amount_cents"), columns.integer("paid_cents")),
     columns.pair(
       columns.integer("due_at"),
-      columns.pair(columns.text("status"), columns.text("stage")),
+      columns.pair(
+        columns.enum("status", statuses),
+        columns.enum("stage", stages),
+      ),
     ),
   )
   |> columns.map(
     fn(p) {
       let #(#(amount, paid), #(due, #(status, stage))) = p
-      use status <- result.try(parse_status(status))
-      use stage <- result.map(parse_stage(stage))
-      Invoice(amount, paid, due, status, stage)
+      Ok(Invoice(amount, paid, due, status, stage))
     },
-    fn(i: Invoice) {
-      #(
-        #(i.amount, i.paid),
-        #(i.due, #(status_name(i.status), stage_name(i.stage))),
-      )
-    },
+    fn(i: Invoice) { #(#(i.amount, i.paid), #(i.due, #(i.status, i.stage))) },
   )
 }
 
