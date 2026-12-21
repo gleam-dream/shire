@@ -9,12 +9,13 @@ import folio/codec
 import folio/context
 import folio/error
 import folio/runtime
-import folio/storage
 import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import installed
+import stateless
 
 @external(erlang, "delivery_faults_ffi", "setup")
 fn setup() -> Nil
@@ -53,21 +54,19 @@ pub fn main() {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let #(ctx, emitted) = storage.table(ctx, "emitted", codec.text, codec.boolean)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
       workflow.define(
         emit,
-        storage.value(emitted, fn(k) { k }, False),
+        stateless.postgres(),
         decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
-        evolve: fn(_, _) { True },
+        evolve: fn(_, _) { Nil },
         react: fn(_, k, _) { [workflow.publish(out, k)] },
       ),
     )
     |> context.build
-  let assert Ok(Nil) = runtime.migrate(definition, pool)
-  let assert Ok(store) = runtime.open(definition, pool)
+  let store = runtime.checked(installed.open(definition, pool))
   let assert Ok(store) =
     runtime.connect(store, out, fn(_, kind, _) { receive(kind) })
   let kinds = ["busy", "connection", "privilege", "flaky"]
