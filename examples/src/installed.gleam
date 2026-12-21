@@ -70,7 +70,9 @@ pub fn emptied(pool: process.Name(pog.Message), context: String) -> Nil {
 /// receipt, and while the journal is small every ID is on one page of its
 /// index. PostgreSQL then sees a conflict between any two turns at once,
 /// whatever their ports read, so a test of a race would pass without the read
-/// it is about. Give the turns of such a race IDs on both sides.
+/// it is about. Give the turns of such a race IDs on both sides. The same
+/// happens on an index page of the application's own tables, if each turn
+/// looks a row up there and adds one.
 pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
   let assert Ok(_) =
     pog.query("INSERT INTO " <> context <> ".folio_journal

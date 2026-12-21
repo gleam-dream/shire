@@ -7,6 +7,13 @@
 //// must win, with the serial answers 1..capacity. The table's constraints
 //// state the rule too, but only behind the decision: a turn that broke one
 //// would end with the fault `Constraint`, which no caller here accepts.
+////
+//// The crowd of guests shows the answers under contention. It does not show
+//// that the count must be read in the turn: with the count read on another
+//// connection it passes too, because the guests meet on the same few index
+//// pages and PostgreSQL refuses them for that. `race` shows it, with two
+//// claims on the last place, no constraints, and a control that counts on
+//// another connection and lets both in.
 
 import adversity_capacity/sql
 import adversity_support as s
@@ -15,10 +22,11 @@ import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Port, type Postgres}
+import folio/port.{type Failure, type Port, type Postgres}
 import folio/runtime
 import folio/workflow
 import gleam/dict
+import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
@@ -82,11 +90,28 @@ pub fn seats(port: Port(mode, #(String, String), Option(Int), Int, Int)) {
 }
 
 pub fn postgres() -> Port(Postgres, #(String, String), Option(Int), Int, Int) {
+  counting(taken)
+}
+
+/// How many places of an event are taken.
+fn taken(db: pog.Connection, event: String) -> Result(Int, Failure) {
+  use all <- result.map(port.one(sql.count_taken(db, event)))
+  all.taken
+}
+
+/// The port with another way to count, which only the race needs. It looks
+/// for the guest's own row last. The race holds a claim after the count, so
+/// that lookup comes after the rival's commit. Before it, the lookup would
+/// lock the index page that the rival's row goes to, and PostgreSQL would
+/// refuse the claim whatever it counted.
+fn counting(
+  taken: fn(pog.Connection, String) -> Result(Int, Failure),
+) -> Port(Postgres, #(String, String), Option(Int), Int, Int) {
   port.postgres(
     load: fn(db, c: Claim) {
-      use mine <- result.try(port.optional(sql.place(db, c.0, c.1)))
-      use all <- result.map(port.one(sql.count_taken(db, c.0)))
-      #(option.map(mine, fn(row) { row.place }), all.taken)
+      use taken <- result.try(taken(db, c.0))
+      use mine <- result.map(port.optional(sql.place(db, c.0, c.1)))
+      #(option.map(mine, fn(row) { row.place }), taken)
     },
     save: fn(db, s) {
       use place <- result.try(port.integer(s.change))
@@ -180,6 +205,75 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   Nil
 }
 
+/// A claim on the last place, overtaken after it counted by another guest's
+/// claim, which commits. Returns the counts that its loads saw, its outcome,
+/// and how many guests have a place at the end. The store is not checked,
+/// because a check loads again.
+fn overtaken(
+  pool: process.Name(pog.Message),
+  taken: fn(pog.Connection, String) -> Result(Int, Failure),
+) -> #(List(Int), runtime.Outcome(Int, String), Int) {
+  installed.emptied(pool, "seats")
+  installed.spread(pool, "seats")
+  let app = seats(counting(taken))
+  let store = installed.open(app.program, pool)
+  let claim = fn(guest) {
+    let assert Ok(#(_, runtime.Accepted(_))) =
+      s.settle(
+        fn() { runtime.submit(store, guest, app.seat, #("e", guest)) },
+        40,
+        s.Contention,
+      )
+    Nil
+  }
+  list.each(s.range(1, capacity - 1), fn(i) { claim("g" <> int.to_string(i)) })
+  let seen = process.new_subject()
+  let slow =
+    seats(
+      counting(fn(db, event) {
+        use n <- result.map(taken(db, event))
+        process.send(seen, n)
+        // The rival has one message ID, so a second load repeats nothing.
+        let assert [Nil] = s.concurrent([fn() { claim("rival") }], 20_000)
+        n
+      }),
+    )
+  let assert Ok(#(_, outcome)) =
+    s.settle(
+      fn() {
+        installed.open(slow.program, pool)
+        |> runtime.submit("early", slow.seat, #("e", "early"))
+      },
+      40,
+      s.Contention,
+    )
+  let assert Ok(taken) = taken(pog.named_connection(pool), "e")
+  #(drain(seen), outcome, taken)
+}
+
+fn drain(seen: process.Subject(a)) -> List(a) {
+  case process.receive(seen, 0) {
+    Ok(value) -> [value, ..drain(seen)]
+    Error(Nil) -> []
+  }
+}
+
+/// Without the constraints only the count holds the rule.
+fn race(pool: process.Name(pog.Message), admin: pog.Connection) -> Nil {
+  s.sql(
+    admin,
+    "ALTER TABLE seats.taken DROP CONSTRAINT taken_place_check, DROP CONSTRAINT taken_event_place_key",
+  )
+  // The claim counted one free place, was not committed, and counted again.
+  let assert #([6, 7, ..], runtime.Refused("full"), 7) = overtaken(pool, taken)
+  // Control: counted on another connection, the same claim commits.
+  let outside = fn(_, event) { taken(admin, event) }
+  let assert #([6], runtime.Accepted(7), 8) = overtaken(pool, outside)
+  io.println(
+    "A claim overtaken after its count ran again and was refused; counted outside its turn, it let an eighth guest in",
+  )
+}
+
 fn hot_key(pool, admin: pog.Connection) -> Int {
   let assert Ok(app) = bank.new(bank.postgres())
   let store = installed.open(app.program, pool)
@@ -267,5 +361,6 @@ pub fn main() -> Nil {
     <> int.to_string(calls)
     <> " calls from 48 submitters on one key applied 208 distinct IDs once with serial answers",
   )
+  race(pool, admin)
   s.report("Adversity capacity")
 }
