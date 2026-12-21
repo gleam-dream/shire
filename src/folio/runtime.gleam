@@ -522,7 +522,7 @@ fn lanes(
   let #(order, grouped) =
     list.fold(page, #([], dict.new()), fn(acc, item) {
       let #(order, grouped) = acc
-      let key = engine.instance_of(store, item.1)
+      let key = lane_key(store, item.1)
       case dict.get(grouped, key) {
         Ok(items) -> #(order, dict.insert(grouped, key, [item, ..items]))
         Error(Nil) -> #([key, ..order], dict.insert(grouped, key, [item]))
@@ -532,6 +532,17 @@ fn lanes(
   |> list.map(fn(key) {
     dict.get(grouped, key) |> result.unwrap([]) |> list.reverse
   })
+}
+
+// Deriving the lane runs application code: the command's decoder, its
+// canonical re-encoding and the key function. If any of them raises, the
+// ticket gets a lane of its own, keyed by its work ID, and its delivery
+// fails the same way and is counted like any other callback failure.
+fn lane_key(store: Store(Postgres), ticket: Ticket) -> String {
+  case protect(fn() { engine.instance_of(store, ticket) }) {
+    Ok(key) -> key
+    Error(Nil) -> engine.solitary(ticket)
+  }
 }
 
 fn attempt(

@@ -606,12 +606,18 @@ pub fn work_id(ticket: Ticket) -> String {
 /// The workflow instance a ticket is addressed to. Work whose destination
 /// or payload cannot be read gets a lane of its own.
 pub fn instance_of(store: Store(mode), ticket: Ticket) -> String {
-  let fallback = "work:" <> ticket.work.id
+  let fallback = solitary(ticket)
   case resolve(store.program, ticket.work.message.target) {
     Ok(member) ->
       member.owner(ticket.work.message.body) |> result.unwrap(fallback)
     Error(_) -> fallback
   }
+}
+
+/// The lane of a ticket whose instance cannot be derived: its own, by work
+/// ID.
+pub fn solitary(ticket: Ticket) -> String {
+  "work:" <> ticket.work.id
 }
 
 /// Return a bounded page, oldest due time first. A ticket is tied to
