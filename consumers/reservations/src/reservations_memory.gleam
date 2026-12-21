@@ -11,27 +11,43 @@
 
 import folio/codec
 import folio/error
-import folio/port
+import folio/port.{type Memory}
 import folio/runtime.{type Store}
 import folio/simulation as sim
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, Some}
 import gleam/string
 import reservations/bridge
 import reservations/contract.{
   Cancel, Confirm, Expire, HoldLapsed, Place, SetStock,
 }
-import reservations/inventory.{type Inventory}
-import reservations/orders.{type Orders}
+import reservations/inventory.{type Inventory, type Sku}
+import reservations/orders.{type Orders, type View}
 import reservations/readback
+import reservations/scenario
 
-fn stocked(
-  inv: Inventory(port.Memory(Nil)),
-  levels: List(#(String, Int)),
-) -> Store(port.Memory(Nil)) {
-  list.fold(levels, runtime.memory(inv.definition, Nil), fn(s, level) {
+/// What each context's memory store holds.
+type Skus =
+  Memory(Dict(String, Sku))
+
+type Book =
+  Memory(Dict(String, View))
+
+fn sku(store: Store(Skus), id: String) -> Option(Sku) {
+  dict.get(runtime.data(store), id) |> option.from_result
+}
+
+fn view(store: Store(Book), id: String) -> View {
+  let assert Ok(view) = dict.get(runtime.data(store), id)
+  view
+}
+
+fn stocked(inv: Inventory(Skus), levels: List(#(String, Int))) -> Store(Skus) {
+  let empty = runtime.memory(inv.definition, dict.new()) |> runtime.checked
+  list.fold(levels, empty, fn(s, level) {
     let assert Ok(#(s, runtime.Accepted(_))) =
       runtime.submit(
         s,
@@ -43,13 +59,8 @@ fn stocked(
   })
 }
 
-fn status(
-  store: Store(m),
-  inv: Inventory(port.Memory(Nil)),
-  sku: String,
-  hold: String,
-) {
-  let assert Some(h) = readback.hold(store, inv, sku, hold)
+fn status(store: Store(Skus), id: String, hold: String) {
+  let assert Some(h) = readback.hold(sku(store, id), hold)
   h.status
 }
 
@@ -90,7 +101,7 @@ fn shown(recorded: runtime.Recorded) -> String {
     "stock" ->
       string.inspect(typed(
         recorded.outcome,
-        codec.integer,
+        contract.stock_answer(),
         contract.stock_refusal(),
       ))
     other -> panic as { "unexpected workflow " <> other }
@@ -98,7 +109,7 @@ fn shown(recorded: runtime.Recorded) -> String {
 }
 
 /// Answers, and the outcomes of delivered hold deadlines.
-fn answers(run: sim.Run(Nil)) -> List(String) {
+fn answers(run: sim.Run(Dict(String, Sku))) -> List(String) {
   list.filter_map(run.trace, fn(frame) {
     case frame.observation {
       sim.Answer(id, recorded) -> Ok(id <> " " <> shown(recorded))
@@ -112,7 +123,7 @@ fn answers(run: sim.Run(Nil)) -> List(String) {
   })
 }
 
-fn fixed(inv: Inventory(port.Memory(Nil))) -> Nil {
+fn fixed(inv: Inventory(Skus)) -> Nil {
   let req = fn(id, command) { sim.request(id, inv.hold, command) }
   let stock = fn(id, command) { sim.request(id, inv.stock, command) }
   let confirm1 = req("c1", Confirm("A", "h1"))
@@ -159,13 +170,13 @@ fn fixed(inv: Inventory(port.Memory(Nil))) -> Nil {
     as string.inspect(answers(run))
   // After the duplicate delivery and the disarmed deadline nothing is due.
   let assert Ok(sim.Frame(150, _, [])) = list.last(run.trace)
-  let assert #(5, 5, 0) = readback.within_stock(run.store, inv, "A")
+  let assert #(5, 5, 0) = readback.within_stock(sku(run.store, "A"))
   io.println(
     "memory: fixed inventory schedule (oversubscription refused, lost reply, confirm vs expiry both ways, duplicate deadline) replayed with identical trace",
   )
 }
 
-fn requests(inv: Inventory(port.Memory(Nil))) -> List(sim.Request(Nil)) {
+fn requests(inv: Inventory(Skus)) -> List(sim.Request(Dict(String, Sku))) {
   let place = fn(h, q, e) {
     sim.request("p-" <> h, inv.hold, Place("A", h, "", q, e))
   }
@@ -190,7 +201,7 @@ fn requests(inv: Inventory(port.Memory(Nil))) -> List(sim.Request(Nil)) {
   ]
 }
 
-fn explored(inv: Inventory(port.Memory(Nil))) -> Nil {
+fn explored(inv: Inventory(Skus)) -> Nil {
   let seeds =
     int.range(from: 0, to: 300, with: [], run: fn(acc, i) { [i, ..acc] })
   let start = stocked(inv, [#("A", 6)])
@@ -199,7 +210,7 @@ fn explored(inv: Inventory(port.Memory(Nil))) -> Nil {
       let assert Ok(run) = sim.explore(start, requests(inv), seed, 80)
       let assert Ok(replay) = sim.run(start, run.schedule)
       let assert True = run.trace == replay.trace as int.to_string(seed)
-      let _ = readback.within_stock(run.store, inv, "A")
+      let _ = readback.within_stock(sku(run.store, "A"))
       let refused =
         list.count(answers(run), fn(a) { string.contains(a, "Oversubscribed") })
       let expired =
@@ -224,7 +235,7 @@ fn explored(inv: Inventory(port.Memory(Nil))) -> Nil {
 
 /// An expiry with a reference publishes to the outlet. In memory the
 /// outlet's ticket can never be delivered and stays ready forever.
-fn stuck_outlet(inv: Inventory(port.Memory(Nil))) -> Nil {
+fn stuck_outlet(inv: Inventory(Skus)) -> Nil {
   let schedule = [
     sim.Submit(sim.request("p", inv.hold, Place("A", "h", "order-1", 1, 10))),
     sim.Advance(10),
@@ -249,11 +260,11 @@ fn stuck_outlet(inv: Inventory(port.Memory(Nil))) -> Nil {
 }
 
 type Both {
-  Both(stock: Store(port.Memory(Nil)), book: Store(port.Memory(Nil)))
+  Both(stock: Store(Skus), book: Store(Book))
 }
 
 /// Move a memory store's clock forward.
-fn at(store: Store(port.Memory(Nil)), now: Int) -> Store(port.Memory(Nil)) {
+fn at(store: Store(Memory(db)), now: Int) -> Store(Memory(db)) {
   let assert Ok(store) = runtime.at(store, now)
   store
 }
@@ -262,8 +273,8 @@ fn at(store: Store(port.Memory(Nil)), now: Int) -> Store(port.Memory(Nil)) {
 /// and check the reply.
 fn carry(
   both: Both,
-  inv: Inventory(port.Memory(Nil)),
-  ord: Orders(port.Memory(Nil)),
+  inv: Inventory(Skus),
+  ord: Orders(Book),
   id: String,
   command: contract.HoldCommand,
   now: Int,
@@ -283,14 +294,11 @@ fn carry(
   Both(stock, book)
 }
 
-fn handoff(
-  inv: Inventory(port.Memory(Nil)),
-  ord: Orders(port.Memory(Nil)),
-) -> Nil {
+fn handoff(inv: Inventory(Skus), ord: Orders(Book)) -> Nil {
   let both =
     Both(
       stocked(inv, [#("A", 10), #("B", 5), #("C", 1)]),
-      runtime.memory(ord.definition, Nil),
+      runtime.memory(ord.definition, dict.new()) |> runtime.checked,
     )
   // An order whose second SKU is refused releases the first hold.
   let assert Ok(#(book, runtime.Accepted(orders.Pending))) =
@@ -327,7 +335,7 @@ fn handoff(
       2,
       runtime.Accepted(orders.Failed),
     )
-  let assert orders.Releasing = readback.line(both.book, ord, "o2", "A")
+  let assert orders.Releasing = readback.line(view(both.book, "o2"), "A")
   let both =
     carry(
       both,
@@ -350,12 +358,12 @@ fn handoff(
       4,
       runtime.Accepted(orders.Pending),
     )
-  let assert orders.Released = readback.line(both.book, ord, "o2", "A")
-  let assert orders.Refused = readback.line(both.book, ord, "o2", "C")
-  let assert contract.Released = status(both.stock, inv, "A", "o2")
-  let assert Ok(rows) = runtime.inspect(both.stock, inv.holds("C"))
-  let assert [] = rows
-  let assert #(10, 0, 0) = readback.within_stock(both.stock, inv, "A")
+  let assert orders.Released = readback.line(view(both.book, "o2"), "A")
+  let assert orders.Refused = readback.line(view(both.book, "o2"), "C")
+  let assert contract.Released = status(both.stock, "A", "o2")
+  let assert Some(c) = sku(both.stock, "C")
+  let assert True = dict.is_empty(c.holds)
+  let assert #(10, 0, 0) = readback.within_stock(sku(both.stock, "A"))
 
   // A hold lapses between the two confirmations; the late confirmation is
   // stale and the confirmed line is released.
@@ -404,7 +412,7 @@ fn handoff(
     runtime.deliver(both.stock, deadline)
   let assert runtime.Accepted(contract.Now(contract.Expired)) = held(expired)
   // What the expiry saved, not only what it answered.
-  let assert contract.Expired = status(stock, inv, "B", "o4")
+  let assert contract.Expired = status(stock, "B", "o4")
   let assert Ok([event]) = runtime.ready(stock, 10)
   let assert "hold_events" = runtime.workflow(event)
   let assert Ok(#(book, runtime.Accepted(orders.Failed))) =
@@ -430,21 +438,30 @@ fn handoff(
       61,
       runtime.Accepted(orders.Failed),
     )
-  let assert orders.Failed = readback.order(both.book, ord, "o4").status
-  let assert orders.Released = readback.line(both.book, ord, "o4", "A")
-  let assert orders.Lapsed = readback.line(both.book, ord, "o4", "B")
-  let assert contract.Released = status(both.stock, inv, "A", "o4")
-  let assert contract.Expired = status(both.stock, inv, "B", "o4")
-  let assert #(10, 0, 0) = readback.within_stock(both.stock, inv, "A")
-  let assert #(5, 0, 0) = readback.within_stock(both.stock, inv, "B")
+  let assert orders.Failed = readback.order(view(both.book, "o4")).status
+  let assert orders.Released = readback.line(view(both.book, "o4"), "A")
+  let assert orders.Lapsed = readback.line(view(both.book, "o4"), "B")
+  let assert contract.Released = status(both.stock, "A", "o4")
+  let assert contract.Expired = status(both.stock, "B", "o4")
+  let assert #(10, 0, 0) = readback.within_stock(sku(both.stock, "A"))
+  let assert #(5, 0, 0) = readback.within_stock(sku(both.stock, "B"))
   io.println(
     "memory: hand-carried handoff: refused second SKU released the first, redelivered command deduplicated, late confirmation after expiry was stale and the confirmed line released",
   )
 }
 
 pub fn main() -> Nil {
-  let assert Ok(inv) = inventory.new("inventory")
-  let assert Ok(ord) = orders.new("orders")
+  let assert Ok(inv) = inventory.new(inventory.memory())
+  let assert Ok(ord) = orders.new(orders.memory())
+  scenario.holds(stocked(inv, []), inv, sku)
+  scenario.placing(
+    runtime.memory(ord.definition, dict.new()) |> runtime.checked,
+    ord,
+    view,
+  )
+  io.println(
+    "memory: one scenario of stock, hold and order commands gave the answers and the state it gives on PostgreSQL",
+  )
   fixed(inv)
   explored(inv)
   stuck_outlet(inv)

@@ -1,0 +1,39 @@
+--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+CREATE SCHEMA IF NOT EXISTS "inventory";
+CREATE TABLE "inventory".folio_journal (
+  id text COLLATE "C" PRIMARY KEY, owner text NOT NULL, machine text NOT NULL,
+  command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
+  detail text NOT NULL, trace json NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp());
+CREATE INDEX folio_trace_age
+  ON "inventory".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE TABLE "inventory".folio_instances (
+  owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
+  turn text COLLATE "C" CONSTRAINT folio_turn_recorded
+    REFERENCES "inventory".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE "inventory".folio_pending (
+  id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
+  machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
+  slot text COLLATE "C" UNIQUE, available bigint NOT NULL DEFAULT 0,
+  failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
+  reason text NOT NULL DEFAULT '');
+CREATE INDEX folio_ready ON "inventory".folio_pending (due, id);
+CREATE TABLE "inventory".folio_formats (
+  workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE VIEW "inventory".folio_engine_4 AS SELECT 4 AS engine;
+CREATE VIEW "inventory".folio_revision_0 AS SELECT true AS released;
+--- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+DROP VIEW "inventory".folio_engine_4, "inventory".folio_revision_0;
+DO $folio$ BEGIN
+  IF EXISTS (SELECT FROM "inventory".folio_journal) OR EXISTS (SELECT FROM "inventory".folio_pending) THEN
+    RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
+  END IF;
+END $folio$;
+DROP TABLE "inventory".folio_instances, "inventory".folio_pending, "inventory".folio_journal, "inventory".folio_formats;
+--- migration:end

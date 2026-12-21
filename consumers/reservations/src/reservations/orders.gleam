@@ -10,14 +10,20 @@
 //// late grants as they arrive.
 
 import folio/codec.{type Codec}
-import folio/columns.{type Fields}
 import folio/context
-import folio/data
-import folio/storage
+import folio/port.{
+  type Failure, type Memory, type Port, type Postgres, type Step,
+}
 import folio/workflow.{type Address}
+import gleam/dict.{type Dict}
+import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
+import pog
 import reservations/contract.{type HoldCommand}
+import reservations/orders/sql
 
 pub type OrderStatus {
   Pending
@@ -80,11 +86,10 @@ pub type Orders(mode) {
     definition: context.Definition(mode),
     order: Address(OrderCommand, OrderStatus, OrderRefusal),
     commands: workflow.Outlet(HoldCommand),
-    read: fn(String) -> data.Read(Option(Order)),
-    lines: fn(String) -> data.Read(List(#(String, Line))),
   )
 }
 
+/// An order with its lines, sorted by SKU.
 pub type View {
   View(order: Option(Order), lines: List(#(String, Line)))
 }
@@ -94,9 +99,9 @@ pub type Change {
   Change(order: Order, lines: List(#(String, Line)), send: List(HoldCommand))
 }
 
-type Bundle {
-  Bundle(order: data.Cell(Order), lines: data.Cells(String, Line))
-}
+/// The state is the whole order; there are no facts.
+pub type OrderPort(mode) =
+  Port(mode, OrderCommand, View, Nil, Change)
 
 const order_statuses = [
   #("pending", Pending),
@@ -115,47 +120,30 @@ const line_statuses = [
   #("released", Released),
 ]
 
-fn order_fields() -> Fields(Order) {
-  columns.pair(
-    columns.text("customer"),
-    columns.pair(
-      columns.integer("expires_at"),
-      columns.enum("status", order_statuses),
-    ),
-  )
-  |> columns.map(fn(p) { Ok(Order(p.0, p.1.0, p.1.1)) }, fn(o: Order) {
-    #(o.customer, #(o.expires_at, o.status))
-  })
+fn order_tag(status: OrderStatus) -> String {
+  case status {
+    Pending -> "pending"
+    Confirming -> "confirming"
+    Complete -> "complete"
+    Failed -> "failed"
+  }
 }
 
-fn line_fields() -> Fields(Line) {
-  columns.pair(
-    columns.integer("quantity"),
-    columns.enum("status", line_statuses),
-  )
-  |> columns.map(fn(p) { Ok(Line(p.0, p.1)) }, fn(l: Line) {
-    #(l.quantity, l.status)
-  })
+fn line_tag(status: LineStatus) -> String {
+  case status {
+    Requested -> "requested"
+    Held -> "held"
+    Confirmed -> "confirmed"
+    Refused -> "refused"
+    Lapsed -> "lapsed"
+    Releasing -> "releasing"
+    Released -> "released"
+  }
 }
 
-pub fn new(name: String) -> Result(Orders(mode), context.Problem) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, orders) =
-    storage.records(
-      ctx,
-      "orders",
-      key_column: "order_id",
-      fields: order_fields(),
-    )
-  let #(ctx, lines) =
-    storage.children(
-      ctx,
-      "lines",
-      parent: orders,
-      group_column: "order_id",
-      key_column: "sku",
-      fields: line_fields(),
-    )
+/// The context's name is its schema's, which the queries spell out.
+pub fn new(port: OrderPort(mode)) -> Result(Orders(mode), context.Problem) {
+  let ctx = context.rooted("orders", codec.text) |> context.revision(1)
   let #(ctx, commands) =
     workflow.outlet(ctx, "hold_commands", contract.hold_command())
   let #(ctx, order) =
@@ -164,29 +152,14 @@ pub fn new(name: String) -> Result(Orders(mode), context.Problem) {
       "order",
       key: fn(c: OrderCommand) { c.order },
       command: order_command(),
-      answer: codec.enum(order_statuses),
+      answer: codec.initial("order answer", codec.enum(order_statuses)),
       refusal: order_refusal(),
     )
 
   let ordering =
     workflow.define(
       order,
-      storage.rows(
-        load: fn(c: OrderCommand) {
-          use order_cell <- data.read(data.get(orders, c.order))
-          use line_cells <- data.map(data.cells(data.within(lines, c.order)))
-          Bundle(order_cell, line_cells)
-        },
-        project: fn(b: Bundle) {
-          #(View(data.value(b.order), data.entries(b.lines)), Nil)
-        },
-        save: fn(b: Bundle, _, change: Change) {
-          [
-            data.put(b.order, change.order),
-            ..data.upsert(b.lines, change.lines)
-          ]
-        },
-      ),
+      port |> port.recorded(state: view_state(), facts: codec.unit),
       decide: fn(view: View, _, command, now) { decide(view, command, now) },
       evolve: fn(view: View, change: Change) {
         View(Some(change.order), merge(view.lines, change.lines))
@@ -196,34 +169,24 @@ pub fn new(name: String) -> Result(Orders(mode), context.Problem) {
       },
     )
 
-  let builder =
-    ctx
-    |> context.workflow(ordering)
-  case context.build(builder) {
-    Ok(definition) ->
-      Ok(
-        Orders(
-          definition:,
-          order:,
-          commands:,
-          read: data.reader(orders),
-          lines: fn(id) { data.all(data.within(lines, id)) },
-        ),
-      )
-    Error(problem) -> Error(problem)
-  }
+  use definition <- result.map(
+    ctx |> context.workflow(ordering) |> context.build,
+  )
+  Orders(definition:, order:, commands:)
 }
 
+/// The lines with the changed ones replaced or added, sorted by SKU as the
+/// query `lines` returns them.
 fn merge(
   lines: List(#(String, Line)),
   changed: List(#(String, Line)),
 ) -> List(#(String, Line)) {
-  list.map(lines, fn(pair) {
-    case list.key_find(changed, pair.0) {
-      Ok(line) -> #(pair.0, line)
-      Error(Nil) -> pair
-    }
-  })
+  list.fold(changed, lines, fn(all, line) { list.key_set(all, line.0, line.1) })
+  |> by_sku
+}
+
+fn by_sku(lines: List(#(String, Line))) -> List(#(String, Line)) {
+  list.sort(lines, fn(a, b) { string.compare(a.0, b.0) })
 }
 
 /// The order's decision, pure. Exported for the memory transport.
@@ -408,13 +371,16 @@ pub fn order_command() -> Codec(OrderCommand) {
       codec.pair(codec.pair(codec.text, codec.text), hold_reply()),
       fn(p) { Reply(p.0.0, p.0.1, p.1) },
     )
-  codec.variants([codec.case_of(place), codec.case_of(reply)], fn(c) {
-    case c {
-      PlaceOrder(order, customer, items, expires_at) ->
-        codec.tag(place, #(#(order, customer), #(items, expires_at)))
-      Reply(order, sku, answer) -> codec.tag(reply, #(#(order, sku), answer))
-    }
-  })
+  codec.initial(
+    "order",
+    codec.variants([codec.case_of(place), codec.case_of(reply)], fn(c) {
+      case c {
+        PlaceOrder(order, customer, items, expires_at) ->
+          codec.tag(place, #(#(order, customer), #(items, expires_at)))
+        Reply(order, sku, answer) -> codec.tag(reply, #(#(order, sku), answer))
+      }
+    }),
+  )
 }
 
 pub fn order_refusal() -> Codec(OrderRefusal) {
@@ -424,24 +390,133 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
   let invalid = codec.variant("invalid_line", codec.text, InvalidLine)
   let duplicate = codec.variant("duplicate_line", codec.text, DuplicateLine)
   let stale = codec.variant("stale", codec.text, Stale)
-  codec.variants(
-    [
-      codec.case_of(exists),
-      codec.case_of(unknown),
-      codec.case_of(empty),
-      codec.case_of(invalid),
-      codec.case_of(duplicate),
-      codec.case_of(stale),
-    ],
-    fn(r) {
-      case r {
-        OrderExists -> codec.tag(exists, Nil)
-        UnknownOrder -> codec.tag(unknown, Nil)
-        EmptyOrder -> codec.tag(empty, Nil)
-        InvalidLine(sku) -> codec.tag(invalid, sku)
-        DuplicateLine(sku) -> codec.tag(duplicate, sku)
-        Stale(sku) -> codec.tag(stale, sku)
-      }
+  codec.initial(
+    "order refusal",
+    codec.variants(
+      [
+        codec.case_of(exists),
+        codec.case_of(unknown),
+        codec.case_of(empty),
+        codec.case_of(invalid),
+        codec.case_of(duplicate),
+        codec.case_of(stale),
+      ],
+      fn(r) {
+        case r {
+          OrderExists -> codec.tag(exists, Nil)
+          UnknownOrder -> codec.tag(unknown, Nil)
+          EmptyOrder -> codec.tag(empty, Nil)
+          InvalidLine(sku) -> codec.tag(invalid, sku)
+          DuplicateLine(sku) -> codec.tag(duplicate, sku)
+          Stale(sku) -> codec.tag(stale, sku)
+        }
+      },
+    ),
+  )
+}
+
+// --- evidence for replay ---------------------------------------------------
+
+fn view_state() -> Codec(View) {
+  let order =
+    codec.pair(
+      codec.text,
+      codec.pair(codec.integer, codec.enum(order_statuses)),
+    )
+  let line =
+    codec.pair(codec.text, codec.pair(codec.integer, codec.enum(line_statuses)))
+  codec.pair(codec.option(order), codec.list(line))
+  |> codec.map(
+    format: "order state",
+    into: fn(view: View) {
+      #(
+        option.map(view.order, fn(o) {
+          #(o.customer, #(o.expires_at, o.status))
+        }),
+        list.map(view.lines, fn(l) {
+          #(l.0, #({ l.1 }.quantity, { l.1 }.status))
+        }),
+      )
+    },
+    from: fn(p) {
+      Ok(View(
+        option.map(p.0, fn(o) { Order(o.0, o.1.0, o.1.1) }),
+        list.map(p.1, fn(l) { #(l.0, Line(l.1.0, l.1.1)) }),
+      ))
     },
   )
+}
+
+// --- memory ----------------------------------------------------------------
+
+/// The orders by id.
+pub fn memory() -> OrderPort(Memory(Dict(String, View))) {
+  port.memory(
+    load: fn(orders, c: OrderCommand) {
+      #(dict.get(orders, c.order) |> result.unwrap(View(None, [])), Nil)
+    },
+    save: fn(orders, s) { dict.insert(orders, s.command.order, s.after) },
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+pub fn postgres() -> OrderPort(Postgres) {
+  port.postgres(
+    load: fn(db, c: OrderCommand) {
+      use view <- result.map(read(db, c.order))
+      #(view, Nil)
+    },
+    save:,
+  )
+}
+
+/// One order as the tables hold it, outside any turn.
+pub fn stored(
+  pool: process.Name(pog.Message),
+  id: String,
+) -> Result(View, Failure) {
+  read(pog.named_connection(pool), id)
+}
+
+fn read(db: pog.Connection, id: String) -> Result(View, Failure) {
+  use order <- result.try(port.optional(sql.order(db, id)))
+  use lines <- result.try(port.rows(sql.lines(db, id)))
+  use order <- result.try(case order {
+    Some(row) ->
+      status(order_statuses, row.status)
+      |> result.map(fn(s) { Some(Order(row.customer, row.expires_at, s)) })
+    None -> Ok(None)
+  })
+  use lines <- result.map(
+    list.try_map(lines, fn(row) {
+      use status <- result.map(status(line_statuses, row.status))
+      #(row.sku, Line(row.quantity, status))
+    }),
+  )
+  View(order, lines)
+}
+
+fn status(statuses: List(#(String, a)), tag: String) -> Result(a, Failure) {
+  list.key_find(statuses, tag)
+  |> result.replace_error(port.unexpected("status " <> tag))
+}
+
+/// The order first and then its lines by SKU, so every turn writes in one
+/// order.
+fn save(
+  db: pog.Connection,
+  s: Step(OrderCommand, View, Change),
+) -> Result(Nil, Failure) {
+  let id = s.command.order
+  let Change(order:, lines:, ..) = s.change
+  use expires_at <- result.try(port.bigint(order.expires_at))
+  use _ <- result.try(
+    sql.put_order(db, id, order.customer, expires_at, order_tag(order.status))
+    |> port.wrote(rows: 1),
+  )
+  use #(sku, line) <- list.try_each(by_sku(lines))
+  use quantity <- result.try(port.bigint(line.quantity))
+  sql.put_line(db, id, sku, quantity, line_tag(line.status))
+  |> port.wrote(rows: 1)
 }

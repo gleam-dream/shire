@@ -7,52 +7,68 @@
 ////   the expiry is decided by one serializable turn on one instance.
 ////
 //// The rule "stock never falls below confirmed plus held" is `admit`,
-//// written once and applied by both writers over one shared read,
-//// `capacity`. Each writer still has to remember to call it.
+//// written once and applied by both writers. On PostgreSQL the SKU's row
+//// counts what its holds take, so a placement reads that row alone and
+//// placements on different SKUs do not meet. Each writer still has to call
+//// `admit`; a CHECK on the row and the query `audit` stand behind them.
 
-import folio/codec
-import folio/columns.{type Fields}
+import folio/codec.{type Codec}
 import folio/context
-import folio/data
-import folio/storage
+import folio/port.{
+  type Failure, type Memory, type Port, type Postgres, type Step,
+}
 import folio/workflow.{type Address}
+import gleam/dict.{type Dict}
+import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import pog
 import reservations/contract.{
   type HoldAnswer, type HoldCommand, type HoldEvent, type HoldRefusal,
   type HoldStatus, type StockCommand, type StockRefusal, Cancel, Confirm,
   Confirmed, Expire, Expired, Held, Place, Released, Restock, SetStock,
 }
-
-pub type Sku {
-  Sku(stock: Int)
-}
+import reservations/inventory/sql
 
 pub type Hold {
   Hold(reference: String, quantity: Int, expires_at: Int, status: HoldStatus)
 }
 
-/// Quantities that count against stock. A hold counts while its status is
-/// `Held`, even past its expiry time, until the expiry turn has run: the
-/// rule then depends only on stored state, never on a caller's clock.
+/// One SKU with everything held on it, by hold id.
+pub type Sku {
+  Sku(stock: Int, holds: Dict(String, Hold))
+}
+
+/// Quantities that count against stock: what the confirmed holds take, and
+/// what they and the held ones take together.
 pub type Usage {
-  Usage(confirmed: Int, held: Int)
+  Usage(confirmed: Int, taken: Int)
 }
 
-pub fn usage(holds: List(Hold)) -> Usage {
-  list.fold(holds, Usage(0, 0), fn(u, h) {
-    case h.status {
-      Held -> Usage(..u, held: u.held + h.quantity)
-      Confirmed -> Usage(..u, confirmed: u.confirmed + h.quantity)
-      Released | Expired -> u
-    }
-  })
+/// What a hold takes from the stock. It counts while its status is `Held`,
+/// even past its expiry time, until the expiry turn has run: the rule then
+/// depends only on stored state, never on a clock.
+fn takes(hold: Hold) -> Int {
+  case hold.status {
+    Held | Confirmed -> hold.quantity
+    Released | Expired -> 0
+  }
 }
 
-/// The one rule: after adding `extra`, confirmed plus held stays within
-/// stock. Returns what remains available, or what was available.
-pub fn admit(stock: Int, usage: Usage, extra: Int) -> Result(Int, Int) {
-  let available = stock - usage.confirmed - usage.held
+pub fn usage(holds: Dict(String, Hold)) -> Usage {
+  use sum, _, hold <- dict.fold(holds, Usage(0, 0))
+  let taken = sum.taken + takes(hold)
+  case hold.status {
+    Confirmed -> Usage(sum.confirmed + hold.quantity, taken)
+    Held | Released | Expired -> Usage(..sum, taken:)
+  }
+}
+
+/// The one rule: after adding `extra`, what is taken stays within stock.
+/// Returns what remains available, or what was available.
+pub fn admit(stock: Int, taken: Int, extra: Int) -> Result(Int, Int) {
+  let available = stock - taken
   case extra <= available {
     True -> Ok(available - extra)
     False -> Error(available)
@@ -65,69 +81,33 @@ pub type Inventory(mode) {
     stock: Address(StockCommand, Int, StockRefusal),
     hold: Address(HoldCommand, HoldAnswer, HoldRefusal),
     events: workflow.Outlet(HoldEvent),
-    sku: fn(String) -> data.Read(Option(Sku)),
-    holds: fn(String) -> data.Read(List(#(String, Hold))),
   )
 }
 
-/// What a hold turn knows about its SKU's capacity.
-pub type Capacity {
-  /// Confirm, cancel and expire touch only the hold's own row.
+/// What a hold turn knows about its SKU.
+pub type Shelf {
+  /// Confirm, cancel and expire read only the hold.
   Unread
-  Known(stock: Option(Int), usage: Usage)
+  Unknown
+  Shelf(stock: Int, taken: Int)
 }
 
 pub type HoldChange {
   HoldChange(sku: String, hold: String, value: Hold)
 }
 
-/// The shared read: the SKU row and the usage over every hold of the SKU,
-/// observed as one predicate so concurrent writers serialize on it.
-fn capacity(
-  skus: storage.Table(storage.Whole(storage.Record), String, Sku),
-  holds: storage.Groups(String, String, Hold),
-  sku: String,
-) -> data.Read(#(data.Cell(Sku), Usage)) {
-  use cell <- data.read(data.get(skus, sku))
-  use rows <- data.read(data.all(data.within(holds, sku)))
-  data.yield(#(cell, usage(list.map(rows, fn(row) { row.1 }))))
-}
-
-fn sku_fields() -> Fields(Sku) {
-  columns.integer("stock")
-  |> columns.map(fn(n) { Ok(Sku(n)) }, fn(s: Sku) { s.stock })
-}
-
-fn hold_fields() -> Fields(Hold) {
-  columns.pair(
-    columns.pair(columns.text("reference"), columns.integer("quantity")),
-    columns.pair(
-      columns.integer("expires_at"),
-      columns.enum("status", contract.hold_statuses),
-    ),
-  )
-  |> columns.map(
-    fn(p) {
-      let #(#(reference, quantity), #(expires_at, status)) = p
-      Ok(Hold(reference, quantity, expires_at, status))
-    },
-    fn(h: Hold) { #(#(h.reference, h.quantity), #(h.expires_at, h.status)) },
+/// The state of `stock` is the SKU's level and its change the next one; that
+/// of `hold` is the hold. Usage and shelf are facts: only read.
+pub type Ports(mode) {
+  Ports(
+    stock: Port(mode, StockCommand, Option(Int), Usage, Int),
+    hold: Port(mode, HoldCommand, Option(Hold), Shelf, HoldChange),
   )
 }
 
-pub fn new(name: String) -> Result(Inventory(mode), context.Problem) {
-  let ctx = context.rooted(name, codec.text)
-  let #(ctx, skus) =
-    storage.records(ctx, "skus", key_column: "sku", fields: sku_fields())
-  let #(ctx, holds) =
-    storage.children(
-      ctx,
-      "holds",
-      parent: skus,
-      group_column: "sku",
-      key_column: "hold_id",
-      fields: hold_fields(),
-    )
+/// The context's name is its schema's, which the queries spell out.
+pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
+  let ctx = context.rooted("inventory", codec.text) |> context.revision(1)
   let #(ctx, events) =
     workflow.outlet(ctx, "hold_events", contract.hold_event())
 
@@ -137,7 +117,7 @@ pub fn new(name: String) -> Result(Inventory(mode), context.Problem) {
       "stock",
       key: fn(c: StockCommand) { c.sku },
       command: contract.stock_command(),
-      answer: codec.integer,
+      answer: contract.stock_answer(),
       refusal: contract.stock_refusal(),
     )
   let #(ctx, hold) =
@@ -154,36 +134,17 @@ pub fn new(name: String) -> Result(Inventory(mode), context.Problem) {
   let stocking =
     workflow.define(
       stock,
-      storage.rows(
-        load: fn(c: StockCommand) { capacity(skus, holds, c.sku) },
-        project: fn(rows) { #(data.value(rows.0), rows.1) },
-        save: fn(rows, _, sku: Sku) { [data.put(rows.0, sku)] },
-      ),
+      ports.stock,
       decide: decide_stock,
-      evolve: fn(_, sku) { Some(sku) },
+      evolve: fn(_, stock) { Some(stock) },
       react: fn(_, _, _) { [] },
     )
 
   let holding =
     workflow.define(
       hold,
-      storage.rows(
-        load: fn(c: HoldCommand) {
-          use cell <- data.read(data.get(data.within(holds, c.sku), c.hold))
-          case c {
-            Place(..) -> {
-              use #(sku, used) <- data.read(capacity(skus, holds, c.sku))
-              let stock = option.map(data.value(sku), fn(s: Sku) { s.stock })
-              data.yield(#(cell, Known(stock, used)))
-            }
-            Confirm(..) | Cancel(..) | Expire(..) -> data.yield(#(cell, Unread))
-          }
-        },
-        project: fn(rows) { #(data.value(rows.0), rows.1) },
-        save: fn(rows, _, change: HoldChange) {
-          [data.put(rows.0, change.value)]
-        },
-      ),
+      ports.hold
+        |> port.recorded(state: codec.option(hold_state()), facts: shelf()),
       decide: decide_hold,
       evolve: fn(_, change: HoldChange) { Some(change.value) },
       react: fn(_, change: HoldChange, _) {
@@ -211,68 +172,55 @@ pub fn new(name: String) -> Result(Inventory(mode), context.Problem) {
       },
     )
 
-  let builder =
+  use definition <- result.map(
     ctx
     |> context.workflow(stocking)
     |> context.workflow(holding)
-  case context.build(builder) {
-    Ok(definition) ->
-      Ok(
-        Inventory(
-          definition:,
-          stock:,
-          hold:,
-          events:,
-          sku: data.reader(skus),
-          holds: fn(sku) { data.all(data.within(holds, sku)) },
-        ),
-      )
-    Error(problem) -> Error(problem)
-  }
+    |> context.build,
+  )
+  Inventory(definition:, stock:, hold:, events:)
 }
 
 fn decide_stock(
-  current: Option(Sku),
+  current: Option(Int),
   used: Usage,
   command: StockCommand,
   _now: Int,
-) -> workflow.Decision(Int, Sku, StockRefusal) {
-  case command, current {
-    Restock(quantity:, ..), _ if quantity <= 0 ->
+) -> workflow.Decision(Int, Int, StockRefusal) {
+  case command {
+    Restock(quantity:, ..) if quantity <= 0 ->
       workflow.Refuse(contract.InvalidStock)
-    Restock(quantity:, ..), None -> workflow.Accept(quantity, Sku(quantity))
-    Restock(quantity:, ..), Some(sku) ->
-      workflow.Accept(sku.stock + quantity, Sku(sku.stock + quantity))
-    SetStock(stock:, ..), _ if stock < 0 ->
-      workflow.Refuse(contract.InvalidStock)
-    SetStock(stock:, ..), _ if stock < used.confirmed ->
+    Restock(quantity:, ..) -> {
+      let stock = option.unwrap(current, 0) + quantity
+      workflow.Accept(stock, stock)
+    }
+    SetStock(stock:, ..) if stock < 0 -> workflow.Refuse(contract.InvalidStock)
+    SetStock(stock:, ..) if stock < used.confirmed ->
       workflow.Refuse(contract.BelowConfirmed(used.confirmed))
-    SetStock(stock:, ..), _ ->
-      case admit(stock, used, 0) {
-        Ok(_) -> workflow.Accept(stock, Sku(stock))
-        Error(_) ->
-          workflow.Refuse(contract.BelowCommitted(used.confirmed + used.held))
+    SetStock(stock:, ..) ->
+      case admit(stock, used.taken, 0) {
+        Ok(_) -> workflow.Accept(stock, stock)
+        Error(_) -> workflow.Refuse(contract.BelowCommitted(used.taken))
       }
   }
 }
 
 fn decide_hold(
   current: Option(Hold),
-  capacity: Capacity,
+  shelf: Shelf,
   command: HoldCommand,
   now: Int,
 ) -> workflow.Decision(HoldAnswer, HoldChange, HoldRefusal) {
   let change = fn(value) { HoldChange(command.sku, command.hold, value) }
-  case command, current, capacity {
+  case command, current, shelf {
     Place(quantity:, ..), _, _ if quantity <= 0 ->
       workflow.Refuse(contract.InvalidQuantity)
     Place(expires_at:, ..), _, _ if expires_at <= now ->
       workflow.Refuse(contract.AlreadyExpired)
     Place(..), Some(_), _ -> workflow.Refuse(contract.HoldExists)
-    Place(..), None, Known(None, _) -> workflow.Refuse(contract.UnknownSku)
-    Place(_, _, reference, quantity, expires_at), None, Known(Some(stock), used)
-    ->
-      case admit(stock, used, quantity) {
+    Place(..), None, Unknown -> workflow.Refuse(contract.UnknownSku)
+    Place(_, _, reference, quantity, expires_at), None, Shelf(stock, taken) ->
+      case admit(stock, taken, quantity) {
         Ok(left) ->
           workflow.Accept(
             contract.Placed(left),
@@ -281,8 +229,8 @@ fn decide_hold(
         Error(available) ->
           workflow.Refuse(contract.Oversubscribed(quantity, available))
       }
-    // The loader reads capacity for every Place; the facts type cannot say so.
-    Place(..), None, Unread -> panic as "place without capacity"
+    // `load` reads the shelf for every Place; the facts type cannot say so.
+    Place(..), None, Unread -> panic as "place without its shelf"
     _, None, _ -> workflow.Refuse(contract.UnknownHold)
     Confirm(..), Some(h), _ if h.status != Held ->
       workflow.Refuse(contract.NotHeld(h.status))
@@ -307,4 +255,183 @@ fn decide_hold(
     Expire(..), Some(h), _ ->
       workflow.Accept(contract.Now(Expired), change(Hold(..h, status: Expired)))
   }
+}
+
+// --- evidence for replay ---------------------------------------------------
+
+fn hold_state() -> Codec(Hold) {
+  codec.pair(
+    codec.pair(codec.text, codec.integer),
+    codec.pair(codec.integer, contract.hold_status()),
+  )
+  |> codec.map(
+    format: "hold state",
+    into: fn(h: Hold) {
+      #(#(h.reference, h.quantity), #(h.expires_at, h.status))
+    },
+    from: fn(p) { Ok(Hold(p.0.0, p.0.1, p.1.0, p.1.1)) },
+  )
+}
+
+fn shelf() -> Codec(Shelf) {
+  let unread = codec.constant("unread", Unread)
+  let unknown = codec.constant("unknown", Unknown)
+  let known =
+    codec.variant("shelf", codec.pair(codec.integer, codec.integer), fn(p) {
+      Shelf(p.0, p.1)
+    })
+  codec.variants(
+    [codec.case_of(unread), codec.case_of(unknown), codec.case_of(known)],
+    fn(shelf) {
+      case shelf {
+        Unread -> codec.tag(unread, Nil)
+        Unknown -> codec.tag(unknown, Nil)
+        Shelf(stock, taken) -> codec.tag(known, #(stock, taken))
+      }
+    },
+  )
+}
+
+// --- memory ----------------------------------------------------------------
+
+/// The SKUs by name. Usage is summed from the holds, so here no counter can
+/// be wrong.
+pub fn memory() -> Ports(Memory(Dict(String, Sku))) {
+  Ports(
+    stock: port.memory(
+      load: fn(skus: Dict(String, Sku), c: StockCommand) {
+        case dict.get(skus, c.sku) {
+          Ok(sku) -> #(Some(sku.stock), usage(sku.holds))
+          Error(Nil) -> #(None, Usage(0, 0))
+        }
+      },
+      save: fn(skus, s) {
+        use found <- dict.upsert(skus, s.command.sku)
+        case found {
+          Some(sku) -> Sku(..sku, stock: s.change)
+          None -> Sku(s.change, dict.new())
+        }
+      },
+    ),
+    hold: port.memory(
+      load: fn(skus: Dict(String, Sku), c: HoldCommand) {
+        let sku = dict.get(skus, c.sku)
+        let hold = result.try(sku, fn(sku) { dict.get(sku.holds, c.hold) })
+        let shelf = case c, sku {
+          Place(..), Ok(sku) -> Shelf(sku.stock, usage(sku.holds).taken)
+          Place(..), Error(Nil) -> Unknown
+          Confirm(..), _ | Cancel(..), _ | Expire(..), _ -> Unread
+        }
+        #(option.from_result(hold), shelf)
+      },
+      save: fn(skus: Dict(String, Sku), s) {
+        let HoldChange(id, hold, value) = s.change
+        let assert Ok(sku) = dict.get(skus, id)
+        let holds = dict.insert(sku.holds, hold, value)
+        dict.insert(skus, id, Sku(..sku, holds:))
+      },
+    ),
+  )
+}
+
+// --- PostgreSQL ------------------------------------------------------------
+
+pub fn postgres() -> Ports(Postgres) {
+  Ports(
+    stock: port.postgres(load: load_stock, save: fn(db, s) {
+      use stock <- result.try(port.bigint(s.change))
+      port.wrote(sql.put_stock(db, s.command.sku, stock), rows: 1)
+    }),
+    hold: port.postgres(load: load_hold, save: save_hold),
+  )
+}
+
+fn load_stock(
+  db: pog.Connection,
+  c: StockCommand,
+) -> Result(#(Option(Int), Usage), Failure) {
+  use shelf <- result.try(port.optional(sql.shelf(db, c.sku)))
+  use confirmed <- result.map(port.one(sql.confirmed(db, c.sku)))
+  case shelf {
+    Some(row) -> #(Some(row.stock), Usage(confirmed.quantity, row.taken))
+    None -> #(None, Usage(0, 0))
+  }
+}
+
+fn load_hold(
+  db: pog.Connection,
+  c: HoldCommand,
+) -> Result(#(Option(Hold), Shelf), Failure) {
+  use row <- result.try(port.optional(sql.hold(db, c.sku, c.hold)))
+  use hold <- result.try(case row {
+    Some(row) ->
+      stored_hold(row.reference, row.quantity, row.expires_at, row.status)
+      |> result.map(Some)
+    None -> Ok(None)
+  })
+  case c {
+    Place(..) -> {
+      use row <- result.map(port.optional(sql.shelf(db, c.sku)))
+      case row {
+        Some(row) -> #(hold, Shelf(row.stock, row.taken))
+        None -> #(hold, Unknown)
+      }
+    }
+    Confirm(..) | Cancel(..) | Expire(..) -> Ok(#(hold, Unread))
+  }
+}
+
+/// The SKU first and then the hold, so every turn writes in one order.
+fn save_hold(
+  db: pog.Connection,
+  s: Step(HoldCommand, Option(Hold), HoldChange),
+) -> Result(Nil, Failure) {
+  let HoldChange(sku, id, hold) = s.change
+  let before = option.map(s.before, takes) |> option.unwrap(0)
+  use moved <- result.try(port.bigint(takes(hold) - before))
+  use _ <- result.try(case moved {
+    0 -> Ok(Nil)
+    _ -> port.wrote(sql.take(db, sku, moved), rows: 1)
+  })
+  use quantity <- result.try(port.bigint(hold.quantity))
+  use expires_at <- result.try(port.bigint(hold.expires_at))
+  let status = contract.status_tag(hold.status)
+  sql.put_hold(db, sku, id, hold.reference, quantity, expires_at, status)
+  |> port.wrote(rows: 1)
+}
+
+fn stored_hold(
+  reference: String,
+  quantity: Int,
+  expires_at: Int,
+  status: String,
+) -> Result(Hold, Failure) {
+  list.key_find(contract.hold_statuses, status)
+  |> result.map(Hold(reference, quantity, expires_at, _))
+  |> result.replace_error(port.unexpected("hold status " <> status))
+}
+
+/// One SKU as the tables hold it, outside any turn.
+pub fn stored(
+  pool: process.Name(pog.Message),
+  sku: String,
+) -> Result(Option(Sku), Failure) {
+  let db = pog.named_connection(pool)
+  use shelf <- result.try(port.optional(sql.shelf(db, sku)))
+  use rows <- result.try(port.rows(sql.holds(db, sku)))
+  use holds <- result.map(
+    list.try_map(rows, fn(row) {
+      stored_hold(row.reference, row.quantity, row.expires_at, row.status)
+      |> result.map(fn(hold) { #(row.hold_id, hold) })
+    }),
+  )
+  option.map(shelf, fn(row) { Sku(row.stock, dict.from_list(holds)) })
+}
+
+/// The SKUs whose counter is not what their holds take, with both numbers.
+/// To be run on a schedule: any row means a writer broke the rule.
+pub fn audit(
+  pool: process.Name(pog.Message),
+) -> Result(List(sql.AuditRow), Failure) {
+  port.rows(sql.audit(pog.named_connection(pool)))
 }

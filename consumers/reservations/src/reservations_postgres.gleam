@@ -2,19 +2,21 @@
 //// reservations_postgres` (see run.sh).
 ////
 //// Inventory and orders live in two databases of one cluster, each with
-//// its own pool, definition, migration and store, as two independently
-//// deployed services would. Supervised runtimes deliver deadlines and
-//// outlet messages; the outlet receivers are `reservations/bridge` plus
+//// its own pool, definition and store and only its own schema, as two
+//// independently deployed services would. The stores are checked: after each
+//// `save` a turn loads again what it saved. Supervised runtimes deliver
+//// deadlines and outlet messages; the outlet receivers are `reservations/bridge` plus
 //// fault injection (lost acknowledgements, a receiver that is not ready).
 
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime.{type Store}
+import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
@@ -24,9 +26,10 @@ import reservations/bridge
 import reservations/contract.{
   type HoldCommand, type HoldEvent, Cancel, Confirm, Place, SetStock,
 }
-import reservations/inventory.{type Inventory}
-import reservations/orders.{type Orders}
+import reservations/inventory.{type Inventory, type Sku}
+import reservations/orders.{type Orders, type View}
 import reservations/readback
+import reservations/scenario
 
 @external(erlang, "reservations_ffi", "socket")
 fn socket() -> String
@@ -62,14 +65,53 @@ fn pool(name: String, database: String) -> process.Name(pog.Message) {
   name
 }
 
-/// Both services as the receivers see them: plain stores, no sinks.
+/// Both services as the receivers see them, stores without sinks, and the
+/// pools the application's own queries read through.
 type World {
   World(
+    stock_pool: process.Name(pog.Message),
+    book_pool: process.Name(pog.Message),
     inv: Inventory(port.Postgres),
     ord: Orders(port.Postgres),
     stock: Store(port.Postgres),
     book: Store(port.Postgres),
   )
+}
+
+/// Open both services as a deployed node does: the migrations have run.
+fn open(
+  stock_pool: process.Name(pog.Message),
+  book_pool: process.Name(pog.Message),
+) -> World {
+  let assert Ok(inv) = inventory.new(inventory.postgres())
+  let assert Ok(ord) = orders.new(orders.postgres())
+  let assert Ok(stock) = runtime.open(inv.definition, stock_pool)
+  let assert Ok(book) = runtime.open(ord.definition, book_pool)
+  World(
+    stock_pool:,
+    book_pool:,
+    inv:,
+    ord:,
+    stock: runtime.checked(stock),
+    book: runtime.checked(book),
+  )
+}
+
+fn sku(w: World, id: String) -> Option(Sku) {
+  let assert Ok(sku) = inventory.stored(w.stock_pool, id)
+  sku
+}
+
+fn view(w: World, id: String) -> View {
+  let assert Ok(view) = orders.stored(w.book_pool, id)
+  view
+}
+
+/// The rule for one SKU, and for every SKU that the counter a placement
+/// reads is the sum of the holds.
+fn within_stock(w: World, id: String) -> #(Int, Int, Int) {
+  let assert Ok([]) = inventory.audit(w.stock_pool)
+  readback.within_stock(sku(w, id))
 }
 
 fn now(w: World) -> Int {
@@ -117,16 +159,15 @@ fn ready(w: World, command: HoldCommand, now: Int) -> Bool {
   case command {
     // Hold the second confirmation of o4 until its hold has expired.
     Confirm("B", "o4") ->
-      case readback.hold(w.stock, w.inv, "B", "o4") {
+      case readback.hold(sku(w, "B"), "o4") {
         Some(h) -> h.status != contract.Held
         None -> False
       }
     // Deliver o5's hold request only after the order's expiry time.
-    Place("A", "o5", ..) ->
-      now >= readback.order(w.book, w.ord, "o5").expires_at
+    Place("A", "o5", ..) -> now >= readback.order(view(w, "o5")).expires_at
     // Deliver o6's first hold request only after the order failed.
     Place("B", "o6", ..) ->
-      readback.order(w.book, w.ord, "o6").status == orders.Failed
+      readback.order(view(w, "o6")).status == orders.Failed
     _ -> True
   }
 }
@@ -285,13 +326,12 @@ fn place_order(
 }
 
 fn status_is(w: World, id: String, status: orders.OrderStatus) -> fn() -> Bool {
-  fn() { readback.order(w.book, w.ord, id).status == status }
+  fn() { readback.order(view(w, id)).status == status }
 }
 
 fn settled(w: World, id: String) -> fn() -> Bool {
   fn() {
-    let assert Ok(rows) = runtime.inspect(w.book, w.ord.lines(id))
-    list.all(rows, fn(row) {
+    list.all(view(w, id).lines, fn(row) {
       case { row.1 }.status {
         orders.Requested | orders.Held | orders.Releasing -> False
         _ -> True
@@ -302,10 +342,10 @@ fn settled(w: World, id: String) -> fn() -> Bool {
 
 fn hold_status(
   w: World,
-  sku: String,
+  on: String,
   id: String,
-) -> option.Option(contract.HoldStatus) {
-  option.map(readback.hold(w.stock, w.inv, sku, id), fn(h) { h.status })
+) -> Option(contract.HoldStatus) {
+  option.map(readback.hold(sku(w, on), id), fn(h) { h.status })
 }
 
 // --- scenarios ---------------------------------------------------------
@@ -313,8 +353,8 @@ fn hold_status(
 fn happy(w: World) -> Nil {
   place_order(w, "o1", [#("A", 3), #("B", 2)], 60_000)
   until("o1 complete", status_is(w, "o1", orders.Complete), 20_000)
-  let assert orders.Confirmed = readback.line(w.book, w.ord, "o1", "A")
-  let assert orders.Confirmed = readback.line(w.book, w.ord, "o1", "B")
+  let assert orders.Confirmed = readback.line(view(w, "o1"), "A")
+  let assert orders.Confirmed = readback.line(view(w, "o1"), "B")
   let assert Some(contract.Confirmed) = hold_status(w, "A", "o1")
   let assert Some(contract.Confirmed) = hold_status(w, "B", "o1")
   io.println(
@@ -326,11 +366,11 @@ fn refused_second(w: World) -> Nil {
   place_order(w, "o2", [#("A", 2), #("C", 5)], 60_000)
   until("o2 failed", status_is(w, "o2", orders.Failed), 20_000)
   until("o2 settled", settled(w, "o2"), 20_000)
-  let assert orders.Released = readback.line(w.book, w.ord, "o2", "A")
-  let assert orders.Refused = readback.line(w.book, w.ord, "o2", "C")
+  let assert orders.Released = readback.line(view(w, "o2"), "A")
+  let assert orders.Refused = readback.line(view(w, "o2"), "C")
   let assert Some(contract.Released) = hold_status(w, "A", "o2")
   let assert None = hold_status(w, "C", "o2")
-  let assert #(10, 3, 0) = readback.within_stock(w.stock, w.inv, "A")
+  let assert #(10, 3, 0) = within_stock(w, "A")
   io.println(
     "postgres: an order whose second SKU was refused released its first hold (compensation)",
   )
@@ -344,8 +384,8 @@ fn lost_acks(w: World) -> Nil {
   let assert Some(contract.Confirmed) = hold_status(w, "B", "o3")
   // A second hold for the same order would have been refused HoldExists
   // and failed the order; deduplication by message ID prevented it.
-  let assert #(10, 4, 0) = readback.within_stock(w.stock, w.inv, "A")
-  let assert #(5, 3, 0) = readback.within_stock(w.stock, w.inv, "B")
+  let assert #(10, 4, 0) = within_stock(w, "A")
+  let assert #(5, 3, 0) = within_stock(w, "B")
   io.println(
     "postgres: lost acknowledgements after the receiver committed (inventory and orders side) were redelivered under the same ID; each returned its recorded outcome and nothing was held twice",
   )
@@ -361,23 +401,23 @@ fn late(w: World) -> Nil {
   until("o4 failed", status_is(w, "o4", orders.Failed), 20_000)
   until("o4 settled", settled(w, "o4"), 20_000)
   until("o4 late confirmation", fn() { count("stale:o4:B") >= 1 }, 20_000)
-  let assert orders.Released = readback.line(w.book, w.ord, "o4", "A")
-  let assert orders.Lapsed = readback.line(w.book, w.ord, "o4", "B")
+  let assert orders.Released = readback.line(view(w, "o4"), "A")
+  let assert orders.Lapsed = readback.line(view(w, "o4"), "B")
   let assert Some(contract.Released) = hold_status(w, "A", "o4")
   let assert Some(contract.Expired) = hold_status(w, "B", "o4")
   io.println(
     "postgres: a hold lapsed between confirmations; its event reached orders (once, despite a lost ack), the confirmed line was released and the late confirmation was answered stale",
   )
   until("o5 failed", status_is(w, "o5", orders.Failed), 20_000)
-  let assert orders.Refused = readback.line(w.book, w.ord, "o5", "A")
+  let assert orders.Refused = readback.line(view(w, "o5"), "A")
   let assert None = hold_status(w, "A", "o5")
   io.println(
     "postgres: a hold request delivered after its expiry was refused and the order failed",
   )
   until("o6 settled", settled(w, "o6"), 20_000)
-  let assert orders.Failed = readback.order(w.book, w.ord, "o6").status
-  let assert orders.Released = readback.line(w.book, w.ord, "o6", "B")
-  let assert orders.Refused = readback.line(w.book, w.ord, "o6", "C")
+  let assert orders.Failed = readback.order(view(w, "o6")).status
+  let assert orders.Released = readback.line(view(w, "o6"), "B")
+  let assert orders.Refused = readback.line(view(w, "o6"), "C")
   let assert Some(contract.Released) = hold_status(w, "B", "o6")
   io.println(
     "postgres: a grant that arrived after its order failed was released at once",
@@ -391,6 +431,7 @@ type Kind {
   Released
   Stocked
   BelowStock
+  Balanced
   Other(String)
 }
 
@@ -418,8 +459,9 @@ fn placed(kinds: List(Kind)) -> Int {
   )
 }
 
-/// Many holds on one SKU from different instances at once. Only the
-/// serializable predicate read over the SKU's holds protects the stock.
+/// Many holds on one SKU from different instances at once. Each placement
+/// reads what is left on the SKU's row and then moves its counter: only the
+/// serializable turn keeps two that each fit from both taking the last unit.
 fn hot(w: World) -> Nil {
   set_stock(w, "HOT", 40)
   let t = now(w)
@@ -453,7 +495,7 @@ fn hot(w: World) -> Nil {
     })
     == n
     as string.inspect(kinds)
-  let assert #(40, 0, held) = readback.within_stock(w.stock, w.inv, "HOT")
+  let assert #(40, 0, held) = within_stock(w, "HOT")
   let assert True = held == accepted
   io.println(
     "postgres: "
@@ -519,7 +561,21 @@ fn hot(w: World) -> Nil {
         }
       }
     })
-  let mixed = concurrently(list.flatten([confirms, more, levels]))
+  // The audit reads one moment, so it holds while turns move the counter.
+  let audits =
+    list.repeat(
+      fn() {
+        let found =
+          list.repeat(Nil, 10)
+          |> list.map(fn(_) { inventory.audit(w.stock_pool) })
+        case list.all(found, fn(f) { f == Ok([]) }) {
+          True -> Balanced
+          False -> Other(string.inspect(found))
+        }
+      },
+      4,
+    )
+  let mixed = concurrently(list.flatten([confirms, more, levels, audits]))
   let assert [] =
     list.filter(mixed, fn(k) {
       case k {
@@ -527,10 +583,10 @@ fn hot(w: World) -> Nil {
         _ -> False
       }
     })
-  let #(stock, confirmed, held) = readback.within_stock(w.stock, w.inv, "HOT")
+  let #(stock, confirmed, held) = within_stock(w, "HOT")
   io.println(
     "postgres: mixed race of "
-    <> int.to_string(list.length(mixed))
+    <> int.to_string(list.length(mixed) - list.length(audits))
     <> " confirmations, cancellations, holds and stock changes on one SKU -> confirmed "
     <> int.to_string(list.count(mixed, fn(k) { k == Confirmed }))
     <> ", released "
@@ -546,7 +602,8 @@ fn hot(w: World) -> Nil {
     <> " >= confirmed "
     <> int.to_string(confirmed)
     <> " + held "
-    <> int.to_string(held),
+    <> int.to_string(held)
+    <> ", and 40 audits meanwhile found the counter equal to the holds",
   )
 }
 
@@ -593,9 +650,8 @@ fn race(w: World) -> Nil {
   until(
     "race settled",
     fn() {
-      list.all(readback.holds(w.stock, w.inv, "RACE"), fn(r) {
-        { r.1 }.status != contract.Held
-      })
+      let assert Some(race) = sku(w, "RACE")
+      list.all(dict.values(race.holds), fn(h) { h.status != contract.Held })
     },
     20_000,
   )
@@ -614,8 +670,7 @@ fn race(w: World) -> Nil {
           }
       }
     })
-  let assert #(100, confirmed, 0) =
-    readback.within_stock(w.stock, w.inv, "RACE")
+  let assert #(100, confirmed, 0) = within_stock(w, "RACE")
   let assert True = confirmed == won
   io.println(
     "postgres: "
@@ -629,12 +684,8 @@ fn race(w: World) -> Nil {
 }
 
 /// Fresh definitions open the same schemas; every fact is read back.
-fn durable(inv_pool, ord_pool) -> Nil {
-  let assert Ok(inv) = inventory.new("inventory")
-  let assert Ok(ord) = orders.new("orders")
-  let assert Ok(stock) = runtime.open(inv.definition, inv_pool)
-  let assert Ok(book) = runtime.open(ord.definition, ord_pool)
-  let w = World(inv, ord, stock, book)
+fn durable(before: World) -> Nil {
+  let w = open(before.stock_pool, before.book_pool)
   let expect = [
     #("o1", orders.Complete, [
       #("A", orders.Confirmed, Some(contract.Confirmed)),
@@ -660,32 +711,31 @@ fn durable(inv_pool, ord_pool) -> Nil {
   ]
   list.each(expect, fn(order) {
     let #(id, status, lines) = order
-    let assert True = readback.order(book, ord, id).status == status as id
+    let assert True = readback.order(view(w, id)).status == status as id
     list.each(lines, fn(l) {
-      let assert True = readback.line(book, ord, id, l.0) == l.1
-        as { id <> l.0 }
+      let assert True = readback.line(view(w, id), l.0) == l.1 as { id <> l.0 }
       let assert True = hold_status(w, l.0, id) == l.2 as { id <> l.0 }
     })
   })
-  let assert #(10, 4, 0) = readback.within_stock(stock, inv, "A")
-  let assert #(5, 3, 0) = readback.within_stock(stock, inv, "B")
-  let assert #(1, 0, 0) = readback.within_stock(stock, inv, "C")
-  let _ = readback.within_stock(stock, inv, "HOT")
-  let _ = readback.within_stock(stock, inv, "RACE")
+  let assert #(10, 4, 0) = within_stock(w, "A")
+  let assert #(5, 3, 0) = within_stock(w, "B")
+  let assert #(1, 0, 0) = within_stock(w, "C")
+  let _ = within_stock(w, "HOT")
+  let _ = within_stock(w, "RACE")
   until(
     "nothing due",
     fn() {
-      case runtime.backlog(stock), runtime.backlog(book) {
+      case runtime.backlog(w.stock), runtime.backlog(w.book) {
         Ok(a), Ok(b) -> a.due + a.paused + b.due + b.paused == 0
         _, _ -> False
       }
     },
     20_000,
   )
-  let assert Ok([]) = runtime.quarantined(stock, 10)
-  let assert Ok([]) = runtime.quarantined(book, 10)
-  let assert Ok(runtime.Reproduced) = runtime.replay(book, "o1")
-  let assert Ok(runtime.Reproduced) = runtime.replay(stock, "hot-0")
+  let assert Ok([]) = runtime.quarantined(w.stock, 10)
+  let assert Ok([]) = runtime.quarantined(w.book, 10)
+  let assert Ok(runtime.Reproduced) = runtime.replay(w.book, "o1")
+  let assert Ok(runtime.Reproduced) = runtime.replay(w.stock, "hot-0")
   io.println(
     "postgres: reopened from fresh definitions, every order, line and hold read back as expected; no SKU oversubscribed; nothing due or quarantined; recorded decisions replayed",
   )
@@ -693,22 +743,20 @@ fn durable(inv_pool, ord_pool) -> Nil {
 
 pub fn main() -> Nil {
   counters()
-  let inv_pool = pool("inventory_pool", "inventory")
-  let ord_pool = pool("orders_pool", "orders")
-  let assert Ok(inv) = inventory.new("inventory")
-  let assert Ok(ord) = orders.new("orders")
-  let assert Ok(Nil) = runtime.migrate(inv.definition, inv_pool)
-  let assert Ok(Nil) = runtime.migrate(inv.definition, inv_pool)
-  let assert Ok(Nil) = runtime.migrate(ord.definition, ord_pool)
-  let assert Ok(stock) = runtime.open(inv.definition, inv_pool)
-  let assert Ok(book) = runtime.open(ord.definition, ord_pool)
-  let w = World(inv, ord, stock, book)
+  let w =
+    open(pool("inventory_pool", "inventory"), pool("orders_pool", "orders"))
+  // Before the workers start: they would answer the order's messages.
+  scenario.holds(w.stock, w.inv, fn(_, id) { sku(w, id) })
+  scenario.placing(w.book, w.ord, fn(_, id) { view(w, id) })
+  io.println(
+    "postgres: one scenario of stock, hold and order commands gave the answers and the state it gives in memory",
+  )
   let assert Ok(stock_rt) =
-    runtime.connect(stock, inv.events, fn(id, event, _) {
+    runtime.connect(w.stock, w.inv.events, fn(id, event, _) {
       event_sink(w, id, event)
     })
   let assert Ok(book_rt) =
-    runtime.connect(book, ord.commands, fn(id, command, t) {
+    runtime.connect(w.book, w.ord.commands, fn(id, command, t) {
       command_sink(w, id, command, t)
     })
   let assert Ok(_) =
@@ -719,7 +767,7 @@ pub fn main() -> Nil {
     |> supervisor.add(runtime.supervised(book_rt, 10, observe))
     |> supervisor.start
   io.println(
-    "postgres: inventory and orders migrated and opened in separate databases, each with two supervised runtime workers",
+    "postgres: inventory and orders opened in separate databases that Cigogne had migrated, each with two supervised runtime workers",
   )
   set_stock(w, "A", 10)
   set_stock(w, "B", 5)
@@ -739,5 +787,5 @@ pub fn main() -> Nil {
   )
   hot(w)
   race(w)
-  durable(inv_pool, ord_pool)
+  durable(w)
 }

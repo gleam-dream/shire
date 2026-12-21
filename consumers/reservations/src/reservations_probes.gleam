@@ -2,8 +2,8 @@
 
 import folio/error
 import folio/runtime
+import gleam/dict
 import gleam/io
-import gleam/list
 import reservations/contract.{Confirm, Place, SetStock}
 import reservations/inventory
 
@@ -15,8 +15,8 @@ import reservations/inventory
 /// stamped after it, which is how a time-based capacity rule could have
 /// oversubscribed; the inventory rule still counts by stored status.
 fn time_cannot_run_backwards() -> Nil {
-  let assert Ok(inv) = inventory.new("inventory")
-  let s = runtime.memory(inv.definition, Nil)
+  let assert Ok(inv) = inventory.new(inventory.memory())
+  let s = runtime.memory(inv.definition, dict.new()) |> runtime.checked
   let assert Ok(#(s, runtime.Accepted(1))) =
     runtime.submit(s, "stock", inv.stock, SetStock("A", 1))
   let assert Ok(s) = runtime.at(s, 10)
@@ -26,17 +26,10 @@ fn time_cannot_run_backwards() -> Nil {
   let assert Ok(#(s, runtime.Refused(contract.Lapsed))) =
     runtime.submit(s, "late", inv.hold, Confirm("A", "h1"))
   // Time-based usage at 150 would count h1 as free and admit a new hold.
-  let assert Ok(rows) = runtime.inspect(s, inv.holds("A"))
+  let assert Ok(sku) = dict.get(runtime.data(s), "A")
   let by_time =
-    inventory.usage(
-      list.filter_map(rows, fn(r) {
-        case { r.1 }.expires_at > 150 {
-          True -> Ok(r.1)
-          False -> Error(Nil)
-        }
-      }),
-    )
-  let assert Ok(0) = inventory.admit(1, by_time, 1)
+    inventory.usage(dict.filter(sku.holds, fn(_, h) { h.expires_at > 150 }))
+  let assert Ok(0) = inventory.admit(1, by_time.taken, 1)
   // The state-based rule refuses it.
   let assert Ok(#(s, runtime.Refused(contract.Oversubscribed(1, 0)))) =
     runtime.submit(s, "p2", inv.hold, Place("A", "h2", "", 1, 400))
