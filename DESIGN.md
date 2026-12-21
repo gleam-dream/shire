@@ -128,29 +128,41 @@ the rows in its own load; the invariant catches the workflow that forgot.
 ### Replay
 
 `runtime.replay` and `replay_delivery` compare the current definition with
-a recorded turn without reading a live row or delivering anything. The
-decision runs again on the recorded reads. A read the trace does not hold,
-another reply, or another proposal of writes and effects is `Diverged`.
+a recorded turn. They read no live row, write nothing, queue nothing and
+call no receiver. The decision runs again on the recorded command, time
+and reads. A read the trace does not hold, another reply, or another
+proposal of writes and effects is `Diverged`.
 
 A refused turn's proposal is part of what is compared. A broken reference
-or a breached invariant discards the proposal, and the trace keeps it under
+or a breached invariant discards the proposal: its answer (or that it was
+owed), its writes and its effects, in order. The trace keeps it under
 `rejected`, a versioned key after the existing ones, as evidence only:
 those writes are never applied and those effects never queued. Without it
 a changed decision could match the recorded refusal: under a cap of 10, a
 writer changed from proposing 11 to 9 would replay its old breach as
-reproduced although the same command is now accepted. The post-write
-invariant observations describe the image of the recorded proposal only,
-so replay first requires the same proposal, then lets the current
-invariants answer from those observations. A broken reference replays as
-`ReferenceViolated(table)` when the proposal is the same: the same writes on
-the same recorded image break the same reference.
+reproduced although the same command is now accepted. The recorded
+post-write invariant observations describe the image of the recorded
+proposal only, so replay compares the proposal first, and any difference,
+11 to 12 included, is `Diverged`. Only for the same proposal do the current
+invariants answer from those observations.
+
+Replay checks no foreign key. For a broken reference and the same proposal
+it reports the recorded refusal, `ReferenceViolated(table)`; it does not
+claim the current schema would refuse it again.
 
 Records written before refused proposals were kept, by 0.1 or by earlier
 builds of this release, hold a broken reference or a breach without that
-evidence. They replay as `Unverifiable`, never `Reproduced`. Their text is
+evidence. They replay as `InsufficientEvidence`, never `Reproduced`, as
+does evidence in a version this release does not know. Evidence of this
+version that does not decode is `Corrupt("journal")`. Their text is
 unchanged, and they audit and deduplicate as before. Accepted, owed and
 refused turns record no `rejected` key and keep the trace format they
-always had.
+always had. A duplicate submission returns the recorded outcome whatever
+replay reports.
+
+The kept proposal copies domain values like the rest of the trace, has the
+same access, and `prune_traces` removes it with the trace (see
+[Storage and operations](#storage-and-operations)).
 
 ## Where errors are caught
 
@@ -170,7 +182,7 @@ always had.
 | Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
 | Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
 | Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Replaced, cancelled or quarantined before it committed: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. A delivery that commits returns `Ok(#(store, Recorded(workflow, outcome)))`, its refusals durable as for `submit`. |
-| Replay | The trace was pruned: `TraceExpired`. A refused turn's record predates kept proposals: `Ok(Unverifiable)`. | The receipt still deduplicates. |
+| Replay | The trace was pruned: `TraceExpired`. Kept refused proposal does not decode: `Corrupt("journal")`. A refused turn's record without a kept proposal: `Ok(InsufficientEvidence)`. | The receipt still deduplicates. |
 
 Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
 for a missing privilege or `Storage("57014")` when a statement exceeds the

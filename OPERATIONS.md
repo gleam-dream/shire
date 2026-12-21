@@ -269,8 +269,10 @@ message ID; its receipts then deduplicate, as in
 
 Receipts (`folio_journal`) keep the command, the outcome and a JSON trace of
 every read and write, so they copy domain data, including sensitive values.
-A turn refused by a broken reference or an invariant also keeps the writes
-and effects it proposed, as replay evidence.
+A turn refused by a broken reference or an invariant also keeps the answer,
+writes and effects it proposed, as replay evidence, so a breach trace holds
+the rejected payload. It has the same access as the rest of the trace and
+is pruned with it.
 
 `runtime.prune_traces(store, older_than_ms, limit)` replaces up to `limit`
 (1 to 1,000) traces recorded more than `older_than_ms` ago, by database
