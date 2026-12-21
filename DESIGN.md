@@ -1,76 +1,502 @@
 # Folio design and safety boundary
 
+This document states what Folio guarantees, where the guarantees stop, and
+why. The code is the authority; file paths point to it. "Workflow" is the
+current name of what the older `folio` module calls a machine or member.
+
 ## What a machine owns
 
-One machine owns the meaning of an address, the command accepted there, the outcome type and any deadline slots. A context owns the relations and the library owns the transaction. Two machines can write the same row because the transaction covers every read and write that informs the decision. Each machine must still preserve the domain invariant when run by itself, unless the context declares it.
+A context owns its tables and its workflows. On PostgreSQL a context is one
+schema, and the library owns every transaction in it. A workflow owns the
+meaning of its address: the command it accepts, its answer and refusal
+types, and its deadline slots. Two workflows can write the same row, because
+one transaction covers every read and write that informs a decision. Each
+workflow must still preserve the domain rule when run by itself, unless the
+context declares the rule as an invariant.
 
-## Context invariants
+An address derives an instance from each command. In a rooted context, `at`
+keys the instance by the root and `under` by the root and a second
+component. `apart` keys it by any identity, with or without a root. The
+instance is the workflow name and the canonical encoded key. Turns of one
+instance are serialized. An `under` instance does not lock its root
+instance; it can `data.protect` a root fact. There is no implicit lock
+hierarchy and no tenant access control.
 
-A rooted context can declare a rule over shared rows once, with `context.invariant`: a name, a read of one root (`over`), a pure check (`holds`) and the guards that name the rows able to break it. `storage.by_key(table)` guards rows whose key is the root; `storage.by_group(groups)` guards rows whose group is the root. A guard's type carries the root's key type, and the build rejects an invariant without guards, a guard on a table the context does not declare, or a guarded key or group stored in another format than the root.
+Keep table handles private to the context module and export typed reads,
+such as `storage.read(table)` or a function that loads two transfer legs. A
+module that receives only a reader sees plain values. A module that receives
+a table can load, and through the cell propose a write to, any row of it.
 
-After an accepted or owed decision, the runtime collects the distinct roots of every edit to a guarded row, whatever the workflow, so `apart` and cross-root writes are covered. For each invariant, in declaration order, and each root, in order, it runs `over` on the turn's post-write state inside the same transaction, after the reference checks, and stops at the first failure. A breach is a durable outcome like a broken reference. Its observations join the trace under `invariants`, beside the decision's own reads, so replay answers each from the right snapshot and reproduces a pass or a breach. A turn that edits no guarded row runs no check, issues no extra statement and keeps its previous trace. A table left out of the guards is not checked; that mistake now lives in one declaration.
+## Transaction guarantees
 
-In a rooted context, `at` derives a root and `under` derives a root and a second component. `apart` works with or without a root. The instance identity includes the machine name and the canonical encoded key. An under machine takes only its own instance in the database. It can explicitly protect a root fact. There is no implicit lock hierarchy or tenant access control.
+A turn is one call to `runtime.submit` or one delivery of queued work. On
+PostgreSQL ([`internal/postgres.gleam`](src/folio/internal/postgres.gleam),
+[`internal/sql.gleam`](src/folio/internal/sql.gleam)) a committed turn
+guarantees:
 
-Keep table handles private to a context module. Export typed operations, such as a balance lookup or a load of two transfer legs. A module that only receives `data.reader` sees plain values. Giving a module a table gives it the power to load any point in that table. A dynamic loader can choose its next read from the result of a previous one.
+- **Atomicity.** The domain edits, the receipt with its trace, the instance
+  revision, the consumption of the incoming work item, and every queued,
+  replaced or cancelled work item commit in one transaction, or none does.
+- **Serializability.** The transaction runs at `SERIALIZABLE`. Every read the
+  decision used, including absent rows, empty groups and counts, is part of
+  it. Committed turns have a serial order consistent with what each one
+  read. PostgreSQL aborts one of two turns whose reads and writes cannot be
+  ordered; Folio retries it on fresh reads.
+- **Idempotency.** A message ID is unique within the context. If a receipt
+  for the ID exists with the same destination, instance and canonical
+  command, the recorded outcome is returned and the rule does not run again,
+  even if the facts have changed since. A different command or destination
+  under the same ID is `ReusedId`. Deliveries are keyed by the work item ID.
+- **Durable refusals.** `Refuse(reason)` commits the refusal, the reads, the
+  instance revision and the consumption of incoming work. It commits no
+  domain edits and no effects.
+- **Durable reference violations.** If a generated foreign key fails, the
+  turn commits `ReferenceViolation(table)`, consumes incoming work and
+  discards every domain edit and effect.
+- **Faults commit nothing.** Every other error rolls back. The message ID
+  stays unused, except after `Uncertain`, where the commit may have happened.
+- **Replay.** The receipt's trace holds every read and its result. `replay`
+  recomputes the decision from those recorded reads, never from present
+  rows, and compares the complete result.
+
+`runtime.inspect` runs a read in its own serializable transaction and records
+nothing. An outlet's receiver runs outside any transaction.
+
+The memory store gives the same outcomes for a serial history. It has no
+concurrency, retries, admission or quarantine.
+
+### The safety boundary
+
+These guarantees hold for cooperative code. Folio cannot check that:
+
+- callbacks are pure. Do not perform I/O, read the clock, draw random
+  numbers or keep hidden caches in a load, projection, rule, save or codec.
+  Folio runs them again on every retry and on replay. Use command fields,
+  transactional reads and the supplied `now`.
+- nothing else writes the schema. Keep other writers out, restrict roles
+  (see [OPERATIONS.md](OPERATIONS.md#database-roles)), and do not import a
+  separate SQL client into rule code.
+- a rule is correct, or complete with respect to the rows it should read. A
+  cross-row rule holds only if every workflow that can break it reads the
+  rows it depends on, or the context declares it as an invariant and guards
+  every table that can break it.
+- a new release behaves like the old one under an unchanged contract. Only
+  shapes are compared.
+- an external system honours an idempotency key.
+
+### Context invariants
+
+A rooted context can declare a rule over shared rows once, with
+`context.invariant`: a name, a read of one root (`over`), a pure check
+(`holds`) and guards naming the tables that can break it.
+`storage.by_key(table)` guards rows whose key is the root;
+`storage.by_group(groups)` guards rows whose group is the root. A guard's
+type carries the root's key type, and `context.build` rejects an invariant
+without guards (`Unguarded`), a guard on a table the context does not
+declare (`UndeclaredGuard`), or a guarded key or group stored in another
+format than the root (`GuardFormat`).
+
+After an accepted or owed decision, the runtime collects the distinct roots
+of every edit to a guarded row, whatever workflow made it, so `apart` and
+cross-root writes are covered. For each invariant in declaration order and
+each root in order, it reads `over` on the turn's post-write state inside
+the same transaction, after the reference checks, and stops at the first
+failure. A breach is durable like a broken reference: domain edits and
+effects are discarded, incoming work is consumed, and the caller gets
+`InvariantViolation(name)`. Because the post-write read is a serializable
+read, two turns that each pass alone but together break the rule cannot
+both commit; one retries and sees the other.
+
+The observations join the trace under `invariants`, beside the decision's
+own reads, so replay answers each from the right snapshot and reproduces a
+pass or a breach. A turn that edits no guarded row runs no check, issues no
+extra statement and keeps its previous trace. Adding an invariant later
+changes the rules: replaying an older turn that edited a guarded row then
+reports `Diverged`.
+
+An invariant is a backstop, not a replacement for a read. A caller that
+needs a typed refusal with detail, such as the headroom left, still reads
+the rows in its own load; the invariant catches the workflow that forgot.
 
 ## Where errors are caught
 
 | Boundary | Examples | Consequence |
 | --- | --- | --- |
-| Gleam compiler | Wrong command, key shape, value or change type. Trying to mutate through a key or read-only projection. Passing a live store to the simulator. | The consumer fails to compile. See scripts/rejections. |
-| Program build | Duplicate names, reserved names, foreign declarations, missing or grouped FK parent, empty machine set, an invariant without guards or guarding an undeclared table or a key in another format than the root. | No program. |
-| Store open | A declared table or endpoint missing or recorded with another shape, a changed reference target, catalog drift, or an engine generation this library does not know. Resources a newer definition added are allowed. | No new handle. |
-| Load or plan validation | Wrong context or undeclared handle captured in a closure, stale cell, two writes to one row, repeated deadline slot, malformed value, missing protected row. | The attempt aborts without a receipt. |
-| Decision | A domain rule returns a typed refusal. | Only the refusal, observations, instance revision and any incoming acknowledgement commit. |
-| Constraint check | Generated foreign key fails. | Discard all domain edits and effects, record the affected table and consume incoming work. |
-| Invariant check | A context invariant fails on the turn's post-write state. | Discard all domain edits and effects, record the invariant's name with its observations and consume incoming work. Return `InvariantViolation(name)`. |
-| Concurrent execution | A serialization conflict, deadlock or lock timeout. | Retry the entire attempt within budget. On exhaustion return Busy. |
-| Commit acknowledgement | Connection lost after the successful callback. | Uncertain. Resubmit the same ID and envelope. |
+| Gleam compiler | Wrong command, key, value or change type. Writing through a key or a read-only reader. A memory-only operation on a PostgreSQL store. An unfinished address registered as a workflow. An unsealed builder passed to the runtime. | The consumer does not compile. [`scripts/rejections`](scripts/rejections) checks 14 cases. |
+| Definition build (`context.build`) | `InvalidName`, `Duplicate`, `WrongSpace` (a table or workflow of another context), `InvalidParent` (a child table whose parent is not a declared, ungrouped records table of the context, or a keyed reference whose parent is not a declared single-key table), `Empty`. | No definition. |
+| Migration (`runtime.migrate`) | A declared resource recorded with another shape, an engine resource this library does not know, or catalog drift: `SchemaChanged`. A DDL error: `Storage(code)`. | The whole migration rolls back, DDL included. |
+| Open (`runtime.open`) | Schema missing, a declared resource not recorded or recorded with another shape, an unknown engine resource, catalog drift: `SchemaChanged`. No pool: `Busy`. | No handle. |
+| Every transaction of a handle | A newer engine installed, or the schema or `folio_versions` dropped: `SchemaChanged`. | Nothing recorded; the ID stays unused. |
+| Input validation | An empty ID or slot; an ID, encoded key or slot over 512 bytes; NUL characters; time outside 0..2^63−1; a codec that does not round-trip: `Invalid`. An address or table not in this definition: `Mismatch`. | Nothing recorded. |
+| Load and plan | A stored value that does not decode to the same text: `Corrupt`. A protected row absent: `MissingGuard`. A group above its bound: `ReadLimit`. A cell from another attempt: `StaleWrite`. Two writes to one row: `DuplicateWrite`. A slot used twice: `DuplicateSlot`. An effect to an address not registered in the definition: `Mismatch`. | The attempt aborts; nothing recorded. |
+| Decision | The rule returns `Refuse(reason)`. | `Refused(reason)` is durable. |
+| Constraint check | A generated foreign key fails. | `ReferenceViolation(table)` is durable; domain edits and effects are discarded; incoming work is consumed. |
+| Invariant check | A context invariant fails on the turn's post-write state. | `InvariantViolation(name)` is durable; domain edits and effects are discarded; incoming work is consumed. |
+| Concurrent execution | Serialization failure (40001), deadlock (40P01), lock not available or lock timeout (55P03), connection lost before COMMIT. | Up to five attempts, then `Busy`. |
+| Admission | Lane full, five-second admission wait exceeded, pool checkout failed, admission manager restarting. | `Busy`. |
+| Commit acknowledgement | Connection lost after COMMIT was sent. | `Uncertain`. |
+| Delivery | A ticket from another handle: `Mismatch`. Before its due time: `TooEarly`. Already consumed, replaced, cancelled or quarantined: `Obsolete`. An outlet with no connected receiver: `Unbound`. A raised exception inside the delivery worker: `CallbackFailed`. | Nothing recorded. |
+| Replay | The trace was pruned: `TraceExpired`. | The receipt still deduplicates. |
 
-A context identity is a fresh runtime reference. Two handles created separately with identical names are distinct within the process. The schema name and declared formats are the cross-deployment contract. Only a matching ID, destination, canonical payload and instance may reuse a receipt.
+Other PostgreSQL errors are `Storage(sqlstate)`, for example `Storage("42501")`
+for a missing privilege or `Storage("57014")` when a statement exceeds the
+five-second statement timeout. A panic in application code during `submit`
+is not converted to a fault; it reaches the caller and nothing commits.
 
-Gleam cannot prove purity, linear use, total codecs, complete business rules or adherence to an external protocol. An application can still import an unrelated SQL client or close over stale data. Do not put I/O, wall-clock reads, random numbers or hidden caches in any callback. Use command fields, a fresh transactional read or the supplied logical time. Restrict database privileges and keep external writers out of the schema. This API is a correctness boundary for cooperative code.
+What a caller should do with each result of `submit`:
+
+| Result | Action |
+| --- | --- |
+| `Ok(#(store, Accepted(answer)))` | Return the answer. |
+| `Ok(#(store, Owed))` | Report that the obligation was recorded. Model its settlement as domain work. |
+| `Ok(#(store, Refused(reason)))`, `Ok(#(store, ReferenceViolation(table)))`, `Ok(#(store, InvariantViolation(name)))` | Return the durable refusal. A new business attempt needs a new ID. |
+| `Error(Busy)` | Back off and resubmit the same ID and command. Bound the retries. |
+| `Error(Uncertain)` | Resubmit the identical command under the same ID to learn the outcome. |
+| `Error(ReusedId)` | Investigate the ID collision. Never change the command on retry. |
+| `Error(SchemaChanged)` | Stop using this handle. See [OPERATIONS.md](OPERATIONS.md#on-schemachanged). |
+| Any other `Error` | Keep the request unacknowledged and repair the named resource or data. |
+
+The type is [`folio/error.Fault`](src/folio/error.gleam). `Conflict` is
+internal to an attempt; callers see `Busy` instead.
+
+Identity across deployments is by name. Within one process, a context, table
+or address is also a runtime reference: two separately built definitions
+with the same names are different values, and using an address from one
+with a store of the other is `Mismatch`. Across processes and releases the
+schema name and the recorded shapes are the contract.
 
 ## A turn in detail
 
-1. Validate the endpoint, encode the message, derive its owner and enter a local FIFO for that owner before checking out a connection. The machine never receives a pool or transaction.
-2. Open a serializable attempt. Read the journal first. An existing receipt bypasses domain loading, including rows that have since become unreadable.
-3. For new work, insert or update the instance revision. This fences waiters with an old snapshot on other VMs. Consume a matching incoming ticket in the same transaction. A superseded ticket aborts here.
-4. Interpret only the requested point and group reads. Record the actual observations, including missing points and empty groups. Project into plain facts and state. Run the same evaluation function used outside the database.
-5. Check each proposed cell against the attempt stamp. Validate effect targets, slots, due times and codecs. Sort distinct edits by table, group and item so transfers acquire their row locks in the same order.
-6. Apply edits. Generated foreign keys check the final image, allowing children before parents. PostgreSQL uses a savepoint around domain edits and checks links in table-name order. Memory checks the proposed image in that same order. Unknown constraint failures remain faults. Then the invariants of every root the edits touched read the post-write image; a failure rolls back to the savepoint. A predicate an invariant reads is protected like any other serializable read, so two turns that each pass alone but together break a rule cannot both commit.
-7. Insert the receipt and trace under the context-wide message ID. Enqueue typed commands and replace or cancel deadline slots. Any commit failure rolls back the complete transaction, including the ticket consumption. A duplicate racing across different instances cannot commit a second receipt.
-8. Release admission. Only committed effects can be fetched. A child ID is derived from the parent ID and effect position in a separate namespace. Consumers may retry without deciding an already committed request again.
+The steps below are PostgreSQL. The memory store runs the same preparation,
+validation and receipt code over a dictionary, without steps 1 and 2.
 
-The memory reference interpreter runs the same relational preparation, validation, outcome and trace code. Native memory projections share the decision and receipt loop and retain model snapshots locally for replay. See [persistence mappings](MAPPINGS.md). It models serial histories. Concurrent branches from the same snapshot must never be merged. One scheduler owns the current snapshot.
+1. Check that the address is registered in this definition and the ID is
+   valid. Encode the command, verify that it round-trips, and derive the
+   instance. Enter the instance's local FIFO lane. The lane is held across
+   retries. The rule never receives a pool or a transaction.
+2. Enter the lane for this pool and schema, then open a `SERIALIZABLE`
+   transaction. One statement sets the lock timeout, the statement timeout
+   and the search path, and reads the engine generation. A generation other
+   than the handle's own is `SchemaChanged`.
+3. Read the journal by ID. A matching receipt is returned without loading
+   any domain row; a mismatching one is `ReusedId`.
+4. For new work, insert or increment the instance revision. This fences a
+   waiter on another VM whose snapshot predates the previous turn. For a
+   delivery, delete the exact pending item in the same transaction; if it is
+   gone, replaced or quarantined, the delivery is `Obsolete`.
+5. Run the loader's reads and record each observation. Project them into
+   plain state and facts. Run `decide`, then `evolve` and `react`, through
+   the same function `folio.evaluate` exposes.
+6. Check each proposed write against this attempt, encode it, and validate
+   effect targets, slots and due times. Sort distinct edits by table, group
+   and key, so concurrent turns lock rows in the same order.
+7. Apply the edits. Records tables update only the columns that changed and
+   insert only when no row exists. If the context declares any reference,
+   the edits run inside a savepoint and each generated foreign key is checked
+   in table-name order. A failure rolls back to the savepoint and records
+   `ReferenceViolation(table)` with no effects. Other constraint failures
+   are faults. Then each invariant guarding an edited row reads the
+   post-write state; a breach rolls back to the same savepoint and records
+   `InvariantViolation(name)`.
+8. Insert the receipt and trace. Queue work, replace the work in each armed
+   slot, and delete each disarmed slot. Commit. A duplicate racing on another
+   instance cannot commit a second receipt for the same ID: the insert finds
+   the row, the attempt retries and step 3 returns the receipt.
+9. Leave both lanes. Only committed work can be fetched.
 
 ## Two meanings of freshness
 
-If the last two people each try to leave a shift, both can read two people and write different rows. Checking only the written rows misses the violation. A serializable transaction observes the roster predicate. If both committed there would be no valid serial order, so one must retry. The same reasoning covers two bookings that observe an empty group and insert different guests. PostgreSQL tracks these dependencies and may also abort on coarser access patterns, especially on small tables. See [transaction isolation](https://www.postgresql.org/docs/17/transaction-iso.html).
+If the last two people each try to leave a shift, both can read two people
+and write different rows. Checking only the written rows misses the
+violation. A serializable transaction observes the roster predicate. If both
+committed there would be no valid serial order, so one must retry. The same
+reasoning covers two bookings that observe an empty group and insert
+different guests. PostgreSQL tracks these dependencies and may also abort on
+coarser access patterns, especially on small tables. See
+[transaction isolation](https://www.postgresql.org/docs/17/transaction-iso.html).
+`examples/src/faults.gleam` forces both races with barriers.
 
-A booking that reads an open door can sometimes serialize before a concurrent closure even if the closure commits first. For a rule requiring an existing row to stay unchanged by others through commit, `protect` requests [FOR SHARE](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS). An absent row yields MissingGuard. To pin a range physically, introduce a persistent guard row and ensure every competing writer updates it. Ordinary serializable absence checks need no such row.
+A booking that reads an open door can serialize before a concurrent closure
+even if the closure commits first. For a rule that requires an existing row
+to stay unchanged by others until commit, `data.protect` reads it
+[FOR SHARE](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS).
+An absent row yields `MissingGuard`. To pin a range physically, introduce a
+guard row that every competing writer updates. Ordinary serializable absence
+checks need no such row.
 
 ## Contention and progress
 
-The per-instance queue holds one caller across retries. A second, per-pool and schema queue admits database attempts. It starts at eight, halves on a conflict to a floor of one, and probes one additional slot after twelve successes up to sixteen. It resets on idle. These are local throughput heuristics. Correctness across processes and hosts rests on database isolation, the instance row and the journal key.
+Admission is local to a VM and runs before a connection is checked out
+([`folio_admission.erl`](src/folio_admission.erl)). Each instance has a
+lane that admits one turn at a time. Each pool and schema has a lane that
+starts at eight concurrent attempts, halves on a serialization conflict to a
+floor of one, and adds one after twelve clean attempts up to sixteen. A lane
+is discarded when it empties, so the next burst starts at eight again. Each
+lane holds at most 256 callers, holders included, and a caller waits at most
+five seconds to enter. A caller that dies releases its place. These are
+throughput heuristics. Correctness across VMs rests on the database.
 
-Each lane allows 256 callers including holders and waits up to five seconds for admission. Callers are monitored. A killed holder releases its place. A transaction sets a 750 ms lock timeout and a five-second statement timeout. A conflict allows up to five total attempts with jitter between them. The entire decision is recomputed on new observations, following [PostgreSQL retry guidance](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html). These limits do not set an end-to-end deadline. Guards, other locks, database failures and overload can still delay or reject a turn. Back off on Busy.
+The admission manager is a `gen_server` under `folio_sup`, the supervisor of
+the `folio` OTP application ([`folio_app.erl`](src/folio_app.erl)). It
+exists before the first transaction. While its supervisor restarts it,
+callers get `Busy`, never a wrong outcome.
+
+A transaction sets a 750 ms lock timeout and a five-second statement
+timeout. A conflict allows five attempts in total, with random sleeps of
+under 20 ms between them, and recomputes the decision on new reads each
+time, as [PostgreSQL recommends](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html).
+There is no end-to-end deadline. Guards, other locks, database failures and
+overload can delay or reject a turn. Back off on `Busy`.
 
 ## Storage and operations
 
-- Named records use declared column names and SQL types. Child groups reference their parent through the group key. Only fields that differ from the observed values are updated.
-- Each legacy key/value relation has `bucket`, `item` and `value` text columns with C collation. The primary key is the first two columns. A standalone table uses an empty bucket. A reference links a child's bucket and value to a standalone parent's bucket and item. A unique claim uses a keyed table, observes its absence and refuses a different owner. An unconditional put can replace an existing owner. Keep the claim operation private.
-- `runtime.migrate` takes a transaction-scoped migration lock per schema and appends to one history in `folio_versions`; concurrent migrations serialize, and an interrupted one rolls back with its DDL. `runtime.open` needs no DDL privilege. It checks the live catalog of every declared table and that each declared resource is recorded with the same shape.
-- A definition serves any installation whose declared resources include its own. Migrations only append, so a handle opened before an additive migration stays correct for every contract it declares, an older release can be rolled back to without a schema rollback, and migrating an older definition changes nothing. Polling and `ready` return only work addressed to declared workflows: work for a workflow only a newer release knows waits, visible in `backlog`, until a handle that declares it runs.
-- Only the engine is fenced. Every transaction reads the engine generation in the same round trip that sets its limits and scope. Once a newer library installs a newer engine, a handle built for the older one refuses every transaction with SchemaChanged and its poller reports unavailability; nothing it refused is recorded, so the message ID stays unused. Libraries older than this fence cannot acquire it.
-- Mixed-version deployments still run old and new code side by side. A behaviour change under an unchanged contract is not detected; rules must stay compatible across the releases that overlap. Keep old decoders available until pending work and retained receipts have been dealt with. The application role needs only SELECT on `folio_versions`; only the schema owner may change it.
-- `folio_instances` stores revision fences. `folio_pending` stores commands and deadlines. `folio_journal` stores inputs, outcomes and JSON traces of reads, edits and pending work. Replay compares the complete plan against recorded facts, without reading the present domain rows. A constraint decision reports the recorded violation separately. An invariant breach replays from its recorded observations. A trace is per request and carries no global commit ordering.
-- A corrupt point affects loads that touch that point. An entire group read depends on all its rows. Page through failed deliveries to avoid repeatedly stopping at the first poisoned item. Repair the data and rescan.
-- Traces duplicate domain data, including sensitive values. Plan access, retention and erasure for all these tables. Deleting receipts shortens the deduplication window. There is no automatic erasure policy, compaction, publisher, external service runner or transaction across stores.
+Folio creates and checks every table in the context's schema
+([`internal/sql.gleam`](src/folio/internal/sql.gleam)). Key columns are
+`text COLLATE "C"`. All columns are `NOT NULL`.
+
+| Table | Contents |
+| --- | --- |
+| Keyed table (`storage.table`, `data.table`, `data.groups`, `data.references`) | `bucket`, `item`, `value`, all text; primary key `(bucket, item)`. A standalone table uses an empty bucket. |
+| Records table (`storage.records`) | The named key column and one typed column per field: `text`, `bigint` or `boolean`. |
+| Child table (`storage.children`) | The group column, the key column and the fields; primary key `(group, key)`; the group column references the parent's key. |
+| `folio_versions` | The append-only history of recorded resources and their shapes. |
+| `folio_instances` | One revision row per instance that has run a new turn. |
+| `folio_journal` | One receipt per message ID or work item ID: owner, destination, command, time, result, detail, the JSON trace of reads, edits and effects, and `recorded_at`. |
+| `folio_pending` | Queued commands and deadlines: due time, destination, command, optional slot, and the delivery worker's `available`, `failures`, `paused` and `reason`. |
+
+Generated foreign keys are named `folio_fk_<table>` and are
+`DEFERRABLE INITIALLY DEFERRED`, so a turn can write a child before its
+parent. A keyed `references` table links its value to the parent's key and
+gets an index on it.
+
+The read language is closed: `data.get` (a point), `data.protect` (a point
+held `FOR SHARE`), `data.all` (a whole group, or a whole table), `data.count`
+(a group's size, recording only the number) and `data.at_most` (a count,
+then the group if it is within the bound). Both stores implement each
+operation, and the journal records each observation.
+
+A corrupt value affects only the loads that read it. A whole-group read
+depends on every row in the group. The delivery worker quarantines an item
+that keeps failing and moves on; see [Delivery](#delivery).
+
+Traces copy domain values, including sensitive ones. `runtime.prune_traces`
+removes traces older than a given age and keeps the rest of the receipt, so
+deduplication still works and replay returns `TraceExpired`. There is no
+API to delete receipts, instance rows or domain rows for erasure. See
+[OPERATIONS.md](OPERATIONS.md#retention-and-erasure).
+
+## Migration and deployment
+
+`runtime.migrate(definition, pool)` is a deployment step run by the schema
+owner. In one `READ COMMITTED` transaction with a five-second lock timeout
+it:
+
+1. takes a transaction-scoped advisory lock keyed by the schema name, so
+   concurrent migrations of one schema run one after another;
+2. creates the schema and the engine tables if absent;
+3. reads `folio_versions` and refuses with `SchemaChanged` if a resource the
+   definition declares is recorded with another shape, or if an engine
+   resource is unknown to this library;
+4. applies engine upgrades, creates new tables and their foreign keys, and
+   appends one row per new resource;
+5. checks the live catalog.
+
+Any failure rolls back the whole transaction, DDL included.
+`examples/src/migrations.gleam` runs twelve concurrent migrations of one
+release, older and newer releases migrating together, and a release whose
+DDL fails part way.
+
+Resources are the engine parts (`engine`, `engine:delivery`,
+`engine:retention`), each table (`table:<name>`, shaped by its codec formats
+or columns and its parent) and each workflow or outlet (`machine:<name>`,
+shaped by its key kind and its codec formats). Migrations only append.
+Removing a table or workflow from a definition leaves it installed and
+recorded. Changing a shape is refused; use a new name.
+
+`runtime.open(definition, pool)` runs no DDL. It checks the live catalog and
+that every declared resource is recorded with the same shape. The catalog
+check refuses:
+
+- a missing table or column, or a column with another type, nullability,
+  collation, default, identity or generation;
+- an unlogged table or one with row-level security enabled;
+- primary keys, unique constraints, exclusion constraints and foreign keys
+  that differ from the generated ones, including the deferral, actions and
+  match type of a foreign key;
+- a missing or unusable required index, or an extra unique index;
+- any function or operator in the schema, since one could take precedence
+  over `pg_catalog` in Folio's SQL.
+
+Extra non-unique indexes are accepted. Triggers, check constraints and
+grants are not checked. `examples/src/catalog_checks.gleam` covers each
+refusal.
+
+A definition serves any installation whose recorded resources include its
+own with the same shapes, and whose engine resources it knows exactly. So:
+
+- a handle opened before an additive migration keeps serving every contract
+  it declares;
+- an older release can be rolled back to without a schema rollback, and
+  migrating an older definition changes nothing;
+- `ready` and the delivery worker return only work addressed to workflows
+  the handle declares. Work for a workflow that only a newer release knows
+  waits, visible in `backlog`, until a handle that declares it runs.
+
+Only the engine is fenced. The statement that sets each transaction's limits
+also counts the recorded engine resources. Once a newer library has
+installed another engine resource, every handle built for the older engine
+refuses every transaction with `SchemaChanged`, its delivery worker reports
+`Unavailable`, and nothing it refused is recorded. An engine change must
+therefore be a new engine resource, never a new shape of an existing one.
+Releases built before this fence, such as the 0.1 baseline, do not read the
+generation and are not fenced. `examples/src/deployment.gleam` runs all of
+this under a restricted application role.
+
+Mixed-version deployments run old and new code side by side. A behaviour
+change under an unchanged contract is not detected. Keep rules compatible
+across the releases that overlap, and keep old decoders while queued work
+and retained receipts use them (see `codec.initial` and `codec.upgrade`).
+
+## Delivery
+
+Effects become rows in `folio_pending` when their turn commits.
+
+- `workflow.send(to, command)` queues work due at the sending turn's `now`.
+- `workflow.arm(slot, due, to, command)` queues work due at `due` in a named
+  slot of the arming instance, replacing what was there.
+- `workflow.disarm(slot)` deletes the work in that slot of the same
+  instance. A slot belongs to the instance that armed it; disarming it from
+  another instance does nothing.
+- `workflow.publish(outlet, command)` queues work for an outlet.
+
+A work item ID is derived from the parent message ID and the effect's
+position, so running the same message again produces the same IDs.
+
+Inside a context, the receiving turn deletes the pending item in its own
+transaction. Each item therefore commits at most one turn, and a repeated
+delivery of a committed item returns its receipt. Delivery is retried until
+it commits, the item is quarantined, or a later turn replaces or cancels it.
+There is no ordering guarantee between items; the worker reads them by due
+time and ID.
+
+The delivery worker ([`runtime.gleam`](src/folio/runtime.gleam),
+[`folio_poller.erl`](src/folio_poller.erl)) selects items with database
+time in Unix milliseconds, in pages of 16, and returns to the oldest due
+item after 64 deliveries so that retried and late items are reached under a
+growing backlog. It delivers a page in concurrent lanes, one per workflow
+instance: an instance sees its items one at a time in due order, and a lane
+stops at its first transient fault so no later item overtakes it. The page
+finishes before the next poll, so stopping a worker drains its in-flight
+turns. Observers can be called from several lanes at once. Several workers on one or many VMs may run against one schema; a
+lost race is `Obsolete` and skipped. Faults are handled by kind:
+
+| Fault | Worker behaviour |
+| --- | --- |
+| `Busy`, `Uncertain`, `Storage(_)` | Retried on a later pass; not counted. |
+| `Obsolete` | Skipped. |
+| `SchemaChanged`, or a failed poll | `Unavailable` event; the worker backs off from `poll_ms`, doubling, to at most 30 s (or `poll_ms` if larger). |
+| Anything else | Counted. The item becomes available again after 100 ms, then 200 ms; the third counted failure pauses it with a reason: `corrupt`, `callback`, `guard`, `contract` or `invalid`. |
+
+A paused item is quarantined. It stays in `folio_pending` until
+`runtime.resume(store, id)` clears it, which resets its failures.
+
+An outlet declares a typed destination outside the context
+(`workflow.outlet`, registered with `context.outlet`).
+`runtime.connect(store, outlet, sink)` binds a receiver on a PostgreSQL
+handle; `runtime.start` and `runtime.supervised` refuse to start until every
+outlet is connected. Delivering an outlet item:
+
+1. checks, in its own transaction, that the item is still pending;
+2. calls `sink(id, command, now)` outside any transaction, with the stable
+   ID `folio:<schema>:<work item ID>`;
+3. on `Ok`, runs the local turn that consumes the item and records it.
+
+A failure or crash between 2 and 3 calls the receiver again with the same
+ID, and two workers can call it at the same time, because step 1 is not a
+lease. Delivery to an outlet is at least once; the receiver must deduplicate
+by the ID and return `Ok` only after it has durably accepted the command.
+`examples/src/handoff.gleam` loses an acknowledgement and recovers without a
+second credit. Outlets cannot be connected to a memory store; their
+deliveries there fail with `Unbound`.
+
+Time is a nonnegative 64-bit integer in one application-defined unit. In
+memory, the caller passes it to `submit`, `ready` and `deliver`. The
+delivery worker uses database time in milliseconds, so a context served by
+the worker should submit with `runtime.now(store)`; due times computed from
+another clock would be early or late.
+
+## What Gleam's types cannot check
+
+The compiler rejects wrong command, key, value and change types, writes
+through a reader, and mixing memory-only and PostgreSQL-only operations. The
+rest is checked when the definition is built, when the store opens, or on
+each turn:
+
+- **Purity and determinism.** Gleam has no effect types. Folio cannot detect
+  I/O in a callback; it reruns callbacks on retry and replay.
+- **Linear use of cells.** A cell could outlive its attempt. Each write is
+  checked against the attempt that read it (`StaleWrite`, `DuplicateWrite`).
+- **Codec totality.** A codec is a pair of functions. Every encoded value is
+  decoded and compared before use (`Invalid`), and every stored value must
+  re-encode to the same text (`Corrupt`).
+- **Membership.** Tables and addresses are values that any code can hold. A
+  table or workflow of another context is refused at build (`WrongSpace`);
+  an undeclared table or address at use (`Mismatch`). An effect whose target
+  is not registered builds and fails on every turn that produces it.
+- **Names.** Context, table, column and workflow names are strings checked at
+  build: a lowercase letter, then lowercase letters, digits or `_`, at most
+  40 bytes, not starting with `pg_` or `folio_`, not `public` or
+  `information_schema`. Column names also exclude PostgreSQL system column
+  names.
+- **The database.** The live schema is outside the program; `migrate` and
+  `open` check it.
+- **Connected outlets.** Receivers are bound at runtime; start refuses an
+  unconnected outlet.
+- **Module boundaries.** Functions marked `@internal` (such as
+  `context.scope` or `folio.migrate`) can be called from other packages; the
+  ledger consumer did so without a compiler warning
+  ([FRICTION.md](consumers/ledger/FRICTION.md), finding 2).
+
+## Known limitations
+
+- The read language has points, whole groups and counts. There are no
+  filters, aggregates or joins ([PROPOSALS.md](PROPOSALS.md) P2). A group
+  grows without bound; `at_most` turns growth into a permanent `ReadLimit`.
+- Columns are non-null `text`, `bigint` and `boolean`, and `columns.enum` as
+  text. Keys are text. There are no numeric, time or nullable columns, no
+  grandchild tables, no adoption of existing tables and no change to an
+  installed table's shape.
+- A cross-row rule holds only if every writer reads its rows.
+- Deadline slots belong to the instance that armed them
+  ([PROPOSALS.md](PROPOSALS.md) P4). Deadline targets are ordinary addresses
+  that any caller can submit to.
+- `runtime.deliver` does not return the outcome, and `audit` does not find
+  deliveries ([PROPOSALS.md](PROPOSALS.md) P3).
+- `codec.upgrade` expresses one revision after `codec.initial`. How to add a
+  third revision is not settled.
+- There are no transactions across contexts or schemas. Outlets are at least
+  once.
+- `folio_journal` and `folio_instances` grow without bound. Only traces can
+  be pruned.
+- The four modules cannot declare keyed groups or keyed references, native
+  in-memory projections, or decision constructors; these need `folio` or
+  `folio/data` (see [FRICTION.md](consumers/ledger/FRICTION.md)).
+- One delivery worker delivers one item at a time. Run more workers for more
+  throughput; [RESULTS.md](RESULTS.md) has one-machine numbers.
+- Delivery events carry no attempt counts ([PROPOSALS.md](PROPOSALS.md) P5),
+  and there is no telemetry integration beyond the observer callback.
+- The older `folio.postgres` installs the schema when it opens. It predates
+  the split between `migrate` and `open`.
 
 ## Choosing this design
 
-The closed read language makes point and group queries executable on both backends. Adding a new operation requires defining its memory semantics, SQL translation, replay representation and conformance tests. This costs expressiveness. A domain needing native money columns, arbitrary joins during a turn, partial indexes or rich checks should evaluate that limitation first. Typed column projections use the existing cell and observation contract.
+The closed read language makes every read executable on both stores and
+replayable from the journal. Adding an operation requires its memory
+semantics, SQL translation, trace representation and conformance tests. This
+costs expressiveness. A domain that needs native money columns, joins during
+a turn, partial indexes or rich checks should weigh that first.
 
-At comparison time, run the same independent client workloads on each candidate. Check which mistakes compile, how many rules are duplicated across stores, how a new invariant is added, what survives a lost reply, how a recorded decision can be explained, and how much unrelated work slows down on the same hardware.
+To compare designs, run the same client workloads on each candidate. Check
+which mistakes compile, how many rules are duplicated across stores, how a
+new invariant is added, what survives a lost reply, how a recorded decision
+is explained, and how much unrelated work slows down on the same hardware.
