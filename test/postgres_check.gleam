@@ -16,12 +16,19 @@ import gleam/otp/actor
 import installed
 import invariant_check
 import pog
+import port_check
 import replay_check
 
 @external(erlang, "folio_test_ffi", "socket")
 fn socket() -> String
 
 pub fn connect() -> process.Name(pog.Message) {
+  configured(pog.pool_size(_, 12))
+}
+
+fn configured(
+  configure: fn(pog.Config) -> pog.Config,
+) -> process.Name(pog.Message) {
   let assert True = socket() != ""
   let name = process.new_name("folio_tests")
   let config =
@@ -30,7 +37,7 @@ pub fn connect() -> process.Name(pog.Message) {
     |> pog.user("folio_test")
     |> pog.database("postgres")
     |> pog.port(5432)
-    |> pog.pool_size(12)
+    |> configure
   let assert Ok(actor.Started(_, _)) = pog.start(config)
   name
 }
@@ -99,4 +106,5 @@ pub fn main() -> Nil {
   clock_check.run(pool)
   replay_check.run(pool)
   dropped_check.run(pool)
+  port_check.run(pool, configured)
 }
