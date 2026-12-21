@@ -276,10 +276,14 @@ pub fn checked(store: Store(m)) -> Store(m)
 9. A duplicate-key fault means some writer did not read that key first. If both
    turns read the missing row, the loser is retried instead (*tested*).
 10. Changing a column's type is never safe while nodes run.
+11. A command may name one row twice, such as a transfer to the same account.
+    Two writes then leave the last one. `decide` must refuse such a command;
+    the old engine did it with `DuplicateWrite`.
 
 ## 3 · The turn
 
-One PostgreSQL attempt; admission stays per key, with no context-wide lock:
+One PostgreSQL attempt. Admission stays as it is: one turn per key, and a
+bounded number of attempts per context. There is no context-wide lock:
 
 1. `BEGIN`, serializable, then the prelude: timeouts, `search_path`,
    `folio.turn`, the fence (section 5) and the clock.
@@ -605,10 +609,10 @@ the reservations consumer, 5 in the ledger, 2 in the pilot, 1 script.
 | Phase | Work |
 | --- | --- |
 | **A · Port inside** | `define` takes a `Port`, and today's `storage.*` mappings return one, so both forms build side by side. `port.postgres`, `port.memory`, the receipt guard, the errors of 3.1, `checked`, `recorded`, trace version 2 |
-| **B · Fence and files** | `folio/migration` and its first template; the two views; `folio_formats`; adoption from 0.1, `125af44` and the current layout, and the way back; `upgrade_safety` from branch `task/review-contract` |
-| **C · Conversion** | examples, tests, pilot and consumers move to written ports, each with its own migrations and queries. Parallel, by file ownership |
-| **D · Removal** | `storage`, `columns`, `data`, invariants, references, `internal/records`, `rows`, `fields`, the catalog check of application tables, `migrate`, `inspect`. README, DESIGN, OPERATIONS and FAILURES rewritten; MAPPINGS deleted |
-| **E · Folio's queries** | Squirrel for the internals, TCP for generation, release packaging with the templates, a fresh `scripts/bench overhead` |
+| **B · Fence and files** | `folio/migration` and its first template; the two views; `folio_formats`; adoption from 0.1, `125af44` and the current layout, and the way back; `upgrade_safety`, rewritten for this fence from branch `task/review-contract`. Tooling for C: Squirrel and Cigogne in each `gleam.toml`, loopback TCP in the clusters of `scripts/check`, `scripts/bench` and both `run.sh`, and one generation database with every schema |
+| **C · Conversion** | examples, tests, pilot and consumers move to written ports, each with its own migrations and queries. Parallel, by file ownership. The packaged pilot has no Gleam project around it, so it runs its migrations through Cigogne's library API and gets its own query behind `inspect` |
+| **D · Removal** | `storage`, `columns`, `data`, invariants, references, `internal/records`, `rows`, `fields`, the catalog check of application tables, `migrate`, `inspect`. README, DESIGN, OPERATIONS, FAILURES, SURFACE, RELEASE, PROPOSALS, the pilot's README and both FRICTION files updated; MAPPINGS deleted. README changes with `doc_readme` in C |
+| **E · Folio's queries** | Squirrel for the internals, release packaging with the templates, a fresh `scripts/bench overhead` |
 
 B comes before C because the converted examples contain migrations that rename
 the revision view; written earlier, they would all be written twice. E depends
