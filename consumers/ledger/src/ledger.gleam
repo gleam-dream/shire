@@ -8,8 +8,8 @@
 //// - `payment` records payments, settles invoices and turns over-payment
 ////   into account credit;
 //// - `collection` is the deadline target: reminder, then overdue;
-//// - `reopen` reopens a cancelled invoice. It does not arm its deadline
-////   again.
+//// - `reopen` reopens a cancelled invoice and arms a deadline of its own for
+////   the next collection step.
 ////
 //// The shared rule, `policy.admit`, spans all invoices of an account, and
 //// no `CHECK` can state it. It holds because the three workflows that can
@@ -72,7 +72,7 @@ pub type Ports(mode) {
     ),
     payment: Port(mode, Pay, Paying, Nil, Settlement),
     collection: Port(mode, Collect, Option(Invoice), Nil, Escalation),
-    reopen: Port(mode, Reopen, Option(Invoice), Standing, Invoice),
+    reopen: Port(mode, Reopen, Option(Invoice), Standing, Reopened),
   )
 }
 
@@ -91,6 +91,10 @@ pub type Settlement {
 
 pub type Escalation {
   Escalation(account: String, invoice: String, value: Invoice)
+}
+
+pub type Reopened {
+  Reopened(account: String, invoice: String, value: Invoice)
 }
 
 /// The ledger over one backend's ports. Every workflow keeps evidence for
@@ -221,8 +225,30 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ports.reopen
         |> port.recorded(state: one_invoice, facts: wire.standing()),
       decide: decide_reopen,
-      evolve: fn(_, value) { Some(value) },
-      react: fn(_, _, _) { [] },
+      evolve: fn(_, r: Reopened) { Some(r.value) },
+      // The slot is this instance's own. A later cancellation cannot disarm
+      // it, and `collection` then refuses the step.
+      react: fn(_, r: Reopened, _) {
+        case r.value.stage {
+          Current -> [
+            workflow.arm(
+              collection,
+              Collect(r.account, r.invoice, Remind),
+              slot: "collect",
+              due: r.value.due,
+            ),
+          ]
+          Reminded -> [
+            workflow.arm(
+              collection,
+              Collect(r.account, r.invoice, MarkOverdue),
+              slot: "collect",
+              due: r.value.due + grace,
+            ),
+          ]
+          Overdue -> []
+        }
+      },
     )
   use definition <- result.map(
     ctx
@@ -306,9 +332,9 @@ fn decide_invoice(
 fn decide_reopen(
   current: Option(Invoice),
   standing: Standing,
-  _: Reopen,
+  command: Reopen,
   _now: Int,
-) -> workflow.Decision(Int, Invoice, Refusal) {
+) -> workflow.Decision(Int, Reopened, Refusal) {
   case current, standing {
     None, _ -> workflow.Refuse(UnknownInvoice)
     Some(_), Standing(None, _) -> workflow.Refuse(UnknownAccount)
@@ -317,7 +343,11 @@ fn decide_reopen(
       let value = Invoice(..value, status: Open)
       let amount = policy.outstanding(value)
       case policy.admit(limits.limit, open, amount) {
-        Ok(_) -> workflow.Accept(amount, value)
+        Ok(_) ->
+          workflow.Accept(
+            amount,
+            Reopened(command.account, command.invoice, value),
+          )
         Error(refusal) -> workflow.Refuse(refusal)
       }
     }

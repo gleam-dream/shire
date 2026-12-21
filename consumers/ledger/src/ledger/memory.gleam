@@ -5,8 +5,8 @@ import folio/port.{type Memory, type Port, type Step}
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, None, Some}
 import ledger.{
-  type Escalation, type InvoiceChange, type Paying, type Ports, type Settlement,
-  Paying, Ports,
+  type Escalation, type InvoiceChange, type Paying, type Ports, type Reopened,
+  type Settlement, Paying, Ports,
 }
 import ledger/policy.{
   type Account, type Book, type Invoice, type Standing, Book, Standing,
@@ -83,10 +83,13 @@ pub fn ports() -> Ports(Memory(Books)) {
 /// The `reopen` port over another load, which only a test needs.
 pub fn reopen(
   load: fn(Books, Reopen) -> #(Option(Invoice), Standing),
-) -> Port(Memory(Books), Reopen, Option(Invoice), Standing, Invoice) {
-  port.memory(load:, save: fn(books, s) {
-    put_invoice(books, s.command.account, s.command.invoice, s.change)
-  })
+) -> Port(Memory(Books), Reopen, Option(Invoice), Standing, Reopened) {
+  port.memory(
+    load:,
+    save: fn(books, s: Step(Reopen, Option(Invoice), Reopened)) {
+      put_invoice(books, s.command.account, s.command.invoice, s.change.value)
+    },
+  )
 }
 
 /// The read behind the credit limit.

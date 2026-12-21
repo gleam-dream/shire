@@ -264,3 +264,105 @@ pub fn run(
   let assert None = book(s, "ghost")
   s
 }
+
+/// A reopened invoice is collected like any other. Run it after `run`, from
+/// the same base: every deadline here has passed by then, so none is waited
+/// for and each is ready as soon as it is armed.
+pub fn reopened(
+  start: runtime.Store(m),
+  app: Ledger(mode),
+  book: Reader(m),
+  base: Int,
+) -> runtime.Store(m) {
+  let s = runtime.checked(start)
+  let due = base + 100
+  let issue = fn(s, id) {
+    let command = wire.Issue("back", id, 100, due)
+    let assert Ok(#(s, runtime.Accepted(IssuedWithin(_)))) =
+      runtime.submit(s, "back-" <> id, app.invoice, command)
+    s
+  }
+  let cancel = fn(s, message, id) {
+    let assert Ok(#(s, runtime.Accepted(Released(100)))) =
+      runtime.submit(s, message, app.invoice, Cancel("back", id))
+    s
+  }
+  let reopen = fn(s, message, id) {
+    let assert Ok(#(s, runtime.Accepted(100))) =
+      runtime.submit(s, message, app.reopen, wire.Reopen("back", id))
+    s
+  }
+  let stands = fn(s, id) {
+    let value = invoice(book(s, "back"), id)
+    #(value.status, value.stage)
+  }
+  let assert Ok(#(s, runtime.Accepted(300))) =
+    runtime.submit(s, "back-open", app.credit, OpenAccount("back", 300))
+
+  // Cancelled and reopened: reminded at its due date, then overdue.
+  let s = issue(s, "a") |> cancel("back-a-cancel", "a")
+  let assert Ok([]) = runtime.ready(s, 100)
+  let s = reopen(s, "back-a-reopen", "a")
+  let #(s, outcome) = deliver_one(s, due)
+  let assert runtime.Accepted(Reminded) = outcome
+  let #(s, outcome) = deliver_one(s, due + ledger.grace)
+  let assert runtime.Accepted(Overdue) = outcome
+  let assert #(Open, Overdue) = stands(s, "a")
+  // Reopened once overdue, it has no step left.
+  let s = cancel(s, "back-a-cancel-2", "a") |> reopen("back-a-reopen-2", "a")
+  let assert Ok([]) = runtime.ready(s, 100)
+
+  // Cancelled again: the reopen's deadline outlives that and changes nothing.
+  let s =
+    issue(s, "b")
+    |> cancel("back-b-cancel", "b")
+    |> reopen("back-b-reopen", "b")
+    |> cancel("back-b-cancel-2", "b")
+  let #(s, outcome) = deliver_one(s, due)
+  let assert runtime.Refused(Settled) = outcome
+  let assert #(Cancelled, Current) = stands(s, "b")
+
+  // Cancelled once reminded, it goes on from there: straight to overdue.
+  let #(s, outcome) = issue(s, "c") |> deliver_one(due)
+  let assert runtime.Accepted(Reminded) = outcome
+  let s = cancel(s, "back-c-cancel", "c")
+  let #(s, outcome) = deliver_one(s, due + ledger.grace)
+  let assert runtime.Refused(Settled) = outcome
+  let s = reopen(s, "back-c-reopen", "c")
+  let #(s, outcome) = deliver_one(s, due + ledger.grace)
+  let assert runtime.Accepted(Overdue) = outcome
+  let assert #(Open, Overdue) = stands(s, "c")
+
+  // Reopened before the deadline of `collection` fires, it has two for one
+  // step: the first takes it.
+  let #(s, outcome) = issue(s, "d") |> deliver_one(due)
+  let assert runtime.Accepted(Reminded) = outcome
+  let s = cancel(s, "back-d-cancel", "d") |> reopen("back-d-reopen", "d")
+  let assert #(s, [runtime.Accepted(Overdue), runtime.Refused(OutOfStep)]) =
+    deliver_all(s)
+  let assert #(Open, Overdue) = stands(s, "d")
+  let assert Ok([]) = runtime.ready(s, 100)
+  list.each(reopens, fn(id) {
+    let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
+    Nil
+  })
+  s
+}
+
+/// The message IDs of `reopened`'s reopens.
+pub const reopens = [
+  "back-a-reopen", "back-a-reopen-2", "back-b-reopen", "back-c-reopen",
+  "back-d-reopen",
+]
+
+/// Deliver the only due item, a collection deadline set for `due`.
+fn deliver_one(
+  store: runtime.Store(m),
+  due: Int,
+) -> #(runtime.Store(m), runtime.Outcome(Stage, Refusal)) {
+  let assert Ok([ticket]) = runtime.ready(store, 100)
+  let assert True = runtime.due(ticket) == due
+  let assert Ok(#(store, runtime.Recorded("collection", outcome))) =
+    runtime.deliver(store, ticket)
+  #(store, collected(outcome))
+}

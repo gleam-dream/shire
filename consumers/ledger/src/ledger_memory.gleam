@@ -186,14 +186,10 @@ fn sound(frame: sim.Frame) -> Bool {
 pub fn main() -> Nil {
   let assert Ok(app) = ledger.new(memory.ports())
   let _ =
-    scenario.run(
-      runtime.memory(app.definition, dict.new()),
-      app,
-      book,
-      0,
-      scenario.memory(),
-    )
-  io.println("memory: scenario passed")
+    runtime.memory(app.definition, dict.new())
+    |> scenario.run(app, book, 0, scenario.memory())
+    |> scenario.reopened(app, book, 0)
+  io.println("memory: scenario passed, and reopened invoices were collected")
   fixed(app)
   io.println("memory: fixed schedule replayed with identical trace")
   reopening()

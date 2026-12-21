@@ -101,6 +101,12 @@ from another workflow of the same account is accepted and does nothing.
   the deadline, which causes finding 4.
 - A paid invoice's deadline still fires, and `collection` refuses it with
   `Settled`.
+- `reopen` arms the next collection step in a slot of its own, because it
+  cannot renew the slot of `invoice`. A later cancellation cannot disarm it,
+  and an invoice cancelled after its reminder keeps `collection`'s deadline
+  too. A deadline of a cancelled invoice is refused with `Settled`. If the
+  invoice is reopened first, two deadlines are due for one step: one takes it
+  and the other gets `OutOfStep`. The scenario shows each case on both stores.
 
 Proposal: name the owner of the slot, `workflow.disarm_at(address, command,
 slot)`, or refuse to disarm a slot that the instance never armed.
@@ -119,8 +125,10 @@ cancellations conflict with every issue on the account.
 
 ### 7. Repetitive: `react` does not see the command
 
-`Issued` and `Escalation` carry the account and invoice IDs only for `react`.
-`save` does not need them, because its `Step` has the command.
+`Issued`, `Escalation` and `Reopened` carry the account and invoice IDs only
+for `react`. `save` does not need them, because its `Step` has the command. When
+`reopen` began to arm a deadline, its change had to grow from an `Invoice` to
+the record `Reopened`, and with it the type of the port on both backends.
 
 Every `evolve` here only wraps the change in `Some`. The ports save from
 `change`, not from `after`: the state is an `Option`, and `after` would add a
@@ -210,4 +218,5 @@ in place. `s.change.value` did not compile until `save` was written as
 - Collection stops when an invoice is settled: by a refusal when the deadline
   fires (finding 3).
 - A collection step happens only after its due time (finding 9).
-- `reopen` does not arm the invoice's deadline again.
+- A deadline that outlives a cancellation is refused with `Settled`
+  (finding 3).

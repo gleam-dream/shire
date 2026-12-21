@@ -825,38 +825,34 @@ pub fn main() -> Nil {
   // business turns all run first; memory runs it from the same base.
   let assert Ok(now) = runtime.now(store)
   let base = now + 1000
+  let stored = fn(_, account) { read(account) }
   let pg =
-    scenario.run(
-      store,
-      app,
-      fn(_, account) { read(account) },
-      base,
-      scenario.database(),
-    )
+    scenario.run(store, app, stored, base, scenario.database())
+    |> scenario.reopened(app, stored, base)
   let assert Ok(reference) = ledger.new(memory.ports())
   let books = fn(store, account) {
     dict.get(runtime.data(store), account) |> option.from_result
   }
   let mem =
-    scenario.run(
-      runtime.memory(reference.definition, dict.new()),
-      reference,
-      books,
-      base,
-      scenario.memory(),
-    )
+    runtime.memory(reference.definition, dict.new())
+    |> scenario.run(reference, books, base, scenario.memory())
+    |> scenario.reopened(reference, books, base)
   // Only the turn time differs: PostgreSQL stamps its own.
   let untimed = fn(audit) {
     let assert Ok(Some(audit)) = audit
     runtime.Audit(..audit, time: 0)
   }
-  list.each(["inv-1", "inv-3", "lower", "p-2", "cancel-3", "early"], fn(id) {
+  let ids = ["inv-1", "inv-3", "lower", "p-2", "cancel-3", "early"]
+  list.each(list.append(ids, scenario.reopens), fn(id) {
     let assert True =
       untimed(runtime.audit(pg, id)) == untimed(runtime.audit(mem, id))
       as id
   })
   let assert True = read("acme") == books(mem, "acme")
-  io.println("postgres: scenario passed; audits and the book matched memory")
+  let assert True = read("back") == books(mem, "back")
+  io.println(
+    "postgres: scenario passed, and reopened invoices were collected; audits and books matched memory",
+  )
   // A second handle from a fresh definition opens the same schema.
   let assert Ok(again) = ledger.new(postgres.ports())
   let assert Ok(reopened) = runtime.open(again.definition, pool)

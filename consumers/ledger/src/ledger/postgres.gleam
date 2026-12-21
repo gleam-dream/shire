@@ -7,8 +7,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import ledger.{
-  type Escalation, type InvoiceChange, type Paying, type Ports, type Settlement,
-  Paying, Ports,
+  type Escalation, type InvoiceChange, type Paying, type Ports, type Reopened,
+  type Settlement, Paying, Ports,
 }
 import ledger/policy.{
   type Account, type Book, type Invoice, type Standing, Account, Book, Invoice,
@@ -92,9 +92,9 @@ pub fn ports() -> Ports(Postgres) {
 pub fn reopen(
   load: fn(pog.Connection, Reopen) ->
     Result(#(Option(Invoice), Standing), Failure),
-) -> Port(Postgres, Reopen, Option(Invoice), Standing, Invoice) {
-  port.postgres(load:, save: fn(db, s) {
-    put_invoice(db, s.command.account, s.command.invoice, s.change)
+) -> Port(Postgres, Reopen, Option(Invoice), Standing, Reopened) {
+  port.postgres(load:, save: fn(db, s: Step(Reopen, Option(Invoice), Reopened)) {
+    put_invoice(db, s.command.account, s.command.invoice, s.change.value)
   })
 }
 
