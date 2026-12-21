@@ -280,7 +280,10 @@ pub fn ambiguity_and_codec_test() -> Nil {
     storage.table(context.new("safe"), "value", codec.text, codec.integer)
   let assert Error(error.Mismatch("value")) =
     runtime.inspect(start, data.get(elsewhere, "x"))
-  let lossy = codec.Codec("lossy", fn(_: Int) { "1" }, fn(_) { Ok(1) })
+  let lossy =
+    codec.custom(format: "lossy", encode: fn(_: Int) { "1" }, decode: fn(_) {
+      Ok(1)
+    })
   let #(ctx, bad) =
     workflow.apart(
       context.new("safe"),

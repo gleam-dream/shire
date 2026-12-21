@@ -103,3 +103,7 @@ import folio/storage
 pub fn bad(t:storage.Table(storage.Whole(storage.Keyed),String,Int)){
   data.cells(t)
 }' 'Type mismatch'
+reject 'a codec constructed directly' 'import folio/codec
+pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module value'
+reject 'an unchecked encoder read from a codec' 'import folio/codec
+pub fn bad(c:codec.Codec(Int)){c.encode(1)}' 'Unknown record field'

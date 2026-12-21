@@ -3,9 +3,9 @@
 //// authority for one attempt. The public `storage` and `data` modules
 //// expose these types by alias.
 
-import folio/codec.{type Codec}
-import folio/columns
 import folio/error.{type Fault}
+import folio/internal/coding.{type Codec}
+import folio/internal/fields
 import folio/internal/protocol as p
 import gleam/erlang/reference.{type Reference}
 import gleam/int
@@ -63,7 +63,8 @@ fn relation(
   parent: Option(#(String, Reference)),
   group: String,
 ) -> Table(kind, k, v) {
-  let shape = codec.pack(group, codec.pack(key.format, value.format))
+  let shape =
+    coding.pack(group, coding.pack(coding.format(key), coding.format(value)))
   Table(
     Definition(p.Relation(space.id, reference.new(), name, shape, parent, None)),
     Ok(""),
@@ -76,20 +77,20 @@ fn record_table(
   space: Space,
   name: String,
   layout: p.Layout,
-  fields: columns.Fields(v),
+  fields: fields.Fields(v),
   parent: Option(#(String, Reference)),
 ) -> Table(kind, String, v) {
-  let value = columns.codec(fields, layout)
+  let value = fields.codec(fields, layout)
   let rel =
     p.Relation(
       space.id,
       reference.new(),
       name,
-      value.format,
+      coding.format(value),
       parent,
       Some(layout),
     )
-  Table(Definition(rel), Ok(""), codec.text, value)
+  Table(Definition(rel), Ok(""), coding.text, value)
 }
 
 /// A table with a named text primary key and typed, named columns.
@@ -97,12 +98,12 @@ pub fn records(
   space: Space,
   name: String,
   key: String,
-  fields: columns.Fields(v),
+  fields: fields.Fields(v),
 ) -> Table(Whole(Record), String, v) {
   record_table(
     space,
     name,
-    p.Layout(None, key, columns.describe(fields)),
+    p.Layout(None, key, fields.describe(fields)),
     fields,
     None,
   )
@@ -116,13 +117,13 @@ pub fn children(
   group: String,
   parent: Table(Whole(Record), String, t),
   key: String,
-  fields: columns.Fields(v),
+  fields: fields.Fields(v),
 ) -> Groups(String, String, v) {
   let rel = parent.definition.relation
-  let layout = p.Layout(Some(group), key, columns.describe(fields))
+  let layout = p.Layout(Some(group), key, fields.describe(fields))
   Groups(
     record_table(space, name, layout, fields, Some(#(rel.name, rel.token))),
-    codec.text,
+    coding.text,
   )
 }
 
@@ -145,7 +146,7 @@ pub fn groups(
   value: Codec(v),
 ) -> Groups(g, k, v) {
   Groups(
-    relation(space, name, key, value, None, "group:" <> group.format),
+    relation(space, name, key, value, None, "group:" <> coding.format(group)),
     group,
   )
 }
@@ -154,7 +155,7 @@ pub fn within(groups: Groups(g, k, v), group: g) -> Table(Slice, k, v) {
   let base = groups.base
   Table(
     base.definition,
-    codec.verified(groups.group, group),
+    coding.verified(groups.group, group),
     base.key,
     base.value,
   )
@@ -193,11 +194,11 @@ pub type Component {
 }
 
 pub fn by_key(table: Table(Whole(shape), k, v)) -> Guard(k) {
-  Guard(table.definition.relation, ByKey, table.key.format)
+  Guard(table.definition.relation, ByKey, coding.format(table.key))
 }
 
 pub fn by_group(groups: Groups(g, k, v)) -> Guard(g) {
-  Guard(groups.base.definition.relation, ByGroup, groups.group.format)
+  Guard(groups.base.definition.relation, ByGroup, coding.format(groups.group))
 }
 
 /// The guarded relation, which component of a row is the root, and that
@@ -264,7 +265,7 @@ pub fn put(cell: Cell(v), value: v) -> Write {
     cell.stamp,
     cell.row,
     encode(cell.codec, cell.foreign_key, value),
-    option.map(cell.value, cell.codec.encode),
+    option.map(cell.value, coding.encode(cell.codec, _)),
   )
 }
 
@@ -275,7 +276,7 @@ fn encode(
 ) -> Result(Option(String), Nil) {
   // A child stores its parent key as an indexed value. Apply the same
   // encoded key limit before either backend attempts to write the row.
-  use text <- result.try(codec.verified(c, value))
+  use text <- result.try(coding.verified(c, value))
   case foreign_key && !p.bounded(text) {
     True -> Error(Nil)
     False -> Ok(Some(text))
@@ -308,9 +309,9 @@ pub fn entries(cells: Cells(k, v)) -> List(#(k, v)) {
 }
 
 fn write_at(cells: Cells(k, v), key: k, value: Option(v)) -> Write {
-  let #(item, key_ok) = case codec.verified(cells.key, key) {
+  let #(item, key_ok) = case coding.verified(cells.key, key) {
     Ok(text) -> #(text, p.bounded(text))
-    Error(Nil) -> #(cells.key.encode(key), False)
+    Error(Nil) -> #(coding.encode(cells.key, key), False)
   }
   let before = case value {
     None -> None
@@ -434,9 +435,9 @@ fn fetch(
 }
 
 fn canonical(c: Codec(a), text: String, table: String) -> Result(a, Fault) {
-  case c.decode(text) {
+  case coding.decode(c, text) {
     Ok(value) ->
-      case c.encode(value) == text {
+      case coding.encode(c, value) == text {
         True -> Ok(value)
         False -> Error(error.Corrupt(table))
       }
@@ -452,7 +453,7 @@ fn point(t: Table(kind, k, v), key: k, protect: Bool) -> Read(Cell(v)) {
     t,
     fn(table, group) {
       use item <- result.try(result.replace_error(
-        codec.verified(t.key, key),
+        coding.verified(t.key, key),
         error.Invalid(table),
       ))
       case p.bounded(item) {

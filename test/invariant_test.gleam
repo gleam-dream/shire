@@ -239,7 +239,9 @@ pub fn build_rejections_test() -> Nil {
     |> context.build
   // Same Gleam type, another durable format than the root's.
   let shouty =
-    codec.Codec("shouty", string.uppercase, fn(s) { Ok(string.lowercase(s)) })
+    codec.custom(format: "shouty", encode: string.uppercase, decode: fn(s) {
+      Ok(string.lowercase(s))
+    })
   let #(ctx, loud) = storage.table(ctx, "loud", shouty, codec.text)
   let assert Error(context.GuardFormat("loud_rule", "loud")) =
     ctx
@@ -264,7 +266,7 @@ pub fn build_rejections_test() -> Nil {
 pub fn undecodable_root_is_a_fault_test() -> Nil {
   // A root codec that shares the guard's format but rejects what it wrote.
   let strict =
-    codec.Codec("text", fn(s) { s }, fn(s) {
+    codec.custom(format: "text", encode: fn(s) { s }, decode: fn(s) {
       case s {
         "bad" -> Error(Nil)
         _ -> Ok(s)

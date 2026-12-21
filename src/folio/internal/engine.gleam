@@ -4,8 +4,9 @@
 //// define the types callers construct and match, and translate to and from
 //// the engine's own.
 
-import folio/codec.{type Codec}
+import folio/codec
 import folio/error.{type Fault}
+import folio/internal/coding.{type Codec}
 import folio/internal/ledger
 import folio/internal/memory as mem
 import folio/internal/postgres as pg
@@ -115,9 +116,12 @@ fn endpoint(
   external: Bool,
 ) -> #(Builder(root), Endpoint(c, a, r)) {
   let signature =
-    codec.pack(
+    coding.pack(
       shape,
-      codec.pack(command.format, codec.pack(answer.format, reason.format)),
+      coding.pack(
+        coding.format(command),
+        coding.pack(coding.format(answer), coding.format(reason)),
+      ),
     )
   let id = Identity(builder.space, name, reference.new(), signature, external)
   #(
@@ -138,8 +142,8 @@ pub fn at(
   endpoint(
     builder,
     name,
-    "at." <> root.format,
-    fn(c) { codec.verified(root, key(c)) },
+    "at." <> coding.format(root),
+    fn(c) { coding.verified(root, key(c)) },
     command,
     answer,
     reason,
@@ -160,8 +164,8 @@ pub fn under(
   endpoint(
     builder,
     name,
-    "under." <> compound.format,
-    fn(c) { codec.verified(compound, key(c)) },
+    "under." <> coding.format(compound),
+    fn(c) { coding.verified(compound, key(c)) },
     command,
     answer,
     reason,
@@ -181,8 +185,8 @@ pub fn apart(
   endpoint(
     builder,
     name,
-    "apart." <> identity.format,
-    fn(c) { codec.verified(identity, key(c)) },
+    "apart." <> coding.format(identity),
+    fn(c) { coding.verified(identity, key(c)) },
     command,
     answer,
     reason,
@@ -200,7 +204,7 @@ pub opaque type Effect {
 }
 
 fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Nil) {
-  use encoded <- result.try(codec.verified(to.command, command))
+  use encoded <- result.try(coding.verified(to.command, command))
   use _ <- result.map(result.replace_error(owner(to, encoded), Nil))
   encoded
 }
@@ -235,18 +239,21 @@ pub opaque type Member {
 }
 
 fn checked(c: Codec(t), value: t) -> Result(String, Fault) {
-  result.replace_error(codec.verified(c, value), error.Invalid(c.format))
+  result.replace_error(
+    coding.verified(c, value),
+    error.Invalid(coding.format(c)),
+  )
 }
 
 /// Decode stored text, requiring the codec to write it back byte for byte.
 pub fn decode(c: Codec(t), body: String) -> Result(t, Fault) {
   use value <- result.try(result.replace_error(
-    c.decode(body),
-    error.Corrupt(c.format),
+    coding.decode(c, body),
+    error.Corrupt(coding.format(c)),
   ))
-  case c.encode(value) == body {
+  case coding.encode(c, value) == body {
     True -> Ok(value)
-    False -> Error(error.Corrupt(c.format))
+    False -> Error(error.Corrupt(coding.format(c)))
   }
 }
 
@@ -288,9 +295,9 @@ fn compile_effects(
             _, _ -> Ok([s, ..slots])
           }
       })
-      let key = option.map(slot, fn(s) { codec.pack(input.owner, s) })
+      let key = option.map(slot, fn(s) { coding.pack(input.owner, s) })
       use action <- result.map(case e {
-        Disarm(s) -> Ok(p.Cancel(codec.pack(input.owner, s)))
+        Disarm(s) -> Ok(p.Cancel(coding.pack(input.owner, s)))
         Post(target, body, timer) -> {
           use body <- result.try(result.replace_error(
             body,
@@ -395,10 +402,15 @@ pub fn invariant(
 ) -> Builder(Root(k)) {
   let root = builder.root.codec
   let rule =
-    Invariant(name, root.format, list.map(guards, rows.guarded), fn(encoded) {
-      use key <- result.map(result.replace_error(decode(root, encoded), Nil))
-      rows.map(over(key), holds)
-    })
+    Invariant(
+      name,
+      coding.format(root),
+      list.map(guards, rows.guarded),
+      fn(encoded) {
+        use key <- result.map(result.replace_error(decode(root, encoded), Nil))
+        rows.map(over(key), holds)
+      },
+    )
   Builder(..builder, invariants: [rule, ..builder.invariants])
 }
 
@@ -1006,8 +1018,8 @@ pub fn outlet(
       "outlet",
       fn(_) { Ok("") },
       command,
-      codec.unit,
-      codec.unit,
+      coding.unit,
+      coding.unit,
       True,
     )
   let outlet = Outlet(ep)

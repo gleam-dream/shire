@@ -243,14 +243,14 @@ type Status {
 
 pub fn enum_codec_test() -> Nil {
   let status = codec.enum([#("open", Open), #("paid", Paid)])
-  let assert Ok("paid") = codec.verified(status, Paid)
-  let assert Ok(Open) = status.decode("open")
-  let assert Error(Nil) = status.decode("void")
+  let assert Ok("paid") = codec.encode(status, Paid)
+  let assert Ok(Open) = codec.decode(status, "open")
+  let assert Error(Nil) = codec.decode(status, "void")
   // A variant left out of the list cannot be written.
-  let assert Error(Nil) = codec.verified(status, Void)
+  let assert Error(Nil) = codec.encode(status, Void)
   // Tags are part of the durable format.
   let renamed = codec.enum([#("open", Open), #("settled", Paid)])
-  let assert True = status.format != renamed.format
+  let assert True = codec.format(status) != codec.format(renamed)
   Nil
 }
 

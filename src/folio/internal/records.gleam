@@ -1,8 +1,8 @@
 //// PostgreSQL interpreter for named columns. Identifiers are validated at
 //// build and quoted. Domain values always travel as bound parameters.
 
-import folio/columns
 import folio/error.{type Fault}
+import folio/internal/fields
 import folio/internal/protocol as p
 import folio/internal/sql.{type Tx, quoted}
 import gleam/int
@@ -87,10 +87,10 @@ pub fn lookup(tx: Tx, layout: p.Layout, q: p.Query) -> Result(p.Rows, Fault) {
     _ ->
       list.try_map(rows, fn(row) {
         use parts <- result.map(result.replace_error(
-          columns.unpack(row.1),
+          fields.unpack(row.1),
           error.Corrupt(table),
         ))
-        #(row.0, columns.pack(parts))
+        #(row.0, fields.pack(parts))
       })
   }
 }
@@ -100,7 +100,7 @@ fn fields(
   value: String,
 ) -> Result(List(#(p.Column, String)), Fault) {
   use parts <- result.try(result.replace_error(
-    columns.unpack(value),
+    fields.unpack(value),
     error.Invalid(layout.key),
   ))
   case list.length(parts) == list.length(layout.columns) {

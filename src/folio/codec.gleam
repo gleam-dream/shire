@@ -1,102 +1,88 @@
-//// A format name is a durable part of a table or endpoint contract.
+//// How a value is written as text. A format name is a durable part of a
+//// table or endpoint contract.
+////
+//// A `Codec` is built from the combinators here. `custom` is the explicit
+//// escape hatch for an encoding they cannot express; its format is the
+//// caller's promise, and every value is still checked to round-trip before
+//// it is written.
 
-import gleam/bit_array
-import gleam/int
+import folio/internal/coding
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-pub type Codec(a) {
-  Codec(
-    format: String,
-    encode: fn(a) -> String,
-    decode: fn(String) -> Result(a, Nil),
-  )
+pub type Codec(a) =
+  coding.Codec(a)
+
+pub const text = coding.text
+
+pub const integer = coding.integer
+
+pub const unit = coding.unit
+
+pub const boolean = coding.boolean
+
+/// A codec the combinators cannot express. `format` names the encoding
+/// durably: change it whenever `encode` or `decode` changes what is
+/// written. A value is written only if `decode` turns its encoding back
+/// into the same value, so a lossy codec refuses the write instead of
+/// corrupting it.
+pub fn custom(
+  format format: String,
+  encode encode: fn(a) -> String,
+  decode decode: fn(String) -> Result(a, Nil),
+) -> Codec(a) {
+  coding.new(format, encode, decode)
 }
 
-pub const text = Codec("text", encode_text, Ok)
-
-pub const integer = Codec("integer", int.to_string, int.parse)
-
-pub const unit = Codec("unit", encode_unit, decode_unit)
-
-fn encode_text(s: String) -> String {
-  s
+/// A codec for `b` written as `a` is: `into` turns a value into the base
+/// codec's value and `from` turns it back, failing for a base value that
+/// is not a `b`. The encoding is the base's, under its own durable
+/// `format` name.
+pub fn map(
+  codec: Codec(a),
+  format format: String,
+  into into: fn(b) -> a,
+  from from: fn(a) -> Result(b, Nil),
+) -> Codec(b) {
+  coding.new(format, fn(b) { coding.encode(codec, into(b)) }, fn(s) {
+    result.try(coding.decode(codec, s), from)
+  })
 }
 
-fn encode_unit(_: Nil) -> String {
-  ""
+/// The codec's durable format name.
+pub fn format(codec: Codec(a)) -> String {
+  coding.format(codec)
 }
 
-fn decode_unit(s: String) -> Result(Nil, Nil) {
-  case s {
-    "" -> Ok(Nil)
-    _ -> Error(Nil)
-  }
+/// A value's encoding, if it decodes back to the same value: the text the
+/// engine would write.
+pub fn encode(codec: Codec(a), value: a) -> Result(String, Nil) {
+  coding.verified(codec, value)
+}
+
+/// The value of a canonical encoding: one that decodes and that the value
+/// encodes back to, as the engine reads a recorded answer or row.
+pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
+  coding.canonical(codec, text)
 }
 
 /// A reversible product. Neither component can inject the separator.
 pub fn pair(a: Codec(a), b: Codec(b)) -> Codec(#(a, b)) {
-  Codec(
-    "pair." <> pack(a.format, b.format),
-    fn(value: #(a, b)) { pack(a.encode(value.0), b.encode(value.1)) },
+  coding.new(
+    "pair." <> coding.pack(coding.format(a), coding.format(b)),
+    fn(value: #(a, b)) {
+      coding.pack(coding.encode(a, value.0), coding.encode(b, value.1))
+    },
     fn(s) {
-      use #(x, y) <- result.try(unpack(s))
-      use x <- result.try(a.decode(x))
-      use y <- result.map(b.decode(y))
+      use #(x, y) <- result.try(coding.unpack(s))
+      use x <- result.try(coding.decode(a, x))
+      use y <- result.map(coding.decode(b, y))
       #(x, y)
     },
   )
-}
-
-@internal
-pub fn pack(a: String, b: String) -> String {
-  part(a) <> "." <> part(b)
-}
-
-fn part(s: String) -> String {
-  bit_array.base64_url_encode(bit_array.from_string(s), False)
-}
-
-fn parse(s: String) -> Result(String, Nil) {
-  use bytes <- result.try(bit_array.base64_url_decode(s))
-  bit_array.to_string(bytes)
-}
-
-@internal
-pub fn unpack(s: String) -> Result(#(String, String), Nil) {
-  use #(a, b) <- result.try(string.split_once(s, "."))
-  use a <- result.try(parse(a))
-  use b <- result.map(parse(b))
-  #(a, b)
-}
-
-@internal
-pub fn verified(c: Codec(a), value: a) -> Result(String, Nil) {
-  let encoded = c.encode(value)
-  case !string.contains(encoded, "\u{0000}") && c.decode(encoded) == Ok(value) {
-    True -> Ok(encoded)
-    False -> Error(Nil)
-  }
-}
-
-pub const boolean = Codec("boolean", encode_bool, decode_bool)
-
-fn encode_bool(value: Bool) -> String {
-  case value {
-    True -> "true"
-    False -> "false"
-  }
-}
-
-fn decode_bool(s: String) -> Result(Bool, Nil) {
-  case s {
-    "true" -> Ok(True)
-    "false" -> Ok(False)
-    _ -> Error(Nil)
-  }
 }
 
 /// A closed set of payload-free variants, each written once with its
@@ -105,15 +91,10 @@ fn decode_bool(s: String) -> Result(Bool, Nil) {
 /// is refused before it is written rather than stored ambiguously.
 pub fn enum(cases: List(#(String, a))) -> Codec(a) {
   let tags = list.map(cases, fn(c) { c.0 })
-  Codec(
+  coding.new(
     "enum." <> json.to_string(json.array(tags, json.string)),
-    fn(value) {
-      case list.find(cases, fn(c) { c.1 == value }) {
-        Ok(#(tag, _)) -> tag
-        Error(Nil) -> "\u{0000}"
-      }
-    },
-    fn(tag) { list.key_find(cases, tag) },
+    coding.tag_of(cases, _),
+    coding.of_tag(cases, _),
   )
 }
 
@@ -123,18 +104,20 @@ pub fn enum(cases: List(#(String, a))) -> Codec(a) {
 /// is `.` and `["a", "b"]` with `text` is `YQ.Yg.`. An element its codec
 /// cannot round-trip makes the whole list fail to round-trip.
 pub fn list(item: Codec(a)) -> Codec(List(a)) {
-  Codec(
-    "list." <> item.format,
+  coding.new(
+    "list." <> coding.format(item),
     fn(values) {
-      string.concat(list.map(values, fn(v) { part(item.encode(v)) <> "." }))
+      string.concat(
+        list.map(values, fn(v) { coding.part(coding.encode(item, v)) <> "." }),
+      )
     },
     fn(s) {
       let parts = string.split(s, ".")
       case list.reverse(parts) {
         ["", ..elements] ->
           list.try_map(list.reverse(elements), fn(element) {
-            use text <- result.try(parse(element))
-            item.decode(text)
+            use text <- result.try(coding.parse(element))
+            coding.decode(item, text)
           })
         _ -> Error(Nil)
       }
@@ -146,18 +129,18 @@ pub fn list(item: Codec(a)) -> Codec(List(a)) {
 /// written `none` and `Some(x)` is written `some.` followed by the item's
 /// own encoding of `x`.
 pub fn option(item: Codec(a)) -> Codec(Option(a)) {
-  Codec(
-    "option." <> item.format,
+  coding.new(
+    "option." <> coding.format(item),
     fn(value) {
       case value {
         None -> "none"
-        Some(x) -> "some." <> item.encode(x)
+        Some(x) -> "some." <> coding.encode(item, x)
       }
     },
     fn(s) {
       case s {
         "none" -> Ok(None)
-        "some." <> body -> result.map(item.decode(body), Some)
+        "some." <> body -> result.map(coding.decode(item, body), Some)
         _ -> Error(Nil)
       }
     },
@@ -191,7 +174,7 @@ pub opaque type Tagged(a) {
 }
 
 pub fn tag(variant: Variant(a, p), payload: p) -> Tagged(a) {
-  Tagged(variant.tag, variant.payload.encode(payload))
+  Tagged(variant.tag, coding.encode(variant.payload, payload))
 }
 
 /// A case as the decoder sees it, whatever its payload type.
@@ -200,8 +183,8 @@ pub opaque type Case(a) {
 }
 
 pub fn case_of(variant: Variant(a, p)) -> Case(a) {
-  Case(variant.tag, variant.payload.format, fn(body) {
-    result.map(variant.payload.decode(body), variant.build)
+  Case(variant.tag, coding.format(variant.payload), fn(body) {
+    result.map(coding.decode(variant.payload, body), variant.build)
   })
 }
 
@@ -224,7 +207,7 @@ pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
     json.array(cases, fn(c) {
       json.preprocessed_array([json.string(c.tag), json.string(c.format)])
     })
-  Codec(
+  coding.new(
     "variants." <> json.to_string(described),
     fn(value) {
       let Tagged(tag, body) = encode(value)
@@ -258,12 +241,12 @@ pub type Revision(a, b) {
 /// Establish a stable family before writing the first version. Roll out
 /// upgrade readers to all nodes before enabling Current producers.
 pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
-  Codec(
-    "revision." <> pack(family, old.format),
-    fn(a) { "1." <> old.encode(a) },
+  coding.new(
+    "revision." <> coding.pack(family, coding.format(old)),
+    fn(a) { "1." <> coding.encode(old, a) },
     fn(s) {
       case s {
-        "1." <> body -> old.decode(body)
+        "1." <> body -> coding.decode(old, body)
         _ -> Error(Nil)
       }
     },
@@ -278,24 +261,25 @@ pub fn upgrade(
   next: Codec(b),
 ) -> Codec(Revision(a, b)) {
   let first = initial(family, old)
-  Codec(
-    first.format,
+  coding.new(
+    coding.format(first),
     fn(v) {
       case v {
-        Previous(a) -> first.encode(a)
-        Current(b) -> "2." <> pack(next.format, next.encode(b))
+        Previous(a) -> coding.encode(first, a)
+        Current(b) ->
+          "2." <> coding.pack(coding.format(next), coding.encode(next, b))
       }
     },
     fn(s) {
       case s {
         "2." <> packed -> {
-          use #(format, body) <- result.try(unpack(packed))
-          case format == next.format {
-            True -> result.map(next.decode(body), Current)
+          use #(format, body) <- result.try(coding.unpack(packed))
+          case format == coding.format(next) {
+            True -> result.map(coding.decode(next, body), Current)
             False -> Error(Nil)
           }
         }
-        _ -> result.map(first.decode(s), Previous)
+        _ -> result.map(coding.decode(first, s), Previous)
       }
     },
   )

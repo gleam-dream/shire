@@ -3,8 +3,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 
 fn round_trips(c: Codec(a), value: a) -> Nil {
-  let assert Ok(text) = codec.verified(c, value)
-  let assert Ok(back) = c.decode(text)
+  let assert Ok(text) = codec.encode(c, value)
+  let assert Ok(back) = codec.decode(c, text)
   let assert True = back == value
   Nil
 }
@@ -15,14 +15,14 @@ pub fn list_round_trip_test() -> Nil {
     [[], [""], ["", ""], ["a"], ["a", "b.c", "", "é\u{0000}"], ["."]],
     round_trips(texts, _),
   )
-  let assert "list.text" = texts.format
-  let assert "" = texts.encode([])
-  let assert "." = texts.encode([""])
-  let assert "YQ.Yg." = texts.encode(["a", "b"])
+  let assert "list.text" = codec.format(texts)
+  let assert Ok("") = codec.encode(texts, [])
+  let assert Ok(".") = codec.encode(texts, [""])
+  let assert Ok("YQ.Yg.") = codec.encode(texts, ["a", "b"])
   // Not canonical, or not framed: refused on decode.
-  let assert Error(Nil) = texts.decode("YQ")
-  let assert Error(Nil) = texts.decode("YQ.Yg")
-  let assert Error(Nil) = texts.decode("!.")
+  let assert Error(Nil) = codec.decode(texts, "YQ")
+  let assert Error(Nil) = codec.decode(texts, "YQ.Yg")
+  let assert Error(Nil) = codec.decode(texts, "!.")
   Nil
 }
 
@@ -31,11 +31,11 @@ pub fn option_round_trip_test() -> Nil {
   round_trips(maybe, None)
   round_trips(maybe, Some(0))
   round_trips(maybe, Some(-7))
-  let assert "option.integer" = maybe.format
-  let assert "none" = maybe.encode(None)
-  let assert "some.12" = maybe.encode(Some(12))
-  let assert Error(Nil) = maybe.decode("some.x")
-  let assert Error(Nil) = maybe.decode("")
+  let assert "option.integer" = codec.format(maybe)
+  let assert Ok("none") = codec.encode(maybe, None)
+  let assert Ok("some.12") = codec.encode(maybe, Some(12))
+  let assert Error(Nil) = codec.decode(maybe, "some.x")
+  let assert Error(Nil) = codec.decode(maybe, "")
   // Option of option keeps both levels apart.
   let nested = codec.option(codec.option(codec.text))
   list.each([None, Some(None), Some(Some("")), Some(Some("none"))], fn(v) {
@@ -123,22 +123,22 @@ pub fn variants_round_trip_test() -> Nil {
     ],
     round_trips(c, _),
   )
-  let assert "dot" = c.encode(Dot)
-  let assert "circle.3" = c.encode(Circle(3))
+  let assert Ok("dot") = codec.encode(c, Dot)
+  let assert Ok("circle.3") = codec.encode(c, Circle(3))
   // A payload-free variant has one spelling only.
-  let assert Ok(Dot) = c.decode("dot")
-  let assert Error(Nil) = c.decode("dot.")
-  let assert Error(Nil) = c.decode("square.1")
-  let assert Error(Nil) = c.decode("circle.x")
+  let assert Ok(Dot) = codec.decode(c, "dot")
+  let assert Error(Nil) = codec.decode(c, "dot.")
+  let assert Error(Nil) = codec.decode(c, "square.1")
+  let assert Error(Nil) = codec.decode(c, "circle.x")
   Nil
 }
 
 pub fn variants_refuse_unlisted_value_test() -> Nil {
   let c = shape()
-  let assert Error(Nil) = codec.verified(c, Ghost)
+  let assert Error(Nil) = codec.encode(c, Ghost)
   // Also when the unlisted value is nested in a list or an option.
-  let assert Error(Nil) = codec.verified(codec.list(c), [Dot, Ghost])
-  let assert Error(Nil) = codec.verified(codec.option(c), Some(Ghost))
+  let assert Error(Nil) = codec.encode(codec.list(c), [Dot, Ghost])
+  let assert Error(Nil) = codec.encode(codec.option(c), Some(Ghost))
   Nil
 }
 
@@ -159,17 +159,17 @@ pub fn variants_refuse_duplicate_and_dotted_tags_test() -> Nil {
     )
   round_trips(c, Circle(1))
   // The second case can never be told apart from the first.
-  let assert Error(Nil) = codec.verified(c, Label("x", #(0, 0)))
+  let assert Error(Nil) = codec.encode(c, Label("x", #(0, 0)))
   // A tag that contains the separator cannot be read back.
-  let assert Error(Nil) = codec.verified(c, Dot)
+  let assert Error(Nil) = codec.encode(c, Dot)
   Nil
 }
 
 pub fn unlisted_enum_inside_collections_test() -> Nil {
   let c = codec.enum([#("a", 1), #("b", 2)])
   round_trips(codec.list(c), [1, 2, 1])
-  let assert Error(Nil) = codec.verified(codec.list(c), [1, 3])
-  let assert Error(Nil) = codec.verified(codec.option(c), Some(3))
+  let assert Error(Nil) = codec.encode(codec.list(c), [1, 3])
+  let assert Error(Nil) = codec.encode(codec.option(c), Some(3))
   Nil
 }
 
@@ -177,10 +177,11 @@ pub fn unlisted_enum_inside_collections_test() -> Nil {
 /// table shapes and address contracts, and must not change by accident.
 pub fn format_stability_test() -> Nil {
   let assert "list.pair.aW50ZWdlcg.dGV4dA" =
-    codec.list(codec.pair(codec.integer, codec.text)).format
-  let assert "option.list.text" = codec.option(codec.list(codec.text)).format
+    codec.format(codec.list(codec.pair(codec.integer, codec.text)))
+  let assert "option.list.text" =
+    codec.format(codec.option(codec.list(codec.text)))
   let assert "list.option.boolean" =
-    codec.list(codec.option(codec.boolean)).format
+    codec.format(codec.list(codec.option(codec.boolean)))
   let c =
     codec.variants(
       [
@@ -197,13 +198,59 @@ pub fn format_stability_test() -> Nil {
       fn(_) { codec.tag(codec.constant("dot", Dot), Nil) },
     )
   let assert "variants.[[\"dot\",\"unit\"],[\"circle\",\"integer\"],[\"group\",\"pair.bGlzdC50ZXh0.b3B0aW9uLnRleHQ\"]]" =
-    c.format
+    codec.format(c)
   // Renaming a tag, changing a payload or reordering cases changes it.
   let renamed =
     codec.variants([codec.case_of(codec.constant("point", Dot))], fn(_) {
       codec.tag(codec.constant("point", Dot), Nil)
     })
-  let assert True = renamed.format != c.format
-  let assert "variants.[[\"point\",\"unit\"]]" = renamed.format
+  let assert True = codec.format(renamed) != codec.format(c)
+  let assert "variants.[[\"point\",\"unit\"]]" = codec.format(renamed)
+  Nil
+}
+
+type Money {
+  Money(cents: Int)
+}
+
+pub fn map_keeps_the_base_encoding_under_its_own_format_test() -> Nil {
+  let money =
+    codec.map(
+      codec.integer,
+      format: "money.cents",
+      into: fn(m: Money) { m.cents },
+      from: fn(n) {
+        case n >= 0 {
+          True -> Ok(Money(n))
+          False -> Error(Nil)
+        }
+      },
+    )
+  let assert "money.cents" = codec.format(money)
+  let assert Ok("125") = codec.encode(money, Money(125))
+  let assert Ok(Money(7)) = codec.decode(money, "7")
+  // A base value `from` refuses is neither read nor written.
+  let assert Error(Nil) = codec.decode(money, "-1")
+  let assert Error(Nil) = codec.encode(money, Money(-1))
+  // A non-canonical spelling of the base is refused.
+  let assert Error(Nil) = codec.decode(money, "+7")
+  Nil
+}
+
+pub fn custom_writes_only_what_round_trips_test() -> Nil {
+  let shout =
+    codec.custom(
+      format: "shout",
+      encode: fn(s: String) { s <> "!" },
+      decode: fn(s) {
+        case s {
+          "" -> Error(Nil)
+          _ -> Ok(s)
+        }
+      },
+    )
+  let assert "shout" = codec.format(shout)
+  // "a!" decodes to "a!", not "a": the codec is lossy, so nothing is written.
+  let assert Error(Nil) = codec.encode(shout, "a")
   Nil
 }
