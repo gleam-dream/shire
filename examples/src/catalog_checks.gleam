@@ -1,204 +1,179 @@
-//// Startup verification refuses catalog drift before serving, while
-//// ordinary operator additions such as extra indexes stay accepted.
-//// Every fixture runs in its own fresh schema.
+//// `open` refuses a database whose Folio tables were changed by hand, while
+//// extra indexes, other tables and any change to the application's own stay
+//// accepted. Every case is a schema of its own, installed from Folio's file.
 
 import check
 import folio/codec
 import folio/context
-import folio/data
 import folio/error
+import folio/port.{type Postgres}
 import folio/runtime
-import folio/storage
 import folio/workflow
+import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/string
-import installed
-import mapped_reminders as reminders
 import pog
+import releases
 import timing
 
-fn sql(pool: pog.Connection, schema: String, statement: String) -> Nil {
-  let statement = string.replace(statement, "$s", schema)
-  let assert Ok(_) = pog.execute(pog.query(statement), pool)
-  Nil
-}
-
-// Installs the reminders context, applies drift and expects both startup
-// verification and a repeated migration to refuse it.
-fn refused(admin, label: String, statements: List(String)) -> Nil {
-  let pool = pog.named_connection(admin)
-  let schema = "catalog_" <> label
-  let #(definition, _, _) = reminders.app(schema)
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  let assert Ok(_) = runtime.open(definition, admin)
-  list.each(statements, sql(pool, schema, _))
-  let assert Error(error.SchemaChanged) = runtime.open(definition, admin)
-  let assert Error(error.SchemaChanged) = runtime.migrate(definition, admin)
-  Nil
-}
-
-fn linked(schema: String) -> context.Definition(mode) {
-  let ctx = context.rooted(schema, codec.text)
-  let #(ctx, users) = storage.table(ctx, "users", codec.text, codec.unit)
-  let #(ctx, tags) = storage.references(ctx, "tags", codec.text, users)
-  let #(ctx, touch) =
-    workflow.at(
-      ctx,
-      "touch",
-      key: fn(k) { k },
-      command: codec.text,
+/// `count` sends itself one less, down to zero, and keeps nothing.
+fn counter(
+  schema: String,
+) -> #(context.Definition(Postgres), workflow.Address(Int, Nil, Nil)) {
+  let #(ctx, count) =
+    context.new(schema)
+    |> workflow.apart(
+      "count",
+      identity: codec.integer,
+      key: fn(n) { n },
+      command: codec.integer,
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let machine =
+  let counting =
     workflow.define(
-      touch,
-      storage.rows(
-        load: fn(key) {
-          use tag <- data.read(data.get(tags, key))
-          data.yield(tag)
-        },
-        project: fn(_) { #(Nil, Nil) },
-        save: fn(_, _, _) { [] },
-      ),
-      decide: fn(_, _, k, _) { workflow.Accept(Nil, k) },
+      count,
+      port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(_, _) {
+        Ok(Nil)
+      }),
+      decide: fn(_, _, n, _) { workflow.Accept(Nil, n) },
       evolve: fn(_, _) { Nil },
-      react: fn(_, _, _) { [] },
+      react: fn(_, n, _) {
+        case n > 0 {
+          True -> [workflow.send(count, n - 1)]
+          False -> []
+        }
+      },
     )
-  let assert Ok(program) = ctx |> context.workflow(machine) |> context.build
-  program
+  let assert Ok(definition) = ctx |> context.workflow(counting) |> context.build
+  #(definition, count)
 }
 
-fn link_refused(admin, label: String, statements: List(String)) -> Nil {
-  let pool = pog.named_connection(admin)
+/// Install a schema, open it, and apply the changes. `$s` stands for its name.
+fn changed(
+  pool: process.Name(pog.Message),
+  label: String,
+  statements: List(String),
+) -> #(context.Definition(Postgres), workflow.Address(Int, Nil, Nil)) {
+  let db = pog.named_connection(pool)
   let schema = "catalog_" <> label
-  let program = linked(schema)
-  let assert Ok(_) = installed.store(program, admin)
-  list.each(statements, sql(pool, schema, _))
-  let assert Error(error.SchemaChanged) = installed.store(program, admin)
-  Nil
+  releases.install(db, schema, ["CREATE TABLE $s.own (id text PRIMARY KEY)"])
+  let app = counter(schema)
+  let assert Ok(_) = runtime.open(app.0, pool)
+  list.each(statements, fn(statement) {
+    releases.execute(db, string.replace(statement, "$s", schema))
+  })
+  app
 }
 
-fn accepted(admin) -> Nil {
-  let pool = pog.named_connection(admin)
-  let schema = "catalog_accepted"
-  let #(definition, start, read) = reminders.app(schema)
-  let assert Error(error.SchemaChanged) = runtime.open(definition, admin)
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  list.each(
-    [
-      "CREATE INDEX counts_by_value ON $s.counts (value)",
+fn accepted(pool: process.Name(pog.Message)) -> Nil {
+  let #(definition, count) =
+    changed(pool, "accepted", [
       "CREATE INDEX pending_by_machine ON $s.folio_pending (machine,due)",
       "CREATE TABLE $s.operator_notes (id bigint PRIMARY KEY, note text UNIQUE)",
-    ],
-    sql(pool, schema, _),
-  )
-  let assert Ok(Nil) = runtime.migrate(definition, admin)
-  let assert Ok(s) = runtime.open(definition, admin)
-  let assert Ok(_) = runtime.submit(s, "id", start, "one")
-  let assert [w] = timing.ready(s, 1, 10)
-  let assert Ok(_) = runtime.deliver(s, w)
-  let assert Ok(_) = runtime.inspect(s, read("one"))
-  let program = linked("catalog_links_ok")
-  let assert Ok(_) = installed.store(program, admin)
-  sql(pool, "catalog_links_ok", "CREATE INDEX ON $s.tags (value)")
-  let assert Ok(_) = installed.store(program, admin)
+      // The application's own table: its type, a constraint and persistence.
+      "ALTER TABLE $s.own ADD COLUMN n bigint NOT NULL DEFAULT 0 UNIQUE",
+      "ALTER TABLE $s.own RENAME COLUMN id TO name",
+      "ALTER TABLE $s.own SET UNLOGGED",
+    ])
+  let assert Ok(s) = runtime.open(definition, pool)
+  let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(s, "id", count, 1)
+  let assert [ticket] = timing.ready(s, 1, 10)
+  let assert Ok(_) = runtime.deliver(s, ticket)
   Nil
 }
 
-pub fn main() -> Nil {
-  let admin = check.connect()
-  accepted(admin)
-  // Key collation
-  refused(admin, "key_collation", [
-    "ALTER TABLE $s.counts ALTER COLUMN item TYPE text COLLATE \"POSIX\"",
-  ])
-  refused(admin, "system_key_collation", [
+/// Each change made by hand, alone, that `open` refuses.
+const refused = [
+  // Columns
+  #("renamed_column", [
+    "ALTER TABLE $s.folio_pending RENAME COLUMN reason TO drift",
+  ]),
+  #("key_collation", [
     "ALTER TABLE $s.folio_pending ALTER COLUMN id TYPE text COLLATE \"POSIX\"",
-  ])
-  // Defaults, identity and generation
-  refused(admin, "field_default", [
-    "ALTER TABLE $s.counts ALTER COLUMN value SET DEFAULT '0'",
-  ])
-  refused(admin, "field_identity", [
+  ]),
+  #("identity", [
     "ALTER TABLE $s.folio_instances ALTER COLUMN revision ADD GENERATED ALWAYS AS IDENTITY",
-  ])
-  refused(admin, "identity_kind", [
-    "ALTER TABLE $s.folio_versions ALTER COLUMN version SET GENERATED BY DEFAULT",
-  ])
-  refused(admin, "missing_default", [
+  ]),
+  #("extra_default", [
+    "ALTER TABLE $s.folio_formats ALTER COLUMN shape SET DEFAULT '0'",
+  ]),
+  #("missing_default", [
     "ALTER TABLE $s.folio_pending ALTER COLUMN failures DROP DEFAULT",
-  ])
-  refused(admin, "changed_default", [
+  ]),
+  #("changed_default", [
     "ALTER TABLE $s.folio_pending ALTER COLUMN available SET DEFAULT 5",
-  ])
-  refused(admin, "formats_nullable", [
+  ]),
+  #("nullable", [
     "ALTER TABLE $s.folio_formats ALTER COLUMN shape DROP NOT NULL",
-  ])
+  ]),
   // The fence's names
-  refused(admin, "missing_engine", ["DROP VIEW $s.folio_engine_4"])
-  refused(admin, "missing_revision", ["DROP VIEW $s.folio_revision_0"])
+  #("missing_engine", ["DROP VIEW $s.folio_engine_4"]),
+  #("missing_revision", ["DROP VIEW $s.folio_revision_0"]),
   // Uniqueness
-  refused(admin, "extra_unique", ["CREATE UNIQUE INDEX ON $s.counts (value)"])
-  refused(admin, "dropped_unique", [
+  #("extra_unique", ["CREATE UNIQUE INDEX ON $s.folio_pending (command)"]),
+  #("dropped_unique", [
     "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
-  ])
-  refused(admin, "nulls_not_distinct", [
+  ]),
+  #("nulls_not_distinct", [
     "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
     "ALTER TABLE $s.folio_pending ADD CONSTRAINT folio_pending_slot_key UNIQUE NULLS NOT DISTINCT (slot)",
-  ])
-  refused(admin, "deferrable_unique", [
-    "ALTER TABLE $s.folio_versions DROP CONSTRAINT folio_versions_resource_key",
-    "ALTER TABLE $s.folio_versions ADD CONSTRAINT folio_versions_resource_key UNIQUE (resource) DEFERRABLE",
-  ])
-  refused(admin, "exclusion", [
-    "ALTER TABLE $s.counts ADD EXCLUDE USING btree (value WITH =)",
-  ])
-  // Required internal indexes
-  refused(admin, "missing_ready", ["DROP INDEX $s.folio_ready"])
-  refused(admin, "missing_trace_age", ["DROP INDEX $s.folio_trace_age"])
-  refused(admin, "ready_opclass", [
+  ]),
+  #("deferrable_unique", [
+    "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
+    "ALTER TABLE $s.folio_pending ADD CONSTRAINT folio_pending_slot_key UNIQUE (slot) DEFERRABLE",
+  ]),
+  #("exclusion", [
+    "ALTER TABLE $s.folio_pending ADD EXCLUDE USING btree (command WITH =)",
+  ]),
+  // Indexes the engine needs
+  #("missing_ready", ["DROP INDEX $s.folio_ready"]),
+  #("missing_trace_age", ["DROP INDEX $s.folio_trace_age"]),
+  #("ready_opclass", [
     "DROP INDEX $s.folio_ready",
     "CREATE INDEX folio_ready ON $s.folio_pending (due,id text_pattern_ops)",
-  ])
+  ]),
   // Durability and visibility
-  refused(admin, "unlogged", ["ALTER TABLE $s.counts SET UNLOGGED"])
-  refused(admin, "row_security", [
+  #("unlogged", ["ALTER TABLE $s.folio_pending SET UNLOGGED"]),
+  #("row_security", [
     "ALTER TABLE $s.folio_pending ENABLE ROW LEVEL SECURITY",
-  ])
+  ]),
   // Overload shadowing through the scoped search_path
-  refused(admin, "shadow_function", [
+  #("shadow_function", [
     "CREATE FUNCTION $s.statement_timestamp(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'",
-  ])
-  refused(admin, "shadow_operator", [
+  ]),
+  #("shadow_operator", [
     "CREATE OPERATOR $s.= (LEFTARG=text,RIGHTARG=text,FUNCTION=pg_catalog.textne)",
-  ])
-  // Foreign keys
-  refused(admin, "claim_unnamed", [
+  ]),
+  // The claim's foreign key
+  #("renamed_fk", [
+    "ALTER TABLE $s.folio_instances RENAME CONSTRAINT folio_turn_recorded TO other_name",
+  ]),
+  #("missing_fk", [
     "ALTER TABLE $s.folio_instances DROP CONSTRAINT folio_turn_recorded",
-  ])
-  refused(admin, "claim_immediate", [
+  ]),
+  #("fk_immediate", [
     "ALTER TABLE $s.folio_instances ALTER CONSTRAINT folio_turn_recorded NOT DEFERRABLE",
-  ])
-  link_refused(admin, "renamed_fk", [
-    "ALTER TABLE $s.tags RENAME CONSTRAINT folio_fk_tags TO other_name",
-  ])
-  link_refused(admin, "fk_immediate", [
-    "ALTER TABLE $s.tags DROP CONSTRAINT folio_fk_tags",
-    "ALTER TABLE $s.tags ADD CONSTRAINT folio_fk_tags FOREIGN KEY (bucket,value) REFERENCES $s.users(bucket,item)",
-  ])
-  link_refused(admin, "fk_cascade", [
-    "ALTER TABLE $s.tags DROP CONSTRAINT folio_fk_tags",
-    "ALTER TABLE $s.tags ADD CONSTRAINT folio_fk_tags FOREIGN KEY (bucket,value) REFERENCES $s.users(bucket,item) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
-  ])
-  link_refused(admin, "fk_extra", [
-    "ALTER TABLE $s.users ADD FOREIGN KEY (bucket,item) REFERENCES $s.tags(bucket,item) DEFERRABLE INITIALLY DEFERRED",
-  ])
-  link_refused(admin, "fk_missing_index", [
-    "DROP INDEX $s.tags_bucket_value_idx",
-  ])
+  ]),
+  #("fk_cascade", [
+    "ALTER TABLE $s.folio_instances DROP CONSTRAINT folio_turn_recorded",
+    "ALTER TABLE $s.folio_instances ADD CONSTRAINT folio_turn_recorded FOREIGN KEY (turn) REFERENCES $s.folio_journal (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
+  ]),
+  #("fk_extra", [
+    "ALTER TABLE $s.folio_pending ADD FOREIGN KEY (id) REFERENCES $s.folio_journal (id) DEFERRABLE INITIALLY DEFERRED",
+  ]),
+]
+
+pub fn main() -> Nil {
+  let pool = check.connect()
+  accepted(pool)
+  list.each(refused, fn(change) {
+    let #(definition, _) = changed(pool, change.0, change.1)
+    let answer = runtime.open(definition, pool)
+    let assert Error(error.SchemaChanged) = answer as change.0
+  })
   io.println(
-    "Startup refused collation, default, identity, uniqueness, index, link, durability and shadowing drift and accepted extra indexes",
+    "Startup refused collation, default, identity, uniqueness, index, link, durability and shadowing drift in Folio's tables, and accepted extra indexes and any change to the application's own",
   )
 }

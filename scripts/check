@@ -71,7 +71,6 @@ gleam run -m replay_restored
   example stress
   example faults
   example deployment
-  example migrations
   # Releases: the fence, and changed formats.
   example upgrade_safety
   example release_fence
