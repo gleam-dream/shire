@@ -108,7 +108,28 @@ fn slot(
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault)
 
+// Opening checks every contract. Installations can only append resources,
+// so subsequent snapshots only need to check the size of that history.
+// A handle predating an addition must not quarantine an unknown workflow.
 pub fn serial(
+  pool: pog.Connection,
+  schema: p.Schema,
+  run: fn(Tx) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  use tx <- scoped(pool, schema)
+  use versions <- result.try(query(
+    tx,
+    "SELECT count(*) FROM folio_versions",
+    [],
+    d.at([0], d.int),
+  ))
+  case versions == [list.length(resources(schema))] {
+    True -> run(tx)
+    False -> Error(error.SchemaChanged)
+  }
+}
+
+fn scoped(
   pool: pog.Connection,
   schema: p.Schema,
   run: fn(Tx) -> Result(a, Fault),
@@ -551,7 +572,7 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 }
 
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use tx <- serial(pool, schema)
+  use tx <- scoped(pool, schema)
   use _ <- result.try(catalog(tx, schema))
   use previous <- result.try(query(
     tx,

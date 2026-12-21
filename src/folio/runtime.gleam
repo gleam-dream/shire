@@ -270,6 +270,7 @@ fn attempt(
     Error(fault) -> {
       safe_observe(observe, Delayed(id, machine, fault))
       case fault {
+        error.SchemaChanged -> Error(fault)
         error.Busy | error.Conflict | error.Uncertain | error.Storage(_) ->
           Ok(idle)
         _ -> {

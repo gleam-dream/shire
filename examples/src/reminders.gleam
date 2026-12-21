@@ -9,6 +9,15 @@ import folio/workflow
 import gleam/option
 
 pub fn app(name: String) {
+  build(name, False)
+}
+
+// Add a third address without modifying the two original contracts.
+pub fn expanded(name: String) {
+  build(name, True)
+}
+
+fn build(name: String, add_workflow: Bool) {
   let ctx = context.rooted(name, codec.text)
   let count = storage.table(ctx, "counts", codec.text, codec.integer)
   let reminder =
@@ -44,12 +53,36 @@ pub fn app(name: String) {
       evolve: fn(n, d) { n + d },
       react: fn(_, _, _) { [] },
     )
-  let assert Ok(definition) =
+  let base =
     ctx
     |> context.storage([storage.define(posted), storage.define(count)])
     |> context.workflow(schedule)
     |> context.workflow(notify)
-    |> context.build
+  let builder = case add_workflow {
+    False -> base
+    True -> {
+      let reset =
+        workflow.at(
+          ctx,
+          "reset",
+          fn(id) { id },
+          codec.text,
+          codec.unit,
+          codec.unit,
+        )
+      context.workflow(
+        base,
+        workflow.define(
+          reset,
+          storage.value(count, fn(id) { id }, 0),
+          decide: fn(_, _, _, _) { folio.Accept(Nil, Nil) },
+          evolve: fn(_, _) { 0 },
+          react: fn(_, _, _) { [] },
+        ),
+      )
+    }
+  }
+  let assert Ok(definition) = context.build(builder)
   #(definition, start, storage.read(count))
 }
 
