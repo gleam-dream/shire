@@ -567,8 +567,33 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
 
 pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
   use tx <- serial(pool, schema)
+  use _ <- result.try(integers(tx))
   use _ <- result.try(catalog(tx, schema))
   formats(tx, schema)
+}
+
+/// Whether the driver refuses an integer past each type on this pool.
+/// `folio_integers` makes it, for a pool that starts after Folio, unless
+/// another module of the driver's setting takes the type after it. A refused
+/// statement is never sent.
+fn integers(tx: Tx) -> Result(Nil, Fault) {
+  use #(kind, past) <- list.try_each([
+    #("int8", 9_223_372_036_854_775_808),
+    #("int4", 2_147_483_648),
+    #("int2", 32_768),
+  ])
+  let asked =
+    pog.query("SELECT $1::pg_catalog." <> kind <> "::text")
+    |> pog.parameter(pog.int(past))
+    |> pog.execute(tx.conn)
+  case asked {
+    Error(pog.UnexpectedArgumentType(..)) -> Ok(Nil)
+    Error(e) -> Error(classify(e))
+    Ok(_) ->
+      Error(error.Internal(
+        "this pool does not refuse an integer that its column cannot hold: start it after the application folio, and leave int8, int4 and int2 to folio_integers in the setting `modules` of pg_types",
+      ))
+  }
 }
 
 /// Each workflow's formats, and the revision they belong to. Other formats at

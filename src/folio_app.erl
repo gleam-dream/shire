@@ -1,12 +1,15 @@
 %% The Folio application supervises the local admission manager. Gleam
 %% starts dependency applications before the consumer's main, so the manager
-%% exists before the first transaction and is restarted if it dies.
+%% exists before the first transaction and is restarted if it dies. For the
+%% same reason a pool of the consumer finds the checked integers.
 -module(folio_app).
 -behaviour(application).
 -behaviour(supervisor).
 -export([start/2, stop/1, init/1]).
 
-start(_Type, _Args) -> supervisor:start_link({local, folio_sup}, ?MODULE, []).
+start(_Type, _Args) ->
+    ok = folio_integers:install(),
+    supervisor:start_link({local, folio_sup}, ?MODULE, []).
 stop(_State) -> ok.
 
 init([]) ->
