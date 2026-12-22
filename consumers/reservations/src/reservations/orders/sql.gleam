@@ -43,6 +43,39 @@ FROM orders.lines WHERE order_id = $1 ORDER BY sku COLLATE \"C\"
   |> pog.execute(db)
 }
 
+/// A row you get from running the `of_customer` query
+/// defined in `./src/reservations/orders/sql/of_customer.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type OfCustomerRow {
+  OfCustomerRow(order_id: String)
+}
+
+/// What a customer ordered. Take it down before the first `RemoveOrder`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn of_customer(
+  db: pog.Connection,
+  customer: String,
+) -> Result(pog.Returned(OfCustomerRow), pog.QueryError) {
+  let decoder = {
+    use order_id <- decode.field(0, decode.string)
+    decode.success(OfCustomerRow(order_id:))
+  }
+
+  "-- What a customer ordered. Take it down before the first `RemoveOrder`.
+SELECT order_id FROM orders.orders WHERE customer = $1 ORDER BY order_id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(customer))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `order` query
 /// defined in `./src/reservations/orders/sql/order.sql`.
 ///
@@ -130,6 +163,27 @@ ON CONFLICT (order_id) DO UPDATE SET status = excluded.status
   |> pog.parameter(pog.text(arg_2))
   |> pog.parameter(pog.int(arg_3))
   |> pog.parameter(pog.text(arg_4))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Delete an order with its lines.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn remove(
+  db: pog.Connection,
+  order_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete an order with its lines.
+WITH lines AS (DELETE FROM orders.lines WHERE order_id = $1)
+DELETE FROM orders.orders WHERE order_id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(order_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

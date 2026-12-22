@@ -210,6 +210,28 @@ ON CONFLICT (sku) DO UPDATE SET stock = excluded.stock
   |> pog.execute(db)
 }
 
+/// Runs the `remove_hold` query
+/// defined in `./src/reservations/inventory/sql/remove_hold.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn remove_hold(
+  db: pog.Connection,
+  sku: String,
+  hold_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "DELETE FROM inventory.holds WHERE sku = $1 AND hold_id = $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(sku))
+  |> pog.parameter(pog.text(hold_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `shelf` query
 /// defined in `./src/reservations/inventory/sql/shelf.sql`.
 ///
@@ -240,6 +262,28 @@ SELECT stock, taken FROM inventory.skus WHERE sku = $1
 "
   |> pog.query
   |> pog.parameter(pog.text(sku))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Goods that leave with a confirmed hold: they are neither taken nor in stock.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn ship(
+  db: pog.Connection,
+  sku: String,
+  arg_2: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Goods that leave with a confirmed hold: they are neither taken nor in stock.
+UPDATE inventory.skus SET taken = taken - $2, stock = stock - $2 WHERE sku = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(sku))
+  |> pog.parameter(pog.int(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

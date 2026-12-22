@@ -318,15 +318,17 @@ returns `Owe`, and the turn that ends the order returns `Settle`
 
 ```gleam
 case status {
-  Complete -> workflow.Settle(Ok(status), status, change)
+  Complete -> workflow.Settle(Ok(status), status, Put(change))
   Failed if current.status != Failed ->
-    workflow.Settle(Error(Unavailable(sku)), status, change)
-  Pending | Confirming | Failed -> workflow.Accept(status, change)
+    workflow.Settle(Error(Unavailable(sku)), status, Put(change))
+  Pending | Confirming | Failed ->
+    workflow.Accept(status, Put(change))
 }
 ```
 
 The first value is the answer, or the refusal, of every command that this
 instance owes; the others are those of `Accept`, for the command that ends it.
+`Put` is a write of this consumer: the other one deletes an order.
 
 - **An instance settles all that it owes, once.** The table
   `folio_obligations` lets one turn do it. A `Settle` with nothing open ends as

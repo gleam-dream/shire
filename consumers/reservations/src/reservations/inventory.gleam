@@ -4,7 +4,8 @@
 //// - `hold` (keyed by SKU and hold id) places, confirms, cancels and
 ////   expires one hold. A placed hold arms its own `expiry` deadline at the
 ////   same address, so confirm and cancel can disarm it and a confirm racing
-////   the expiry is decided by one serializable turn on one instance.
+////   the expiry is decided by one serializable turn on one instance. It
+////   also removes a hold whose order is erased.
 ////
 //// The rule "stock never falls below confirmed plus held" is `admit`,
 //// written once and applied by both writers. On PostgreSQL the SKU's row
@@ -28,7 +29,7 @@ import gleam/result
 import reservations/contract.{
   type HoldAnswer, type HoldCommand, type HoldRefusal, type HoldStatus,
   type StockCommand, type StockRefusal, Cancel, Confirm, Confirmed, Expire,
-  Expired, Held, Place, Released, Restock, SetStock,
+  Expired, Held, Place, Released, Remove, Restock, SetStock,
 }
 import reservations/inventory/sql
 
@@ -54,6 +55,14 @@ fn takes(hold: Hold) -> Int {
   case hold.status {
     Held | Confirmed -> hold.quantity
     Released | Expired -> 0
+  }
+}
+
+/// The goods that leave the stock with a hold that is removed.
+fn shipped(hold: Option(Hold)) -> Int {
+  case hold {
+    Some(Hold(status: Confirmed, quantity:, ..)) -> quantity
+    _ -> 0
   }
 }
 
@@ -86,18 +95,19 @@ pub type Inventory(mode) {
 
 /// What a hold turn knows about its SKU.
 pub type Shelf {
-  /// Confirm, cancel and expire read only the hold.
+  /// Every command but a placement reads only the hold.
   Unread
   Unknown
   Shelf(stock: Int, taken: Int)
 }
 
 /// The state of `stock` is the SKU's level and its change the next one; that
-/// of `hold` is the hold, and so is its change. Usage and shelf are facts: only read.
+/// of `hold` is the hold, and its change the next one or, once it is removed,
+/// none. Usage and shelf are facts: only read.
 pub type Ports(mode) {
   Ports(
     stock: Port(mode, StockCommand, Option(Int), Usage, Int),
-    hold: Port(mode, HoldCommand, Option(Hold), Shelf, Hold),
+    hold: Port(mode, HoldCommand, Option(Hold), Shelf, Option(Hold)),
   )
 }
 
@@ -139,20 +149,15 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
       ports.hold
         |> port.recorded(state: codec.option(hold_state()), facts: shelf()),
       decide: decide_hold,
-      evolve: fn(_, next) { Some(next) },
+      evolve: fn(_, next) { next },
       react: fn(s, _) {
         let #(sku, id) = #(s.command.sku, s.command.hold)
-        case s.change.status {
-          Held -> [
-            workflow.arm(
-              hold,
-              Expire(sku, id),
-              slot: "expiry",
-              due: s.change.expires_at,
-            ),
+        case s.change {
+          Some(Hold(status: Held, expires_at: due, ..)) -> [
+            workflow.arm(hold, Expire(sku, id), slot: "expiry", due:),
           ]
-          Confirmed | Released -> [workflow.disarm("expiry")]
-          Expired -> []
+          Some(Hold(status: Expired, ..)) -> []
+          Some(_) | None -> [workflow.disarm("expiry")]
         }
       },
     )
@@ -195,7 +200,10 @@ fn decide_hold(
   shelf: Shelf,
   command: HoldCommand,
   now: Int,
-) -> workflow.Decision(HoldAnswer, Hold, HoldRefusal) {
+) -> workflow.Decision(HoldAnswer, Option(Hold), HoldRefusal) {
+  let to = fn(h, status) {
+    workflow.Accept(contract.Now(status), Some(Hold(..h, status:)))
+  }
   case command, current, shelf {
     Place(quantity:, ..), _, _ if quantity <= 0 ->
       workflow.Refuse(contract.InvalidQuantity)
@@ -208,7 +216,7 @@ fn decide_hold(
         Ok(left) ->
           workflow.Accept(
             contract.Placed(left),
-            Hold(quantity, expires_at, Held),
+            Some(Hold(quantity, expires_at, Held)),
           )
         Error(available) ->
           workflow.Refuse(contract.Oversubscribed(quantity, available))
@@ -220,18 +228,17 @@ fn decide_hold(
       workflow.Refuse(contract.NotHeld(h.status))
     Confirm(..), Some(h), _ if now >= h.expires_at ->
       workflow.Refuse(contract.Lapsed)
-    Confirm(..), Some(h), _ ->
-      workflow.Accept(contract.Now(Confirmed), Hold(..h, status: Confirmed))
+    Confirm(..), Some(h), _ -> to(h, Confirmed)
     Cancel(..), Some(h), _ if h.status == Held || h.status == Confirmed ->
-      workflow.Accept(contract.Now(Released), Hold(..h, status: Released))
+      to(h, Released)
     Cancel(..), Some(h), _ -> workflow.Refuse(contract.NotHeld(h.status))
     Expire(..), Some(h), _ if h.status != Held ->
       workflow.Refuse(contract.NotHeld(h.status))
     // The deadline target is a public address; anyone may submit Expire.
     Expire(..), Some(h), _ if now < h.expires_at ->
       workflow.Refuse(contract.NotYetDue)
-    Expire(..), Some(h), _ ->
-      workflow.Accept(contract.Now(Expired), Hold(..h, status: Expired))
+    Expire(..), Some(h), _ -> to(h, Expired)
+    Remove(..), Some(h), _ -> workflow.Accept(contract.Now(h.status), None)
   }
 }
 
@@ -293,14 +300,22 @@ pub fn memory() -> Ports(Memory(Dict(String, Sku))) {
         let shelf = case c, sku {
           Place(..), Ok(sku) -> Shelf(sku.stock, usage(sku.holds).taken)
           Place(..), Error(Nil) -> Unknown
-          Confirm(..), _ | Cancel(..), _ | Expire(..), _ -> Unread
+          _, _ -> Unread
         }
         #(option.from_result(hold), shelf)
       },
       save: fn(skus: Dict(String, Sku), s) {
         let assert Ok(sku) = dict.get(skus, s.command.sku)
-        let holds = dict.insert(sku.holds, s.command.hold, s.change)
-        dict.insert(skus, s.command.sku, Sku(..sku, holds:))
+        let sku = case s.change {
+          Some(hold) ->
+            Sku(..sku, holds: dict.insert(sku.holds, s.command.hold, hold))
+          None ->
+            Sku(
+              stock: sku.stock - shipped(s.before),
+              holds: dict.delete(sku.holds, s.command.hold),
+            )
+        }
+        dict.insert(skus, s.command.sku, sku)
       },
     ),
   )
@@ -348,28 +363,34 @@ fn load_hold(
         None -> #(hold, Unknown)
       }
     }
-    Confirm(..) | Cancel(..) | Expire(..) -> Ok(#(hold, Unread))
+    _ -> Ok(#(hold, Unread))
   }
 }
 
 /// The SKU first and then the hold, so every turn writes in one order.
 fn save_hold(
   db: Db(Writing),
-  s: Step(HoldCommand, Option(Hold), Hold),
+  s: Step(HoldCommand, Option(Hold), Option(Hold)),
 ) -> Result(Nil, Failure) {
-  let #(sku, id, hold) = #(s.command.sku, s.command.hold, s.change)
-  let before = option.map(s.before, takes) |> option.unwrap(0)
-  let moved = takes(hold) - before
-  use _ <- result.try(case moved {
-    0 -> Ok(Nil)
-    _ -> port.wrote(db, sql.take(_, sku, moved), rows: 1)
+  let #(sku, id) = #(s.command.sku, s.command.hold)
+  let taken = fn(hold) { option.map(hold, takes) |> option.unwrap(0) }
+  let gone = case s.change {
+    Some(_) -> 0
+    None -> shipped(s.before)
+  }
+  use _ <- result.try(case gone, taken(s.change) - taken(s.before) {
+    0, 0 -> Ok(Nil)
+    0, moved -> port.wrote(db, sql.take(_, sku, moved), rows: 1)
+    _, _ -> port.wrote(db, sql.ship(_, sku, gone), rows: 1)
   })
-  let status = contract.status_tag(hold.status)
-  port.wrote(
-    db,
-    sql.put_hold(_, sku, id, hold.quantity, hold.expires_at, status),
-    rows: 1,
-  )
+  let write = case s.change {
+    Some(hold) -> {
+      let status = contract.status_tag(hold.status)
+      sql.put_hold(_, sku, id, hold.quantity, hold.expires_at, status)
+    }
+    None -> sql.remove_hold(_, sku, id)
+  }
+  port.wrote(db, write, rows: 1)
 }
 
 fn stored_hold(
@@ -397,6 +418,22 @@ pub fn stored(
     }),
   )
   option.map(shelf, fn(row) { Sku(row.stock, dict.from_list(holds)) })
+}
+
+/// Whether a command concerns one of these holds, for `runtime.erase`.
+pub fn about(
+  holds: List(String),
+) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  fn(workflow, command, _) {
+    case workflow {
+      "hold" ->
+        codec.decode(contract.hold_command(), command)
+        |> result.map(fn(c) { list.contains(holds, c.hold) })
+      // A stock level is nobody's.
+      "stock" -> Ok(False)
+      _ -> Error(Nil)
+    }
+  }
 }
 
 /// The SKUs whose counter is not what their holds take, with both numbers.

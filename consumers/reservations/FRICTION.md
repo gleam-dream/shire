@@ -6,8 +6,8 @@ runs in a database of its own, and they talk only through messages.
 
 - **inventory**, rooted on the SKU: the tables `skus` and `holds`. `stock`
   sets and restocks the level; `hold` (keyed by SKU and hold id) places,
-  confirms, cancels and expires one hold, arming its own `expiry` deadline
-  at the same address. It sends nothing: it does not know who asked.
+  confirms, cancels, expires and removes one hold, arming its own `expiry`
+  deadline at the same address. It sends nothing: it does not know who asked.
 - **orders**, rooted on the order id: the tables `orders` and `lines`.
   `order` places an order (one hold request per line through the
   `hold_commands` outlet), takes replies, confirms all lines once every line
@@ -19,8 +19,29 @@ runs in a database of its own, and they talk only through messages.
 The link that joins them is in `src/reservations/bridge.gleam`. Run
 `./run.sh` with the toolchain on PATH: build, format check,
 `reservations_memory`, `reservations_probes`, then the migrations and
-`squirrel check`, `reservations_postgres` and the audit query against a
-disposable cluster.
+`squirrel check`, `reservations_postgres`, `reservations_erasure` and the audit
+query against a disposable cluster.
+
+## Erasing a customer across the link
+
+Orders knows the customer, and inventory only the IDs of their orders, as hold
+IDs. `src/reservations_erasure.gleam` does this, in this order:
+
+1. Take down the customer's order IDs (`of_customer`) in the list of erasures.
+   The rows that name them go next.
+2. `RemoveOrder` for each. It is refused while inventory still owes a reply
+   about a line. It deletes the order and has inventory remove its holds. A
+   confirmed hold leaves with its goods, so the stock falls by them.
+3. `runtime.erase` in orders, the sender, until nothing waits there. The first
+   pass lists the two removals that inventory has not heard of yet.
+4. `runtime.erase` in inventory, with the same order IDs.
+
+Then no table of either database holds the name. A repeated order, a repeated
+delivery and a hold request sent again answer `Erased`, and the other customer's
+order and its stock are as they were.
+
+- **Friction.** Only the application knows that a hold ID names a person. Folio
+  cannot tell orders which other contexts have something of a customer.
 
 ## What held (evidence)
 

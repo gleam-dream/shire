@@ -24,18 +24,21 @@ pub const hold_statuses = [
 
 /// Commands addressed to one hold, keyed by `#(sku, hold)`. `Expire` is
 /// the deadline the hold arms for itself; nothing stops another caller
-/// from submitting it (see FRICTION.md).
+/// from submitting it (see FRICTION.md). `Remove` deletes the hold, whatever
+/// its status: a held one is released, and a confirmed one leaves with its
+/// goods, so the stock falls by them.
 pub type HoldCommand {
   Place(sku: String, hold: String, quantity: Int, expires_at: Int)
   Confirm(sku: String, hold: String)
   Cancel(sku: String, hold: String)
   Expire(sku: String, hold: String)
+  Remove(sku: String, hold: String)
 }
 
 pub type HoldAnswer {
   /// The hold was placed; what remains available on the SKU.
   Placed(available: Int)
-  /// The hold moved to this status.
+  /// The hold moved to this status, or had it when it was removed.
   Now(status: HoldStatus)
 }
 
@@ -94,6 +97,7 @@ pub fn hold_command() -> Codec(HoldCommand) {
     codec.variant("confirm", sku_hold(), fn(p) { Confirm(p.0, p.1) })
   let cancel = codec.variant("cancel", sku_hold(), fn(p) { Cancel(p.0, p.1) })
   let expire = codec.variant("expire", sku_hold(), fn(p) { Expire(p.0, p.1) })
+  let remove = codec.variant("remove", sku_hold(), fn(p) { Remove(p.0, p.1) })
   codec.initial(
     "hold",
     codec.variants(
@@ -102,6 +106,7 @@ pub fn hold_command() -> Codec(HoldCommand) {
         codec.case_of(confirm),
         codec.case_of(cancel),
         codec.case_of(expire),
+        codec.case_of(remove),
       ],
       fn(c) {
         case c {
@@ -110,6 +115,7 @@ pub fn hold_command() -> Codec(HoldCommand) {
           Confirm(sku, hold) -> codec.tag(confirm, #(sku, hold))
           Cancel(sku, hold) -> codec.tag(cancel, #(sku, hold))
           Expire(sku, hold) -> codec.tag(expire, #(sku, hold))
+          Remove(sku, hold) -> codec.tag(remove, #(sku, hold))
         }
       },
     ),

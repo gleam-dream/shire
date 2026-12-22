@@ -6,7 +6,9 @@
 //// When every line is held the order confirms all of them; when any line is
 //// refused or has lapsed it releases every line it holds, including lines
 //// already confirmed, and releases late grants as they arrive. `PlaceOrder`
-//// is owed its answer until the order is complete or has failed.
+//// is owed its answer until the order is complete or has failed. `RemoveOrder`
+//// deletes an order in which nothing moves any more, and has inventory remove
+//// its holds.
 
 import folio/codec.{type Codec}
 import folio/context
@@ -67,6 +69,7 @@ pub type OrderCommand {
     expires_at: Int,
   )
   Reply(order: String, sku: String, reply: HoldReply)
+  RemoveOrder(order: String)
 }
 
 pub type OrderRefusal {
@@ -80,6 +83,8 @@ pub type OrderRefusal {
   /// A reply that no longer changes anything: a duplicate, or one that
   /// arrived after a later fact about the same line.
   Stale(sku: String)
+  /// Inventory still owes a reply about a line.
+  Unfinished
 }
 
 pub type Orders(mode) {
@@ -100,9 +105,15 @@ pub type Change {
   Change(order: Order, lines: List(#(String, Line)), send: List(HoldCommand))
 }
 
+/// What a turn does to an order.
+pub type Write {
+  Put(Change)
+  Delete(send: List(HoldCommand))
+}
+
 /// The state is the whole order; there are no facts.
 pub type OrderPort(mode) =
-  Port(mode, OrderCommand, View, Nil, Change)
+  Port(mode, OrderCommand, View, Nil, Write)
 
 const order_statuses = [
   #("pending", Pending),
@@ -151,7 +162,7 @@ pub fn new(port: OrderPort(mode)) -> Result(Orders(mode), context.Problem) {
 pub fn deciding(
   port: OrderPort(mode),
   decide: fn(View, OrderCommand, Int) ->
-    workflow.Decision(OrderStatus, Change, OrderRefusal),
+    workflow.Decision(OrderStatus, Write, OrderRefusal),
 ) -> Result(Orders(mode), context.Problem) {
   let ctx = context.rooted("orders", codec.text) |> context.revision(1)
   let #(ctx, commands) =
@@ -171,10 +182,20 @@ pub fn deciding(
       order,
       port |> port.recorded(state: view_state(), facts: codec.unit),
       decide: fn(view: View, _, command, now) { decide(view, command, now) },
-      evolve: fn(view: View, change: Change) {
-        View(Some(change.order), merge(view.lines, change.lines))
+      evolve: fn(view: View, write: Write) {
+        case write {
+          Put(change) ->
+            View(Some(change.order), merge(view.lines, change.lines))
+          Delete(_) -> View(None, [])
+        }
       },
-      react: fn(s, _) { list.map(s.change.send, workflow.publish(commands, _)) },
+      react: fn(s, _) {
+        case s.change {
+          Put(change) -> change.send
+          Delete(send) -> send
+        }
+        |> list.map(workflow.publish(commands, _))
+      },
     )
 
   use definition <- result.map(
@@ -202,7 +223,7 @@ pub fn decide(
   view: View,
   command: OrderCommand,
   _now: Int,
-) -> workflow.Decision(OrderStatus, Change, OrderRefusal) {
+) -> workflow.Decision(OrderStatus, Write, OrderRefusal) {
   case command, view.order {
     PlaceOrder(..), Some(_) -> workflow.Refuse(OrderExists)
     PlaceOrder(lines: [], ..), None -> workflow.Refuse(EmptyOrder)
@@ -210,15 +231,22 @@ pub fn decide(
       case validate(lines, []) {
         Error(refusal) -> workflow.Refuse(refusal)
         Ok(Nil) ->
-          workflow.Owe(Change(
-            Order(customer, expires_at, Pending),
-            list.map(lines, fn(l) { #(l.0, Line(l.1, Requested)) }),
-            list.map(lines, fn(l) {
-              contract.Place(l.0, order, l.1, expires_at)
-            }),
-          ))
+          workflow.Owe(
+            Put(Change(
+              Order(customer, expires_at, Pending),
+              list.map(lines, fn(l) { #(l.0, Line(l.1, Requested)) }),
+              list.map(lines, fn(l) {
+                contract.Place(l.0, order, l.1, expires_at)
+              }),
+            )),
+          )
       }
-    Reply(..), None -> workflow.Refuse(UnknownOrder)
+    Reply(..), None | RemoveOrder(_), None -> workflow.Refuse(UnknownOrder)
+    RemoveOrder(id), Some(current) ->
+      case removal(id, view.lines) {
+        Ok(send) -> workflow.Accept(current.status, Delete(send))
+        Error(Nil) -> workflow.Refuse(Unfinished)
+      }
     Reply(order, sku, reply), Some(current) ->
       case list.key_find(view.lines, sku) {
         Error(Nil) -> workflow.Refuse(Stale(sku))
@@ -227,16 +255,33 @@ pub fn decide(
             Ok(change) -> {
               let status = change.order.status
               case status {
-                Complete -> workflow.Settle(Ok(status), status, change)
+                Complete -> workflow.Settle(Ok(status), status, Put(change))
                 Failed if current.status != Failed ->
-                  workflow.Settle(Error(Unavailable(sku)), status, change)
-                Pending | Confirming | Failed -> workflow.Accept(status, change)
+                  workflow.Settle(Error(Unavailable(sku)), status, Put(change))
+                Pending | Confirming | Failed ->
+                  workflow.Accept(status, Put(change))
               }
             }
             Error(Nil) -> workflow.Refuse(Stale(sku))
           }
       }
   }
+}
+
+/// The holds that inventory has of an order's lines, to be removed.
+/// `Error(Nil)` while a reply is still to come.
+fn removal(
+  id: String,
+  lines: List(#(String, Line)),
+) -> Result(List(HoldCommand), Nil) {
+  list.try_map(lines, fn(pair) {
+    case { pair.1 }.status {
+      Confirmed | Lapsed | Released -> Ok([contract.Remove(pair.0, id)])
+      Refused -> Ok([])
+      Requested | Held | Releasing -> Error(Nil)
+    }
+  })
+  |> result.map(list.flatten)
 }
 
 fn validate(
@@ -375,15 +420,21 @@ pub fn order_command() -> Codec(OrderCommand) {
       codec.pair(codec.pair(codec.text, codec.text), hold_reply()),
       fn(p) { Reply(p.0.0, p.0.1, p.1) },
     )
+  let remove = codec.variant("remove", codec.text, RemoveOrder)
   codec.initial(
     "order",
-    codec.variants([codec.case_of(place), codec.case_of(reply)], fn(c) {
-      case c {
-        PlaceOrder(order, customer, items, expires_at) ->
-          codec.tag(place, #(#(order, customer), #(items, expires_at)))
-        Reply(order, sku, answer) -> codec.tag(reply, #(#(order, sku), answer))
-      }
-    }),
+    codec.variants(
+      [codec.case_of(place), codec.case_of(reply), codec.case_of(remove)],
+      fn(c) {
+        case c {
+          PlaceOrder(order, customer, items, expires_at) ->
+            codec.tag(place, #(#(order, customer), #(items, expires_at)))
+          Reply(order, sku, answer) ->
+            codec.tag(reply, #(#(order, sku), answer))
+          RemoveOrder(order) -> codec.tag(remove, order)
+        }
+      },
+    ),
   )
 }
 
@@ -395,6 +446,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
   let duplicate = codec.variant("duplicate_line", codec.text, DuplicateLine)
   let unavailable = codec.variant("unavailable", codec.text, Unavailable)
   let stale = codec.variant("stale", codec.text, Stale)
+  let unfinished = codec.constant("unfinished", Unfinished)
   codec.initial(
     "order refusal",
     codec.variants(
@@ -406,6 +458,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
         codec.case_of(duplicate),
         codec.case_of(unavailable),
         codec.case_of(stale),
+        codec.case_of(unfinished),
       ],
       fn(r) {
         case r {
@@ -416,6 +469,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
           DuplicateLine(sku) -> codec.tag(duplicate, sku)
           Unavailable(sku) -> codec.tag(unavailable, sku)
           Stale(sku) -> codec.tag(stale, sku)
+          Unfinished -> codec.tag(unfinished, Nil)
         }
       },
     ),
@@ -462,7 +516,12 @@ pub fn memory() -> OrderPort(Memory(Dict(String, View))) {
     load: fn(orders, c: OrderCommand) {
       #(dict.get(orders, c.order) |> result.unwrap(View(None, [])), Nil)
     },
-    save: fn(orders, s) { dict.insert(orders, s.command.order, s.after) },
+    save: fn(orders, s) {
+      case s.change {
+        Put(_) -> dict.insert(orders, s.command.order, s.after)
+        Delete(_) -> dict.delete(orders, s.command.order)
+      }
+    },
   )
 }
 
@@ -481,6 +540,40 @@ pub fn postgres() -> OrderPort(Postgres) {
 /// One order as the tables hold it, outside any turn.
 pub fn stored(store: Store(Postgres), id: String) -> Result(View, Fault) {
   runtime.read(store, read(_, id))
+}
+
+/// What a customer ordered: the IDs, which inventory also has.
+pub fn of_customer(
+  store: Store(Postgres),
+  customer: String,
+) -> Result(List(String), Fault) {
+  use db <- runtime.read(store)
+  use rows <- result.map(port.rows(db, sql.of_customer(_, customer)))
+  list.map(rows, fn(row) { row.order_id })
+}
+
+/// Whether a command concerns this customer or one of their orders, for
+/// `runtime.erase`.
+pub fn about(
+  customer: String,
+  orders: List(String),
+) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  let theirs = list.contains(orders, _)
+  fn(workflow, command, _) {
+    case workflow {
+      "order" -> {
+        use command <- result.map(codec.decode(order_command(), command))
+        case command {
+          PlaceOrder(customer: name, ..) if name == customer -> True
+          _ -> theirs(command.order)
+        }
+      }
+      "hold_commands" ->
+        codec.decode(contract.hold_command(), command)
+        |> result.map(fn(c) { theirs(c.hold) })
+      _ -> Error(Nil)
+    }
+  }
 }
 
 fn read(db: Db(access), id: String) -> Result(View, Failure) {
@@ -510,10 +603,17 @@ fn status(statuses: List(#(String, a)), tag: String) -> Result(a, Failure) {
 /// order.
 fn save(
   db: Db(Writing),
-  s: Step(OrderCommand, View, Change),
+  s: Step(OrderCommand, View, Write),
 ) -> Result(Nil, Failure) {
   let id = s.command.order
-  let Change(order:, lines:, ..) = s.change
+  case s.change {
+    Put(change) -> put(db, id, change)
+    Delete(_) -> port.wrote(db, sql.remove(_, id), rows: 1)
+  }
+}
+
+fn put(db: Db(Writing), id: String, change: Change) -> Result(Nil, Failure) {
+  let Change(order:, lines:, ..) = change
   use _ <- result.try(port.wrote(
     db,
     sql.put_order(

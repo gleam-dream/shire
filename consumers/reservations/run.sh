@@ -30,7 +30,12 @@ sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
 for service in inventory orders; do createdb -T generate_reservations "$service"; done
 sql -d inventory -c 'SET client_min_messages = warning' -c 'DROP SCHEMA orders CASCADE'
 sql -d orders -c 'SET client_min_messages = warning' -c 'DROP SCHEMA inventory CASCADE'
+for service in inventory orders; do
+  createdb -T "$service" "erasure_$service"
+  sql -d "erasure_$service" -f ../../scripts/named.sql
+done
 gleam run -m reservations_postgres
+gleam run -m reservations_erasure
 # The audit is a query an operator can schedule: it names the SKU, its counter
 # and its sum when a writer forgets the counter.
 audit() { sql -d inventory -f src/reservations/inventory/sql/audit.sql; }

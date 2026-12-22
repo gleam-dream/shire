@@ -3,7 +3,9 @@
 //// that lapsed needs no message of its own: its confirmation is refused.
 
 import folio/link.{type Link}
-import reservations/contract.{type HoldCommand, Cancel, Confirm, Expire, Place}
+import reservations/contract.{
+  type HoldCommand, Cancel, Confirm, Expire, Place, Remove,
+}
 import reservations/inventory.{type Inventory}
 import reservations/orders.{type Orders}
 
@@ -21,8 +23,9 @@ pub fn commands(ord: Orders(m), inv: Inventory(n)) -> Link {
         Confirm(..), Ok(_) -> orders.ConfirmAccepted
         Confirm(..), Error(r) -> orders.ConfirmRejected(contract.refusal_tag(r))
         // Released now, or already expired or released: nothing is held.
-        // Orders never send an expiry, but the contract has it.
-        Cancel(..), _ | Expire(..), _ -> orders.CancelDone
+        // Orders never send an expiry, but the contract has it. The order that
+        // had a hold removed is gone, and refuses this.
+        Cancel(..), _ | Expire(..), _ | Remove(..), _ -> orders.CancelDone
       })
     },
   )

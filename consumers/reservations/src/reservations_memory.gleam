@@ -23,7 +23,7 @@ import reservations/bridge
 import reservations/contract.{Cancel, Confirm, Place, SetStock}
 import reservations/inventory.{type Inventory, type Sku}
 import reservations/orders.{
-  type Change, type OrderCommand, type OrderRefusal, type OrderStatus, type View,
+  type OrderCommand, type OrderRefusal, type OrderStatus, type View, type Write,
   PlaceOrder,
 }
 import reservations/readback
@@ -216,7 +216,7 @@ type Settlement =
 
 type Decide =
   fn(View, OrderCommand, Int) ->
-    workflow.Decision(OrderStatus, Change, OrderRefusal)
+    workflow.Decision(OrderStatus, Write, OrderRefusal)
 
 type Rule =
   fn(World) -> Result(Nil, String)
@@ -385,7 +385,7 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
 /// forgotten, and only the held ones are released.
 fn forgetful(view: View, command: OrderCommand, now: Int) {
   case orders.decide(view, command, now) {
-    workflow.Settle(Error(_) as owed, status, change) -> {
+    workflow.Settle(Error(_) as owed, status, orders.Put(change)) -> {
       let kept = fn(sku) {
         case list.key_find(view.lines, sku) {
           Ok(line) -> line.status != orders.Confirmed
@@ -394,7 +394,8 @@ fn forgetful(view: View, command: OrderCommand, now: Int) {
       }
       let lines = list.filter(change.lines, fn(l) { kept(l.0) })
       let send = list.filter(change.send, fn(c) { kept(c.sku) })
-      workflow.Settle(owed, status, orders.Change(..change, lines:, send:))
+      let change = orders.Change(..change, lines:, send:)
+      workflow.Settle(owed, status, orders.Put(change))
     }
     decision -> decision
   }

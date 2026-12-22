@@ -7,7 +7,9 @@ import folio/error
 import gleam/dict
 import gleam/option.{type Option, Some}
 import gleam/string
-import reservations/contract.{Cancel, Confirm, Expire, Place, Restock, SetStock}
+import reservations/contract.{
+  Cancel, Confirm, Expire, Place, Remove, Restock, SetStock,
+}
 import reservations/inventory.{type Inventory, type Sku, Hold, Sku}
 import reservations/orders.{type Orders, type View, Line, Order, View}
 
@@ -49,7 +51,15 @@ pub fn holds(inv: Inventory(mode), due: Int) -> List(#(Step, String)) {
     #(call("s16", inv.stock, SetStock("S", 2)), "accepted 2"),
     #(place("s17", "h3", 1), "refused Oversubscribed(1, 0)"),
     #(call("s18", inv.hold, Cancel("S", "h1")), "accepted Now(Released)"),
-    #(place("s19", "h3", 2), "accepted Placed(0)"),
+    // A held one gives back what it took, and a confirmed one leaves with it.
+    #(place("s19", "h4", 1), "accepted Placed(1)"),
+    #(call("s20", inv.hold, Remove("S", "h4")), "accepted Now(Held)"),
+    #(call("s21", inv.hold, Remove("S", "h4")), "refused UnknownHold"),
+    #(place("s22", "h4", 1), "accepted Placed(1)"),
+    #(call("s23", inv.hold, Confirm("S", "h4")), "accepted Now(Confirmed)"),
+    #(call("s24", inv.hold, Remove("S", "h4")), "accepted Now(Confirmed)"),
+    #(call("s25", inv.stock, Restock("S", 1)), "accepted 2"),
+    #(place("s26", "h3", 2), "accepted Placed(0)"),
   ]
 }
 
@@ -64,7 +74,7 @@ pub fn held(due: Int) -> Option(Sku) {
   ))
 }
 
-/// Commands about the order "s". Its lines are named out of order: both ports
+/// Commands about the order "s", and about "t", which is removed. Its lines are named out of order: both ports
 /// return them sorted.
 pub fn placing(ord: Orders(mode)) -> List(#(Step, String)) {
   let place = fn(id, lines) {
@@ -85,6 +95,17 @@ pub fn placing(ord: Orders(mode)) -> List(#(Step, String)) {
     #(place("s6", lines), "refused OrderExists"),
     #(granted("s7", "c"), "accepted Pending"),
     #(granted("s8", "c"), "refused Stale(\"c\")"),
+    #(call("s9", ord.order, orders.RemoveOrder("s")), "refused Unfinished"),
+    #(
+      call("s10", ord.order, orders.PlaceOrder("t", "eva", [#("a", 1)], 9)),
+      "owed",
+    ),
+    #(
+      call("s11", ord.order, orders.Reply("t", "a", orders.Rejected("no"))),
+      "accepted Failed",
+    ),
+    #(call("s12", ord.order, orders.RemoveOrder("t")), "accepted Failed"),
+    #(call("s13", ord.order, orders.RemoveOrder("t")), "refused UnknownOrder"),
   ]
 }
 
