@@ -4,8 +4,9 @@
 //// It names its version with `v` and holds the revision the turn ran at, and
 //// the number of its rules unless that is 0. A recorded port adds the state and
 //// facts it loaded, a digest of the formats that wrote them, a digest of the
-//// state after (null for a refusal) and the outgoing work. A trace without `v` is of a release before ports. It holds
-//// rows of tables that Folio knew then, and replay compares nothing with it.
+//// state after (null for a refusal) and the outgoing work. A trace without `v`
+//// is of a release before ports. It holds rows of tables that Folio knew then,
+//// and replay compares nothing with it.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
