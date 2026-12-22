@@ -112,6 +112,7 @@ part_delivery() {
   example delivery_faults
   example delivery_isolation
   example delivery_pages
+  example measures
 }
 
 # Invariants and durable outcomes under contention and faults.

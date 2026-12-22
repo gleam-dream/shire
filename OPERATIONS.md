@@ -62,10 +62,10 @@ workflow, let its pending work run out, because nothing takes it afterwards.
 
 **Service pauses from step 2 until the new nodes run.** Until then every call
 on an old node returns `SchemaChanged` and records nothing, so callers can send
-the same IDs to the new nodes. Old workers do not stop: they report
-`Unavailable(SchemaChanged)`, try again with growing pauses up to 30 seconds,
-and leave the pending work alone. A process monitor sees a healthy process, so
-alert on the event.
+the same IDs to the new nodes. Old workers do not stop: their polls end with
+`SchemaChanged`, they try again with growing pauses up to 30 seconds, and leave
+the pending work alone. A process monitor sees a healthy process, so alert on
+that ending of a `Called` [event](#monitoring).
 
 The file waits for the turns in flight, and new turns wait behind it; callers
 may get `Busy` meanwhile. If it cannot get a lock in 2 seconds, or a statement
@@ -264,13 +264,17 @@ let worker =
   supervision.worker(fn() {
     case runtime.open(desk.definition, name) {
       Ok(store) ->
-        runtime.supervised(store, settings.poll_ms, observe).start()
+        runtime.supervised(
+          runtime.observed(store, by: observer),
+          settings.poll_ms,
+        ).start()
       Error(f) -> Error(actor.InitFailed(refused(f)))
     }
   })
   |> supervision.timeout(10_000)
 supervisor.new(supervisor.RestForOne)
 |> supervisor.restart_tolerance(intensity: 5, period: 30)
+|> supervisor.add(telemetry.observer(observer, observe))
 |> supervisor.add(pog.supervised(config.pool(settings, name)))
 |> supervisor.add(worker)
 |> supervisor.start
@@ -282,7 +286,9 @@ supervisor.new(supervisor.RestForOne)
 - On shutdown a worker finishes the page in flight, for at most 8 seconds.
   Everything else stays pending.
 - `runtime.start(store, poll_ms)` and `runtime.stop` are the short form for a
-  single context without an observer.
+  single context.
+- [The observer](#monitoring) comes first, so that it hears of the worker's
+  start. It takes events of any number of stores.
 
 A pool that another application of the node starts may come before `folio`.
 `runtime.open` refuses it with a fault that says so, because its
@@ -319,22 +325,50 @@ side, one per workflow instance. It competes with callers for the same 16
 places and for the pool. If callers see `Busy` while a backlog drains, give the
 worker a pool of its own or enlarge the shared one.
 
-`Busy` means that nothing was committed. A caller gets it when 256 callers
-already wait for one instance or context, when it waited five seconds for a
-place, when five attempts met a conflict or lost their connection, or when the
-pool has no connection. Wait and send the same ID and command again, a bounded
-number of times. During a release or a stall a call can take up to about 25
-seconds to answer `Busy`.
+A call answers within 10 seconds, whatever it waits for: other turns, a place, a
+connection, a lock, conflicts or COMMIT. Until then the store tries again by
+itself, so do not wrap a call in a loop for `Busy`. If the caller's own caller
+waits less, say so with `runtime.within(store, ms)`. It costs nothing, so a
+handler can give each call what is left of its request. With
+`examples/src/patience.gleam` every stage kept a limit of 1,000 ms within 5 ms.
+Only a port that computes without a query is not interrupted.
+
+- `Busy` means that nothing was committed. The time is used up, or 256 callers
+  already wait for one instance or context. The event of the call says where
+  the time went.
+- `Uncertain` means that COMMIT got no answer in time. Send the same ID and
+  command again to learn the outcome. If the first COMMIT is still at work, the
+  answer is `Busy`; ask again.
+
+Before calls had a limit, one was measured at 28 seconds until its `Busy`.
+A shorter limit makes `Busy` more frequent under load, and `Uncertain` if COMMIT
+is slow.
+
+A worker does not use this limit. It postpones an item after five attempts that
+met contention, or when none could begin within 5 seconds. Other items wait
+meanwhile, because the next page waits. With one item in the way, the most that
+unrelated items came late was:
+
+| In the way | Before the limit | Now | With a caller's rule |
+| --- | ---: | ---: | ---: |
+| A lock held on its row | 3.8 s | 3.8 s | 10.0 s |
+| A conflict in every attempt | 0.03 s | 0.03 s | 10.0 s |
+| Attempts of 1 s that end in a conflict | 5.1 s | 5.1 s | 9.9 s |
+| A turn of 4 s | 20.1 s | 8.0 s | 9.8 s |
+
+(`examples/src/blocked_page.gleam`, one item due every 50 ms, each a single
+run.) Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
 has connected again.
 
 Keep the pool's `queue_target` and `queue_interval` at the driver's defaults.
-The driver closes a connection five seconds after it was asked for, so with a
-longer queue a turn that mostly waited ends with `Storage("57014")`, which a
-worker counts as a failure.
+They decide when the pool turns a caller away, and Folio asks again until its
+limit.
 
-A turn may wait 750 ms for a lock, and one statement may take 5 seconds.
+A turn may wait 750 ms for a lock before it starts again, and one attempt may
+take 5 seconds. A turn that takes longer ends with `Storage("57014")`, which a
+worker counts as a failure.
 
 [DESIGN.md](DESIGN.md#what-a-caller-does-with-each-result) lists what a caller
 does with every other result.
@@ -345,14 +379,63 @@ does with every other result.
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all, including future and paused), `due` (can be delivered now), `paused`, `oldest_due` | `now - oldest_due` growing: delivery falls behind. `paused > 0`: see [quarantine](#quarantine-and-repair). |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
-| Worker events | The `observe` callback of `runtime.supervised` | `Delayed` repeating for one ID. `Unavailable`: the worker cannot poll at all. `Dropped(n)`: the observer was too slow and lost `n` events. |
-| Lateness | `late_ms` of the event `Processed`: from the due time to the start of the turn that delivered the item. For an outlet that includes the receiver's call. | A steady rise. |
+| Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
+| Lateness | `late_ms` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
+| Worker | `WorkerStarted`, `PageLost`, `Quarantined`, `Dropped(n)` | Starts that repeat. Any `Quarantined`. `Dropped`: the observer was too slow, or not running, and `n` events are lost. |
 | One delivered item | `runtime.audit_delivery(store, id)`, with the ID from an event or the quarantine | Its command, time and outcome. Sensitive data. |
-| Callers | Your own counters of `Busy`, `Uncertain` and other faults | A steady rate. |
 | Clock | `runtime.now(store)` | A jump against the clock of the hosts. |
 
-The observer runs beside the deliveries, one event at a time. An exception in
-it is ignored, and a slow one loses events, never deliveries.
+### Events
+
+`runtime.observed(store, by: name)` sends an event for each call to the
+`telemetry.observer` of that name, a process under your supervisor. It handles
+one event at a time. An exception in the handler is ignored, and a slow one
+loses events, never turns or deliveries: over 1,000 waiting events the next ones
+are dropped and counted.
+
+Folio brings no metrics library. The handler hands an event to yours. From
+[`examples/src/measures.gleam`](examples/src/measures.gleam), where `execute`
+stands for a function such as Erlang's `telemetry:execute/3`:
+
+```gleam
+telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
+  let #(kind, workflow) = case call {
+    telemetry.Submit(workflow) -> #("submit", workflow)
+    telemetry.Deliver(workflow, ..) -> #("deliver", workflow)
+    telemetry.Read -> #("read", "")
+    telemetry.Upkeep -> #("upkeep", "")
+  }
+  execute(
+    "folio.call",
+    [
+      #("attempts", attempts),
+      #("queued_us", spent.instance + spent.place + spent.connection),
+      #("running_us", spent.running),
+      #("commit_us", spent.commit),
+    ],
+    [
+      #("context", context),
+      #("call", kind),
+      #("workflow", workflow),
+      #("ending", string.inspect(ending)),
+    ],
+  )
+}
+```
+
+- **`work` is for logs only.** It is another value for each item, so as a label
+  it would make a series for each. Everything else has few values: the names in
+  your code, SQLSTATEs and the names of constraints.
+- **No event holds a command, an answer, a message ID, an instance key, or text
+  of a port or a receiver.** `Failed("port")` and `Failed("retry later")` say
+  only that much. A caller has the whole `Fault`; for a worker's item the text
+  is in `runtime.quarantined` once it was counted. A receiver that answers
+  `RetryLater` should log its own reason, because nothing keeps it.
+- `Failed("obsolete")` of a delivery needs no action: the item was replaced or
+  cancelled after the worker had read it.
+- An idle worker reports each poll as an `Upkeep`. Leave them out of a log.
+- Over a link the other context's turns are calls of the store given as `to:`.
+  Observe that store too, to see what fails there.
 
 ## Quarantine and repair
 
@@ -406,8 +489,9 @@ delivery. The receiver:
 - returns `Error(Rejected(reason))` when it refuses the command, or when a
   person has to repair something first. The third rejection pauses the item.
 
-A call may take 5 seconds. Then it is killed and the item is delivered again
-later; what the call had done elsewhere stays done.
+A call may take 5 seconds, or what is left of the delivery's limit. Then it is
+killed and the item is delivered again later; what the call had done elsewhere
+stays done.
 
 If the receiver is another Folio context, do not write one: use a link.
 
@@ -432,13 +516,14 @@ What the worker does with a fault of the other context:
 
 **A receiver that stays at another release is not in the quarantine.** The
 sender's work waits for as long as it lasts, with pauses of up to 10 seconds.
-It shows only as `Delayed` events that repeat for the same IDs with the text
-`SchemaChanged`, and in the backlog, where `now - oldest_due` grows. Alert on
-both. Replace the node when the other context has been released.
+It shows as deliveries that end with `Failed("retry later")` again and again for
+the same `work`, as calls of the other context's store that end with
+`SchemaChanged` if you observe that store, and in the backlog, where
+`now - oldest_due` grows. Alert on both. Replace the node when the other context has been released.
 
 **Two deployments of one context must not send to one receiver as they are.**
 Their message IDs can be equal. Then the receiver takes the second command for
-a repeat: the command is lost, the sender reports `Processed`, and neither the
+a repeat: the command is lost, the sender reports `Accepted`, and neither the
 backlog nor the quarantine shows it. If the two commands differ, the second is
 paused as `rejected ReusedId`. Until Folio closes this, give each deployment
 another context name, or a receiver of its own.

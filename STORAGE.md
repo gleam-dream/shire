@@ -72,9 +72,9 @@ already open.
 
 | What happened | The turn's result |
 | --- | --- |
-| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again, then `Busy`. The same behind a `let assert`: Folio recognises the error. |
-| A lost connection | Tried again, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
-| The turn held its connection for five seconds, and the driver closed it | `Storage("57014")`, not tried again. |
+| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert`: Folio recognises the error. |
+| A lost connection | Tried again until the limit, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
+| One attempt took five seconds | `Storage("57014")`, not tried again. If the call's limit came first, `Busy`. |
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
 | Another SQLSTATE | `Storage(sqlstate)` |
 | A wrong number of rows, an integer out of range, a value the driver cannot read or write | `Port(reason)` |

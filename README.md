@@ -335,6 +335,12 @@ The `let assert` lines keep the example short. A service handles each outcome
 and fault:
 [what a caller does with each result](DESIGN.md#what-a-caller-does-with-each-result).
 
+A call answers within 10 seconds: until then the store waits for other turns and
+tries again after a conflict by itself. `runtime.within(store, ms)` gives a call
+another limit. `runtime.observed(store, by: name)` tells a process of yours how
+each call ended and where its time went
+([OPERATIONS.md](OPERATIONS.md#monitoring)).
+
 ### To another context
 
 A context reaches another one through an outlet, and a **link** joins the two:
@@ -382,6 +388,7 @@ The modules, each with its own documentation:
 | [`folio/runtime`](src/folio/runtime.gleam) | Stores, `submit` and `deliver`, audit and replay, the worker, operations. |
 | [`folio/codec`](src/folio/codec.gleam) | How commands, answers and keys are written as text. |
 | [`folio/error`](src/folio/error.gleam) | The faults. |
+| [`folio/telemetry`](src/folio/telemetry.gleam) | The events of an observed store, and the process that handles them. |
 | [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files and checks them. |
 | [`folio/link`](src/folio/link.gleam) | How an outlet of one context reaches an address of another. |
 | [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |

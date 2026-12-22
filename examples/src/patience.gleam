@@ -251,7 +251,9 @@ pub fn main() -> Nil {
 
   // Every connection's server process stops answering.
   silent(on)
-  io.println("patience: every stage kept to its limit, and each ID settled once")
+  io.println(
+    "patience: every stage kept to its limit, and each ID settled once",
+  )
 }
 
 @external(erlang, "folio_ffi", "clock")

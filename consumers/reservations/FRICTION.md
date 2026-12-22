@@ -269,7 +269,7 @@ forgets the counter itself.
 - **Delivered deadlines.** `Expire` is a public address and must check the
   time again. `runtime.deliver` and the simulator return what a delivery
   recorded, so the memory runs assert it, decoded with the hold's codecs; a
-  worker's `Processed` event names the work item, not the hold, so the
+  worker's event names the work item, not the hold, so the
   PostgreSQL race reads the holds back.
 
 ## Invariants and how they are enforced

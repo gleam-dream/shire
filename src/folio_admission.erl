@@ -11,7 +11,7 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 %% A key lane wraps a Result; a schema lane wraps one transaction attempt,
 %% {done, Result}, contended, whose contention narrows the lane, or lost,
 %% a connection failure before COMMIT, which leaves the lane as it is.
-%% Until is when the caller's budget ends, in monotonic milliseconds.
+%% Until is when the caller's limit ends, in monotonic milliseconds.
 with_key(Key, Until, Work) -> enter({key,Key}, Until, Work, {error,busy}).
 with_slot(Scope, Until, Work) -> enter({schema,Scope}, Until, Work, {done,{error,busy}}).
 

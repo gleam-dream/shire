@@ -146,8 +146,8 @@ again after it is saved (`runtime.checked`).
 
 ## Service lifecycle
 
-`serve` starts a rest-for-one supervisor with the `pog` pool, then the
-delivery worker. The worker's start function opens and validates the store,
+`serve` starts a rest-for-one supervisor with the observer, the `pog` pool and
+then the delivery worker. The worker's start function opens and validates the store,
 so every restart re-checks the schema. The supervisor tolerates five
 restarts in 30 seconds. On SIGTERM, or after `serve <seconds>`, the CLI stops
 the supervisor: the worker finishes its current delivery within its
@@ -155,10 +155,11 @@ ten-second shutdown timeout, then the pool closes. If the whole stop takes
 more than 30 seconds the command exits with `1`. Pending deadlines stay in
 PostgreSQL for the next instance.
 
-The worker prints `delivered id=… to=… late_ms=…` for each delivery,
-`delayed id=… to=… fault=…` for each failed attempt, and
-`store unavailable fault=…` when polling fails. A delivery that keeps
-failing is quarantined; `inspect` lists it. The CLI has no command to resume
+The observer of the store prints `delivered id=… to=… late_ms=… ending=…` for
+each delivery, `delayed id=… to=… fault=…` for each failed attempt, and
+`store unavailable fault=…` when polling fails. No line holds a command or an
+answer. A delivery that keeps failing is quarantined: `paused id=…` is printed
+and `inspect` lists it. The CLI has no command to resume
 it; call `runtime.resume` (see [OPERATIONS.md](../OPERATIONS.md#quarantine-and-repair)).
 
 ## Install, release and roll back

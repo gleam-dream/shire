@@ -85,7 +85,7 @@ without steps 1 and 2.
    for the instance's turn and then for a place in the context
    ([admission](#admission-and-retries)).
 2. Open a serializable transaction. One statement sets the limits (750 ms for a
-   lock, 5 s for a statement), the search path, and a setting that marks the
+   lock, and [for a statement](#the-limit-of-a-call)), the search path, and a setting that marks the
    transaction as this turn's own. It names no table, so it cannot wait.
 3. One statement checks [the release](#the-release-fence), reads the clock,
    which is the turn's `now`, and looks for the ID's receipt. A receipt ends
@@ -136,10 +136,10 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Port | See [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes) | `Port`, `Constraint`, `Storage` or `Corrupt` |
 | Stored text | A command, answer or refusal that the codec does not read back exactly | `Corrupt` |
 | Decision | `Refuse(reason)` | `Refused(reason)`, **recorded** |
-| Contention | A serialization failure, deadlock or lock wait, five times | `Busy` |
-| Connection | Lost before COMMIT was sent, five times. An exception in the driver counts as a lost connection. | `Busy` |
-| Connection | Lost while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
-| Admission | Too many callers, or five seconds without a place | `Busy` |
+| Contention | Serialization failures, deadlocks or lock waits until the [limit](#the-limit-of-a-call) | `Busy` |
+| Connection | None to be had, or lost before COMMIT was sent, until the limit. An exception in the driver counts as a lost connection. | `Busy` |
+| Connection | Lost, or the limit reached, while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
+| Admission | Too many callers, or no place until the limit | `Busy` |
 | Delivery | A ticket of another store; too early; replaced, cancelled or paused; no receiver; not acknowledged | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged` |
 | Replay | The trace was pruned | `TraceExpired` |
 
@@ -154,7 +154,7 @@ commits.
 | `Ok(#(store, Accepted(answer)))` | Return the answer. |
 | `Ok(#(store, Owed))` | Say that the obligation is recorded. Its settlement is work of the domain. |
 | `Ok(#(store, Refused(reason)))` | Return the refusal. A new attempt needs a new ID. |
-| `Error(Busy)` | Wait, then send the same ID and command again, a bounded number of times. |
+| `Error(Busy)` | The store has tried for the whole limit. Say that the request was not done, or send the same ID and command again later. |
 | `Error(Uncertain)` | Send the identical command under the same ID to learn the outcome. |
 | `Error(ReusedId)` | Find out why two requests share an ID. Never change a command on a retry. |
 | `Error(SchemaChanged)` | Stop using this store. See [OPERATIONS.md](OPERATIONS.md#on-schemachanged). |
@@ -170,16 +170,47 @@ Admission is local to a VM and comes before a connection is taken
 ([`folio_admission.erl`](src/folio_admission.erl)). An instance runs one turn at
 a time. A context on one pool starts with eight places, halves them after a
 conflict down to one, and adds one after twelve clean attempts up to sixteen.
-256 callers may use or wait for one instance or context, each for at most five
-seconds. When a caller dies, its place is free.
+256 callers may use or wait for one instance or context, each until its call's
+limit. When a caller dies, its place is free.
 
 This only improves throughput. Correctness between VMs rests on the database. If
 the admission process dies, waiting callers get `Busy` and it starts again.
 
-A turn has five attempts, with pauses under 20 ms, and decides again on fresh
-reads each time. The driver closes a connection that one attempt has held for
-five seconds, and the turn ends with `Storage("57014")`. There is no other limit
-on the whole call.
+### The limit of a call
+
+A call has one limit for all that it waits for: its turn on the instance, a
+place, a connection, statements, locks, COMMIT, a receiver, and the pauses
+between attempts. It is 10 seconds, or what `runtime.within(store, ms)` says.
+
+Until then an attempt that met contention or lost its connection runs again,
+after a pause of up to 0.1 s, and decides on fresh reads. One attempt has at
+most 5 seconds of the limit. If they pass, the turn ends with
+`Storage("57014")`, because it would take as long the next time.
+
+PostgreSQL's `statement_timeout` does not limit COMMIT. So two things end an
+attempt. The server cancels a statement after nine tenths of the time, and the
+connection stays good. At the end of the time the driver closes the connection,
+whatever it waits for. If COMMIT was outstanding then, it may still go through
+in the server, and the answer is `Uncertain` and never `Busy`.
+`examples/src/patience.gleam` holds a call at each stage.
+
+Nothing stops the application's own code. A port that computes for longer than
+the limit is not interrupted, and its turn does not commit.
+
+Two kinds of call have another rule:
+
+- **A worker** gives up on contention after five attempts, and begins none after
+  5 seconds. Its next page waits for this one, so an item that kept trying for
+  10 seconds would hold up every other item for as long. The queue offers the
+  item again anyway.
+- **A turn over a link** has what is left of the delivery that it is part of,
+  and the worker's five attempts if a worker delivers. It ends a little before
+  the delivery does, so that its answer still arrives.
+
+pog has no limit for the wait for a connection. Folio takes one from the pool of
+`pgo` itself ([`folio_ffi.erl`](src/folio_ffi.erl)), so `gleam.toml` holds both
+to the versions whose pool and connection it knows, and
+`test/driver_check.gleam` fails if they look different.
 
 ## Folio's tables
 
@@ -219,7 +250,7 @@ Three properties of PostgreSQL do the work:
   is `SchemaChanged`, before anything was loaded or taken.
 - **Reading a view locks its name until the transaction ends.** A rename waits
   for the turns in flight, and turns wait for a rename that is not committed.
-  That wait is contention: another attempt, then `Busy`, which a worker does
+  That wait is contention: more attempts, then `Busy`, which a worker does
   not count as a failure.
 - **`pg_class`, read as data, follows the transaction's snapshot.** The snapshot
   can be older than a release committed a moment ago. The statement checks that
@@ -266,21 +297,37 @@ back to the oldest item.
 sees its items in due order, but a postponed item can be overtaken by later
 items of the same instance.
 
-Pages do not overlap. A page that dies is reported as
-`Unavailable(Internal("delivery page"))` and its items stay pending. A failed
-poll, or `SchemaChanged`, is `Unavailable`, and the worker tries again with a
-pause that doubles up to 30 seconds. Several workers, on one VM or many, may
-serve one schema.
+Pages do not overlap. A page that dies is reported as `PageLost`, and its items
+stay pending. After a failed poll, also for `SchemaChanged`, the worker tries
+again with a pause that doubles up to 30 seconds. Several workers, on one VM or
+many, may serve one schema.
 
 [OPERATIONS.md](OPERATIONS.md#quarantine-and-repair) says which failures are
 postponed, which are counted, and when an item is paused.
+
+### Events
+
+Each call of a store that is `runtime.observed` sends one typed event
+(`folio/telemetry`) when it has given back its connection and its place. The
+call marks its stages on a stopwatch with one hand, so the parts of `Spent` are
+the whole call.
+
+The event goes to one process that the application supervises. The sender never
+waits: if a thousand events are queued, or nobody has the name, the event is
+dropped and counted. So a handler that raises, hangs or is slow costs events,
+and no turn or delivery waits for it (`examples/src/observed_cost.gleam`).
+
+An event holds no command, answer, message ID, instance key, or text of a port
+or a receiver: it goes to logs and metrics that more people read than the
+database. A fault is a name, with the SQLSTATE or the constraint.
 
 ### Outlets
 
 Delivery to an outlet is **at least once**. The worker:
 
 1. checks in a transaction that the item is still pending and due;
-2. calls the receiver outside any transaction, for at most 5 seconds;
+2. calls the receiver outside any transaction, for at most 5 seconds of the
+   delivery's limit;
 3. on `Ok(Nil)`, runs the turn that consumes the item and records it.
 
 After a crash between 2 and 3 the receiver is called again with the same ID, and
@@ -366,4 +413,4 @@ Whatever replay answers, the ID still returns its recorded outcome.
 - `SchemaChanged` does not say what differs. `runtime.compare` does, except
   which of Folio's own tables was altered.
 - A simulation runs one turn at a time, so it finds no race and runs no SQL.
-- Worker events carry no count of attempts.
+- An event of a delivery does not say how often the item had failed before.

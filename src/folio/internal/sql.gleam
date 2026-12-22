@@ -238,7 +238,7 @@ fn with_connection(
   work: fn(pog.Connection) -> a,
 ) -> Result(a, Nil)
 
-/// How long one attempt may hold its connection, whatever the call's budget.
+/// How long one attempt may hold its connection, whatever the call's limit.
 /// One that reaches it takes too long by itself: running it again would only
 /// take as long again.
 const turn_ms = 5000

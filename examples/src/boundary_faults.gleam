@@ -2,7 +2,7 @@
 ////
 //// One rule decides what a failed attempt means. A failure before COMMIT
 //// is sent, returned or raised by the driver, committed nothing: the
-//// attempt is retried within the budget, then `Busy`. A failure while
+//// attempt is retried within the call's limit, then `Busy`. A failure while
 //// COMMIT is outstanding is `Uncertain`. No driver exception reaches the
 //// caller, and none counts as a `callback` failure of a delivered item.
 ////

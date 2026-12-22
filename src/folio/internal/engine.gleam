@@ -1635,7 +1635,7 @@ fn answered(fault: Fault) -> Fault {
 
 /// Storage errors that a later attempt can clear: lost connections (08),
 /// exhausted resources (53), shutdowns (57P), and conflicts that escaped the
-/// retry budget (40, 55P03). Anything else, such as a missing privilege or a
+/// call's limit (40, 55P03). Anything else, such as a missing privilege or a
 /// statement timeout, repeats, so it is counted towards quarantine.
 pub fn transient(code: String) -> Bool {
   string.starts_with(code, "08")

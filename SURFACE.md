@@ -4,7 +4,7 @@ For the library's owner and contributors: what an application may import, and
 why it has this shape. The documentation of each function is in its module
 (`gleam docs build`).
 
-Ten modules are public. Everything under `folio/internal` is not, although
+Eleven modules are public. Everything under `folio/internal` is not, although
 Gleam cannot stop another package from importing it. Nothing is frozen before a
 published 1.0.
 
@@ -19,6 +19,7 @@ published 1.0.
 | [`folio/link`](#foliolink) | join an outlet to an address of another context |
 | [`folio/simulation`](#foliosimulation) | run schedules of one or several contexts in memory, in tests |
 | [`folio/schedule`](#folioschedule) | write such a schedule, and read what it did |
+| [`folio/telemetry`](#foliotelemetry) | hear how each call of a store ended, and where its time went |
 | [`folio/migration`](#foliomigration) | write and check migration files, from the command line |
 
 ## `folio/codec`
@@ -87,9 +88,10 @@ outside a turn and answers with a `Fault`.
 | `memory`, `at`, `data` | Make a memory store, move its clock, read its value |
 | `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver, or serve it by a link |
 | `checked` | Check every `save`, in tests |
+| `within`, `observed` | The same store with another limit for each call, or with an observer |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
 | `ready`, `deliver` → `Recorded`; `Ticket` with `due`, `workflow`, `id` | Deliver queued work by hand, in tests |
-| `supervised`, `start`, `stop`, `Runner`, `Event` (`Processed`, `Delayed`, `Unavailable`, `Dropped`) | Deliver it in an application |
+| `supervised`, `start`, `stop`, `Runner` | Deliver it in an application |
 | `read` | The application's own queries in one read-only snapshot |
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
@@ -97,7 +99,7 @@ outside a turn and answers with a `Fault`.
 | `backlog`, `quarantined`, `resume`, `prune_traces`, `now`; `Backlog`, `Quarantined` | Operations |
 | `Store(mode)` | Type for annotations |
 
-`read`, `open`, `connect`, `link`, the workers and the operations except `now` take
+`read`, `open`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.
 The rest takes both.
 
@@ -107,7 +109,7 @@ The rest takes both.
 
 | Variants | |
 | --- | --- |
-| `Busy`, `Uncertain` | Send the same ID again |
+| `Busy`, `Uncertain` | Nothing was committed within the limit, or COMMIT got no answer: send the same ID again |
 | `Storage(sqlstate)`, `Constraint(name)` | PostgreSQL refused a statement |
 | `Port(reason)` | A port broke its contract |
 | `Corrupt(resource)` | Stored text or a stored row cannot be read |
@@ -151,6 +153,15 @@ The rest takes both.
 A module of its own, because `folio/simulation` runs in an internal module that
 needs these types, and an alias carries no constructors.
 
+## `folio/telemetry`
+
+| Items | |
+| --- | --- |
+| `observer` | The process that handles events, for your supervisor |
+| `Event` (`Called`, `Quarantined`, `WorkerStarted`, `PageLost`, `Dropped`) | What it is given |
+| `Call` (`Submit`, `Deliver`, `Read`, `Upkeep`), `Ending`, `Conflicts`, `Spent` | Which call, how it ended, why it ran again, and where its time went |
+| `Message` | The observer's name is a `Name(Message)` |
+
 ## `folio/migration`
 
 `main` is the command that writes a file into `priv/migrations`, or checks
@@ -184,6 +195,12 @@ word of the command, so it writes no files for a context of that name.
    not drive this context's worker as if it were its own failure.
 9. **`submit` returns the store on PostgreSQL too**, where it never changes: one
    contract for both backends lets one scenario run on both.
-10. **The application owns its tables.** Folio describes no table, writes none
+10. **An event is not a `Fault` and holds no payload.** It goes where more people
+    read than the database. A fault is reduced to its name in one function that
+    names every variant, so a new one cannot bring its text along.
+11. **The limit belongs to the store value.** `within` returns another value, as
+    `checked` does, so one call can have its own without an argument on every
+    function.
+12. **The application owns its tables.** Folio describes no table, writes none
     but its own four, and has no way to declare a rule over several rows. The
     port, the database's constraints and a query that audits the rule do that.

@@ -20,7 +20,7 @@ with the owner computed from the target's key.
   every turn that produces it.
 - One facts type for each command of an address, instead of one type with an
   `Unread` case.
-- The count of attempts in worker events.
+- How often an item had failed before, in the event of its delivery.
 - A `SchemaChanged` that names what differs.
 
 ## P7. Protocols between two contexts
@@ -46,6 +46,5 @@ Each gap has a sign that would bring the work back.
 | A writer forgets a shared rule | An audit query finds a breach | A check on the context, after `save` |
 | A changed rule is found only for a recorded port, and a changed `load`, or a false reason under which old code still runs, not at all | An old writer in production that the rehearsal let through | Run the new `load` beside the old one on the same rows |
 | Service pauses at each new revision | A consumer that cannot accept it | Let a definition serve two revisions |
-| A caller can wait 25 s for `Busy` | A caller's own limit passes first | A limit for the whole call |
 | Cigogne gives 5 s to a whole batch | A migration that cannot be split | Ask Cigogne for a setting |
 | A server's clock can step back, and Folio does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |
