@@ -10,6 +10,7 @@
 //// lapsed) use inventory's own outlet.
 
 import folio/error.{type Fault}
+import folio/link.{type Link}
 import folio/runtime.{type Store}
 import gleam/result
 import reservations/contract.{
@@ -18,6 +19,35 @@ import reservations/contract.{
 }
 import reservations/inventory.{type Inventory}
 import reservations/orders.{type Orders}
+
+/// Orders' commands go to inventory, and what came of each comes back.
+pub fn commands(ord: Orders(m), inv: Inventory(n)) -> Link {
+  link.request(
+    from: ord.commands,
+    to: inv.hold,
+    command: fn(c) { c },
+    reply: ord.order,
+    with: fn(command: HoldCommand, outcome) {
+      orders.Reply(command.hold, command.sku, case command, outcome {
+        Place(..), Ok(_) -> orders.Granted
+        Place(..), Error(r) -> orders.Rejected(contract.refusal_tag(r))
+        Confirm(..), Ok(_) -> orders.ConfirmAccepted
+        Confirm(..), Error(r) -> orders.ConfirmRejected(contract.refusal_tag(r))
+        // Released now, or already expired or released: nothing is held.
+        Cancel(..), _ -> orders.CancelDone
+        // Orders never send it, but the contract has it.
+        Expire(..), _ -> orders.Expired
+      })
+    },
+  )
+}
+
+/// Inventory tells orders that a hold lapsed.
+pub fn events(inv: Inventory(m), ord: Orders(n)) -> Link {
+  link.forward(from: inv.events, to: ord.order, command: fn(e: HoldEvent) {
+    orders.Reply(e.reference, e.sku, orders.Expired)
+  })
+}
 
 /// The ID of the reply derived from a command's message ID. Deterministic,
 /// so a redelivered command yields the same reply ID and payload.

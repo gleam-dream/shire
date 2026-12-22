@@ -144,6 +144,15 @@ fn line_tag(status: LineStatus) -> String {
 
 /// The context's name is its schema's, which the queries spell out.
 pub fn new(port: OrderPort(mode)) -> Result(Orders(mode), context.Problem) {
+  deciding(port, decide)
+}
+
+/// The context with another decision, for a test that needs a wrong one.
+pub fn deciding(
+  port: OrderPort(mode),
+  decide: fn(View, OrderCommand, Int) ->
+    workflow.Decision(OrderStatus, Change, OrderRefusal),
+) -> Result(Orders(mode), context.Problem) {
   let ctx = context.rooted("orders", codec.text) |> context.revision(1)
   let #(ctx, commands) =
     workflow.outlet(ctx, "hold_commands", contract.hold_command())
