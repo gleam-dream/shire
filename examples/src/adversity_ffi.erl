@@ -1,6 +1,6 @@
 %% Fault injection and measurement for the adversity modules only.
 -module(adversity_ffi).
--export([env/1, millis/0, kill_admission/0, admission_alive/0,
+-export([env/1, millis/0, kill_admission/0, admission_alive/0, waiting/0,
          settled_memory/0, process_memory/1, supervisor_worker/1,
          kill/1, write_marker/1, marker_exists/1,
          count_retry/0, retries/0]).
@@ -22,6 +22,13 @@ admission_alive() ->
         undefined -> false;
         Pid -> is_process_alive(Pid)
     end.
+
+%% Turns in line for a place of their context, beyond those that have one. The
+%% record is `lane` in `folio_admission`.
+waiting() ->
+    {Lanes, _} = sys:get_state(folio_admission),
+    lists:sum([length(Queue) - Running
+               || {{schema, _}, {lane, _, _, Running, Queue}} <- maps:to_list(Lanes)]).
 
 %% Total VM memory after a full collection of every process.
 settled_memory() ->
