@@ -378,8 +378,8 @@ pub fn latest(tx: Tx, limit: Int) -> Result(List(p.Saved), Fault) {
 
 /// What there is of an outlet's item before its receiver is called.
 pub type Outgoing {
-  /// It has a receipt, for this message. The receiver took it.
-  Delivered(p.Envelope)
+  /// There is a receipt with its ID, whatever the message.
+  Delivered
   Waiting
   /// It is gone, or held back.
   Gone
@@ -394,7 +394,7 @@ pub fn outgoing(
   let p.Work(id, due, p.Envelope(target, body), held) = work
   use tx, now, #(_, found) <- with_receipt(call, id)
   case found {
-    Some(receipt) -> Ok(#(now, Delivered(receipt.message)))
+    Some(_) -> Ok(#(now, Delivered))
     None -> {
       use rows <- result.map(
         sql.rows(tx, queries.eligible(_, id, due, target, body, slot(held), now)),

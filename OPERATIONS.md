@@ -649,7 +649,7 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `callback` | An exception in a codec, key function, rule, port or receiver. |
 | `port <text>` | A port's query returned an unexpected number of rows or an integer out of range, or the port broke its transaction. |
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
-| `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
+| `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, an outlet with no receiver, or another message under an ID that has a receipt. The last can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again: no repair helps, so delete the item's row as the owner, or send the message under a new ID. |
 | `contract` | The work names something this definition does not have. |
 | `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
@@ -834,7 +834,11 @@ command, and nothing runs.
 
 `runtime.forget(store, older_than_ms, limit)` deletes erased receipts of at least
 that age, and only those. **A message whose ID is forgotten runs again if it is
-sent again.** Choose an age beyond every retry, restored backup and delayed
+sent again.** What it queues has the same IDs as the first time. If those still
+have receipts, they count as done: a reminder with the same content does not run
+again, and an outlet's receiver is not called. With other content they are
+quarantined as `invalid`. To have all of it run again, erase and forget the
+receipts of what the turn queued together with its own. Choose an age beyond every retry, restored backup and delayed
 message. Until then an erased receipt takes about 235 bytes with its index
 entry. A million went in 2 seconds, 1,000 at a time.
 
@@ -997,7 +1001,9 @@ start. A copy made anew from the original is detached anew under the same name.
 Give each other copy a name of its own, also a copy of a copy.
 
 A paused item of a copy is a message that its original sends. Leave it, delete
-it, or `resume` it if the copy has receivers of its own.
+it, or `resume` it if the copy has receivers of its own. That holds for every
+item in an outlet, also for one that was paused before the copy was made and
+keeps its first reason.
 
 **Replies that are owed stay with the original.** `detach` also pauses the
 replies that wait in the copy, and forgets who asked for what is still open:

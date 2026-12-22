@@ -611,6 +611,35 @@ fn renewed(admin: Pool) -> Nil {
   io.println(
     "postgres: items that a forgotten turn queued again were done at their next delivery, and called no receiver",
   )
+
+  // The same IDs with other messages. Neither can ever be delivered.
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(asking, senders)
+  process.sleep(5)
+  let assert Ok(2) = runtime.forget(asking, 1, 10)
+  let assert Accepted(Nil) =
+    insist(asking, "later", w.desk.later, #("other", True))
+  let assert Accepted(Nil) = insist(asking, "ask", w.desk.ask, #(person, 2))
+  process.sleep(20)
+  let assert Ok([_, _] as tickets) = runtime.ready(asking, 10)
+  list.each(tickets, fn(ticket) {
+    let found = runtime.deliver(asking, ticket) |> result.replace(Nil)
+    let assert True = found == Error(error.ReusedId) as string.inspect(found)
+  })
+  let held = fn() {
+    let assert Ok(held) = runtime.quarantined(asking, 10)
+    list.map(held, fn(item) { #(item.workflow, item.reason) })
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  }
+  let assert Ok(runner) = runtime.start(asking, 5)
+  until("both in the quarantine", 500, fn() { list.length(held()) == 2 })
+  let assert Ok(Nil) = runtime.stop(runner.data)
+  let assert [#("later", "invalid"), #("questions", "invalid")] = held()
+  let assert Error(Nil) = process.receive(seen, 0)
+  let assert Ok(left) = runtime.backlog(asking)
+  let assert #(0, 2) = #(left.due, left.paused)
+  io.println(
+    "postgres: with other messages under those IDs a worker quarantined both items, and called no receiver",
+  )
 }
 
 /// While `about` reads a page, its receipt is erased and forgotten and the ID

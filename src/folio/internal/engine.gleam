@@ -1676,8 +1676,9 @@ fn forward(
   use #(now, found) <- result.try(pg.outgoing(call, work))
   case found, now < work.due {
     _, True -> Error(error.TooEarly)
-    // Delivered before. The second half gives that receipt.
-    pg.Delivered(message), False if message == work.message -> Ok(call)
+    // Delivered before. The second half gives that receipt, or refuses an item
+    // that has its ID and another message.
+    pg.Delivered, False -> Ok(call)
     pg.Waiting, False ->
       offer(store, call, sink, work.id, work.message.body, now)
       |> result.replace(sql.acknowledged(call))

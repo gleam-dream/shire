@@ -1011,7 +1011,9 @@ pub fn erase(
 
 /// Delete at most `limit` erased receipts that were written more than
 /// `older_than_ms` ago, and return how many. **A message whose ID is forgotten
-/// runs again if it is sent again.** Nothing else in Folio forgets an ID.
+/// runs again if it is sent again.** What it queues then keeps its old IDs: those
+/// that still have receipts count as done, and with another message they are
+/// quarantined. Nothing else in Folio forgets an ID.
 pub fn forget(
   store: Store(Postgres),
   older_than_ms: Int,
