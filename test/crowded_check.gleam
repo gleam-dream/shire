@@ -110,6 +110,17 @@ fn notes() -> Port(Postgres, String, Int, Nil, Int) {
   |> port.recorded(state: codec.integer, facts: codec.unit)
 }
 
+/// Leaves the turn's transaction for one of its own in the same schema, so
+/// that Folio must ask whether the turn is over.
+fn leaver() -> Port(Postgres, String, Nil, Nil, Int) {
+  port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(db, _) {
+    list.each(["ROLLBACK", "BEGIN", "SET LOCAL search_path = crowded"], fn(sql) {
+      let assert Ok(_) = pog.query(sql) |> pog.execute(db)
+    })
+    Ok(Nil)
+  })
+}
+
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
   installed.new(pool, "crowded", 1, tables)
   look_alikes(pool)
@@ -141,6 +152,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   }
   let #(ctx, write) = address(ctx, "write")
   let #(ctx, ring) = address(ctx, "ring")
+  let #(ctx, leave) = address(ctx, "leave")
   let adds = fn(address, react) {
     workflow.define(
       address,
@@ -166,6 +178,15 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
     ctx
     |> context.workflow(writing)
     |> context.workflow(adds(ring, fn(_, _) { [] }))
+    |> context.workflow(
+      workflow.define(
+        leave,
+        leaver(),
+        decide: fn(_, _, _, _) { workflow.Accept(1, 1) },
+        evolve: fn(s, _) { s },
+        react: fn(_, _) { [] },
+      ),
+    )
     |> context.build
   let assert Ok(store) = runtime.open(definition, pool)
   // The formats are stored by now, and the second open compares them.
@@ -207,6 +228,8 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       |> port.rows
     })
   let assert 1 = installed.number(pool, "SELECT writes FROM crowded.notes")
+  let assert Error(error.Port("the port ended the turn's transaction")) =
+    runtime.submit(s, "4", leave, "a")
 
   // The worker postpones an item, then counts it until it is quarantined.
   let assert Ok(worker) =
@@ -216,6 +239,18 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let later = error.RetryLater("later")
   let no = error.Rejected("no")
   answer([Error(later), Error(later)])
+  // The worker reports no failure to postpone, so look at the rows.
+  settle(fn() {
+    case
+      installed.number(
+        pool,
+        "SELECT count(*) FROM crowded.folio_pending WHERE available > due",
+      )
+    {
+      2 -> Ok(Nil)
+      _ -> Error(Nil)
+    }
+  })
   answer(list.repeat(Error(no), 6))
   let quarantined =
     settle(fn() {
