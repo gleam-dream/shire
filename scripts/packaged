@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Prove a source archive from outside the repository. A new application in a
+# folder of its own depends on the unpacked archive and on nothing else here:
+# it writes its migration files, applies them with Cigogne and serves a turn.
+# Its code is the README's example, taken from the archive.
+# Usage: scripts/packaged <folio-<version>-src.tar.gz>   (`scripts/release` runs it)
+set -euo pipefail
+archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+cd "$(dirname "$0")/.."
+source scripts/cluster
+disposable
+start_cluster
+
+mkdir "$tmp/unpacked"
+tar -xzf "$archive" -C "$tmp/unpacked"
+folio=$(echo "$tmp"/unpacked/*)
+app="$tmp/lending"
+mkdir -p "$app/src" "$app/build"
+# The versions that the archive's examples lock. Their packages, if they are
+# here, spare a lookup of each on Hex.
+if [[ -d examples/build/packages ]]; then cp -R examples/build/packages "$app/build/"; fi
+cp "$folio/examples/gleam.toml" "$folio/examples/manifest.toml" "$app/"
+sed -i.bak "s@path = \"..\"@path = \"$folio\"@" "$app/gleam.toml" "$app/manifest.toml"
+cp -R "$folio/examples/src/loans.gleam" "$folio/examples/src/loans" "$app/src/"
+cat > "$app/src/lending.gleam" <<GLEAM
+import folio/runtime
+import gleam/erlang/process
+import gleam/io
+import loans
+import loans/sql
+import pog
+
+pub fn main() {
+  let pool = process.new_name("lending")
+  let assert Ok(_) =
+    pog.default_config(pool)
+    |> pog.host("$tmp")
+    |> pog.user("folio_test")
+    |> pog.database("postgres")
+    |> pog.start
+  let db = pog.named_connection(pool)
+  let assert Ok(app) = loans.new(loans.postgres())
+  let assert Ok(store) = runtime.open(app.definition, pool)
+  let assert Ok(_) = sql.add_member(db, "ana")
+  let assert Ok(now) = runtime.now(store)
+  let lend = loans.Lend("emma", "ana", now + 60_000)
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
+    runtime.submit(store, "first", app.loan, lend)
+  let assert Ok(pog.Returned(1, [sql.LoanRow("ana", _, False)])) =
+    sql.loan(db, "emma")
+  io.println("Packaged library: an application outside the repository wrote its migrations, applied them and served a turn")
+}
+GLEAM
+
+cd "$app"
+gleam build --warnings-as-errors
+gleam run -m folio/migration -- loans
+gleam run -m folio/migration -- loans 1
+# The application adds its tables to its first release. The example has them,
+# and lacks nothing of what was just written.
+written=$(echo priv/migrations/*-release_loans_1.sql)
+with_tables=$(echo "$folio"/examples/priv/migrations/*-release_loans_1.sql)
+if diff "$written" "$with_tables" | grep '^<'; then
+  echo "packaged: the archive's example is not its first release with tables added" >&2
+  exit 1
+fi
+cat "$with_tables" > "$written"
+DATABASE_URL=$(database_url postgres) gleam run -m cigogne all
+gleam run -m lending
