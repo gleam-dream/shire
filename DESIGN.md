@@ -239,6 +239,19 @@ to the versions whose pool and connection it knows, and
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
+**The journal's key is a number and then the ID.** Every turn looks its ID up
+there and then adds a row. PostgreSQL tracks the lookup by index page, so with
+the ID alone, IDs that sort by arrival bring all turns to one page, and turns
+that share nothing conflict. The number is the first byte of the ID's SHA-256.
+It puts neighbouring IDs on 256 parts of the index. More parts were no better,
+and dearer.
+
+PostgreSQL generates the number (`shard`), so no row can stand under a wrong
+one, where a repeat of its message would not find it and would run again. A
+number from Folio would be cheaper, and nothing would check it. A lookup by ID
+alone still answers right, but reads the whole table: [how to look one up by
+hand](OPERATIONS.md#one-receipt-by-hand).
+
 The check that a claim has its receipt is a trigger and not a foreign key. A key
 would also be checked for each receipt that an erasure deletes, which needs an
 index on `folio_instances (turn)`, and every turn would pay for it. On one

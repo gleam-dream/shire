@@ -676,16 +676,17 @@ model.
 
 **On a small database such a test can pass although `load` reads the fact
 outside the turn.** PostgreSQL tracks an index lookup by page. Every turn looks
-its ID up in the journal and adds its receipt there, and a small journal is one
-page. So any two concurrent turns conflict, one runs again, and its second load
-sees the other's commit. In a large journal they seldom conflict, and the rule
-breaks. The same happens in your own small tables. A race test therefore needs:
+its ID up in the journal and adds its receipt there, and a small journal is a
+few pages. So two concurrent turns often conflict, one runs again, and its second
+load sees the other's commit. In a large journal they seldom conflict, and the
+rule breaks. The same happens in your own small tables. A race test therefore needs:
 
 1. a **control**: the same schedule with the fact read on another connection.
    It must break the rule. Until it does, the test proves nothing;
-2. if the control does not break it, a few thousand rows between the two turns'
-   keys: in the journal between their message IDs, and in your table between
-   their rows. `spread` in `examples/src/installed.gleam` does this;
+2. if the control does not break it, rows between the two turns' keys: 100,000
+   receipts whose message IDs sort between theirs, because the journal keeps IDs
+   in 256 parts, and a few thousand rows between theirs in your table. `spread`
+   in `examples/src/installed.gleam` does this for the journal;
 3. the real port on the same data, which must keep the rule.
 
 A crowd of concurrent turns does not replace the control.
