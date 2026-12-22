@@ -1175,20 +1175,28 @@ fn spoiled(db: Db(access), commit: Bool) -> Nil {
 /// one that write is refused too.
 fn ended(on: Pools, fault: Fault, escapes: Bool) -> Nil {
   use commit <- list.each([True, False])
+  // Each with its fault on a checked store, which writes once more between
+  // `load` and `save`, and so notices the first one there on any pool.
   let ports = [
-    port.postgres(
-      load: fn(db, c) {
-        spoiled(db, commit)
-        ported.load(db, c)
-      },
-      save: ported.save,
+    #(
+      port.postgres(
+        load: fn(db, c) {
+          spoiled(db, commit)
+          ported.load(db, c)
+        },
+        save: ported.save,
+      ),
+      error.Port("the port ended the turn's transaction"),
     ),
-    port.postgres(load: ported.load, save: fn(db, s) {
-      spoiled(db, commit)
-      ported.save(db, s)
-    }),
+    #(
+      port.postgres(load: ported.load, save: fn(db, s) {
+        spoiled(db, commit)
+        ported.save(db, s)
+      }),
+      fault,
+    ),
   ]
-  use port <- list.each(ports)
+  use #(port, checked) <- list.each(ports)
   let label = "ended early: " <> string.inspect(commit)
   let after = fn(tally, more) {
     case escapes {
@@ -1203,6 +1211,11 @@ fn ended(on: Pools, fault: Fault, escapes: Bool) -> Nil {
   let assert Error(found) = submitted(s, app) as label
   let assert True = found == fault as label
   let assert True = left(on) == #(after(0, 5), #(0, 0, 0)) as label
+  clear(on)
+  let answer = submitted(runtime.checked(s), app) |> result.replace(Nil)
+  let assert True = answer == Error(checked)
+    as { label <> ", checked: " <> string.inspect(answer) }
+  let assert #(_, #(0, 0, 0)) = left(on) as label
   // A delivery, whose turn would also arm nothing and consume the ticket.
   clear(on)
   let #(good, before) = open(on, ported.postgres())

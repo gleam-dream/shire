@@ -135,14 +135,14 @@ fn unwritten(commands: Int, allowed: Int) -> Result(Nil, Fault) {
   }
 }
 
+const ended = error.Port("the port ended the turn's transaction")
+
 /// `commands` are those that may have written before the receipt, if it is known.
 fn record(tx: Tx, e: p.Saved, commands: Option(Int)) -> Result(Nil, Fault) {
   // The guard: `folio.turn` was set for the turn's own transaction only, so
   // it is gone once a port has committed or rolled that transaction back.
-  // This is Folio's first write after the port, and every later one follows
-  // it. The turn's search_path went with the setting, so the name itself
-  // may resolve to nothing.
-  let ended = error.Port("the port ended the turn's transaction")
+  // Every later write of Folio's follows this one. The turn's search_path went
+  // with the setting, so the name itself may resolve to nothing.
   use written <- result.try(
     sql.rows(tx, queries.record(
       _,
@@ -203,12 +203,14 @@ pub fn transact(
     list.length(option.values([dispatch.source])) + 1 + locked
   }
   let still = fn(locked) {
-    use rows <- result.try(
-      sql.rows(tx, queries.touch(_, dispatch.owner, dispatch.id)),
-    )
-    case rows {
-      [row] -> unwritten(row.commands, allowed(locked))
-      _ -> Error(error.Port("the port ended the turn's transaction"))
+    // Once a port has ended the transaction, this one finds no table, or is a
+    // claim of its own that has no receipt.
+    case sql.rows(tx, queries.touch(_, dispatch.owner, dispatch.id)) {
+      Ok([row]) -> unwritten(row.commands, allowed(locked))
+      Ok(_)
+      | Error(error.Storage("42P01"))
+      | Error(error.Constraint("folio_turn_recorded")) -> Error(ended)
+      Error(fault) -> Error(fault)
     }
   }
   use attempt <- result.try(
