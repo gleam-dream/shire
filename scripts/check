@@ -178,6 +178,7 @@ part_turns() {
   cd examples
   gleam run -m folio/migration -- check
   gleam run -m quickstart
+  gleam run -m ids
   gleam run -m announced
   example reminders
   example billing

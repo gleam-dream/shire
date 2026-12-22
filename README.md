@@ -46,7 +46,12 @@ both stores.
 pub type Command {
   Lend(book: String, member: String, due: Timestamp)
   Return(book: String)
-  Overdue(book: String)
+  /// Only the deadline sends it: nobody else can make a `Clock`.
+  Overdue(book: String, by: Clock)
+}
+
+pub opaque type Clock {
+  Clock
 }
 
 pub type Loan {
@@ -98,9 +103,9 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
           Lend(..), None, _ -> Refuse("unknown member")
           Lend(..), Some(_), _ -> Refuse("already lent")
           Return(_), Some(_), _ -> Accept(Nil, None)
-          Overdue(_), Some(loan), _ ->
+          Overdue(..), Some(loan), _ ->
             Accept(Nil, Some(Loan(..loan, late: True)))
-          Return(_), None, _ | Overdue(_), None, _ -> Refuse("not lent")
+          Return(_), None, _ | Overdue(..), None, _ -> Refuse("not lent")
         }
       },
       evolve: fn(_, next) { next },
@@ -108,7 +113,7 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
         case step.after {
           Some(Loan(late: True, ..)) -> []
           Some(Loan(due:, ..)) -> [
-            workflow.arm(end, Overdue(step.command.book), due:),
+            workflow.arm(end, Overdue(step.command.book, Clock), due:),
           ]
           None -> [workflow.disarm(end)]
         }
@@ -132,10 +137,60 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
 
 None of them sees a database. A refusal runs neither `evolve` nor `react`.
 
+Whoever has an address can submit any command that its codec takes. So only
+Folio's delivery should be able to say that a loan is overdue. `Clock` is opaque:
+another module that writes `Overdue("emma", Clock)` does not compile. The codec
+stores only the book and puts the `Clock` back when the deadline is delivered.
+
 `mode` says which backend a value is for, so `new` is written once and takes the
 port of either. `context.revision(1)` names the release of the tables that this
 code is written for. `command()` is the command's codec, and `codec.initial`
 lets a codec change in a later release.
+
+A book and a member are both a `String` here, and a `key` that returned the
+member would compile. Where a command holds several IDs, give each kind a type
+of its own ([`ids.gleam`](examples/src/ids.gleam)):
+
+```gleam
+pub type BookId {
+  BookId(String)
+}
+
+pub type MemberId {
+  MemberId(String)
+}
+
+pub type Reserve {
+  Reserve(member: MemberId, book: BookId)
+}
+
+fn book_id() -> Codec(BookId) {
+  codec.map(
+    codec.text,
+    format: "book-id",
+    into: fn(id) {
+      let BookId(text) = id
+      text
+    },
+    from: fn(text) { Ok(BookId(text)) },
+  )
+}
+```
+
+```gleam
+let ctx = context.rooted("shelf", book_id())
+let #(ctx, desk) =
+  workflow.at(
+    ctx,
+    "reserve",
+    command: reserve(),
+    key: fn(c) { c.book },
+    answer: codec.unit,
+    refusal: member_id(),
+  )
+```
+
+With `c.member` as the key this does not compile: a `BookId` was expected.
 
 ### The tables
 
@@ -210,7 +265,7 @@ fn load(
         False -> #(loan, Unknown)
       }
     }
-    Return(_) | Overdue(_) -> Ok(#(loan, Unread))
+    Return(_) | Overdue(..) -> Ok(#(loan, Unread))
   }
 }
 
@@ -265,7 +320,7 @@ pub fn memory() -> LoanPort(Memory(Shelves)) {
             True -> Known
             False -> Unknown
           }
-        Return(_) | Overdue(_) -> Unread
+        Return(_) | Overdue(..) -> Unread
       }
       #(dict.get(db.loans, c.book) |> option.from_result, member)
     },
@@ -429,6 +484,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | Module | Shows |
 | --- | --- |
 | `quickstart` | The smallest context, in memory |
+| `ids` | A type for each kind of ID |
 | `reminders` | The smallest use of a deadline |
 | `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
 | `announced` | An event with two listeners, in memory |

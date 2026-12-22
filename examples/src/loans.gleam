@@ -19,7 +19,12 @@ import loans/sql
 pub type Command {
   Lend(book: String, member: String, due: Timestamp)
   Return(book: String)
-  Overdue(book: String)
+  /// Only the deadline sends it: nobody else can make a `Clock`.
+  Overdue(book: String, by: Clock)
+}
+
+pub opaque type Clock {
+  Clock
 }
 
 pub type Loan {
@@ -71,9 +76,9 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
           Lend(..), None, _ -> Refuse("unknown member")
           Lend(..), Some(_), _ -> Refuse("already lent")
           Return(_), Some(_), _ -> Accept(Nil, None)
-          Overdue(_), Some(loan), _ ->
+          Overdue(..), Some(loan), _ ->
             Accept(Nil, Some(Loan(..loan, late: True)))
-          Return(_), None, _ | Overdue(_), None, _ -> Refuse("not lent")
+          Return(_), None, _ | Overdue(..), None, _ -> Refuse("not lent")
         }
       },
       evolve: fn(_, next) { next },
@@ -81,7 +86,7 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
         case step.after {
           Some(Loan(late: True, ..)) -> []
           Some(Loan(due:, ..)) -> [
-            workflow.arm(end, Overdue(step.command.book), due:),
+            workflow.arm(end, Overdue(step.command.book, Clock), due:),
           ]
           None -> [workflow.disarm(end)]
         }
@@ -101,14 +106,14 @@ fn command() -> codec.Codec(Command) {
       fn(c) { Lend(c.0, c.1.0, c.1.1) },
     )
   let return = codec.variant("return", codec.text, Return)
-  let overdue = codec.variant("overdue", codec.text, Overdue)
+  let overdue = codec.variant("overdue", codec.text, Overdue(_, Clock))
   codec.variants(
     [codec.case_of(lend), codec.case_of(return), codec.case_of(overdue)],
     fn(c) {
       case c {
         Lend(book, member, due) -> codec.tag(lend, #(book, #(member, due)))
         Return(book) -> codec.tag(return, book)
-        Overdue(book) -> codec.tag(overdue, book)
+        Overdue(book, _) -> codec.tag(overdue, book)
       }
     },
   )
@@ -132,7 +137,7 @@ fn load(
         False -> #(loan, Unknown)
       }
     }
-    Return(_) | Overdue(_) -> Ok(#(loan, Unread))
+    Return(_) | Overdue(..) -> Ok(#(loan, Unread))
   }
 }
 
@@ -164,7 +169,7 @@ pub fn memory() -> LoanPort(Memory(Shelves)) {
             True -> Known
             False -> Unknown
           }
-        Return(_) | Overdue(_) -> Unread
+        Return(_) | Overdue(..) -> Unread
       }
       #(dict.get(db.loans, c.book) |> option.from_result, member)
     },

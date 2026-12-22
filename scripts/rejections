@@ -65,6 +65,20 @@ import folio/context
 import folio/workflow
 pub type Sale{Sale(order:String,total:Int)}
 pub fn good(sale:codec.Codec(Sale)){workflow.apart(context.new("shop"),"sale",identity:codec.text,command:sale,key:fn(s){s.order},answer:codec.unit,refusal:codec.unit)}'
+# A deadline's command stays with its module, in the README's own example.
+mkdir -p src/loans
+cp "$OLDPWD/examples/src/loans.gleam" src/
+cp "$OLDPWD/examples/src/loans/sql.gleam" src/loans/
+accept 'command that anyone may send' 'import loans
+pub fn good(){loans.Return("emma")}'
+reject 'the command of a deadline from another module' 'import loans
+pub fn bad(){loans.Overdue("emma",loans.Clock)}' 'Use of private value'
+reject 'the command of a deadline without its proof' 'import loans
+pub fn bad(){loans.Overdue("emma",Nil)}' 'Type mismatch' 'loans.Clock' 'Nil'
+rm -r src/loans src/loans.gleam
+# With a type for each kind of ID, a key is made from the right field.
+accept 'key from the ID of the root' "$(cat "$OLDPWD/examples/src/ids.gleam")"
+reject 'a key from another ID' "$(sed 's/key: fn(c) { c.book }/key: fn(c) { c.member }/' "$OLDPWD/examples/src/ids.gleam")" 'Type mismatch' 'fn(Reserve) -> BookId' 'fn(Reserve) -> MemberId'
 # A deadline is declared for one workflow and one target. The workflow `order`
 # takes an `Int`, and what may arm or cancel it is typed by that.
 over_deadline() { # over_deadline <the command of the workflow> <its effect>

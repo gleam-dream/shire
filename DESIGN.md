@@ -606,7 +606,9 @@ at `REPEATABLE READ`, and the message runs a second time.
 - An erasure finds a person by the commands. It does not reach files, backups or
   other contexts ([OPERATIONS.md](OPERATIONS.md#retention-and-erasure)).
 - A wrong `save` is silent in production. `runtime.checked` is for tests.
-- Any caller can submit to an address that is meant for deadlines only.
+- Any caller can submit to an address that is meant for deadlines only, unless
+  its command holds a value of an opaque type, as [README](README.md#the-rules)
+  shows. Folio does not say in a turn who sent the command.
 - An effect whose target belongs to another definition is found by the turn that
   produces it, not by `context.build`.
 - `codec.upgrade` expresses one step after `codec.initial`.
