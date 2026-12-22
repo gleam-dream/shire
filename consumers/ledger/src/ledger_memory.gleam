@@ -1,6 +1,6 @@
-//// Memory entry point: `gleam run -m ledger_memory`. Runs the scenario on
-//// the reference store, a fixed schedule with a lost reply and a deadline
-//// delivered twice, and replays explored schedules on fresh stores.
+//// Memory entry point: `gleam run -m ledger_memory`. Runs a
+//// fixed schedule with a lost reply and a deadline delivered twice, and
+//// replays explored schedules on fresh stores.
 
 import folio/port.{type Memory}
 import folio/runtime
@@ -218,11 +218,6 @@ fn reopening() -> Nil {
 
 pub fn main() -> Nil {
   let assert Ok(app) = ledger.new(memory.ports())
-  let _ =
-    runtime.memory(app.definition, dict.new())
-    |> scenario.run(app, book, 0, scenario.memory())
-    |> scenario.reopened(app, book, 0)
-  io.println("memory: scenario passed, and reopened invoices were collected")
   fixed(app)
   io.println("memory: fixed schedule replayed with identical trace")
   reopening()

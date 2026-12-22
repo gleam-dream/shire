@@ -57,9 +57,11 @@ exactly their seven accounts.
   identical submissions share one outcome. 8 racing payloads under one ID give
   1 acceptance and 7 `ReusedId`. One payment ID raced on two invoices commits
   one row and one `DuplicatePayment`, with no duplicate-key fault.
-- **Memory and PostgreSQL agree.** One scenario runs on both through
-  `runtime.checked`. The audits, with the state and facts each turn loaded,
-  match apart from the time, and so does the account's whole book.
+- **Memory and PostgreSQL agree.** `folio/conformance` sends 48 commands and
+  deliveries to both, on checked stores. The receipts, with the state and facts
+  each turn loaded, the accounts' whole books and the deadlines are equal after
+  each. Two numbers past their column end the turn on PostgreSQL alone, one of
+  them a credit whose payment fits.
 - **Conflicts were real.** The server log shows 38 to 46 serialization failures
   a run, and no deadlock. No call answered `Busy` in the race of 48.
 - **Money is exact.** Amounts are `bigint` columns and Gleam integers. A total
@@ -161,7 +163,8 @@ Squirrel calls them `arg_1` to `arg_7`, and three in a row are integers.
 Exchanging the amount and the applied part of a payment compiled. `checked` did
 not see it, because `load` reads only whether the payment exists. A `CHECK` on
 the table stopped it. This is Squirrel's behaviour, not Folio's, but every
-`save` meets it.
+`save` meets it. The comparison with the memory port now shows both sides, at
+the payment that is the first with two different amounts.
 
 ### 17. The open total is defined twice
 

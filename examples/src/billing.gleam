@@ -7,6 +7,7 @@
 import adversity_support as support
 import billing/sql
 import folio/codec.{type Codec}
+import folio/conformance.{type Step}
 import folio/context
 import folio/error
 import folio/port.{
@@ -25,7 +26,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import installed
 import pog
-import timing
 
 pub type Status {
   Open
@@ -404,7 +404,7 @@ fn calls(seed: Int) -> List(#(String, Call)) {
     #("issue", Issuing(#(c, #("1", #("a", 50))))),
     #("issue2", Issuing(#(c, #("2", #("b", 70))))),
     #("pay", Paying(#(c, "1"))),
-    #("rename", Renaming(#(c, #("1", "updated")))),
+    #("rename", Renaming(#(c, #("1", "Fatura 'α'")))),
     #("again", Paying(#(c, "1"))),
   ]
   |> list.map(fn(call) { #(call.0 <> "-" <> seed, call.1) })
@@ -469,45 +469,69 @@ fn explored(seed: Int) -> Run(runtime.Store(Memory(Books))) {
   }
 }
 
-/// Submit what each schedule kept, in its order, to PostgreSQL. Every receipt
-/// and every row must be the one the memory store holds.
+/// Submit what each schedule kept, in its order, to both stores, and compare
+/// them after each command.
 pub fn agreement(pool: process.Name(pog.Message)) -> Nil {
-  let assert Ok(a) = new(postgres())
   installed.emptied(pool, "billing")
-  let db = installed.open(a.program, pool) |> runtime.checked
-  let books = {
-    use books, seed <- list.fold(support.range(0, seeds - 1), no_books())
-    let run = explored(seed)
+  let kept = {
+    use seed <- list.flat_map(support.range(0, seeds - 1))
     let commands = calls(seed)
-    list.each(run.trace, fn(frame) {
-      case frame.action {
-        Submit(id) -> {
-          let assert Ok(call) = list.key_find(commands, id)
-          let assert Ok(Nil) = send(db, a, id, call)
-          Nil
-        }
-        _ -> Nil
-      }
-    })
-    list.each(commands, fn(call) {
-      let assert Ok(Some(_)) = runtime.audit(db, call.0)
-      let assert True =
-        timing.untimed(runtime.audit(db, call.0))
-        == timing.untimed(runtime.audit(run.world, call.0))
-    })
-    let own = runtime.data(run.world)
-    Books(
-      balances: dict.merge(books.balances, own.balances),
-      invoices: dict.merge(books.invoices, own.invoices),
-    )
+    use frame <- list.filter_map(explored(seed).trace)
+    case frame.action {
+      Submit(id) -> list.find(commands, fn(call) { call.0 == id })
+      _ -> Error(Nil)
+    }
   }
-  let assert True = stored(pool) == books
+  let assert Ok(a) = new(postgres())
+  let assert Ok(b) = new(memory())
+  let told =
+    conformance.run(
+      postgres: conformance.side(
+        installed.open(a.program, pool) |> runtime.checked,
+        fn(_) { stored(pool) },
+        steps(a, kept),
+      ),
+      memory: conformance.side(
+        runtime.memory(b.program, no_books()) |> runtime.checked,
+        runtime.data,
+        steps(b, kept),
+      ),
+    )
+  case told {
+    Error(difference) -> panic as difference
+    Ok(_) ->
+      io.println(
+        "Memory and PostgreSQL billing left the same receipts and rows after each of "
+        <> int.to_string(list.length(kept))
+        <> " commands of "
+        <> int.to_string(seeds)
+        <> " schedules, but for one balance past its column",
+      )
+  }
   let assert [] = unbalanced(pool)
-  io.println(
-    "Memory and PostgreSQL billing left the same receipts and rows across "
-    <> int.to_string(seeds)
-    <> " schedules",
-  )
+  Nil
+}
+
+fn steps(a: Billing(mode), kept: List(#(String, Call))) -> List(Step) {
+  let kept = {
+    use #(id, call) <- list.map(kept)
+    case call {
+      Issuing(c) -> conformance.call(id, a.issue, c)
+      Paying(c) -> conformance.call(id, a.pay, c)
+      Renaming(c) -> conformance.call(id, a.rename, c)
+    }
+  }
+  // Each amount fits its column, and the balance of both does not.
+  let issue = fn(id, cents) {
+    conformance.call(id, a.issue, #("rich", #(id, #("vast", cents))))
+  }
+  list.append(kept, [
+    issue("most", 9_223_372_036_854_775_807),
+    issue("more", 1)
+      |> conformance.only_postgres(fails: error.Port(
+        "a parameter does not fit int8",
+      )),
+  ])
 }
 
 fn send(

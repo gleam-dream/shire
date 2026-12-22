@@ -5,7 +5,7 @@
 //// PostgreSQL. Two decisions of orders that are wrong on purpose show that
 //// the rules can fail.
 
-import folio/runtime.{type Store}
+import folio/runtime
 import folio/schedule.{type Failure, type Run, Advance, Deliver, Settle, Submit}
 import folio/simulation.{type Simulation}
 import folio/workflow
@@ -25,7 +25,6 @@ import reservations/orders.{
   PlaceOrder,
 }
 import reservations/readback
-import reservations/scenario
 
 type Skus =
   Dict(String, Sku)
@@ -432,22 +431,6 @@ fn together() -> Nil {
 }
 
 pub fn main() -> Nil {
-  let assert Ok(inv) = inventory.new(inventory.memory())
-  let assert Ok(ord) = orders.new(orders.memory())
-  scenario.holds(stocked(inv, []), inv, fn(store: Store(_), id) {
-    dict.get(runtime.data(store), id) |> option.from_result
-  })
-  scenario.placing(
-    runtime.memory(ord.definition, dict.new()) |> runtime.checked,
-    ord,
-    fn(store: Store(_), id) {
-      let assert Ok(view) = dict.get(runtime.data(store), id)
-      view
-    },
-  )
-  io.println(
-    "memory: one scenario of stock, hold and order commands gave the answers and the state it gives on PostgreSQL",
-  )
   fixed()
   explored()
   together()

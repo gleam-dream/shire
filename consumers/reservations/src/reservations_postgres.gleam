@@ -10,11 +10,13 @@
 //// receiver that is not ready, or for an acknowledgement that is lost.
 
 import folio/codec.{type Codec}
+import folio/conformance
+import folio/context
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime.{type Store}
 import folio/telemetry
-import gleam/dict
+import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -22,6 +24,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
+import gleam/result
 import gleam/string
 import pog
 import reservations/bridge
@@ -29,7 +32,7 @@ import reservations/contract.{
   type HoldCommand, Cancel, Confirm, HoldLapsed, Place, SetStock,
 }
 import reservations/inventory.{type Inventory, type Sku}
-import reservations/orders.{type Orders, type View}
+import reservations/orders.{type Orders, type View, View}
 import reservations/readback
 import reservations/scenario
 
@@ -914,15 +917,61 @@ fn durable(before: World) -> Nil {
   )
 }
 
+/// Each context's commands on its memory store and on this one.
+fn agreed(w: World) -> Nil {
+  let assert Ok(inv) = inventory.new(inventory.memory())
+  let due = now(w) + 600_000
+  let shelf = fn(store) {
+    dict.get(runtime.data(store), "S") |> option.from_result
+  }
+  let #(steps, outcomes) = list.unzip(scenario.holds(w.inv, due))
+  let #(same, _) = list.unzip(scenario.holds(inv, due))
+  conformance.run(
+    postgres: conformance.side(w.stock, fn(_) { sku(w, "S") }, steps),
+    memory: conformance.side(modelled(inv.definition), shelf, same),
+  )
+  |> came_to(outcomes)
+  let assert True = sku(w, "S") == scenario.held(due)
+
+  let assert Ok(ord) = orders.new(orders.memory())
+  let order = fn(store) {
+    dict.get(runtime.data(store), "s") |> result.unwrap(View(None, []))
+  }
+  let #(steps, outcomes) = list.unzip(scenario.placing(w.ord))
+  let #(same, _) = list.unzip(scenario.placing(ord))
+  conformance.run(
+    postgres: conformance.side(w.book, fn(_) { view(w, "s") }, steps),
+    memory: conformance.side(modelled(ord.definition), order, same),
+  )
+  |> came_to(outcomes)
+  let assert True = view(w, "s") == scenario.placed()
+  Nil
+}
+
+fn modelled(
+  definition: context.Definition(port.Memory(Dict(String, a))),
+) -> Store(port.Memory(Dict(String, a))) {
+  runtime.memory(definition, dict.new()) |> runtime.checked
+}
+
+fn came_to(told: Result(List(String), String), outcomes: List(String)) -> Nil {
+  case told {
+    Error(difference) -> panic as difference
+    Ok(told) -> {
+      let assert True = told == outcomes as string.inspect(told)
+      Nil
+    }
+  }
+}
+
 pub fn main() -> Nil {
   counters()
   let w =
     open(pool("inventory_pool", "inventory"), pool("orders_pool", "orders"))
   // Before the workers start: they would answer the order's messages.
-  scenario.holds(w.stock, w.inv, fn(_, id) { sku(w, id) })
-  scenario.placing(w.book, w.ord, fn(_, id) { view(w, id) })
+  agreed(w)
   io.println(
-    "postgres: one scenario of stock, hold and order commands gave the answers and the state it gives in memory",
+    "postgres: memory and PostgreSQL agreed after each stock, hold and order command, in receipts, tables and queued work; two numbers past their column ended the turn on PostgreSQL alone",
   )
   let observer = process.new_name("observer")
   let stock = runtime.observed(w.stock, by: observer)

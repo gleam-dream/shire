@@ -1,30 +1,23 @@
-//// One deterministic business scenario, run unchanged on the memory
-//// reference store and on PostgreSQL.
+//// One list of commands for both stores of the ledger, which
+//// `folio/conformance` compares, and what each command must come to.
 
-import folio/codec.{type Codec}
-import folio/port
+import folio/codec
+import folio/conformance.{type Step, call, deliver, only_postgres}
+import folio/error
 import folio/runtime
 import gleam/dict
-import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import ledger.{type Ledger}
 import ledger/policy.{
-  type Book, type Invoice, type Refusal, type Stage, Account, AccountExists,
-  Book, Cancelled, Current, DuplicatePayment, NotOpen, Open, OutOfStep,
-  OverLimit, Overdue, Paid, PartiallyPaid, Payment, Reminded, Settled,
-  UnknownAccount,
+  type Book, type Invoice, type Refusal, type Stage, Account, Book, Cancelled,
+  Current, Invoice, Open, Overdue, Paid, Payment,
 }
 import ledger/wire.{
-  Cancel, Collect, IssuedWithin, OpenAccount, Pay, Receipt, Released, Remind,
-  SetLimit,
+  Cancel, Collect, Issue, OpenAccount, Pay, Remind, Reopen, SetLimit,
 }
-
-/// An account's book as a store's backend holds it, outside any turn.
-pub type Reader(m) =
-  fn(runtime.Store(m), String) -> Option(Book)
 
 /// The account's open total and its limit, which it is within.
 pub fn within_limit(book: Option(Book)) -> #(Int, Int) {
@@ -42,327 +35,214 @@ pub fn invoice(book: Option(Book), id: String) -> Invoice {
   value
 }
 
-/// The persisted status and collection stage of each of the scenario's
-/// invoices, read back from the store. A delivery's reply says what the
-/// decision answered; this says what the turn saved.
-fn stages(book: Option(Book)) -> List(#(policy.Status, Stage)) {
-  list.map(["1", "2", "3"], fn(id) {
-    let value = invoice(book, id)
-    #(value.status, value.stage)
-  })
-}
-
-/// A recorded outcome, decoded with its address's own codecs.
-pub fn decoded(
+/// A recorded outcome of `collection`, decoded with its address's codecs.
+pub fn collected(
   outcome: runtime.Outcome(String, String),
-  answer: Codec(a),
-  refusal: Codec(r),
-) -> runtime.Outcome(a, r) {
+) -> runtime.Outcome(Stage, Refusal) {
   case outcome {
     runtime.Accepted(text) -> {
-      let assert Ok(value) = codec.decode(answer, text)
+      let assert Ok(value) = codec.decode(wire.stage(), text)
       runtime.Accepted(value)
     }
     runtime.Refused(text) -> {
-      let assert Ok(reason) = codec.decode(refusal, text)
+      let assert Ok(reason) = codec.decode(wire.refusal(), text)
       runtime.Refused(reason)
     }
     other -> panic as { "no ledger rule answers " <> string.inspect(other) }
   }
 }
 
-pub fn collected(
-  outcome: runtime.Outcome(String, String),
-) -> runtime.Outcome(Stage, Refusal) {
-  decoded(outcome, wire.stage(), wire.refusal())
+/// The most that a `bigint` column holds.
+const most = 9_223_372_036_854_775_807
+
+/// PostgreSQL alone ends such a turn; memory has no columns.
+fn unfit(step: Step) -> #(Step, String) {
+  let fault = error.Port("a parameter does not fit int8")
+  #(
+    only_postgres(step, fails: fault),
+    "failed " <> string.inspect(fault) <> " on PostgreSQL alone",
+  )
 }
 
-/// Deliver every due item, all of them collection deadlines, and return
-/// what each recorded.
-fn deliver_all(
-  store: runtime.Store(m),
-) -> #(runtime.Store(m), List(runtime.Outcome(Stage, Refusal))) {
-  let assert Ok(tickets) = runtime.ready(store, 100)
-  let #(store, outcomes) =
-    list.fold(tickets, #(store, []), fn(acc, ticket) {
-      let assert Ok(#(s, runtime.Recorded("collection", outcome))) =
-        runtime.deliver(acc.0, ticket)
-      #(s, [collected(outcome), ..acc.1])
-    })
-  #(store, list.reverse(outcomes))
+/// The commands with what each comes to. The invoices of `acme` fall due just
+/// after `base`, which has to be ahead of the database clock, so that every
+/// command runs before the first delivery.
+pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
+  let next = deliver(within: 5000)
+  list.append(
+    [
+      #(call("open", app.credit, OpenAccount("acme", 1000)), "accepted 1000"),
+      #(
+        call("open-again", app.credit, OpenAccount("acme", 5)),
+        "refused AccountExists",
+      ),
+      unfit(call("vast", app.credit, OpenAccount("vast", most + 1))),
+      #(
+        call("inv-1", app.invoice, Issue("acme", "1", 400, base + 100)),
+        "accepted IssuedWithin(600)",
+      ),
+      #(
+        call("inv-2", app.invoice, Issue("acme", "2", 500, base + 200)),
+        "accepted IssuedWithin(100)",
+      ),
+      // The shared rule refuses an issue and a limit change alike.
+      #(
+        call("inv-3", app.invoice, Issue("acme", "3", 200, base + 300)),
+        "refused OverLimit(900, 1000)",
+      ),
+      #(
+        call("lower", app.credit, SetLimit("acme", 800)),
+        "refused OverLimit(900, 800)",
+      ),
+      #(
+        call("ghost", app.invoice, Issue("ghost", "1", 10, 10)),
+        "refused UnknownAccount",
+      ),
+      // Partial payment, then an over-payment that becomes account credit.
+      #(
+        call("p-1", app.payment, Pay("acme", "1", "p-1", 150)),
+        "accepted Receipt(150, 0, False)",
+      ),
+      #(
+        call("cancel-1", app.invoice, Cancel("acme", "1")),
+        "refused PartiallyPaid",
+      ),
+      #(
+        call("p-2", app.payment, Pay("acme", "1", "p-2", 300)),
+        "accepted Receipt(250, 50, True)",
+      ),
+      #(
+        call("p-3", app.payment, Pay("acme", "1", "p-3", 10)),
+        "refused NotOpen",
+      ),
+      #(
+        call("p-2-again", app.payment, Pay("acme", "2", "p-2", 10)),
+        "refused DuplicatePayment",
+      ),
+      // Payment freed room under the limit for the third invoice.
+      #(
+        call("inv-3b", app.invoice, Issue("acme", "3", 200, base + 300)),
+        "accepted IssuedWithin(300)",
+      ),
+      #(
+        call("cancel-3", app.invoice, Cancel("acme", "3")),
+        "accepted Released(200)",
+      ),
+      // The amount fits its column. With the credit there is, it does not.
+      #(
+        call("inv-4", app.invoice, Issue("acme", "4", 10, base + 400)),
+        "accepted IssuedWithin(490)",
+      ),
+      unfit(call("p-4", app.payment, Pay("acme", "4", "p-4", most))),
+      #(
+        call("cancel-4", app.invoice, Cancel("acme", "4")),
+        "accepted Released(10)",
+      ),
+      #(call("lower-ok", app.credit, SetLimit("acme", 500)), "accepted 0"),
+      // The deadline target is an ordinary address: an early call is refused.
+      #(
+        call("early", app.collection, Collect("acme", "2", Remind)),
+        "refused OutOfStep",
+      ),
+      // Invoice 1 is paid, 2 escalates, 3 and 4 were cancelled.
+      #(next, "refused Settled"),
+      #(next, "accepted Reminded"),
+      #(next, "accepted Overdue"),
+    ],
+    reopened(app, base + 100, next),
+  )
 }
 
-/// How the scenario reaches its deadlines. Memory steps its clock through
-/// each one. PostgreSQL stamps turns with the database clock, so it waits
-/// until every deadline has passed and delivers them as they fall due.
-pub type Clock(m) {
-  Stepped(at: fn(runtime.Store(m), Int) -> runtime.Store(m))
-  Waited(until: fn(runtime.Store(m), Int) -> runtime.Store(m))
-}
-
-pub fn memory() -> Clock(port.Memory(db)) {
-  Stepped(fn(store, now) {
-    let assert Ok(store) = runtime.at(store, now)
-    store
-  })
-}
-
-pub fn database() -> Clock(port.Postgres) {
-  Waited(fn(store, until) {
-    let assert Ok(now) = runtime.now(store)
-    wait(store, until, monotonic_ms() + int.max(until - now, 0) + 5000)
-  })
-}
-
-@external(erlang, "ledger_ffi", "monotonic_ms")
-fn monotonic_ms() -> Int
-
-// Poll the database clock in short steps. The bound is on this VM's
-// monotonic clock, five seconds past the expected wait, so a database clock
-// that stalls or lags fails the scenario instead of waiting forever.
-fn wait(
-  store: runtime.Store(m),
-  until: Int,
-  deadline: Int,
-) -> runtime.Store(m) {
-  let assert Ok(now) = runtime.now(store)
-  case now >= until, monotonic_ms() > deadline {
-    True, _ -> store
-    _, True -> panic as "the database clock did not reach the deadline"
-    _, _ -> {
-      process.sleep(int.clamp(until - now, 1, 50))
-      wait(store, until, deadline)
-    }
+/// A reopened invoice is collected like any other. Every deadline here has
+/// passed by then.
+fn reopened(app: Ledger(mode), due: Int, next: Step) -> List(#(Step, String)) {
+  let issue = fn(id) {
+    call("back-" <> id, app.invoice, Issue("back", id, 100, due))
   }
+  let cancel = fn(message, id) {
+    #(call(message, app.invoice, Cancel("back", id)), "accepted Released(100)")
+  }
+  let reopen = fn(message, id) {
+    #(call(message, app.reopen, Reopen("back", id)), "accepted 100")
+  }
+  [
+    #(call("back", app.credit, OpenAccount("back", 300)), "accepted 300"),
+    // Cancelled and reopened: reminded at its due date, then overdue.
+    #(issue("a"), "accepted IssuedWithin(200)"),
+    cancel("back-a-cancel", "a"),
+    reopen("back-a-reopen", "a"),
+    #(next, "accepted Reminded"),
+    #(next, "accepted Overdue"),
+    // Reopened once overdue, it has no step left.
+    cancel("back-a-cancel-2", "a"),
+    reopen("back-a-reopen-2", "a"),
+    // Cancelled again: the reopen's deadline outlives that and changes nothing.
+    #(issue("b"), "accepted IssuedWithin(100)"),
+    cancel("back-b-cancel", "b"),
+    reopen("back-b-reopen", "b"),
+    cancel("back-b-cancel-2", "b"),
+    #(next, "refused Settled"),
+    // Cancelled once reminded, it goes on from there: straight to overdue.
+    #(issue("c"), "accepted IssuedWithin(100)"),
+    #(next, "accepted Reminded"),
+    cancel("back-c-cancel", "c"),
+    #(next, "refused Settled"),
+    reopen("back-c-reopen", "c"),
+    #(next, "accepted Overdue"),
+    // Reopened before the deadline of `collection` fires, it has two for one
+    // step: the first takes it.
+    #(issue("d"), "accepted IssuedWithin(0)"),
+    #(next, "accepted Reminded"),
+    cancel("back-d-cancel", "d"),
+    reopen("back-d-reopen", "d"),
+    #(next, "accepted Overdue"),
+    #(next, "refused OutOfStep"),
+  ]
 }
 
-/// The scenario's invoices fall due at `base` plus 100, 200 and 300, so a
-/// PostgreSQL run picks a base ahead of the database clock. The store is
-/// checked: each save must load again as the evolved state.
-pub fn run(
-  start: runtime.Store(m),
-  app: Ledger(mode),
-  book: Reader(m),
-  base: Int,
-  clock: Clock(m),
-) -> runtime.Store(m) {
-  let start = runtime.checked(start)
-  let s = case clock {
-    Stepped(at) -> at(start, base)
-    Waited(_) -> start
-  }
-  let assert Ok(#(s, runtime.Accepted(1000))) =
-    runtime.submit(s, "open-acme", app.credit, OpenAccount("acme", 1000))
-  let assert Ok(#(s, runtime.Refused(AccountExists))) =
-    runtime.submit(s, "open-again", app.credit, OpenAccount("acme", 5))
-  let assert Ok(#(s, runtime.Accepted(IssuedWithin(600)))) =
-    runtime.submit(
-      s,
-      "inv-1",
-      app.invoice,
-      wire.Issue("acme", "1", 400, base + 100),
-    )
-  let assert Ok(#(s, runtime.Accepted(IssuedWithin(100)))) =
-    runtime.submit(
-      s,
-      "inv-2",
-      app.invoice,
-      wire.Issue("acme", "2", 500, base + 200),
-    )
-  // The shared rule refuses an issue and a limit change alike.
-  let assert Ok(#(s, runtime.Refused(OverLimit(900, 1000)))) =
-    runtime.submit(
-      s,
-      "inv-3",
-      app.invoice,
-      wire.Issue("acme", "3", 200, base + 300),
-    )
-  let assert Ok(#(s, runtime.Refused(OverLimit(900, 800)))) =
-    runtime.submit(s, "lower", app.credit, SetLimit("acme", 800))
-  let assert Ok(#(s, runtime.Refused(UnknownAccount))) =
-    runtime.submit(s, "ghost", app.invoice, wire.Issue("ghost", "1", 10, 10))
-  // Partial payment, then an over-payment that becomes account credit.
-  let assert Ok(#(s, runtime.Accepted(Receipt(150, 0, False)))) =
-    runtime.submit(s, "p-1", app.payment, Pay("acme", "1", "p-1", 150))
-  let assert Ok(#(s, runtime.Refused(PartiallyPaid))) =
-    runtime.submit(s, "cancel-1", app.invoice, Cancel("acme", "1"))
-  let assert Ok(#(s, runtime.Accepted(Receipt(250, 50, True)))) =
-    runtime.submit(s, "p-2", app.payment, Pay("acme", "1", "p-2", 300))
-  let assert Ok(#(s, runtime.Refused(NotOpen))) =
-    runtime.submit(s, "p-3", app.payment, Pay("acme", "1", "p-3", 10))
-  let assert Ok(#(s, runtime.Refused(DuplicatePayment))) =
-    runtime.submit(s, "p-2-again", app.payment, Pay("acme", "2", "p-2", 10))
-  let assert Some(Book(account: Account(1000, 50), payments:, ..)) =
-    book(s, "acme")
-  let assert True =
-    payments
-    == dict.from_list([
-      #("p-1", Payment("1", 150, 150)),
-      #("p-2", Payment("1", 300, 250)),
-    ])
-  // Payment freed room under the limit for the third invoice.
-  let assert Ok(#(s, runtime.Accepted(IssuedWithin(300)))) =
-    runtime.submit(
-      s,
-      "inv-3b",
-      app.invoice,
-      wire.Issue("acme", "3", 200, base + 300),
-    )
-  let assert Ok(#(s, runtime.Accepted(Released(200)))) =
-    runtime.submit(s, "cancel-3", app.invoice, Cancel("acme", "3"))
-  let assert Ok(#(s, runtime.Accepted(0))) =
-    runtime.submit(s, "lower-ok", app.credit, SetLimit("acme", 500))
-  // The deadline target is an ordinary address: an early call is refused.
-  let assert Ok(#(s, runtime.Refused(OutOfStep))) =
-    runtime.submit(s, "early", app.collection, Collect("acme", "2", Remind))
-  let assert #(500, 500) = within_limit(book(s, "acme"))
-
-  // Deadlines: invoice 1 is paid, 2 escalates, 3 was cancelled (disarmed).
-  // After every stage, both what the delivery answered and what it saved.
-  let assert Ok([]) = runtime.ready(s, 100)
-  let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
-    stages(book(s, "acme"))
-  let s = case clock {
-    Stepped(at) -> {
-      let assert Ok([]) = runtime.ready(at(s, base + 99), 100)
-      let assert #(s, [runtime.Refused(Settled)]) =
-        deliver_all(at(s, base + 100))
-      let assert [#(Paid, Current), #(Open, Current), #(Cancelled, Current)] =
-        stages(book(s, "acme"))
-      let assert #(s, [runtime.Accepted(Reminded)]) =
-        deliver_all(at(s, base + 200))
-      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(book(s, "acme"))
-      let assert #(s, []) = deliver_all(at(s, base + 300))
-      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(book(s, "acme"))
-      let assert #(s, [runtime.Accepted(Overdue)]) =
-        deliver_all(at(s, base + 200 + ledger.grace))
-      s
-    }
-    // Once every deadline has passed: the paid invoice's settles and the
-    // open one's reminds, which arms an overdue step that is due already.
-    Waited(until) -> {
-      let s = until(s, base + 200 + ledger.grace)
-      let assert #(s, [runtime.Refused(Settled), runtime.Accepted(Reminded)]) =
-        deliver_all(s)
-      let assert [#(Paid, Current), #(Open, Reminded), #(Cancelled, Current)] =
-        stages(book(s, "acme"))
-      let assert #(s, [runtime.Accepted(Overdue)]) = deliver_all(s)
-      s
-    }
-  }
-  let assert [#(Paid, Current), #(Open, Overdue), #(Cancelled, Current)] =
-    stages(book(s, "acme"))
-  let assert Ok([]) = runtime.ready(s, 100)
-
-  // Recorded decisions reproduce under the current rules.
-  list.each(["inv-1", "inv-3", "lower", "p-2", "cancel-3"], fn(id) {
-    let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
-    Nil
-  })
-  let assert None = book(s, "ghost")
-  s
-}
-
-/// A reopened invoice is collected like any other. Run it after `run`, from
-/// the same base: every deadline here has passed by then, so none is waited
-/// for and each is ready as soon as it is armed.
-pub fn reopened(
-  start: runtime.Store(m),
-  app: Ledger(mode),
-  book: Reader(m),
-  base: Int,
-) -> runtime.Store(m) {
-  let s = runtime.checked(start)
+/// What the accounts that `steps` names hold after them. An account that is
+/// not there has no book.
+pub fn books(base: Int) -> List(#(String, Option(Book))) {
   let due = base + 100
-  let issue = fn(s, id) {
-    let command = wire.Issue("back", id, 100, due)
-    let assert Ok(#(s, runtime.Accepted(IssuedWithin(_)))) =
-      runtime.submit(s, "back-" <> id, app.invoice, command)
-    s
-  }
-  let cancel = fn(s, message, id) {
-    let assert Ok(#(s, runtime.Accepted(Released(100)))) =
-      runtime.submit(s, message, app.invoice, Cancel("back", id))
-    s
-  }
-  let reopen = fn(s, message, id) {
-    let assert Ok(#(s, runtime.Accepted(100))) =
-      runtime.submit(s, message, app.reopen, wire.Reopen("back", id))
-    s
-  }
-  let stands = fn(s, id) {
-    let value = invoice(book(s, "back"), id)
-    #(value.status, value.stage)
-  }
-  let assert Ok(#(s, runtime.Accepted(300))) =
-    runtime.submit(s, "back-open", app.credit, OpenAccount("back", 300))
-
-  // Cancelled and reopened: reminded at its due date, then overdue.
-  let s = issue(s, "a") |> cancel("back-a-cancel", "a")
-  let assert Ok([]) = runtime.ready(s, 100)
-  let s = reopen(s, "back-a-reopen", "a")
-  let #(s, outcome) = deliver_one(s, due)
-  let assert runtime.Accepted(Reminded) = outcome
-  let #(s, outcome) = deliver_one(s, due + ledger.grace)
-  let assert runtime.Accepted(Overdue) = outcome
-  let assert #(Open, Overdue) = stands(s, "a")
-  // Reopened once overdue, it has no step left.
-  let s = cancel(s, "back-a-cancel-2", "a") |> reopen("back-a-reopen-2", "a")
-  let assert Ok([]) = runtime.ready(s, 100)
-
-  // Cancelled again: the reopen's deadline outlives that and changes nothing.
-  let s =
-    issue(s, "b")
-    |> cancel("back-b-cancel", "b")
-    |> reopen("back-b-reopen", "b")
-    |> cancel("back-b-cancel-2", "b")
-  let #(s, outcome) = deliver_one(s, due)
-  let assert runtime.Refused(Settled) = outcome
-  let assert #(Cancelled, Current) = stands(s, "b")
-
-  // Cancelled once reminded, it goes on from there: straight to overdue.
-  let #(s, outcome) = issue(s, "c") |> deliver_one(due)
-  let assert runtime.Accepted(Reminded) = outcome
-  let s = cancel(s, "back-c-cancel", "c")
-  let #(s, outcome) = deliver_one(s, due + ledger.grace)
-  let assert runtime.Refused(Settled) = outcome
-  let s = reopen(s, "back-c-reopen", "c")
-  let #(s, outcome) = deliver_one(s, due + ledger.grace)
-  let assert runtime.Accepted(Overdue) = outcome
-  let assert #(Open, Overdue) = stands(s, "c")
-
-  // Reopened before the deadline of `collection` fires, it has two for one
-  // step: the first takes it.
-  let #(s, outcome) = issue(s, "d") |> deliver_one(due)
-  let assert runtime.Accepted(Reminded) = outcome
-  let s = cancel(s, "back-d-cancel", "d") |> reopen("back-d-reopen", "d")
-  let assert #(s, [runtime.Accepted(Overdue), runtime.Refused(OutOfStep)]) =
-    deliver_all(s)
-  let assert #(Open, Overdue) = stands(s, "d")
-  let assert Ok([]) = runtime.ready(s, 100)
-  list.each(reopens, fn(id) {
-    let assert Ok(runtime.Reproduced) = runtime.replay(s, id)
-    Nil
-  })
-  s
+  let back = fn(status, stage) { Invoice(100, 0, due, status, stage) }
+  [
+    #(
+      "acme",
+      Some(Book(
+        account: Account(limit: 500, credit: 50),
+        invoices: dict.from_list([
+          #("1", Invoice(400, 400, due, Paid, Current)),
+          #("2", Invoice(500, 0, base + 200, Open, Overdue)),
+          #("3", Invoice(200, 0, base + 300, Cancelled, Current)),
+          #("4", Invoice(10, 0, base + 400, Cancelled, Current)),
+        ]),
+        payments: dict.from_list([
+          #("p-1", Payment("1", 150, 150)),
+          #("p-2", Payment("1", 300, 250)),
+        ]),
+      )),
+    ),
+    #(
+      "back",
+      Some(Book(
+        account: Account(limit: 300, credit: 0),
+        invoices: dict.from_list([
+          #("a", back(Open, Overdue)),
+          #("b", back(Cancelled, Current)),
+          #("c", back(Open, Overdue)),
+          #("d", back(Open, Overdue)),
+        ]),
+        payments: dict.new(),
+      )),
+    ),
+    #("ghost", None),
+    #("vast", None),
+  ]
 }
 
-/// The message IDs of `reopened`'s reopens.
-pub const reopens = [
-  "back-a-reopen", "back-a-reopen-2", "back-b-reopen", "back-c-reopen",
-  "back-d-reopen",
+/// Message IDs of recorded turns, one for each kind of decision and every
+/// reopen.
+pub const recorded = [
+  "inv-1", "inv-3", "lower", "p-2", "cancel-3", "back-a-reopen",
+  "back-a-reopen-2", "back-b-reopen", "back-c-reopen", "back-d-reopen",
 ]
-
-/// Deliver the only due item, a collection deadline set for `due`.
-fn deliver_one(
-  store: runtime.Store(m),
-  due: Int,
-) -> #(runtime.Store(m), runtime.Outcome(Stage, Refusal)) {
-  let assert Ok([ticket]) = runtime.ready(store, 100)
-  let assert True = runtime.due(ticket) == due
-  let assert Ok(#(store, runtime.Recorded("collection", outcome))) =
-    runtime.deliver(store, ticket)
-  #(store, collected(outcome))
-}

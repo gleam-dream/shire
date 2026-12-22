@@ -4,6 +4,7 @@
 //// limit under concurrency, with two controls that break it, and the
 //// duplicate-submission contract.
 
+import folio/conformance
 import folio/error
 import folio/port.{type Db, type Postgres, type Reading}
 import folio/runtime
@@ -865,43 +866,50 @@ pub fn main() -> Nil {
   }
   let assert Ok(app) = ledger.new(postgres.ports())
   let assert Ok(store) = runtime.open(app.definition, pool)
-  // The invoices fall due a second after the scenario starts, so its
-  // business turns all run first; memory runs it from the same base.
+  let assert Ok(reference) = ledger.new(memory.ports())
+  let model = runtime.memory(reference.definition, dict.new())
+  // The invoices fall due a second after the start, so its commands all run
+  // first.
   let assert Ok(now) = runtime.now(store)
   let base = now + 1000
-  let stored = fn(_, account) { read(account) }
-  let pg =
-    scenario.run(store, app, stored, base, scenario.database())
-    |> scenario.reopened(app, stored, base)
-  let assert Ok(reference) = ledger.new(memory.ports())
-  let books = fn(store, account) {
+  let #(steps, outcomes) = list.unzip(scenario.steps(app, base))
+  let #(same, _) = list.unzip(scenario.steps(reference, base))
+  let books = fn(read) {
+    list.map(scenario.books(base), fn(book) { #(book.0, read(book.0)) })
+  }
+  let held = fn(store) {
+    use account <- books
     dict.get(runtime.data(store), account) |> option.from_result
   }
-  let mem =
-    runtime.memory(reference.definition, dict.new())
-    |> scenario.run(reference, books, base, scenario.memory())
-    |> scenario.reopened(reference, books, base)
-  // Only the turn time differs: PostgreSQL stamps its own.
-  let untimed = fn(audit) {
-    let assert Ok(Some(audit)) = audit
-    runtime.Audit(..audit, time: 0)
+  case
+    conformance.run(
+      postgres: conformance.side(
+        runtime.checked(store),
+        fn(_) { books(read) },
+        steps,
+      ),
+      memory: conformance.side(runtime.checked(model), held, same),
+    )
+  {
+    Error(difference) -> panic as difference
+    Ok(told) -> {
+      let assert True = told == outcomes as string.inspect(told)
+    }
   }
-  let ids = ["inv-1", "inv-3", "lower", "p-2", "cancel-3", "early"]
-  list.each(list.append(ids, scenario.reopens), fn(id) {
-    let assert True =
-      untimed(runtime.audit(pg, id)) == untimed(runtime.audit(mem, id))
-      as id
-  })
-  let assert True = read("acme") == books(mem, "acme")
-  let assert True = read("back") == books(mem, "back")
+  let assert True = books(read) == scenario.books(base)
   io.println(
-    "postgres: scenario passed, and reopened invoices were collected; audits and books matched memory",
+    "postgres: memory and PostgreSQL agreed after each of "
+    <> int.to_string(list.length(steps))
+    <> " steps, in receipts, books and deadlines; two numbers past their column ended the turn on PostgreSQL alone",
   )
   // A second handle from a fresh definition opens the same schema.
   let assert Ok(again) = ledger.new(postgres.ports())
   let assert Ok(reopened) = runtime.open(again.definition, pool)
   let reopened = runtime.checked(reopened)
-  let assert Ok(runtime.Reproduced) = runtime.replay(reopened, "p-2")
+  // Recorded decisions reproduce under the current rules.
+  list.each(scenario.recorded, fn(id) {
+    let assert Ok(runtime.Reproduced) = runtime.replay(reopened, id) as id
+  })
   hot_account(reopened, again, read)
   mixed_account(reopened, again, read)
   duplicates(reopened, again, read)

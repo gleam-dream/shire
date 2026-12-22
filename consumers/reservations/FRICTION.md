@@ -65,9 +65,9 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   reply. Two wrong decisions planted on purpose are found: an order that
   forgets its confirmed lines when it fails, by 20 of 100 seeds, and one that
   leaves a late grant to expire, by 21. The rule reads only what orders holds.
-- **Two ports, one behaviour.** `src/reservations/scenario.gleam` sends one
-  list of commands to each context in memory and on PostgreSQL, and expects
-  the same answers and the same state.
+- **Two ports, one behaviour.** `src/reservations/scenario.gleam` holds one
+  list of commands for each context, and `folio/conformance` compares the two
+  stores after each: receipts, tables and queued work.
 - **The audit finds a breach.** After the run, a write past the counter
   makes `audit.sql` name the SKU, its counter and its sum.
 
@@ -81,7 +81,8 @@ int8"))` on PostgreSQL. The driver's check rightly stops the wrapped value, but
 it runs in `save`, which cannot refuse, so a customer's bad number becomes a
 fault: the caller gets no durable answer, and a message carrying it would be
 counted and quarantined. The memory port has no column, so neither
-`checked` nor a simulation shows it.
+`checked` nor a simulation shows it. The comparison of both stores does, for a
+number that its commands try; the scenario states two such differences.
 
 The documentation of `port.wrote` now says that `decide` must bound every
 number a command brings. Proposal: offer the bound as a plain predicate it can
@@ -91,9 +92,9 @@ call.
 
 `hold`'s state is the hold. The counter on the SKU's row is a fact to it, so
 a `save` that forgets to move it still loads the evolved state, and
-`runtime.checked` is satisfied. Removing that statement was found by the
-shared scenario, at the first placement that should have been refused. The
-documentation of `checked` now says so: whatever `save` writes beside the state
+`runtime.checked` is satisfied. With that statement removed, the comparison
+with the memory port stops at the next placement: it loaded 0 taken, and memory
+2. The documentation of `checked` now says so: whatever `save` writes beside the state
 needs a test and an audit of its own.
 
 ### W3. Fine, with one caveat: `checked` found a wrong `evolve`

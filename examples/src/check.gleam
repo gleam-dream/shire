@@ -42,21 +42,11 @@ pub fn main() -> Nil {
   let pool = connect()
   installed.emptied(pool, "billing")
   let assert Ok(b) = billing.new(billing.postgres())
-  let db = billing.scenario(installed.open(b.program, pool), b)
-  let assert Ok(memory) = billing.new(billing.memory())
-  let reference =
-    billing.scenario(runtime.memory(memory.program, billing.no_books()), memory)
-  let assert True = billing.stored(pool) == runtime.data(reference)
-  let assert True =
-    timing.untimed(runtime.audit(db, "first"))
-    == timing.untimed(runtime.audit(reference, "first"))
-  let assert True =
-    timing.untimed(runtime.audit(db, "payment"))
-    == timing.untimed(runtime.audit(reference, "payment"))
+  let _ = billing.scenario(installed.open(b.program, pool), b)
   let assert Ok(again) = billing.new(billing.postgres())
   let db = installed.open(again.program, pool)
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "payment")
-  io.println("PostgreSQL billing rows, audits and replay matched after reopen")
+  io.println("A PostgreSQL payment replayed after reopen")
   billing.agreement(pool)
   billing.totals(pool)
   links.check(pool)
