@@ -77,6 +77,27 @@ records its receipt and one deadline.
 The quiet run, and the two tables below, are older than ports. A turn cost the
 same in both forms when they ran side by side (median ratio 1.00).
 
+The limit of a call added about 10 µs to a submit: 544 µs before and 561 µs
+after, medians of 16 runs of each in turns, with a median difference of 10 µs
+between neighbours, which ranged from -40 to 79. Reads are plain queries and
+did not change.
+
+### An observer
+
+`examples/src/observed_cost.gleam`: the stores take calls by turns, 800 of each.
+A worker's item is the time to deliver 400 due items, divided by 400.
+
+| The observer's handler | Submit p50 µs | Delivery p50 µs | A worker's item µs |
+| --- | ---: | ---: | ---: |
+| No observer, twice | 1,323 and 1,228 | 1,265 and 1,274 | 999 and 986 |
+| Does nothing | 1,242 | 1,270 | 1,076 |
+| Raises | 1,250 | 1,260 | 1,091 |
+| Takes 5 ms, always behind | 1,259 | 1,258 | 1,143 |
+| Hangs | 1,244 | 1,265 | 1,054 |
+| Computes without end | 1,249 | 1,271 | 1,039 |
+| Is not running | 1,238 | 1,260 | 975 |
+| Control: takes 5 ms in the caller | 7,199 | 7,283 | |
+
 ### Mixed load
 
 `examples/src/sustained.gleam`, two windows of 10 seconds: eight writers on one
