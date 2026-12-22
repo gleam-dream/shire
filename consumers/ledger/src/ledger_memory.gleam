@@ -14,6 +14,7 @@ import gleam/option.{type Option, Some}
 import gleam/string
 import ledger.{type Ledger, type Ports, Ports}
 import ledger/memory.{type Books}
+import ledger/moment
 import ledger/policy.{
   type Book, Account, Cancelled, Current, Open, OverLimit, Overdue, Reminded,
   Standing,
@@ -128,9 +129,9 @@ fn fixed(app: App) -> Nil {
   let schedule = [
     Submit("x"),
     Submit("x"),
-    Advance("ledger", 10),
+    Advance("ledger", moment.timestamp(10)),
     Deliver("x.0"),
-    Advance("ledger", 10 + ledger.grace),
+    Advance("ledger", moment.timestamp(10 + ledger.grace)),
     Deliver("x.0.0"),
     Submit("late"),
   ]
@@ -139,7 +140,7 @@ fn fixed(app: App) -> Nil {
   let told =
     list.map(run.trace, fn(frame) {
       list.map(frame.commits, fn(c) {
-        #(c.time, c.workflow, c.outcome, c.again)
+        #(moment.unix(c.time), c.workflow, c.outcome, c.again)
       })
     })
   let assert [

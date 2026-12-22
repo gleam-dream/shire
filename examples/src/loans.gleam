@@ -10,18 +10,20 @@ import folio/port.{
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, None, Some}
+import gleam/order.{Eq, Gt, Lt}
 import gleam/result
 import gleam/set.{type Set}
+import gleam/time/timestamp.{type Timestamp}
 import loans/sql
 
 pub type Command {
-  Lend(book: String, member: String, due: Int)
+  Lend(book: String, member: String, due: Timestamp)
   Return(book: String)
   Overdue(book: String)
 }
 
 pub type Loan {
-  Loan(member: String, due: Int, late: Bool)
+  Loan(member: String, due: Timestamp, late: Bool)
 }
 
 /// The fact: what a new loan must know about its member.
@@ -61,9 +63,11 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
       port,
       decide: fn(loan, member, command, now) {
         case command, loan, member {
-          Lend(due:, ..), None, Known if due <= now -> Refuse("due in the past")
           Lend(member:, due:, ..), None, Known ->
-            Accept(Nil, Some(Loan(member, due, late: False)))
+            case timestamp.compare(due, now) {
+              Gt -> Accept(Nil, Some(Loan(member, due, late: False)))
+              Lt | Eq -> Refuse("due in the past")
+            }
           Lend(..), None, _ -> Refuse("unknown member")
           Lend(..), Some(_), _ -> Refuse("already lent")
           Return(_), Some(_), _ -> Accept(Nil, None)
@@ -93,7 +97,7 @@ fn command() -> codec.Codec(Command) {
   let lend =
     codec.variant(
       "lend",
-      codec.pair(codec.text, codec.pair(codec.text, codec.integer)),
+      codec.pair(codec.text, codec.pair(codec.text, codec.timestamp)),
       fn(c) { Lend(c.0, c.1.0, c.1.1) },
     )
   let return = codec.variant("return", codec.text, Return)

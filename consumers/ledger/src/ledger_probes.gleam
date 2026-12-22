@@ -11,8 +11,11 @@ import folio/workflow
 import gleam/dict
 import gleam/io
 import gleam/option.{None, Some}
+import gleam/time/duration
+import gleam/time/timestamp
 import ledger
 import ledger/memory
+import ledger/moment
 import ledger/policy
 import ledger/scenario
 import ledger/wire.{Issue, OpenAccount, Pay}
@@ -71,7 +74,15 @@ fn foreign_disarm() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 0) },
         evolve: fn(n, _) { n },
-        react: fn(s, t) { [workflow.arm(due, s.command, due: t + 10)] },
+        react: fn(s, t) {
+          [
+            workflow.arm(
+              due,
+              s.command,
+              due: timestamp.add(t, duration.milliseconds(10)),
+            ),
+          ]
+        },
       ),
     )
     |> context.workflow(
@@ -103,7 +114,7 @@ fn delivery_outcome() -> Nil {
     runtime.submit(s, "issue", app.invoice, Issue("a", "1", 10, 5))
   let assert Ok(#(s, runtime.Accepted(_))) =
     runtime.submit(s, "pay", app.payment, Pay("a", "1", "p", 10))
-  let assert Ok(s) = runtime.at(s, 5)
+  let assert Ok(s) = runtime.at(s, moment.timestamp(5))
   let assert Ok([ticket]) = runtime.ready(s, 10)
   // The collection turn refuses: the invoice was paid.
   let assert Ok(#(s, runtime.Recorded("collection", refused))) =
@@ -188,7 +199,15 @@ fn unregistered_target() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
         evolve: fn(n, d) { n + d },
-        react: fn(_, t) { [workflow.arm(due, "x", due: t + 1)] },
+        react: fn(_, t) {
+          [
+            workflow.arm(
+              due,
+              "x",
+              due: timestamp.add(t, duration.milliseconds(1)),
+            ),
+          ]
+        },
       ),
     )
     |> context.build

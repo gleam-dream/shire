@@ -19,6 +19,8 @@ import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 
@@ -290,7 +292,11 @@ pub fn run(
       case s.after {
         4 -> [workflow.disarm(later)]
         _ -> [
-          workflow.arm(later, s.command, due: now + 3_600_000),
+          workflow.arm(
+            later,
+            s.command,
+            due: timestamp.add(now, duration.milliseconds(3_600_000)),
+          ),
           workflow.arm(soon, s.command, due: now),
           workflow.publish(news, s.command),
         ]
@@ -353,7 +359,7 @@ pub fn run(
   // The worker postpones an item, then counts it until it is quarantined.
   let assert Ok(worker) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(s, 5))
+    |> supervisor.add(runtime.supervised(s, duration.milliseconds(5)))
     |> supervisor.start
   // The worker reports no failure to postpone, so look at the rows. The first
   // item can be due again, and called again, before the second was called.
@@ -398,7 +404,7 @@ pub fn run(
   process.unlink(worker.pid)
   process.kill(worker.pid)
   process.sleep(2)
-  let assert Ok(6) = runtime.prune_traces(s, 1, 100)
+  let assert Ok(6) = runtime.prune_traces(s, duration.milliseconds(1), 100)
   io.println(
     "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Folio uses",
   )

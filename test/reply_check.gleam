@@ -3,6 +3,7 @@
 //// copy does with one. `scripts/check` runs it.
 
 import folio/error
+import folio/internal/moment
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Comparison, Owed, Reproduced}
 import folio/telemetry.{type Event, Called, Deliver, Submit}
@@ -243,7 +244,9 @@ fn drained(from: process.Subject(Event), seen: List(Event)) -> List(Event) {
 fn compared(hub: Pool) -> Nil {
   let app = owing.office(owing.case_postgres(), owing.shared)
   let store = installed.open(app.definition, hub)
-  let due = result.unwrap(runtime.now(store), 0) + 600_000
+  let due =
+    { runtime.now(store) |> result.map(moment.unix) |> result.unwrap(0) }
+    + 600_000
   // A reply that waits for a desk without a worker.
   let desk = again("north")
   let w = opened(desk, hub, owing.shared)

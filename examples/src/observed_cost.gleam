@@ -17,6 +17,7 @@ import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -162,7 +163,8 @@ fn drained(
   })
   process.sleep(20)
   let from = micros()
-  let assert Ok(worker) = runtime.start(listener.store, 1)
+  let assert Ok(worker) =
+    runtime.start(listener.store, duration.milliseconds(1))
   let empty = fn() {
     let assert Ok(backlog) = runtime.backlog(plain)
     backlog.pending == 0

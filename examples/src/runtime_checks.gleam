@@ -13,6 +13,7 @@ import gleam/io
 import gleam/option.{Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -65,8 +66,10 @@ pub fn main() -> Nil {
   let db = installed.open(app.program, pool) |> runtime.checked
 
   // Startup refuses invalid polling intervals before spawning anything.
-  let assert Error(actor.InitFailed(_)) = runtime.start(db, 0)
-  let assert Error(actor.InitFailed(_)) = runtime.start(db, 60_001)
+  let assert Error(actor.InitFailed(_)) =
+    runtime.start(db, duration.milliseconds(0))
+  let assert Error(actor.InitFailed(_)) =
+    runtime.start(db, duration.milliseconds(60_001))
 
   // Poisoned row: delivering its reminder fails with a value the port cannot
   // read. The column must lose its constraint to hold one.
@@ -91,7 +94,10 @@ pub fn main() -> Nil {
   }
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(installed.observed(db, observe), 5))
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, observe),
+      duration.milliseconds(5),
+    ))
     |> supervisor.start
 
   // Keep growing the backlog while the runner works through it.

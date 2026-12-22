@@ -17,6 +17,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import owing
 import pog
@@ -114,7 +116,11 @@ fn new(
           case s.command.amount {
             0 -> []
             _ -> [
-              workflow.arm(end, Change(s.command.name, 0, []), due: now + wait),
+              workflow.arm(
+                end,
+                Change(s.command.name, 0, []),
+                due: timestamp.add(now, duration.milliseconds(wait)),
+              ),
             ]
           }
         },
@@ -294,8 +300,8 @@ fn commands(change: Address(Change, Int, Int)) -> List(Step) {
     call("past", change, Change("a", highest, ["z"]))
       |> only_postgres(fails: unfit),
     call("low", change, Change("b", -highest - 1, [])),
-    deliver(within: 1000),
-    deliver(within: 1000),
+    deliver(within: duration.milliseconds(1000)),
+    deliver(within: duration.milliseconds(1000)),
   ]
 }
 
@@ -455,11 +461,16 @@ fn statements(pool: Pool) -> Nil {
   again(pool, pair(right), one)
   |> reports(["at one:", "the time of the turn\n"])
 
-  compared(pool, pair(right), fn(_) { [deliver(within: 1000)] })
+  compared(pool, pair(right), fn(_) {
+    [deliver(within: duration.milliseconds(1000))]
+  })
   |> reports(["stopped at a delivery: no work is queued"])
   let slow = Pair(..pair(right), wait: #(600_000, 600_000))
   compared(pool, slow, fn(change) {
-    [call("one", change, Change("a", 1, [])), deliver(within: 1000)]
+    [
+      call("one", change, Change("a", 1, [])),
+      deliver(within: duration.milliseconds(1000)),
+    ]
   })
   |> reports(["stopped at a delivery: the next work is due in ", "one: Change("])
   // Nor is a list compared that the application makes otherwise for one side.

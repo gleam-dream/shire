@@ -348,7 +348,7 @@ let worker =
       Ok(store) ->
         runtime.supervised(
           runtime.observed(store, by: observer),
-          settings.poll_ms,
+          duration.milliseconds(settings.poll_ms),
         ).start()
       Error(f) -> Error(actor.InitFailed(refused(f)))
     }
@@ -362,7 +362,7 @@ supervisor.new(supervisor.RestForOne)
 |> supervisor.start
 ```
 
-- `poll_ms` is how often an idle worker looks for work, 1 to 60,000. Every
+- `poll` is how often an idle worker looks for work, 1 ms to 60 seconds. Every
   outlet must be connected, or the worker does not start.
 - **A sender need not wait for its listeners.** `runtime.open` needs the
   database, and a program that opens the stores of its [links](#links) so does
@@ -373,7 +373,7 @@ supervisor.new(supervisor.RestForOne)
 - Run one worker per context and VM. Several workers on one schema race safely.
 - On shutdown a worker finishes the page in flight, for at most 8 seconds.
   Everything else stays pending.
-- `runtime.start(store, poll_ms)` and `runtime.stop` are the short form for a
+- `runtime.start(store, poll:)` and `runtime.stop` are the short form for a
   single context.
 - [The observer](#monitoring) comes first, so that it hears of the worker's
   start. It takes events of any number of stores.
@@ -420,7 +420,7 @@ too.
 A call answers within 10 seconds, whatever it waits for: other turns, a place, a
 connection, a lock, conflicts or COMMIT. Until then the store tries again by
 itself, so do not wrap a call in a loop for `Busy`. If the caller's own caller
-waits less, say so with `runtime.within(store, ms)`. It costs nothing, so a
+waits less, say so with `runtime.within(store, limit)`. It costs nothing, so a
 handler can give each call what is left of its request. With
 `examples/src/patience.gleam` every stage kept a limit of 1,000 ms within 5 ms.
 Only a port that computes without a query is not interrupted.
@@ -614,7 +614,7 @@ IDs may sort as they like: the journal's key
 | A subscriber that nobody serves | `event.overview(store)`: `queued.untaken`, since when the next copy has been there to take | `now - untaken` over a time of your choice: see [subscribers](#subscribers). |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
 | Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
-| Lateness | `late_ms` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
+| Lateness | `late` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
 | An event that nobody hears | `Unheard` | Any, if somebody should listen. An import brings such events later. |
 | Worker | `WorkerStarted`, `PageLost`, `Quarantined`, `Dropped(n)` | Starts that repeat. Any `Quarantined`. `Dropped`: the observer was too slow, or not running, and `n` events are lost. |
 | One delivered item | `runtime.audit_delivery(store, id)`, with the ID from an event or the quarantine | Its command, time and outcome. Sensitive data. |
@@ -864,7 +864,7 @@ paused, no listener has it. A cause is the missing `SELECT` on
 
 ## Time
 
-Every turn is stamped with the clock of the database server, in Unix
+Every turn is stamped with the clock of the database server, in whole
 milliseconds. Folio trusts that clock. If it steps back, a later turn can record
 an earlier time and deadlines come late; if it steps forward, deadlines come
 early. A failover or a restore to a host with another clock does the same. Keep
@@ -877,7 +877,7 @@ A receipt in `folio_journal` keeps the command and the outcome. For a port that
 is `recorded` its trace also keeps the state and the facts the turn loaded. All
 of it can be sensitive.
 
-`runtime.prune_traces(store, older_than_ms, limit)` empties up to `limit` traces
+`runtime.prune_traces(store, older_than:, limit:)` empties up to `limit` traces
 (1 to 1,000) older than the given age and returns how many it changed. Call it
 until it returns 0. A pruned turn cannot be replayed (`TraceExpired`); its ID
 still answers with the recorded outcome.
@@ -964,8 +964,8 @@ command, and nothing runs.
 - Every turn looks for its digest, whether anything was ever erased or not. On
   one machine that took about 0.014 ms of a small turn's 0.37 ms.
 
-`runtime.forget(store, older_than_ms, limit)` deletes erased receipts of at least
-that age, and only those. **A message whose ID is forgotten runs again if it is
+`runtime.forget(store, older_than:, limit:)` deletes erased receipts of at least
+that age, and only those: `older_than: duration.hours(24 * 30)` is thirty days. **A message whose ID is forgotten runs again if it is
 sent again.** What it queues has the same IDs as the first time. If those still
 have receipts, they count as done: a reminder with the same content does not run
 again, and an outlet's receiver is not called. With other content they are

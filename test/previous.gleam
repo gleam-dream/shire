@@ -11,6 +11,8 @@ import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/option.{Some}
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 
 /// The application's own table, filled from the baseline's text table.
@@ -75,7 +77,13 @@ pub fn definition() -> #(
           let c: #(String, Int) = s.command
           case c.1 {
             0 -> []
-            _ -> [workflow.arm(next, #(c.0, c.1 - 1), due: t + 1)]
+            _ -> [
+              workflow.arm(
+                next,
+                #(c.0, c.1 - 1),
+                due: timestamp.add(t, duration.milliseconds(1)),
+              ),
+            ]
           }
         },
       ),

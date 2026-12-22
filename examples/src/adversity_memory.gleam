@@ -24,6 +24,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/time/duration
 import installed
 import pog
 
@@ -183,7 +184,7 @@ fn hopped(admin: pog.Connection, id: String) -> Int {
 fn chain(admin: pog.Connection, app: App, db) -> String {
   let before = settled_memory()
   let began = s.millis()
-  let assert Ok(run) = runtime.start(db, 1)
+  let assert Ok(run) = runtime.start(db, duration.milliseconds(1))
   let worker = supervisor_worker(run.pid)
   let assert Ok(_) = runtime.submit(db, "chain", app.hop, #("c", 1))
   // Sample while the chain runs: at most one hop pending, bounded worker.

@@ -20,6 +20,8 @@ import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import lanes/sql
 import pog
@@ -125,7 +127,11 @@ pub fn main() {
       // Arm the items in reverse so insertion order differs from due order.
       react: fn(s, now) {
         list.index_map(turns, fn(turn, i) {
-          workflow.arm(turn, #(s.command, i + 1), due: now + i + 1)
+          workflow.arm(
+            turn,
+            #(s.command, i + 1),
+            due: timestamp.add(now, duration.milliseconds(i + 1)),
+          )
         })
         |> list.reverse
       },
@@ -148,7 +154,7 @@ pub fn main() {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(runtime.supervised(
       installed.observed(store, process.send(events, _)),
-      5,
+      duration.milliseconds(5),
     ))
     |> supervisor.start
   drained(store, 400)

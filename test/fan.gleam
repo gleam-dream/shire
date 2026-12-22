@@ -13,6 +13,8 @@ import folio/workflow.{type Address, type Outlet}
 import gleam/int
 import gleam/list
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import pair.{type Helper}
 
 pub type Hub(mode) {
@@ -57,7 +59,11 @@ pub fn hub(names: List(String)) -> Hub(mode) {
       doing(later, fn(command, now) {
         case command {
           #(id, True) -> [
-            workflow.arm(last, #(id, False), due: now + 10),
+            workflow.arm(
+              last,
+              #(id, False),
+              due: timestamp.add(now, duration.milliseconds(10)),
+            ),
           ]
           _ -> []
         }

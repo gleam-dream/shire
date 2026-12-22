@@ -19,6 +19,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import links/sql
 import pog
@@ -117,7 +119,15 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
         }
       },
       evolve: fn(_, c) { Held(True, Some(c.1), Some(c.1)) },
-      react: fn(s, t) { [workflow.arm(followup, s.command, due: t + 1)] },
+      react: fn(s, t) {
+        [
+          workflow.arm(
+            followup,
+            s.command,
+            due: timestamp.add(t, duration.milliseconds(1)),
+          ),
+        ]
+      },
     )
   let removing =
     workflow.define(

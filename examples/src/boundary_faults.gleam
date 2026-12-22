@@ -38,6 +38,7 @@ import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -338,7 +339,7 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
           _ -> Nil
         }
       }),
-      10,
+      duration.milliseconds(10),
     ))
     |> supervisor.start
   s.until(

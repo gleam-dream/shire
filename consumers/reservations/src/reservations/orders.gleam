@@ -24,6 +24,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
 import reservations/contract.{type HoldCommand, most}
 import reservations/orders/sql
 
@@ -164,7 +165,7 @@ pub fn new(port: OrderPort(mode)) -> Result(Orders(mode), context.Problem) {
 /// The context with another decision, for a test that needs a wrong one.
 pub fn deciding(
   port: OrderPort(mode),
-  decide: fn(View, OrderCommand, Int) ->
+  decide: fn(View, OrderCommand, Timestamp) ->
     workflow.Decision(OrderStatus, Write, OrderRefusal),
 ) -> Result(Orders(mode), context.Problem) {
   let ctx = context.rooted("orders", codec.text) |> context.revision(1)
@@ -225,7 +226,7 @@ fn by_sku(lines: List(#(String, Line))) -> List(#(String, Line)) {
 pub fn decide(
   view: View,
   command: OrderCommand,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(OrderStatus, Write, OrderRefusal) {
   case command, view.order {
     PlaceOrder(..), Some(_) -> workflow.Refuse(OrderExists)
@@ -566,7 +567,7 @@ pub fn of_customer(
 pub fn about(
   customer: String,
   orders: List(String),
-) -> fn(String, String, Int) -> Result(Bool, Nil) {
+) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   let theirs = list.contains(orders, _)
   fn(workflow, command, _) {
     case workflow {

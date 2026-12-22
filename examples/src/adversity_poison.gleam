@@ -26,6 +26,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -185,7 +186,7 @@ pub fn main() -> Nil {
     s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 3,
     "the failed effect queued nothing",
   )
-  let assert Ok(runner) = runtime.start(db, 5)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(5))
   // Valid work keeps flowing around the poison, submitted concurrently.
   let replies =
     s.concurrent(

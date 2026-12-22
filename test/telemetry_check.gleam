@@ -16,6 +16,7 @@ import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -120,7 +121,7 @@ fn told() {
   #(definition, note, news)
 }
 
-fn receive(_: String, command: String, _: Int) -> Result(Nil, error.Declined) {
+fn receive(_: String, command: String, _) -> Result(Nil, error.Declined) {
   case command {
     "publish later" <> _ -> Error(RetryLater(secret))
     "publish no" <> _ -> Error(Rejected(secret))
@@ -207,7 +208,7 @@ fn private(
 
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(store, 5))
+    |> supervisor.add(runtime.supervised(store, duration.milliseconds(5)))
     |> supervisor.start
   let delivered = fn(seen, wanted) {
     list.any(seen, fn(event) {

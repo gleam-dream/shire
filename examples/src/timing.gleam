@@ -1,6 +1,6 @@
 //// Time in examples that run on both stores. A memory store's clock is
 //// set explicitly and moves only forward; PostgreSQL stamps every turn with
-//// the database clock in Unix milliseconds, so work armed after a turn
+//// the database clock, so work armed after a turn
 //// becomes due in real time and an example polls for it briefly, bounded by
 //// a deadline, never with a long sleep.
 
@@ -13,6 +13,18 @@ import gleam/list
 import gleam/option.{type Option}
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
+
+/// This many milliseconds after 1970, where a memory store's clock starts.
+pub fn moment(ms: Int) -> Timestamp {
+  timestamp.add(timestamp.unix_epoch, duration.milliseconds(ms))
+}
+
+/// The other way, for a time that Folio gave: it has whole milliseconds.
+pub fn unix(time: Timestamp) -> Int {
+  timestamp.difference(timestamp.unix_epoch, time) |> duration.to_milliseconds
+}
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
@@ -43,7 +55,7 @@ pub fn at(
   store: runtime.Store(port.Memory(db)),
   now: Int,
 ) -> runtime.Store(port.Memory(db)) {
-  let assert Ok(store) = runtime.at(store, now)
+  let assert Ok(store) = runtime.at(store, moment(now))
   store
 }
 
@@ -91,10 +103,10 @@ pub fn untimed(
         let assert Ok(due) = int.parse(digits)
         acc
         <> "\"due\":"
-        <> int.to_string(due - a.time)
+        <> int.to_string(due - unix(a.time))
         <> string.drop_start(part, string.length(digits))
       })
     [] -> a.trace
   }
-  runtime.Audit(..a, time: 0, trace: trace)
+  runtime.Audit(..a, time: moment(0), trace: trace)
 }

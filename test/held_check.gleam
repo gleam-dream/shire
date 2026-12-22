@@ -14,6 +14,8 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 import timing
@@ -69,7 +71,11 @@ fn app() -> App {
         case s.command {
           #(_, 0) -> []
           #(text, ms) -> [
-            workflow.arm(later, #(text, 0), due: now + ms),
+            workflow.arm(
+              later,
+              #(text, 0),
+              due: timestamp.add(now, duration.milliseconds(ms)),
+            ),
           ]
         }
       }),
@@ -127,7 +133,7 @@ fn unstorable(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   list.each(others, submit)
   let assert Ok(#(_, Accepted(Nil))) =
     runtime.submit(store, "tick", app.tick, #("d", 1))
-  let assert Ok(runner) = runtime.start(store, 5)
+  let assert Ok(runner) = runtime.start(store, duration.milliseconds(5))
   let assert Ok(Nil) = settled(store, 4, 500)
   let assert Ok(Nil) = runtime.stop(runner.data)
   let seen = received(calls, [])
@@ -177,7 +183,7 @@ fn unrecorded(store: Store(Postgres), pool: Pool, app: App) -> Nil {
     let assert Ok(#(_, Accepted(Nil))) =
       runtime.submit(store, text, app.say, text)
   })
-  let assert Ok(runner) = runtime.start(serving, 5)
+  let assert Ok(runner) = runtime.start(serving, duration.milliseconds(5))
   let assert Ok(Nil) = left(store, 1, 250)
   let assert Ok(Nil) = runtime.stop(runner.data)
   let seen = received(calls, [])

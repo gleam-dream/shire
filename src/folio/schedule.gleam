@@ -11,6 +11,8 @@ import folio/error.{type Fault}
 import gleam/int
 import gleam/list
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 
 /// One step of a schedule. A queued item is named after what queued it:
 /// `o1.0` is the first effect of the call `o1`, and `o1.0:reply.2` the third
@@ -25,7 +27,7 @@ pub type Action {
   /// Deliver a due item, and stop after this many commits.
   Cut(item: String, after: Int)
   /// Move one context's clock to a time. An earlier one does nothing.
-  Advance(context: String, to: Int)
+  Advance(context: String, to: Timestamp)
   /// Deliver all that is left, moving the clocks to each deadline, and check
   /// the rule for a finished run.
   Settle
@@ -40,7 +42,7 @@ pub type Commit {
     workflow: String,
     command: String,
     outcome: String,
-    time: Int,
+    time: Timestamp,
     again: Bool,
   )
 }
@@ -76,9 +78,7 @@ pub type Run(world) {
 /// regression test, and what every step did.
 pub fn show(failure: Failure) -> String {
   let schedule =
-    list.map(failure.schedule, fn(a) {
-      "  schedule." <> string.inspect(a) <> ",\n"
-    })
+    list.map(failure.schedule, fn(a) { "  schedule." <> code(a) <> ",\n" })
   let trace =
     list.map(failure.trace, fn(frame) {
       let commits =
@@ -86,7 +86,7 @@ pub fn show(failure: Failure) -> String {
           "    "
           <> c.context
           <> " at "
-          <> int.to_string(c.time)
+          <> written(c.time)
           <> ", "
           <> c.workflow
           <> ": "
@@ -99,11 +99,41 @@ pub fn show(failure: Failure) -> String {
           }
           <> "\n"
         })
-      "  " <> string.inspect(frame.action) <> "\n" <> string.concat(commits)
+      "  " <> words(frame.action) <> "\n" <> string.concat(commits)
     })
   string.inspect(failure.problem)
   <> "\n\n[\n"
   <> string.concat(schedule)
   <> "]\n\n"
   <> string.concat(trace)
+}
+
+/// The action as an application can write it: a `Timestamp` is opaque.
+fn code(action: Action) -> String {
+  case action {
+    Advance(context, to) -> {
+      let #(seconds, nanoseconds) =
+        timestamp.to_unix_seconds_and_nanoseconds(to)
+      "Advance("
+      <> string.inspect(context)
+      <> ", timestamp.from_unix_seconds_and_nanoseconds("
+      <> int.to_string(seconds)
+      <> ", "
+      <> int.to_string(nanoseconds)
+      <> "))"
+    }
+    _ -> string.inspect(action)
+  }
+}
+
+fn words(action: Action) -> String {
+  case action {
+    Advance(context, to) ->
+      "Advance(" <> string.inspect(context) <> ", " <> written(to) <> ")"
+    _ -> string.inspect(action)
+  }
+}
+
+fn written(time: Timestamp) -> String {
+  timestamp.to_rfc3339(time, duration.seconds(0))
 }

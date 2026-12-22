@@ -5,6 +5,7 @@
 ////
 
 import gleam/dynamic/decode
+import gleam/time/timestamp.{type Timestamp}
 import pog
 
 /// Runs the `add_member` query
@@ -34,7 +35,7 @@ pub fn add_member(
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type LoanRow {
-  LoanRow(member: String, due: Int, late: Bool)
+  LoanRow(member: String, due: Timestamp, late: Bool)
 }
 
 /// Runs the `loan` query
@@ -49,7 +50,7 @@ pub fn loan(
 ) -> Result(pog.Returned(LoanRow), pog.QueryError) {
   let decoder = {
     use member <- decode.field(0, decode.string)
-    use due <- decode.field(1, decode.int)
+    use due <- decode.field(1, pog.timestamp_decoder())
     use late <- decode.field(2, decode.bool)
     decode.success(LoanRow(member:, due:, late:))
   }
@@ -105,7 +106,7 @@ pub fn put_loan(
   db: pog.Connection,
   arg_1: String,
   arg_2: String,
-  arg_3: Int,
+  arg_3: Timestamp,
   arg_4: Bool,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
@@ -117,7 +118,7 @@ SET member = excluded.member, due = excluded.due, late = excluded.late
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
-  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.timestamp(arg_3))
   |> pog.parameter(pog.bool(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)

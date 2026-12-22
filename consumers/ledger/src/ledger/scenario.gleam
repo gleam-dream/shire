@@ -9,6 +9,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import gleam/time/duration
 import ledger.{type Ledger}
 import ledger/policy.{
   type Book, type Invoice, type Refusal, type Stage, Account, Book, Cancelled,
@@ -55,7 +56,7 @@ pub fn collected(
 /// after `base`, which has to be ahead of the database clock, so that every
 /// command runs before the first delivery.
 pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
-  let next = deliver(within: 5000)
+  let next = deliver(within: duration.milliseconds(5000))
   list.flatten([
     [
       #(call("open", app.credit, OpenAccount("acme", 1000)), "accepted 1000"),

@@ -4,6 +4,7 @@
 import folio/codec
 import folio/context
 import folio/error
+import folio/internal/moment
 import folio/port
 import folio/runtime
 import folio/schedule.{Advance, Deliver, Frame, Settle, Submit}
@@ -11,6 +12,8 @@ import folio/simulation
 import folio/workflow
 import gleam/int
 import gleam/list
+import gleam/time/duration
+import gleam/time/timestamp
 import pair
 
 /// A counter whose command says how often it runs again, two units apart.
@@ -46,7 +49,11 @@ fn ticking(calls, always, idle) {
           case s.command {
             0 -> [workflow.publish(bell, s.after)]
             left -> [
-              workflow.arm(again, left - 1, due: now + 2),
+              workflow.arm(
+                again,
+                left - 1,
+                due: timestamp.add(now, duration.milliseconds(2)),
+              ),
             ]
           }
         },
@@ -92,7 +99,7 @@ pub fn one_context_test() -> Nil {
       Submit("c"),
       // Not due yet, so nothing.
       Deliver("c.0"),
-      Advance("clock", 2),
+      Advance("clock", moment.timestamp(2)),
       Deliver("c.0"),
     ])
   assert run.world == 2
@@ -480,6 +487,7 @@ pub fn world_sees_the_clock_test() -> Nil {
       idle: anything,
       settled: anything,
     )
-  let assert Ok(run) = simulation.run(sim, [Advance("helper", 7)])
-  assert runtime.now(run.world) == Ok(7)
+  let assert Ok(run) =
+    simulation.run(sim, [Advance("helper", moment.timestamp(7))])
+  assert runtime.now(run.world) == Ok(moment.timestamp(7))
 }

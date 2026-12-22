@@ -1,5 +1,6 @@
 import alarm
 import folio/context
+import folio/internal/moment
 import folio/port
 import folio/runtime
 import folio/schedule.{Advance, Deliver, Frame, Submit}
@@ -31,7 +32,7 @@ fn at(
   s: runtime.Store(port.Memory(alarm.Clock)),
   now: Int,
 ) -> runtime.Store(port.Memory(alarm.Clock)) {
-  let assert Ok(s) = runtime.at(s, now)
+  let assert Ok(s) = runtime.at(s, moment.timestamp(now))
   s
 }
 
@@ -82,7 +83,7 @@ pub fn delivery_audit_finds_the_outcome_test() -> Nil {
   let assert Ok(Some(audit)) = runtime.audit_delivery(s, id)
   let assert "ring" = audit.recorded.workflow
   let assert "quiet" = audit.command
-  let assert 10 = audit.time
+  assert audit.time == moment.timestamp(10)
   let assert True = audit.recorded == delivered
   let assert Ok(Some(_)) = runtime.audit_delivery(s, id)
   // Submissions and deliveries are audited apart.
@@ -111,11 +112,11 @@ pub fn simulation_observes_the_outcome_test() -> Nil {
   let assert Ok(run) =
     simulation.run(sim, [
       Submit("quiet"),
-      Advance("alarm", 10),
+      Advance("alarm", moment.timestamp(10)),
       Deliver("quiet.0"),
     ])
   let assert [_, _, Frame(_, [ring])] = run.trace
-  assert ring.time == 10
+  assert ring.time == moment.timestamp(10)
   assert ring.workflow == "ring"
   assert ring.outcome == "refused \"muted\""
 }

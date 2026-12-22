@@ -10,6 +10,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
+import gleam/time/duration
 import installed
 import pog
 import shop.{type Shop, Order}
@@ -181,7 +182,7 @@ fn copied(pool: Pool, store: Store, told, say) -> Nil {
     events -> {
       let from = micros()
       let before = wal(pool)
-      let assert Ok(worker) = runtime.start(store, 5)
+      let assert Ok(worker) = runtime.start(store, duration.milliseconds(5))
       process.sleep(4000)
       let assert Ok(Nil) = runtime.stop(worker.data)
       let took = micros() - from

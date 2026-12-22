@@ -2,6 +2,7 @@
 //// cluster of its own, because it stops the server at once in the middle.
 
 import folio/error.{type Fault}
+import folio/internal/moment
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Open as Unsettled, Refused}
 import gleam/bool
@@ -15,6 +16,7 @@ import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import owing.{type Desk, type Office, type Rule, Approve, Cancel}
 import pog
@@ -85,8 +87,8 @@ pub fn stop(supervisor: process.Pid) -> Result(Nil, Fault)
 pub fn working(w: World, work: fn() -> a) -> a {
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(w.cases, 5))
-    |> supervisor.add(runtime.supervised(w.asking, 5))
+    |> supervisor.add(runtime.supervised(w.cases, duration.milliseconds(5)))
+    |> supervisor.add(runtime.supervised(w.asking, duration.milliseconds(5)))
     |> supervisor.start
   let result = work()
   let assert Ok(Nil) = stop(tree.pid)
@@ -114,7 +116,7 @@ pub fn insist(store, id, address, command) {
 
 pub fn now(w: World) -> Int {
   let assert Ok(now) = runtime.now(w.cases)
-  now
+  moment.unix(now)
 }
 
 // --- every transaction of an owed request fails once -----------------------

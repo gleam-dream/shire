@@ -11,6 +11,7 @@ import adopted_check
 import alarm
 import folio/codec
 import folio/error
+import folio/internal/moment
 import folio/runtime.{Accepted, Refused}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -104,29 +105,32 @@ fn baseline(pool: process.Name(pog.Message)) -> Nil {
     recorded: runtime.Recorded("step", Accepted("1")),
     identity: "step:x",
     command: "eA.Mg",
-    time: 5,
+    time:,
     ..,
   ) = start
+  assert time == moment.timestamp(5)
   let assert True = string.contains(start.trace, baseline_work)
   let assert Ok(Some(negative)) = runtime.audit(db, "negative")
   let assert runtime.Audit(
     recorded: runtime.Recorded("step", Refused(refused)),
     identity: "step:x",
     command: "eA.LTE",
-    time: 5,
+    time:,
     ..,
   ) = negative
+  assert time == moment.timestamp(5)
   let assert True = refused == refusal
   // Its traces hold rows of tables that are gone, not a port's state.
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "start")
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "negative")
-  let assert Ok(runtime.Backlog(pending: 1, oldest_due: Some(6), ..)) =
+  let assert Ok(runtime.Backlog(pending: 1, oldest_due: Some(oldest), ..)) =
     runtime.backlog(db)
   // The baseline armed its timer at its caller's time 6: long due by the
   // database clock.
   let assert Ok([old]) = runtime.ready(db, 2)
   let assert True = runtime.id(old) == baseline_work
-  let assert 6 = runtime.due(old)
+  assert runtime.due(old) == moment.timestamp(6)
+  assert oldest == runtime.due(old)
   let assert "step" = runtime.workflow(old)
   // Duplicates of the baseline's submissions answer what it recorded.
   let assert Ok(#(_, Accepted(1))) =

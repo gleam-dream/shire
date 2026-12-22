@@ -12,8 +12,11 @@ import gleam/erlang/process
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 import reminders/sql
+import timing
 
 pub type Reminders(mode) {
   Reminders(
@@ -65,7 +68,15 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(s, t) { [workflow.arm(review, s.command, due: t + 10)] },
+      react: fn(s, t) {
+        [
+          workflow.arm(
+            review,
+            s.command,
+            due: timestamp.add(t, duration.milliseconds(10)),
+          ),
+        ]
+      },
     )
   let notify =
     workflow.define(
@@ -153,16 +164,16 @@ pub fn main() -> Nil {
   let s = runtime.memory(app.program, no_reviews()) |> runtime.checked
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "first", app.start, "one")
-  let assert Ok(s) = runtime.at(s, 1)
+  let assert Ok(s) = runtime.at(s, timing.moment(1))
   let assert Ok(#(s, runtime.Refused("already scheduled"))) =
     runtime.submit(s, "second", app.start, "one")
-  let assert Ok(s) = runtime.at(s, 9)
+  let assert Ok(s) = runtime.at(s, timing.moment(9))
   let assert Ok([]) = runtime.ready(s, 10)
-  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok(s) = runtime.at(s, timing.moment(10))
   let assert Ok([w]) = runtime.ready(s, 10)
   let assert Ok(#(s, runtime.Recorded("reminder", runtime.Accepted("1")))) =
     runtime.deliver(s, w)
-  let assert Ok(s) = runtime.at(s, 11)
+  let assert Ok(s) = runtime.at(s, timing.moment(11))
   let assert Ok(#(s, runtime.Recorded("reminder", runtime.Accepted("1")))) =
     runtime.deliver(s, w)
   let assert Ok(1) = dict.get(runtime.data(s).counts, "one")

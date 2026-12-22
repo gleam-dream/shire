@@ -20,6 +20,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -232,7 +233,7 @@ fn run(w: World, load: Load, pools: Pools) -> Nil {
       let assert Ok(worker) =
         installed.open(program, flood)
         |> installed.observed(event(workflow, _))
-        |> runtime.start(20)
+        |> runtime.start(duration.milliseconds(20))
       fn() {
         let assert Ok(Nil) = runtime.stop(worker.data)
         Nil

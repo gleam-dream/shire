@@ -65,6 +65,8 @@ over_deadline() { # over_deadline <the command of the workflow> <its effect>
   printf '%s\n' "import folio/context
 import folio/port
 import folio/workflow
+import gleam/time/duration
+import gleam/time/timestamp
 pub fn client(c:context.Builder(r,m),order:workflow.Address(Int,Nil,Nil),pay:workflow.Address(String,Nil,Nil),a:workflow.Address($1,Nil,Nil),p:port.Port(m,$1,Nil,Nil,Nil)){
   let #(c,approval)=workflow.deadline(c,\"approval\",of:order,to:pay)
   context.workflow(c,workflow.define(a,p,decide:fn(_,_,_,_){workflow.Accept(Nil,Nil)},evolve:fn(_,_){Nil},react:fn(_,now){[$2]}))
@@ -73,9 +75,14 @@ pub fn client(c:context.Builder(r,m),order:workflow.Address(Int,Nil,Nil),pay:wor
 accept 'deadline of its own workflow' "$(over_deadline Int 'workflow.arm(approval,"x",due:now)')"
 reject 'a deadline by its name' "$(over_deadline Int 'workflow.disarm("aproval")')" 'Type mismatch' 'workflow.Deadline(Int, a)' 'String'
 reject 'a misspelt deadline' "$(over_deadline Int 'workflow.disarm(aproval)')" 'Unknown variable'
-reject 'the deadline of another workflow armed' "$(over_deadline Bool 'workflow.arm(approval,"x",due:now)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Int))'
-reject 'the deadline of another workflow cancelled' "$(over_deadline Bool 'workflow.disarm(approval)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Int))'
+reject 'the deadline of another workflow armed' "$(over_deadline Bool 'workflow.arm(approval,"x",due:now)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Int))'
+reject 'the deadline of another workflow cancelled' "$(over_deadline Bool 'workflow.disarm(approval)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Int))'
 reject 'a deadline with the command of another target' "$(over_deadline Int 'workflow.arm(approval,1,due:now)')" 'Type mismatch' 'String' 'Int'
+# A time is not a number: neither one that is given, nor one that is reckoned.
+accept 'a deadline in ten minutes' "$(over_deadline Int 'workflow.arm(approval,"x",due:timestamp.add(now,duration.minutes(10)))')"
+reject 'a deadline as a number' "$(over_deadline Int 'workflow.arm(approval,"x",due:600_000)')" 'Type mismatch' 'timestamp.Timestamp' 'Int'
+reject 'a number added to the time of a turn' "$(over_deadline Int 'workflow.arm(approval,"x",due:now+600_000)')" 'Type mismatch' 'timestamp.Timestamp' 'Int'
+reject 'a duration as a time' "$(over_deadline Int 'workflow.arm(approval,"x",due:duration.minutes(10))')" 'Type mismatch' 'timestamp.Timestamp' 'duration.Duration'
 reject 'writes in a refusal' 'import folio/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
 reject 'a live database in simulation' 'import folio/port
@@ -103,7 +110,7 @@ reject 'a workflow without a port' "$(over_port 'port.Postgres,Int,Int,Bool,Stri
 reject 'a port of another command' "$(over_port 'port.Postgres,String,Int,Bool,String' 'p,')" 'Type mismatch' 'port.Port(port.Postgres, Int, Int, Bool, String)' 'port.Port(port.Postgres, String, Int, Bool, String)'
 reject 'a port of another state' "$(over_port 'port.Postgres,Int,String,Bool,String' 'p,')" 'Type mismatch' 'String' 'Int'
 reject 'a port of other facts' "$(over_port 'port.Postgres,Int,Int,Int,String' 'p,')" 'Type mismatch' 'Int' 'Bool'
-reject 'a port of another change' "$(over_port 'port.Postgres,Int,Int,Bool,Int' 'p,')" 'Type mismatch' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, Int, Nil)' 'fn(Int, Bool, Int, Int) -> workflow.Decision(Nil, String, a)'
+reject 'a port of another change' "$(over_port 'port.Postgres,Int,Int,Bool,Int' 'p,')" 'Type mismatch' 'fn(Int, Bool, Int, timestamp.Timestamp) -> workflow.Decision(Nil, Int, Nil)' 'fn(Int, Bool, Int, timestamp.Timestamp) -> workflow.Decision(Nil, String, a)'
 reject 'a memory port in a PostgreSQL definition' "$(over_port 'port.Memory(Int),Int,Int,Bool,String' 'p,')" 'Type mismatch' 'workflow.Workflow(port.Postgres)' 'workflow.Workflow(port.Memory(Int))'
 # One port, wrong one way at a time: its two functions agree on the state, and
 # only the helpers of `folio/port` make a failure.
@@ -244,7 +251,21 @@ import folio/runtime
 pub fn bad(){runtime.memory(context.new("c"),Nil)}' 'Type mismatch'
 reject 'a clock set on a PostgreSQL store' 'import folio/port
 import folio/runtime
-pub fn bad(s:runtime.Store(port.Postgres)){runtime.at(s,1)}' 'Type mismatch'
+import gleam/time/timestamp
+pub fn bad(s:runtime.Store(port.Postgres)){runtime.at(s,timestamp.unix_epoch)}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
+# Seconds, milliseconds or days: a length says which.
+timed() { # timed <a call with a length>
+  printf '%s\n' "import folio/port
+import folio/runtime
+import gleam/time/duration
+pub fn client(s:runtime.Store(port.Postgres)){#(s,duration.hours(1),$1)}"
+}
+accept 'lengths of time' "$(timed 'runtime.within(s,duration.seconds(2)),runtime.start(s,poll:duration.milliseconds(50)),runtime.forget(s,older_than:duration.hours(24*30),limit:1000)')"
+for call in 'runtime.within(s,2)' 'runtime.start(s,poll:50)' 'runtime.supervised(s,poll:50)' \
+  'runtime.forget(s,older_than:30,limit:1000)' 'runtime.prune_traces(s,older_than:30,limit:1000)'; do
+  reject "a number as a length in $call" "$(timed "$call")" 'Type mismatch' 'duration.Duration' 'Int'
+done
+reject 'the limit of rows as the age' "$(timed 'runtime.forget(s,1000,duration.hours(1))')" 'Type mismatch'
 reject 'a codec constructed directly' 'import folio/codec
 pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module value'
 reject 'an unchecked encoder read from a codec' 'import folio/codec

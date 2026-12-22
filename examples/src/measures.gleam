@@ -12,6 +12,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import reminders
 
@@ -75,7 +76,7 @@ pub fn main() -> Nil {
     |> installed.observed(
       handle(_, fn(name, _, labels) { process.send(series, #(name, labels)) }),
     )
-  let assert Ok(worker) = runtime.start(store, 10)
+  let assert Ok(worker) = runtime.start(store, duration.milliseconds(10))
   let ids = s.repeat(200, fn(n) { "item" <> int.to_string(n) })
   list.each(ids, fn(id) {
     let assert Ok(_) = runtime.submit(store, id, app.start, id)

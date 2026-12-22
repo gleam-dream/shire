@@ -1,6 +1,7 @@
 import folio/codec
 import folio/context
 import folio/error
+import folio/internal/moment
 import folio/port.{type Memory}
 import folio/runtime
 import folio/workflow
@@ -9,6 +10,8 @@ import gleam/erlang/process
 import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import gleeunit
 
 pub fn main() -> Nil {
@@ -78,22 +81,31 @@ pub fn journal_test() -> Nil {
         ep,
         port.memory(load: fn(_, _) { #(0, Nil) }, save: fn(db, _) { db })
           |> port.recorded(state: codec.integer, facts: codec.unit),
-        decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
+        decide: fn(_, _, i, now) { workflow.Accept(i + moment.unix(now), i) },
         evolve: fn(_, i) { i },
-        react: fn(s, t) { [workflow.arm(due, s.after + 1, due: t + 1)] },
+        react: fn(s, t) {
+          [
+            workflow.arm(
+              due,
+              s.after + 1,
+              due: timestamp.add(t, duration.milliseconds(1)),
+            ),
+          ]
+        },
       ),
     )
     |> context.build
-  let assert Ok(s) = runtime.at(runtime.memory(definition, Nil), 3)
+  let assert Ok(s) =
+    runtime.at(runtime.memory(definition, Nil), moment.timestamp(3))
   let assert Ok(#(s, runtime.Accepted(8))) = runtime.submit(s, "job", ep, 5)
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "job")
   let assert Ok([]) = runtime.ready(s, 1)
-  let assert Ok(s) = runtime.at(s, 4)
+  let assert Ok(s) = runtime.at(s, moment.timestamp(4))
   let assert Ok([ticket]) = runtime.ready(s, 1)
   let assert Ok(#(s, runtime.Recorded("timer", runtime.Accepted("10")))) =
     runtime.deliver(s, ticket)
   // A redelivery returns the receipt; deciding again would answer 11.
-  let assert Ok(s) = runtime.at(s, 5)
+  let assert Ok(s) = runtime.at(s, moment.timestamp(5))
   let assert Ok(#(s, runtime.Recorded("timer", runtime.Accepted("10")))) =
     runtime.deliver(s, ticket)
   let assert Ok([_]) = runtime.ready(s, 5)
@@ -135,7 +147,7 @@ pub fn cross_context_and_slot_test() -> Nil {
           "foreign" -> [workflow.send(target, "message")]
           "conflict" -> [
             workflow.disarm(alarm),
-            workflow.arm(alarm, "later", due: 5),
+            workflow.arm(alarm, "later", due: moment.timestamp(5)),
           ]
           _ -> [workflow.send(local, "another")]
         }
@@ -251,11 +263,17 @@ fn stamped() -> #(
       workflow.define(
         ep,
         port.none(),
-        decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
+        decide: fn(_, _, _, now) { workflow.Accept(moment.unix(now), Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, now) {
           case s.command > 0 {
-            True -> [workflow.arm(later, 0, due: now + s.command)]
+            True -> [
+              workflow.arm(
+                later,
+                0,
+                due: timestamp.add(now, duration.milliseconds(s.command)),
+              ),
+            ]
             False -> []
           }
         },
@@ -268,41 +286,50 @@ fn stamped() -> #(
 pub fn memory_clock_moves_only_forward_test() -> Nil {
   let #(definition, _) = stamped()
   let store = runtime.memory(definition, Nil)
-  let assert Ok(0) = runtime.now(store)
-  let assert Ok(store) = runtime.at(store, 50)
-  let assert Ok(store) = runtime.at(store, 50)
-  let assert Ok(50) = runtime.now(store)
-  let assert Error(error.Invalid("time")) = runtime.at(store, 49)
-  let assert Error(error.Invalid("time")) = runtime.at(store, -1)
+  assert runtime.now(store) == Ok(moment.timestamp(0))
+  let assert Ok(store) = runtime.at(store, moment.timestamp(50))
+  let assert Ok(store) = runtime.at(store, moment.timestamp(50))
+  assert runtime.now(store) == Ok(moment.timestamp(50))
   let assert Error(error.Invalid("time")) =
-    runtime.at(runtime.memory(definition, Nil), -1)
+    runtime.at(store, moment.timestamp(49))
+  let assert Error(error.Invalid("time")) =
+    runtime.at(store, moment.timestamp(-1))
+  let assert Error(error.Invalid("time")) =
+    runtime.at(runtime.memory(definition, Nil), moment.timestamp(-1))
   let assert Ok(_) =
-    runtime.at(runtime.memory(definition, Nil), 9_223_372_036_854_775_807)
+    runtime.at(
+      runtime.memory(definition, Nil),
+      moment.timestamp(9_223_372_036_854_775_807),
+    )
   let assert Error(error.Invalid("time")) =
-    runtime.at(runtime.memory(definition, Nil), 9_223_372_036_854_775_808)
+    runtime.at(
+      runtime.memory(definition, Nil),
+      moment.timestamp(9_223_372_036_854_775_808),
+    )
   // A refused time leaves the clock where it was.
-  let assert Ok(50) = runtime.now(store)
+  assert runtime.now(store) == Ok(moment.timestamp(50))
   Nil
 }
 
 pub fn turns_see_the_set_clock_test() -> Nil {
   let #(definition, ep) = stamped()
-  let assert Ok(store) = runtime.at(runtime.memory(definition, Nil), 1000)
+  let assert Ok(store) =
+    runtime.at(runtime.memory(definition, Nil), moment.timestamp(1000))
   let assert Ok(#(store, runtime.Accepted(1000))) =
     runtime.submit(store, "first", ep, 5)
   let assert Ok(Some(entry)) = runtime.audit(store, "first")
-  let assert 1000 = entry.time
+  assert entry.time == moment.timestamp(1000)
   let assert Ok([]) = runtime.ready(store, 10)
-  let assert Ok(store) = runtime.at(store, 1004)
+  let assert Ok(store) = runtime.at(store, moment.timestamp(1004))
   let assert Ok([]) = runtime.ready(store, 10)
-  let assert Ok(store) = runtime.at(store, 1005)
+  let assert Ok(store) = runtime.at(store, moment.timestamp(1005))
   let assert Ok([ticket]) = runtime.ready(store, 10)
-  let assert 1005 = runtime.due(ticket)
-  let assert Ok(store) = runtime.at(store, 1007)
+  assert runtime.due(ticket) == moment.timestamp(1005)
+  let assert Ok(store) = runtime.at(store, moment.timestamp(1007))
   let assert Ok(#(store, runtime.Recorded("stamp", runtime.Accepted("1007")))) =
     runtime.deliver(store, ticket)
   let assert Ok(Some(audit)) = runtime.audit_delivery(store, runtime.id(ticket))
-  let assert 1007 = audit.time
+  assert audit.time == moment.timestamp(1007)
   Nil
 }
 
@@ -310,11 +337,11 @@ pub fn early_delivery_is_too_early_test() -> Nil {
   let #(definition, ep) = stamped()
   let assert Ok(#(store, _)) =
     runtime.submit(runtime.memory(definition, Nil), "first", ep, 5)
-  let assert Ok(later) = runtime.at(store, 5)
+  let assert Ok(later) = runtime.at(store, moment.timestamp(5))
   let assert Ok([ticket]) = runtime.ready(later, 10)
   // The same ticket, delivered from the store whose clock is still 0.
   let assert Error(error.TooEarly) = runtime.deliver(store, ticket)
-  let assert Ok(at_four) = runtime.at(store, 4)
+  let assert Ok(at_four) = runtime.at(store, moment.timestamp(4))
   let assert Error(error.TooEarly) = runtime.deliver(at_four, ticket)
   let assert Ok(#(_, runtime.Recorded(_, runtime.Accepted("5")))) =
     runtime.deliver(later, ticket)
@@ -448,22 +475,29 @@ pub fn document_timer_test() -> Nil {
         react: fn(s, now) {
           case s.after {
             Locked(_) -> []
-            Editing(_) -> [workflow.arm(lock, "", due: now + 5)]
+            Editing(_) -> [
+              workflow.arm(
+                lock,
+                "",
+                due: timestamp.add(now, duration.milliseconds(5)),
+              ),
+            ]
           }
         },
       ),
     )
     |> context.build
-  let assert Ok(start) = runtime.at(runtime.memory(definition, Editing([])), 1)
+  let assert Ok(start) =
+    runtime.at(runtime.memory(definition, Editing([])), moment.timestamp(1))
   let assert Ok(#(s, runtime.Accepted(1))) =
     runtime.submit(start, "one", edit, "first")
   let assert Ok([]) = runtime.ready(s, 10)
-  let assert Ok(at_six) = runtime.at(s, 6)
+  let assert Ok(at_six) = runtime.at(s, moment.timestamp(6))
   let assert Ok([ticket]) = runtime.ready(at_six, 10)
   let assert Ok(#(done, _)) = runtime.deliver(at_six, ticket)
-  let assert Ok(done) = runtime.at(done, 7)
+  let assert Ok(done) = runtime.at(done, moment.timestamp(7))
   let assert Ok(#(done, _)) = runtime.deliver(done, ticket)
-  let assert Ok(done) = runtime.at(done, 100)
+  let assert Ok(done) = runtime.at(done, moment.timestamp(100))
   let assert Ok([]) = runtime.ready(done, 10)
   let assert Ok(#(done, runtime.Refused("locked"))) =
     runtime.submit(done, "two", edit, "second")
@@ -513,7 +547,7 @@ pub fn react_is_given_the_whole_step_test() -> Nil {
         decide: fn(_, _, n, _) { workflow.Accept(Nil, n * 10) },
         evolve: fn(n, change) { n + change },
         react: fn(s, now) {
-          let seen = [s.command, s.before, s.change, s.after, now]
+          let seen = [s.command, s.before, s.change, s.after, moment.unix(now)]
           [workflow.send(note, string.inspect(seen))]
         },
       ),
@@ -526,7 +560,8 @@ pub fn react_is_given_the_whole_step_test() -> Nil {
       react: quiet,
     ))
     |> context.build
-  let assert Ok(s) = runtime.at(runtime.memory(definition, 7), 3)
+  let assert Ok(s) =
+    runtime.at(runtime.memory(definition, 7), moment.timestamp(3))
   let assert Ok(#(s, runtime.Accepted(Nil))) = runtime.submit(s, "a", ep, 2)
   let assert Ok([ticket]) = runtime.ready(s, 2)
   let assert Ok(#(s, _)) = runtime.deliver(s, ticket)

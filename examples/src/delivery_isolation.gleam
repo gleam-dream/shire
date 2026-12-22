@@ -24,6 +24,7 @@ import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -142,7 +143,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
       _ -> 0
     }
   }
-  let assert Ok(runner) = runtime.start(db, 5)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(5))
   let delivered = fn() { list.count(fine, fn(k) { bumped(k) == 1 }) }
   let _ = within(fn() { delivered() == healthy }, 10_000)
   s.check(
@@ -182,7 +183,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   list.each(quarantined, fn(q) {
     let assert Ok(Nil) = runtime.resume(db, q.id)
   })
-  let assert Ok(runner) = runtime.start(db, 5)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(5))
   s.until(
     fn() { bumped("poison-a") == 1 && bumped("poison-b") == 1 },
     10_000,
@@ -314,7 +315,7 @@ fn serve(db: runtime.Store(Postgres), ms: Int) -> Int {
           _ -> Nil
         }
       }),
-      10,
+      duration.milliseconds(10),
     ))
     |> supervisor.start
   process.sleep(ms)

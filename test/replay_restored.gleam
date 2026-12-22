@@ -8,6 +8,7 @@ import folio/runtime.{Diverged, Refused, Reproduced}
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{Some}
+import gleam/time/duration
 import installed
 import pog
 import replay_check.{reopen}
@@ -25,7 +26,8 @@ pub fn main() -> Nil {
   let assert Ok(Reproduced) = runtime.replay(lowered, "fresh")
   // Pruning removes the evidence; the receipt still deduplicates.
   process.sleep(5)
-  let assert Ok(pruned) = runtime.prune_traces(s, 1, 1000)
+  let assert Ok(pruned) =
+    runtime.prune_traces(s, duration.milliseconds(1), 1000)
   let assert True = pruned >= 3
   let assert Error(error.TraceExpired) = runtime.replay(s, "kept")
   let assert Error(error.TraceExpired) = runtime.replay(s, "early")

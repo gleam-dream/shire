@@ -24,6 +24,7 @@ import gleam/option.{Some}
 import gleam/result
 import gleam/set
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -188,7 +189,7 @@ pub fn main() {
   let money = installed.open(app.program, pool)
   let assert Ok(reviews) = reminders.new(reminders.postgres())
   let deadlines = installed.open(reviews.program, pool)
-  let assert Ok(runner) = runtime.start(deadlines, 20)
+  let assert Ok(runner) = runtime.start(deadlines, duration.milliseconds(20))
   let credit = fn(id: String, key: String) {
     runtime.submit(money, id, app.credit, #(key, 1))
   }

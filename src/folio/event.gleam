@@ -29,6 +29,7 @@ import folio/codec.{type Codec}
 import folio/context.{type Builder}
 import folio/error.{type Fault}
 import folio/internal/engine
+import folio/internal/moment
 import folio/internal/postgres as pg
 import folio/internal/queries/sql as queries
 import folio/internal/sql
@@ -41,6 +42,7 @@ import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/time/timestamp.{type Timestamp}
 
 pub type Event(c) =
   engine.Event(c)
@@ -113,10 +115,10 @@ pub type Subscriber {
     former: List(String),
     /// The listener's address when it began, `billing.bill`.
     listener: String,
-    /// In Unix milliseconds by the database's clock, like `ended`.
-    since: Int,
+    /// By the database's clock, like `ended`.
+    since: Timestamp,
     /// It gets no new copies since then.
-    ended: Option(Int),
+    ended: Option(Timestamp),
     /// Whether this process has its link. Another one may have it. If none has,
     /// `queued.untaken` says since when a copy waits for one.
     linked: Bool,
@@ -150,8 +152,8 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
       name: subscription.name(one),
       former: list.drop(one.names, 1),
       listener: one.listener,
-      since: one.since,
-      ended: one.ended,
+      since: moment.timestamp(one.since),
+      ended: option.map(one.ended, moment.timestamp),
       linked:,
       queued:,
     )

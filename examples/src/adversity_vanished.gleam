@@ -23,6 +23,7 @@ import gleam/list
 import gleam/option
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -142,7 +143,12 @@ fn opened(pool, saved: fn(port.Db(port.Writing)) -> Result(Nil, port.Failure)) {
 
 fn credit(on: #(runtime.Store(port.Postgres), bank.Bank(m)), ms, id, to) {
   let #(store, app) = on
-  runtime.submit(runtime.within(store, ms), id, app.credit, #(to, 1))
+  runtime.submit(
+    runtime.within(store, duration.milliseconds(ms)),
+    id,
+    app.credit,
+    #(to, 1),
+  )
   |> result.map(fn(done) { done.1 })
 }
 
@@ -370,7 +376,7 @@ fn ended(pool, look: pog.Connection) -> Nil {
   s.sql(look, "INSERT INTO bank.folio_pending (id, due, machine, command)
       VALUES ('work:item', 0, 'credit', '" <> command <> "')")
   let #(store, _) = slow(7)
-  let assert Ok(run) = runtime.start(store, 10)
+  let assert Ok(run) = runtime.start(store, duration.milliseconds(10))
   s.until(
     fn() { s.scalar(look, "SELECT last_value FROM public.tries") > 5 },
     20_000,

@@ -31,6 +31,8 @@ import folio/port.{type Port}
 import folio/workflow.{type Address}
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/time/timestamp.{type Timestamp}
+import ledger/moment
 import ledger/policy.{
   type Account, type Invoice, type Payment, type Refusal, type Stage,
   type Standing, Account, Cancelled, Current, InvalidAmount, InvalidLimit,
@@ -189,7 +191,7 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
             workflow.arm(
               due,
               Collect(account, invoice, Remind),
-              due: s.change.due,
+              due: moment.timestamp(s.change.due),
             ),
           ]
           Cancel(..) -> [workflow.disarm(due)]
@@ -218,7 +220,7 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
             workflow.arm(
               overdue,
               Collect(s.command.account, s.command.invoice, MarkOverdue),
-              due: s.change.due + grace,
+              due: moment.timestamp(s.change.due + grace),
             ),
           ]
           Current | Overdue -> []
@@ -240,14 +242,14 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
             workflow.arm(
               again,
               Collect(s.command.account, s.command.invoice, Remind),
-              due: s.change.due,
+              due: moment.timestamp(s.change.due),
             ),
           ]
           Reminded -> [
             workflow.arm(
               again,
               Collect(s.command.account, s.command.invoice, MarkOverdue),
-              due: s.change.due + grace,
+              due: moment.timestamp(s.change.due + grace),
             ),
           ]
           Overdue -> []
@@ -295,7 +297,9 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
 
 /// Whether a command concerns this account, for `runtime.erase`. A workflow
 /// that is not listed answers `Error(Nil)`, and the erasure then names it.
-pub fn about(account: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+pub fn about(
+  account: String,
+) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   fn(workflow, command, _) {
     case workflow {
       "credit" -> read(command, wire.credit_command(), fn(c) { c.account })
@@ -334,7 +338,7 @@ fn decide_credit(
   account: Option(Account),
   open: Int,
   command: CreditCommand,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(Int, Account, Refusal) {
   case command, account {
     _, _ if command.limit < 0 || command.limit > most ->
@@ -354,7 +358,7 @@ fn decide_invoice(
   current: Option(Invoice),
   standing: Option(Standing),
   command: InvoiceCommand,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(InvoiceAnswer, Invoice, Refusal) {
   case command, current, standing {
     // `react` adds `grace` to a due time only once that has passed.
@@ -393,7 +397,7 @@ fn decide_reopen(
   current: Option(Invoice),
   standing: Standing,
   _: Reopen,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(Int, Invoice, Refusal) {
   case current, standing {
     None, _ -> workflow.Refuse(UnknownInvoice)
@@ -419,7 +423,7 @@ fn decide_payment(
   state: Paying,
   _: Nil,
   command: Pay,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(Receipt, Settlement, Refusal) {
   case state {
     _ if command.amount <= 0 || command.amount > most ->
@@ -457,8 +461,9 @@ fn decide_collection(
   current: Option(Invoice),
   _: Nil,
   command: Collect,
-  now: Int,
+  now: Timestamp,
 ) -> workflow.Decision(Stage, Invoice, Refusal) {
+  let now = moment.unix(now)
   case current {
     None -> workflow.Refuse(UnknownInvoice)
     Some(value) if value.status != Open -> workflow.Refuse(Settled)

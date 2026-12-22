@@ -18,6 +18,7 @@ import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pair.{type Asker, type Helper}
 import pog
@@ -91,7 +92,7 @@ fn wired(w: World) -> Nil {
   wrong(w.asking, questions, w.helping)
   // A worker starts only when each outlet has one.
   let assert Ok(half) = runtime.link(bare, questions, to: w.helping)
-  let assert Error(_) = runtime.start(half, 10)
+  let assert Error(_) = runtime.start(half, duration.milliseconds(10))
   Nil
 }
 
@@ -267,7 +268,7 @@ fn faults(w: World) -> Nil {
 /// postpones the item, and the next delivery finishes it. Each round holds
 /// Folio to that. The answer of a machine that is in time is asked of one.
 fn limited(w: World) -> Nil {
-  let patient = runtime.within(w.asking, 1200)
+  let patient = runtime.within(w.asking, duration.milliseconds(1200))
   let later = fn(fault) { Unacknowledged(RetryLater(string.inspect(fault))) }
   let try = fn(context, in_time: Fault, late: List(Fault)) {
     use round <- until_in_time("a delivery to a contended " <> context)
@@ -313,7 +314,7 @@ fn limited(w: World) -> Nil {
     ])
   // The other store's own limit counts too, if it is shorter. Without it the
   // delivery would take 5 s.
-  let hasty = runtime.within(w.helping, 300)
+  let hasty = runtime.within(w.helping, duration.milliseconds(300))
   let asking = installed.open(w.asker.definition, w.pool)
   let asking = linked(w.asker, w.helper, asking, hasty)
   {
@@ -348,7 +349,8 @@ fn limited(w: World) -> Nil {
     let ms =
       failing(w, "helper", "40001", fn() {
         let started = clock()
-        let assert Ok(worker) = runtime.start(w.asking, 5)
+        let assert Ok(worker) =
+          runtime.start(w.asking, duration.milliseconds(5))
         until("the postponement", postponed)
         let ms = clock() - started
         let assert Ok(Nil) = runtime.stop(worker.data)
@@ -414,7 +416,7 @@ fn released(w: World) -> Nil {
     let store = installed.observed(store, process.send(said, _))
     let assert Ok(tree) =
       supervisor.new(supervisor.OneForOne)
-      |> supervisor.add(runtime.supervised(store, 5))
+      |> supervisor.add(runtime.supervised(store, duration.milliseconds(5)))
       |> supervisor.start
     let seen = events(said, [], enough)
     #(seen, fn() { stop(tree.pid) })

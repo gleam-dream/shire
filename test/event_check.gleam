@@ -5,6 +5,7 @@ import folio/codec
 import folio/conformance.{call}
 import folio/error
 import folio/event.{type Subscriber, Announced, Imported}
+import folio/internal/moment
 import folio/port.{type Postgres}
 import folio/runtime.{
   type Queued, Accepted, Erasure, Event, Queued, Subscriber, Unserved,
@@ -20,6 +21,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reply_check.{allowed, cloned, refused}
@@ -279,7 +281,7 @@ fn seen(store: Store, name: String) -> Subscriber {
 }
 
 fn supervised(store: Store, then: fn() -> Nil) -> Nil {
-  let assert Ok(worker) = runtime.start(store, 5)
+  let assert Ok(worker) = runtime.start(store, duration.milliseconds(5))
   then()
   let assert Ok(Nil) = runtime.stop(worker.data)
   Nil
@@ -636,7 +638,9 @@ fn unserved(w: World) -> Nil {
   until("the second copy", fn() { seen(s, "loyalty").queued.pending == 2 })
   let assert Ok(now) = runtime.now(s)
   let assert Some(since) = seen(s, "loyalty").queued.untaken
-  let assert True = since <= copied && now - since >= 1000
+  let assert True =
+    moment.unix(since) <= moment.unix(copied)
+    && moment.unix(now) - moment.unix(since) >= 1000
   // Linked, and its database does not let it in.
   installed.execute(
     pool_of(w, "loyalty"),
@@ -862,7 +866,7 @@ fn person(w: World) -> Nil {
   let assert 0 = traces(w)
   // Once the ID is forgotten too, only the application's own table decides.
   process.sleep(5)
-  let assert Ok(4) = runtime.forget(new, 1, 10)
+  let assert Ok(4) = runtime.forget(new, duration.milliseconds(1), 10)
   let assert Ok(Imported(1, 1)) = import_past("shipping")
   let assert True = traces(w) > 0
   io.println(
@@ -1242,10 +1246,10 @@ fn compared(_: Pool, w: World) -> Nil {
   let steps = fn(place) {
     [
       call("one", place, Order("1", 5)),
-      conformance.deliver(1000),
+      conformance.deliver(duration.milliseconds(1000)),
       call("two", place, Order("1", 5)),
       call("three", place, Order("2", 7)),
-      conformance.deliver(1000),
+      conformance.deliver(duration.milliseconds(1000)),
     ]
   }
   let in_memory = shop.shop(shop.orders_memory())

@@ -12,6 +12,8 @@ import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
+import pilot/moment
 import pilot/sql
 
 pub type Status {
@@ -232,6 +234,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       manage,
       evidence(ports.manage),
       decide: fn(found, _, command, now) {
+        let now = moment.unix(now)
         case command, found {
           OpenCase(sla_ms: ms, ..), None ->
             case valid(ms) {
@@ -257,7 +260,11 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
         let Case(status:, revision:, due:) = s.change
         case status {
           Open -> [
-            workflow.arm(sla, Deadline(s.command.case_id, revision), due:),
+            workflow.arm(
+              sla,
+              Deadline(s.command.case_id, revision),
+              due: moment.timestamp(due),
+            ),
           ]
           Resolved -> [workflow.disarm(sla)]
           Escalated -> []
@@ -269,6 +276,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       deadline,
       evidence(ports.deadline),
       decide: fn(found, _, timer: Deadline, now) {
+        let now = moment.unix(now)
         case found {
           Some(Case(Open, revision, due))
             if revision == timer.revision && now >= due
@@ -345,7 +353,7 @@ fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
 }
 
 /// Whether a command concerns this case, for `runtime.erase`.
-pub fn about(id: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+pub fn about(id: String) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   fn(workflow, command, _) {
     case workflow {
       "manage" ->

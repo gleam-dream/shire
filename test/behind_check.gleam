@@ -15,6 +15,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
+import gleam/time/duration
 import installed
 import owing
 import owing_check.{insist, stop, until}
@@ -54,7 +55,7 @@ fn scenario() -> String
 fn working(store: Store(Postgres), work: fn() -> a) -> a {
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(store, 20))
+    |> supervisor.add(runtime.supervised(store, duration.milliseconds(20)))
     |> supervisor.start
   let result = work()
   let assert Ok(Nil) = stop(tree.pid)
@@ -120,9 +121,18 @@ fn away(admin: Pool) -> Nil {
   let assert [_, second] = helpers
   let unopened = runtime.unopened(second.definition, two)
   // A worker of its own does not start on it, and a call says why.
-  let assert Error(_) = runtime.start(runtime.within(unopened, 500), 20)
+  let assert Error(_) =
+    runtime.start(
+      runtime.within(unopened, duration.milliseconds(500)),
+      duration.milliseconds(20),
+    )
   let assert Error(Busy) =
-    runtime.submit(runtime.within(unopened, 500), "x", second.answer, "yes x")
+    runtime.submit(
+      runtime.within(unopened, duration.milliseconds(500)),
+      "x",
+      second.answer,
+      "yes x",
+    )
   let texts = numbered("yes", 40)
   use <- working(store)
   tell(hub, store, texts)

@@ -16,6 +16,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -73,7 +74,10 @@ pub fn main() -> Nil {
   let began = s.millis()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(installed.observed(db, slow), 5))
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, slow),
+      duration.milliseconds(5),
+    ))
     |> supervisor.start
   s.until(fn() { delivered_once(pool, first) }, 20_000, "slow observer")
   let slow_ms = s.millis() - began
@@ -89,9 +93,12 @@ pub fn main() -> Nil {
   let hang = fn(_: telemetry.Event) { process.sleep(1500) }
   let assert Ok(stuck) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(installed.observed(db, hang), 5))
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, hang),
+      duration.milliseconds(5),
+    ))
     |> supervisor.start
-  let assert Ok(other) = runtime.start(db, 5)
+  let assert Ok(other) = runtime.start(db, duration.milliseconds(5))
   let second = submit_batch(db, app.start, "hang", 60)
   let began = s.millis()
   s.until(

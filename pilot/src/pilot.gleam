@@ -31,8 +31,10 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import pilot/casedesk.{type Desk}
 import pilot/config.{type Settings}
+import pilot/moment
 import pilot/sql
 import pog
 
@@ -241,7 +243,8 @@ fn observe(event: telemetry.Event) -> Nil {
     telemetry.Called(call: telemetry.Deliver(workflow, work, late), ending:, ..) -> {
       let about = "id=" <> work <> " to=" <> workflow
       let late = case late {
-        Some(ms) -> " late_ms=" <> int.to_string(ms)
+        Some(late) ->
+          " late_ms=" <> int.to_string(duration.to_milliseconds(late))
         None -> ""
       }
       case ending {
@@ -295,7 +298,7 @@ pub fn start_tree(
         Ok(store) ->
           runtime.supervised(
             runtime.observed(store, by: observer),
-            settings.poll_ms,
+            duration.milliseconds(settings.poll_ms),
           ).start()
         Error(f) -> Error(actor.InitFailed(refused(f)))
       }
@@ -404,7 +407,8 @@ fn inspect(settings: Settings, id: Option(String)) -> Result(Nil, String) {
     <> " quarantined="
     <> int.to_string(b.paused)
     <> " oldest_due_ms="
-    <> option.map(b.oldest_due, int.to_string) |> option.unwrap("-"),
+    <> option.map(b.oldest_due, fn(due) { int.to_string(moment.unix(due)) })
+    |> option.unwrap("-"),
   )
   use q <- result.map(
     runtime.quarantined(store, 20) |> result.map_error(fault("quarantined")),
@@ -516,7 +520,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
     first,
     runtime.Accepted(casedesk.Scheduled(100)),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 5)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(5))))
   use #(s, again) <- result.try(ok(
     "repeat",
     runtime.submit(s, "r1", d.manage, open),
@@ -538,10 +542,10 @@ pub fn memory_smoke() -> Result(Nil, String) {
     dup,
     runtime.Refused(casedesk.AlreadyExists),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 99)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(99))))
   use early <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("nothing early", early, []))
-  use s <- result.try(ok("clock", runtime.at(s, 100)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(100))))
   use old <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("one deadline", list.length(old), 1))
   use #(s, ext) <- result.try(ok(
@@ -564,7 +568,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
     dict.get(runtime.data(s), "c1"),
     Ok(casedesk.Case(casedesk.Open, 2, 150)),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 120)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(120))))
   use #(s, stale) <- result.try(ok(
     "stale",
     runtime.submit(s, "r4", d.deadline, casedesk.Deadline("c1", 1)),
@@ -574,7 +578,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
     stale,
     runtime.Refused(casedesk.StaleTimer),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 150)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(150))))
   use due <- result.try(ok("ready", runtime.ready(s, 10)))
   use s <- result.try(
     list.try_fold(due, s, fn(s, t) {
@@ -596,7 +600,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
     opened,
     runtime.Accepted(casedesk.Scheduled(250)),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 160)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(160))))
   use #(s, res) <- result.try(ok(
     "resolve",
     runtime.submit(s, "r6", d.manage, casedesk.Resolve("c2")),
@@ -606,7 +610,7 @@ pub fn memory_smoke() -> Result(Nil, String) {
     res,
     runtime.Accepted(casedesk.ClosedCase),
   ))
-  use s <- result.try(ok("clock", runtime.at(s, 10_000)))
+  use s <- result.try(ok("clock", runtime.at(s, moment.timestamp(10_000))))
   use left <- result.try(ok("ready", runtime.ready(s, 10)))
   use _ <- result.try(expect("resolve disarms", left, []))
   use #(s, again) <- result.try(ok(
@@ -688,6 +692,7 @@ fn postgres_smoke(settings: Settings) -> Result(Nil, String) {
     runtime.submit(store, req("1"), d.manage, casedesk.OpenCase(a, 300)),
   ))
   use after <- result.try(ok("clock", runtime.now(store)))
+  let #(before, after) = #(moment.unix(before), moment.unix(after))
   // The database stamps the turn: its deadline is 300 ms after a time
   // between the clock readings around it.
   use _ <- result.try(case first {

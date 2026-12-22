@@ -3,6 +3,7 @@
 
 import folio/error.{type Fault}
 import folio/internal/engine.{type Link}
+import folio/internal/moment
 import folio/internal/protocol as p
 import folio/port.{type Memory}
 import folio/schedule.{
@@ -289,7 +290,7 @@ fn commit(
           workflow: saved.message.target,
           command:,
           outcome:,
-          time: saved.time,
+          time: moment.timestamp(saved.time),
           again:,
         )
       }
@@ -509,7 +510,8 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
           }
         Error(Nil) -> nothing
       }
-    Advance(name, to) ->
+    Advance(name, to) -> {
+      let to = moment.unix(to)
       case find(state, fn(c) { c.name == name }) {
         Ok(c) if to > c.now -> {
           let c = c.at(to)
@@ -517,6 +519,7 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
         }
         _ -> nothing
       }
+    }
     Settle -> nothing
   }
 }
@@ -551,7 +554,7 @@ fn next_step(state: State(w)) -> Option(Action) {
         int.compare(a.0, b.0) |> order.break_tie(string.compare(a.1, b.1))
       })
       |> list.first
-      |> result.map(fn(next) { Advance(next.1, next.2) })
+      |> result.map(fn(next) { Advance(next.1, moment.timestamp(next.2)) })
       |> option.from_result
   }
 }
@@ -752,8 +755,11 @@ fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
       let assert Ok(c) = find(state, fn(c) { c.name == item.context })
       let due = engine.due(item.ticket)
       case due - c.now {
-        wait if wait > 1 -> [Advance(c.name, due), Advance(c.name, due - 1)]
-        1 -> [Advance(c.name, due)]
+        wait if wait > 1 -> [
+          Advance(c.name, moment.timestamp(due)),
+          Advance(c.name, moment.timestamp(due - 1)),
+        ]
+        1 -> [Advance(c.name, moment.timestamp(due))]
         _ -> []
       }
     })

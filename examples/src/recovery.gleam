@@ -12,6 +12,8 @@ import gleam/io
 import gleam/option
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 import recovery/sql
@@ -74,7 +76,15 @@ fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
         |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(s, t) { [workflow.arm(later, s.command, due: t + 10)] },
+      react: fn(s, t) {
+        [
+          workflow.arm(
+            later,
+            s.command,
+            due: timestamp.add(t, duration.milliseconds(10)),
+          ),
+        ]
+      },
     )
   let assert Ok(p) =
     ctx |> context.workflow(m) |> context.workflow(producer) |> context.build
@@ -119,7 +129,8 @@ fn restore(pool: process.Name(pog.Message)) {
     runtime.submit(db, "first", record, codec.Previous("x"))
   // Seeded ten milliseconds after the seed turn: due by the restore.
   let assert [w] = timing.ready(db, 1, 10)
-  let assert True = runtime.due(w) == waiting.time + 10
+  assert runtime.due(w)
+    == timestamp.add(waiting.time, duration.milliseconds(10))
   let assert True = string.contains(waiting.trace, runtime.id(w))
   let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(#(_, runtime.Accepted(3))) =
@@ -128,9 +139,9 @@ fn restore(pool: process.Name(pog.Message)) {
   // Evidence of another revision is not compared.
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "first")
   process.sleep(10)
-  let assert Ok(1) = runtime.prune_traces(db, 1, 1)
-  let assert Ok(3) = runtime.prune_traces(db, 1, 10)
-  let assert Ok(0) = runtime.prune_traces(db, 1, 10)
+  let assert Ok(1) = runtime.prune_traces(db, duration.milliseconds(1), 1)
+  let assert Ok(3) = runtime.prune_traces(db, duration.milliseconds(1), 10)
+  let assert Ok(0) = runtime.prune_traces(db, duration.milliseconds(1), 10)
   let assert Error(error.TraceExpired) = runtime.replay(db, "first")
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, codec.Previous("x"))

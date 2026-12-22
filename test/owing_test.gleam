@@ -2,6 +2,7 @@
 //// order of deliveries, losses and clocks that the seeds find.
 
 import folio/error
+import folio/internal/moment
 import folio/internal/protocol as p
 import folio/port.{type Memory}
 import folio/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
@@ -190,7 +191,7 @@ pub fn every_boundary_test() {
       Deliver("approve.1"),
       Deliver("ask.0"),
       Submit("cancel"),
-      Advance("office", 100),
+      Advance("office", moment.timestamp(100)),
       Settle,
     ])
   assert dict.to_list(run.world.told) == [#("a", ["approved"])]
@@ -308,7 +309,7 @@ pub fn named_constraint_test() {
   assert runtime.replay(s, "no") == Ok(Reproduced)
   assert runtime.settlement(s, "2", app.cases) == Ok(Some(runtime.Open))
   assert dict.get(runtime.data(s), "b") == Ok(["open"])
-  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok(s) = runtime.at(s, moment.timestamp(10))
   let assert Ok([expiry]) = runtime.ready(s, 10)
   let assert Ok(#(s, _)) = runtime.deliver(s, expiry)
   assert runtime.settlement(s, "2", app.cases)

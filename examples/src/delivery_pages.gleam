@@ -5,7 +5,7 @@
 ////   polls again nor stops while another lane is still in its receiver.
 //// - Retry availability counts from the failure, not from the poll that
 ////   fetched the item, so a slow receiver is not called again at once.
-//// - `late_ms` is measured to the delivering turn, not the poll.
+//// - `late` is measured to the delivering turn, not the poll.
 //// - An observer that never returns cannot hold the page, and its
 ////   abandoned call can do nothing more.
 
@@ -26,6 +26,8 @@ import gleam/list
 import gleam/option
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import installed
 import pog
 
@@ -102,7 +104,7 @@ fn connect(
   db: runtime.Store(port.Postgres),
   source: Source,
   outlet: String,
-  receiver: fn(String, String, Int) -> Result(Nil, error.Declined),
+  receiver: fn(String, String, Timestamp) -> Result(Nil, error.Declined),
 ) -> runtime.Store(port.Postgres) {
   let assert Ok(out) = dict.get(source.outlets, outlet)
   let assert Ok(db) = runtime.connect(db, out, receiver)
@@ -157,7 +159,7 @@ fn split_page(pool, admin: pog.Connection, scenario: String) {
         _ -> Ok(Nil)
       }
     })
-  let assert Ok(runner) = runtime.start(db, 10)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(gate) = process.receive(slow_entered, 10_000)
   let assert Ok(go) = process.receive(fast_entered, 10_000)
   process.send(go, Nil)
@@ -211,7 +213,7 @@ fn barrier_on_stop(pool, admin: pog.Connection) -> Nil {
 }
 
 /// R6: a failed attempt waits its backoff from when it failed, and R11:
-/// `late_ms` is measured to the delivering turn.
+/// `late` is measured to the delivering turn.
 fn timing(pool, admin: pog.Connection) -> Nil {
   let source = source(pool, ["late", "lane"])
   publish(source, "late", "x")
@@ -248,11 +250,11 @@ fn timing(pool, admin: pog.Connection) -> Nil {
             call: telemetry.Deliver("lane", _, option.Some(late)),
             ending: telemetry.Accepted,
             ..,
-          ) -> process.send(events, late)
+          ) -> process.send(events, duration.to_milliseconds(late))
           _ -> Nil
         }
       }),
-      10,
+      duration.milliseconds(10),
     ))
     |> supervisor.start
   s.until(
@@ -285,7 +287,7 @@ fn timing(pool, admin: pog.Connection) -> Nil {
   let assert Ok(second_late) = process.receive(events, 0)
   s.check(
     first_late >= 450 && second_late >= 450,
-    "late_ms counted a 500 ms receiver call in the lane: "
+    "late counted a 500 ms receiver call in the lane: "
       <> int.to_string(first_late)
       <> " then "
       <> int.to_string(second_late),
@@ -295,7 +297,7 @@ fn timing(pool, admin: pog.Connection) -> Nil {
     <> int.to_string(counted_gap)
     <> " ms (counted) and "
     <> int.to_string(postponed_gap)
-    <> " ms (postponed); late_ms behind a 500 ms receiver was "
+    <> " ms (postponed); late behind a 500 ms receiver was "
     <> int.to_string(second_late),
   )
 }
@@ -331,7 +333,10 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
   let began = s.millis()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(installed.observed(db, observe), 10))
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, observe),
+      duration.milliseconds(10),
+    ))
     |> supervisor.start
   s.until(
     fn() { pending(admin) == 0 },
@@ -390,7 +395,10 @@ fn killed_observer(pool, admin: pog.Connection) -> Nil {
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(telemetry.observer(name, observe))
-    |> supervisor.add(runtime.supervised(runtime.observed(db, by: name), 10))
+    |> supervisor.add(runtime.supervised(
+      runtime.observed(db, by: name),
+      duration.milliseconds(10),
+    ))
     |> supervisor.start
   publish(source, "out", "first")
   let assert Ok(_) = process.receive(seen, 10_000)
@@ -441,7 +449,7 @@ fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
           _ -> Nil
         }
       }),
-      10,
+      duration.milliseconds(10),
     ))
     |> supervisor.start
   s.until(
@@ -477,7 +485,7 @@ fn bounded_stop(pool, admin: pog.Connection) -> Nil {
       process.sleep(1500)
       Ok(Nil)
     })
-  let assert Ok(runner) = runtime.start(db, 10)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(10))
   let assert Ok("a") = process.receive(entered, 10_000)
   let began = s.millis()
   let assert Ok(Nil) = runtime.stop(runner.data)
@@ -518,8 +526,8 @@ fn twin_failure(pool, admin: pog.Connection) -> Nil {
       let _ = bump("twin:returned")
       Error(error.Rejected("refused"))
     })
-  let assert Ok(first) = runtime.start(db, 10)
-  let assert Ok(second) = runtime.start(db, 10)
+  let assert Ok(first) = runtime.start(db, duration.milliseconds(10))
+  let assert Ok(second) = runtime.start(db, duration.milliseconds(10))
   s.until(fn() { count("twin:returned") >= 2 }, 10_000, "both workers called")
   // A third call, if any, is held by the test, so the count is settled.
   process.sleep(300)
@@ -572,7 +580,7 @@ fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
         _ -> Ok(Nil)
       }
     })
-  let assert Ok(runner) = runtime.start(db, 10)
+  let assert Ok(runner) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(gate) = process.receive(entered, 10_000)
   s.sql(
     admin,
@@ -617,7 +625,7 @@ fn dead_lane(pool, admin: pog.Connection) -> Nil {
           _ -> Nil
         }
       }),
-      10,
+      duration.milliseconds(10),
     ))
     |> supervisor.start
   s.until(

@@ -6,6 +6,7 @@ import folio/error.{type Fault}
 import folio/internal/coding
 import folio/internal/engine
 import folio/internal/ledger
+import folio/internal/moment
 import folio/internal/protocol as p
 import folio/port.{type Memory, type Postgres}
 import folio/runtime.{type Store}
@@ -16,6 +17,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration.{type Duration}
 
 /// One turn for both stores.
 pub opaque type Step {
@@ -35,9 +37,9 @@ pub fn call(id: String, address: Address(c, a, r), command: c) -> Step {
 
 /// Deliver the queued work that is due next, except work for an outlet or a
 /// subscriber. An event is copied for the subscribers that the database has at
-/// the start. The test waits until it is due, for at most `within` milliseconds.
-pub fn deliver(within milliseconds: Int) -> Step {
-  Step(Deliver(milliseconds), None)
+/// the start. The test waits until it is due, for at most `within`.
+pub fn deliver(within limit: Duration) -> Step {
+  Step(Deliver(moment.milliseconds(limit)), None)
 }
 
 /// State a difference: PostgreSQL ends this step with `fault`, and memory,

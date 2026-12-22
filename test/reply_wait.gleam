@@ -8,6 +8,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import owing.{Approve}
 import owing_check.{type World, World, insist, now, opened, stop, until, working}
@@ -178,7 +179,7 @@ fn late(w: World, north: Pool, prefix: String) -> Int {
   let items = 120
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(w.asking, 20))
+    |> supervisor.add(runtime.supervised(w.asking, duration.milliseconds(20)))
     |> supervisor.start
   let ids =
     list.index_map(list.repeat(Nil, items), fn(_, n) {

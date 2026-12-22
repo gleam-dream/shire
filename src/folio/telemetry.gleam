@@ -16,6 +16,7 @@ import gleam/erlang/process.{type Name}
 import gleam/option.{type Option}
 import gleam/otp/actor
 import gleam/otp/supervision
+import gleam/time/duration.{type Duration}
 
 pub type Event {
   /// One call of a store that used PostgreSQL, once it had given everything
@@ -50,9 +51,9 @@ pub type Event {
 
 pub type Call {
   Submit(workflow: String)
-  /// One attempt to deliver. `late_ms` is by the database's clock, from the
+  /// One attempt to deliver. `late` is by the database's clock, from the
   /// due time to the start of the latest transaction, if there was one.
-  Deliver(workflow: String, work: String, late_ms: Option(Int))
+  Deliver(workflow: String, work: String, late: Option(Duration))
   /// `runtime.read`.
   Read
   /// Everything else: the worker's polls and postponements, audits, counts.

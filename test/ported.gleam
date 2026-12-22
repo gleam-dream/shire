@@ -15,6 +15,8 @@ import gleam/dynamic/decode as d
 import gleam/list
 import gleam/option
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 
 /// An account and an amount.
@@ -89,7 +91,11 @@ pub fn new(
       react: fn(s, now) {
         case s.change {
           10 -> [
-            workflow.arm(more, #("a", 1), due: now + rules().delay),
+            workflow.arm(
+              more,
+              #("a", 1),
+              due: timestamp.add(now, duration.milliseconds(rules().delay)),
+            ),
           ]
           _ -> []
         }

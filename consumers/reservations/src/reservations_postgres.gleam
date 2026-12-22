@@ -26,10 +26,12 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import pog
 import reservations/bridge
 import reservations/contract.{type HoldCommand, Cancel, Confirm, Place, SetStock}
 import reservations/inventory.{type Inventory, type Sku}
+import reservations/moment
 import reservations/orders.{type Orders, type View, View}
 import reservations/readback
 import reservations/scenario
@@ -119,7 +121,7 @@ fn within_stock(w: World, id: String) -> #(Int, Int, Int) {
 
 fn now(w: World) -> Int {
   let assert Ok(t) = runtime.now(w.stock)
-  t
+  moment.unix(t)
 }
 
 // --- faults ------------------------------------------------------------
@@ -994,10 +996,10 @@ pub fn main() -> Nil {
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(telemetry.observer(observer, observe(w, _)))
-    |> supervisor.add(runtime.supervised(stock_rt, 10))
-    |> supervisor.add(runtime.supervised(stock_rt, 10))
-    |> supervisor.add(runtime.supervised(book_rt, 10))
-    |> supervisor.add(runtime.supervised(book_rt, 10))
+    |> supervisor.add(runtime.supervised(stock_rt, duration.milliseconds(10)))
+    |> supervisor.add(runtime.supervised(stock_rt, duration.milliseconds(10)))
+    |> supervisor.add(runtime.supervised(book_rt, duration.milliseconds(10)))
+    |> supervisor.add(runtime.supervised(book_rt, duration.milliseconds(10)))
     |> supervisor.start
   io.println(
     "postgres: inventory and orders opened in separate databases that Cigogne had migrated, each with two supervised runtime workers",

@@ -6,6 +6,7 @@
 
 import alarm
 import folio/error
+import folio/internal/moment
 import folio/runtime.{Accepted}
 import gleam/erlang/process
 import gleam/int
@@ -63,7 +64,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       "SELECT count(*) FROM alarms.folio_journal",
     ))
     <> " receipts in "
-    <> int.to_string(ended - began)
+    <> int.to_string(moment.unix(ended) - moment.unix(began))
     <> " ms",
   )
 }

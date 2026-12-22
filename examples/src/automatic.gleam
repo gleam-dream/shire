@@ -3,6 +3,7 @@ import folio/runtime
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{None, Some}
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -36,7 +37,7 @@ pub fn main() {
   sql(admin, "ALTER TABLE reminders.counts ALTER COLUMN count DROP NOT NULL")
   sql(admin, "INSERT INTO reminders.counts (item, count) VALUES ('bad', NULL)")
   let assert Ok(_) = runtime.submit(db, "b", app.start, "ok")
-  let assert Ok(run) = runtime.start(db, 20)
+  let assert Ok(run) = runtime.start(db, duration.milliseconds(20))
   let assert True = kill_poller(run.pid)
   until(fn() { reminders.reminded(pool, "ok") == Some(1) }, 300)
   until(
@@ -57,8 +58,8 @@ pub fn main() {
   let assert Ok(_) = runtime.submit(db, "c", app.start, "restart")
   let assert None = reminders.reminded(pool, "restart")
   let reopened = installed.open(app.program, pool) |> runtime.checked
-  let assert Ok(one) = runtime.start(reopened, 20)
-  let assert Ok(two) = runtime.start(reopened, 20)
+  let assert Ok(one) = runtime.start(reopened, duration.milliseconds(20))
+  let assert Ok(two) = runtime.start(reopened, duration.milliseconds(20))
   until(
     fn() {
       reminders.reminded(pool, "bad") == Some(1)

@@ -15,8 +15,10 @@ import gleam/io
 import gleam/list
 import gleam/option.{Some}
 import gleam/result
+import gleam/time/duration
 import pog
 import releases
+import timing
 
 pub fn main() -> Nil {
   let pool = check.connect()
@@ -47,7 +49,7 @@ type Formats(c) {
 }
 
 /// Answers the amount, or refuses a negative one. An accepted payment arms
-/// the same command again, due at `due`.
+/// the same command again, due `due` milliseconds after 1970.
 fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
   let ctx = context.new(schema) |> context.revision(revision)
   let #(ctx, pay) =
@@ -74,7 +76,9 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
           }
         },
         evolve: fn(_, _) { Nil },
-        react: fn(s, _) { [workflow.arm(timer, s.command, due:)] },
+        react: fn(s, _) {
+          [workflow.arm(timer, s.command, due: timing.moment(due))]
+        },
       ),
     )
     |> context.build
@@ -353,7 +357,8 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
       let assert Ok(runtime.Backlog(pending: 1, paused: 0, ..)) =
         runtime.backlog(found.store)
       // A worker pauses the item at its third fault.
-      let assert Ok(worker) = runtime.start(found.store, 10)
+      let assert Ok(worker) =
+        runtime.start(found.store, duration.milliseconds(10))
       let assert [
         runtime.Quarantined(workflow: "pay", failures: 3, reason: "corrupt", ..),
       ] = quarantined(found.store, 200)

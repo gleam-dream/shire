@@ -38,7 +38,7 @@ shipment carries them. The queries are the files in
 - Resolve accepts an open or an escalated case. Extend accepts only an open
   one.
 - Durations are 1 ms to 30 days. `submit` uses the database clock
-  (`runtime.now`, Unix ms), which is also the delivery worker's clock.
+  (`runtime.now`), which is also the delivery worker's clock.
 - A request id is a Folio message ID. Repeating it with the same command
   returns the original outcome; with another command it fails with
   `ReusedId`.

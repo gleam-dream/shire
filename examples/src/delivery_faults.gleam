@@ -15,6 +15,7 @@ import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/time/duration
 import installed
 import pog
 
@@ -78,7 +79,7 @@ pub fn main() {
     let assert Ok(#(_, runtime.Accepted(Nil))) =
       runtime.submit(store, kind, emit, kind)
   })
-  let assert Ok(runner) = runtime.start(store, 10)
+  let assert Ok(runner) = runtime.start(store, duration.milliseconds(10))
   s.until(
     fn() {
       count("busy") >= 8

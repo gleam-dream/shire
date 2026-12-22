@@ -14,11 +14,13 @@ import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/otp/actor
+import gleam/result
 import gleam/string
 import pog
 import reservations/bridge
 import reservations/contract
 import reservations/inventory
+import reservations/moment
 import reservations/orders
 import reservations/readback
 
@@ -57,7 +59,7 @@ pub fn main() -> Nil {
     )
   let deliver = fn() { deliver(ordering, stock) }
 
-  let assert Ok(now) = runtime.now(stock)
+  let assert Ok(now) = runtime.now(stock) |> result.map(moment.unix)
   let assert Ok(#(_, runtime.Accepted(10))) =
     runtime.submit(stock, "stock", inv.stock, contract.SetStock("A", 10))
   let place = fn(id, customer, lines) {

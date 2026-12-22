@@ -12,6 +12,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import owing_check.{insist, stop, until}
 import pair
@@ -137,7 +138,7 @@ fn submitted(
 fn working(w: World, work: fn() -> a) -> #(a, Int) {
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(w.store, 20))
+    |> supervisor.add(runtime.supervised(w.store, duration.milliseconds(20)))
     |> supervisor.start
   let result = work()
   let began = micros()

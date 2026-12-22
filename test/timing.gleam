@@ -1,8 +1,9 @@
 //// Time in the PostgreSQL checks. The database stamps every turn with its
-//// own clock in Unix milliseconds, so work armed after a turn becomes due in
+//// own clock, so work armed after a turn becomes due in
 //// real time: poll for it briefly, bounded by a deadline, never a long sleep.
 
 import folio/error.{type Fault}
+import folio/internal/moment
 import folio/runtime
 import gleam/erlang/process
 import gleam/int
@@ -58,10 +59,10 @@ pub fn untimed(
         let assert Ok(due) = int.parse(digits)
         acc
         <> "\"due\":"
-        <> int.to_string(due - a.time)
+        <> int.to_string(due - moment.unix(a.time))
         <> string.drop_start(part, string.length(digits))
       })
     [] -> a.trace
   }
-  runtime.Audit(..a, time: 0, trace: trace)
+  runtime.Audit(..a, time: moment.timestamp(0), trace: trace)
 }

@@ -7,6 +7,7 @@ import folio/codec
 import folio/context
 import folio/error
 import folio/internal/meter
+import folio/internal/moment
 import folio/internal/protocol.{Schema}
 import folio/internal/queries/sql as queries
 import folio/internal/sql
@@ -194,7 +195,9 @@ fn marking(revision: Int) {
         port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(s, _) { [workflow.arm(next, 0, due: s.command)] },
+        react: fn(s, _) {
+          [workflow.arm(next, 0, due: moment.timestamp(s.command))]
+        },
       ),
     )
     |> context.build

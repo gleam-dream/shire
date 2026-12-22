@@ -17,6 +17,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
+import gleam/time/duration
 import installed
 import pog
 
@@ -88,7 +89,11 @@ pub fn main() -> Nil {
   // Three conflicts take eight places down to one, which the slow turn has.
   let conflicts =
     narrowed(events, 0, fn() {
-      credit(runtime.within(shared, 500), "fought", "fought")
+      credit(
+        runtime.within(shared, duration.milliseconds(500)),
+        "fought",
+        "fought",
+      )
     })
 
   // The control: through the same pool a call on an account that nobody else

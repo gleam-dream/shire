@@ -13,6 +13,8 @@ import gleam/option
 import gleam/result
 import gleam/set.{type Set}
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 
 pub const muted = "muted"
@@ -66,7 +68,15 @@ pub fn new(
       ports.set,
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { True },
-      react: fn(s, t) { [workflow.arm(later, s.command, due: t + 10)] },
+      react: fn(s, t) {
+        [
+          workflow.arm(
+            later,
+            s.command,
+            due: timestamp.add(t, duration.milliseconds(10)),
+          ),
+        ]
+      },
     )
   let ringing =
     workflow.define(

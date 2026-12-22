@@ -19,6 +19,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 
@@ -45,7 +46,12 @@ type Bench {
 }
 
 fn credit(on: Bench, ms: Int, id: String, to: String) {
-  runtime.submit(runtime.within(on.store, ms), id, on.app.credit, #(to, 1))
+  runtime.submit(
+    runtime.within(on.store, duration.milliseconds(ms)),
+    id,
+    on.app.credit,
+    #(to, 1),
+  )
 }
 
 /// Submit once under the limit, check the answer, and that the call kept to
@@ -535,7 +541,9 @@ fn computes(on: Bench, pool) -> Nil {
         ),
       ),
     )
-  let store = installed.open(app.program, pool) |> runtime.within(limit)
+  let store =
+    installed.open(app.program, pool)
+    |> runtime.within(duration.milliseconds(limit))
   let from = micros()
   let answer = runtime.submit(store, "compute", app.credit, #("j", 1))
   let assert Error(error.Busy) = answer

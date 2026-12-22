@@ -192,7 +192,7 @@ the admission process dies, waiting callers get `Busy` and it starts again.
 
 A call has one limit for all that it waits for: its turn on the instance, a
 place, a connection, statements, locks, COMMIT, a receiver, and the pauses
-between attempts. It is 10 seconds, or what `runtime.within(store, ms)` says.
+between attempts. It is 10 seconds, or what `runtime.within(store, limit)` says.
 
 Until then an attempt that met contention or lost its connection runs again,
 after a pause of up to 0.1 s, and decides on fresh reads. One attempt has at
@@ -505,15 +505,21 @@ IDs. `event.rename` adds a name in front, and any of them finds the row.
 
 ## Time
 
-No caller passes a time.
+No caller passes a time. An application sees each as a `Timestamp` of
+`gleam_time`, and each length as a `Duration`. Folio's tables and its traces
+hold milliseconds since 1970.
 
-- **PostgreSQL** stamps a turn with the clock of the database server, in Unix
+- **PostgreSQL** stamps a turn with the clock of the database server, in whole
   milliseconds, read in step 3. It is the decision's `now`, the receipt's time,
   and the time that due work is compared with. Turns of one instance follow
   each other, so their times do not decrease, unless the server's clock steps
   back ([OPERATIONS.md](OPERATIONS.md#time)).
-- **Memory** has a clock that starts at 0, in any unit. `runtime.at` moves it, and
-  only forward.
+- **Memory** has a clock that starts with 1970. `runtime.at` moves it, and only
+  forward.
+- **A `due` with a finer part is rounded up** to the next millisecond, so the
+  turn that takes the deadline never sees a `now` before the time that was
+  asked for. Lengths, and the time given to `runtime.at`, are rounded up too. A
+  `due` before 1970 or past what a `bigint` of milliseconds holds is `Invalid`.
 
 ## Replay
 

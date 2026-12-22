@@ -13,6 +13,8 @@ import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode
 import gleam/option
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp
 import pog
 
 @external(erlang, "hosts_ffi", "host_clock")
@@ -156,9 +158,19 @@ pub fn new(
       react: fn(s, now) {
         let now = case stamped {
           True -> now
-          False -> host_clock()
+          False ->
+            timestamp.add(
+              timestamp.unix_epoch,
+              duration.milliseconds(host_clock()),
+            )
         }
-        [workflow.arm(due, s.command.0, due: now + 50)]
+        [
+          workflow.arm(
+            due,
+            s.command.0,
+            due: timestamp.add(now, duration.milliseconds(50)),
+          ),
+        ]
       },
     )
   let reminding =

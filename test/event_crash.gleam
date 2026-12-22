@@ -10,6 +10,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import owing_check.{insist, until}
 import pog
@@ -151,7 +152,7 @@ fn crashed(admin: Pool, point: Point) -> Nil {
     as string.inspect(found)
 
   // The caller asks again, and another program delivers.
-  let assert Ok(worker) = runtime.start(store, 5)
+  let assert Ok(worker) = runtime.start(store, duration.milliseconds(5))
   let assert Accepted(Nil) = insist(store, "a", selling.place, Order("a", 1))
   until("an empty queue", 1000, fn() { waits(pool) == [] })
   let assert Ok(Nil) = runtime.stop(worker.data)
@@ -208,7 +209,7 @@ pub fn child() -> Nil {
       |> pog.connection_parameter("application_name", "child")
     })
   let #(selling, store) = program(pool)
-  let assert Ok(_) = runtime.start(store, 5)
+  let assert Ok(_) = runtime.start(store, duration.milliseconds(5))
   let assert Accepted(Nil) = insist(store, "a", selling.place, Order("a", 1))
   process.sleep_forever()
 }

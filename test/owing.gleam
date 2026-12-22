@@ -4,6 +4,7 @@
 
 import folio/codec
 import folio/context
+import folio/internal/moment
 import folio/link.{type Link}
 import folio/port.{type Memory, type Port, type Postgres}
 import folio/workflow.{type Address, type Decision, type Outlet}
@@ -12,6 +13,8 @@ import gleam/dynamic/decode as d
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import pog
 
 pub type Command {
@@ -139,7 +142,7 @@ fn command() {
 
 /// Whether a message of either context is about the case of this name, for
 /// `runtime.erase`.
-pub fn about(id: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+pub fn about(id: String) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   fn(name, body, _) {
     case name {
       "cases" -> codec.decode(command(), body) |> result.map(fn(c) { c.id })
@@ -182,7 +185,7 @@ pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
         react: fn(s, _) {
           case s.command {
             Open(id, due) -> [
-              workflow.arm(expiry, Expire(id), due:),
+              workflow.arm(expiry, Expire(id), due: moment.timestamp(due)),
             ]
             _ -> [workflow.disarm(expiry)]
           }
@@ -223,7 +226,11 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
         react: fn(s, now) {
           case s.command {
             #(id, True) -> [
-              workflow.arm(last, #(id, False), due: now + 10),
+              workflow.arm(
+                last,
+                #(id, False),
+                due: timestamp.add(now, duration.milliseconds(10)),
+              ),
             ]
             _ -> []
           }

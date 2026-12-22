@@ -21,6 +21,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/time/duration
 import pog
 import releases
 import timing
@@ -74,7 +75,8 @@ fn fenced(
   let assert Error(error.SchemaChanged) =
     runtime.audit_delivery(store, "work:none")
   let assert Error(error.SchemaChanged) = runtime.replay(store, "none")
-  let assert Error(error.SchemaChanged) = runtime.prune_traces(store, 1, 1)
+  let assert Error(error.SchemaChanged) =
+    runtime.prune_traces(store, duration.milliseconds(1), 1)
   let assert Error(error.SchemaChanged) = runtime.now(store)
   let assert Error(error.SchemaChanged) = runtime.read(store, fn(_) { Ok(Nil) })
   let assert Error(error.SchemaChanged) = runtime.open(definition, pool)
@@ -689,7 +691,7 @@ pub fn worker(old: Name, new: Name) -> Nil {
   let assert Ok(h1) = runtime.open(v1.definition, old)
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(h1, "fill-1", v1.fill, 100)
-  let assert Ok(first) = runtime.start(h1, 20)
+  let assert Ok(first) = runtime.start(h1, duration.milliseconds(20))
   // The first worker holds a page of twelve and has started on it.
   let assert Ok(_) = process.receive(v1.done, 5000)
   let assert Ok(_) = process.receive(v1.done, 5000)
@@ -701,7 +703,7 @@ pub fn worker(old: Name, new: Name) -> Nil {
   let assert True = taken(db, 0) == before
   let assert True = waiting(db) == #(12 - before, 0)
   let assert Ok(h2) = runtime.open(v2.definition, new)
-  let assert Ok(second) = runtime.start(h2, 20)
+  let assert Ok(second) = runtime.start(h2, duration.milliseconds(20))
   settled(db, 250)
   let assert True = #(taken(db, 0), taken(db, 1)) == #(before, 12 - before)
   // The down: the same first worker, never restarted, takes over again.
@@ -793,10 +795,17 @@ pub fn undone(old: Name, new: Name) -> Nil {
   // Stalled until the caller gave up, then rolled back: the ID is free.
   let busy = process.new_subject()
   let assert #(Error(_), _) =
-    meet(0, 1, zero, runtime.within(h0, 2000), "b", fn(reply) {
-      process.send(busy, releases.answer(reply))
-      rolls_back(reply)
-    })
+    meet(
+      0,
+      1,
+      zero,
+      runtime.within(h0, duration.milliseconds(2000)),
+      "b",
+      fn(reply) {
+        process.send(busy, releases.answer(reply))
+        rolls_back(reply)
+      },
+    )
   let assert Ok(Error(error.Busy)) = process.receive(busy, 0)
   let assert Ok(None) = runtime.audit(h0, "b")
   let assert Ok(#(_, runtime.Accepted(Nil))) =

@@ -26,12 +26,14 @@ import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/time/timestamp.{type Timestamp}
 import reservations/contract.{
   type HoldAnswer, type HoldCommand, type HoldRefusal, type HoldStatus,
   type StockCommand, type StockRefusal, Cancel, Confirm, Confirmed, Expire,
   Expired, Held, Place, Released, Remove, Restock, SetStock, most,
 }
 import reservations/inventory/sql
+import reservations/moment
 
 pub type Hold {
   Hold(quantity: Int, expires_at: Int, status: HoldStatus)
@@ -155,7 +157,7 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
         let #(sku, id) = #(s.command.sku, s.command.hold)
         case s.change {
           Some(Hold(status: Held, expires_at: due, ..)) -> [
-            workflow.arm(expiry, Expire(sku, id), due:),
+            workflow.arm(expiry, Expire(sku, id), due: moment.timestamp(due)),
           ]
           Some(Hold(status: Expired, ..)) -> []
           Some(_) | None -> [workflow.disarm(expiry)]
@@ -176,7 +178,7 @@ fn decide_stock(
   current: Option(Int),
   used: Usage,
   command: StockCommand,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(Int, Int, StockRefusal) {
   case command {
     Restock(quantity:, ..) if quantity <= 0 ->
@@ -204,8 +206,9 @@ fn decide_hold(
   current: Option(Hold),
   shelf: Shelf,
   command: HoldCommand,
-  now: Int,
+  now: Timestamp,
 ) -> workflow.Decision(HoldAnswer, Option(Hold), HoldRefusal) {
+  let now = moment.unix(now)
   let to = fn(h, status) {
     workflow.Accept(contract.Now(status), Some(Hold(..h, status:)))
   }
@@ -429,7 +432,7 @@ pub fn stored(
 /// Whether a command concerns one of these holds, for `runtime.erase`.
 pub fn about(
   holds: List(String),
-) -> fn(String, String, Int) -> Result(Bool, Nil) {
+) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   fn(workflow, command, _) {
     case workflow {
       "hold" ->

@@ -24,6 +24,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -214,7 +215,7 @@ pub fn main() -> Nil {
       runtime.submit(money, "seed-" <> key, ledger.credit, #(key, 1000))
     Nil
   })
-  let assert Ok(runner) = runtime.start(timers, 10)
+  let assert Ok(runner) = runtime.start(timers, duration.milliseconds(10))
   let progress = process.new_subject()
   let controls =
     s.repeat(32, fn(w) {

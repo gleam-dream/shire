@@ -18,6 +18,7 @@ import gleam/list
 import gleam/option
 import gleam/otp/actor
 import gleam/result
+import gleam/time/duration
 import pog
 import releases
 import timing
@@ -296,7 +297,7 @@ pub fn stalled(admin: process.Name(pog.Message)) -> Nil {
       let assert Ok(store) =
         runtime.open(app.definition, connect("fence_node", 16))
       // Less than the name is held.
-      runtime.within(store, 3000)
+      runtime.within(store, duration.milliseconds(3000))
     })
   let assert [first, ..] = nodes
   let assert Ok(_) = runtime.submit(first, "due", app.tick, "twice")
@@ -319,7 +320,7 @@ pub fn stalled(admin: process.Name(pog.Message)) -> Nil {
       })
     })
   process.sleep(100)
-  let assert Ok(worker) = runtime.start(first, 20)
+  let assert Ok(worker) = runtime.start(first, duration.milliseconds(20))
   let until = started + held_ms * 1000
   let callers =
     list.flat_map(nodes, fn(store) { list.repeat(store, 32) })
@@ -452,10 +453,11 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
   let assert [again] = timing.ready(s, 1, 2)
   let assert Ok(_) = runtime.deliver(s, again)
   let assert Error(error.Obsolete) = runtime.resume(s, "work:none")
-  let assert Error(error.Storage("42501")) = runtime.prune_traces(s, 1, 10)
+  let assert Error(error.Storage("42501")) =
+    runtime.prune_traces(s, duration.milliseconds(1), 10)
   releases.execute(db, "GRANT UPDATE ON fence_role.folio_journal TO fence_app")
   process.sleep(2)
-  let assert Ok(2) = runtime.prune_traces(s, 1, 10)
+  let assert Ok(2) = runtime.prune_traces(s, duration.milliseconds(1), 10)
   // The grants stay on the renamed view, and the role records the formats.
   move(db, schema, 0, 1)
   let next = ticks(schema, 1, process.new_subject())

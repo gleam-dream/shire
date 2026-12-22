@@ -12,6 +12,7 @@ import gleam/io
 import gleam/list
 import gleam/otp/actor
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import shop.{Order}
@@ -86,7 +87,7 @@ pub fn node() -> Nil {
     "new" -> installed.execute(pool, "INSERT INTO race.marks DEFAULT VALUES")
     _ -> Nil
   }
-  let assert Ok(_) = runtime.start(store, 5)
+  let assert Ok(_) = runtime.start(store, duration.milliseconds(5))
   list.each([1, 2, 3], fn(placer) {
     process.spawn(fn() { place(store, selling, role, placer, 1) })
   })

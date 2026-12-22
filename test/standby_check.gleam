@@ -16,6 +16,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
+import gleam/time/duration
 import installed
 import owing_check.{insist, stop, until}
 import pair
@@ -54,7 +55,7 @@ fn lead(server: String) -> Nil
 fn working(store: Store(Postgres), work: fn() -> a) -> a {
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(store, 20))
+    |> supervisor.add(runtime.supervised(store, duration.milliseconds(20)))
     |> supervisor.start
   let result = work()
   let assert Ok(Nil) = stop(tree.pid)

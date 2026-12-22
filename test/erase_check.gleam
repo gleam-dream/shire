@@ -5,6 +5,7 @@
 import folio/codec
 import folio/conformance.{call}
 import folio/error.{type Fault, Erased, Rejected, Unacknowledged}
+import folio/internal/moment
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/runtime.{Accepted, Erasure, Owed, Refused}
@@ -16,8 +17,11 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import installed
 import owing.{Approve, Open}
 import owing_check.{type World, insist, now, opened, until, working}
@@ -89,7 +93,7 @@ fn named(pool: Pool, text: String) -> List(String) {
 }
 
 /// Every command here is one text, or starts with one: whose is it?
-fn of(person: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+fn of(person: String) -> fn(String, String, Timestamp) -> Result(Bool, Nil) {
   fn(_, command, _) {
     codec.decode(codec.text, command)
     |> result.map(string.contains(_, person))
@@ -103,7 +107,7 @@ fn owed(pool: process.Name(pog.Message)) -> Nil {
   let s = runtime.checked(installed.open(app.definition, pool))
   let submit = fn(id, command) { runtime.submit(s, id, app.cases, command) }
   let about = fn(_, _, _) { Ok(True) }
-  let assert Ok(now) = runtime.now(s)
+  let assert Ok(now) = runtime.now(s) |> result.map(moment.unix)
   let assert Ok(#(_, Owed)) = submit("ask", Open("ada", now + 60_000))
   // The request is open, and its deadline waits: both are named.
   let assert Ok(Erasure(0, [_, _] as waiting, [])) = runtime.erase(s, about)
@@ -180,7 +184,7 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
 
   // The control: with the ID forgotten, the receiver decides again.
   process.sleep(5)
-  let assert Ok(2) = runtime.forget(helping, 1, 10)
+  let assert Ok(2) = runtime.forget(helping, duration.milliseconds(1), 10)
   let assert Ok(Nil) = deliver(question)
   let assert 1 = received()
 
@@ -251,7 +255,7 @@ fn moving(admin: Pool) -> Nil {
   let assert Ok(now) = runtime.now(asking)
   process.sleep(5)
   let assert Ok(_) = runtime.submit(asking, "new", asker.ask, "yes new")
-  let old = fn(_, _, time) { Ok(time <= now) }
+  let old = fn(_, _, time) { Ok(timestamp.compare(time, now) != order.Gt) }
   let assert Ok(Erasure(18, [], [])) = runtime.erase(asking, old)
   let assert Error(Erased) = runtime.audit(asking, "yes other ")
   let assert Ok(Some(_)) = runtime.audit(asking, "new")
@@ -547,7 +551,7 @@ fn worker(admin: Pool) -> Nil {
   let about = owing.about(person)
   let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
   process.sleep(5)
-  let assert Ok(1) = runtime.forget(w.asking, 1, 1)
+  let assert Ok(1) = runtime.forget(w.asking, duration.milliseconds(1), 1)
   remind(w, "first", person)
   remind(w, "second", "other")
   let held = fn() {
@@ -608,7 +612,7 @@ fn renewed(admin: Pool) -> Nil {
   }
   let assert Ok(Erasure(2, [], [])) = runtime.erase(asking, senders)
   process.sleep(5)
-  let assert Ok(2) = runtime.forget(asking, 1, 10)
+  let assert Ok(2) = runtime.forget(asking, duration.milliseconds(1), 10)
   let assert True = send() == first
   let assert Error(Nil) = process.receive(seen, 0)
   let assert Ok(left) = runtime.backlog(asking)
@@ -620,7 +624,7 @@ fn renewed(admin: Pool) -> Nil {
   // The same IDs with other messages. Neither can ever be delivered.
   let assert Ok(Erasure(2, [], [])) = runtime.erase(asking, senders)
   process.sleep(5)
-  let assert Ok(2) = runtime.forget(asking, 1, 10)
+  let assert Ok(2) = runtime.forget(asking, duration.milliseconds(1), 10)
   let assert Accepted(Nil) =
     insist(asking, "later", w.desk.later, #("other", True))
   let assert Accepted(Nil) = insist(asking, "ask", w.desk.ask, #(person, 2))
@@ -635,7 +639,7 @@ fn renewed(admin: Pool) -> Nil {
     list.map(held, fn(item) { #(item.workflow, item.reason) })
     |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
   }
-  let assert Ok(runner) = runtime.start(asking, 5)
+  let assert Ok(runner) = runtime.start(asking, duration.milliseconds(5))
   until("both in the quarantine", 500, fn() { list.length(held()) == 2 })
   let assert Ok(Nil) = runtime.stop(runner.data)
   let assert [#("later", "invalid"), #("questions", "invalid")] = held()
@@ -686,7 +690,7 @@ fn vanished(admin: Pool) -> Nil {
         Ok(name == workflow && found == body)
       })
     process.sleep(5)
-    let assert Ok(1) = runtime.forget(asking, 1, 10)
+    let assert Ok(1) = runtime.forget(asking, duration.milliseconds(1), 10)
     Nil
   }
   // The same message under the old ID, and another one.
@@ -764,7 +768,7 @@ fn reused(admin: Pool) -> Nil {
       let assert Ok(True) = about(name, body, at)
       let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
       process.sleep(5)
-      let assert Ok(1) = runtime.forget(w.cases, 1, 1)
+      let assert Ok(1) = runtime.forget(w.cases, duration.milliseconds(1), 1)
       let assert Owed =
         insist(w.cases, "id", w.office.cases, Open("new", now(w) + 600_000))
       Ok(True)
@@ -825,11 +829,13 @@ fn granted(admin: Pool) -> Nil {
   run("GRANT INSERT ON desk.folio_erased TO keeper")
   let assert Ok(Erasure(1, [], [])) = erased()
   process.sleep(5)
-  let assert True = runtime.forget(keeper, 1, 10) == Error(denied)
+  let assert True =
+    runtime.forget(keeper, duration.milliseconds(1), 10) == Error(denied)
   run("GRANT DELETE ON desk.folio_erased TO keeper")
-  let assert True = runtime.forget(keeper, 1, 10) == Error(denied)
+  let assert True =
+    runtime.forget(keeper, duration.milliseconds(1), 10) == Error(denied)
   run("GRANT UPDATE ON desk.folio_erased TO keeper")
-  let assert Ok(1) = runtime.forget(keeper, 1, 10)
+  let assert Ok(1) = runtime.forget(keeper, duration.milliseconds(1), 10)
   io.println("postgres: an erasure needs four rights more, and forgetting two")
 }
 
@@ -955,7 +961,7 @@ fn cut(admin: Pool) -> Nil {
   let running =
     process.spawn_unlinked(fn() {
       use workflow, command, time <- runtime.erase(w.asking)
-      case time {
+      case moment.unix(time) {
         700 -> {
           process.send(reached, Nil)
           process.sleep_forever()

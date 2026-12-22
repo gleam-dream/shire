@@ -23,6 +23,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import hosts/branch
 import hosts/console.{held}
 import hosts/database.{First, Second, env}
@@ -111,13 +112,13 @@ fn work(node: Node) -> Nil {
       desk.receive(node.receiver, node.name, id, payment, held("call", _))
       |> result.replace_error(error.RetryLater("receiver"))
     })
-  let assert Ok(_) = runtime.start(store, 20)
+  let assert Ok(_) = runtime.start(store, duration.milliseconds(20))
   io.println("working")
 }
 
 fn submit(node: Node, id: String, account: String, ms: Int) -> Nil {
   use <- console.answer(id)
-  let store = runtime.within(node.store, ms)
+  let store = runtime.within(node.store, duration.milliseconds(ms))
   case runtime.submit(store, id, node.desk.add, #(account, 1)) {
     Ok(#(_, runtime.Accepted(balance))) -> int.to_string(balance)
     Ok(#(_, other)) -> string.inspect(other)

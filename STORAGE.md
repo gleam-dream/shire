@@ -792,7 +792,7 @@ the steps before it
 
 - **Time is compared too.** PostgreSQL runs a step first, and memory then runs
   it at the time that PostgreSQL gave the turn. So a deadline that a rule counts
-  from `now` is the same number on both sides, and one that a command carries
+  from `now` is the same on both sides, and one that a command carries
   has to lie where the database's clock is. `deliver(within:)` delivers the next
   item, and really waits for it.
 - **State what may differ.** Memory accepts a number that a column does not

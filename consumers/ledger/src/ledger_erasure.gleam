@@ -15,7 +15,9 @@ import gleam/option.{None}
 import gleam/otp/actor
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import ledger.{type Ledger}
+import ledger/moment
 import ledger/policy
 import ledger/postgres
 import ledger/wire
@@ -68,7 +70,7 @@ fn accepted(
 }
 
 fn seed(store: Store, app: App, db: pog.Connection) -> Nil {
-  let assert Ok(now) = runtime.now(store)
+  let assert Ok(now) = runtime.now(store) |> result.map(moment.unix)
   list.each([person, "other"], fn(who) {
     accepted(store, "open-" <> who, app.credit, wire.OpenAccount(who, 1000))
     let issue = fn(id, due) {
@@ -218,9 +220,9 @@ fn restored(store: Store, app: App, db: pog.Connection) -> Nil {
   // The control, and what `forget` is documented to do: the ID is gone, so
   // the old request runs again and the person is back.
   process.sleep(5)
-  let assert Ok(n) = runtime.forget(store, 1, 1000)
+  let assert Ok(n) = runtime.forget(store, duration.milliseconds(1), 1000)
   let assert True = n > 10
-  let assert Ok(0) = runtime.forget(store, 1, 1000)
+  let assert Ok(0) = runtime.forget(store, duration.milliseconds(1), 1000)
   accepted(store, "open-" <> person, app.credit, wire.OpenAccount(person, 1000))
   let assert True = named(db) != []
   accepted(store, "open-other", app.credit, wire.OpenAccount("other", 1000))

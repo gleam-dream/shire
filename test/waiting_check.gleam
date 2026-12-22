@@ -4,11 +4,14 @@
 
 import folio/codec
 import folio/context
+import folio/internal/moment
 import folio/port
 import folio/runtime
 import folio/workflow
 import gleam/io
 import gleam/list
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import timing
 
@@ -33,7 +36,7 @@ pub fn main() -> Nil {
       workflow.define(
         order,
         port.none() |> port.recorded(state: codec.unit, facts: codec.unit),
-        decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
+        decide: fn(_, _, _, now) { workflow.Accept(moment.unix(now), Nil) },
         evolve: fn(_, _) { Nil },
         react: fn(s, now) {
           case s.command {
@@ -43,8 +46,16 @@ pub fn main() -> Nil {
               workflow.disarm(second),
             ]
             #(id, wait) -> [
-              workflow.arm(approval, #(id, 0), due: now + wait),
-              workflow.arm(second, #(id, 0), due: now + wait),
+              workflow.arm(
+                approval,
+                #(id, 0),
+                due: timestamp.add(now, duration.milliseconds(wait)),
+              ),
+              workflow.arm(
+                second,
+                #(id, 0),
+                due: timestamp.add(now, duration.milliseconds(wait)),
+              ),
             ]
           }
         },

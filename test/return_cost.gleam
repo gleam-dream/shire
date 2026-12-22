@@ -9,6 +9,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import owing
 import owing_check.{insist, now, opened, stop, until, working}
@@ -46,7 +47,7 @@ fn looks(pool, backlog: Int) -> Nil {
     )
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(asking, 100))
+    |> supervisor.add(runtime.supervised(asking, duration.milliseconds(100)))
     |> supervisor.start
   process.sleep(5000)
   let assert Ok(Nil) = stop(tree.pid)

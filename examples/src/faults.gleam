@@ -16,6 +16,8 @@ import gleam/io
 import gleam/list
 import gleam/option.{None}
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 import roster
@@ -119,7 +121,8 @@ fn empty_range(name: process.Name(pog.Message)) -> Nil {
   let assert 1 = dict.size(booking.stored(name).holds)
   // The notice is due with the turn, the expiry ten milliseconds later.
   let assert [w, t] = timing.ready(s, 2, 20)
-  let assert 10 = runtime.due(t) - runtime.due(w)
+  assert timestamp.difference(runtime.due(w), runtime.due(t))
+    == duration.milliseconds(10)
   let workers =
     list.map(list.repeat(w, 24), fn(w) { start(fn() { runtime.deliver(s, w) }) })
   list.each(workers, fn(worker) {
@@ -195,7 +198,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
     "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON booking.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION faulty.fail()"
   sql(pool, trigger)
   // A conflict is tried again until the limit.
-  let limited = runtime.within(s, 1000)
+  let limited = runtime.within(s, duration.milliseconds(1000))
   let from = micros()
   let assert Error(error.Busy) =
     runtime.submit(limited, "go", app.booking, booking.Hold("r", "b"))

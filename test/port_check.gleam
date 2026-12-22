@@ -16,6 +16,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import ported.{type AddPort, type Ported, Rules, plain}
@@ -109,7 +110,7 @@ pub fn run(
   shared(reading)
   counted(reading)
   let #(_, s) = open(reading, ported.postgres())
-  let assert Ok(2) = runtime.prune_traces(s, 1, 100)
+  let assert Ok(2) = runtime.prune_traces(s, duration.milliseconds(1), 100)
   io.println(
     "postgres: on a pool that is read-only by default the same query left nothing, and open, turns, reads, the worker, a resume and pruning ran as on any other",
   )
@@ -261,7 +262,7 @@ fn faults(
   let #(app, s) = open(on, port)
   // Contention is retried until the limit. Another fault takes its own time.
   let s = case fault {
-    error.Busy -> runtime.within(s, 1000)
+    error.Busy -> runtime.within(s, duration.milliseconds(1000))
     _ -> s
   }
   let answer = result.map(submitted(s, app), fn(pair) { pair.1 })
@@ -1250,7 +1251,7 @@ fn counted(on: Pools) -> Nil {
     let assert Ok(#(_, Accepted(10))) =
       runtime.submit(s, "ten", good.add, #("a", 10))
     let #(_, bad) = open(on, port)
-    let assert Ok(worker) = runtime.start(bad, 5)
+    let assert Ok(worker) = runtime.start(bad, duration.milliseconds(5))
     let stuck = paused(bad, 200)
     let assert Ok(Nil) = runtime.stop(worker.data)
     let assert True = #(stuck.failures, stuck.reason) == #(3, reason)

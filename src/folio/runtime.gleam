@@ -14,6 +14,7 @@ import folio/context
 import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/meter
+import folio/internal/moment
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql
@@ -32,6 +33,8 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 import pog
 
 /// A store, in memory or on PostgreSQL. Both run the same turns.
@@ -59,8 +62,8 @@ pub type Ticket =
   engine.Ticket
 
 /// When the work is due, in the store's clock.
-pub fn due(ticket: Ticket) -> Int {
-  engine.due(ticket)
+pub fn due(ticket: Ticket) -> Timestamp {
+  engine.due(ticket) |> moment.timestamp
 }
 
 /// The name of the workflow the work is addressed to.
@@ -75,7 +78,8 @@ pub fn id(ticket: Ticket) -> String {
 }
 
 /// A memory store, for tests and simulation. `db` is the value its ports
-/// load from and save to. Its clock starts at 0 and moves only forward, with `at`.
+/// load from and save to. Its clock starts at
+/// `timestamp.unix_epoch` and moves only forward, with `at`.
 pub fn memory(
   definition: context.Definition(Memory(db)),
   db: db,
@@ -104,10 +108,10 @@ pub fn checked(store: Store(m)) -> Store(m) {
   engine.check_saves(store)
 }
 
-/// The same store, whose calls take at most about `ms` milliseconds each: the
+/// The same store, whose calls take at most about this long each: the
 /// wait for the instance's turn, for a place and for a connection, the turn
 /// itself with its COMMIT, and every further attempt with its pause. A new
-/// store has 10,000. At the limit a call answers
+/// store has 10 seconds. At the limit a call answers
 ///
 /// - `Busy` if nothing was committed, which it knows until COMMIT is sent;
 /// - `Uncertain` if COMMIT was outstanding. The same ID tells which.
@@ -117,10 +121,10 @@ pub fn checked(store: Store(m)) -> Store(m) {
 /// With 0 or less a call answers `Busy` at once, so what is left of a
 /// request's own time can be passed as it is.
 ///
-/// Give a caller its own: `runtime.submit(runtime.within(store, 800), ..)`.
+/// Give a caller its own: `runtime.within(store, duration.milliseconds(800))`.
 /// `supervised` does not use the limit of its store.
-pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
-  engine.within(store, ms)
+pub fn within(store: Store(Postgres), limit: Duration) -> Store(Postgres) {
+  engine.within(store, moment.milliseconds(limit))
 }
 
 /// The same store, reporting each of its calls to the `telemetry.observer` of
@@ -136,13 +140,14 @@ pub fn observed(
 }
 
 /// Move a memory store's clock to `now`. An earlier time than its clock is
-/// `Invalid("time")`. A PostgreSQL store has no settable clock: the database
-/// stamps each turn with its own time, in Unix milliseconds.
+/// `Invalid("time")`. A finer part than a millisecond is rounded up, as `arm`
+/// rounds it, so a deadline is reached at its `due`. A PostgreSQL store has no
+/// settable clock: the database stamps each turn with its own time.
 pub fn at(
   store: Store(Memory(db)),
-  now: Int,
+  now: Timestamp,
 ) -> Result(Store(Memory(db)), Fault) {
-  engine.set_time(store, now)
+  engine.set_time(store, moment.unix(now))
 }
 
 /// The turn's time is the store's: a memory store's clock, or the database
@@ -250,7 +255,7 @@ pub type Audit {
     recorded: Recorded,
     identity: String,
     command: String,
-    time: Int,
+    time: Timestamp,
     trace: String,
   )
 }
@@ -264,7 +269,7 @@ fn audited(found: Option(p.Saved)) -> Result(Option(Audit), Fault) {
         recorded,
         saved.owner,
         saved.message.body,
-        saved.time,
+        moment.timestamp(saved.time),
         saved.trace,
       ))
     }
@@ -442,14 +447,14 @@ pub fn compare(
 }
 
 pub type Backlog {
-  Backlog(pending: Int, due: Int, paused: Int, oldest_due: Option(Int))
+  Backlog(pending: Int, due: Int, paused: Int, oldest_due: Option(Timestamp))
 }
 
 pub type Quarantined {
   Quarantined(
     id: String,
     workflow: String,
-    due: Int,
+    due: Timestamp,
     failures: Int,
     reason: String,
   )
@@ -463,7 +468,7 @@ pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
   use rows <- result.try(sql.rows(tx, queries.backlog))
   case rows {
     [queries.BacklogRow(pending, due, paused, oldest)] ->
-      Ok(Backlog(pending, due, paused, oldest))
+      Ok(Backlog(pending, due, paused, option.map(oldest, moment.timestamp)))
     _ -> Error(error.Internal("backlog"))
   }
 }
@@ -478,7 +483,13 @@ pub fn quarantined(
       use tx <- engine.database(store)
       use rows <- result.map(sql.rows(tx, queries.quarantined(_, limit)))
       use row <- list.map(rows)
-      Quarantined(row.id, row.machine, row.due, row.failures, row.reason)
+      Quarantined(
+        row.id,
+        row.machine,
+        moment.timestamp(row.due),
+        row.failures,
+        row.reason,
+      )
     }
   }
 }
@@ -519,9 +530,9 @@ pub type Queued {
     pending: Int,
     late: Int,
     paused: Int,
-    oldest: Option(Int),
+    oldest: Option(Timestamp),
     reason: String,
-    untaken: Option(Int),
+    untaken: Option(Timestamp),
   )
 }
 
@@ -565,25 +576,29 @@ fn queued(
   names: List(String),
   rows: List(queries.QueuesRow),
 ) -> Queued {
-  use sum, row <- list.fold(rows, Queued(queue, 0, 0, 0, None, "", None))
-  use <- bool.guard(!list.contains(names, row.machine), sum)
-  let #(oldest, reason) = case sum.oldest, row.oldest {
-    Some(a), Some(b) if b < a -> #(row.oldest, row.reason)
-    None, Some(_) -> #(row.oldest, row.reason)
-    _, _ -> #(sum.oldest, sum.reason)
+  let rows = list.filter(rows, fn(row) { list.contains(names, row.machine) })
+  let sum = fn(count) { list.fold(rows, 0, fn(sum, row) { sum + count(row) }) }
+  let first = fn(when: fn(queries.QueuesRow) -> Option(Int)) {
+    list.filter_map(rows, fn(row) {
+      use ms <- result.map(option.to_result(when(row), Nil))
+      #(ms, row.reason)
+    })
+    |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
+    |> list.first
+    |> option.from_result
   }
-  let untaken = case sum.untaken, row.untaken {
-    Some(a), Some(b) -> Some(int.min(a, b))
-    a, b -> option.or(a, b)
-  }
+  let time = option.map(_, fn(found: #(Int, String)) {
+    moment.timestamp(found.0)
+  })
+  let oldest = first(fn(row) { row.oldest })
   Queued(
     queue:,
-    pending: sum.pending + row.pending,
-    late: sum.late + row.late,
-    paused: sum.paused + row.paused,
-    oldest:,
-    reason:,
-    untaken:,
+    pending: sum(fn(row) { row.pending }),
+    late: sum(fn(row) { row.late }),
+    paused: sum(fn(row) { row.paused }),
+    oldest: time(oldest),
+    reason: option.map(oldest, fn(found) { found.1 }) |> option.unwrap(""),
+    untaken: time(first(fn(row) { row.untaken })),
   )
 }
 
@@ -644,10 +659,10 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   engine.send_again(store, id)
 }
 
-/// The store's time: a memory store's clock, or the database clock in Unix
-/// milliseconds, the time PostgreSQL turns are stamped with.
-pub fn now(store: Store(m)) -> Result(Int, Fault) {
-  engine.now(store)
+/// The store's time: a memory store's clock, or the database clock, the time
+/// PostgreSQL turns are stamped with. Both count whole milliseconds.
+pub fn now(store: Store(m)) -> Result(Timestamp, Fault) {
+  engine.now(store) |> result.map(moment.timestamp)
 }
 
 // Postpone an item after a transient fault without counting it towards
@@ -1034,12 +1049,16 @@ fn start_worker(
 ///
 /// To see what the worker does, give it a store that is `observed`.
 ///
+/// `poll` is how long it waits after it found nothing due, from a millisecond to
+/// a minute.
+///
 /// On shutdown the worker starts no new poll or item, waits up to 8 s for
 /// the current page and then kills it; unfinished work stays pending.
 pub fn supervised(
   store: Store(Postgres),
-  poll_ms: Int,
+  poll poll: Duration,
 ) -> supervision.ChildSpecification(Nil) {
+  let poll_ms = moment.milliseconds(poll)
   let store = engine.working(store)
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
@@ -1068,9 +1087,7 @@ fn runnable(
         actor.InitFailed("the store does not open: " <> meter.label(fault))
       })
     False ->
-      Error(actor.InitFailed(
-        "connect all outlets and set poll_ms between 1 and 60000",
-      ))
+      Error(actor.InitFailed("connect all outlets and poll every 1 ms to 60 s"))
   }
 }
 
@@ -1082,12 +1099,12 @@ pub opaque type Runner {
 /// several contexts in your application's OTP tree.
 pub fn start(
   store: Store(Postgres),
-  poll_ms: Int,
+  poll poll: Duration,
 ) -> actor.StartResult(Runner) {
-  use Nil <- result.try(runnable(store, poll_ms))
+  use Nil <- result.try(runnable(store, moment.milliseconds(poll)))
   use started <- result.map(
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(supervised(store, poll_ms))
+    |> supervisor.add(supervised(store, poll:))
     |> supervisor.start,
   )
   actor.Started(started.pid, Runner(started.pid))
@@ -1109,10 +1126,13 @@ pub fn stop(runner: Runner) -> Result(Nil, Fault) {
 /// without counting towards quarantine, or `Rejected(reason)` to count the
 /// failure; an exception counts too. A receiver that forwards to another
 /// context maps that context's fault to one of these itself.
+///
+/// The time is that of the turn which offers the item, by this context's
+/// database. It is another one at each call, and no time of the receiver's.
 pub fn connect(
   store: Store(Postgres),
   outlet: workflow.Outlet(c),
-  receiver: fn(String, c, Int) -> Result(Nil, error.Declined),
+  receiver: fn(String, c, Timestamp) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
   engine.connect(store, outlet, receiver)
 }
@@ -1134,16 +1154,16 @@ pub fn link(
   engine.link(store, link, other)
 }
 
-/// Remove the traces of at most `limit` receipts that were written more than
-/// `older_than_ms` ago by the database clock, and return how many. A receipt
+/// Remove the traces of at most `limit` receipts that were written longer ago
+/// than `older_than`, by the database clock, and return how many. A receipt
 /// keeps its ID, command, time and outcome, so it still answers a repeated ID.
 /// Its replay is then `TraceExpired`.
 pub fn prune_traces(
   store: Store(Postgres),
-  older_than_ms: Int,
-  limit: Int,
+  older_than age: Duration,
+  limit limit: Int,
 ) -> Result(Int, Fault) {
-  batch(store, older_than_ms, limit, queries.prune_traces)
+  batch(store, moment.milliseconds(age), limit, queries.prune_traces)
 }
 
 /// What an erasure did, and what it could not finish.
@@ -1182,23 +1202,27 @@ pub type Erasure {
 /// beside turns, workers and itself.
 pub fn erase(
   store: Store(Postgres),
-  about about: fn(String, String, Int) -> Result(Bool, Nil),
+  about about: fn(String, String, Timestamp) -> Result(Bool, Nil),
 ) -> Result(Erasure, Fault) {
-  use #(erased, waiting, unread) <- result.map(engine.erase(store, about))
+  use #(erased, waiting, unread) <- result.map(
+    engine.erase(store, fn(name, command, ms) {
+      about(name, command, moment.timestamp(ms))
+    }),
+  )
   Erasure(erased, waiting, unread)
 }
 
-/// Delete at most `limit` erased receipts that were written more than
-/// `older_than_ms` ago, and return how many. **A message whose ID is forgotten
+/// Delete at most `limit` erased receipts that were written longer ago than
+/// `older_than`, and return how many. **A message whose ID is forgotten
 /// runs again if it is sent again.** What it queues then keeps its old IDs: those
 /// that still have receipts count as done, and with another message they are
 /// quarantined. Nothing else in Folio forgets an ID.
 pub fn forget(
   store: Store(Postgres),
-  older_than_ms: Int,
-  limit: Int,
+  older_than age: Duration,
+  limit limit: Int,
 ) -> Result(Int, Fault) {
-  batch(store, older_than_ms, limit, queries.forget)
+  batch(store, moment.milliseconds(age), limit, queries.forget)
 }
 
 fn batch(

@@ -11,6 +11,7 @@ import folio/codec.{type Codec}
 import folio/context.{type Builder, type Root}
 import folio/internal/engine
 import folio/port.{type Port, type Step}
+import gleam/time/timestamp.{type Timestamp}
 
 /// Where a command is sent: a workflow's name, how a command finds its
 /// instance, and the codecs of its command, answer and refusal.
@@ -152,9 +153,9 @@ pub fn apart(
 pub fn define(
   address: Address(c, a, r),
   port: Port(mode, c, s, f, d),
-  decide decide: fn(s, f, c, Int) -> Decision(a, d, r),
+  decide decide: fn(s, f, c, Timestamp) -> Decision(a, d, r),
   evolve evolve: fn(s, d) -> s,
-  react react: fn(Step(c, s, d), Int) -> List(Effect(c)),
+  react react: fn(Step(c, s, d), Timestamp) -> List(Effect(c)),
 ) -> Workflow(mode) {
   engine.define(
     address,
@@ -193,8 +194,13 @@ pub fn deadline(
 }
 
 /// Send `command` at `due`, unless this instance disarms the deadline or arms it
-/// again first.
-pub fn arm(deadline: Deadline(by, c), command: c, due due: Int) -> Effect(by) {
+/// again first. The clock counts whole milliseconds, so a finer part of `due` is
+/// rounded up: the command never runs in a turn whose `now` is before `due`.
+pub fn arm(
+  deadline: Deadline(by, c),
+  command: c,
+  due due: Timestamp,
+) -> Effect(by) {
   engine.arm(deadline, command, due)
 }
 

@@ -23,6 +23,7 @@ import gleam/result
 import gleam/string
 import ledger.{type Ledger, Ports}
 import ledger/memory
+import ledger/moment
 import ledger/policy.{
   type Book, type Invoice, type Refusal, type Standing, OverLimit, Standing,
 }
@@ -1105,7 +1106,7 @@ fn checks(
   let model = runtime.memory(reference.definition, dict.new())
   // The invoices fall due a second after the start, so its commands all run
   // first.
-  let assert Ok(now) = runtime.now(store)
+  let assert Ok(now) = runtime.now(store) |> result.map(moment.unix)
   let base = now + 1000
   let #(steps, outcomes) = list.unzip(scenario.steps(app, base))
   let #(same, _) = list.unzip(scenario.steps(reference, base))

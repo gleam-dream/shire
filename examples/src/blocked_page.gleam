@@ -18,6 +18,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import pog
 import reminders
@@ -95,7 +96,7 @@ fn measure(
   process.sleep(50)
   let stop = case worker {
     Folios -> {
-      let assert Ok(worker) = runtime.start(store, 20)
+      let assert Ok(worker) = runtime.start(store, duration.milliseconds(20))
       fn() {
         let assert Ok(Nil) = runtime.stop(worker.data)
         Nil

@@ -16,6 +16,7 @@ import gleam/int
 import gleam/io
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import hosts/console.{held}
 import hosts/database.{env}
 import hosts/linked
@@ -50,7 +51,7 @@ fn serve(
     ["work"], Ok(store) -> {
       let assert Ok(store) =
         runtime.link(store, linked.questions(clerk, office), to: cases)
-      let assert Ok(_) = runtime.start(store, 20)
+      let assert Ok(_) = runtime.start(store, duration.milliseconds(20))
       io.println("working")
     }
     ["work", "unnumbered"], Ok(store) -> {
@@ -61,18 +62,23 @@ fn serve(
           |> result.replace(Nil)
           |> result.replace_error(error.RetryLater("office"))
         })
-      let assert Ok(_) = runtime.start(store, 20)
+      let assert Ok(_) = runtime.start(store, duration.milliseconds(20))
       io.println("working")
     }
     ["ask", id, ms], Ok(store) ->
       answer(id, ms, fn(ms) {
-        runtime.submit(runtime.within(store, ms), id, clerk.ask, id)
+        runtime.submit(
+          runtime.within(store, duration.milliseconds(ms)),
+          id,
+          clerk.ask,
+          id,
+        )
         |> result.map(fn(r) { string.inspect(r.1) })
       })
     ["close", id, ms], _ ->
       answer(id, ms, fn(ms) {
         runtime.submit(
-          runtime.within(cases, ms),
+          runtime.within(cases, duration.milliseconds(ms)),
           "close-" <> id,
           office.cases,
           linked.Close(id),

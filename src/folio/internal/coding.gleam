@@ -7,6 +7,8 @@ import gleam/bit_array
 import gleam/int
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 
 pub opaque type Codec(a) {
   Codec(
@@ -54,6 +56,13 @@ pub const integer = Codec("integer", encode_integer, int.parse)
 pub const unit = Codec("unit", encode_unit, decode_unit)
 
 pub const boolean = Codec("boolean", encode_bool, decode_bool)
+
+pub const timestamp =
+  Codec("timestamp", encode_timestamp, timestamp.parse_rfc3339)
+
+fn encode_timestamp(value: Timestamp) -> Written {
+  written(timestamp.to_rfc3339(value, duration.seconds(0)))
+}
 
 fn encode_integer(value: Int) -> Written {
   written(int.to_string(value))

@@ -19,9 +19,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
 import reservations/bridge
 import reservations/contract.{Cancel, Confirm, Place, SetStock}
 import reservations/inventory.{type Inventory, type Sku}
+import reservations/moment
 import reservations/orders.{
   type OrderCommand, type OrderRefusal, type OrderStatus, type View, type Write,
   PlaceOrder,
@@ -137,7 +139,7 @@ fn fixed() -> Nil {
     #(Submit("s1"), ["refused BelowConfirmed(3)"]),
     #(Submit("s2"), ["refused BelowCommitted(5)"]),
     // The confirmation disarmed the deadline.
-    #(Advance("inventory", 100), []),
+    #(Advance("inventory", moment.timestamp(100)), []),
     #(Deliver("p1.0"), []),
     // At the expiry time, before the deadline's turn has run.
     #(Submit("c2"), ["refused Lapsed"]),
@@ -145,9 +147,9 @@ fn fixed() -> Nil {
     #(Submit("c3"), ["refused NotHeld(Expired)"]),
     #(Submit("p4"), ["accepted Placed(0)"]),
     // One tick before expiry the confirmation wins.
-    #(Advance("inventory", 149), []),
+    #(Advance("inventory", moment.timestamp(149)), []),
     #(Submit("c4"), ["accepted Now(Confirmed)"]),
-    #(Advance("inventory", 150), []),
+    #(Advance("inventory", moment.timestamp(150)), []),
     #(Settle, []),
   ]
   let assert Ok(run) = simulation.run(sim, list.map(steps, fn(s) { s.0 }))
@@ -215,7 +217,7 @@ type Settlement =
   Option(runtime.Settlement(OrderStatus, OrderRefusal))
 
 type Decide =
-  fn(View, OrderCommand, Int) ->
+  fn(View, OrderCommand, Timestamp) ->
     workflow.Decision(OrderStatus, Write, OrderRefusal)
 
 type Rule =
@@ -361,7 +363,7 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
     Deliver("o1.0"),
     Deliver("o1.1"),
     Deliver("o1.1:reply.0"),
-    Advance("inventory", 100),
+    Advance("inventory", moment.timestamp(100)),
     // B expires, and only then comes its confirmation.
     Deliver("o1.1.0"),
     Deliver("o1.1:reply.1"),
@@ -383,7 +385,7 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
 
 /// A wrong decision: when an order fails, the lines confirmed already are
 /// forgotten, and only the held ones are released.
-fn forgetful(view: View, command: OrderCommand, now: Int) {
+fn forgetful(view: View, command: OrderCommand, now: Timestamp) {
   case orders.decide(view, command, now) {
     workflow.Settle(Error(_) as owed, status, orders.Put(change)) -> {
       let kept = fn(sku) {
@@ -403,7 +405,7 @@ fn forgetful(view: View, command: OrderCommand, now: Int) {
 
 /// A wrong decision that the expiry of the hold repairs later: a grant for an
 /// order that has failed already is called stale.
-fn deaf(view: View, command: OrderCommand, now: Int) {
+fn deaf(view: View, command: OrderCommand, now: Timestamp) {
   case view.order, command {
     Some(orders.Order(status: orders.Failed, ..)),
       orders.Reply(sku:, reply: orders.Granted, ..)

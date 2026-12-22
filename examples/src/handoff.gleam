@@ -20,6 +20,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/set.{type Set}
+import gleam/time/duration
 import handoff/sql
 import installed
 
@@ -158,7 +159,7 @@ fn delivered() -> Nil {
   let assert Ok([payment]) = runtime.ready(db, 5)
   // Without a receiver nothing is delivered, and no worker starts.
   let assert Error(error.Unbound("pay")) = runtime.deliver(db, payment)
-  let assert Error(_) = runtime.start(db, 10)
+  let assert Error(_) = runtime.start(db, duration.milliseconds(10))
   // A delivery that got as far as the bank's commit and no further: the link
   // submits under this ID.
   let id = "folio:award_source:" <> runtime.id(payment)

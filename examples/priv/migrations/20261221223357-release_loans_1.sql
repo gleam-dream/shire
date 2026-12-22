@@ -9,7 +9,7 @@ CREATE TABLE loans.members (id text PRIMARY KEY);
 CREATE TABLE loans.loans (
   book text PRIMARY KEY,
   member text NOT NULL REFERENCES loans.members (id),
-  due bigint NOT NULL,
+  due timestamp NOT NULL,
   late boolean NOT NULL
 );
 --- migration:down

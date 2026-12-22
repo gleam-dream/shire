@@ -29,7 +29,7 @@ published 1.0.
 | Items | |
 | --- | --- |
 | `Codec(a)` | A format name with an encoder and a decoder. Opaque. |
-| `text`, `integer`, `boolean`, `unit` | The simple values |
+| `text`, `integer`, `boolean`, `timestamp`, `unit` | The simple values |
 | `pair`, `list`, `option` | Made of other codecs |
 | `enum` | Variants without payload |
 | `variants`, with `variant`, `constant`, `tag`, `case_of` and the types `Variant`, `Tagged`, `Case` | Variants with payloads |
@@ -107,6 +107,9 @@ outside a turn and answers with a `Fault`.
 | `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Event`, `Subscriber`, `Reply`, `Unserved`) | What waits for whom, and why |
 | `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
+
+Here and in the other modules a time is a `Timestamp` and a length a `Duration`,
+both of `gleam_time`. What `telemetry.Spent` measures is in microseconds.
 
 `read`, `open`, `unopened`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.

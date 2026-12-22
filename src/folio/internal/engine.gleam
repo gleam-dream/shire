@@ -9,6 +9,7 @@ import folio/internal/coding.{type Codec}
 import folio/internal/ledger
 import folio/internal/memory as mem
 import folio/internal/meter
+import folio/internal/moment
 import folio/internal/port.{
   type Memory, type Port, type Postgres, type Step, Step,
 }
@@ -27,6 +28,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import pog
 
 pub opaque type Root(k) {
@@ -252,8 +255,12 @@ pub fn send(to: Endpoint(c, a, r), command: c) -> Effect(by) {
   Post(to.id, outgoing(to, command))
 }
 
-pub fn arm(deadline: Deadline(by, c), command: c, due: Int) -> Effect(by) {
-  Arm(deadline.timer, deadline.encode(command), due)
+pub fn arm(
+  deadline: Deadline(by, c),
+  command: c,
+  due: Timestamp,
+) -> Effect(by) {
+  Arm(deadline.timer, deadline.encode(command), moment.unix(due))
 }
 
 pub fn disarm(deadline: Deadline(by, c)) -> Effect(by) {
@@ -452,23 +459,24 @@ type Plan(c, s, d, r) {
 pub fn define(
   ep: Endpoint(c, a, r),
   over: Port(mode, c, s, f, d),
-  decide: fn(s, f, c, Int) -> #(Choice(a, d, r), List(#(String, r))),
+  decide: fn(s, f, c, Timestamp) -> #(Choice(a, d, r), List(#(String, r))),
   evolve: fn(s, d) -> s,
-  react: fn(Step(c, s, d), Int) -> List(Effect(c)),
+  react: fn(Step(c, s, d), Timestamp) -> List(Effect(c)),
 ) -> Member(mode) {
   let refusal = fn(reason, broken) {
     use body <- result.map(checked(ep.reason, reason))
     Plan(p.No(body), None, [], [], broken)
   }
   let plan = fn(state, facts, command, input: Input) {
-    let #(choice, unless) = decide(state, facts, command, input.now)
+    let now = moment.timestamp(input.now)
+    let #(choice, unless) = decide(state, facts, command, now)
     let apply = fn(answer, change) {
       use reply <- result.try(case answer {
         Some(a) -> result.map(checked(ep.answer, a), p.Yes)
         None -> Ok(p.Later)
       })
       let step = Step(command, state, change, evolve(state, change))
-      let effects = react(step, input.now)
+      let effects = react(step, now)
       use actions <- result.map(compile_effects(ep.id, input, effects))
       Plan(reply, Some(step), actions, unless, None)
     }
@@ -1246,7 +1254,10 @@ pub fn deliver(
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   let work = ticket.work
   use on <- turn(store, fn(now) {
-    let late = option.map(now, fn(now) { now - work.due })
+    let late = {
+      use now <- option.map(now)
+      duration.milliseconds(now - work.due)
+    }
     telemetry.Deliver(p.label(work.message.target), work.id, late)
   })
   // PostgreSQL refuses early work against the stamped time in the turn.
@@ -1891,7 +1902,7 @@ pub fn detach(store: Store(Postgres), name: String) -> Result(Nil, Fault) {
 pub fn connect(
   store: Store(Postgres),
   outlet: Outlet(c),
-  receiver: fn(String, c, Int) -> Result(Nil, error.Declined),
+  receiver: fn(String, c, Timestamp) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
   let ep = outlet.ep
   use member <- result.try(resolve(store.program, ep.id.name))
@@ -1902,7 +1913,7 @@ pub fn connect(
         use command <- result.try(decode(ep.command, body))
         // The receiver's answer stays its own: the worker never reads it
         // as a fault of this context.
-        receiver(id, command, time)
+        receiver(id, command, moment.timestamp(time))
         |> result.map_error(error.Unacknowledged)
       }
       // Nothing says for whom a receiver acts, so its items wait for each

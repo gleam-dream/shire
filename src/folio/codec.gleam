@@ -24,6 +24,10 @@ pub const unit = coding.unit
 
 pub const boolean = coding.boolean
 
+/// A time to the nanosecond, written as `2026-12-22T18:30:00.25Z`. It takes the
+/// years 0 to 9999.
+pub const timestamp = coding.timestamp
+
 /// A codec the combinators cannot express. `format` names the encoding
 /// durably: change it whenever `encode` or `decode` changes what is
 /// written. A value is written only if `decode` turns its encoding back

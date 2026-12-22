@@ -4,6 +4,7 @@
 //// finds none left in the session. Run by `postgres_check`; what the limit does
 //// is in the example `adversity_vanished`.
 
+import folio/internal/moment
 import folio/port
 import folio/runtime.{Owed}
 import gleam/dynamic/decode as d
@@ -12,6 +13,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/duration
 import installed
 import owing
 import owing_check.{until}
@@ -80,7 +82,7 @@ fn written(pool: Pool, look: Pool) -> Nil {
   let s = installed.open(app.definition, pool)
   let assert Ok(now) = runtime.now(s)
   let assert Ok(#(_, Owed)) =
-    runtime.submit(s, "ask", app.cases, owing.Open("ada", now))
+    runtime.submit(s, "ask", app.cases, owing.Open("ada", moment.unix(now)))
   let assert Ok([ticket]) = runtime.ready(s, 10)
   let assert Ok(_) = runtime.deliver(s, ticket)
   installed.execute(
@@ -88,7 +90,7 @@ fn written(pool: Pool, look: Pool) -> Nil {
     "INSERT INTO office.folio_pending (id, due, machine, command)
       VALUES ('work:none', 0, 'cases', 'no command')",
   )
-  let assert Ok(run) = runtime.start(s, 10)
+  let assert Ok(run) = runtime.start(s, duration.milliseconds(10))
   until("the pause", 500, fn() {
     installed.number(
       look,
@@ -98,9 +100,9 @@ fn written(pool: Pool, look: Pool) -> Nil {
   })
   let assert Ok(Nil) = runtime.stop(run.data)
   let assert Ok(Nil) = runtime.resume(s, "work:none")
-  let assert Ok(_) = runtime.prune_traces(s, 1, 10)
+  let assert Ok(_) = runtime.prune_traces(s, duration.milliseconds(1), 10)
   let assert Ok(_) = runtime.erase(s, owing.about("ada"))
-  let assert Ok(_) = runtime.forget(s, 1, 10)
+  let assert Ok(_) = runtime.forget(s, duration.milliseconds(1), 10)
   let assert Ok(Nil) = runtime.detach(s, copy: "copy")
 
   let found =
@@ -145,7 +147,11 @@ fn written(pool: Pool, look: Pool) -> Nil {
     ms
   }
   kept("a read", read(s), attempt)
-  kept("a short read", read(runtime.within(s, 1000)), 1000)
+  kept(
+    "a short read",
+    read(runtime.within(s, duration.milliseconds(1000))),
+    1000,
+  )
 }
 
 /// No shorter than the attempt, of which a little had passed, and not much

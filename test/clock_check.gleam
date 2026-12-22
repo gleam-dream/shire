@@ -7,6 +7,7 @@ import folio/codec
 import folio/context
 import folio/error
 import folio/internal/engine
+import folio/internal/moment
 import folio/port
 import folio/runtime
 import folio/workflow
@@ -17,6 +18,8 @@ import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 
@@ -47,16 +50,22 @@ fn clocks() -> Clocks {
     workflow.define(
       stamp,
       turns(),
-      decide: fn(_, _, _, now) { workflow.Accept(now, Nil) },
+      decide: fn(_, _, _, now) { workflow.Accept(moment.unix(now), Nil) },
       evolve: fn(n, _) { n + 1 },
       react: fn(s, now) {
         let c: #(String, Int) = s.command
         case c.1 {
           0 -> []
           delay if delay > 0 -> [
-            workflow.arm(later, #(c.0, 0), due: now + delay),
+            workflow.arm(
+              later,
+              #(c.0, 0),
+              // The least that a `Timestamp` can be later.
+              due: timestamp.add(now, duration.milliseconds(delay))
+                |> timestamp.add(duration.nanoseconds(1)),
+            ),
           ]
-          _ -> [workflow.publish(published, now)]
+          _ -> [workflow.publish(published, moment.unix(now))]
         }
       },
     )
@@ -105,9 +114,9 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   outlet(db, app)
 }
 
-fn moment(db: runtime.Store(port.Postgres), id: String) -> Int {
+fn turn_time(db: runtime.Store(port.Postgres), id: String) -> Int {
   let assert Ok(Some(audit)) = runtime.audit(db, id)
-  audit.time
+  moment.unix(audit.time)
 }
 
 // Each turn's answer is the time it saw, and its journal row records it.
@@ -121,25 +130,29 @@ fn sequential(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   list.each(ids, fn(id) {
     let assert Ok(#(_, runtime.Accepted(seen))) =
       runtime.submit(db, id, app.stamp, #("one", 0))
-    let assert True = seen == moment(db, id)
+    let assert True = seen == turn_time(db, id)
   })
   let assert Ok(after) = runtime.now(db)
-  let moments = list.map(ids, moment(db, _))
+  let moments = list.map(ids, turn_time(db, _))
   let assert True = moments == list.sort(moments, int.compare)
-  let assert True = list.all(moments, fn(m) { before <= m && m <= after })
+  let assert True =
+    list.all(moments, fn(m) {
+      moment.unix(before) <= m && m <= moment.unix(after)
+    })
     as "turn times lie between the clock readings around them"
   io.println(
     "postgres: 40 sequential turns on one instance recorded non-decreasing database times between the clock readings around them",
   )
 }
 
-// A ticket for work armed a minute ahead is refused, and stays pending.
+// A ticket for work armed a minute ahead is refused, and stays pending. Its
+// due time is the first whole millisecond that is not before the one asked for.
 fn too_early(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let assert Ok(#(_, runtime.Accepted(armed))) =
     runtime.submit(db, "arm-early", app.stamp, #("early", 60_000))
   let assert Ok([]) = runtime.ready(db, 10)
   let assert Ok([ticket]) = engine.upcoming(db, 10)
-  let assert True = runtime.due(ticket) == armed + 60_000
+  let assert True = runtime.due(ticket) == moment.timestamp(armed + 60_001)
   let assert Error(error.TooEarly) = runtime.deliver(db, ticket)
   let assert Ok([still]) = engine.upcoming(db, 10)
   let assert True = still == ticket
@@ -166,7 +179,8 @@ fn outlet(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let assert Ok(#(_, published, time)) = process.receive(received, 1000)
   let assert True = published == turn
   let assert Ok(Some(delivery)) = runtime.audit_delivery(db, runtime.id(ticket))
-  let assert True = turn <= time && time <= delivery.time
+  let assert True =
+    turn <= moment.unix(time) && moment.unix(time) <= moment.unix(delivery.time)
     as "the receiver got a time between the publishing and delivering turns"
   io.println(
     "postgres: an outlet receiver got the database time of the turn that forwarded it",

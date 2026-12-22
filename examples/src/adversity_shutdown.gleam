@@ -25,6 +25,8 @@ import gleam/io
 import gleam/option.{Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import installed
 import pog
 import reminders
@@ -90,7 +92,7 @@ fn grants() -> Grants {
 // The receiver announces each call and waits to be released, like a
 // remote API that has not answered yet.
 fn gated(entered: process.Subject(Entered)) {
-  fn(id: String, _cmd: #(String, Int), _t: Int) {
+  fn(id: String, _cmd: #(String, Int), _t: Timestamp) {
     let gate = process.new_subject()
     process.send(entered, #(id, gate))
     case process.receive(gate, 20_000) {
@@ -130,7 +132,7 @@ fn outlet_stop(pool, admin: pog.Connection) -> Nil {
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
   let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
-  let assert Ok(run) = runtime.start(db, 10)
+  let assert Ok(run) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(#(id, gate)) = process.receive(entered, 10_000)
   let stopped = stop_in_background(run)
   // Stop waits for the callback; nothing is committed meanwhile.
@@ -154,7 +156,7 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
   let entered = process.new_subject()
   let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
   let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
-  let assert Ok(run) = runtime.start(db, 10)
+  let assert Ok(run) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(#(first, _)) = process.receive(entered, 10_000)
   // The receiver may already have acted. Killing the worker loses only
   // the local acknowledgement.
@@ -197,7 +199,7 @@ fn locked_turn(pool, admin: pog.Connection, graceful: Bool) -> Nil {
   })
   let assert Ok(unlock) = process.receive(lock, 5000)
   let assert Ok(_) = runtime.submit(db, "s", app.start, "x")
-  let assert Ok(run) = runtime.start(db, 5)
+  let assert Ok(run) = runtime.start(db, duration.milliseconds(5))
   let waiting = fn() {
     s.scalar(
       admin,

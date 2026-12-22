@@ -13,6 +13,8 @@ import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/time/duration
+import gleam/time/timestamp.{type Timestamp}
 import pog
 
 pub type Request {
@@ -178,9 +180,19 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
           Vacate -> [workflow.disarm(expiry)]
           New -> [
             workflow.send(notice, s.command.guest),
-            release(expiry, s.command, now + hold),
+            release(
+              expiry,
+              s.command,
+              timestamp.add(now, duration.milliseconds(hold)),
+            ),
           ]
-          Renew -> [release(expiry, s.command, now + hold)]
+          Renew -> [
+            release(
+              expiry,
+              s.command,
+              timestamp.add(now, duration.milliseconds(hold)),
+            ),
+          ]
         }
       },
     )
@@ -196,7 +208,7 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
 fn release(
   expiry: workflow.Deadline(Request, Request),
   request: Request,
-  due: Int,
+  due: Timestamp,
 ) -> workflow.Effect(Request) {
   workflow.arm(expiry, Release(request.room, request.guest), due:)
 }
@@ -205,7 +217,7 @@ fn decide(
   mine: Bool,
   room: Room,
   cmd: Request,
-  _now: Int,
+  _now: Timestamp,
 ) -> workflow.Decision(Nil, Change, Refusal) {
   case cmd, mine, room {
     Release(..), True, _ -> workflow.Accept(Nil, Vacate)

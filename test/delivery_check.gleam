@@ -4,6 +4,7 @@
 //// events say how each delivery ended.
 
 import alarm.{type Alarm}
+import folio/internal/moment
 import folio/runtime
 import folio/telemetry
 import gleam/erlang/process
@@ -12,6 +13,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/order
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/duration
 import installed
 import pog
 import timing
@@ -67,7 +69,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(twin) = alarm.new("alarm", alarm.memory())
   let #(mem, in_memory) =
     scenario(runtime.memory(twin.definition, alarm.silent()), twin, fn(s) {
-      let assert Ok(s) = runtime.at(s, 10)
+      let assert Ok(s) = runtime.at(s, moment.timestamp(10))
       let assert Ok(tickets) = runtime.ready(s, 10)
       #(s, tickets)
     })
@@ -100,7 +102,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let watched = installed.observed(db, process.send(events, _))
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(watched, 5))
+    |> supervisor.add(runtime.supervised(watched, duration.milliseconds(5)))
     |> supervisor.start
   let seen = processed(events, [], 2)
   process.unlink(tree.pid)

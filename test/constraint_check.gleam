@@ -19,6 +19,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import installed
 import pair
 import pog
@@ -357,7 +358,8 @@ fn limits(pool: Pool) -> Nil {
   let ask = fn(s) { runtime.submit(s, "slow", app.take, #("small", "a")) }
   // The first attempt breaks the rule within the limit, and the second one
   // does not get that far.
-  let assert Error(error.Busy) = ask(runtime.within(s, 300))
+  let assert Error(error.Busy) =
+    ask(runtime.within(s, duration.milliseconds(300)))
   let assert Ok(Called(ending: telemetry.Busy, attempts: 2, conflicts:, ..)) =
     process.receive(events, 1000)
   let assert True = conflicts == quiet
@@ -453,7 +455,7 @@ fn delivered(pool: Pool) -> Nil {
     let assert Ok(#(_, Accepted(Nil))) =
       runtime.submit(s, "ask", app.ask, #("small", "b"))
     let assert Ok([ticket]) = runtime.ready(s, 10)
-    let assert Ok(worker) = runtime.start(s, 5)
+    let assert Ok(worker) = runtime.start(s, duration.milliseconds(5))
     #(s, runtime.id(ticket), fn() {
       let assert Ok(Nil) = runtime.stop(worker.data)
       Nil
@@ -572,7 +574,7 @@ fn agreed(pool: Pool) -> Nil {
       call("large", take, #("large", "later")),
       call("pair", take, #("small", "pair")),
       call("ask", ask, #("small", "c")),
-      deliver(within: 1000),
+      deliver(within: duration.milliseconds(1000)),
     ]
   }
   let told = compared(rooms.memory(), steps)
