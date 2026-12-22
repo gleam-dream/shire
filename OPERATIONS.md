@@ -210,27 +210,41 @@ instance settles it. Nobody is told, unless the request comes again over a
 
 The down of the `adopt` file keeps every receipt and leaves the tables of
 `125af44`, which can then serve again. It drops the settlements, so a second
-adoption finds every owed turn open. It also drops what is known of
+adoption finds every owed turn open. For more than a few million receipts,
+build the old key first, with the fleet stopped and no limit; it took 1.6 s for
+four million:
+
+```sql
+SET statement_timeout = 0;
+CREATE UNIQUE INDEX folio_journal_key ON legacy.folio_journal (id);
+```
+
+The down also drops what is known of
 [erased](#retention-and-erasure) receipts: their messages run again if they are
 sent again, in `125af44` and after a second adoption. 0.1 cannot serve again: to
 go back to it, restore a backup.
 
-### Adopting a large journal of 0.1
+### Adopting a large journal
 
-The `adopt` file builds an index over the journal of a 0.1 installation, and
-one statement of a migration may take 4 seconds. Building it took 0.6 s for a
-million small turns and 9 s for ten million on one machine. The file also
-copies the ID of each turn that owed its answer: finding them took 0.5 s in
+The `adopt` file puts a [number in front of the journal's
+key](DESIGN.md#folios-tables), which writes the whole table again, and one
+statement of a migration may take 4 seconds. On one machine it took 2.2 s for a
+million small turns and 24 s for ten million, with the key's index. For 0.1 it
+also builds an index by time, in 0.6 s for a million and 9 s for ten million, and
+it copies the ID of each turn that owed its answer: finding them took 0.5 s in
 five million turns, and copying 0.2 s for 50,000 of them. A file that takes
-longer fails whole and changes nothing. For a journal of more than a few
-million turns, or with several hundred thousand owed ones, run its slow
-statements first, as the schema owner, with the fleet stopped and no limit.
-This is for the schema `legacy`:
+longer fails whole and changes nothing. For a journal of more than a million
+turns, or with several hundred thousand owed ones, run its slow statements
+first, as the schema owner, with the fleet stopped and no limit. The table needs
+its size again on disk meanwhile. This is for the schema `legacy`:
 
 ```sql
 SET statement_timeout = 0;
 ALTER TABLE legacy.folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
+  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0)) STORED;
+CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON legacy.folio_journal (shard, id);
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE INDEX IF NOT EXISTS folio_owing ON legacy.folio_journal (id) WHERE result = 'owe';
@@ -246,10 +260,11 @@ INSERT INTO legacy.folio_obligations (id, owner)
 ```
 
 Then apply the `adopt` file: it finds these, adds what was owed since, and
-takes milliseconds. 0.1 still runs on a schema prepared this way. An
-installation of `125af44` has the column and the index `folio_trace_age`
-already. `scripts/migrations`
-proves these steps on a journal of 0.1; they are the ones of
+takes milliseconds. 0.1 still runs on a schema prepared this way. `125af44`
+does not open on it: it refuses the column `shard` until the file and the new
+release are there. The same statements prepare its installations; those that it
+has done already change nothing. `scripts/migrations` proves these steps on four
+million turns of 0.1, up and down; they are the ones of
 `scripts/large_journal.sql`.
 
 ## Database roles
@@ -677,6 +692,21 @@ Pruning removes nothing else. Folio deletes no receipt and no instance by
 itself, and both tables grow. Never delete a receipt by hand: a retried ID is
 then decided again.
 
+### One receipt, by hand
+
+The journal's key begins with a [number that follows from the
+ID](DESIGN.md#folios-tables). With `id` alone PostgreSQL reads the whole table,
+so name both:
+
+```sql
+SELECT id, machine, result, detail, recorded_at
+FROM (VALUES ('input:order-7')) AS wanted (id) JOIN legacy.folio_journal USING (id)
+WHERE shard = get_byte(sha256(convert_to(id, 'UTF8')), 0);
+```
+
+`VALUES` takes any number of IDs. The ID of a submitted command stands behind
+`input:`; queued work has the ID that its event names.
+
 ### Erasing a person
 
 `runtime.erase(store, about)` removes what Folio keeps of the turns and messages
@@ -822,7 +852,8 @@ again, also one that was owed and settled meanwhile.
 the backup holds it for done and does not send it again. So is the late reply to
 a request that the backup holds for delivered. A failover to an asynchronous
 standby loses the last commits in the same way. Folio does not notice it. For
-each context that sends here, compare IDs from before the backup until now:
+each context that sends here, compare IDs from before the backup until now. To
+look one up, see [One receipt, by hand](#one-receipt-by-hand).
 
 - **A message.** The sender has a receipt for each one it delivered, in its
   `folio_journal` under the outlet's name as `machine`. Here the receipt's ID is

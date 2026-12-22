@@ -327,7 +327,7 @@ older() { # older <commit> <module>...: that release's tree, with modules added
   git archive "$1" -- gleam.toml manifest.toml src test | tar -xf - -C "$tree"
   cp "${@:2}" "$tree/test/"
 }
-older 5e8e15a scripts/previous.gleam scripts/previous_seed.gleam
+older 5e8e15a scripts/previous.gleam scripts/previous_seed.gleam scripts/previous_between.gleam
 older 125af44 scripts/owed_seed.gleam scripts/adopted_seed.gleam scripts/adopted_refused.gleam scripts/adopted_again.gleam
 (cd "$tmp/5e8e15a" && gleam run -m previous_seed)
 (cd "$tmp/125af44" && gleam run -m adopted_seed && gleam run -m owed_seed)
@@ -344,11 +344,9 @@ keep() { # keep <label>: what the older installations hold now
 keep old
 [[ $(cat "$tmp"/old.*.rows | wc -l) -gt 10 ]] || fail "the older releases recorded nothing"
 
-# A copy of 0.1's database with half a million turns more, each with the trace
-# of a real one. Building the journal's index takes about 0.6 seconds for a
-# million turns, so a journal past the file's 4 seconds is too large for this
-# gate: here the file's own copy allows a statement 100 ms instead. The way
-# through is the one in OPERATIONS.md.
+# A copy of 0.1's database with four million turns more, each with the trace of
+# a real one. The number in the journal's key takes 2 seconds for a million, so
+# the file goes past its 4 seconds. The way through is the one in OPERATIONS.md.
 turns() { # what 0.1 recorded, as one number
   sql -c "SELECT count(*), sum(hashtextextended(
     concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM legacy.folio_journal"
@@ -358,22 +356,20 @@ export PGDATABASE=large
 sql -c "ALTER TABLE legacy.folio_journal SET (autovacuum_enabled = off)" \
   -c "INSERT INTO legacy.folio_journal (id, owner, machine, command, moment, result, detail, trace)
     SELECT 'input:load'||i, 'load:'||i, machine, command, moment,
-      CASE WHEN i % 100 = 0 THEN 'owe' ELSE result END, detail, trace
-    FROM legacy.folio_journal, generate_series(1, 500000) AS i WHERE id = 'input:start'" \
+      CASE WHEN i % 800 = 0 THEN 'owe' ELSE result END, detail, trace
+    FROM legacy.folio_journal, generate_series(1, 4000000) AS i WHERE id = 'input:start'" \
   -c "INSERT INTO legacy.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1, 500000) AS i"
 turns > "$tmp/turns"
-[[ $(cat "$tmp/turns") == 500002\|* ]] || fail "the journal did not grow"
+[[ $(cat "$tmp/turns") == 4000002\|* ]] || fail "the journal did not grow"
 shape legacy > "$tmp/before"
 rm -rf "$files"
 does step legacy adopt
-sed -i.bak "s/statement_timeout = '4s'/statement_timeout = '100ms'/" "$files"/*-folio_legacy_4.sql
-rm "$files"/*.bak
-[[ $(grep -c "'100ms'" "$files"/*-folio_legacy_4.sql) -eq 2 ]] || fail "the file has no limit to lower"
 refuses "canceling statement due to statement timeout" cigogne all
 shape legacy > "$tmp/again"
 same "a large journal after the refused adoption" "$tmp/before" "$tmp/again"
 sql -f scripts/large_journal.sql
 # 0.1 goes on until the file, and owes one turn more.
+(cd "$tmp/5e8e15a" && gleam run -m previous_between)
 sql -c "UPDATE legacy.folio_journal SET result = 'owe' WHERE id = 'input:load1'"
 turns > "$tmp/turns"
 does cigogne all
@@ -383,9 +379,20 @@ shape legacy > "$tmp/again"
 same "a large journal, adopted," "$tmp/new" "$tmp/again"
 turns > "$tmp/again"
 same "what a large journal recorded" "$tmp/turns" "$tmp/again"
+# An operator finds a receipt by its ID, through the key.
+sql -f scripts/one_receipt.sql > "$tmp/out"
+[[ $(cat "$tmp/out") == input:order-7\|step\|ok\|* ]] || { cat "$tmp/out" >&2; fail "one receipt by its ID"; }
+{ echo "EXPLAIN"; cat scripts/one_receipt.sql; } | sql > "$tmp/out"
+grep -q "Index Scan .*folio_journal_pkey" "$tmp/out" || { cat "$tmp/out" >&2; fail "one receipt without the key"; }
+sql -f scripts/old_key.sql
+does cigogne down --count 1
+shape legacy > "$tmp/again"
+same "a large journal after the down" "$tmp/old.alarms.shape" "$tmp/again"
+turns > "$tmp/again"
+same "what a large journal recorded, after the down" "$tmp/turns" "$tmp/again"
 dropdb large
 export PGDATABASE=postgres
-echo "Large journal: over half a million turns of 0.1 the adoption went past its limit and changed nothing, and succeeded once the operator's statements had run"
+echo "Large journal: over four million turns of 0.1 the adoption went past its 4 seconds and changed nothing, and succeeded once the operator's statements had run, with 0.1 at work in between, and down again"
 
 rm -rf "$files"
 does step alarms
