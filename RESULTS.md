@@ -24,6 +24,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Both stores agree | `folio/conformance` in `billing.gleam` (`examples/src/`) and both consumers; `check.gleam`, `crew_check`, `lines_check`, `delivery_check` | The same commands leave equal receipts, rows and queued work after each step: 1,400 of billing's schedules, 48 of the ledger, 29 of orders and inventory. The other scenarios give the same outcomes and audits. |
 | The comparison itself | `test/conformance_check.gleam` | It finds two columns swapped in `save`, a fact that `load` forgets, a NULL read as 0, a list in another order and a write that touches no row, each at the first step that shows it. It stops at a difference that was not stated, and at a stated one that did not occur. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, a circle of row locks between two turns, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
+| A constraint as a refusal | `test/constraint_test.gleam`, `constraint_check.gleam` | A named constraint refuses, with one receipt on both stores, and replays from it. One that is not named, a deferred one and one that `load` breaks stay faults. The second run sees a new snapshot, keeps to the call's limit, and takes none of a worker's five attempts. A delivery that ends so is consumed, also over a link. |
 | Integers | `test/integer_check.gleam` | Both ends of `int8`, `int4` and `int2` are stored exactly, and one past each is refused. `open` refuses a pool without the check. |
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. The comparison names the same turns, and decides none of another number of the rules. |
 | Simulation | `roster.gleam`, `handoff.gleam` in `examples/src/`; `ledger_memory`, `reservations_memory` in the consumers | 1,000 explored schedules keep someone on duty and run again to the same trace, and 100 pay every award once. The consumers' rules hold in 300 schedules each, and in 500 of orders and inventory together. In all but `handoff` and the inventory alone a wrong port or decision, planted on purpose, is found. |
@@ -41,7 +42,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Load | `stress`, `worker`, one short window of `sustained` in `examples/src/` | Exact balances and receipts, no abandoned call, every deadline delivered once. |
 | Pilot | `pilot/` | The packaged program migrates as the owner and serves as the restricted role. A release refuses the older program and its rollback serves it again. SIGTERM stops it cleanly. |
 | Rehearsal | `scripts/rehearsal`, `pilot/test/rehearsal.gleam` | Old and new code of the pilot take turns on one database. Unchanged code passes, and each of five changes stops at [its own step](OPERATIONS.md#rehearsing-a-release-in-ci). A release that fails, is killed or is undone leaves the old code serving. |
-| Consumers | `consumers/ledger/run.sh`, `consumers/reservations/run.sh` | Two applications on the public API keep their rules under concurrency, with a control that breaks the ledger's. Orders and inventory run in two databases, over the links that the simulation runs. |
+| Consumers | `consumers/ledger/run.sh`, `consumers/reservations/run.sh` | Two applications on the public API keep their rules under concurrency. Two ports that forget the ledger's credit limit break it in a database without its trigger, and are refused in one with it. Orders and inventory run in two databases, over the links that the simulation runs. |
 
 ### What covers a port's mistakes
 
@@ -54,6 +55,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | A corrupt row | Memory has none | `faults`, `adversity_poison` |
 | A write that stops half-way, and rollback | An order whose second line does not fit | `port_check`; `faults`, for a COMMIT that fails |
 | One key twice in a command | Refused by the rules of `orders` | `port_check`, for `port.each` and for a duplicate key: `Constraint(name)` |
+| A constraint, named or not | `constraint_check`, the ledger with a port that forgets its limit | `constraint_check`, for a deferred one; the ledger, for plain statements |
 | A deadlock, two transfers in opposite directions | Memory has none | `port_check`, `faults` |
 
 `scripts/qualify` runs the same gate and adds:

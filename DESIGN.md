@@ -40,7 +40,9 @@ PostgreSQL:
   loaded and the rule does not run, even if the facts have changed. The same ID
   with anything else is `ReusedId`.
 - **Refusals are durable.** `Refuse(reason)` records the refusal and consumes
-  the item. It saves nothing and queues nothing.
+  the item. It saves nothing and queues nothing. So does a constraint that the
+  decision [names](STORAGE.md#a-rule-that-every-writer-must-keep), if the save
+  breaks it.
 - **Faults commit nothing.** The ID stays unused. The exception is `Uncertain`:
   the connection failed while COMMIT was outstanding, and the same ID with the
   same command finds out.
@@ -56,8 +58,8 @@ concurrency, no retries and no quarantine. Its outlets are served only in a
   on every retry and on replay. Do no I/O in them, read no clock and draw no
   random numbers. Use the command, the loaded facts and `now`.
 - **A complete rule.** A rule over shared rows holds only if every workflow
-  that can break it loads them. See
-  [STORAGE.md](STORAGE.md#a-rule-over-many-rows).
+  that can break it loads them, or if the
+  [database keeps it](STORAGE.md#a-rule-that-every-writer-must-keep).
 - **What one query function does with its connection.** A port asks its
   queries through a handle, but each query gets the raw connection. See
   [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes).
@@ -95,7 +97,10 @@ without steps 1 and 2.
    item. If it is gone, replaced or paused the delivery is `Obsolete`; before
    its due time it is `TooEarly`.
 5. Run the port's `load`, then `decide`. If it accepts or owes, run `evolve`,
-   `react` and the port's `save`.
+   `react` and the port's `save`. If the save breaks a constraint that the
+   decision names, the attempt ends here and the turn starts again from step 2.
+   The second time there is a savepoint before the save. If a named constraint
+   breaks again, the turn goes back to it and has refused.
 6. Insert the receipt, only if the transaction is still marked as the turn's
    own. A query function that ended the transaction is found here, or by the
    foreign key.
@@ -134,6 +139,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Input | An address, or an effect's target, of another definition | `Mismatch` |
 | Input | One slot used twice in a turn | `DuplicateSlot` |
 | Port | See [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes) | `Port`, `Constraint`, `Storage` or `Corrupt` |
+| Port | The save breaks a constraint that the decision names with `Unless` | `Refused(reason)`, **recorded** |
 | Stored text | A command, answer or refusal that the codec does not read back exactly | `Corrupt` |
 | Decision | `Refuse(reason)` | `Refused(reason)`, **recorded** |
 | Contention | Serialization failures, deadlocks or lock waits until the [limit](#the-limit-of-a-call) | `Busy` |
@@ -193,6 +199,11 @@ connection stays good. At the end of the time the driver closes the connection,
 whatever it waits for. If COMMIT was outstanding then, it may still go through
 in the server, and the answer is `Uncertain` and never `Busy`.
 `examples/src/patience.gleam` holds a call at each stage.
+
+The second run after a [named constraint](STORAGE.md#a-rule-that-every-writer-must-keep)
+belongs to the same call and its limit. It begins at once and is not contention:
+it takes none of a worker's attempts and does not halve the context's places. If
+the limit is over before it, the answer is `Busy`.
 
 Nothing stops the application's own code. A port that computes for longer than
 the limit is not interrupted, and its turn does not commit.
@@ -319,7 +330,8 @@ and no turn or delivery waits for it (`examples/src/observed_cost.gleam`).
 
 An event holds no command, answer, message ID, instance key, or text of a port
 or a receiver: it goes to logs and metrics that more people read than the
-database. A fault is a name, with the SQLSTATE or the constraint.
+database. A fault is a name, with the SQLSTATE or the constraint. So is a refusal
+by a named constraint, `RefusedBy(constraint)`.
 
 ### Outlets
 

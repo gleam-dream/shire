@@ -55,7 +55,7 @@ at any depth.
 | --- | --- |
 | `at`, `under`, `apart` | Declare an address: on the root, on a part under it, or apart from any root |
 | `define` | Bind an address to a port and to `decide`, `evolve` and `react` |
-| `Decision` (`Accept`, `Owe`, `Refuse`) | What `decide` returns |
+| `Decision` (`Accept`, `Owe`, `Refuse`, `Unless`) | What `decide` returns. `Unless` gives the refusal for a constraint that the save breaks |
 | `send`, `arm`, `disarm`, `publish` | What `react` returns: `Effect` |
 | `outlet` | Declare a destination outside the context |
 | `Address(c, a, r)`, `Workflow(mode)`, `Outlet(c)` | Types for annotations |
@@ -69,6 +69,7 @@ given the `Step`, as `save` is, and the time.
 | --- | --- |
 | `memory`, `postgres` | A port from a `load` and a `save`, for one backend |
 | `none` | The port of a workflow without data, for either backend |
+| `constrained` | Give a memory port a constraint that the tables have |
 | `recorded` | Keep what each turn loaded, for `runtime.replay` |
 | `rows`, `optional`, `one` | Run a query that reads |
 | `wrote`, `each` | Run one that writes: a number of rows, or one row for each item |
@@ -218,4 +219,5 @@ word of the command, so it writes no files for a context of that name.
     function.
 12. **The application owns its tables.** Folio describes no table, writes none
     but its own four, and has no way to declare a rule over several rows. The
-    port, the database's constraints and a query that audits the rule do that.
+    port, the database's constraints and triggers, and a query that audits the
+    rule do that. A decision only names the constraint.

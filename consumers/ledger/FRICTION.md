@@ -20,13 +20,20 @@ and `src/ledger_postgres.gleam` against a disposable cluster.
 ## The credit limit
 
 The rule is that an account's open total never exceeds its limit. It spans all
-invoices of an account, so no `CHECK` can state it, and Folio does not enforce
-it. It holds because the three workflows that can break it load the account's
-`Standing` (the account and its open total) inside their own turn and decide
-from it: `credit` when it lowers the limit, `invoice` when it issues, and
-`reopen`.
+invoices of an account, and Folio does not enforce it. Two things do:
 
-What `src/ledger_postgres.gleam` shows, on different invoices of one account:
+- **The workflows.** The three that can break it load the account's `Standing`
+  (the account and its open total) inside their own turn and decide from it:
+  `credit` when it lowers the limit, `invoice` when it issues, and `reopen`.
+  They give the refusal and its numbers.
+- **The database.** The migration `beside_ledger_limit` adds what each account
+  owes, `open_cents`, kept by a trigger on `invoices`, and the constraint
+  `accounts_within_limit`. It holds for every writer. `reopen` names the
+  constraint in its decision, so there it is an `OverLimit`; anywhere else it is
+  the fault `Constraint("accounts_within_limit")`.
+
+`run.sh` makes two databases, one of them without that migration. What
+`src/ledger_postgres.gleam` shows in both, on different invoices of one account:
 
 - 48 processes issue 100 against a limit of 1000. Exactly 10 commit, and the
   other 38 get `OverLimit`.
@@ -36,6 +43,9 @@ What `src/ledger_postgres.gleam` shows, on different invoices of one account:
   commits: an issue, a limit cut, or a reopen of another invoice. Each fits
   alone. The reopen's first load sees a total of 100. PostgreSQL refuses that
   attempt, Folio loads again, and the reopen is refused with `OverLimit`.
+
+Without the migration:
+
 - **Control.** The same schedules run over a `reopen` port that reports an open
   total of 0 instead of reading it. Every one of them ends over the limit. In
   memory, 20 of 300 explored seeds find the breach too.
@@ -45,10 +55,26 @@ What `src/ledger_postgres.gleam` shows, on different invoices of one account:
   without them they share index pages, and PostgreSQL refuses the reopen for
   that. The race of four reopens and eight issues does not catch this port.
 
+With it:
+
+- The first control is refused: alone at the limit, in the race, where exactly
+  two of twelve commit, and overtaken by each of the three. Its refusal says
+  `OverLimit(0, 1000)`, because it read no total. A memory port with the same
+  mistake and the same constraint leaves an equal receipt.
+- The second control runs again, because the row of the account changed since
+  its snapshot, and then sees the total and refuses.
+- An `invoice` port that forgets the total, whose decision names no constraint,
+  ends with the fault. The limit holds and nothing is recorded.
+- Plain SQL is stopped too: an insert, an update of the amount, an invoice moved
+  to another account, a lower limit, and ten inserts at once for two places.
+- At the end every account's total equals the sum of its open invoices.
+- The migration refuses a database with an account over its limit, and counts
+  what the other accounts owe.
+
 `src/ledger/sql/over_limit.sql` is the audit query. It lists every account that
 owes more than its limit. It takes no parameter, so an operator can schedule
-the file with `psql -f`. It finds nothing before the controls run, and then
-exactly their seven accounts.
+the file with `psql -f`. Without the migration it finds nothing before the
+controls run, and then exactly their seven accounts. With it, it finds nothing.
 
 ## What held
 
@@ -62,8 +88,10 @@ exactly their seven accounts.
   each turn loaded, the accounts' whole books and the deadlines are equal after
   each. Two numbers past their column end the turn on PostgreSQL alone, one of
   them a credit whose payment fits.
-- **Conflicts were real.** The server log shows 38 to 46 serialization failures
-  a run, and no deadlock. No call answered `Busy` in the race of 48.
+- **Conflicts were real.** The server log shows 45 serialization failures in the
+  database without the trigger and 50 in the one with it, in each of three runs,
+  and no deadlock. The two do not run the same checks. No call answered `Busy`
+  in the race of 48.
 - **Money is exact.** Amounts are `bigint` columns and Gleam integers. A total
   of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by the driver's
   check and the turn records nothing.
@@ -91,13 +119,13 @@ exactly their seven accounts.
 
 Numbers up to 12 are those of the first report.
 
-### 1. Unsafe: nothing makes a new workflow load the total
+### 1. Nothing makes a new workflow load the total
 
-A new workflow that raises the open total and does not load it compiles and
-commits. The control shows it. The port's type helps a little: `reopen`'s facts
-are a `Standing`, so its port has to supply a total, but any integer will do.
-What is left is one shared function (`standing` in `postgres.gleam`), review,
-the audit query, and a concurrent test for each such workflow.
+A new workflow that raises the open total and does not load it compiles. It can
+no longer pass the limit: the constraint stops it, as shown above. What is left
+is a worse answer. The caller gets a fault, or a refusal whose total is wrong,
+until the port loads the `Standing` and the decision uses `admit`. A rule that
+no trigger keeps has the old problem in full.
 
 ### 3. Unsafe: a deadline slot belongs to one workflow instance (*probe*)
 
@@ -166,11 +194,14 @@ the table stopped it. This is Squirrel's behaviour, not Folio's, but every
 `save` meets it. The comparison with the memory port now shows both sides, at
 the payment that is the first with two different amounts.
 
-### 17. The open total is defined twice
+### 17. The open total is defined in four places
 
-`policy.open_total` serves the memory port and `standing.sql` serves
-PostgreSQL. The audit query repeats it a third time. The scenario, run on both
-stores, is what keeps them equal.
+`policy.open_total` serves the memory
+port, `standing.sql` serves PostgreSQL, the audit query repeats it, and the
+trigger has `ledger.owed`. The scenario, run on both stores, keeps the first two
+equal, and a query at the end of the checks compares the trigger's total with a
+sum. `standing.sql` could read `open_cents`. It does not, so that the ports alone
+keep the limit in the database without the trigger.
 
 ### 18. An inline port needs annotations
 
@@ -194,7 +225,7 @@ in place. `s.change.amount` did not compile until `save` was written as
 
 ## Rules that are the application's
 
-- The credit limit (finding 1).
+- The credit limit (finding 1), in its rules and in its tables.
 - A payment references an existing invoice of its account: `decide_payment`
   refuses it first, and the foreign key is behind it.
 - Collection stops when an invoice is settled: by a refusal when the deadline

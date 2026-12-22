@@ -43,7 +43,7 @@ Each gap has a sign that would bring the work back.
 | Gap today | Sign to act on | Then |
 | --- | --- | --- |
 | A wrong `save` is silent in production | One mismatch found outside a test | Check a sample of turns in production |
-| A writer forgets a shared rule | An audit query finds a breach | A check on the context, after `save` |
+| A writer can forget a shared rule that the application's tables do not keep | An audit query finds a breach of a rule that no [trigger and constraint](STORAGE.md#a-rule-that-every-writer-must-keep) can state | A check on the context, after `save` |
 | A changed rule is found only for a recorded port, and a changed `load`, or a false reason under which old code still runs, not at all | An old writer in production that the rehearsal let through | Run the new `load` beside the old one on the same rows |
 | Service pauses at each new revision | A consumer that cannot accept it | Let a definition serve two revisions |
 | Cigogne gives 5 s to a whole batch | A migration that cannot be split | Ask Cigogne for a setting |

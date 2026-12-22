@@ -33,10 +33,11 @@ the top of [`folio/port`](src/folio/port.gleam); read them first.
   lock the same rows in different orders wait for each other. In
   `examples/src/stress.gleam`, transfers that wrote in no fixed order had a
   p95 of about 770 ms in two of three runs, against 14 ms.
-- **A constraint is a backstop, not an answer.** `decide` refuses, from what
-  `load` returned. A turn that breaks a constraint ends with the fault
-  `Constraint(name)` and records nothing. Put a `CHECK` or a foreign key behind
-  each rule that SQL can state: it catches the writer that forgot.
+- **A constraint is a backstop.** `decide` refuses, from what `load` returned.
+  A turn that breaks a constraint ends with the fault `Constraint(name)` and
+  records nothing, unless the decision
+  [names it](#a-rule-that-every-writer-must-keep). Put a `CHECK` or a foreign key
+  behind each rule that SQL can state: it catches the writer that forgot.
 - **Pin a fact that another program changes** with `SELECT … FOR SHARE` in
   `load`. The row then cannot change until the turn commits. The application
   role needs `UPDATE` on that table. `examples/src/booking.gleam` pins a room
@@ -76,6 +77,7 @@ already open.
 | A lost connection | Tried again until the limit, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
 | One attempt took five seconds | `Storage("57014")`, not tried again. If the call's limit came first, `Busy`. |
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
+| A constraint that the decision names with `workflow.Unless`, broken in `save` | Not a failure: the turn runs again once, and then [refuses](#a-rule-that-every-writer-must-keep) |
 | Another SQLSTATE | `Storage(sqlstate)` |
 | A wrong number of rows, an integer out of range, a value the driver cannot read or write | `Port(reason)` |
 | A statement that neither reads nor writes rows: `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `SET`, `LOCK TABLE`, `LISTEN` | `Port(reason)`. The transaction is rolled back, also after a `COMMIT`: a deferred key of Folio's refuses that. |
@@ -138,6 +140,117 @@ SKU's holds, and then turns on different SKUs conflict. With 8 workers on their
 own SKUs the counter placed 3,530 holds a second with 0.5% tried again, the sum
 1,245 with 5%. Sum where the path is quiet, as the
 [ledger](consumers/ledger/src/ledger.gleam) does; count where it is busy.
+
+**Who keeps such a rule?** Three things can, and an important rule has more than
+one of them:
+
+| Where | For | A new workflow that forgets it |
+| --- | --- | --- |
+| A function of the domain, which each `decide` calls | Every business rule: it gives the refusal and its numbers | breaks the rule, and nobody is told |
+| A constraint | What SQL can state of one row, a key or a reference | is stopped |
+| A total that a trigger keeps, with a constraint on it | A critical rule over many rows | is stopped |
+
+The counter of `inventory` is of the first kind with a constraint behind it: a
+workflow that writes a hold and forgets to move the counter passes.
+
+## A rule that every writer must keep
+
+An account of the [ledger](consumers/ledger/src/ledger.gleam) may not owe more
+than its limit. Issuing, reopening and lowering the limit each load the total
+and refuse. A fourth workflow could forget to. So the database counts too, for
+every writer:
+
+```sql
+CREATE FUNCTION ledger.owed(i ledger.invoices) RETURNS bigint
+  LANGUAGE sql IMMUTABLE
+  RETURN CASE WHEN i.status = 'open' THEN i.amount_cents - i.paid_cents ELSE 0 END;
+-- Take away what the old row owed, and add what the new one owes. An invoice
+-- that moves touches two accounts, which it takes in one order.
+CREATE FUNCTION ledger.keep_open_total() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE moved record;
+BEGIN
+  FOR moved IN
+    SELECT account, sum(cents)::bigint AS cents
+    FROM (VALUES (OLD.account_id, -ledger.owed(OLD)), (NEW.account_id, ledger.owed(NEW)))
+      AS t (account, cents)
+    WHERE account IS NOT NULL
+    GROUP BY account HAVING sum(cents) <> 0 ORDER BY account COLLATE "C"
+  LOOP
+    UPDATE ledger.accounts SET open_cents = open_cents + moved.cents
+    WHERE id = moved.account;
+  END LOOP;
+  RETURN NULL;
+END $$;
+-- This waits for the turns that have written an invoice, and later ones wait
+-- for this file. So the sums below miss nothing.
+CREATE TRIGGER keep_open_total AFTER INSERT OR UPDATE OR DELETE ON ledger.invoices
+  FOR EACH ROW EXECUTE FUNCTION ledger.keep_open_total();
+UPDATE ledger.accounts SET open_cents = coalesce((
+  SELECT sum(ledger.owed(i)) FROM ledger.invoices i WHERE i.account_id = accounts.id), 0);
+ALTER TABLE ledger.accounts
+  ADD CONSTRAINT accounts_within_limit CHECK (open_cents <= limit_cents);
+```
+
+The trigger, its column and the constraint are yours, in your migration. Folio
+has no way to declare such a rule and needs none.
+
+A workflow that breaks the constraint ends with the fault
+`Constraint("accounts_within_limit")`: the rule holds, and a programmer has
+something to repair. If it is a result that a caller should hear, the decision
+says which refusal it is:
+
+```gleam
+Ok(_) ->
+  workflow.Accept(amount, value)
+  |> workflow.Unless(
+    constraint: "accounts_within_limit",
+    refusal: OverLimit(open, limits.limit),
+  )
+```
+
+- **The turn first runs again, once.** Its snapshot may have been old: another
+  turn took the room after this one read the total. On the new snapshot `decide`
+  mostly sees that and refuses by itself, with the right numbers.
+- **If the constraint breaks again**, the port forgot to read something. The
+  `save` is undone, and the refusal is recorded in the same transaction. Nothing
+  is saved or sent, a delivered item is consumed, and the same ID returns the
+  refusal from then on.
+- **The refusal says only what `load` read.** A `reopen` that forgets the total
+  answers `OverLimit(0, 300)`.
+- **It is one more run, not contention.** It has what is left of the call's
+  limit and takes none of a worker's five attempts. If the limit is over before
+  it begins, the answer is `Busy`, and nothing was recorded.
+- **The receipt names the constraint**, for `replay` and `compare`, which ask no
+  table. Its [event](OPERATIONS.md#monitoring) ends with `RefusedBy(name)`.
+- Several `Unless` may stand on one decision, for several constraints.
+
+In memory, `port.constrained` gives a port the same constraint, as a function
+over the whole value that names what is broken. Then a list of commands for
+[both stores](#one-list-of-commands-both-stores) can hold the case.
+
+What to know before you write such a trigger:
+
+- **Cover every way to change the total**: an insert, an update, a delete, and a
+  row that moves to another owner.
+- **Update the totals in one order**, and write the detail before the total in
+  every `save`, as the trigger does. A payment that wrote its account first
+  could wait in a circle with a cancellation.
+- **Count what is there in the same migration**, after the trigger is made.
+  Creating it waits for the turns that wrote an invoice.
+- **A deferred constraint cannot be named.** PostgreSQL checks it at COMMIT,
+  after the receipt, so it stays a fault.
+- **Give constraints names of their own.** PostgreSQL allows one name on two
+  tables, and Folio is given only the name.
+- **A trigger that raises an error itself** must set `CONSTRAINT` and `DETAIL`.
+  Without both the driver reports no constraint.
+- **It is not a lock on the table.** `TRUNCATE` runs no row trigger, and the
+  total then stays too high. A writer can still set the total itself. Schedule a
+  query that compares it with the sum.
+
+`consumers/ledger/run.sh` runs a port that forgets the total in two databases.
+Without the trigger it breaks the limit, one turn after another and in a race.
+With it, it is refused.
 
 **Nothing makes a new workflow keep the rule.** Every workflow that can break
 it must load the same total. Use one function for that read, a `CHECK` where
@@ -401,7 +514,7 @@ the steps before it
   has to lie where the database's clock is. `deliver(within:)` delivers the next
   item, and really waits for it.
 - **State what may differ.** Memory accepts a number that a column does not
-  hold. `only_postgres(step, fails:)` says that PostgreSQL alone ends a step,
+  hold, and what breaks a constraint that no `port.constrained` gives it. `only_postgres(step, fails:)` says that PostgreSQL alone ends a step,
   and with which fault. Both sides then go on from before it, so what the failed
   turn wrote must be gone. A difference that does not occur is reported as well.
   Two values that differ cannot be allowed: bring them to one form in the

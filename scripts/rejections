@@ -177,6 +177,10 @@ reject 'a PostgreSQL definition in memory' 'import folio/context
 import folio/port
 import folio/runtime
 pub fn bad(d:context.Definition(port.Postgres)){runtime.memory(d,Nil)}' 'Type mismatch' 'context.Definition(port.Memory(Nil))' 'context.Definition(port.Postgres)'
+reject 'a constraint checked by hand on a PostgreSQL port' 'import folio/port
+pub fn bad(p:port.Port(port.Postgres,Int,Int,Int,Int)){port.constrained(p,fn(_){Ok(Nil)})}' 'Type mismatch'
+accept 'constraint of a memory port' 'import folio/port
+pub fn good(p:port.Port(port.Memory(Int),Int,Int,Int,Int)){port.constrained(p,fn(_){Ok(Nil)})}'
 reject 'a memory store over another value' 'import folio/context
 import folio/port
 import folio/runtime

@@ -436,6 +436,9 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
   only that much. A caller has the whole `Fault`; for a worker's item the text
   is in `runtime.quarantined` once it was counted. A receiver that answers
   `RetryLater` should log its own reason, because nothing keeps it.
+- **`RefusedBy(constraint)` asks for a look at the code.** The caller was refused,
+  and correctly. But the constraint saw what the port had not loaded, so the
+  refusal may give wrong numbers.
 - `Failed("obsolete")` of a delivery needs no action: the item was replaced or
   cancelled after the worker had read it.
 - An idle worker reports each poll as an `Upkeep`. Leave them out of a log.

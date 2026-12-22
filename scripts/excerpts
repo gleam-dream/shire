@@ -49,5 +49,7 @@ compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.
   consumers/reservations/src/reservations/inventory/sql/take.sql \
   consumers/reservations/src/reservations/scenario.gleam \
   consumers/reservations/src/reservations_postgres.gleam \
+  consumers/ledger/priv/migrations/*-beside_ledger_limit.sql \
+  consumers/ledger/src/ledger.gleam \
   examples/src/handoff.gleam
 exit "$status"
