@@ -153,7 +153,7 @@ pub fn cancel(
 
 /// Raise the instance's row. That fences a waiter whose snapshot predates the
 /// previous holder's commit, including on another VM. The claim names the
-/// receipt this turn will write, by a key checked at commit: a port that
+/// receipt this turn will write, and a trigger looks for it at commit: a port that
 /// commits early, before the receipt exists, fails that commit.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -168,7 +168,7 @@ pub fn claim(
 
   "-- Raise the instance's row. That fences a waiter whose snapshot predates the
 -- previous holder's commit, including on another VM. The claim names the
--- receipt this turn will write, by a key checked at commit: a port that
+-- receipt this turn will write, and a trigger looks for it at commit: a port that
 -- commits early, before the receipt exists, fails that commit.
 INSERT INTO folio_instances (owner, revision, turn) VALUES ($1, 1, $2)
 ON CONFLICT (owner) DO UPDATE

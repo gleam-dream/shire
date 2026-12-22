@@ -12,9 +12,13 @@ CREATE INDEX folio_trace_age
   ON "delivery_faults".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE "delivery_faults".folio_instances (
   owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE "C" CONSTRAINT folio_turn_recorded
-    REFERENCES "delivery_faults".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
-CREATE INDEX folio_latest ON "delivery_faults".folio_instances (turn) WHERE turn IS NOT NULL;
+  turn text COLLATE "C");
+CREATE FUNCTION "delivery_faults".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM "delivery_faults".folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON "delivery_faults".folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "delivery_faults".folio_recorded();
 CREATE TABLE "delivery_faults".folio_erased (
   digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "delivery_faults".folio_pending (
@@ -49,4 +53,5 @@ DO $folio$ BEGIN
 END $folio$;
 DROP TABLE "delivery_faults".folio_instances, "delivery_faults".folio_pending, "delivery_faults".folio_journal, "delivery_faults".folio_formats,
   "delivery_faults".folio_erased, "delivery_faults".folio_obligations, "delivery_faults".folio_deployment;
+DROP FUNCTION "delivery_faults".folio_recorded();
 --- migration:end

@@ -12,9 +12,13 @@ CREATE INDEX folio_trace_age
   ON "inventory".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE "inventory".folio_instances (
   owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE "C" CONSTRAINT folio_turn_recorded
-    REFERENCES "inventory".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
-CREATE INDEX folio_latest ON "inventory".folio_instances (turn) WHERE turn IS NOT NULL;
+  turn text COLLATE "C");
+CREATE FUNCTION "inventory".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM "inventory".folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON "inventory".folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "inventory".folio_recorded();
 CREATE TABLE "inventory".folio_erased (
   digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "inventory".folio_pending (
@@ -49,4 +53,5 @@ DO $folio$ BEGIN
 END $folio$;
 DROP TABLE "inventory".folio_instances, "inventory".folio_pending, "inventory".folio_journal, "inventory".folio_formats,
   "inventory".folio_erased, "inventory".folio_obligations, "inventory".folio_deployment;
+DROP FUNCTION "inventory".folio_recorded();
 --- migration:end

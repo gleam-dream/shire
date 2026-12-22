@@ -204,7 +204,7 @@ fn standing() -> Result(Option(Failure), Nil)
 @external(erlang, "erlang", "is_integer")
 fn counts(count: Int) -> Bool
 
-/// Folio's own key from the claim to the receipt, checked at COMMIT. A port
+/// Folio's own check that a claim has its receipt, made at COMMIT. A port
 /// meets it only by ending the transaction or by checking constraints early.
 const turn_recorded = "folio_turn_recorded"
 

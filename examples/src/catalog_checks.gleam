@@ -132,7 +132,6 @@ const refused = [
   #("missing_ready", ["DROP INDEX $s.folio_ready"]),
   #("missing_trace_age", ["DROP INDEX $s.folio_trace_age"]),
   #("missing_erased", ["DROP TABLE $s.folio_erased"]),
-  #("missing_latest", ["DROP INDEX $s.folio_latest"]),
   #("ready_opclass", [
     "DROP INDEX $s.folio_ready",
     "CREATE INDEX folio_ready ON $s.folio_pending (due,id text_pattern_ops)",
@@ -142,19 +141,23 @@ const refused = [
   #("row_security", [
     "ALTER TABLE $s.folio_pending ENABLE ROW LEVEL SECURITY",
   ]),
-  // The claim's foreign key
-  #("renamed_fk", [
-    "ALTER TABLE $s.folio_instances RENAME CONSTRAINT folio_turn_recorded TO other_name",
+  // The check of the claim's receipt at COMMIT
+  #("missing_check", [
+    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
   ]),
-  #("missing_fk", [
-    "ALTER TABLE $s.folio_instances DROP CONSTRAINT folio_turn_recorded",
+  #("disabled_check", [
+    "ALTER TABLE $s.folio_instances DISABLE TRIGGER folio_turn_recorded",
   ]),
-  #("fk_immediate", [
-    "ALTER TABLE $s.folio_instances ALTER CONSTRAINT folio_turn_recorded NOT DEFERRABLE",
+  #("immediate_check", [
+    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
+    "CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON $s.folio_instances DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION $s.folio_recorded()",
   ]),
-  #("fk_cascade", [
-    "ALTER TABLE $s.folio_instances DROP CONSTRAINT folio_turn_recorded",
-    "ALTER TABLE $s.folio_instances ADD CONSTRAINT folio_turn_recorded FOREIGN KEY (turn) REFERENCES $s.folio_journal (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
+  #("check_on_insert", [
+    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
+    "CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT ON $s.folio_instances DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION $s.folio_recorded()",
+  ]),
+  #("idle_check", [
+    "CREATE OR REPLACE FUNCTION $s.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
   ]),
   #("fk_extra", [
     "ALTER TABLE $s.folio_pending ADD FOREIGN KEY (id) REFERENCES $s.folio_journal (id) DEFERRABLE INITIALLY DEFERRED",

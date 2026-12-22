@@ -645,14 +645,21 @@ const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
-  #("folio_instances", "i|turn/C|btree|partial"),
   #("folio_obligations", "i|owner/C|btree|partial"),
 ]
 
 const system_constraints = [
-  #("folio_instances", "f|turn|folio_journal"),
+  #("folio_instances", "t||folio_recorded"),
   #("folio_pending", "u|slot|"),
 ]
+
+/// The body of the function behind `folio_turn_recorded`, as the migration
+/// writes it.
+const recorded_check =
+  " BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END "
 
 fn sorted(items: List(#(String, String))) -> List(String) {
   list.map(items, fn(i) { i.0 <> "|" <> i.1 })
@@ -702,17 +709,20 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
       coalesce((SELECT string_agg(a.attname,',' ORDER BY x.ord)
         FROM unnest(k.conkey) WITH ORDINALITY x(n,ord)
         JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.n),'')||'|'||
-      CASE WHEN k.contype<>'f' THEN ''
-        WHEN k.conname='folio_turn_recorded' AND k.condeferrable AND k.condeferred AND k.confdeltype='a' AND k.confupdtype='a'
-          AND k.confmatchtype='s' AND k.confkey=(SELECT conkey FROM pg_catalog.pg_constraint
-            WHERE conrelid=t.oid AND contype='p') THEN t.relname::text
-        ELSE '?' END||
-      CASE WHEN k.convalidated AND (k.contype='f' OR NOT k.condeferrable) THEN '' ELSE '|unsafe' END
+      CASE WHEN k.contype='f' THEN '?' WHEN k.contype<>'t' THEN ''
+        ELSE coalesce((SELECT f.proname::text FROM pg_catalog.pg_trigger g
+          JOIN pg_catalog.pg_proc f ON f.oid=g.tgfoid
+          WHERE g.tgconstraint=k.oid AND g.tgenabled='O' AND g.tgtype=21 AND g.tgqual IS NULL
+            AND g.tgattr=''::int2vector AND k.condeferred AND f.prosrc=$2::text),'?') END||
+      CASE WHEN k.convalidated AND (k.contype='t' OR NOT k.condeferrable) THEN '' ELSE '|unsafe' END
     FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON k.conrelid=c.oid
     JOIN pg_catalog.pg_namespace ns ON ns.oid=c.relnamespace
-    LEFT JOIN pg_catalog.pg_class t ON t.oid=k.confrelid AND t.relnamespace=ns.oid
-    WHERE ns.nspname=$1::text AND k.contype IN ('f','p','u','x')",
-    args,
+    WHERE ns.nspname=$1::text AND (k.contype IN ('f','p','u','x')
+      OR k.contype='t' AND k.conname='folio_turn_recorded')",
+    [
+      pog.text(schema.name),
+      pog.text(string.replace(recorded_check, "{schema}", quoted(schema.name))),
+    ],
     pair(),
   ))
   use indexes <- result.try(query(
@@ -915,8 +925,8 @@ pub fn survey(
 }
 
 /// A transaction of an erasure, behind the release fence. PostgreSQL does not
-/// track its reads: a serializable one looks through whole tables, and every
-/// turn beside it would have to run again. It meets a turn only over a row that
+/// track its reads: a serializable one looks through all obligations, and the
+/// turns beside it would have to run again. It meets a turn only over a row that
 /// both of them write, and then one of the two runs again.
 pub fn aside(call: Call, run: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
   use tx <- attempts(call)

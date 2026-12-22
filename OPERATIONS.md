@@ -698,9 +698,10 @@ whether it concerns the person, or `Error(Nil)` if it cannot tell.
    is a new one, and its receipt, also of a refusal, names them again.
 
 Of a receipt are left the SHA-256 digest of its ID and the time it was written,
-in `folio_erased`. The command, outcome, trace and instance key are gone. So are the instance's row
-if its latest turn is erased, and what the turn owed, with the answer. Whoever
-sends the message again hears `Erased`, whatever the command, and nothing runs.
+in `folio_erased`. The command, outcome, trace and instance key are gone. So are
+the instance's row if its latest turn is erased, and what the turn owed, with
+the answer. Whoever sends the message again hears `Erased`, whatever the
+command, and nothing runs.
 
 - **A guess confirms the digest.** Whoever has the table and can guess a message
   ID can tell that it was used. One machine computed a million such digests in
@@ -717,15 +718,14 @@ sends the message again hears `Erased`, whatever the command, and nothing runs.
 - `about` sees commands. It does not find a person whom only a message ID, an
   answer, or the trace of somebody else's turn names. Keep people out of IDs,
   and prune traces by age.
-- The indexes that serve this cost each turn about 90 bytes of WAL (803 instead
-  of 713 for a small turn), and the claim of an instance is no longer a HOT
-  update.
+- Every turn looks for its digest, whether anything was ever erased or not. On
+  one machine that took about 0.014 ms of a small turn's 0.37 ms.
 
 `runtime.forget(store, older_than_ms, limit)` deletes erased receipts of at least
 that age, and only those. **A message whose ID is forgotten runs again if it is
 sent again.** Choose an age beyond every retry, restored backup and delayed
-message. Until then an erased receipt takes about 270 bytes with its index
-entries.
+message. Until then an erased receipt takes about 235 bytes with its index
+entry. A million went in 2 seconds, 1,000 at a time.
 
 ### What waits, and what was not read
 

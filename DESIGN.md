@@ -93,9 +93,9 @@ without steps 1 and 2.
    which is the turn's `now`, looks for the ID's receipt, and reads the
    deployment's identity. A receipt ends the turn here.
 4. Claim the instance: insert or raise its row, and name this turn's receipt in
-   it by a foreign key that is checked at COMMIT. For a delivery, delete the
-   item. If it is gone, replaced or paused the delivery is `Obsolete`; before
-   its due time it is `TooEarly`.
+   it. A trigger checks at COMMIT that the receipt is there. For a delivery,
+   delete the item. If it is gone, replaced or paused the delivery is
+   `Obsolete`; before its due time it is `TooEarly`.
 5. Run the port's `load`, then `decide`. If it accepts or owes, run `evolve`,
    `react` and the port's `save`. If the save breaks a constraint that the
    decision names, the attempt ends here and the turn starts again from step 2.
@@ -103,7 +103,7 @@ without steps 1 and 2.
    breaks again, the turn goes back to it and has refused.
 6. Insert the receipt, only if the transaction is still marked as the turn's
    own. A query function that ended the transaction is found here, or by the
-   foreign key.
+   trigger.
 7. If the turn owes its answer, open an obligation. If it settles, close those
    of its instance in one statement; if none was open, nothing commits. Queue
    work, replace and cancel deadlines, and commit.
@@ -239,6 +239,13 @@ to the versions whose pool and connection it knows, and
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
+The check that a claim has its receipt is a trigger and not a foreign key. A key
+would also be checked for each receipt that an erasure deletes, which needs an
+index on `folio_instances (turn)`, and every turn would pay for it. On one
+machine a small turn took the same time either way, and with the key and its
+index wrote 795 bytes of WAL instead of 645. After 100,000 turns of one instance
+the table and its indexes held 4 to 5 MB instead of 25 kB.
+
 Two views hold no data. Their names say which engine and which release the
 schema is at: `folio_engine_4` and `folio_revision_<n>`.
 [`folio/migration`](src/folio/migration.gleam) writes the files that make them.
@@ -246,7 +253,7 @@ A schema adopted from an older Folio also keeps `folio_versions`, which makes
 that older Folio refuse.
 
 `runtime.open` compares the catalog of Folio's own tables with what this version
-expects: columns, types, defaults, collation, keys, foreign keys, indexes,
+expects: columns, types, defaults, collation, keys, indexes, the trigger,
 durability and row-level security. An extra index that is not unique is
 accepted. It then compares each workflow's formats with `folio_formats`, and
 records them if the revision is new. It does not look at the application's
@@ -442,7 +449,8 @@ PostgreSQL tracks that look by page, or by table while the table is small, so
 turns that have nothing to do with each other read the same place. In
 `folio_erased` no turn writes there. Among the receipts one would, and the others
 would run again. The erasure itself runs at `REPEATABLE READ`, where PostgreSQL
-does not track its reads: a serializable one stopped every turn beside it.
+does not track its reads: a serializable one reads all of `folio_obligations`,
+and stopped both turns beside it.
 `test/erase_check.gleam` holds two turns still and reads `pg_locks`, with controls
 for both.
 

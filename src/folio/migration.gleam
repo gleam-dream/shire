@@ -51,9 +51,13 @@ CREATE INDEX folio_trace_age
   ON {schema}.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE {schema}.folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded
-    REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
-CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
+  turn text COLLATE \"C\");
+CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON {schema}.folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.folio_recorded();
 CREATE TABLE {schema}.folio_erased (
   digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE {schema}.folio_pending (
@@ -89,6 +93,7 @@ DO $folio$ BEGIN
 END $folio$;
 DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
   {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
+DROP FUNCTION {schema}.folio_recorded();
 "
 
 // The lock keeps out the older engines that read their fence from this table.
@@ -105,10 +110,13 @@ ALTER TABLE {schema}.folio_pending
   ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
-ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\"
-  CONSTRAINT folio_turn_recorded
-    REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED;
-CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
+ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\";
+CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON {schema}.folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.folio_recorded();
 CREATE TABLE {schema}.folio_erased (
   digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 INSERT INTO {schema}.folio_versions (resource, shape) VALUES
@@ -139,6 +147,8 @@ CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 const adopt_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
 DROP TABLE {schema}.folio_formats, {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
+DROP TRIGGER folio_turn_recorded ON {schema}.folio_instances;
+DROP FUNCTION {schema}.folio_recorded();
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "

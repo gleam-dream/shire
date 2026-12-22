@@ -23,9 +23,13 @@ CREATE INDEX folio_trace_age
   ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE \"loans\".folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded
-    REFERENCES \"loans\".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
-CREATE INDEX folio_latest ON \"loans\".folio_instances (turn) WHERE turn IS NOT NULL;
+  turn text COLLATE \"C\");
+CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION \"loans\".folio_recorded();
 CREATE TABLE \"loans\".folio_erased (
   digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE \"loans\".folio_pending (
@@ -60,6 +64,7 @@ DO $folio$ BEGIN
 END $folio$;
 DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
   \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment;
+DROP FUNCTION \"loans\".folio_recorded();
 --- migration:end
 "
 
@@ -78,10 +83,13 @@ ALTER TABLE \"loans\".folio_pending
   ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
-ALTER TABLE \"loans\".folio_instances ADD COLUMN turn text COLLATE \"C\"
-  CONSTRAINT folio_turn_recorded
-    REFERENCES \"loans\".folio_journal (id) DEFERRABLE INITIALLY DEFERRED;
-CREATE INDEX folio_latest ON \"loans\".folio_instances (turn) WHERE turn IS NOT NULL;
+ALTER TABLE \"loans\".folio_instances ADD COLUMN turn text COLLATE \"C\";
+CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal WHERE id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION \"loans\".folio_recorded();
 CREATE TABLE \"loans\".folio_erased (
   digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 INSERT INTO \"loans\".folio_versions (resource, shape) VALUES
@@ -113,6 +121,8 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
 DROP TABLE \"loans\".folio_formats, \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment;
+DROP TRIGGER folio_turn_recorded ON \"loans\".folio_instances;
+DROP FUNCTION \"loans\".folio_recorded();
 ALTER TABLE \"loans\".folio_instances DROP COLUMN turn;
 DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 --- migration:end
