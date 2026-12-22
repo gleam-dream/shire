@@ -2,6 +2,7 @@
 //// order of deliveries, losses and clocks that the seeds find.
 
 import folio/error
+import folio/internal/protocol as p
 import folio/port.{type Memory}
 import folio/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
 import folio/schedule.{Advance, Cut, Deliver, Settle, Submit}
@@ -40,6 +41,14 @@ fn simulated(rule: Rule) {
 }
 
 fn simulated_over(port: owing.CasePort(Memory(Rows)), rule: Rule) {
+  simulated_with(port, rule, fn(_) { [] })
+}
+
+fn simulated_with(
+  port: owing.CasePort(Memory(Rows)),
+  rule: Rule,
+  more: fn(owing.Office(Memory(Rows))) -> List(simulation.Call),
+) {
   let #(office, cases) = office_over(port, rule)
   let desk = owing.desk(owing.told_memory())
   let told = runtime.memory(desk.definition, dict.new())
@@ -60,6 +69,7 @@ fn simulated_over(port: owing.CasePort(Memory(Rows)), rule: Rule) {
         simulation.call("cancel", office.cases, Cancel("a")),
         simulation.call("cancel b", office.cases, Cancel("b")),
         simulation.call("approve b", office.cases, Approve("b")),
+        ..more(office)
       ],
       always: agree,
       idle: fn(_) { Ok(Nil) },
@@ -126,6 +136,46 @@ pub fn every_boundary_test() {
       Deliver("ask.0"),
       Submit("cancel"),
       Advance("office", 100),
+      Settle,
+    ])
+  assert dict.to_list(run.world.told) == [#("a", ["approved"])]
+}
+
+/// A request that is sent again after its settlement brings the answer itself.
+/// The queued reply has the same ID, whichever comes first.
+pub fn repeated_request_test() {
+  let sim = simulated(owing.rule)
+  let settled = [Submit("ask"), Cut("ask.0", 1), Submit("approve")]
+  let request = Deliver("ask.0")
+  let reply = Deliver("approve.1")
+  list.each([[request, reply], [reply, request]], fn(order) {
+    let assert Ok(run) =
+      simulation.run(sim, list.flatten([settled, order, [Settle]]))
+    assert dict.to_list(run.world.told) == [#("a", ["approved"])]
+    let assert Ok(frame) = list.find(run.trace, fn(f) { f.action == request })
+    assert list.map(frame.commits, fn(c) { #(c.context, c.again, c.outcome) })
+      == [
+        #("office", True, "accepted \"approved\""),
+        #("desk", order == [reply, request], "accepted Nil"),
+        #("desk", False, "accepted Nil"),
+      ]
+  })
+}
+
+/// The office owes an answer and does not know to whom: here the first request
+/// came from a caller. The same one over the link says who asks.
+pub fn unknown_asker_test() {
+  let id = "folio:desk:" <> p.child_id("", "input:ask", 0)
+  let sim =
+    simulated_with(owing.case_memory(), owing.rule, fn(office) {
+      [simulation.call(id, office.cases, Open("a", 100))]
+    })
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("ask"),
+      Submit(id),
+      Deliver("ask.0"),
+      Submit("approve"),
       Settle,
     ])
   assert dict.to_list(run.world.told) == [#("a", ["approved"])]

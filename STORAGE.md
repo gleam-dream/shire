@@ -320,7 +320,8 @@ instance owes; the others are those of `Accept`, for the command that ends it.
   `runtime.settlement(store, id, address)` says what became of it.
 - **Whoever asked over a `link.request` is sent the reply.** The settling turn
   queues it, and the worker of the context that asked fetches it over the same
-  link: the context that owed needs no way back.
+  link: the context that owed needs no way back. A request that is sent again
+  after the settlement brings the answer at once.
 - **A constraint can refuse a settlement.** With `Unless` around `Settle`, a
   broken constraint settles nothing, and the instance owes as before.
 

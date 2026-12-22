@@ -178,7 +178,7 @@ pub fn transact(
   case attempt {
     p.Replay(e) -> {
       meter.repeated(call.spent)
-      Ok(e)
+      ask_again(tx, e, dispatch.asker)
     }
     p.Commit(receipt, actions, _) -> {
       use _ <- result.try(record(tx, receipt))
@@ -199,6 +199,39 @@ fn owe(tx: Tx, receipt: p.Saved, asker: Option(String)) -> Result(Nil, Fault) {
       sql.count(tx, queries.owe(_, receipt.id, receipt.owner, slot(asker)))
       |> result.replace(Nil)
     _ -> Ok(Nil)
+  }
+}
+
+/// What a request over a link hears when it comes again: the settlement, if the
+/// answer was owed and there is one. If not, whoever asks now hears of a later
+/// one, unless somebody does already.
+fn ask_again(
+  tx: Tx,
+  receipt: p.Saved,
+  asker: Option(String),
+) -> Result(p.Saved, Fault) {
+  case asker, p.reply(receipt) {
+    Some(asker), Ok(p.Later) -> {
+      use rows <- result.try(
+        sql.rows(tx, queries.ask_again(_, receipt.id, asker)),
+      )
+      case rows {
+        [] -> Error(error.Corrupt("obligation"))
+        [row, ..] ->
+          settlement(row.result, row.detail) |> result.map(p.heard(receipt, _))
+      }
+    }
+    _, _ -> Ok(receipt)
+  }
+}
+
+fn settlement(
+  result: Option(String),
+  detail: Option(String),
+) -> Result(Option(p.Reply), Fault) {
+  case result, detail {
+    Some(result), Some(detail) -> result.map(p.read_reply(result, detail), Some)
+    _, _ -> Ok(None)
   }
 }
 
@@ -247,11 +280,7 @@ pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {
   case rows {
     [] -> Ok(None)
     [row, ..] -> {
-      use settled <- result.map(case row.result, row.detail {
-        Some(result), Some(detail) ->
-          result.map(p.read_reply(result, detail), Some)
-        _, _ -> Ok(None)
-      })
+      use settled <- result.map(settlement(row.result, row.detail))
       Some(p.Obligation(id, row.owner, settled))
     }
   }

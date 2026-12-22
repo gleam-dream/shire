@@ -376,6 +376,12 @@ context's queue for that name, submits the reply as in 2, under the ID that it
 would have had at once, and consumes the item there. If the asker has lost its
 request, the reply is paused in the other context's quarantine.
 
+A request may come again when its reply was taken long ago, from a sender that
+was restored to a time before. So the first turn, when it finds a receipt that
+owed, also looks at the obligation. If that is settled, the settlement goes back
+as in 2. If it is open and has no asker, whoever asks now becomes its asker. The
+queued reply has the same ID, so one of the two is a repeat.
+
 Step 3 then consumes the item. A delivery that stops anywhere starts again from
 the first turn, and each turn that had committed returns its receipt. So each
 command and each reply is decided once, and between two commits one context

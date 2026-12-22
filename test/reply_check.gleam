@@ -31,6 +31,7 @@ pub fn main() -> Nil {
   unknown(opened(north, hub, owing.shared), north)
   observed(opened(north, hub, owing.shared), north)
   compared(hub)
+  restored(admin, hub)
   copied(admin, opened(north, hub, owing.shared))
 }
 
@@ -95,8 +96,8 @@ fn askers(north: Pool, south: Pool, hub: Pool) -> Nil {
 }
 
 /// The desk has lost its request, as after the restore of an older backup. The
-/// reply is set aside with a reason, others go on, and once the desk has asked
-/// again it can be resumed.
+/// reply is set aside with a reason and others go on. Once the desk has asked
+/// again it has the answer, and the reply can be resumed.
 fn unknown(w: World, desk: Pool) -> Nil {
   let due = now(w) + 600_000
   let ask = fn(id) {
@@ -140,13 +141,15 @@ fn unknown(w: World, desk: Pool) -> Nil {
   let assert [] = told(desk, "lost")
   let assert Accepted(Nil) =
     insist(w.asking, "lost", w.desk.ask, #("lost", due))
-  let assert Ok(Nil) = runtime.resume(w.cases, item.id)
-  until("the resumed reply", 500, fn() {
+  until("the answer to the repeated request", 500, fn() {
     told(desk, "lost") == [#("lost", "approved")]
   })
+  // The reply that was set aside is a repeat of it now.
+  let assert Ok(Nil) = runtime.resume(w.cases, item.id)
   until("the queues", 500, fn() { quiet(w, desk) })
+  let assert [_] = told(desk, "lost")
   io.println(
-    "postgres: a reply to a request that the asker had lost was quarantined at the third try and held no other back; after the request was sent again it was resumed",
+    "postgres: a reply to a request that the asker had lost was quarantined at the third try and held no other back; the request, sent again, brought the answer itself, and the resumed reply was a repeat",
   )
 }
 
@@ -280,6 +283,65 @@ pub fn until_idle(w: World, desk: Pool) -> Nil {
   until("the queues", 500, fn() { quiet(w, desk) })
 }
 
+/// The desk is restored from a backup of before its requests were delivered,
+/// takes its original's place and sends them again. One was settled and its
+/// reply taken, one is settled and its reply still waits, and one is open at an
+/// office that does not know who asked, as after an adoption.
+fn restored(admin: Pool, hub: Pool) -> Nil {
+  let asked = ["taken", "waiting", "unheard"]
+  let approve = fn(w: World, id) {
+    let assert Accepted("approved") =
+      insist(w.cases, id <> " approve", w.office.cases, Approve(id))
+    Nil
+  }
+  let w = opened(few("north"), hub, owing.shared)
+  list.each(asked, fn(id) {
+    insist(w.asking, id, w.desk.ask, #(id, now(w) + 600_000))
+  })
+  let backup = cloned(admin, "north", "north_backup")
+  let north = few("north")
+  let w = opened(north, w.pool, owing.shared)
+  let assert Ok([_, _, _] as tickets) = runtime.ready(w.asking, 10)
+  list.each(tickets, fn(ticket) {
+    let assert Ok(_) = runtime.deliver(w.asking, ticket)
+  })
+  approve(w, "taken")
+  let replies =
+    "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'"
+  working(w, fn() {
+    until("the reply", 500, fn() {
+      told(north, "taken") != [] && installed.number(w.pool, replies) == 0
+    })
+  })
+  let assert [#(_, "approved")] = told(north, "taken")
+  approve(w, "waiting")
+  installed.execute(
+    w.pool,
+    "UPDATE office.folio_obligations SET asker = NULL WHERE owner = 'cases:unheard'",
+  )
+  // The original is gone.
+  let w = opened(backup, w.pool, owing.shared)
+  working(w, fn() {
+    let hears = fn(id) {
+      until("the answer to a request sent again: " <> id, 250, fn() {
+        told(backup, id) != []
+      })
+    }
+    hears("waiting")
+    hears("taken")
+    until("the request", 250, fn() { quiet_desk(backup) })
+    approve(w, "unheard")
+    hears("unheard")
+    until("the queues", 500, fn() { quiet(w, backup) })
+  })
+  list.each(asked, fn(id) {
+    let assert True = told(backup, id) == [#(id, "approved")]
+  })
+  io.println(
+    "postgres: a desk restored to before its requests were delivered sent them again and heard once of each: of one whose reply its original had taken, one whose reply still waited, and an open one whose asker the office did not know",
+  )
+}
+
 /// A copy of the receiver does not give the replies that its original gives.
 fn copied(admin: Pool, w: World) -> Nil {
   let due = now(w) + 600_000
@@ -331,7 +393,12 @@ fn cloned(admin: Pool, from: String, to: String) -> Pool {
   refused(admin, from)
   installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
   allowed(admin, from)
-  again(to)
+  few(to)
+}
+
+/// The server takes 100 connections in all.
+fn few(name: String) -> Pool {
+  installed.connect(name, pog.pool_size(_, 3))
 }
 
 pub fn refused(admin: Pool, database: String) -> Nil {

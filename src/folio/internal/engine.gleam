@@ -1659,7 +1659,8 @@ pub fn first_leg(link: Link, id: String, body: String) -> Result(Leg, Fault) {
   }
 }
 
-/// `saved` is what the leg just done recorded.
+/// `saved` is what the leg just done recorded. For a request whose answer was
+/// owed and is settled, `accept` gives the settlement.
 pub fn next_leg(
   link: Link,
   id: String,

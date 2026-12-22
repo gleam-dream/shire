@@ -8,6 +8,48 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import pog
 
+/// A row you get from running the `ask_again` query
+/// defined in `./src/folio/internal/queries/sql/ask_again.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type AskAgainRow {
+  AskAgainRow(result: Option(String), detail: Option(String))
+}
+
+/// What became of an obligation, for a request that comes again. If it is open
+/// and nobody is to hear of it, `$2` is from now on.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn ask_again(
+  db: pog.Connection,
+  id: String,
+  asker: String,
+) -> Result(pog.Returned(AskAgainRow), pog.QueryError) {
+  let decoder = {
+    use result <- decode.field(0, decode.optional(decode.string))
+    use detail <- decode.field(1, decode.optional(decode.string))
+    decode.success(AskAgainRow(result:, detail:))
+  }
+
+  "-- What became of an obligation, for a request that comes again. If it is open
+-- and nobody is to hear of it, `$2` is from now on.
+WITH heard AS (
+  UPDATE folio_obligations SET asker = $2
+  WHERE id = $1 AND turn IS NULL AND asker IS NULL
+)
+SELECT result, detail FROM folio_obligations WHERE id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(asker))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `asked` query
 /// defined in `./src/folio/internal/queries/sql/asked.sql`.
 ///

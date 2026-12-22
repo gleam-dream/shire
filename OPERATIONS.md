@@ -205,7 +205,8 @@ again.
 
 Every turn that an older version owed is open here, also if the application
 has answered it in a way of its own since. It stays open until a turn of its
-instance settles it.
+instance settles it. Nobody is told, unless the request comes again over a
+[link](#replies-that-were-owed).
 
 The down of the `adopt` file keeps every receipt and leaves the tables of
 `125af44`, which can then serve again. It drops the settlements, so a second
@@ -563,7 +564,9 @@ its own.
   `folio_reply`, and they are events of the store given as `to:`.
 - **`rejected Internal("nothing here asked for this reply")`**: the asker's
   database does not have the request, as after the restore of an older backup.
-  Let it send the request again under the same ID, and `resume` the reply.
+  Let it send the request again under the same ID. That brings the answer, and
+  `resume` then clears the paused reply, which is a repeat. In events a request
+  that is repeated after its settlement ends as the settlement, not as `Owed`.
 - **The poll costs the other context little.** With a poll of 100 ms one took
   1.3 ms, 3 ms beside 20,000 due items of its own and 11 ms beside 200,000
   (`test/return_cost.gleam`, each the median of 5 seconds of one run).
@@ -639,9 +642,10 @@ After a restore:
 The gate restores a schema with pending work and continues it
 (`examples/src/recovery.gleam`).
 
-A database that takes its original's place needs nothing else for Folio, also
-after a failover or an upgrade in place. What it sends again has the IDs that
-the receivers know.
+A database that takes its original's place needs no command from Folio, also
+after a failover or an upgrade in place. What it **sends** again has the IDs that
+the receivers know, and a request that they had answered brings the answer
+again, also one that was owed and settled meanwhile.
 
 ### A copy beside the original
 
@@ -668,7 +672,9 @@ it, or `resume` it if the copy has receivers of its own.
 
 **Replies that are owed stay with the original.** `detach` also pauses the
 replies that wait in the copy, and forgets who asked for what is still open:
-the copy may settle that, and tells nobody. What the original had asked of
+the copy may settle that, and tells nobody, unless a context that is linked to
+the copy sends it the request again. The original's askers are linked to the
+original, so the copy gets no request of theirs. What the original had asked of
 another context is answered to the original. The copy never hears of it, so an
 instance that waits for such a reply waits until its own deadline.
 

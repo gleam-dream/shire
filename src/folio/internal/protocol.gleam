@@ -3,7 +3,7 @@
 import folio/error.{type Fault}
 import folio/internal/coding
 import gleam/list
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -174,6 +174,19 @@ pub fn written(reply: Reply) -> #(String, String) {
     Yes(body) -> #("ok", body)
     Later -> #("owe", "")
     No(body) -> #("no", body)
+  }
+}
+
+/// The receipt as a request over a link hears it when it comes again. If the
+/// obligation is settled, it holds the settlement: whoever asks again may have
+/// lost the reply that was queued. The journal keeps `Later`.
+pub fn heard(receipt: Saved, settled: Option(Reply)) -> Saved {
+  case settled {
+    None -> receipt
+    Some(reply) -> {
+      let #(result, detail) = written(reply)
+      Saved(..receipt, result:, detail:)
+    }
   }
 }
 

@@ -74,7 +74,10 @@ pub fn transact(
     )
   use attempt <- result.try(run(session))
   case attempt {
-    p.Replay(receipt) -> Ok(#(state, data, receipt))
+    p.Replay(receipt) -> {
+      let #(owed, receipt) = ask_again(state.owed, receipt, request.asker)
+      Ok(#(State(..state, owed:), data, receipt))
+    }
     p.Commit(receipt, actions, data) -> {
       let remaining = case request.source {
         None -> state.pending
@@ -98,6 +101,24 @@ pub fn transact(
         )
       #(state, data, receipt)
     }
+  }
+}
+
+/// As `ask_again` in `postgres`.
+fn ask_again(
+  owed: Dict(String, #(p.Obligation, Option(String))),
+  receipt: p.Saved,
+  asker: Option(String),
+) {
+  case asker, dict.get(owed, receipt.id) {
+    Some(_), Ok(#(obligation, heard_by)) -> #(
+      case obligation.settled, heard_by {
+        None, None -> dict.insert(owed, receipt.id, #(obligation, asker))
+        _, _ -> owed
+      },
+      p.heard(receipt, obligation.settled),
+    )
+    _, _ -> #(owed, receipt)
   }
 }
 
