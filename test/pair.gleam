@@ -54,7 +54,12 @@ fn publishing(address, outlet) {
 }
 
 pub fn asker() -> Asker(mode) {
-  let ctx = context.new("asker") |> context.revision(1)
+  asker_in("asker")
+}
+
+/// The same in a context of this name.
+pub fn asker_in(name: String) -> Asker(mode) {
+  let ctx = context.new(name) |> context.revision(1)
   let #(ctx, questions) = workflow.outlet(ctx, "questions", codec.text)
   let #(ctx, news) = workflow.outlet(ctx, "news", codec.text)
   let #(ctx, ask) = by_text(ctx, "ask")
@@ -92,7 +97,11 @@ pub fn asker() -> Asker(mode) {
 }
 
 pub fn helper() -> Helper(mode) {
-  let ctx = context.new("helper") |> context.revision(1)
+  helper_in("helper")
+}
+
+pub fn helper_in(name: String) -> Helper(mode) {
+  let ctx = context.new(name) |> context.revision(1)
   let #(ctx, answer) =
     workflow.apart(
       ctx,

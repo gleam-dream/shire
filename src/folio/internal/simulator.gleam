@@ -95,11 +95,16 @@ pub opaque type Simulation(w) {
   Simulation(
     start: State(w),
     links: List(Link),
-    calls: List(#(String, engine.Message)),
+    calls: List(Made),
     always: Rule(w),
     idle: Rule(w),
     settled: Rule(w),
   )
+}
+
+/// A call, with the context that takes it.
+type Made {
+  Made(id: String, context: String, message: engine.Message)
 }
 
 type Item {
@@ -110,9 +115,10 @@ type State(w) {
   State(
     contexts: List(Context(w)),
     world: w,
-    // By work ID.
+    // By work ID. No two items have the same.
     names: Dict(String, String),
-    // Turns committed so far, as context and name.
+    // Turns committed so far, as context and receipt. A name is only for
+    // people: a call may have the name of a delivery.
     done: List(#(String, String)),
   )
 }
@@ -148,13 +154,13 @@ pub fn new(
       }
     }),
   )
+  use <- unique(list.map(links, engine.outlet_of), "link")
   use calls <- result.map(
     list.try_map(calls, fn(call) {
       use message <- result.try(call.message)
-      case list.any(contexts, fn(c) { c.declares(message) }) {
-        True -> Ok(#(call.id, message))
-        False -> Error(error.Mismatch(call.id))
-      }
+      list.find(contexts, fn(c) { c.declares(message) })
+      |> result.map(fn(c) { Made(call.id, c.name, message) })
+      |> result.replace_error(error.Mismatch(call.id))
     }),
   )
   let world = list.fold(contexts, world, fn(w, c) { c.see(w) })
@@ -177,10 +183,10 @@ pub fn new(
 }
 
 fn unique(
-  names: List(String),
+  names: List(a),
   what: String,
-  next: fn() -> Result(a, Fault),
-) -> Result(a, Fault) {
+  next: fn() -> Result(b, Fault),
+) -> Result(b, Fault) {
   case list.unique(names) == names {
     True -> next()
     False -> Error(error.Invalid(what))
@@ -239,14 +245,18 @@ fn commit(
   case done {
     Error(fault) -> Error(Stop(Faulted(fault), commits))
     Ok(Turn(context, saved, words)) -> {
-      let key = #(context.name, turn)
+      let key = #(context.name, saved.id)
       let again = list.contains(state.done, key)
       let names =
         list.fold(context.pending, state.names, fn(names, ticket) {
           let id = engine.work_id(ticket)
           use <- bool.guard(dict.has_key(names, id), names)
           let index = child(saved.id, id, 0)
-          dict.insert(names, id, turn <> "." <> int.to_string(index))
+          dict.insert(
+            names,
+            id,
+            free(names, turn <> "." <> int.to_string(index)),
+          )
         })
       let world = context.see(state.world)
       let state =
@@ -272,6 +282,14 @@ fn commit(
         Ok(Nil) -> next(state, saved, commits)
       }
     }
+  }
+}
+
+/// This name, or the first after it that no item has.
+fn free(names: Dict(String, String), name: String) -> String {
+  case list.contains(dict.values(names), name) {
+    True -> free(names, name <> "'")
+    False -> name
   }
 }
 
@@ -317,8 +335,14 @@ fn reply_to(
   |> option.from_result
 }
 
-fn link_of(sim: Simulation(w), item: Item) -> Option(Link) {
-  list.find(sim.links, engine.serves(_, engine.destination(item.ticket)))
+/// The link of the item's own context: another may have an outlet of that name.
+fn link_of(sim: Simulation(w), state: State(w), item: Item) -> Option(Link) {
+  list.find(sim.links, fn(link) {
+    engine.serves(link, engine.destination(item.ticket))
+    && list.any(state.contexts, fn(c) {
+      c.name == item.context && c.departs(link)
+    })
+  })
   |> option.from_result
 }
 
@@ -329,7 +353,7 @@ fn deliver(
   budget: Int,
 ) -> Step(w) {
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
-  case link_of(sim, item), reply_to(sim, state, item) {
+  case link_of(sim, state, item), reply_to(sim, state, item) {
     _, Some(#(link, asking)) -> {
       let body = engine.work(item.ticket).message.body
       let found = {
@@ -345,7 +369,9 @@ fn deliver(
       case found {
         Error(fault) -> Error(Stop(Faulted(fault), []))
         Ok(#(answered, #(id, message))) -> {
-          let assert Ok(name) = dict.get(state.names, answered)
+          // A store that was given with a past may have delivered the request
+          // before. The reply then has only its own name.
+          let name = dict.get(state.names, answered) |> result.unwrap(item.name)
           use state, _, commits <- commit(
             sim,
             state,
@@ -427,11 +453,11 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
   let ready = fn(name) { list.find(due(state), fn(item) { item.name == name }) }
   case action {
     Submit(id) ->
-      case list.key_find(sim.calls, id) {
+      case list.find(sim.calls, fn(call) { call.id == id }) {
         Error(Nil) -> nothing
-        Ok(message) -> {
-          let assert Ok(c) = find(state, fn(c) { c.declares(message) })
-          commit(sim, state, id, [], c.accept(id, message, None), finish)
+        Ok(call) -> {
+          let assert Ok(c) = find(state, fn(c) { c.name == call.context })
+          commit(sim, state, id, [], c.accept(id, call.message, None), finish)
         }
       }
     Deliver(name) ->
@@ -442,7 +468,7 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
     Cut(name, after) ->
       case ready(name) {
         Ok(item) ->
-          case link_of(sim, item), reply_to(sim, state, item) {
+          case link_of(sim, state, item), reply_to(sim, state, item) {
             None, None -> nothing
             _, _ if after <= 0 -> nothing
             _, _ -> deliver(sim, state, item, after)
@@ -671,15 +697,15 @@ fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
   let pending = items(state)
   let #(made, unmade) =
     list.partition(sim.calls, fn(call) {
-      list.any(state.done, fn(turn) { turn.1 == call.0 })
+      list.contains(state.done, #(call.context, "input:" <> call.id))
     })
-  let submits = list.map(unmade, fn(call) { Submit(call.0) })
+  let submits = list.map(unmade, fn(call) { Submit(call.id) })
   let delivers = list.map(ready, fn(item) { Deliver(item.name) })
   let cuts =
     list.flat_map(ready, fn(item) {
       let commits = case reply_to(sim, state, item) {
         Some(_) -> Some(2)
-        None -> option.map(link_of(sim, item), engine.commits)
+        None -> option.map(link_of(sim, state, item), engine.commits)
       }
       case commits {
         Some(3) -> [Cut(item.name, 1), Cut(item.name, 2)]
@@ -700,7 +726,7 @@ fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
   // With nothing else left, repeating calls would go on for ever.
   let again = case unmade, pending {
     [], [] -> []
-    _, _ -> list.map(made, fn(call) { Submit(call.0) })
+    _, _ -> list.map(made, fn(call) { Submit(call.id) })
   }
   [submits, submits, delivers, delivers, delivers, cuts, clocks, again]
   |> list.filter(fn(kind) { kind != [] })

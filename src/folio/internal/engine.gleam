@@ -1920,6 +1920,10 @@ pub fn arrives(store: Store(mode), link: Link) -> Bool {
   }
 }
 
+pub fn outlet_of(link: Link) -> Identity {
+  link.outlet
+}
+
 pub fn serves(link: Link, workflow: String) -> Bool {
   link.outlet.name == workflow
 }

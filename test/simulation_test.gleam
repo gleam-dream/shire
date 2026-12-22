@@ -315,6 +315,127 @@ pub fn link_cut_test() -> Nil {
     == [[False], [False], [True, False], [True, True, False], []]
 }
 
+/// Two contexts have outlets of the same names, each linked to a helper of its
+/// own, and a call has the name of a delivery.
+fn two_pairs(more) {
+  let #(north, south) = #(pair.asker_in("north"), pair.asker_in("south"))
+  let #(of_north, of_south) = #(
+    pair.helper_in("of_north"),
+    pair.helper_in("of_south"),
+  )
+  let context = fn(definition) {
+    simulation.context(runtime.memory(definition, Nil), fn(_, _) { Nil })
+  }
+  simulation.new(
+    world: Nil,
+    contexts: [
+      context(north.definition),
+      context(south.definition),
+      context(of_north.definition),
+      context(of_south.definition),
+    ],
+    links: list.append(
+      [
+        pair.news(north, of_north),
+        pair.news(south, of_south),
+        pair.questions(north, of_north),
+        pair.questions(south, of_south),
+      ],
+      more(south, of_north),
+    ),
+    calls: [
+      simulation.call("send", south.tell, "first"),
+      simulation.call("send.0", south.tell, "second"),
+    ],
+    always: fn(_) { Ok(Nil) },
+    idle: fn(_) { Ok(Nil) },
+    settled: fn(_) { Ok(Nil) },
+  )
+}
+
+pub fn same_names_test() -> Nil {
+  let assert Ok(sim) = two_pairs(fn(_, _) { [] })
+  let assert Ok(run) =
+    simulation.run(sim, [Submit("send"), Deliver("send.0"), Submit("send.0")])
+  assert list.map(run.trace, fn(frame) {
+      list.map(frame.commits, fn(c) { #(c.context, c.turn, c.again) })
+    })
+    == [
+      [#("south", "send", False)],
+      [#("of_south", "send.0", False), #("south", "send.0", False)],
+      [#("south", "send.0", False)],
+    ]
+  // Every order ends with both delivered, also after the call that has the
+  // name of the first's delivery.
+  use seed <- list.each(int.range(0, 50, [], fn(all, n) { [n, ..all] }))
+  let assert Ok(run) = simulation.explore(sim, seed, 30)
+  let received =
+    list.flat_map(run.trace, fn(frame) { frame.commits })
+    |> list.filter(fn(c) { c.context == "of_south" && !c.again })
+  assert list.length(received) == 2
+}
+
+/// An item of one call would have the name of another's: both can be delivered.
+pub fn names_of_items_test() -> Nil {
+  let ctx = context.new("chain")
+  let #(ctx, step) =
+    workflow.apart(
+      ctx,
+      "step",
+      identity: codec.text,
+      key: fn(_) { "chain" },
+      command: codec.integer,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        step,
+        port.none(),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
+        react: fn(s, _) {
+          case s.command {
+            0 -> []
+            left -> [workflow.send(step, left - 1)]
+          }
+        },
+      ),
+    )
+    |> context.build
+  let assert Ok(sim) =
+    simulation.new(
+      world: Nil,
+      contexts: [
+        simulation.context(runtime.memory(definition, Nil), fn(_, _) { Nil }),
+      ],
+      links: [],
+      calls: [simulation.call("c", step, 2), simulation.call("c.0", step, 1)],
+      always: fn(_) { Ok(Nil) },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("c"),
+      Deliver("c.0"),
+      Submit("c.0"),
+      Deliver("c.0.0"),
+      Deliver("c.0.0'"),
+    ])
+  assert list.map(run.trace, fn(frame) { list.length(frame.commits) })
+    == [1, 1, 1, 1, 1]
+}
+
+/// An outlet has one receiver, as `runtime.link` has it.
+pub fn one_link_test() -> Nil {
+  let assert Error(error.Invalid("link")) =
+    two_pairs(fn(south, of_north) { [pair.news(south, of_north)] })
+  Nil
+}
+
 /// Callers lose answers in a context that queues no work, too.
 pub fn repeated_calls_test() -> Nil {
   let helper = pair.helper()
