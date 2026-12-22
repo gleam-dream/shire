@@ -293,6 +293,8 @@ part_load() {
   example stress
   # Unrelated work behind an item that cannot go on.
   example blocked_page
+  # Observers that raise, hang or are behind.
+  example observed_cost
   copied worker
   twice worker
   FOLIO_ROLE=verify again worker

@@ -1,4 +1,4 @@
-//// A budget for one call, spent at every stage that can hold it. Each case
+//// A limit for one call, spent at every stage that can hold it. Each case
 //// submits with 1,000 ms, reads the answer, and sends the same ID again once
 //// the obstacle is gone: every credit is there once.
 //// Run on a disposable cluster: `scripts/bench patience`.
@@ -229,6 +229,7 @@ pub fn main() -> Nil {
   let assert 0 = receipts(on, "commit")
   process.sleep(3000)
   let assert 1 = receipts(on, "commit")
+  deadlines(on)
   clear(on)
   healthy(on)
   settles(on, "commit", "h", 0)
@@ -250,7 +251,44 @@ pub fn main() -> Nil {
 
   // Every connection's server process stops answering.
   silent(on)
-  io.println("budget: every stage kept to its limit, and each ID settled once")
+  io.println("patience: every stage kept to its limit, and each ID settled once")
+}
+
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
+@external(erlang, "folio_ffi", "with_connection")
+fn with_connection(
+  pool: pog.Connection,
+  until: Int,
+  work: fn(pog.Connection) -> a,
+) -> Result(a, Nil)
+
+/// What ends a COMMIT that takes 3 s: the driver's deadline, and nothing else.
+/// The control has a late one, and the server's own limit does not end it.
+fn deadlines(on: Bench) -> Nil {
+  let commit = fn(id, deadline) {
+    let from = clock()
+    let answer = {
+      use conn <- with_connection(on.mine, from + deadline)
+      use tx <- pog.transaction(conn)
+      sql(tx, "SET LOCAL statement_timeout = 900")
+      sql(tx, "INSERT INTO bank.accounts VALUES ('" <> id <> "', 1)")
+      Ok(Nil)
+    }
+    #(answer, clock() - from)
+  }
+  let assert #(Ok(Error(_)), ms) = commit("deadline", limit)
+  let assert True = ms <= limit + 60 as int.to_string(ms)
+  let assert #(Ok(Ok(Nil)), late) = commit("late deadline", limit + 4000)
+  let assert True = late > 2900 as int.to_string(late)
+  io.println(
+    "a driver's deadline ended COMMIT after "
+    <> int.to_string(ms)
+    <> " ms; CONTROL, a late one let it take "
+    <> int.to_string(late)
+    <> " ms, past a statement_timeout of 900 ms",
+  )
 }
 
 /// Thirty callers killed in a queue. The next one is served at once when the
