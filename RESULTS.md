@@ -7,7 +7,10 @@ between the two. Nothing here was measured in a deployment.
 ## The gate
 
 `scripts/check` passes or fails as a whole. It builds everything with warnings
-as errors and then runs:
+as errors and then runs the checks below in parts, several at a time. Parts
+that run together never share a cluster, and inside a part one thing runs after
+another, so the test that crashes its server disturbs no other. The load runs
+at the end, beside nothing. `scripts/check <part>` runs one part alone.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
@@ -15,6 +18,7 @@ as errors and then runs:
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
 | README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
 | Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts and pending work. A release goes up and down; behind a long reader it fails whole and applies later. Installations of 0.1 and `125af44` become equal to a new one and keep every row. A large journal of 0.1 goes past the file's limit and is adopted after the operator's statements. |
+| Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |
 | Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
 | Both stores agree | `examples/src/check.gleam`, `billing.gleam`, `crew_check`, `lines_check`, `delivery_check` in `test/` | The same scenario gives the same outcomes and audits in memory and on PostgreSQL. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and ports that end the transaction themselves. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
@@ -36,8 +40,13 @@ as errors and then runs:
 - the upgrade of three older installations after an abrupt stop of PostgreSQL:
   0.1 with a million rows and a million receipts, `125af44` with a million
   receipts, and an earlier layout of Folio's tables. Old receipts, pending work
-  and IDs keep their meaning (`test/adoption.gleam`);
+  and IDs keep their meaning (`test/adoption.gleam`). It prints times, so it
+  runs alone at the end;
 - 100,000 simulated schedules (`examples/src/qualify.gleam`).
+
+`scripts/release` runs that gate on a clone. Before it, an application outside
+the repository uses the source archive: it writes its migration files, applies
+them with Cigogne and serves a turn (`scripts/packaged`).
 
 ## Measurements
 
