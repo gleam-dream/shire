@@ -1026,6 +1026,49 @@ WHERE id = $1 AND paused
   |> pog.execute(db)
 }
 
+/// A row you get from running the `resume_all` query
+/// defined in `./src/folio/internal/queries/sql/resume_all.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ResumeAllRow {
+  ResumeAllRow(resumed: Int, last: Option(String))
+}
+
+/// Resume a page of the items that are paused for the reason `$1`, after the ID
+/// `$2`: how many, and the last of them.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn resume_all(
+  db: pog.Connection,
+  reason: String,
+  arg_2: String,
+) -> Result(pog.Returned(ResumeAllRow), pog.QueryError) {
+  let decoder = {
+    use resumed <- decode.field(0, decode.int)
+    use last <- decode.field(1, decode.optional(decode.string))
+    decode.success(ResumeAllRow(resumed:, last:))
+  }
+
+  "-- Resume a page of the items that are paused for the reason `$1`, after the ID
+-- `$2`: how many, and the last of them.
+WITH resumed AS (
+  UPDATE folio_pending SET paused = false, available = 0, failures = 0, reason = ''
+  WHERE id IN (SELECT id FROM folio_pending
+    WHERE paused AND reason = $1 AND id > $2 ORDER BY id LIMIT 500)
+  RETURNING id)
+SELECT count(*) AS \"resumed!\", max(id) AS \"last?\" FROM resumed
+"
+  |> pog.query
+  |> pog.parameter(pog.text(reason))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `settle` query
 /// defined in `./src/folio/internal/queries/sql/settle.sql`.
 ///

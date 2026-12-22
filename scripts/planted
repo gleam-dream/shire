@@ -95,6 +95,7 @@ listeners() {
   without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
   module=behind_check
   without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.answers(name)'
+  without "only what was paused for the reason" resumed "$queries" 'WHERE paused AND reason = $1 AND id > $2' 'WHERE paused AND $1::text IS NOT NULL AND id > $2'
   module=standby_check
   prepare=start_standby
   without "a standby is a passing fault" failover src/folio/internal/sql.gleam 'Error(pog.PostgresqlError("0A000", _, _)) -> astray()' ''

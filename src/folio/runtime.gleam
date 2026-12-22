@@ -552,6 +552,37 @@ pub fn resume(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   }
 }
 
+/// `resume` every item that is paused for this reason, as `quarantined` gives
+/// it, and return how many. Repair the cause first.
+///
+/// It goes through the queue once, in pages with a transaction each. An item
+/// that fails and is paused again meanwhile stays paused, so the call ends also
+/// if the cause is still there. After a fault the pages before it are resumed,
+/// and the same call goes on with the rest.
+pub fn resume_all(
+  store: Store(Postgres),
+  paused_for reason: String,
+) -> Result(Int, Fault) {
+  resume_after(store, reason, "", 0)
+}
+
+fn resume_after(
+  store: Store(Postgres),
+  reason: String,
+  after: String,
+  resumed: Int,
+) -> Result(Int, Fault) {
+  use rows <- result.try({
+    use tx <- engine.aside(store)
+    sql.rows(tx, queries.resume_all(_, reason, after))
+  })
+  case rows {
+    [queries.ResumeAllRow(resumed: n, last: Some(last))] ->
+      resume_after(store, reason, last, resumed + n)
+    _ -> Ok(resumed)
+  }
+}
+
 /// Offer a message of an outlet again that was delivered before, by the ID of
 /// its receipt here, `work:…`. It is for a receiver that has lost it, as after
 /// the restore of an older backup.

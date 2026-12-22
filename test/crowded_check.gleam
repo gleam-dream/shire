@@ -384,7 +384,7 @@ pub fn run(
   let assert Ok([_, runtime.Queued(runtime.Outlet("news"), paused: 2, ..)]) =
     runtime.queues(s)
   let assert Ok(Nil) = runtime.resume(s, first.id)
-  let assert Ok(Nil) = runtime.resume(s, second.id)
+  let assert Ok(1) = runtime.resume_all(s, paused_for: second.reason)
   let #(Nil, accepted) = {
     use <- answering(calls, Ok(Nil))
     case runtime.backlog(s) {

@@ -2,11 +2,13 @@
 //// `scripts/planted` runs scenarios by name.
 
 import fan.{numbered}
+import folio/error.{Rejected}
 import folio/port.{type Postgres}
 import folio/runtime.{
   type Queued, type Store, Accepted, Outlet, Own, Queued, Reply, Unserved,
 }
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -24,6 +26,7 @@ type Pool =
 const scenarios = [
   #("queued", queued),
   #("removed", removed),
+  #("resumed", resumed),
 ]
 
 pub fn main() -> Nil {
@@ -157,5 +160,62 @@ fn removed(admin: Pool) -> Nil {
     runtime.queues(early)
   io.println(
     "postgres: five items of an outlet removed too early stayed, under its name, until a release that has it delivered them",
+  )
+}
+
+/// One call resumes everything that was paused for one reason, also if there
+/// is more than a page, and ends also while the cause is still there.
+fn resumed(admin: Pool) -> Nil {
+  let pool = database(admin, "resumed")
+  installed.new(pool, "hub", 1, [])
+  let hub = fan.hub(["one"])
+  let assert [outlet] = hub.outlets
+  let bare = installed.open(hub.definition, pool)
+  let answering = fn(answer) {
+    let assert Ok(store) = runtime.connect(bare, outlet, fn(_, _, _) { answer })
+    store
+  }
+  let #(broken, whole) = #(
+    answering(Error(Rejected("broken"))),
+    answering(Ok(Nil)),
+  )
+  tell(hub, bare, numbered("yes", 1210))
+  installed.execute(
+    pool,
+    "UPDATE hub.folio_pending SET paused = true, failures = 3,
+       reason = CASE WHEN n <= 1200 THEN 'rejected broken' WHEN n <= 1205 THEN 'rejected broken too' ELSE 'copied' END
+     FROM (SELECT id AS numbered, row_number() OVER (ORDER BY id) AS n FROM hub.folio_pending) o WHERE id = numbered",
+  )
+  let paused = fn() {
+    installed.number(
+      pool,
+      "SELECT count(*) FROM hub.folio_pending WHERE paused",
+    )
+  }
+  working(broken, fn() {
+    let assert Ok(1200) =
+      runtime.resume_all(broken, paused_for: "rejected broken")
+    until("the second quarantine", 3000, fn() { paused() == 1210 })
+  })
+  // Two at once: each item is resumed by one of them.
+  let counts = process.new_subject()
+  list.each([1, 2], fn(_) {
+    process.spawn(fn() {
+      let assert Ok(n) =
+        runtime.resume_all(whole, paused_for: "rejected broken")
+      process.send(counts, n)
+    })
+  })
+  let assert Ok(a) = process.receive(counts, 20_000)
+  let assert Ok(b) = process.receive(counts, 20_000)
+  let assert 1200 = a + b as { int.to_string(a) <> " and " <> int.to_string(b) }
+  let assert 10 = paused()
+  let assert Ok(0) = runtime.resume_all(whole, paused_for: "rejected broken")
+  working(whole, fn() {
+    until("the resumed items", 1500, fn() { queue(whole, "one").pending == 10 })
+  })
+  let assert 10 = paused()
+  io.println(
+    "postgres: 1,200 items paused for one reason were resumed by one call, once more while their cause was still there, and ten others stayed paused",
   )
 }

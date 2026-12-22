@@ -9,6 +9,7 @@
 ////   submit <request-id> resolve <case>
 ////   inspect [case]                   case state, backlog, quarantine
 ////   resume <id>                      deliver a quarantined item again
+////   resume-all <reason>              the same for all with this reason
 ////   erase <case>                     remove a resolved case, and what Folio
 ////                                    keeps of it (owner role)
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
@@ -60,6 +61,7 @@ const usage =
        pilot submit <request-id> resolve <case>
        pilot inspect [case]
        pilot resume <id>
+       pilot resume-all <reason>
        pilot erase <case>
        pilot smoke [memory]"
 
@@ -78,6 +80,7 @@ pub fn main() -> Nil {
     ["inspect"] -> with_settings(inspect(_, None))
     ["inspect", id] -> with_settings(inspect(_, Some(id)))
     ["resume", id] -> with_settings(resume(_, id))
+    ["resume-all", reason] -> with_settings(resume_all(_, reason))
     ["erase", id] -> with_settings(erase(_, id))
     ["smoke", "memory"] -> memory_smoke()
     ["smoke"] -> {
@@ -428,6 +431,14 @@ fn resume(settings: Settings, id: String) -> Result(Nil, String) {
     Error(error.Obsolete) -> Error("no item is paused under this id")
     Error(f) -> Error(fault("resume")(f))
   }
+}
+
+/// The reason as `inspect` prints it.
+fn resume_all(settings: Settings, reason: String) -> Result(Nil, String) {
+  use Opened(store:, ..) <- result.try(open(settings))
+  runtime.resume_all(store, paused_for: reason)
+  |> result.map(fn(n) { io.println("resumed items=" <> int.to_string(n)) })
+  |> result.map_error(fault("resume-all"))
 }
 
 /// The case's own row first, then what Folio keeps of it. It may be run again

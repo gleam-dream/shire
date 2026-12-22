@@ -110,6 +110,7 @@ gleam run -- serve                         # run until SIGTERM
 gleam run -- submit req-3 resolve case-42
 gleam run -- inspect                       # backlog and quarantine only
 gleam run -- resume work:4f…               # deliver a quarantined item again
+gleam run -- resume-all 'storage 42501'    # all that were paused for this reason
 gleam run -- erase case-42                 # a resolved case, as the owner
 gleam run -- compare                       # what differs between program and database
 gleam run -- rollback                      # undo the last migration
@@ -122,6 +123,8 @@ then one line per quarantined item. The case comes from the application's own
 query, the rest from Folio.
 
 `resume` prints `resumed id=…`, and fails if no item is paused under that ID.
+`resume-all` takes a reason as `inspect` prints it, and prints `resumed
+items=<n>`.
 `erase` runs as the owner. It removes the row of a resolved case and then what
 Folio keeps of it, and prints `erased receipts=<n>`; again it prints 0. It fails
 on a case that is not resolved, and names what still waits. The request IDs of
