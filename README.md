@@ -335,6 +335,32 @@ The `let assert` lines keep the example short. A service handles each outcome
 and fault:
 [what a caller does with each result](DESIGN.md#what-a-caller-does-with-each-result).
 
+### To another context
+
+A context reaches another one through an outlet, and a **link** joins the two:
+pure functions between their types. In
+[`handoff`](examples/src/handoff.gleam) an award in one context is a credit at
+the bank:
+
+```gleam
+/// What an award pays is a credit at the bank.
+fn pays(awards: Awards(m), bank: Bank(n)) -> Link {
+  link.forward(from: awards.pay, to: bank.credit, command: fn(credit) { credit })
+}
+```
+
+`link.request` also brings the answer or the refusal back, as a command of the
+context that asked. The same link runs on PostgreSQL:
+
+```gleam
+let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
+```
+
+and in memory, where `folio/simulation` runs many orders of the deliveries,
+repeats them, and stops them after each commit. Each side commits by itself, so
+[read what a link does and does not promise](STORAGE.md#sending-to-another-context),
+above all if two deployments of one context send to one receiver.
+
 ## Where to go next
 
 | Read | To |
@@ -357,7 +383,9 @@ The modules, each with its own documentation:
 | [`folio/codec`](src/folio/codec.gleam) | How commands, answers and keys are written as text. |
 | [`folio/error`](src/folio/error.gleam) | The faults. |
 | [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files and checks them. |
-| [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one memory store, each repeatable. |
+| [`folio/link`](src/folio/link.gleam) | How an outlet of one context reaches an address of another. |
+| [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |
+| [`folio/schedule`](src/folio/schedule.gleam) | A schedule, its trace and its failure, as plain values. |
 
 Examples to read, in [`examples/src/`](examples/src/):
 
@@ -366,7 +394,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | `quickstart` | The smallest context, in memory |
 | `reminders` | The smallest use of a deadline |
 | `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
-| `handoff`, `payout` | An outlet to another context, and a lost acknowledgement |
+| `handoff`, `payout` | A link to another context, in memory and on PostgreSQL; a receiver written by hand. In both an acknowledgement is lost |
 | `automatic` | The worker, quarantine, repair and resume |
 | `formats`, `replies`, `upgrade_safety` | Changed message formats; a release beside open nodes |
 

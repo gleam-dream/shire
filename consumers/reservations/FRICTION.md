@@ -15,7 +15,7 @@ runs in a database of its own, and they talk only through messages.
   is held, and on any refusal or lapse fails the order and releases every
   held or confirmed line, including grants that arrive late.
 
-The receivers that join them are in `src/reservations/bridge.gleam`. Run
+The links that join them are in `src/reservations/bridge.gleam`. Run
 `./run.sh` with the toolchain on PATH: build, format check,
 `reservations_memory`, `reservations_probes`, then the migrations and
 `squirrel check`, `reservations_postgres` and the audit query against a
@@ -23,7 +23,7 @@ disposable cluster.
 
 ## What held (evidence)
 
-Five consecutive `./run.sh` runs exited 0. Per run: 45 to 51 serialization
+Five consecutive `./run.sh` runs exited 0. Per run: 42 to 48 serialization
 failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 
 - **No oversubscription under concurrency.** The SKU's row counts what its
@@ -39,8 +39,8 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   at `Constraint("skus_not_oversold")`, and without that `CHECK` as well it
   counts 52 units placed out of 40.
 - **Confirm racing expiry has exactly one winner.** 30 confirmations at the
-  edge of the expiry race the deadline the supervised runtime delivers: 2 to
-  8 confirmed and 22 to 28 expired per run, never both, never neither, and
+  edge of the expiry race the deadline the supervised runtime delivers: 0 to
+  4 confirmed and 26 to 30 expired per run, never both, never neither, and
   each confirmation's outcome matches the stored status. Confirm, cancel and
   expire share the hold's address, so they serialize on one instance and
   confirm can disarm the deadline.
@@ -56,9 +56,15 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 - **Durability.** Fresh definitions reopen both schemas; every order, line
   and hold reads back as expected, nothing is due or quarantined, and
   `replay` reproduces a recorded order and hold.
-- **Memory.** A fixed inventory schedule replays to an identical trace; 300
-  explored schedules replay identically and keep confirmed + held within
-  stock.
+- **Memory.** A fixed inventory schedule gives the listed answers; 300 explored
+  schedules replay identically and keep confirmed + held within stock.
+- **Both contexts in memory.** 500 explored schedules of three orders over the
+  links, with repeated, reordered and cut-off deliveries: every order ends with
+  all its holds or none, and a failed one gives its stock back before any clock
+  moves. In them 490 release a line, 358 see a hold expire and 329 get a late
+  reply. Two wrong decisions planted on purpose are found: an order that
+  forgets its confirmed lines when it fails, by 20 of 100 seeds, and one that
+  leaves a late grant to expire, by 21. The rule reads only what orders holds.
 - **Two ports, one behaviour.** `src/reservations/scenario.gleam` sends one
   list of commands to each context in memory and on PostgreSQL, and expects
   the same answers and the same state.
@@ -148,72 +154,51 @@ context's schema in each copy.
 
 The numbers are those that `PROPOSALS.md` refers to.
 
-### R1. Blocked: the cross-context protocol cannot be run in memory or simulated
+### R1. Fixed: the cross-context protocol could not be run in memory
 
-Tried: a deterministic, replayable schedule of both contexts exchanging
-messages, with lost acknowledgements and reordering.
+An outlet had no receiver in memory, and a simulation held one store. The test
+played the transport by hand and wrote out each message that `react` should have
+published. Compensation, lost acknowledgements and late messages were proven only
+on PostgreSQL, with real waits.
 
-- `runtime.connect` takes only a PostgreSQL store. In memory, an outlet's
-  ticket is ready but delivering it fails `Unbound` forever (`stuck_outlet`
-  in `reservations_memory.gleam`). In `simulation.explore` such a ticket
-  never drains, so a run that touches an outlet only ends when the budget
-  does.
-- `simulation` schedules one memory store; there is no way to put two
-  contexts, or a link between them, in one schedule.
-- A `Ticket` exposes only `due`, `workflow` and `id`. The published payload
-  cannot be read, so the memory test re-derives every message by hand from
-  knowledge of `react` (the `carry` calls), which duplicates the orders
-  logic it should be testing.
+`bridge` is now two links, and `folio/simulation` runs them between the two
+memory stores. What that changed here:
 
-Consequence: compensation, lost acknowledgements and late messages are
-proven only on PostgreSQL with wall-clock waits, not on replayable
-schedules.
+- A schedule is data. "A hold lapses between the two confirmations" is eight
+  steps in `reservations_memory.gleam`, and needs no wait.
+- The rules are written over both contexts at once, which no single store could
+  state: an order has all its holds or none.
+- **A rule at the end is not enough.** Orders must release a late grant at once.
+  If it does not, the hold expires, the event comes, and the end looks like an
+  ordinary lapse. Only the rule `idle`, read while nothing is due, sees the
+  order that still waits.
+- The simulation finds no race and runs no SQL. The oversubscription and
+  expiry races above stay on PostgreSQL.
 
-Proposal: a memory link and a multi-store schedule.
-
-```gleam
-sim.network([sim.node("inventory", inv_store), sim.node("orders", ord_store)])
-|> sim.link(ord.commands, to: "inventory", deliver: fn(id, c, now, s) -> Result(s, Fault))
-// actions: Transmit(index), LoseAck(index), Reorder(i, j)
-runtime.payload(ticket, outlet) -> Result(c, Fault)   // test-only read of a published message
-```
-
-### R2. Unsafe: no reply path; a refusal cannot emit effects
+### R2. Mostly fixed: a refusal cannot emit effects
 
 `Refuse(reason)` carries no change and no effects, so `react` never runs and
-inventory cannot publish "your hold was refused". The alternatives are to
-turn every refusal into an `Accept` that records a rejection, which loses
-the typed refusal for direct callers, or to carry the answer back on the
-acknowledgement path. `bridge` does the second: the orders outlet's receiver
-submits the command to inventory, translates the recorded outcome, and
-submits a reply to orders under a derived ID.
+inventory cannot publish "your hold was refused". The receiver of the orders
+outlet therefore submitted twice, translated between the two, and made up the
+reply's ID.
 
-- The two submits are not atomic. Between them, inventory has committed and
-  orders does not know; correctness rests on the receiver returning an
-  error so the runtime redelivers, and on inventory returning its recorded
-  outcome.
-- The reply ID is a string convention (`id <> ":reply"`). Idempotency is
-  context-wide, so a receiver that fans one message out into several submits
-  must invent distinct IDs by hand; reusing one gives `ReusedId`.
+`link.request` does this now: `bridge` only says which reply each answer or
+refusal is, and Folio makes the ID and repeats what was cut off. The compiler
+checks both mappings against the two contracts. What stays:
+
+- The command, the reply and the end of the request are three transactions.
+  Between them inventory has decided and orders does not know. `orders` calls
+  that `Requested`.
 - Correlation is in the payload: the hold id is the order id so that the
-  reply can find its order. Outlets carry no reply-to address.
-- The receiving side must accept every redelivery even when its own outcome
-  is a refusal (`Stale`), or the sender quarantines the message. Nothing in
-  `connect`'s signature separates "receiver refused" from "receiver failed".
+  reply can find its order.
 - Replies and events are two channels with no relative order, so orders
   handles `Expired` before `Granted`, `Granted` after `Failed`, and a late
-  confirmation after a lapse. That is inherent to at-least-once messaging and
-  the decision function expresses it well, but every pairing had to be found
-  by hand.
-
-Proposal: a request outlet whose answer is delivered back in the same
-transaction that consumes the outlet item, or effects on a refusal.
-
-```gleam
-workflow.request(ctx, name, command: Codec(c), answer: Codec(a), reason: Codec(r),
-                 reply: Address(Reply(c, a, r), _, _)) -> Request(c, a, r)
-runtime.serve(store, request, fn(id, c, now) -> Result(Outcome(a, r), Fault))
-```
+  confirmation after a lapse. The decision function expresses it well, and the
+  simulation now finds a pairing that is handled wrongly.
+- A link has no place for a test's faults. `reservations_postgres` keeps a
+  receiver "not ready", or loses an acknowledgement, with a trigger that
+  refuses one receipt. That is nearer to the real fault than a receiver that
+  answers wrongly on purpose.
 
 ### R3. Fixed: turn time was caller-supplied and could run backwards (*probe*)
 
@@ -228,8 +213,9 @@ only information; the receiver's turn is stamped by its own database.
 
 A receiver answers `RetryLater(reason)`, postponed by a growing delay and
 never quarantined, or `Rejected(reason)`, counted and quarantined on the
-third. Three receivers gated for up to 1.5 s gave 21 to 24 deferred
-deliveries a run. The receiver cannot choose the delay.
+third. A link does the same with inventory's faults: four commands that
+inventory could not take for up to 1.5 s gave 40 to 48 deferred deliveries a
+run. The receiver cannot choose the delay.
 
 ### R5. Closed: writing a dynamic set of child rows
 
@@ -272,7 +258,7 @@ forgets the counter itself.
   `#(sku, hold)` made the race a non-issue: one instance, one serializable
   turn, disarm works.
 - **Separate deployments.** Two databases, two pools, two `open`, two
-  connected stores and four `runtime.supervised` workers under one
+  linked stores and four `runtime.supervised` workers under one
   `static_supervisor`. `runtime.start` refuses a store with an unconnected
   outlet.
 - **Deduplication.** Submitting under the outlet's ID is enough for the
@@ -295,5 +281,5 @@ forgets the counter itself.
 | a hold is on a known SKU, a line in a known order | the refusals `UnknownSku` and `UnknownOrder`; foreign keys |
 | exactly one of confirm / expire wins | one instance per hold, serializable turn, disarm |
 | a delivered message changes a receiver at most once | the outlet's stable ID submitted as the receiver's message ID |
-| an order is all confirmed or all released | the orders decision; proven on PostgreSQL only (R1) |
+| an order is all confirmed or all released | the orders decision; explored in memory, and shown on PostgreSQL |
 | a hold request after expiry is refused | inventory compares `expires_at` with the turn's stamped `now` |

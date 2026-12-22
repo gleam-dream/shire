@@ -284,7 +284,8 @@ it is ignored, and a slow one loses events, never deliveries.
 
 A worker postpones an item that met a passing problem and does not count it:
 `Busy`, `Uncertain`, a database short of resources (SQLSTATE class 53), or a
-receiver that answered `RetryLater`. The pause is a quarter of the item's
+receiver that answered `RetryLater`. A [link](#links) answers so while the
+other context is busy or being released. The pause is a quarter of the item's
 lateness, between 100 ms and 10 seconds. While an item waits, later items of
 the same workflow instance can overtake it; in loaded runs 20 to 39 did.
 
@@ -299,7 +300,7 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
 | `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
 | `contract` | The work names something this definition does not have. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`. |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected owed`: it answered a request with `Owe`. |
 
 A paused item blocks nothing else. To repair it:
 
@@ -334,15 +335,42 @@ delivery. The receiver:
 A call may take 5 seconds. Then it is killed and the item is delivered again
 later; what the call had done elsewhere stays done.
 
-If the receiver is another Folio context, submit there with `id` as the message
-ID, and its receipts deduplicate. Turn its faults into one of the two answers:
-`Busy` and `Uncertain` are `RetryLater`; `SchemaChanged` is `Rejected`, since
-only a new handle clears it. See
-[`examples/src/handoff.gleam`](examples/src/handoff.gleam).
+If the receiver is another Folio context, do not write one: use a link.
 
 To reconcile with the other system, compare the IDs it accepted with those that
 Folio still lists as pending: an ID it accepted twice was acted on once if it
 deduplicated.
+
+### Links
+
+`runtime.link(store, link, to: other)` serves an outlet from another Folio
+context. The node that runs the sender's worker needs a pool on the other
+context's database, and there the [rights](#database-roles) of an application role.
+
+What the worker does with a fault of the other context:
+
+| Fault there | The item | Because |
+| --- | --- | --- |
+| `Busy`, `Uncertain`, a lost connection, a database short of resources or shutting down | waits | a later try can succeed |
+| `SchemaChanged` | waits | that context is being released, or this node has the old code for it. The new code clears it. |
+| Any other, such as `Storage("42501")` or `ReusedId` | is paused at the third try | somebody has to repair it |
+| `Owe` as the answer to a `link.request` | is paused at the third try, as `rejected owed` | there is nothing to reply. The other context has committed its turn and keeps the obligation. `resume` meets the same answer until that code changes. |
+
+**A receiver that stays at another release is not in the quarantine.** The
+sender's work waits for as long as it lasts, with pauses of up to 10 seconds.
+It shows only as `Delayed` events that repeat for the same IDs with the text
+`SchemaChanged`, and in the backlog, where `now - oldest_due` grows. Alert on
+both. Replace the node when the other context has been released.
+
+**Two deployments of one context must not send to one receiver as they are.**
+Their message IDs can be equal. Then the receiver takes the second command for
+a repeat: the command is lost, the sender reports `Processed`, and neither the
+backlog nor the quarantine shows it. If the two commands differ, the second is
+paused as `rejected ReusedId`. Until Folio closes this, give each deployment
+another context name, or a receiver of its own.
+[STORAGE.md](STORAGE.md#two-deployments-one-receiver) says why. To look for past
+losses, compare the outlet's receipts in every sender with the receipts in the
+receiver: an ID that two senders delivered has one receipt there.
 
 ## Time
 

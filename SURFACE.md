@@ -4,7 +4,7 @@ For the library's owner and contributors: what an application may import, and
 why it has this shape. The documentation of each function is in its module
 (`gleam docs build`).
 
-Eight modules are public. Everything under `folio/internal` is not, although
+Ten modules are public. Everything under `folio/internal` is not, although
 Gleam cannot stop another package from importing it. Nothing is frozen before a
 published 1.0.
 
@@ -16,7 +16,9 @@ published 1.0.
 | [`folio/port`](#folioport) | let a workflow reach its data |
 | [`folio/runtime`](#folioruntime) | run a definition, and look at what it recorded |
 | [`folio/error`](#folioerror) | handle what went wrong |
-| [`folio/simulation`](#foliosimulation) | run schedules of a memory store in tests |
+| [`folio/link`](#foliolink) | join an outlet to an address of another context |
+| [`folio/simulation`](#foliosimulation) | run schedules of one or several contexts in memory, in tests |
+| [`folio/schedule`](#folioschedule) | write such a schedule, and read what it did |
 | [`folio/migration`](#foliomigration) | write and check migration files, from the command line |
 
 ## `folio/codec`
@@ -83,7 +85,7 @@ outside a turn and answers with a `Fault`.
 | Items | |
 | --- | --- |
 | `memory`, `at`, `data` | Make a memory store, move its clock, read its value |
-| `open`, `connect` | Open a PostgreSQL store; connect an outlet's receiver |
+| `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver, or serve it by a link |
 | `checked` | Check every `save`, in tests |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
 | `ready`, `deliver` → `Recorded`; `Ticket` with `due`, `workflow`, `id` | Deliver queued work by hand, in tests |
@@ -94,7 +96,7 @@ outside a turn and answers with a `Fault`.
 | `backlog`, `quarantined`, `resume`, `unreadable`, `prune_traces`, `now`; `Backlog`, `Quarantined` | Operations |
 | `Store(mode)` | Type for annotations |
 
-`read`, `open`, `connect`, the workers and the operations except `now` take
+`read`, `open`, `connect`, `link`, the workers and the operations except `now` take
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.
 The rest takes both.
 
@@ -113,17 +115,40 @@ The rest takes both.
 | `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written, an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet, or its trace was pruned |
 | `DuplicateSlot(slot)` | One turn used a deadline slot twice |
-| `Unacknowledged(declined)` | An outlet's receiver answered `Declined` |
+| `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
 | `Internal(reason)` | Folio could not complete an attempt |
 
 `Declined` (`RetryLater`, `Rejected`) is what a receiver answers.
 
+## `folio/link`
+
+| Items | |
+| --- | --- |
+| `forward` → `Link` | What an outlet publishes is a command for an address of another context |
+| `request` → `Link` | The same, and what came of it is a command for the context that asked |
+
+`Link` has no type parameters, so one list holds the links of any contexts.
+
 ## `folio/simulation`
 
-`run` follows a schedule of `Action` values, and `explore` makes one from a
-seed. Both return a `Run` with a `Frame` for each action. `request` makes the
-command that an action submits (`Request`). A frame holds an `Observation` and
-the `Scheduled` work.
+| Items | |
+| --- | --- |
+| `new` → `Simulation(world)` | Contexts, links, calls, and three rules over the application's own view of all contexts: `always`, `idle`, `settled` |
+| `context` → `Context(world)`; `call` → `Call`; `outside` | A memory store with what the rules see of it; a command that a schedule may submit; an outlet to a system that is not simulated |
+| `run` | Run one schedule |
+| `explore` | Make a schedule from a seed, and shorten it if it fails |
+
+## `folio/schedule`
+
+| Items | |
+| --- | --- |
+| `Action` (`Submit`, `Deliver`, `Cut`, `Advance`, `Settle`) | One step. `Cut` stops a delivery after one of its commits. |
+| `Run`, `Frame`, `Commit` | What each action committed |
+| `Failure`, `Problem` (`Broken`, `Faulted`, `Raised`, `Unsettled`) | Why a run ended early, with its schedule |
+| `show` | A failure for a person, with the schedule as code for a test |
+
+A module of its own, because `folio/simulation` runs in an internal module that
+needs these types, and an alias carries no constructors.
 
 ## `folio/migration`
 

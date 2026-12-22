@@ -47,7 +47,8 @@ PostgreSQL:
 - **The database gives the time.** See [Time](#time).
 
 The memory store gives the same outcomes for turns one after another. It has no
-concurrency, no retries, no connected outlets and no quarantine.
+concurrency, no retries and no quarantine. Its outlets are served only in a
+[simulation](STORAGE.md#a-simulation).
 
 ### What Folio cannot check
 
@@ -65,6 +66,8 @@ concurrency, no retries, no connected outlets and no quarantine.
 - **A changed rule under the same revision.** Only the revision number and the
   message formats are compared.
 - **Another system.** Whether a receiver deduplicates is up to it.
+- **Who sends.** A message ID names the sending context, not its deployment.
+  See [STORAGE.md](STORAGE.md#two-deployments-one-receiver).
 
 The engine is in `folio/internal/*`. Gleam does not stop another package from
 importing it, but it is not part of the contract.
@@ -287,6 +290,31 @@ A receiver answers with its own type, `error.Declined`, and a delivery returns
 that as `Unacknowledged(declined)`. So nothing a receiver says is taken for a
 failure of the context that sent the command.
 
+### Links
+
+A link (`folio/link`) takes the place of a receiver when the other side is a
+Folio context. In step 2 above it runs these turns, each in a transaction of
+its own:
+
+1. In the other context, submit the mapped command under the outlet's ID.
+2. For a `request`, submit what was recorded there, an answer or a refusal, to
+   the reply's address in the sending context, under the same ID with `:reply`.
+
+Step 3 then consumes the item. A delivery that stops anywhere starts again from
+the first turn, and each turn that had committed returns its receipt. So each
+command and each reply is decided once, and between two commits one context
+knows what the other does not. A refusal on either side is a recorded outcome
+and ends its step. No connection is held from one step to the next, so both
+contexts may share a pool.
+
+A fault of the other context is its answer, `Unacknowledged`: postponed if a
+later attempt can clear it, and counted otherwise
+([OPERATIONS.md](OPERATIONS.md#links)). A fault in the reply's turn is the
+sending context's own. A mapping function that raises is `CallbackFailed`.
+
+PostgreSQL and the simulation take the steps, the mappings and the IDs from the
+same code.
+
 ## Time
 
 No caller passes a time.
@@ -319,6 +347,13 @@ Whatever replay answers, the ID still returns its recorded outcome.
 ## Known limitations
 
 - There is no transaction across contexts. Outlets deliver at least once.
+- Two deployments of one context that send to one receiver can collide there,
+  and a command can be lost without a fault
+  ([STORAGE.md](STORAGE.md#two-deployments-one-receiver)).
+- A `link.request` whose receiver answers `Owe` gets no reply. It is rejected as
+  `owed`.
+- Work for a context that stays at another release waits for as long as that
+  lasts. It is never quarantined.
 - Every new revision interrupts service until the new nodes run.
 - `folio_journal` and `folio_instances` grow without bound. Only traces can be
   pruned.
@@ -328,5 +363,5 @@ Whatever replay answers, the ID still returns its recorded outcome.
   produces it, not by `context.build`.
 - `codec.upgrade` expresses one step after `codec.initial`.
 - `SchemaChanged` does not say what differs.
-- Outlets cannot be connected to a memory store.
+- A simulation runs one turn at a time, so it finds no race and runs no SQL.
 - Worker events carry no count of attempts.

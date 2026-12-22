@@ -25,14 +25,16 @@ with the owner computed from the target's key.
 
 ## P7. Protocols between two contexts
 
-- Outlets cannot be connected in memory, and `simulation` schedules one store.
-  So a protocol between two contexts has no repeatable test. A link in memory
-  and a schedule over several stores (send, lose an answer, reorder) would give
-  one.
-- A refusal cannot publish effects, and there is no way to reply. A receiver
-  therefore submits twice, in two transactions, under a reply ID it builds by
-  hand. An outlet whose typed answer is submitted back in the transaction that
-  consumes the request would remove that.
+- A message ID holds the name of the sending context and not its deployment, so
+  two deployments that send to one receiver
+  [collide there](STORAGE.md#two-deployments-one-receiver). An identity of the
+  deployment in the ID would end that. `test/link_check.gleam` holds today's
+  behaviour.
+- A `link.request` whose receiver answers `Owe` is rejected as `owed`, because
+  the answer comes later and nothing brings it back. A settlement that replies
+  would.
+- `link.request` replies in one transaction and consumes the request in another.
+  One transaction for both would save a commit for each request.
 
 ## Left out on purpose
 

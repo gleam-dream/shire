@@ -38,7 +38,7 @@ What `src/ledger_postgres.gleam` shows, on different invoices of one account:
   attempt, Folio loads again, and the reopen is refused with `OverLimit`.
 - **Control.** The same schedules run over a `reopen` port that reports an open
   total of 0 instead of reading it. Every one of them ends over the limit. In
-  memory, one of 300 explored seeds finds the breach too.
+  memory, 20 of 300 explored seeds find the breach too.
 - **Control, outside the turn.** The overtaken reopen runs over a port that
   reads the total on another connection. It ends over the limit each time. This
   needs thousands of receipts and invoices between the keys of the two turns:

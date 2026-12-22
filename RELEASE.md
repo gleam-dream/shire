@@ -8,7 +8,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Contexts, workflows and ports | Yes | The open points in [PROPOSALS.md](PROPOSALS.md) and in the consumers' reports |
 | Transactions and concurrency | Yes | Evidence across hosts, over a network and through a failover |
 | Migrations and releases | Yes, up and down, and from 0.1 | A release under real traffic. A release that raises the revision interrupts service. |
-| Delivery and outlets | Yes | Several workers on several hosts under sustained load. Outlets in memory. |
+| Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
 | Operations | Backlog, quarantine, resume, pruning, events | Telemetry integration, attempt counts, a `SchemaChanged` that says what differs, removing old receipts and instances, erasure |
 | Changed message formats | One step, always with a new revision | A third form of a codec |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |

@@ -3,7 +3,7 @@
 For the developer who writes a context's tables, queries and releases. The
 [README](README.md#a-first-example) has a complete first context. This
 document covers what that example leaves out: what to load, a rule over many
-rows, a new release, and tests.
+rows, sending to another context, a new release, and tests.
 
 A **port** is how one workflow reaches its data. Folio owns the transaction
 and four tables in the context's schema (`folio_…`). You own every other table
@@ -159,6 +159,45 @@ lost connection. Use it:
 - where a lost connection should not reach the caller;
 - where several queries must agree with each other.
 
+## Sending to another context
+
+Declare an outlet, `publish` to it from `react`, and join it to the other
+context with `folio/link`. [`handoff.gleam`](examples/src/handoff.gleam) shows
+`forward`, and [`bridge.gleam`](consumers/reservations/src/reservations/bridge.gleam)
+shows `request`.
+
+- **The two sides commit apart.** Until the reply comes, your context does not
+  know what the other one decided. Give that a state of its own, such as
+  `Requested`.
+- **Messages have no order.** A reply may come after an event that says more.
+  Refuse a message that changes nothing any more: a refusal is recorded and
+  ends the delivery.
+- **A mapping is pure and total.** It runs again on every attempt, and if it
+  raises, the third attempt pauses the item.
+- **A `request` needs an answer or a refusal.** If the receiver answers `Owe`,
+  its turn is committed, but there is nothing to reply. The delivery is rejected
+  as `owed`, and the third try [quarantines it](OPERATIONS.md#links). Use
+  `forward`, and let the other context send a message of its own when it is
+  done.
+
+### Two deployments, one receiver
+
+**Two deployments of one context must not send to one receiver as they are.**
+An example is one database for each customer, and one billing context for all.
+The ID that the receiver gets is `folio:<schema>:<work item>`. The work item's
+ID comes from the message ID that queued it and from the effect's position, and
+nothing in it names the deployment. If two deployments use one message ID, such
+as `order-1`, both send the same ID:
+
+- with an equal command, the receiver takes the second for a repeat. **The
+  second command is lost, and its delivery reports success;**
+- with another command, the receiver answers `ReusedId`, and the third try
+  quarantines the item.
+
+Until Folio closes this, give each deployment another context name, or a
+receiver of its own. The same holds for a receiver written by hand that
+deduplicates by `id`. `test/link_check.gleam` shows both cases.
+
 ## A new release
 
 `context.revision(n)` names the release of the tables that the code is written
@@ -303,6 +342,54 @@ PostgreSQL time passes, so use short deadlines. `test/crew.gleam` with
 `crew_test` and `crew_check` is a small model. Memory has no concurrency, and
 its ports accept numbers that PostgreSQL's columns do not. An application that
 tests on PostgreSQL alone writes one port.
+
+### A simulation
+
+`folio/simulation` runs one or several contexts in memory, joined by their
+links. A seed chooses which call or delivery commits next, which one is
+repeated or stops between two commits, and when a clock moves. `handoff.gleam`
+declares two contexts, with the balances of both people as the rule:
+
+```gleam
+let assert Ok(sim) =
+  simulation.new(
+    world: World(set.new(), dict.new()),
+    contexts: [
+      simulation.context(runtime.memory(awards.program, set.new()), fn(w, s) {
+        World(..w, given: runtime.data(s))
+      }),
+      simulation.context(
+        runtime.memory(bank.program, bank.no_books()),
+        fn(w, s) { World(..w, balances: runtime.data(s).balances) },
+      ),
+    ],
+    links: [pays(awards, bank)],
+    calls: list.map(people, fn(who) {
+      simulation.call(who, awards.grant, who)
+    }),
+    always: every(_, fn(balance) { balance <= 10 }, " was paid twice"),
+    idle: fn(_) { Ok(Nil) },
+    settled: every(_, fn(balance) { balance == 10 }, " was not paid"),
+  )
+```
+
+- `always` is checked after every commit, `settled` when no work is left.
+- `idle` is checked when nothing is due, so that only time or a new call could
+  change something. Use it for what must happen at once: an order that fails
+  must give its stock back then, and not when the hold expires. A rule at the
+  end cannot tell the two apart.
+
+A failure comes back with a schedule from which no step can be left out, and
+`schedule.show` prints it as code for a regression test. Count what the runs
+met, as `reservations_memory.gleam` does, and plant a wrong decision once:
+rules that never fail prove nothing.
+
+**What it cannot show:** turns run one after another, so it finds no race
+inside a turn, no contention, no `Busy` and no quarantine. It runs the memory
+ports, so it says nothing about your SQL, its column types or its constraints.
+Those need a scenario and a [race test](#a-race-test) on PostgreSQL. It refuses
+two contexts of one name, so it does not show the collision
+[above](#two-deployments-one-receiver) either.
 
 ### `runtime.checked`
 
