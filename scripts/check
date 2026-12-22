@@ -7,6 +7,7 @@ if ! command -v gleam >/dev/null || ! command -v initdb >/dev/null || ! command 
 fi
 gleam format --check src test
 scripts/packages
+scripts/excerpts
 gleam build --warnings-as-errors
 gleam test
 tmp=$(mktemp -d /tmp/folio.XXXXXXXX)
