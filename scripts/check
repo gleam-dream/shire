@@ -170,6 +170,8 @@ part_adversity() {
   example adversity_admission
   # A narrowed context, and a store on a pool of its own beside it.
   example own_pool
+  # Message IDs in order, and the journal's key that keeps them apart.
+  example ordered_ids
   example adversity_poison
   # Killing workers deliberately makes the supervisor report restarts.
   if ! example adversity_shutdown > "$tmp/shutdown.log" 2>&1; then

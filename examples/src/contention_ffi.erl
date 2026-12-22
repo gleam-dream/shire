@@ -1,7 +1,7 @@
 %% Load for `contention` at a fixed rate, whatever the system does, and one
 %% table for what the calls and their events say.
 -module(contention_ffi).
--export([reset/0, event/2, offer/4, wait/1, line/2, env/2, md5/1, pad/1]).
+-export([reset/0, event/2, offer/4, wait/1, line/2, env/2, md5/1, sha256/1, pad/1]).
 
 reset() ->
     case ets:whereis(?MODULE) of undefined -> ok; _ -> ets:delete(?MODULE) end,
@@ -86,3 +86,5 @@ line(Class, Ms) ->
         io_lib:format("; ~.1f% of ~b attempts lost; place ~s, running ~s, rest ~s ms on the mean",
             [Conflicts * 100 / max(1, Attempts), Attempts, ms(Mean(3)), ms(Mean(5)), ms(Mean(8))]),
         [io_lib:format("; ~b events dropped", [Lost]) || Lost > 0]]).
+
+sha256(Text) -> crypto:hash(sha256, Text).
