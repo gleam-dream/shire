@@ -7,9 +7,11 @@
 ////                                 submit that many IDs, each until it is
 ////                                 settled: `settled <id> <answer>`, and last
 ////                                 `loaded <prefix> <what it met>`
-////     submit <id> <account> <ms>  submit once: `answer <id> <ms> <answer>`
-////     hold <turn | call | none>   stop where a turn has saved, or where the
-////                                 receiver was called: `held …`
+////     submit <id> <account> <ms>  submit once: `answer <id> <ms> <late> <answer>`
+////     hold <turn | bare | call | none>
+////                                 stop where a turn has saved, `bare` without
+////                                 the limit that Folio gave its session, or
+////                                 where the receiver was called: `held …`
 
 import folio/error
 import folio/port.{type Postgres}
@@ -48,7 +50,15 @@ fn serving(release: String) -> Nil {
   let name = env("HOSTS_DATABASE")
   let pool = database.pool(First, name, 16)
   let there = database.pool(Second, name, 8)
-  let desk = desk.new(desk.release(release), saved: held("turn", _))
+  let desk =
+    desk.new(
+      desk.release(release),
+      bare: fn() { console.holds("bare") },
+      saved: fn(account) {
+        held("turn", account)
+        held("bare", account)
+      },
+    )
   let lines = console.lines()
   let store = open(desk, pool, False)
   io.println("ready")
@@ -86,8 +96,7 @@ fn serve(node: Node, lines: Subject(String)) -> Nil {
     }
     ["submit", id, account, ms] -> {
       let assert Ok(ms) = int.parse(ms)
-      process.spawn(fn() { submit(node, id, account, ms) })
-      Nil
+      submit(node, id, account, ms)
     }
     other -> panic as { "unknown: " <> string.join(other, " ") }
   }
@@ -105,24 +114,13 @@ fn work(node: Node) -> Nil {
 }
 
 fn submit(node: Node, id: String, account: String, ms: Int) -> Nil {
-  let from = console.millis()
-  let answer =
-    runtime.submit(runtime.within(node.store, ms), id, node.desk.add, #(
-      account,
-      1,
-    ))
-  io.println(
-    "answer "
-    <> id
-    <> " "
-    <> int.to_string(console.millis() - from)
-    <> " "
-    <> case answer {
-      Ok(#(_, runtime.Accepted(balance))) -> int.to_string(balance)
-      Ok(#(_, other)) -> string.inspect(other)
-      Error(fault) -> string.inspect(fault)
-    },
-  )
+  use <- console.answer(id)
+  let store = runtime.within(node.store, ms)
+  case runtime.submit(store, id, node.desk.add, #(account, 1)) {
+    Ok(#(_, runtime.Accepted(balance))) -> int.to_string(balance)
+    Ok(#(_, other)) -> string.inspect(other)
+    Error(fault) -> string.inspect(fault)
+  }
 }
 
 fn load(

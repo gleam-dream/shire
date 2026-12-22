@@ -1,7 +1,7 @@
 %% What the two programs need of the system: the environment, lines in and out,
 %% and other programs.
 -module(hosts_ffi).
--export([env/1, read_line/0, halt/1, millis/0, set/2, get/2,
+-export([env/1, read_line/0, halt/1, millis/0, set/2, get/2, timed/1,
          start/2, tell/2, receive_line/2, run/2, log_nothing/0]).
 
 env(Name) ->
@@ -20,6 +20,23 @@ log_nothing() -> logger:set_primary_config(level, none), nil.
 halt(Code) -> erlang:halt(Code).
 
 millis() -> erlang:monotonic_time(millisecond).
+
+%% What Work gave, how many milliseconds it took, and the most by which a
+%% process beside it that only slept was woken too late.
+timed(Work) ->
+    Beside = spawn_link(fun() -> sleeping(0) end),
+    From = millis(),
+    Result = Work(),
+    Took = millis() - From,
+    Beside ! {over, self()},
+    receive {late, Beside, Late} -> {Result, Took, Late} end.
+
+sleeping(Most) ->
+    From = millis(),
+    Late = fun() -> max(Most, millis() - From - 10) end,
+    receive {over, To} -> To ! {late, self(), Late()}
+    after 10 -> sleeping(Late())
+    end.
 
 set(Key, Value) -> persistent_term:put({hosts, Key}, Value), nil.
 get(Key, Default) -> persistent_term:get({hosts, Key}, Default).

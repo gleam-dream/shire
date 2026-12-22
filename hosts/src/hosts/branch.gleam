@@ -87,20 +87,9 @@ fn serve(
 
 fn answer(id, ms, submit: fn(Int) -> Result(String, error.Fault)) -> Nil {
   let assert Ok(ms) = int.parse(ms)
-  process.spawn(fn() {
-    let from = console.millis()
-    let answer = case submit(ms) {
-      Ok(answer) -> answer
-      Error(fault) -> string.inspect(fault)
-    }
-    io.println(
-      "answer "
-      <> id
-      <> " "
-      <> int.to_string(console.millis() - from)
-      <> " "
-      <> answer,
-    )
-  })
-  Nil
+  use <- console.answer(id)
+  case submit(ms) {
+    Ok(answer) -> answer
+    Error(fault) -> string.inspect(fault)
+  }
 }

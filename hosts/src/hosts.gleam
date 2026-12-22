@@ -334,8 +334,12 @@ fn adding() -> Nil {
 
 // --- The network between a node and the database is cut ---------------------
 
-/// What one submission may take beyond its limit.
+/// What one submission may take beyond its limit, on a calm machine.
 const slack = 200
+
+/// Where a process that only slept was woken later than this, the machine was
+/// not calm, and the scenario does not judge how long an answer took.
+const calm = 100
 
 fn cut() -> Nil {
   let at = install.desk("cut")
@@ -347,7 +351,7 @@ fn cut() -> Nil {
   host.cut(a, First)
   let answer = submitted(a, "early", "x", 2000)
   holds(
-    "cut before the turn: " <> answer.0,
+    "cut before the turn: " <> answer.line,
     list.flatten([
       ends(answer, "Busy", 2000),
       verdict.expect(
@@ -371,7 +375,7 @@ fn cut() -> Nil {
     answered(a, "middle")
   }
   holds(
-    "cut after the turn had saved: " <> answer.0,
+    "cut after the turn had saved: " <> answer.line,
     list.append(
       ends(answer, "Busy", 2000),
       verdict.expect(
@@ -393,9 +397,9 @@ fn cut() -> Nil {
   verdict.waits(at.db, committing, 0, 5000)
   holds(
     "cut during a COMMIT that went through: "
-      <> committed.0
+      <> committed.line
       <> "; and during one that PostgreSQL refused: "
-      <> refused.0,
+      <> refused.line,
     list.flatten([
       ends(committed, "Uncertain", 3000),
       ends(refused, "Uncertain", 3000),
@@ -439,29 +443,31 @@ const committing =
   "SELECT count(*) FROM pg_stat_activity
   WHERE datname = current_database() AND wait_event = 'PgSleep' AND query ILIKE 'commit%'"
 
-/// Submit once, and give the whole line, the answer and how long it took.
+type Answer {
+  Answer(line: String, said: String, ms: Int, late: Int)
+}
+
+/// Submit once, and give what it came to.
 fn submitted(on: host.Host, id: String, account: String, ms: Int) {
   host.tell(on, "submit " <> id <> " " <> account <> " " <> int.to_string(ms))
   answered(on, id)
 }
 
-fn answered(on: host.Host, id: String) -> #(String, String, Int) {
+fn answered(on: host.Host, id: String) -> Answer {
   let line = host.until(on, "answer " <> id <> " ", 30_000)
-  let assert ["answer", _, ms, ..answer] = string.split(line, " ")
-  let assert Ok(ms) = int.parse(ms)
-  let answer = string.join(answer, " ")
-  #(answer <> " after " <> int.to_string(ms) <> " ms", answer, ms)
+  let assert ["answer", _, ms, late, ..said] = string.split(line, " ")
+  let assert [Ok(ms), Ok(late)] = list.map([ms, late], int.parse)
+  let said = string.join(said, " ")
+  Answer(said <> " after " <> int.to_string(ms) <> " ms", said, ms, late)
 }
 
-fn ends(
-  answer: #(String, String, Int),
-  wanted: String,
-  limit: Int,
-) -> List(String) {
-  case answer.1 == wanted && answer.2 <= limit + slack {
+/// The answer and its time are what they should be.
+fn ends(answer: Answer, wanted: String, limit: Int) -> List(String) {
+  timely(answer.late)
+  case answer.said == wanted && answer.ms <= limit + slack {
     True -> []
     False -> [
-      answer.0
+      answer.line
       <> ", not "
       <> wanted
       <> " within "
@@ -469,6 +475,16 @@ fn ends(
       <> " ms",
     ]
   }
+}
+
+fn timely(late: Int) -> Nil {
+  let assert True = late <= calm
+    as {
+      "NOT JUDGED: the machine is not calm. A process that only slept was woken "
+      <> int.to_string(late)
+      <> " ms late. Run this again when nothing else does"
+    }
+  Nil
 }
 
 /// The same ID again, once the network is whole, until it is settled.
@@ -487,7 +503,7 @@ fn settles(on: host.Host, id: String, account: String, wanted: String) -> Nil {
 
 fn settle(on: host.Host, id, account, by: Int) {
   let answer = submitted(on, id, account, 5000)
-  case answer.1 {
+  case answer.said {
     "Busy" | "Uncertain" ->
       case host.millis() < by {
         True -> settle(on, id, account, by)
@@ -499,39 +515,39 @@ fn settle(on: host.Host, id, account, by: Int) {
 
 // --- A host vanishes --------------------------------------------------------
 
-/// A host that loses its power or its network in a turn closes nothing, so
-/// PostgreSQL keeps its session, and the locks of its turn, until TCP or a
-/// setting ends it. The control has PostgreSQL's own settings.
+/// A host that loses its power or its network in a turn closes nothing.
+/// PostgreSQL would keep its session, and the locks of its turn, until TCP ends
+/// it: Folio has it end the session. The control takes that limit out.
 fn vanished() -> Nil {
-  let #(answer, violations) = lost("vanished", "10s")
+  let #(answer, violations) = lost("vanished", "turn")
   holds(
-    "a host vanished in a turn, and PostgreSQL ends a transaction that is idle for 10 s: the other host's turn of the same account ended with "
-      <> answer,
+    "a host vanished in a turn: the other host's turn of the same account ended with "
+      <> answer
+      <> ", and a release went through",
     violations,
   )
-  let #(answer, violations) = lost("vanished_default", "0")
-  control("the same without that setting, given up with " <> answer, violations)
+  let #(answer, violations) = lost("vanished_bare", "bare")
+  control(
+    "the same without Folio's limit for the session, given up with " <> answer,
+    violations,
+  )
 }
+
+/// By when the turn of a vanished host is over: an attempt has 5 s, the
+/// session a tenth and 0.1 s more, and who waits may be in a pause.
+const over_by = 6000
 
 /// The first host is cut off between a turn's save and its COMMIT, and never
 /// comes back. Gives what the second meets on the same account, for 20 s, and
 /// then a release.
-fn lost(name: String, idle: String) {
+fn lost(name: String, place: String) {
   let at = install.desk(name)
-  install.execute(
-    at.db,
-    "ALTER DATABASE "
-      <> name
-      <> " SET idle_in_transaction_session_timeout = '"
-      <> idle
-      <> "'",
-  )
   let first = host.ready(name <> "-a", name, "first")
   let second = host.ready(name <> "-b", name, "first")
   on([second], "work")
-  host.tell(first, "hold turn")
+  host.tell(first, "hold " <> place)
   host.tell(first, "submit lost x 60000")
-  let _ = host.until(first, "held turn", 5000)
+  let _ = host.until(first, "held " <> place, 5000)
   let from = host.millis()
   host.cut(first, First)
   host.kill(first)
@@ -548,6 +564,10 @@ fn lost(name: String, idle: String) {
     list.flatten([
       beside,
       ends(answer, "1", 5000),
+      case ms <= over_by {
+        True -> []
+        False -> ["that took " <> int.to_string(ms) <> " ms"]
+      },
       verdict.settled(at, 2, 100),
       release,
     ])
@@ -555,7 +575,7 @@ fn lost(name: String, idle: String) {
   // Another node may get its address.
   host.heal(first, First)
   #(
-    answer.1 <> ", " <> int.to_string(ms) <> " ms after it vanished",
+    answer.said <> ", " <> int.to_string(ms) <> " ms after it vanished",
     violations,
   )
 }
@@ -579,7 +599,7 @@ fn linked_contexts() -> Nil {
     at,
     clerk,
     Second,
-    "cut off from the office before the delivery: asked with " <> asked.0,
+    "cut off from the office before the delivery: asked with " <> asked.line,
     "before",
     "done",
     [

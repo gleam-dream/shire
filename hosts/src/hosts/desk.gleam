@@ -55,8 +55,13 @@ pub fn release(name: String) -> Release {
 }
 
 /// `saved` runs in the turn of an `add`, after it wrote its row and before
-/// COMMIT.
-pub fn new(release: Release, saved saved: fn(String) -> Nil) -> Desk {
+/// COMMIT. A `bare` one first takes out the limit that Folio gave the session,
+/// for a control.
+pub fn new(
+  release: Release,
+  bare bare: fn() -> Bool,
+  saved saved: fn(String) -> Nil,
+) -> Desk {
   let Release(revision:, unit:, thanks:) = release
   let ctx = context.new("desk") |> context.revision(revision)
   let amount = codec.pair(codec.text, codec.integer)
@@ -97,11 +102,15 @@ pub fn new(release: Release, saved saved: fn(String) -> Nil) -> Desk {
           #(option.unwrap(row, 0), Nil)
         },
         save: fn(db, s) {
-          use _ <- result.map(port.wrote(
+          use _ <- result.try(port.wrote(
             db,
             put_balance(_, s.command.0, s.after),
             rows: 1,
           ))
+          use _ <- result.map(case bare() {
+            True -> port.one(db, unlimited)
+            False -> Ok(Nil)
+          })
           saved(s.command.0)
         },
       ),
@@ -254,6 +263,15 @@ pub fn receive(
   |> pog.parameter(pog.int(payment.1))
   |> pog.execute(db)
   |> result.replace(Nil)
+}
+
+/// WRONG ON PURPOSE: PostgreSQL waits for this session without end.
+fn unlimited(db: pog.Connection) {
+  pog.query(
+    "SELECT set_config('idle_in_transaction_session_timeout', '0', true)",
+  )
+  |> pog.returning(decode.success(Nil))
+  |> pog.execute(db)
 }
 
 /// WRONG ON PURPOSE, for the controls: the same work without Folio. It looks

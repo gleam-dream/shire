@@ -80,12 +80,14 @@ Everything ran on one host.
 ## Several nodes
 
 `scripts/hosts --processes [scenario]` starts each node as a program of its own
-and does it harm. It is no part of `scripts/check`. **All of it ran on one
+and does it harm. `scripts/check` only compiles it. **All of it ran on one
 machine.** The network is a relay there that holds back what passes; it still
 accepts connections while it is cut, and there is one clock. So this shows what
 programs do that share only their database, and not yet what hosts do.
 
-Each scenario must find its control wrong.
+Each scenario must find its control wrong. How long an answer took is judged
+only on a calm machine: beside each call a process does nothing but sleep, and
+if it was woken more than 0.1 s late, the run ends as not judged.
 
 | Scenario | At risk | Evidence | Control |
 | --- | --- | --- | --- |
@@ -93,7 +95,7 @@ Each scenario must find its control wrong.
 | `killed`: SIGKILL in a turn, in a receiver's call and at work | P2, P4, P6 | Nothing of the turn stays, and the other node settles its ID. The receiver is called again with the same ID. | A write outside the transaction, and a receiver that does not look at the ID: twice each |
 | `release`: a release commits while two old nodes are at work | P1, P2, P4 | Every later submission of the old nodes is `SchemaChanged`. The new node settles all IDs once and gives the old answers. With a release that only adds, both serve, and the new workflow's work waits for a new node. Old and new are two definitions in one program. | The same change under the old number: wrong balances |
 | `cut`: no packet passes, before a turn, in it, and during COMMIT | P2, P4 | `Busy` with nothing committed before COMMIT, `Uncertain` during it, each at the call's limit. One such COMMIT went through and one was refused. Every ID settled once when sent again. | A new ID after `Uncertain`: credited twice |
-| `vanished`: a host is lost in a turn and closes nothing | P3 | **Not bounded by Folio.** PostgreSQL keeps the session and its locks. With `idle_in_transaction_session_timeout` at 10 s, the other node went on after 10 s. | PostgreSQL's defaults: `Busy` for that instance during the 20 s of the test, and a release failed on its lock |
+| `vanished`: a host is lost in a turn and closes nothing | P3 | PostgreSQL has its own defaults. The other node went on with the same account within 6 s, and a release went through. | Folio's limit for a silent session taken out: `Busy` for that account during the 20 s of the test, and a release failed on its lock |
 | `linked`: two contexts on two servers, cut off at each step of a delivery, and while an owed answer is settled | P2, P6 | Each case is opened once and told once. | A new ID at each call: opened twice |
 | `failover`: the server is lost and a streaming standby takes its place | P2, P6 | Synchronous, with two nodes at work: nothing that was answered is missing. Asynchronous: the last 20 turns were lost, as [OPERATIONS.md](OPERATIONS.md#backup-and-restore) says. Sent again under their IDs they settled once, and the receiver knew their payments. | The asynchronous standby itself |
 

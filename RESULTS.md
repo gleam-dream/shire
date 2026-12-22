@@ -103,6 +103,13 @@ after, medians of 16 runs of each in turns, with a median difference of 10 µs
 between neighbours, which ranged from -40 to 79. Reads are plain queries and
 did not change.
 
+The limit for a silent session added 0.5 to 3.3 µs to a small turn of about
+500 µs: four rounds of 10,000 pairs, with and without it in turns, on a quiet
+machine. Pairs without a difference were up to 1 µs apart. It is one more value
+in the statement that sets the other limits, and it writes no WAL of its own:
+739 bytes a turn without it and 743 with it, where runs of one kind ranged from
+697 to 779.
+
 ### An observer
 
 `examples/src/observed_cost.gleam`: the stores take calls by turns, 800 of each.
