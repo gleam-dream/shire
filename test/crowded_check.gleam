@@ -319,11 +319,6 @@ pub fn run(
       let assert Ok(answer) = process.receive(reply, 5000)
       answer
     })
-  let answer = fn(answers) {
-    use answer <- list.each(answers)
-    let assert Ok(reply) = process.receive(calls, 5000)
-    process.send(reply, answer)
-  }
 
   let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")
   let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")
@@ -357,11 +352,11 @@ pub fn run(
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(runtime.supervised(s, 5))
     |> supervisor.start
-  let later = error.RetryLater("later")
-  let no = error.Rejected("no")
-  answer([Error(later), Error(later)])
-  // The worker reports no failure to postpone, so look at the rows.
-  settle(fn() {
+  // The worker reports no failure to postpone, so look at the rows. The first
+  // item can be due again, and called again, before the second was called.
+  let later = Error(error.RetryLater("later"))
+  let #(Nil, _) = {
+    use <- answering(calls, later)
     case
       installed.number(
         pool,
@@ -371,28 +366,28 @@ pub fn run(
       2 -> Ok(Nil)
       _ -> Error(Nil)
     }
-  })
-  answer(list.repeat(Error(no), 6))
-  let quarantined =
-    settle(fn() {
-      let assert Ok(found) = runtime.quarantined(s, 10)
-      case found {
-        [_, _] -> Ok(found)
-        _ -> Error(Nil)
-      }
-    })
+  }
+  let #(quarantined, refused) = {
+    use <- answering(calls, Error(error.Rejected("no")))
+    let assert Ok(found) = runtime.quarantined(s, 10)
+    case found {
+      [_, _] -> Ok(found)
+      _ -> Error(Nil)
+    }
+  }
+  let assert 6 = refused as "three refusals for each item"
   list.each(quarantined, fn(item) {
     let assert runtime.Quarantined(workflow: "news", failures: 3, ..) = item
     let assert Ok(Nil) = runtime.resume(s, item.id)
   })
-  answer([Ok(Nil), Ok(Nil)])
-  let Nil =
-    settle(fn() {
-      case runtime.backlog(s) {
-        Ok(runtime.Backlog(0, 0, 0, None)) -> Ok(Nil)
-        _ -> Error(Nil)
-      }
-    })
+  let #(Nil, accepted) = {
+    use <- answering(calls, Ok(Nil))
+    case runtime.backlog(s) {
+      Ok(runtime.Backlog(0, 0, 0, None)) -> Ok(Nil)
+      _ -> Error(Nil)
+    }
+  }
+  let assert 2 = accepted as "one acceptance for each item"
   process.unlink(worker.pid)
   process.kill(worker.pid)
   process.sleep(2)
@@ -404,17 +399,40 @@ pub fn run(
   bounded(pool, definition)
 }
 
-fn settle(probe: fn() -> Result(a, Nil)) -> a {
-  settling(probe, 250)
+/// Give every call of the receiver this answer until `probe` finds its state,
+/// and count the answers. A call that comes later waits for the next answer.
+fn answering(
+  calls: process.Subject(process.Subject(answer)),
+  answer: answer,
+  probe: fn() -> Result(state, Nil),
+) -> #(state, Int) {
+  answer_until(calls, answer, probe, 0, 250)
 }
 
-fn settling(probe: fn() -> Result(a, Nil), left: Int) -> a {
+fn answer_until(
+  calls: process.Subject(process.Subject(answer)),
+  answer: answer,
+  probe: fn() -> Result(state, Nil),
+  given: Int,
+  left: Int,
+) -> #(state, Int) {
   case probe() {
-    Ok(found) -> found
+    Ok(found) -> #(found, given)
     Error(Nil) -> {
-      let assert True = left > 0 as "still waiting after 5 s"
-      process.sleep(20)
-      settling(probe, left - 1)
+      let assert True = left > 0
+        as {
+          "still waiting after 5 s and "
+          <> int.to_string(given)
+          <> " answers "
+          <> string.inspect(answer)
+        }
+      case process.receive(calls, 20) {
+        Ok(reply) -> {
+          process.send(reply, answer)
+          answer_until(calls, answer, probe, given + 1, left - 1)
+        }
+        Error(Nil) -> answer_until(calls, answer, probe, given, left - 1)
+      }
     }
   }
 }
