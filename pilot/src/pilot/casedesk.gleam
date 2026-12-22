@@ -5,7 +5,7 @@
 
 import folio/codec.{type Codec}
 import folio/context
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{type Db, type Failure, type Memory, type Port, type Postgres}
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
@@ -13,7 +13,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import pilot/sql
-import pog
 
 pub type Status {
   Open
@@ -338,10 +337,9 @@ fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
     },
     save: fn(db, s) {
       let Case(status, revision, due) = s.change
-      use revision <- result.try(port.bigint(revision))
-      use due <- result.try(port.bigint(due))
       port.wrote(
-        sql.put_case(db, case_id(s.command), status_name(status), revision, due),
+        db,
+        sql.put_case(_, case_id(s.command), status_name(status), revision, due),
         rows: 1,
       )
     },
@@ -349,8 +347,8 @@ fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
 }
 
 /// The case, inside a turn or outside one.
-pub fn find(db: pog.Connection, id: String) -> Result(Option(Case), Failure) {
-  use row <- result.try(port.optional(sql.find_case(db, id)))
+pub fn find(db: Db(access), id: String) -> Result(Option(Case), Failure) {
+  use row <- result.try(port.optional(db, sql.find_case(_, id)))
   case row {
     None -> Ok(None)
     Some(row) ->
