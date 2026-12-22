@@ -46,13 +46,18 @@ pub fn outside(outlet: Outlet(c)) -> Link {
 /// `world` is the view before any context has filled its part. Every outlet
 /// needs one link, and every link and call an address in one of the contexts.
 ///
+/// The stores may have a past. A reply to a context that is not here, or an
+/// event's copy for a subscriber without a link here, stays pending, as it does
+/// on PostgreSQL. `runtime.ready` of its store shows it.
+///
 /// Three rules read the world and give their own words when they are broken:
 ///
 /// - `always`, after every commit of any context.
 /// - `idle`, when no work is due, so that nothing but time or a new call can
 ///   change anything. What must happen at once has happened by then, and what
 ///   only a later deadline would repair has not.
-/// - `settled`, when a `Settle` found no work left at any time.
+/// - `settled`, when a `Settle` found no work left at any time, except what waits
+///   for a context that is not here.
 pub fn new(
   world world: world,
   contexts contexts: List(Context(world)),

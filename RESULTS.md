@@ -14,7 +14,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
-| Unit tests | `test/*_test.gleam` | On memory stores: declarations, codecs, ports, deliveries, the clock, replay, rules over many rows, simulations of one and two contexts and their links. The text of every migration file is held whole. |
+| Unit tests | `test/*_test.gleam` | On memory stores: declarations, codecs, ports, deliveries, the clock, replay, rules over many rows, simulations of one and two contexts and their links. A run that is cut after any commit, or goes on in another simulation, ends as one that was not (`resumption_test`). The text of every migration file is held whole. |
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
 | README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
 | Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts and pending work. A release goes up and down; behind a long reader it fails whole and applies later. Installations of 0.1 and `125af44` become equal to a new one and keep every row. A large journal of 0.1 goes past the file's limit and is adopted after the operator's statements. |

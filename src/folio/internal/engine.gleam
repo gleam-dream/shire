@@ -2408,6 +2408,14 @@ pub fn command_of(
   }
 }
 
+/// Whether a memory store has this receipt.
+pub fn recorded(store: Store(Memory(db)), id: String) -> Bool {
+  case store.db {
+    Snapshot(state, _, _) -> mem.entry(state, id) != None
+    Pool(..) -> False
+  }
+}
+
 /// The commits of a whole delivery.
 pub fn commits(link: Link) -> Int {
   case link.route {

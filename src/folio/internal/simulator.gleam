@@ -39,6 +39,7 @@ pub opaque type Context(w) {
     unlinked: fn(List(Link)) -> List(String),
     accept: fn(String, engine.Message, p.Cause) -> Result(Turn(w), Fault),
     asked: fn(String) -> Result(Option(String), Fault),
+    recorded: fn(String) -> Bool,
     hears: fn(Link) -> Result(String, Nil),
     hear: fn(Link, String) -> Result(Context(w), Fault),
     may_go: fn(engine.Ticket) -> Result(Nil, Fault),
@@ -82,6 +83,7 @@ pub fn context(
       turned(engine.accept(store, id, message, cause))
     },
     asked: engine.command_of(store, _),
+    recorded: engine.recorded(store, _),
     hears: engine.hears(store, _),
     hear: fn(link, listener) {
       engine.hear(store, link, listener) |> result.map(context(_, see))
@@ -120,19 +122,16 @@ type Made {
   Made(id: String, context: String, message: engine.Message)
 }
 
-type Item {
-  Item(name: String, context: String, ticket: engine.Ticket)
+type Item(w) {
+  Item(name: String, context: String, ticket: engine.Ticket, taker: Taker(w))
 }
 
 type State(w) {
   State(
     contexts: List(Context(w)),
     world: w,
-    // By work ID. No two items have the same.
-    names: Dict(String, String),
-    // Turns committed so far, as context and receipt. A name is only for
-    // people: a call may have the name of a delivery.
-    done: List(#(String, String)),
+    // By `key`. No two items have the same.
+    names: Dict(#(String, String), String),
   )
 }
 
@@ -190,12 +189,12 @@ pub fn new(
   let names =
     list.flat_map(contexts, fn(c) {
       list.index_map(c.pending, fn(t, i) {
-        #(engine.work_id(t), c.name <> "." <> int.to_string(i))
+        #(key(c, engine.work_id(t)), c.name <> "." <> int.to_string(i))
       })
     })
     |> dict.from_list
   Simulation(
-    State(contexts, world, names, []),
+    State(contexts, world, names),
     links,
     calls,
     always:,
@@ -267,11 +266,14 @@ fn commit(
   case done {
     Error(fault) -> Error(Stop(Faulted(fault), commits))
     Ok(Turn(context, saved, words)) -> {
-      let key = #(context.name, saved.id)
-      let again = list.contains(state.done, key)
+      // A name is only for people: a call may have the name of a delivery.
+      let again =
+        list.any(state.contexts, fn(before) {
+          before.name == context.name && before.recorded(saved.id)
+        })
       let names =
         list.fold(context.pending, state.names, fn(names, ticket) {
-          let id = engine.work_id(ticket)
+          let id = key(context, engine.work_id(ticket))
           use <- bool.guard(dict.has_key(names, id), names)
           let name = case p.target(engine.destination(ticket)) {
             // `one.order_placed` is copied to `one.order_placed/billing`.
@@ -281,11 +283,7 @@ fn commit(
           dict.insert(names, id, free(names, name))
         })
       let world = context.see(state.world)
-      let state =
-        State(..replace(state, context), world:, names:, done: [
-          key,
-          ..state.done
-        ])
+      let state = State(..replace(state, context), world:, names:)
       let entry = fn() {
         let #(command, outcome) = words()
         Commit(
@@ -307,8 +305,13 @@ fn commit(
   }
 }
 
+/// Two contexts may have an item of one ID.
+fn key(context: Context(w), work: String) -> #(String, String) {
+  #(context.name, work)
+}
+
 /// This name, or the first after it that no item has.
-fn free(names: Dict(String, String), name: String) -> String {
+fn free(names: Dict(#(String, String), String), name: String) -> String {
   case list.contains(dict.values(names), name) {
     True -> free(names, name <> "'")
     False -> name
@@ -347,56 +350,67 @@ fn finish(state: State(w), _: p.Saved, commits: List(Entry)) -> Step(w) {
   Ok(#(state, commits))
 }
 
-fn items(state: State(w)) -> List(Item) {
-  use c <- list.flat_map(state.contexts)
-  use ticket <- list.map(c.pending)
-  let assert Ok(name) = dict.get(state.names, engine.work_id(ticket))
-  Item(name, c.name, ticket)
+/// Who takes an item, as on PostgreSQL.
+type Taker(w) {
+  /// A workflow of the context, or an event that is copied.
+  Itself
+  /// The link of the item's outlet or subscriber.
+  Over(Link)
+  /// The link whose request a queued reply answers, and the context that asked.
+  Asker(Link, Context(w))
+  /// The other context is not here, so the item waits for it.
+  Nobody
 }
 
-fn due(state: State(w)) -> List(Item) {
-  use item <- list.filter(items(state))
+fn items(sim: Simulation(w), state: State(w)) -> List(Item(w)) {
+  use c <- list.flat_map(state.contexts)
+  use ticket <- list.filter_map(c.pending)
+  let assert Ok(name) = dict.get(state.names, key(c, engine.work_id(ticket)))
+  case taker(sim, state, c, engine.destination(ticket)) {
+    Nobody -> Error(Nil)
+    taker -> Ok(Item(name, c.name, ticket, taker))
+  }
+}
+
+fn due(sim: Simulation(w), state: State(w)) -> List(Item(w)) {
+  use item <- list.filter(items(sim, state))
   let assert Ok(c) = find(state, fn(c) { c.name == item.context })
   engine.due(item.ticket) <= c.now
   && c.may_go(item.ticket) != Error(error.TooEarly)
 }
 
-/// The link whose request a queued reply answers, and the context that asked.
-fn reply_to(
+fn taker(
   sim: Simulation(w),
   state: State(w),
-  item: Item,
-) -> Option(#(Link, Context(w))) {
-  let target = Some(engine.destination(item.ticket))
-  use <- bool.guard(
-    p.target(engine.destination(item.ticket)) != p.Replies,
-    None,
-  )
-  list.find_map(sim.links, fn(link) {
-    use c <- result.try(find(state, fn(c) { c.departs(link) }))
-    case engine.asker(link, c.name, "") == target {
-      True -> Ok(#(link, c))
-      False -> Error(Nil)
-    }
-  })
-  |> option.from_result
-}
-
-/// The link of the item's own context: another may have an outlet of that name.
-fn link_of(sim: Simulation(w), state: State(w), item: Item) -> Option(Link) {
-  list.find(sim.links, fn(link) {
-    engine.serves(link, engine.destination(item.ticket))
-    && list.any(state.contexts, fn(c) {
-      c.name == item.context && c.departs(link)
+  from: Context(w),
+  queue: String,
+) -> Taker(w) {
+  let over =
+    // Another context may have an outlet of that name.
+    list.find(sim.links, fn(link) {
+      engine.serves(link, queue) && from.departs(link)
     })
-  })
-  |> option.from_result
+  case p.target(queue), over {
+    p.Replies, _ ->
+      list.find_map(sim.links, fn(link) {
+        use c <- result.try(find(state, fn(c) { c.departs(link) }))
+        case engine.asker(link, c.name, "") == Some(queue) {
+          True -> Ok(Asker(link, c))
+          False -> Error(Nil)
+        }
+      })
+      |> result.unwrap(Nobody)
+    _, Ok(link) -> Over(link)
+    p.Copies(..), Error(Nil) -> Nobody
+    // `new` refuses an outlet without a link.
+    p.Declared(_), Error(Nil) -> Itself
+  }
 }
 
 fn deliver(
   sim: Simulation(w),
   state: State(w),
-  item: Item,
+  item: Item(w),
   budget: Int,
 ) -> Step(w) {
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
@@ -404,8 +418,13 @@ fn deliver(
     Error(Stop(Faulted(error.LongChain), []))
   })
   let depth = engine.work(item.ticket).depth
-  case link_of(sim, state, item), reply_to(sim, state, item) {
-    _, Some(#(link, asking)) -> {
+  case item.taker {
+    Nobody -> Ok(#(state, []))
+    Itself -> {
+      let done = source.deliver(item.ticket, p.Taken)
+      commit(sim, state, item.name, [], done, finish)
+    }
+    Asker(link, asking) -> {
       let body = engine.work(item.ticket).message.body
       let found = {
         use answered <- result.try(engine.answered_item(asking.name, body))
@@ -422,7 +441,9 @@ fn deliver(
         Ok(#(answered, #(id, message))) -> {
           // A store that was given with a past may have delivered the request
           // before. The reply then has only its own name.
-          let name = dict.get(state.names, answered) |> result.unwrap(item.name)
+          let name =
+            dict.get(state.names, key(asking, answered))
+            |> result.unwrap(item.name)
           use state, saved, commits <- commit(
             sim,
             state,
@@ -438,16 +459,7 @@ fn deliver(
         }
       }
     }
-    None, None ->
-      commit(
-        sim,
-        state,
-        item.name,
-        [],
-        source.deliver(item.ticket, p.Taken),
-        finish,
-      )
-    Some(link), None -> {
+    Over(link) -> {
       let work = engine.work(item.ticket)
       let id = engine.outward(source.name, work.id)
       let body = work.message.body
@@ -471,7 +483,7 @@ fn deliver(
 fn travel(
   sim: Simulation(w),
   state: State(w),
-  item: Item,
+  item: Item(w),
   link: Link,
   id: String,
   body: String,
@@ -480,11 +492,12 @@ fn travel(
   budget: Int,
   commits: List(Entry),
 ) -> Step(w) {
-  use <- bool.guard(budget <= 0, Ok(#(state, commits)))
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
   let depth = engine.work(item.ticket).depth
   let on = fn(turn, leg, done, handed: fn(p.Saved) -> p.Handed) {
     use state, saved, commits <- commit(sim, state, turn, commits, done)
+    // Whoever stops after this commit does not read its reply.
+    use <- bool.guard(budget <= 1, Ok(#(state, commits)))
     let next = engine.next_leg(link, id, body, leg, saved)
     let handed = handed(saved)
     travel(sim, state, item, link, id, body, next, handed, budget - 1, commits)
@@ -515,7 +528,9 @@ fn travel(
 
 fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
   let nothing = Ok(#(state, []))
-  let ready = fn(name) { list.find(due(state), fn(item) { item.name == name }) }
+  let ready = fn(name) {
+    list.find(due(sim, state), fn(item) { item.name == name })
+  }
   case action {
     Submit(id) ->
       case list.find(sim.calls, fn(call) { call.id == id }) {
@@ -539,13 +554,11 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
       }
     Cut(name, after) ->
       case ready(name) {
-        Ok(item) ->
-          case link_of(sim, state, item), reply_to(sim, state, item) {
-            None, None -> nothing
-            _, _ if after <= 0 -> nothing
-            _, _ -> deliver(sim, state, item, after)
-          }
-        Error(Nil) -> nothing
+        Ok(Item(taker: Over(_), ..) as item)
+          | Ok(Item(taker: Asker(..), ..) as item)
+          if after > 0
+        -> deliver(sim, state, item, after)
+        _ -> nothing
       }
     Advance(name, to) -> {
       let to = moment.unix(to)
@@ -573,12 +586,12 @@ const patience = 2000
 
 /// The next step of a `Settle`: the oldest due item, or the clock that has the
 /// least to go to a deadline.
-fn next_step(state: State(w)) -> Option(Action) {
-  let by_due = fn(a: Item, b: Item) {
+fn next_step(sim: Simulation(w), state: State(w)) -> Option(Action) {
+  let by_due = fn(a: Item(w), b: Item(w)) {
     int.compare(engine.due(a.ticket), engine.due(b.ticket))
     |> order.break_tie(string.compare(a.name, b.name))
   }
-  case list.sort(due(state), by_due), items(state) {
+  case list.sort(due(sim, state), by_due), items(sim, state) {
     [item, ..], _ -> Some(Deliver(item.name))
     [], [] -> None
     [], later ->
@@ -624,7 +637,7 @@ fn perform(
       guard(fn() {
         use #(state, commits) <- result.try(act(sim, state, action))
         // Only a clock can go on from here.
-        use <- bool.guard(due(state) != [], Ok(#(state, commits)))
+        use <- bool.guard(due(sim, state) != [], Ok(#(state, commits)))
         follows(sim.idle, state, commits)
       })
   }
@@ -648,7 +661,7 @@ fn settle(
   guard: Guard(w),
   left: Int,
 ) -> Result(#(State(w), Trace), #(Problem, Trace)) {
-  case next_step(state) {
+  case next_step(sim, state) {
     None ->
       guard(fn() { follows(sim.settled, state, []) })
       |> result.replace(#(state, trace))
@@ -767,23 +780,26 @@ fn pick(from: List(a), random: Int) -> a {
 /// What can happen next, by kind. A kind listed twice is chosen twice as often.
 /// Nothing is left when all calls are made and no work is pending.
 fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
-  let ready = due(state)
-  let pending = items(state)
+  let ready = due(sim, state)
+  let pending = items(sim, state)
   let #(made, unmade) =
     list.partition(sim.calls, fn(call) {
-      list.contains(state.done, #(call.context, "input:" <> call.id))
+      list.any(state.contexts, fn(c) {
+        c.name == call.context && c.recorded("input:" <> call.id)
+      })
     })
   let submits = list.map(unmade, fn(call) { Submit(call.id) })
   let delivers = list.map(ready, fn(item) { Deliver(item.name) })
   let cuts =
     list.flat_map(ready, fn(item) {
-      let commits = case reply_to(sim, state, item) {
-        Some(_) -> Some(2)
-        None -> option.map(link_of(sim, state, item), engine.commits)
+      let commits = case item.taker {
+        Asker(..) -> 2
+        Over(link) -> engine.commits(link)
+        Itself | Nobody -> 1
       }
       case commits {
-        Some(3) -> [Cut(item.name, 1), Cut(item.name, 2)]
-        Some(2) -> [Cut(item.name, 1)]
+        3 -> [Cut(item.name, 1), Cut(item.name, 2)]
+        2 -> [Cut(item.name, 1)]
         _ -> []
       }
     })

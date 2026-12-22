@@ -132,6 +132,7 @@ part_listeners() {
 part_unguarded() {
   scripts/planted listeners
   scripts/planted ports
+  scripts/planted memory
 }
 
 # What a context announces: who gets a copy, from when on, what an operator

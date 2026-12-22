@@ -952,6 +952,9 @@ let assert Ok(sim) =
   must give its stock back then, and not when the hold expires. A rule at the
   end cannot tell the two apart.
 
+The stores of one run can go on in another simulation, with all contexts or some
+of them. What is queued for a context that is not there waits.
+
 A failure comes back with a schedule from which no step can be left out, and
 `schedule.show` prints it as code for a regression test. Count what the runs
 met, as `reservations_memory.gleam` does, and plant a wrong decision once:

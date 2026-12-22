@@ -33,8 +33,8 @@ pub type Action {
   Settle
 }
 
-/// What one commit recorded. `again` is a step already done, which returned its
-/// receipt.
+/// What one commit recorded. `again` is a step already done, in this run or
+/// before it, which returned its receipt.
 pub type Commit {
   Commit(
     context: String,

@@ -6,6 +6,7 @@
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
 #        scripts/planted chains       those of an order, a chain and a refusal
+#        scripts/planted memory       those of the simulation, and of a replay
 #        scripts/planted ports        what a port writes in `load`, and how it raises
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,6 +33,7 @@ together='[taking(list.append(own, others))]'
 # The module that has the scenarios, and what its cluster needs besides.
 module=erase_check
 prepare=true
+server=start_cluster
 
 # without <what> <scenario> <file> <text> <what stands there instead>
 without() {
@@ -48,7 +50,7 @@ without() {
   fi
   if (
     disposable
-    start_cluster
+    "$server"
     "$prepare"
     cd "$copy"
     FOLIO_SCENARIO="$2" gleam run -m "$module"
@@ -193,4 +195,21 @@ ports() {
   without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains or ports}"
+# What needs no database.
+memory() {
+  server=true
+  simulator=src/folio/internal/simulator.gleam
+  module=resumption_test
+  without "an item is named by its context too" equal_ids_test "$simulator" '#(context.name, work)' '#("", work)'
+  without "a reply waits for its asker" alone_test "$simulator" '|> result.unwrap(Nobody)' '|> result.unwrap(Itself)'
+  without "a copy waits for its subscriber" alone_test "$simulator" 'p.Copies(..), Error(Nil) -> Nobody' 'p.Copies(..), Error(Nil) -> Itself'
+  without "a cut reads nothing after its commit" unread_reply_test "$simulator" 'use <- bool.guard(budget <= 1, Ok(#(state, commits)))
+    let next' 'let next'
+  without "what follows another item waits here too" in_line_test "$simulator" '&& c.may_go(item.ticket) != Error(error.TooEarly)' ''
+  without "a link hands on how long a chain is here too" chain_test "$simulator" 'target.accept(id, message, p.Asked(depth, asker))' 'target.accept(id, message, p.Asked(0, asker))'
+  without "an answer goes on with the chain here too" chain_test "$simulator" 'p.Asked(depth + 1, None)' 'p.Asked(0, None)'
+  without "a late answer does here too" chain_test "$simulator" 'asking.accept(id, message, p.Asked(depth, None))' 'asking.accept(id, message, p.Asked(0, None))'
+  without "a repeat is one by the store's receipt" every_cut_and_resumption_test "$simulator" 'before.recorded(saved.id)' 'saved.id == ""'
+}
+
+"${1:?name the guards: erasure, listeners, events, chains, ports or memory}"
