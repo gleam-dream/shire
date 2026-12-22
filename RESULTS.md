@@ -92,12 +92,24 @@ records its receipt and one deadline.
 
 | | p50 | |
 | --- | ---: | --- |
-| Submit, busy machine | 780 µs | median of 40 rounds |
-| Submit, quiet machine | 466 to 508 µs | 1,850 to 2,083 a second, p99 0.7 to 1.6 ms |
-| A plain query on the pool, busy machine | 63 µs | median of 40 rounds |
+| Submit | 568 µs (560 to 598) | 1,669 to 1,774 a second, p99 0.6 to 1.0 ms |
+| A plain query on the pool | 52 µs (49 to 54) | 18,361 to 19,987 a second |
 
-The quiet run, and the two tables below, are older than ports. A turn cost the
-same in both forms when they ran side by side (median ratio 1.00).
+15 rounds of 2,000 on a quiet machine: the median, and in brackets the rounds'
+range.
+
+**A turn became dearer with what it protects.** Three versions ran by turns, 30
+rounds each:
+
+| Version | Submit p50 | p95 | p99 | A second |
+| --- | ---: | ---: | ---: | ---: |
+| Ports and generated queries (`checkpoint/2026-12-21-phase-e`) | 503 µs | 558 | 628 | 1,954 |
+| And limits for a call, shared rules, requests (`checkpoint/2026-12-22-requests`) | 520 µs | 577 | 665 | 1,888 |
+| And erasure, the journal's key, vanished hosts (`checkpoint/2026-12-22-containers`) | 565 µs | 621 | 688 | 1,744 |
+
+So one caller alone waits 12% longer than with the first of them. Under load the
+last is faster, because turns that share nothing no longer
+[conflict](#beside-a-flood).
 
 The limit of a call added about 10 µs to a submit: 544 µs before and 561 µs
 after, medians of 16 runs of each in turns, with a median difference of 10 µs
@@ -118,29 +130,35 @@ A worker's item is the time to deliver 400 due items, divided by 400.
 
 | The observer's handler | Submit p50 µs | Delivery p50 µs | A worker's item µs |
 | --- | ---: | ---: | ---: |
-| No observer, twice | 1,323 and 1,228 | 1,265 and 1,274 | 999 and 986 |
-| Does nothing | 1,242 | 1,270 | 1,076 |
-| Raises | 1,250 | 1,260 | 1,091 |
-| Takes 5 ms, always behind | 1,259 | 1,258 | 1,143 |
-| Hangs | 1,244 | 1,265 | 1,054 |
-| Computes without end | 1,249 | 1,271 | 1,039 |
-| Is not running | 1,238 | 1,260 | 975 |
-| Control: takes 5 ms in the caller | 7,199 | 7,283 | |
+| No observer, twice | 634 and 629 | 616 and 610 | 960 and 929 |
+| Does nothing | 622 | 614 | 983 |
+| Raises | 621 | 613 | 965 |
+| Takes 5 ms, always behind | 619 | 615 | 1,012 |
+| Hangs | 627 | 616 | 972 |
+| Computes without end | 623 | 616 | 960 |
+| Is not running | 619 | 613 | 978 |
+| Control: takes 5 ms in the caller | 6,182 | 6,616 | |
 
 ### Mixed load
 
-`examples/src/sustained.gleam`, two windows of 10 seconds: eight writers on one
+`examples/src/sustained.gleam`, six windows of 10 seconds: eight writers on one
 key, 24 on keys of their own, one caller alone on its key, and four that submit
 deadlines due 10 ms later. One worker delivers them.
 
 | Window | turns/s | lone caller p50 / p95 ms | deadlines submitted | backlog after | VM memory MiB |
 | ---: | ---: | --- | ---: | ---: | ---: |
-| 1 | 3,403 | 7.1 / 22.6 | 4,242 | 3 | 57.3 |
-| 2 | 3,351 | 7.2 / 22.8 | 4,848 | 2 | 61.6 |
+| 1 | 4,201 | 6.8 / 15.8 | 9,875 | 5 | 69.8 |
+| 2 | 5,505 | 5.2 / 8.4 | 8,359 | 7 | 79.3 |
+| 3 | 5,638 | 5.0 / 7.9 | 7,546 | 10 | 83.4 |
+| 4 | 5,558 | 5.1 / 8.2 | 7,959 | 7 | 73.5 |
+| 5 | 5,691 | 5.0 / 7.5 | 7,488 | 5 | 76.6 |
+| 6 | 5,684 | 4.9 / 7.7 | 7,559 | 6 | 82.1 |
 
-The worker keeps up. It takes its connections from the callers' pool, and the
-lone caller waits with everybody else for the context's 16 places. A run of
-three windows had 106 processes at every boundary and 104 at the end.
+The worker keeps up, and memory does not grow from window to window. All 48,786
+reminders were delivered once. The first window begins with empty tables, where
+unrelated turns share pages. The worker takes its connections from the callers'
+pool, and the lone caller waits with everybody else for the context's 16 places.
+There were 106 processes at every boundary and 104 at the end.
 
 ### Load shapes
 
@@ -150,23 +168,18 @@ with overlapping transfers, each request sent twice.
 
 | Workload | Calls | p50 ms | p95 ms | Sent again after `Busy` |
 | --- | ---: | ---: | ---: | ---: |
-| One key | 512 | 41.9 | 56.6 | 0 |
-| The other caller, meanwhile | 48 | 0.7 | 27.9 | 1 |
-| 64 keys | 512 | 33.8 | 64.5 | 0 |
-| The other caller, meanwhile | 48 | 0.6 | 34.4 | 0 |
-| Transfers with duplicates | 192 | 7.4 | 12.5 | 0 |
+| One key | 512 | 35.6 | 72.1 | 0 |
+| The other caller, meanwhile | 48 | 0.6 | 13.8 | 0 |
+| 64 keys, IDs in order | 512 | 10.4 | 13.5 | 0 |
+| The other caller, meanwhile | 48 | 0.6 | 11.5 | 0 |
+| 64 keys, random IDs | 512 | 9.2 | 10.7 | 0 |
+| The other caller, meanwhile | 48 | 0.6 | 9.3 | 0 |
+| Transfers with duplicates | 192 | 7.2 | 12.1 | 0 |
 
-**Read the other caller's p95 with care.** It rests on 48 calls, so it is about
-the third slowest of them. Neither is a wait for the hot instance:
-
-- Beside 64 keys it was the wait for a place. The run's message IDs sort next to
-  each other, so turns that share nothing met on one page of the journal's
-  index and conflicted. The context then narrowed to one or two turns at a
-  time. The table is from before the key [began with a
-  number](DESIGN.md#folios-tables); the program now also runs the 64 keys with
-  random IDs, on a journal of 100,000 turns.
-- Beside one key it is the pause before the caller's own retry, after such a
-  conflict. Taken again, on a busy machine, it was 1.6 to 9.3 ms.
+**Read the other caller's p95 with care.** It rests on 48 calls in a tenth to a
+third of a second, so it is about the third slowest of them. Before the journal's key
+[began with a number](DESIGN.md#folios-tables), 64 keys with IDs in order took
+33.8 ms (p50), and the other caller's p95 was 34.4.
 
 ### Beside a flood
 

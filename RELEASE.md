@@ -9,11 +9,11 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Transactions and concurrency | Yes. Nodes that are killed, cut off or replaced, clocks that differ, and a failover, [in containers of one machine](FAILURES.md#several-nodes) | The same on hosts of their own and over a real network |
 | Migrations and releases | Yes, up and down, from 0.1, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
-| Operations | Backlog, quarantine, resume, pruning, erasure, events | Metrics and alerts in a real deployment |
+| Operations | Backlog, quarantine, resume, pruning, erasure, events, and a host that vanishes in a turn | Metrics and alerts in a real deployment |
 | Changed message formats | One step, always with a new revision | A third form of a codec |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
-| Public surface | Eleven modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |
+| Public surface | Twelve modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |
 | Packaging | `scripts/release` builds everything twice, compares, uses the source archive from an application outside the repository, and qualifies a clone | A licence and a Hex package. A build without access to Hex. |
 
 `scripts/release` works on a committed `production` branch and publishes
@@ -30,6 +30,12 @@ In the code:
 
 1. Fix or accept the consumers' open findings.
 2. Choose a licence and a way to publish.
+3. Propose to `pg_types` the check of integer sizes that Folio installs in the
+   driver. It holds for every `pog` pool on the node.
+4. Accept or change what is cheap to change only before a release: the journal's
+   [key](DESIGN.md#folios-tables), which costs a small turn about 5%, and the
+   [digest of an erased ID](OPERATIONS.md#erasing-a-person), which a guess at the
+   ID can confirm.
 
 In a deployment:
 
