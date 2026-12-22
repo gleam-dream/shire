@@ -9,7 +9,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Transactions and concurrency | Yes | Evidence across hosts, over a network and through a failover |
 | Migrations and releases | Yes, up and down, from 0.1, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
-| Operations | Backlog, quarantine, resume, pruning, events | Metrics and alerts in a real deployment, removing old receipts and instances, erasure |
+| Operations | Backlog, quarantine, resume, pruning, erasure, events | Metrics and alerts in a real deployment |
 | Changed message formats | One step, always with a new revision | A third form of a codec |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
@@ -30,7 +30,6 @@ In the code:
 
 1. Fix or accept the consumers' open findings.
 2. Choose a licence and a way to publish.
-3. Decide how old receipts and instances are removed, and how data is erased.
 
 In a deployment:
 
@@ -41,6 +40,6 @@ In a deployment:
 4. Several workers on several hosts, and operators who repair a quarantine.
 5. A restore with pending work at real size.
 6. Months of growth of `folio_journal` and `folio_instances`, and the cost of
-   pruning them.
+   pruning them and of an erasure.
 7. A pilot that shadows a real application with its external effects off, before
    it takes traffic.

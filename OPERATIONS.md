@@ -211,7 +211,8 @@ instance settles it. Nobody is told, unless the request comes again over a
 The down of the `adopt` file keeps every receipt and leaves the tables of
 `125af44`, which can then serve again. It drops the settlements, so a second
 adoption finds every owed turn open. 0.1 cannot serve again: to go back to it,
-restore a backup.
+restore a backup. `125af44` does not know erased receipts: a message that was
+[erased](#retention-and-erasure) runs again there if it is sent again.
 
 ### Adopting a large journal of 0.1
 
@@ -247,7 +248,8 @@ INSERT INTO legacy.folio_obligations (id, owner)
 
 Then apply the `adopt` file: it finds these, adds what was owed since, and
 takes milliseconds. 0.1 still runs on a schema prepared this way. An
-installation of `125af44` has the first two already. `scripts/migrations`
+installation of `125af44` has the column and the index `folio_trace_age`
+already. `scripts/migrations`
 proves these steps on a journal of 0.1; they are the ones of
 `scripts/large_journal.sql`.
 
@@ -275,8 +277,10 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
   `folio_deployment` by the first `open` of all.
 - The grant on a view stays when a release renames the view.
 - `runtime.prune_traces` needs `UPDATE` on `folio_journal`, and
-  `runtime.detach` on `folio_deployment`. Run them as the owner or a
-  maintenance role.
+  `runtime.detach` on `folio_deployment`. `runtime.erase` needs `UPDATE` on
+  `folio_journal`, and `DELETE` on `folio_instances` and `folio_obligations`.
+  `runtime.forget` needs `UPDATE` and `DELETE` on `folio_journal`. Run them as
+  the owner or a maintenance role.
 
 Only the application's workflows should write the tables that a decision reads.
 Another program must do it in a serializable transaction. A trigger can change
@@ -555,7 +559,8 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
 | `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
 | `contract` | The work names something this definition does not have. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `erased` | The item's ID was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
 | `copied` | The item waited in an outlet when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
 
 A paused item blocks nothing else. To repair it:
@@ -634,6 +639,8 @@ its own.
   Let it send the request again under the same ID. That brings the answer, and
   `resume` then clears the paused reply, which is a repeat. In events a request
   that is repeated after its settlement ends as the settlement, not as `Owed`.
+- **`rejected Erased`**: the asker has erased the request, and nobody waits for
+  this reply. See [below](#what-waits-and-what-was-not-read).
 - **The poll costs the other context little.** With a poll of 100 ms one took
   1.3 ms, 3 ms beside 20,000 due items of its own and 11 ms beside 200,000
   (`test/return_cost.gleam`, each the median of 5 seconds of one run).
@@ -667,19 +674,111 @@ of it can be sensitive.
 until it returns 0. A pruned turn cannot be replayed (`TraceExpired`); its ID
 still answers with the recorded outcome.
 
-Pruning does not erase:
+Pruning removes nothing else. Folio deletes no receipt and no instance by
+itself, and both tables grow. Never delete a receipt by hand: a retried ID is
+then decided again.
 
-- the receipt's ID, instance key, command, time and answer or refusal;
-- `folio_instances`, whose keys hold domain keys;
-- `folio_obligations`, with instance keys and the answers that settled them;
-- commands waiting in `folio_pending`;
-- your own tables, backups and logs.
+### Erasing a person
 
-Folio deletes no receipts and no instances, and both tables grow. If you delete
-receipts by hand, a retried ID is decided again; PostgreSQL refuses to delete
-the receipt of an instance's latest turn. Plan erasure in the domain: keep
-personal data in rows that a workflow can remove, and out of message IDs, keys
-and commands.
+`runtime.erase(store, about)` removes what Folio keeps of the turns and messages
+that `about` picks. `about` gets the name of a workflow or outlet, a command as
+text, and a time; it decodes the command with the address's codec and answers
+whether it concerns the person, or `Error(Nil)` if it cannot tell.
+`ledger.about` in `consumers/ledger` is an example.
+
+1. **Write the person into a list of erasures**, with every key that names them:
+   the IDs of their orders, for example, which only the rows that go next hold.
+   The list belongs to the application. Keep it outside this database's backups.
+2. Delete the application's own rows, in a workflow. Its message ID must not name
+   the person.
+3. Call `runtime.erase` until it returns `Erasure(0, [], [])`.
+4. If the person's data crosses a [link](#links), do the same in the other
+   context. **Erase the sender first**, until nothing waits there: a message that
+   is still queued brings the person back, or meets its own erased receipt.
+5. Run the list again now and then. A message about the person that comes later
+   is a new one, and its receipt, also of a refusal, names them again.
+
+Of a receipt are left the SHA-256 digest of its ID and the time it was written.
+The command, outcome, trace and instance key are gone. So are the instance's row
+if its latest turn is erased, and what the turn owed, with the answer. Whoever
+sends the message again hears `Erased`, whatever the command, and nothing runs.
+
+- **A guess confirms the digest.** Whoever has the table and can guess a message
+  ID can tell that it was used. One machine computed a million such digests in
+  half a second. Where that matters, use random message IDs. IDs of queued work
+  are digests too.
+- It is safe beside turns, workers and a second erasure, and may be interrupted.
+  It reads every receipt, in pages of 500, and ends after the last one. On one
+  machine a million took 3 seconds with an `about` that compares the text, and
+  13 seconds, in an earlier build, with one that decodes each command.
+- `about` sees commands. It does not find a person whom only a message ID, an
+  answer, or the trace of somebody else's turn names. Keep people out of IDs,
+  and prune traces by age.
+- The indexes that serve this cost each turn about 90 bytes of WAL (803 instead
+  of 713 for a small turn), and the claim of an instance is no longer a HOT
+  update.
+
+`runtime.forget(store, older_than_ms, limit)` deletes erased receipts of at least
+that age, and only those. **A message whose ID is forgotten runs again if it is
+sent again.** Choose an age beyond every retry, restored backup and delayed
+message. Until then an erased receipt takes about 270 bytes with its index
+entries.
+
+### What waits, and what was not read
+
+`waiting` lists by ID what concerns the person and is not over. Folio erases none
+of it.
+
+| It is | What to do |
+| --- | --- |
+| A deadline or a queued command | Let it be delivered, then erase again. |
+| An item in the [quarantine](#quarantine-and-repair) | Repair and `resume` it, or delete its row from `folio_pending` as the owner. |
+| A request whose answer is still owed | Settle it with a turn of its instance. |
+| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it is paused as `rejected Erased`, or belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
+
+Its request keeps its receipt until then. The asker's erasure does not say that
+another context still owes it an answer. If that answer comes, it is paused there
+as `rejected Erased`.
+
+An outlet's item paused as `rejected Erased` is a request that was sent again,
+by a restored database for example, after the other context had erased it. It ran
+nothing there, and the answer is gone. Erase the person here too: delete the
+item's row, and call `runtime.erase`.
+
+`unread` names the workflows with a command that `about` could not read. The
+person may be in one. Teach `about` the workflow or the old format; a workflow
+that the code does not have any more counts too.
+
+### What stays outside the tables
+
+`runtime.erase` changes rows. The bytes stay for a while in:
+
+- **data files**, until `VACUUM` and reuse of the page; `VACUUM FULL` rewrites
+  them and takes an exclusive lock;
+- **the WAL and its archive, and standbys**, until those files are recycled or
+  expire;
+- **the planner's statistics** (`pg_statistic`), which hold samples of columns.
+  `ANALYZE` replaces them, but not for a table that is empty by then;
+- **backups**, until they expire;
+- the logs of PostgreSQL and of the application.
+
+In one run of `consumers/ledger/run.sh` 16 data files and one WAL file held the
+person after the erasure. After `VACUUM (FULL, ANALYZE)` it was one data file, the
+statistics of a table that had become empty.
+
+If that is not enough, encrypt personal data in the codecs with a key for each
+person, and destroy the key: that covers backups and the WAL too. Folio has
+nothing for it, and does not test it.
+
+### After a restore, and in a copy
+
+**A database restored from before an erasure has the person again.** So has a
+copy that was made before it, [detached](#a-copy-beside-the-original) or not. Run
+the whole list of erasures there before it serves. An ID that was erased before
+the backup is still known.
+
+A message that the restored database sends again to a context that has erased it
+runs nothing there, and is paused as `rejected Erased`.
 
 ## Backup and restore
 
@@ -705,6 +804,8 @@ After a restore:
 - Everything after the backup is gone, receipts included. An ID from that
   period is decided again, and an outlet may be called again. Receivers should
   remember IDs for longer than your restore window.
+- **Erased people are back.** [Run the list of erasures
+  again](#after-a-restore-and-in-a-copy).
 
 The gate restores a schema with pending work and continues it
 (`examples/src/recovery.gleam`).

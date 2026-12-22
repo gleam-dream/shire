@@ -150,6 +150,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Admission | Too many callers, or no place until the limit | `Busy` |
 | Delivery | A ticket of another store; too early; replaced, cancelled or paused; no receiver; not acknowledged | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged` |
 | Replay | The trace was pruned | `TraceExpired` |
+| Every use of a message ID | Its receipt was [erased](OPERATIONS.md#erasing-a-person) | `Erased` |
 
 `Internal(reason)` is a failure of the engine's own; its text is for diagnosis.
 An exception in application code during `submit` reaches the caller, and nothing
@@ -165,6 +166,7 @@ commits.
 | `Error(Busy)` | The store has tried for the whole limit. Say that the request was not done, or send the same ID and command again later. |
 | `Error(Uncertain)` | Send the identical command under the same ID to learn the outcome. |
 | `Error(ReusedId)` | Find out why two requests share an ID. Never change a command on a retry. |
+| `Error(Erased)` | Stop sending it. It was decided once, and what it came to is gone. |
 | `Error(SchemaChanged)` | Stop using this store. See [OPERATIONS.md](OPERATIONS.md#on-schemachanged). |
 | Any other `Error` | Treat the request as not done, and repair what the fault names. |
 
@@ -231,7 +233,7 @@ to the versions whose pool and connection it knows, and
 | --- | --- |
 | `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. |
 | `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
-| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. |
+| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
@@ -422,9 +424,37 @@ effects. They read none of your tables, write nothing and call no receiver.
 | `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision or number of the rules, in other formats, or under an older Folio that kept no such evidence. |
 | `NotRecorded` | There is no turn with this ID. |
 | `Error(TraceExpired)` | Its trace was pruned. |
+| `Error(Erased)` | Its receipt was erased. |
 | `Error(Corrupt("journal"))` | Its evidence does not decode. |
 
-Whatever replay answers, the ID still returns its recorded outcome.
+Whatever replay answers, the ID still returns its recorded outcome, or
+`Erased`.
+
+## Erasure
+
+`runtime.erase` replaces a receipt by one whose ID is the digest of the old ID.
+A turn, an audit and a link look for both IDs in one statement, so a message is
+found whether its receipt was erased or not.
+
+**A message that is decided while its earlier receipt is erased does not run
+twice.** Suppose that a repeat began before the first turn committed, and found
+no receipt. The first turn commits and is erased, and neither the instance's row
+nor the ID is left to collide with. But each of the two turns looked for the
+receipt that the other one writes, and PostgreSQL refuses the second for that.
+It runs again and hears `Erased`. `test/erase_check.gleam` forces this order. Its
+control runs the same statements at `REPEATABLE READ`, and the message runs a
+second time.
+
+- The pending work is read first and the receipts after it. An item that is
+  delivered in between is then found as a receipt.
+- A receipt goes in one transaction with what it owed, the receipt of the reply
+  to that, and its instance's row. If the turn had settled a request that stays,
+  that settlement names it by the digest.
+- A request whose reply was not taken yet stays whole, because the reply is found
+  through it.
+- A link's step that meets `Erased` is done if nothing depends on what it came
+  to: a message without a reply, or a reply that was taken. A request that needs
+  its reply is rejected, and goes to the quarantine.
 
 ## Known limitations
 
@@ -441,8 +471,10 @@ Whatever replay answers, the ID still returns its recorded outcome.
 - Work for a context that stays at another release waits for as long as that
   lasts. It is never quarantined.
 - Every new revision interrupts service until the new nodes run.
-- `folio_journal` and `folio_instances` grow without bound. Only traces can be
-  pruned.
+- `folio_journal` and `folio_instances` grow without bound, unless the
+  application erases by age and then forgets.
+- An erasure finds a person by the commands. It does not reach files, backups or
+  other contexts ([OPERATIONS.md](OPERATIONS.md#retention-and-erasure)).
 - A wrong `save` is silent in production. `runtime.checked` is for tests.
 - Any caller can submit to an address that is meant for deadlines only.
 - An effect whose target belongs to another definition is found by the turn that

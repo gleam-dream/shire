@@ -100,6 +100,7 @@ outside a turn and answers with a `Fault`.
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
 | `backlog`, `quarantined`, `resume`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
+| `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
 
 `read`, `open`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
@@ -120,6 +121,7 @@ The rest takes both.
 | `SchemaChanged` | The database is at another release than the definition |
 | `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written, an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet, or its trace was pruned |
+| `Erased` | The ID was decided before, and its receipt was erased |
 | `DuplicateSlot(slot)` | One turn used a deadline slot twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
 | `Internal(reason)` | Folio could not complete an attempt |
