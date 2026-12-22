@@ -312,7 +312,8 @@ fn slow(w: World) -> Nil {
       <> " ms",
     )
     until("the slow one", 500, fn() { opened("slow") })
-    let assert True = took < 1000 as "the slow receiver held the other back"
+    // In one lane with the slow one it would be the 2500 ms.
+    let assert True = took < 2000 as "the slow receiver held the other back"
     // Close both, or their deadlines are all the next check waits for.
     list.each(["slow", "fast"], fn(id) {
       insist(w.cases, id <> " cancel", w.office.cases, Cancel(id))
@@ -360,7 +361,13 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
         #(" cancel", Cancel(id(n))),
       ])
       process.spawn(fn() {
-        let wait = start + n * 15 - now(w) + int.random(30) - 12
+        // On a busy machine deadlines come late and lose every close race, so
+        // for one case in six the commands are later still.
+        let late = case n % 6 {
+          0 -> 300
+          _ -> int.random(30) - 12
+        }
+        let wait = start + n * 15 - now(w) + late
         process.sleep(int.max(0, wait))
         let outcome = insist(w.cases, id(n) <> name, w.office.cases, command)
         process.send(done, #(id(n) <> name, command, outcome))
@@ -415,7 +422,6 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
   let ended = consistent(World(..w, pool:), prefix)
   let count = fn(end) { list.count(ended, fn(c) { c.1 == end }) }
   let #(a, c, e) = #(count("approved"), count("cancelled"), count("expired"))
-  let assert True = a + c + e == cases && a > 0 && c > 0 && e > 0
   io.println(
     "postgres: "
     <> prefix
@@ -429,6 +435,9 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
     <> int.to_string(e)
     <> " expired; one result each, and the desk was told it once",
   )
+  let assert True = a + c + e == cases
+  let assert True = a > 0 && c > 0 && e > 0 as "no race took place"
+  Nil
 }
 
 fn settlements(w: World, ids, prefix) {
