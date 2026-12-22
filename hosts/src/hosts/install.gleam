@@ -25,6 +25,16 @@ pub fn fresh(admin: pog.Connection, name: String) -> process.Name(pog.Message) {
 /// One file of Folio's, and the application's statements under it, in one
 /// transaction. It must succeed.
 pub fn apply(db: pog.Connection, file: List(String), own: List(String)) -> Nil {
+  let assert Ok(Nil) = tried(db, file, own)
+  Nil
+}
+
+/// Or why it did not.
+pub fn tried(
+  db: pog.Connection,
+  file: List(String),
+  own: List(String),
+) -> Result(Nil, pog.TransactionError(pog.QueryError)) {
   let assert Ok(#(_, text)) = migration.file(file)
   let assert Ok(#(up, _)) = string.split_once(text, "--- migration:down\n")
   let statements =
@@ -33,12 +43,9 @@ pub fn apply(db: pog.Connection, file: List(String), own: List(String)) -> Nil {
     |> string.join("\n")
     |> string.split(";\n")
     |> list.filter(fn(statement) { statement != "" })
-  let assert Ok(Nil) = {
-    use tx <- pog.transaction(db)
-    use statement <- list.try_each(list.append(statements, own))
-    pog.query(statement) |> pog.execute(tx) |> result.replace(Nil)
-  }
-  Nil
+  use tx <- pog.transaction(db)
+  use statement <- list.try_each(list.append(statements, own))
+  pog.query(statement) |> pog.execute(tx) |> result.replace(Nil)
 }
 
 pub fn execute(db: pog.Connection, statement: String) -> Nil {

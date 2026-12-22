@@ -53,7 +53,7 @@ if [[ "${1:-}" != --processes ]]; then
 fi
 shift
 export HOSTS_KIND=process
-export HOSTS_SCENARIOS="${*:-shared killed release cut}"
+export HOSTS_SCENARIOS="${*:-shared killed release cut vanished}"
 export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_DATABASE_HOST=127.0.0.1
 

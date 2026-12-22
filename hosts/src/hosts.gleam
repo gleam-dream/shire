@@ -29,6 +29,7 @@ pub fn main() -> Nil {
           #("killed", killed),
           #("release", release),
           #("cut", cut),
+          #("vanished", vanished),
         ],
         name,
       )
@@ -483,4 +484,65 @@ fn settle(on: host.Host, id, account, by: Int) {
       }
     _ -> answer
   }
+}
+
+// --- A host vanishes --------------------------------------------------------
+
+/// A host that loses its power or its network in a turn closes nothing, so
+/// PostgreSQL keeps its session, and the locks of its turn, until TCP or a
+/// setting ends it. The control has PostgreSQL's own settings.
+fn vanished(admin: pog.Connection) -> Nil {
+  let #(answer, violations) = lost(admin, "vanished", "10s")
+  holds(
+    "a host vanished in a turn, and PostgreSQL ends a transaction that is idle for 10 s: the other host's turn of the same account ended with "
+      <> answer,
+    violations,
+  )
+  let #(answer, violations) = lost(admin, "vanished_default", "0")
+  control("the same without that setting, given up with " <> answer, violations)
+}
+
+/// The first host is cut off between a turn's save and its COMMIT, and never
+/// comes back. Gives what the second meets on the same account, for 20 s, and
+/// then a release.
+fn lost(admin, name: String, idle: String) {
+  let db = open(admin, name)
+  install.execute(
+    admin,
+    "ALTER DATABASE "
+      <> name
+      <> " SET idle_in_transaction_session_timeout = '"
+      <> idle
+      <> "'",
+  )
+  let first = host.ready(name <> "-a", name, "first")
+  let second = host.ready(name <> "-b", name, "first")
+  on([second], "work")
+  host.tell(first, "hold turn")
+  host.tell(first, "submit lost x 60000")
+  let _ = host.until(first, "held turn", 5000)
+  let from = host.millis()
+  host.cut(first)
+  host.kill(first)
+  // Another account is not concerned.
+  let beside = ends(submitted(second, "beside", "y", 2000), "1", 2000)
+  let answer = settle(second, "next", "x", from + 20_000)
+  let ms = host.millis() - from
+  verdict.idle(db, 5000)
+  let release = case install.tried(db, ["desk", "2"], [desk.to_hundredths]) {
+    Ok(Nil) -> []
+    Error(problem) -> ["a release: " <> string.inspect(problem)]
+  }
+  let violations =
+    list.flatten([
+      beside,
+      ends(answer, "1", 5000),
+      verdict.settled(db, 2, 100),
+      release,
+    ])
+  over([second])
+  #(
+    answer.1 <> ", " <> int.to_string(ms) <> " ms after it vanished",
+    violations,
+  )
 }
