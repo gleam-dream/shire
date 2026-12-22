@@ -4,6 +4,7 @@
 # the scenarios on the library as it is.
 # Usage: scripts/planted erasure      the guards of an erasure
 #        scripts/planted listeners    those that keep listeners apart
+#        scripts/planted events       those of events and their subscribers
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -18,6 +19,8 @@ engine=src/folio/internal/engine.gleam
 postgres=src/folio/internal/postgres.gleam
 queries=src/folio/internal/queries/sql.gleam
 runtime=src/folio/runtime.gleam
+subscription=src/folio/internal/subscription.gleam
+sql=src/folio/internal/sql.gleam
 
 # The module that has the scenarios, and what its cluster needs besides.
 module=erase_check
@@ -91,11 +94,11 @@ without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(
 
 listeners() {
   module=apart_check
-  without "a loop for each outlet" stopped "$runtime" 'list.map(engine.queues(store))' 'list.map([store])'
+  without "a loop for each outlet" stopped "$runtime" 'list.map(engine.loops(store))' 'list.map([store])'
   without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
   module=behind_check
   without "a store is checked at its first call" damaged "$engine" 'use _ <- result.try(opened(store, call))' ''
-  without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.answers(name)'
+  without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.target(name) == p.Replies'
   without "only what was paused for the reason" resumed "$queries" 'WHERE paused AND reason = $1 AND id > $2' 'WHERE paused AND $1::text IS NOT NULL AND id > $2'
   module=standby_check
   prepare=start_standby
@@ -105,4 +108,25 @@ listeners() {
   without "a port's own 25006 is counted" lasting "$engine" '|| code == "55P03"' '|| code == "55P03" || code == "25006"'
 }
 
-"${1:?name the guards: erasure or listeners}"
+events() {
+  module=event_check
+  without "a copy is queued once" past "$queries" 'WHERE j.shard = get_byte(sha256(decode(replace(n.id,' 'WHERE false AND j.shard = get_byte(sha256(decode(replace(n.id,'
+  without "a second event under a used key is refused" keys "$postgres" '_ -> Error(error.ReusedId)' '_ -> Ok(0)'
+  without "a listener has one name" renamed "$subscription" 'one.listener == wish.listener' 'False'
+  without "a former name still finds the subscription" renamed "$subscription" 'list.contains(one.names, name)' 'list.first(one.names) == Ok(name)'
+  without "an ended subscription gets no copy" ended "$subscription" 'one.ended == None' 'True'
+  without "an ended subscription gets no import" ended "$engine" 'use <- bool.guard(one.ended != None, Error(error.Obsolete))' ''
+  without "a subscriber is served by its link" fan "$engine" 'p.Copies(event, name) -> Ok(ASubscriber(event, name, queue))' 'p.Copies(_, _) -> Error(Nil)'
+  without "a loop for each subscriber" slow "$runtime" 'list.map(engine.loops(store))' 'list.map([store])'
+  without "a copied database holds events back" clone "$engine" 'm.id.kind == Decides })
+    |> list.map(fn(m) { m.id.name })
+  use tx' 'm.id.kind != Forwards })
+    |> list.map(fn(m) { m.id.name })
+  use tx'
+  without "a copy is asked about by its event" person "$engine" 'p.Copies(event, _) -> event' 'p.Copies(_, _) -> queue'
+  without "an import knows an erased event" person "$queries" 'AND NOT EXISTS (SELECT FROM folio_erased e WHERE e.digest IN (' 'AND NOT EXISTS (SELECT FROM folio_erased e WHERE false AND e.digest IN ('
+  without "an erasure waits for imports" imported "$engine" '_ -> upkeep(store, pool, sql.after_imports)' '_ -> Ok(Nil)'
+  without "an import can be waited for" imported "$sql" 'use _ <- result.try(lock(tx, call.schema, "ROW EXCLUSIVE", 750))' ''
+}
+
+"${1:?name the guards: erasure, listeners or events}"

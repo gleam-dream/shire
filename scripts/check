@@ -122,6 +122,33 @@ part_unguarded() {
   scripts/planted listeners
 }
 
+# What a context announces: who gets a copy, from when on, what an operator
+# does, and what a program leaves that is killed on the way.
+part_events() {
+  local module
+  disposable
+  start_cluster
+  for module in event_check event_crash; do
+    if ! gleam run -m "$module" > "$tmp/$module.log" 2>&1; then
+      tail -n 80 "$tmp/$module.log"
+      exit 1
+    fi
+    grep "^postgres:" "$tmp/$module.log"
+  done
+}
+
+# Two releases at once with one listener more, both killed again and again:
+# without an import, with one, and on a copy that must lose orders.
+part_newcomer() {
+  scripts/event_race live
+  scripts/event_race import
+  scripts/event_race control
+}
+
+part_unheard() {
+  scripts/planted events
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -140,6 +167,7 @@ part_turns() {
   cd examples
   gleam run -m folio/migration -- check
   gleam run -m quickstart
+  gleam run -m announced
   example reminders
   example billing
   gleam run
@@ -472,11 +500,13 @@ part_upgrades() {
   (cd "$tmp/layout" && gleam run -m layout_refused)
 }
 
-# What the look for owed replies costs. Only `scripts/qualify` runs it.
+# What the look for owed replies costs, and what an event does. Only
+# `scripts/qualify` runs it.
 part_looks() {
   disposable
   start_cluster
   gleam run -m return_cost
+  gleam run -m event_cost
 }
 
 # --- One part ---------------------------------------------------------------
@@ -493,7 +523,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded events unheard newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Two releases of one application at once: the older knows two listeners of an
+# event, and the newer three. Both place orders, copy and deliver, and every
+# second one of their processes may be killed with SIGKILL, and is started again.
+# Every order that is copied after the third listener subscribed must reach it.
+# Usage: scripts/event_race [live | import | control] [seconds]
+#   import    the newer release also imports the past at each of its starts, and
+#             every order must reach the listener
+#   control   the same library, but it copies for the listeners that the copying
+#             process has links for, and not for those in the database. It must
+#             lose orders.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/cluster
+export RACE=${1:-live}
+seconds=${2:-15}
+disposable
+if [[ "$RACE" == control ]]; then
+  mkdir -p "$tmp/tree/build"
+  cp -R gleam.toml manifest.toml src test "$tmp/tree/"
+  cp -R build/packages build/dev "$tmp/tree/build/"
+  engine=src/folio/internal/engine.gleam
+  text=$(cat "$engine")
+  guard='attempt(store.program, member, store.checked, dispatch, _)'
+  if [[ "$text" != *"$guard"* ]]; then
+    echo "event_race: $engine no longer holds the text that the control replaces" >&2
+    exit 1
+  fi
+  printf '%s\n' "${text/"$guard"/"fn(session: p.Session(mode)) {
+    let here = fn(one: p.Subscriber) { has_link(store, p.copies(message.target, one.id)) }
+    let subscribers = fn(event) { result.map(session.subscribers(event), list.filter(_, here)) }
+    attempt(store.program, member, store.checked, dispatch, p.Session(..session, subscribers:))
+  }"}" > "$tmp/tree/$engine"
+  cd "$tmp/tree"
+fi
+gleam build > "$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; exit 1; }
+start_cluster
+
+run() { # run <function>: in this process
+  exec erl -noshell -pa build/dev/erlang/*/ebin \
+    -eval "{ok, _} = application:ensure_all_started(folio), event_race:$1(), halt()."
+}
+once() { (run "$1") > "$tmp/$1.log" 2>&1 || { tail -n 40 "$tmp/$1.log"; return 1; }; }
+# Start a process of a release, and again whenever it ends.
+keep() { # keep <role>
+  while [[ ! -f "$tmp/end" ]]; do
+    (ROLE=$1 run node) > "$tmp/$1.log" 2>&1 &
+    echo $! > "$tmp/$1.pid"
+    wait $! || true
+    sleep 0.2
+  done
+}
+killer() {
+  local role
+  while [[ ! -f "$tmp/enough" ]]; do
+    sleep 1
+    for role in old new; do
+      if [[ -f "$tmp/$role.pid" && $((RANDOM % 2)) == 0 ]] && kill -9 "$(cat "$tmp/$role.pid")" 2> /dev/null; then
+        echo "$role" >> "$tmp/kills"
+      fi
+    done
+  done
+}
+touch "$tmp/kills"
+once setup
+keep old 2> /dev/null & keepers=$!
+sleep $((seconds / 3))
+keep new 2> /dev/null & keepers="$keepers $!"
+killer 2> /dev/null & keepers="$keepers $!"
+sleep $((seconds * 2 / 3))
+touch "$tmp/enough"
+status=0
+once drained || status=1
+touch "$tmp/end"
+for role in old new; do kill -9 "$(cat "$tmp/$role.pid")" 2> /dev/null || true; done
+wait $keepers 2> /dev/null || true
+once judge || status=1
+grep "^race:" "$tmp/judge.log" | sed "s/^race:/race, $RACE, $seconds s, $(wc -l < "$tmp/kills" | tr -d ' ') kills:/"
+exit "$status"

@@ -161,6 +161,35 @@ accept 'link' "$(over_link Int 'c' 'done==Ok(True)')"
 reject 'a link from an outlet of another type' "$(over_link String 'c' 'done==Ok(True)')" 'Type mismatch' 'String' 'Int'
 reject 'a link to an address of another command' "$(over_link Int '"x"' 'done==Ok(True)')" 'Type mismatch' 'fn(Int) -> Int' 'fn(Int) -> String'
 reject 'a reply of another command' "$(over_link Int 'c' '1')" 'Type mismatch' 'fn(Int, Result(Bool, Nil)) -> Bool' 'fn(Int, Result(Bool, Nil)) -> Int'
+over_event() { # over_event <what the event carries> <the listener's command>
+  printf '%s\n' "import folio/event
+import folio/workflow
+pub fn client(e:event.Event($1),bill:workflow.Address(Int,Nil,Nil)){
+  event.subscribe(e,\"billing\",to:bill,command:fn(told){$2})
+}"
+}
+accept 'subscription' "$(over_event '#(String,Int)' 'told.1')"
+reject 'a subscription that gives a listener another type' "$(over_event String 'told')" 'Type mismatch' 'fn(String) -> Int' 'fn(String) -> String'
+reject 'an announcement of another type' 'import folio/event
+pub fn bad(e:event.Event(Int)){event.announce(e,"x")}' 'Type mismatch' 'Int' 'String'
+reject 'an event used as an outlet' 'import folio/event
+import folio/workflow
+pub fn bad(e:event.Event(Int)){workflow.publish(e,1)}' 'Type mismatch'
+reject 'an outlet that is announced' 'import folio/event
+import folio/workflow
+pub fn bad(o:workflow.Outlet(Int)){event.announce(o,1)}' 'Type mismatch'
+reject 'an import of another type' 'import folio/event
+import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres),e:event.Event(Int)){event.import_past(s,e,"billing",page:fn(_,_){Ok(["x"])})}' 'Type mismatch'
+reject 'an import whose page writes' 'import folio/event
+import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Postgres),e:event.Event(Int),page:fn(port.Db(port.Writing))->Result(List(Int),port.Failure)){event.import_past(s,e,"billing",page:fn(db,_){page(db)})}' 'Type mismatch'
+reject 'a subscription ended in memory' 'import folio/event
+import folio/port
+import folio/runtime
+pub fn bad(s:runtime.Store(port.Memory(Int)),e:event.Event(Int)){event.unsubscribe(s,e,"billing")}' 'Type mismatch'
 reject 'a link connected between memory stores' 'import folio/link
 import folio/port
 import folio/runtime
