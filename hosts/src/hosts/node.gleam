@@ -20,6 +20,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import hosts/branch
 import hosts/console.{held}
 import hosts/database.{First, Second, env}
 import hosts/desk.{type Desk}
@@ -37,7 +38,13 @@ type Node {
 }
 
 pub fn main() -> Nil {
-  let release = env("HOSTS_RELEASE")
+  case env("HOSTS_RELEASE") {
+    "linked" | "office" -> branch.main()
+    release -> serving(release)
+  }
+}
+
+fn serving(release: String) -> Nil {
   let name = env("HOSTS_DATABASE")
   let pool = database.pool(First, name, 16)
   let there = database.pool(Second, name, 8)

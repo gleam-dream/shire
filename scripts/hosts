@@ -42,7 +42,7 @@ if [[ "${1:-}" != --processes ]]; then
 fi
 shift
 export HOSTS_KIND="$root/hosts/processes.sh"
-export HOSTS_SCENARIOS="${*:-shared killed release cut vanished}"
+export HOSTS_SCENARIOS="${*:-shared killed release cut vanished linked}"
 export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_FIRST_HOST=127.0.0.1 HOSTS_SECOND_HOST=127.0.0.1
 

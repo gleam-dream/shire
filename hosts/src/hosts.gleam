@@ -6,14 +6,16 @@
 //// must be found wrong, or the scenario proves nothing.
 
 import gleam/dict
+import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
-import hosts/database.{First, env}
+import hosts/database.{First, Second, env}
 import hosts/desk
 import hosts/host
 import hosts/install.{type Place}
+import hosts/linked
 import hosts/verdict
 import pog
 
@@ -29,6 +31,7 @@ pub fn main() -> Nil {
           #("release", release),
           #("cut", cut),
           #("vanished", vanished),
+          #("linked", linked_contexts),
         ],
         name,
       )
@@ -547,4 +550,252 @@ fn lost(name: String, idle: String) {
     answer.1 <> ", " <> int.to_string(ms) <> " ms after it vanished",
     violations,
   )
+}
+
+// --- Two contexts on two servers, joined by a link --------------------------
+
+/// The clerk's node is cut off from the office's server, or from its own, at
+/// each step of a delivery. A second node, which nothing is cut off from,
+/// settles an answer that is owed meanwhile.
+fn linked_contexts() -> Nil {
+  let at = offices("linked")
+  let clerk = host.ready("linked-a", "linked", "linked")
+  let office = host.ready("linked-b", "linked", "office")
+  host.tell(clerk, "work")
+
+  // Before the delivery. The clerk itself goes on.
+  host.cut(clerk, Second)
+  let asked = submitted_as(clerk, "ask", "before", 2000)
+  given_up(at, "before")
+  whole(
+    at,
+    clerk,
+    Second,
+    "cut off from the office before the delivery: asked with " <> asked.0,
+    "before",
+    "done",
+    [
+      ends(asked, "Accepted(Nil)", 2000),
+      verdict.expect("cases", verdict.number(at.other, opened("before")), 0),
+    ],
+  )
+
+  // The office's turn has saved, and has not committed.
+  host.tell(clerk, "hold office")
+  let _ = submitted_as(clerk, "ask", "turn", 2000)
+  let _ = host.until(clerk, "held office", 10_000)
+  host.cut(clerk, Second)
+  host.tell(clerk, "hold none")
+  given_up(at, "turn")
+  whole(at, clerk, Second, "in the office's turn", "turn", "done", [
+    verdict.expect("cases", verdict.number(at.other, opened("turn")), 0),
+  ])
+
+  // The office commits, and its answer is lost.
+  list.each(linked.slow_commit, install.execute(at.other, _))
+  let _ = submitted_as(clerk, "ask", "commit", 2000)
+  verdict.waits(at.other, committing, 1, 10_000)
+  host.cut(clerk, Second)
+  verdict.waits(at.other, opened("commit"), 1, 10_000)
+  given_up(at, "commit")
+  install.execute(at.other, "DROP TRIGGER slow ON office.cases")
+  whole(at, clerk, Second, "while the office committed", "commit", "done", [
+    verdict.expect("cases", verdict.number(at.other, opened("commit")), 1),
+  ])
+
+  // The office has answered, and the clerk's own turn has not committed.
+  host.tell(clerk, "hold told")
+  let _ = submitted_as(clerk, "ask", "reply", 2000)
+  let _ = host.until(clerk, "held told", 10_000)
+  host.cut(clerk, First)
+  host.tell(clerk, "hold none")
+  process.sleep(call)
+  whole(
+    at,
+    clerk,
+    First,
+    "cut off from its own server while it took the answer",
+    "reply",
+    "done",
+    [
+      verdict.expect("cases", verdict.number(at.other, opened("reply")), 1),
+    ],
+  )
+
+  // An answer that is owed, and is settled while the clerk is cut off.
+  let _ = submitted_as(clerk, "ask", "owed", 2000)
+  verdict.waits(at.other, opened("owed"), 1, 10_000)
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 10_000)
+  host.cut(clerk, Second)
+  let closed = submitted_as(office, "close", "owed", 5000)
+  process.sleep(call)
+  whole(
+    at,
+    clerk,
+    Second,
+    "while an owed answer was settled",
+    "owed",
+    "closed",
+    [
+      ends(closed, "Accepted(\"closed\")", 5000),
+    ],
+  )
+
+  // The clerk has taken an owed answer, and cannot tell the office so.
+  let _ = submitted_as(clerk, "ask", "owed-ack", 2000)
+  verdict.waits(at.other, opened("owed-ack"), 1, 10_000)
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 10_000)
+  host.tell(clerk, "hold told")
+  let _ = submitted_as(office, "close", "owed-ack", 5000)
+  let _ = host.until(clerk, "held told", 10_000)
+  host.cut(clerk, Second)
+  host.tell(clerk, "hold none")
+  verdict.waits(at.db, told("owed-ack"), 1, 10_000)
+  process.sleep(call)
+  let again =
+    verdict.number(at.other, "SELECT count(*) FROM office.folio_pending")
+  host.heal(clerk, Second)
+  quiet_offices(at)
+  holds(
+    "cut off after it took an owed answer: the office still had the reply, and the clerk took it once",
+    list.flatten([
+      verdict.expect("replies kept", again, 1),
+      verdict.expect("told", verdict.number(at.db, told("owed-ack")), 1),
+    ]),
+  )
+
+  holds(
+    "each of the six cases was opened once and told once",
+    list.flatten([
+      verdict.expect(
+        "cases",
+        verdict.number(
+          at.other,
+          "SELECT count(*) FROM office.cases WHERE opened = 1",
+        ),
+        6,
+      ),
+      verdict.expect(
+        "told",
+        verdict.number(at.db, "SELECT count(*) FROM clerk.told"),
+        6,
+      ),
+      verdict.expect(
+        "told of a case",
+        verdict.number(at.db, "SELECT count(DISTINCT id) FROM clerk.told"),
+        6,
+      ),
+    ]),
+  )
+  over([clerk, office])
+  unnumbered()
+}
+
+/// The control for a cut during the office's COMMIT.
+fn unnumbered() -> Nil {
+  let at = offices("unnumbered")
+  let clerk = host.ready("unnumbered-a", "unnumbered", "linked")
+  host.tell(clerk, "work unnumbered")
+  list.each(linked.slow_commit, install.execute(at.other, _))
+  let _ = submitted_as(clerk, "ask", "commit", 2000)
+  verdict.waits(at.other, committing, 1, 10_000)
+  host.cut(clerk, Second)
+  verdict.waits(at.other, opened("commit"), 1, 10_000)
+  given_up(at, "commit")
+  install.execute(at.other, "DROP TRIGGER slow ON office.cases")
+  host.heal(clerk, Second)
+  quiet_offices(at)
+  over([clerk])
+  control(
+    "a receiver that gives the office a new ID at each call",
+    verdict.expect(
+      "times the case was opened",
+      verdict.number(at.other, opened("commit")),
+      1,
+    ),
+  )
+}
+
+/// Longer than the longest call of a receiver, by when a delivery is given up.
+/// What was only late would otherwise arrive once the network is whole.
+const call = 6000
+
+/// Wait until the clerk's worker gave a delivery up and put it off.
+fn given_up(at: Place, id: String) -> Nil {
+  let put_off =
+    "SELECT count(*) FROM clerk.folio_pending WHERE machine = 'questions' AND available > 0"
+  verdict.waits(at.db, put_off, 1, 20_000)
+  let assert 1 = verdict.number(at.db, put_off) as id
+  Nil
+}
+
+fn offices(name: String) -> Place {
+  let at = install.places(name)
+  install.context(at.db, "clerk", linked.clerk_tables)
+  install.context(at.other, "office", linked.office_tables)
+  at
+}
+
+fn opened(id: String) -> String {
+  "SELECT coalesce(max(opened), 0) FROM office.cases WHERE id = '" <> id <> "'"
+}
+
+fn told(id: String) -> String {
+  "SELECT count(*) FROM clerk.told WHERE id = '" <> id <> "'"
+}
+
+/// Nothing waits on either side.
+fn quiet_offices(at: Place) -> Nil {
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 60_000)
+  verdict.waits(
+    at.other,
+    "SELECT count(*) FROM office.folio_pending",
+    0,
+    60_000,
+  )
+}
+
+/// What held while the network was cut, then the network whole again, and the
+/// clerk is told once.
+fn whole(
+  at: Place,
+  clerk: host.Host,
+  from: database.Server,
+  what: String,
+  id: String,
+  answer: String,
+  while_cut: List(List(String)),
+) -> Nil {
+  let early =
+    verdict.expect("told while cut off", verdict.number(at.db, told(id)), 0)
+  host.heal(clerk, from)
+  let from = host.millis()
+  verdict.waits(at.db, told(id), 1, 60_000)
+  let ms = host.millis() - from
+  quiet_offices(at)
+  holds(
+    what
+      <> ", and told "
+      <> int.to_string(ms)
+      <> " ms after the network was whole",
+    list.flatten([
+      early,
+      verdict.expect(
+        "told " <> answer,
+        verdict.number(at.db, told(id) <> " AND told = '" <> answer <> "'"),
+        1,
+      ),
+      verdict.expect(
+        "times the case was opened",
+        verdict.number(at.other, opened(id)),
+        1,
+      ),
+      ..while_cut
+    ]),
+  )
+}
+
+fn submitted_as(on: host.Host, what: String, id: String, ms: Int) {
+  host.tell(on, what <> " " <> id <> " " <> int.to_string(ms))
+  answered(on, id)
 }
