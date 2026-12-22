@@ -5,7 +5,7 @@
 import folio/error
 import folio/port.{type Memory}
 import folio/runtime
-import folio/simulation as sim
+import folio/stepping as sim
 import gleam/dict
 import gleam/int
 import gleam/io

@@ -13,7 +13,7 @@ import folio/port.{
   type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
 }
 import folio/runtime
-import folio/simulation
+import folio/stepping as simulation
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process

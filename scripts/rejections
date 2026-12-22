@@ -64,7 +64,7 @@ pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
 reject 'a live database in simulation' 'import folio/port
 import folio/runtime
 import folio/simulation
-pub fn bad(s:runtime.Store(port.Postgres)){simulation.run(s,[])}' 'Type mismatch'
+pub fn bad(s:runtime.Store(port.Postgres)){simulation.context(s,fn(w:Int,_){w})}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
 reject 'an existing transaction as a pool' 'import folio/context
 import folio/port
 import folio/runtime
@@ -143,10 +143,28 @@ reject 'a query error as the failure of a read' 'import folio/port
 import folio/runtime
 import pog
 pub fn bad(s:runtime.Store(port.Postgres),ask:fn(port.Db(port.Reading))->Result(Int,pog.QueryError)){runtime.read(s,ask)}' 'Type mismatch' 'fn(port.Db(port.Reading)) -> Result(Int, port.Failure)' 'fn(port.Db(port.Reading)) -> Result(Int, pog.QueryError)'
-reject 'a request to a memory store of another value' 'import folio/port
+reject 'a simulated call of another command' 'import folio/simulation
+import folio/workflow
+pub fn bad(a:workflow.Address(Int,Nil,Nil)){simulation.call("c",a,"x")}' 'Type mismatch' 'Int' 'String'
+reject 'contexts of two worlds in one simulation' 'import folio/simulation
+pub fn bad(a:simulation.Context(Int),b:simulation.Context(String)){[a,b]}' 'Type mismatch' 'simulation.Context(Int)' 'simulation.Context(String)'
+# One link, wrong one way at a time: each mapping joins the types of the outlet
+# and of the addresses.
+over_link() { # over_link <outlet> <command> <what the reply mapping gives>
+  printf '%s\n' "import folio/link
+import folio/workflow
+pub fn client(o:workflow.Outlet($1),to:workflow.Address(Int,Bool,Nil),back:workflow.Address(Bool,Nil,Nil)){
+  link.request(from:o,to:,command:fn(c:Int){$2},reply:back,with:fn(_,done:Result(Bool,Nil)){$3})
+}"
+}
+accept 'link' "$(over_link Int 'c' 'done==Ok(True)')"
+reject 'a link from an outlet of another type' "$(over_link String 'c' 'done==Ok(True)')" 'Type mismatch' 'String' 'Int'
+reject 'a link to an address of another command' "$(over_link Int '"x"' 'done==Ok(True)')" 'Type mismatch' 'fn(Int) -> Int' 'fn(Int) -> String'
+reject 'a reply of another command' "$(over_link Int 'c' '1')" 'Type mismatch' 'fn(Int, Result(Bool, Nil)) -> Bool' 'fn(Int, Result(Bool, Nil)) -> Int'
+reject 'a link connected between memory stores' 'import folio/link
+import folio/port
 import folio/runtime
-import folio/simulation
-pub fn bad(s:runtime.Store(port.Memory(Int)),r:simulation.Request(String)){simulation.run(s,[simulation.Submit(r)])}' 'Type mismatch' 'List(simulation.Action(Int))' 'List(simulation.Action(String))'
+pub fn bad(l:link.Link,s:runtime.Store(port.Memory(Int))){runtime.link(s,l,to:s)}' 'Type mismatch' 'runtime.Store(port.Postgres)' 'runtime.Store(port.Memory(Int))'
 reject 'the pending work of a memory definition' 'import folio/context
 import folio/port
 import folio/runtime

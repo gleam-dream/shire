@@ -80,8 +80,7 @@ pub fn due(
   after: Int,
   id: String,
 ) -> List(p.Work) {
-  state.pending
-  |> dict.values
+  pending(state)
   |> list.filter(fn(w) {
     w.due <= now
     && {
@@ -89,13 +88,14 @@ pub fn due(
       || { w.due == after && string.compare(w.id, id) == order.Gt }
     }
   })
-  |> list.sort(fn(a, b) {
-    case int.compare(a.due, b.due) {
-      order.Eq -> string.compare(a.id, b.id)
-      other -> other
-    }
-  })
   |> list.take(limit)
+}
+
+/// All queued work, oldest due time first.
+pub fn pending(state: State) -> List(p.Work) {
+  use a, b <- list.sort(dict.values(state.pending))
+  int.compare(a.due, b.due)
+  |> order.lazy_break_tie(fn() { string.compare(a.id, b.id) })
 }
 
 pub fn entry(state: State, id: String) -> Option(p.Saved) {

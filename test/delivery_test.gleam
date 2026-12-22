@@ -2,7 +2,7 @@ import alarm
 import folio/context
 import folio/port
 import folio/runtime
-import folio/simulation as sim
+import folio/stepping as sim
 import gleam/dict
 import gleam/option.{None, Some}
 import gleam/set

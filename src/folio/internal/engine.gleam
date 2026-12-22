@@ -658,6 +658,13 @@ pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
 }
 
+/// All pending work of a memory store, due at any time.
+pub fn pending(store: Store(Memory(db))) -> List(Ticket) {
+  let assert Snapshot(state, ..) = store.db
+  mem.pending(state)
+  |> list.map(Ticket(store.program.schema.name, store.lineage, _))
+}
+
 fn machines(program: Program(mode)) -> List(String) {
   list.map(program.schema.contracts, fn(contract) { contract.0 })
 }

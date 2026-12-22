@@ -13,7 +13,7 @@ import folio/codec
 import folio/error
 import folio/port.{type Memory}
 import folio/runtime.{type Store}
-import folio/simulation as sim
+import folio/stepping as sim
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/io

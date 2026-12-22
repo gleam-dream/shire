@@ -1,12 +1,21 @@
+//// `folio/simulation` over one context, whose value is the world, and over the
+//// two of `pair` with their links. `link_check` runs those on PostgreSQL.
+
 import folio/codec
 import folio/context
+import folio/error
 import folio/port
 import folio/runtime
-import folio/simulation as sim
+import folio/schedule.{Advance, Deliver, Frame, Settle, Submit}
+import folio/simulation
 import folio/workflow
+import gleam/int
 import gleam/list
+import pair
 
-pub fn seed_replay_test() -> Nil {
+/// A counter whose command says how often it runs again, two units apart.
+/// Below zero it runs for ever, and ten raises.
+fn ticking(calls, always, idle) {
   let ctx = context.new("clock")
   let #(ctx, tick) =
     workflow.apart(
@@ -18,43 +27,286 @@ pub fn seed_replay_test() -> Nil {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, bell) = workflow.outlet(ctx, "bell", codec.integer)
   let assert Ok(program) =
     ctx
     |> context.workflow(
       workflow.define(
         tick,
         port.memory(load: fn(n, _) { #(n, Nil) }, save: fn(_, s) { s.after }),
-        decide: fn(n, _, _, _) { workflow.Accept(n + 1, Nil) },
+        decide: fn(n, _, command, _) {
+          case command {
+            10 -> panic as "ten"
+            _ -> workflow.Accept(n + 1, Nil)
+          }
+        },
         evolve: fn(n, _) { n + 1 },
         react: fn(s, now) {
-          case s.command > 0 {
-            True -> [
-              workflow.arm(tick, s.command - 1, slot: "tick", due: now + 2),
+          case s.command {
+            0 -> [workflow.publish(bell, s.after)]
+            left -> [
+              workflow.arm(tick, left - 1, slot: "tick", due: now + 2),
             ]
-            False -> []
           }
         },
       ),
     )
     |> context.build
-  let request = sim.request("clock", tick, 4)
-  let start = runtime.memory(program, 0)
-  let script = [
-    sim.Speculate(request),
-    sim.DropReply(request),
-    sim.Submit(request),
-    sim.Advance(2),
-    sim.Deliver(0),
-  ]
-  let assert Ok(first) = sim.run(start, script)
-  assert runtime.data(first.store) == 2
-  let assert Ok(second) = sim.run(start, first.schedule)
-  let assert True = first.trace == second.trace
-  list.each(list.index_map(list.repeat(Nil, 100), fn(_, i) { i }), fn(seed) {
-    let assert Ok(trial) = sim.explore(start, [request, request], seed, 64)
-    let assert Ok(replayed) =
-      sim.run(runtime.memory(program, 0), trial.schedule)
-    let assert True = replayed.trace == trial.trace
-    assert runtime.data(replayed.store) == 5
-  })
+  let start = fn(links) {
+    simulation.new(
+      world: 0,
+      contexts: [
+        simulation.context(runtime.memory(program, 0), fn(_, s) {
+          runtime.data(s)
+        }),
+      ],
+      links:,
+      calls: calls(tick),
+      always:,
+      idle:,
+      settled: fn(n) {
+        case n {
+          5 -> Ok(Nil)
+          _ -> Error("not five")
+        }
+      },
+    )
+  }
+  // An outlet left out is refused, not found missing later.
+  let assert Error(error.Unbound("bell")) = start([])
+  let assert Ok(sim) = start([simulation.outside(bell)])
+  sim
+}
+
+fn anything(_: Int) -> Result(Nil, String) {
+  Ok(Nil)
+}
+
+pub fn one_context_test() -> Nil {
+  let sim =
+    ticking(fn(tick) { [simulation.call("c", tick, 4)] }, anything, anything)
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("c"),
+      Submit("c"),
+      // Not due yet, so nothing.
+      Deliver("c.0"),
+      Advance("clock", 2),
+      Deliver("c.0"),
+    ])
+  assert run.world == 2
+  let assert [_, Frame(_, [again]), Frame(_, []), ..] = run.trace
+  assert again.again
+  let assert Ok(explored) = simulation.explore(sim, 1, 30)
+  assert explored.world == 5
+  assert simulation.run(sim, explored.schedule) == Ok(explored)
+}
+
+pub fn failures_test() -> Nil {
+  let endless =
+    ticking(fn(tick) { [simulation.call("c", tick, -1)] }, anything, anything)
+  let assert Error(schedule.Failure(problem: schedule.Unsettled, ..)) =
+    simulation.run(endless, [Submit("c"), Settle])
+  let raising =
+    ticking(fn(tick) { [simulation.call("c", tick, 12)] }, anything, anything)
+  let assert Error(raised) = simulation.explore(raising, 1, 30)
+  assert raised.problem == schedule.Raised
+  assert raised.schedule == [Submit("c"), Settle]
+  let bounded =
+    ticking(
+      fn(tick) { [simulation.call("c", tick, 4)] },
+      fn(n) {
+        case n > 2 {
+          True -> Error("more than two")
+          False -> Ok(Nil)
+        }
+      },
+      anything,
+    )
+  let assert Error(broken) = simulation.explore(bounded, 1, 30)
+  assert broken.problem == schedule.Broken("more than two")
+  assert simulation.run(bounded, broken.schedule) == Error(broken)
+}
+
+/// Every tick waits for the clock, so nothing is due after the call itself.
+/// `always` cannot say this, because it also holds while work is due.
+pub fn idle_test() -> Nil {
+  let never = fn(_) { Error("idle") }
+  let call = fn(tick) { [simulation.call("c", tick, 4)] }
+  let assert Error(waiting) =
+    simulation.run(ticking(call, anything, never), [Submit("c")])
+  assert waiting.problem == schedule.Broken("idle")
+  let assert [Frame(Submit("c"), [_])] = waiting.trace
+  // The bell of the last tick is due at once, so that step is not idle.
+  let done = fn(tick) { [simulation.call("c", tick, 0)] }
+  let assert Ok(_) =
+    simulation.run(ticking(done, anything, never), [Submit("c")])
+  let assert Error(_) =
+    simulation.run(ticking(done, anything, never), [
+      Submit("c"),
+      Deliver("c.0"),
+    ])
+  // A rule that raises is a failure like any other.
+  let raises = fn(_) { panic as "a rule" }
+  let assert Error(raised) =
+    simulation.explore(ticking(call, anything, raises), 1, 30)
+  assert raised.problem == schedule.Raised
+}
+
+/// A context with this many commands for others, all due.
+fn crowd(size: Int) {
+  let ctx = context.new("crowd")
+  let #(ctx, out) = workflow.outlet(ctx, "out", codec.integer)
+  let #(ctx, go) =
+    workflow.apart(
+      ctx,
+      "go",
+      identity: codec.text,
+      key: fn(_) { "go" },
+      command: codec.integer,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        go,
+        port.none(),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
+        react: fn(s, _) {
+          int.range(from: 0, to: s.command, with: [], run: fn(all, n) {
+            [workflow.publish(out, n), ..all]
+          })
+        },
+      ),
+    )
+    |> context.build
+  let assert Ok(sim) =
+    simulation.new(
+      world: Nil,
+      contexts: [
+        simulation.context(runtime.memory(definition, Nil), fn(_, _) { Nil }),
+      ],
+      links: [simulation.outside(out)],
+      calls: [simulation.call("c", go, size)],
+      always: fn(_) { Ok(Nil) },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+  sim
+}
+
+/// A schedule reaches every pending item, however many there are.
+pub fn many_pending_test() -> Nil {
+  let assert Ok(run) =
+    simulation.run(crowd(1100), [Submit("c"), Deliver("c.1099"), Settle])
+  let commits = list.flat_map(run.trace, fn(frame) { frame.commits })
+  assert list.length(commits) == 1101
+}
+
+fn asking(calls) {
+  let #(asker, helper) = #(pair.asker(), pair.helper())
+  let start = fn(helpers, links) {
+    simulation.new(
+      world: Nil,
+      contexts: [
+        simulation.context(runtime.memory(asker.definition, Nil), fn(_, _) {
+          Nil
+        }),
+        ..list.map(helpers, fn(helper: pair.Helper(_)) {
+          simulation.context(runtime.memory(helper.definition, Nil), fn(_, _) {
+            Nil
+          })
+        })
+      ],
+      links:,
+      calls: list.map(calls, fn(call: #(String, String)) {
+        case call.0 {
+          "tell" -> simulation.call(call.1, asker.tell, call.1)
+          _ -> simulation.call(call.1, asker.ask, call.1)
+        }
+      }),
+      always: fn(_) { Ok(Nil) },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+  }
+  let links = [pair.questions(asker, helper), pair.news(asker, helper)]
+  let assert Error(error.Unbound("news")) =
+    start([helper], [pair.questions(asker, helper)])
+  let assert Error(error.Mismatch("link")) = start([], links)
+  // Two deployments of one context cannot be simulated together, although
+  // they can send to one receiver: `link_check` shows what happens then.
+  let assert Error(error.Invalid("context")) =
+    start([helper, pair.helper()], links)
+  let assert Ok(sim) = start([helper], links)
+  sim
+}
+
+/// What the commits of one delivery recorded, first to last.
+fn outcomes(what: String, text: String) -> List(#(String, String)) {
+  let assert Ok(run) =
+    simulation.run(asking([#(what, text)]), [
+      Submit(text),
+      Deliver(text <> ".0"),
+    ])
+  let assert [_, Frame(_, commits)] = run.trace
+  list.map(commits, fn(c) { #(c.turn, c.outcome) })
+}
+
+pub fn link_outcomes_test() -> Nil {
+  let after = fn(text, there, back) {
+    let item = text <> ".0"
+    assert outcomes("ask", text)
+      == [
+        #(item, there),
+        #(item <> ":reply", back),
+        #(item, "accepted Nil"),
+      ]
+  }
+  after("yes", "accepted 3", "accepted Nil")
+  after("no", "refused \"no\"", "accepted Nil")
+  after("yes unwanted", "accepted 12", "refused \"unwanted\"")
+  assert outcomes("tell", "owe")
+    == [
+      #("owe.0", "owed"),
+      #("owe.0", "accepted Nil"),
+    ]
+}
+
+pub fn link_failures_test() -> Nil {
+  let fails = fn(text) {
+    let sim = asking([#("ask", text)])
+    let assert Error(failure) = simulation.explore(sim, 1, 10)
+    assert list.first(failure.schedule) == Ok(Submit(text))
+    failure
+  }
+  assert fails("yes unmappable").problem == schedule.Raised
+  assert fails("yes unspeakable").problem == schedule.Raised
+  assert fails("raise").problem == schedule.Raised
+  let owed = fails("owe an answer")
+  assert owed.problem
+    == schedule.Faulted(error.Unacknowledged(error.Rejected("owed")))
+  // The helper's turn is committed all the same.
+  let assert Ok(Frame(_, [there])) = list.last(owed.trace)
+  assert there.outcome == "owed"
+}
+
+/// A delivery cut after each of its commits ends as one that was not.
+pub fn link_cut_test() -> Nil {
+  let sim = asking([#("ask", "yes")])
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("yes"),
+      schedule.Cut("yes.0", 1),
+      schedule.Cut("yes.0", 2),
+      Deliver("yes.0"),
+      Deliver("yes.0"),
+    ])
+  assert list.map(run.trace, fn(frame) {
+      list.map(frame.commits, fn(c) { c.again })
+    })
+    == [[False], [False], [True, False], [True, True, False], []]
 }

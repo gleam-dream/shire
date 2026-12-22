@@ -8,7 +8,7 @@ import folio/port.{
   type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
 }
 import folio/runtime
-import folio/simulation as sim
+import folio/stepping as sim
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
