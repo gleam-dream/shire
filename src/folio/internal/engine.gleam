@@ -1598,24 +1598,33 @@ fn erase_recorded(
       case about(workflow, row.command, row.moment), row.waiting {
         Ok(False), _ -> seen
         Ok(True), Some(id) -> #(chosen, [id, ..waiting], unread)
-        Ok(True), None -> #([#(row.id, row.moment), ..chosen], waiting, unread)
+        Ok(True), None -> #([row, ..chosen], waiting, unread)
         Error(Nil), _ -> #(chosen, waiting, noted(unread, workflow))
       }
     })
-  // Each by its time as well. Since the page was read an ID can have been erased,
-  // forgotten and used again, and `about` has not seen what it stands for now.
   use erased <- result.try(case chosen {
-    [] -> Ok(0)
+    [] -> Ok([])
     _ -> {
-      let #(ids, moments) = list.unzip(chosen)
       use call <- upkeep(store, pool)
       use tx <- sql.aside(call)
-      sql.count(tx, queries.erase(_, ids, moments))
+      sql.rows(tx, queries.erase(
+        _,
+        list.map(chosen, fn(row) { row.id }),
+        list.map(chosen, fn(row) { row.machine }),
+        list.map(chosen, fn(row) { row.command }),
+        list.map(chosen, fn(row) { row.moment }),
+      ))
     }
   })
-  let seen = #(seen.0 + erased, #(waiting, unread))
+  let total = seen.0 + list.length(erased)
+  // Since the page was read another receipt can have come under an ID, or one
+  // that waits. `about` has not judged it, so it hears of the page again.
+  let changed = list.count(erased, fn(row) { row.chosen }) < list.length(chosen)
   case list.last(page) {
-    Ok(row) -> erase_recorded(store, pool, about, #(row.shard, row.id), seen)
+    _ if changed -> erase_recorded(store, pool, about, after, #(total, seen.1))
+    Ok(row) ->
+      #(total, #(waiting, unread))
+      |> erase_recorded(store, pool, about, #(row.shard, row.id), _)
     Error(Nil) -> Ok(seen)
   }
 }

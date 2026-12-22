@@ -1042,8 +1042,10 @@ command, and nothing runs.
 - It may be interrupted: each page of receipts is erased in one transaction, and
   the next call finishes.
 - It reads a page in one transaction, asks `about` outside of any, and erases in
-  another. It erases the receipts that it asked about and no others: if an ID was
-  forgotten and used again in between, what stands there now stays.
+  another. It erases a receipt only if its workflow, command and time are still
+  those that it asked about, and nothing of it waits by then. If an ID was
+  forgotten and used again in between, `about` is asked about what stands there
+  now, so expect it to be called more than once for a page.
 - It reads every receipt, in pages of 500, and ends after the last one. On one
   machine a million took 3 seconds with an `about` that compares the text, 9 in
   a run beside other programs, and 13, in an earlier build, with one that decodes

@@ -44,6 +44,7 @@ const scenarios = [
   #("renewed", renewed),
   #("vanished", vanished),
   #("reused", reused),
+  #("meanwhile", meanwhile),
   #("used_again", used_again),
   #("several", several),
   #("older", older),
@@ -659,7 +660,7 @@ fn renewed(admin: Pool) -> Nil {
 /// so the turn may not write a receipt that says it was.
 fn vanished(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "vanished")
-  let late = standing(desk, "vanished_desk")
+  let late = standing(desk, "vanished_desk", "INSERT ON desk.folio_instances")
   let seen = process.new_subject()
   let connected = fn(pool) {
     let assert Ok(store) =
@@ -760,27 +761,178 @@ fn vanished(admin: Pool) -> Nil {
   }
 }
 
-/// While `about` reads a page, its receipt is erased and forgotten and the ID
-/// used again. What stands there now was not asked about, and is still open.
+/// While `about` reads a page, its receipts are erased and forgotten and one ID
+/// is used again. What stands there now was not asked about: `about` hears of it
+/// too, and the answer says what became of it.
 fn reused(admin: Pool) -> Nil {
-  let #(_, w) = world(admin, "reused")
-  let assert Refused(_) = insist(w.cases, "id", w.office.cases, Approve(person))
+  let #(desk, w) = world(admin, "reused")
+  let submit = fn(id, command) { insist(w.cases, id, w.office.cases, command) }
   let about = owing.about(person)
+  let time = fn() { moment_of(w.pool, "office") }
+  let due = now(w) + 600_000
+  let others = [
+    #("another time", fn(name, _) {
+      let assert Owed = submit("id", Open(name, due))
+      Nil
+    }),
+    #("the same time", fn(name, before) {
+      let assert Refused(_) = submit("id", Approve(name))
+      set_back(w.pool, "office", before)
+    }),
+    #("open at the same time", fn(name, before) {
+      let assert Owed = submit("id", Open(name, due))
+      set_back(w.pool, "office", before)
+    }),
+  ]
+  list.each(others, fn(other) {
+    let assert Refused(_) = submit("id", Approve(person))
+    let before = time()
+    let again = fn() { other.1(other.0, before) }
+    let assert Ok(Erasure(0, [], [])) = erase_during(w.cases, about, again)
+      as other.0
+    let assert [_] = named(w.pool, other.0) |> list.filter(is_journal)
+      as other.0
+    own_rows(w.pool, "office.cases", other.0)
+    installed.execute(
+      w.pool,
+      "TRUNCATE office.folio_obligations, office.folio_pending",
+    )
+    id_is_free_of(w.cases, owing.about(other.0))
+  })
+  // The same text at another time, for an erasure by age.
+  let assert Refused(_) = submit("id", Approve(person))
+  let before = time()
+  let old = fn(_, _, at) { Ok(moment.unix(at) <= before) }
   let assert Ok(Erasure(0, [], [])) =
-    runtime.erase(w.cases, fn(name, body, at) {
-      let assert Ok(True) = about(name, body, at)
-      let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
-      process.sleep(5)
-      let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
-      let assert Owed =
-        insist(w.cases, "id", w.office.cases, Open("new", now(w) + 600_000))
-      Ok(True)
+    erase_during(w.cases, old, fn() {
+      let assert Refused(_) = submit("id", Approve(person))
+      Nil
+    })
+  let assert True = time() > before
+  id_is_free_of(w.cases, about)
+  // Another workflow's, at the same time and with the same text.
+  let assert Ok(no) = codec.encode(codec.boolean, False)
+  let assert Accepted(Nil) = insist(w.asking, "id", w.desk.told, #(person, no))
+  let before = moment_of(desk, "desk")
+  let told = fn(name, _, _) { Ok(name == "told") }
+  let assert Ok(Erasure(0, [], [])) =
+    erase_during(w.asking, told, fn() {
+      let assert Accepted(Nil) =
+        insist(w.asking, "id", w.desk.later, #(person, False))
+      set_back(desk, "desk", before)
+    })
+  let assert True = list.any(named(desk, person), is_journal)
+  // The same person again: nothing tells the two apart, and this one is open.
+  let assert Owed = submit("id", Open(person, due))
+  approve(w, person)
+  let before = time()
+  let assert Ok(Erasure(0, ["input:id"], [])) =
+    erase_during(w.cases, about, fn() {
+      own_rows(w.pool, "office.cases", person)
+      let assert Owed = submit("id", Open(person, due))
+      set_back(w.pool, "office", before)
     })
   let assert runtime.Open = owing_check.settled(w, "id")
-  approve(w, "new")
-  let assert runtime.Settled(Ok("approved new")) = owing_check.settled(w, "id")
+  approve(w, person)
+  // Another turn of the person, at another time. It goes, and is counted.
+  let assert Ok(Erasure(1, [], [])) =
+    erase_during(w.cases, about, fn() {
+      own_rows(w.pool, "office.cases", person)
+      let assert Refused(_) = submit("id", Approve(person))
+      Nil
+    })
+  let assert [] = named(w.pool, person)
   io.println(
-    "postgres: an erasure left a request alone that had taken the ID of a receipt it had read",
+    "postgres: an erasure judged again what had taken the ID of a receipt it had read, also at the same time and with the same text",
+  )
+}
+
+/// An erasure. While `about` reads the first receipt, another one erases and
+/// forgets all that it picks, and then this happens.
+fn erase_during(store, about, again: fn() -> Nil) -> Result(_, Fault) {
+  let first = process.new_subject()
+  process.send(first, Nil)
+  runtime.erase(store, fn(name, body, at) {
+    let is = about(name, body, at)
+    case process.receive(first, 0) {
+      Error(Nil) -> Nil
+      Ok(Nil) -> {
+        id_is_free_of(store, about)
+        again()
+      }
+    }
+    is
+  })
+}
+
+fn id_is_free_of(store, about) -> Nil {
+  let assert Ok(Erasure(_, [], [])) = runtime.erase(store, about)
+  process.sleep(5)
+  let assert Ok(_) = runtime.forget(store, duration.milliseconds(1), 100)
+  Nil
+}
+
+fn is_journal(name: String) -> Bool {
+  string.ends_with(name, ".folio_journal")
+}
+
+/// The time of the turn `id`.
+fn moment_of(pool: Pool, schema: String) -> Int {
+  installed.number(
+    pool,
+    "SELECT moment FROM " <> schema <> ".folio_journal WHERE id = 'input:id'",
+  )
+}
+
+/// As if the clock had been set back before it.
+fn set_back(pool: Pool, schema: String, moment: Int) -> Nil {
+  installed.execute(
+    pool,
+    "UPDATE "
+      <> schema
+      <> ".folio_journal SET moment = "
+      <> int.to_string(moment)
+      <> " WHERE id = 'input:id'",
+  )
+}
+
+/// The same while the statement runs that deletes. It stands at a request of the
+/// person, and another receipt that it chose gives its ID to something else.
+fn meanwhile(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "meanwhile")
+  let late =
+    standing(w.pool, "meanwhile_office", "DELETE ON office.folio_obligations")
+  let late = installed.open(w.office.definition, late)
+  use round <- until_in_time("an erasure beside another")
+  let person = person <> round
+  let id = "id" <> round
+  let submit = fn(id, command) { insist(w.cases, id, w.office.cases, command) }
+  let assert Owed = submit("r" <> round, Open(person, now(w) + 600_000))
+  approve(w, person)
+  let assert Refused(_) = submit(id, owing.Cancel(person))
+  let erase = fn() { runtime.erase(late, owing.about(person)) |> told }
+  let ended =
+    beside(w.pool, [erase], ends: Ok(Nil), with: fn() {
+      let cancelling = fn(name, body, at) {
+        owing.about(person)(name, body, at)
+        |> result.map(fn(is) { is && string.starts_with(body, "cancel") })
+      }
+      let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, cancelling)
+      process.sleep(5)
+      let assert Ok(1) = runtime.forget(w.cases, duration.milliseconds(1), 100)
+      let assert Refused(_) = submit(id, Approve("new" <> round))
+      Nil
+    })
+  let assert Ok(1) =
+    runtime.erase(w.cases, owing.about("new" <> round))
+    |> result.map(fn(erased) { erased.erased })
+  let assert Ok(Erasure(_, [], [])) =
+    runtime.erase(w.cases, owing.about(person))
+  own_rows(w.pool, "office.cases", person)
+  let assert [] = named(w.pool, person)
+  use _ <- result.map(ended)
+  io.println(
+    "postgres: an ID was used again while the statement ran that erased what it stood for, and the statement ran again and left it alone",
   )
 }
 
@@ -1101,7 +1253,7 @@ fn copied(admin: Pool) -> Nil {
   )
 }
 
-/// `folio/conformance` on a database that holds erased receipts.
+/// `folio/conformance` on a database that holds erased.erased.
 fn compared(admin: Pool) -> Nil {
   let #(_, w) = world(admin, "compared")
   let assert runtime.Owed =
@@ -1213,7 +1365,7 @@ fn cut(admin: Pool) -> Nil {
 /// the two looked for the receipt that the other wrote, and that stops it.
 fn raced(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "raced")
-  let late = standing(desk, "raced_desk")
+  let late = standing(desk, "raced_desk", "INSERT ON desk.folio_instances")
   let first = fn(id) {
     let assert Accepted(Nil) =
       insist(w.asking, id, w.desk.told, #(person, "told"))
@@ -1288,7 +1440,7 @@ fn raced(admin: Pool) -> Nil {
 /// makes nobody run again.
 fn apart(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "apart")
-  let late = standing(desk, "apart_desk")
+  let late = standing(desk, "apart_desk", "INSERT ON desk.folio_instances")
   let turns = opened(late, w.pool, naming)
   // Receipts enough that `a` and `z` lie on different pages, whatever their
   // numbers in the key: about 400 for each of the 256.
@@ -1376,6 +1528,13 @@ fn apart(admin: Pool) -> Nil {
         desk,
         "SELECT moment FROM desk.folio_journal WHERE id = 'input:" <> id <> "'",
       )
+    let assert [#(command, _)] =
+      owing_check.rows(
+        desk,
+        "SELECT command, id FROM desk.folio_journal WHERE id = 'input:"
+          <> id
+          <> "'",
+      )
     fn() {
       let assert Ok(1) =
         pog.transaction(pog.named_connection(desk), fn(db) {
@@ -1388,7 +1547,7 @@ fn apart(admin: Pool) -> Nil {
               fn(sql) { pog.query(sql) |> pog.execute(db) },
             ),
           )
-          queries.erase(db, ["input:" <> id], [moment])
+          queries.erase(db, ["input:" <> id], ["told"], [command], [moment])
           |> result.map(fn(returned) { returned.count })
         })
       Nil
@@ -1411,7 +1570,7 @@ const both_read =
 
 /// A pool whose turns stand still between their look at the receipts and their
 /// claim, while lock 7 is held.
-fn standing(desk: Pool, database: String) -> Pool {
+fn standing(desk: Pool, database: String, at: String) -> Pool {
   installed.execute(desk, "CREATE SEQUENCE public.stands MINVALUE 0")
   let assert 0 = installed.number(desk, "SELECT nextval('public.stands')")
   installed.execute(
@@ -1420,11 +1579,13 @@ fn standing(desk: Pool, database: String) -> Pool {
       IF current_setting('raced.late', true) = 'on' THEN
         PERFORM nextval('public.stands');
         WHILE NOT pg_try_advisory_xact_lock_shared(7) LOOP PERFORM pg_sleep(0.005); END LOOP;
-      END IF; RETURN NEW; END $$",
+      END IF; RETURN coalesce(NEW, OLD); END $$",
   )
   installed.execute(
     desk,
-    "CREATE TRIGGER stand BEFORE INSERT ON desk.folio_instances FOR EACH ROW EXECUTE FUNCTION public.stand()",
+    "CREATE TRIGGER stand BEFORE "
+      <> at
+      <> " FOR EACH ROW EXECUTE FUNCTION public.stand()",
   )
   use config <- installed.connect(database)
   config

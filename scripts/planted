@@ -95,10 +95,15 @@ without "pending work is looked at first" moving "$engine" '      use seen <- re
 without "an item whose turn is known goes" renewed "$engine" 'case option.map(p.source(dispatch.cause), session.take) {' 'case option.map(None, session.take) {'
 without "an outlet's receipt is looked at first" renewed "$postgres" 'Some(_) -> Ok(#(now, Delivered))' 'Some(_) -> Ok(#(now, Waiting))'
 without "only a call is recorded as delivered" vanished "$engine" 'p.Item(_, p.Known) -> Error(error.Busy)' 'p.Item(_, p.Known) if False -> Error(error.Busy)'
-without "a receipt is erased by its time too" reused "$queries" ' AND j.moment = named.moment' ''
+without "a receipt is erased by its command too" reused "$queries" 'AND j.command = named.command' ''
+without "a receipt is erased by its workflow too" reused "$queries" 'AND j.machine = named.machine' ''
+without "a receipt is erased by its time too" reused "$queries" 'AND j.moment = named.moment' ''
+without "a receipt that waits by now is not erased" reused "$queries" 'WHERE (o.id IS NULL OR o.turn IS NOT NULL) AND p.id IS NULL
+),' '),'
+without "a page that changed is judged again" reused "$engine" '_ if changed ->' '_ if False ->'
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
-      sql.count(tx, queries.erase' '      use tx <- sql.serial(call)
-      sql.count(tx, queries.erase'
+      sql.rows(tx, queries.erase' '      use tx <- sql.serial(call)
+      sql.rows(tx, queries.erase'
 }
 
 listeners() {

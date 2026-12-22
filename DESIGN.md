@@ -604,6 +604,10 @@ at `REPEATABLE READ`, and the message runs a second time.
 
 - The pending work is read first and the receipts after it. An item that is
   delivered in between is then found as a receipt.
+- `about` runs outside any transaction. So the statement that deletes compares the
+  ID, workflow, command and time with those that `about` was given, and looks once
+  more whether something of the receipt waits. If one of the page is left over,
+  the page is read and judged again.
 - A receipt goes in one statement with what it owed, the receipt of the reply
   to that, and its instance's row. A reply's text names its request, so the reply
   to another one is never taken for it. If the turn had settled a request that stays,
