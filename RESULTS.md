@@ -21,8 +21,9 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Every file says what it does to running code | `test/migration_test.gleam`, `scripts/migrations` | `folio/migration -- check` passes the files of the examples, the pilot and both consumers, and files beside running code that Cigogne then applies. It refuses a file without a reason, a gap or a repeated number, an edited start or down, a hidden rename, a file Cigogne would not read, and an empty folder. |
 | Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |
 | Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
-| Both stores agree | `examples/src/check.gleam`, `billing.gleam`, `crew_check`, `lines_check`, `delivery_check` in `test/` | The same scenario gives the same outcomes and audits in memory and on PostgreSQL. |
-| Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
+| Both stores agree | `folio/conformance` in `billing.gleam` (`examples/src/`) and both consumers; `check.gleam`, `crew_check`, `lines_check`, `delivery_check` | The same commands leave equal receipts, rows and queued work after each step: 1,400 of billing's schedules, 48 of the ledger, 29 of orders and inventory. The other scenarios give the same outcomes and audits. |
+| The comparison itself | `test/conformance_check.gleam` | It finds two columns swapped in `save`, a fact that `load` forgets, a NULL read as 0, a list in another order and a write that touches no row, each at the first step that shows it. It stops at a difference that was not stated, and at a stated one that did not occur. |
+| Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, a circle of row locks between two turns, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
 | Integers | `test/integer_check.gleam` | Both ends of `int8`, `int4` and `int2` are stored exactly, and one past each is refused. `open` refuses a pool without the check. |
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. The comparison names the same turns, and decides none of another number of the rules. |
 | Simulation | `roster.gleam`, `handoff.gleam` in `examples/src/`; `ledger_memory`, `reservations_memory` in the consumers | 1,000 explored schedules keep someone on duty and run again to the same trace, and 100 pay every award once. The consumers' rules hold in 300 schedules each, and in 500 of orders and inventory together. In all but `handoff` and the inventory alone a wrong port or decision, planted on purpose, is found. |
@@ -41,6 +42,19 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Pilot | `pilot/` | The packaged program migrates as the owner and serves as the restricted role. A release refuses the older program and its rollback serves it again. SIGTERM stops it cleanly. |
 | Rehearsal | `scripts/rehearsal`, `pilot/test/rehearsal.gleam` | Old and new code of the pilot take turns on one database. Unchanged code passes, and each of five changes stops at [its own step](OPERATIONS.md#rehearsing-a-release-in-ci). A release that fails, is killed or is undone leaves the old code serving. |
 | Consumers | `consumers/ledger/run.sh`, `consumers/reservations/run.sh` | Two applications on the public API keep their rules under concurrency, with a control that breaks the ledger's. Orders and inventory run in two databases, over the links that the simulation runs. |
+
+### What covers a port's mistakes
+
+| Mistake or edge | Both stores compared | On PostgreSQL alone |
+| --- | --- | --- |
+| Smallest and largest integer, and one past it | `conformance_check` for `int8`, the consumers | `integer_check`, for each type |
+| A calculated total past its column | A balance in `billing`, a credit in the ledger, a stock level in inventory | `port_check`, for a sum that the statement computes: `Storage("22003")` |
+| A mapping that is wrong, a NULL, the order of rows | `conformance_check` | |
+| Custom types | Invoice status and stage in the ledger | `adversity_poison`, for a label that the code does not know |
+| A corrupt row | Memory has none | `faults`, `adversity_poison` |
+| A write that stops half-way, and rollback | An order whose second line does not fit | `port_check`; `faults`, for a COMMIT that fails |
+| One key twice in a command | Refused by the rules of `orders` | `port_check`, for `port.each` and for a duplicate key: `Constraint(name)` |
+| A deadlock, two transfers in opposite directions | Memory has none | `port_check`, `faults` |
 
 `scripts/qualify` runs the same gate and adds:
 

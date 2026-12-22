@@ -47,5 +47,7 @@ compare OPERATIONS.md scripts/large_journal.sql scripts/check pilot/src/pilot.gl
   examples/src/measures.gleam
 compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.sql \
   consumers/reservations/src/reservations/inventory/sql/take.sql \
+  consumers/reservations/src/reservations/scenario.gleam \
+  consumers/reservations/src/reservations_postgres.gleam \
   examples/src/handoff.gleam
 exit "$status"

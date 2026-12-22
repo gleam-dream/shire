@@ -72,7 +72,7 @@ already open.
 
 | What happened | The turn's result |
 | --- | --- |
-| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert`: Folio recognises the error. |
+| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert`: Folio recognises the error. Two turns that lock rows in a circle usually end with 55P03: Folio waits 750 ms for a lock, and the server looks for a deadlock after a second. |
 | A lost connection | Tried again until the limit, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
 | One attempt took five seconds | `Storage("57014")`, not tried again. If the call's limit came first, `Busy`. |
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
@@ -353,14 +353,83 @@ works at any revision and without an open store, so ask the new code
 
 ## Testing
 
-### One scenario, both stores
+### One list of commands, both stores
 
-Write a scenario as one function over `Store(m)` and run it on both. The
-memory store needs the second port and its clock moves with `runtime.at`; on
-PostgreSQL time passes, so use short deadlines. `test/crew.gleam` with
-`crew_test` and `crew_check` is a small model. Memory has no concurrency, and
-its ports accept numbers that PostgreSQL's columns do not. An application that
-tests on PostgreSQL alone writes one port.
+A memory port is only worth its tests if it does what the PostgreSQL port does.
+`folio/conformance` sends the same commands to both and reports the first
+difference. Write the commands once, with what each must come to:
+
+```gleam
+#(call("s3", inv.stock, Restock("S", 0)), "refused InvalidStock"),
+#(call("s4", inv.stock, Restock("S", 3)), "accepted 3"),
+// The restock fits the column, and the new level does not.
+unfit(call("past", inv.stock, Restock("S", most))),
+#(call("s5", inv.stock, Restock("S", 2)), "accepted 5"),
+```
+
+Then give each side its store, a function that reads back all that the
+application keeps, and the list, made with that side's addresses:
+
+```gleam
+let #(steps, outcomes) = list.unzip(scenario.holds(w.inv, due))
+let #(same, _) = list.unzip(scenario.holds(inv, due))
+conformance.run(
+  postgres: conformance.side(w.stock, fn(_) { sku(w, "S") }, steps),
+  memory: conformance.side(modelled(inv.definition), shelf, same),
+)
+|> came_to(outcomes)
+```
+
+After each step these must be equal: the state and facts that a `recorded` port
+loaded, the outcome or the fault, the whole receipt, what was read back, and
+the queued work with its due times. The report names the step, both sides and
+the steps before it. This one is of a `save` that forgets to move the total:
+
+```text
+the stores differ at s7: Place("S", "h1", "", 1, 1797906275756)
+the facts it loaded
+  PostgreSQL: (shelf, 5, 0)
+  memory:     (shelf, 5, 2)
+the steps before it
+  …
+  s6: Place("S", "h1", "", 2, 1797906275756) -> accepted Placed(3)
+```
+
+- **Time is compared too.** PostgreSQL runs a step first, and memory then runs
+  it at the time that PostgreSQL gave the turn. So a deadline that a rule counts
+  from `now` is the same number on both sides, and one that a command carries
+  has to lie where the database's clock is. `deliver(within:)` delivers the next
+  item, and really waits for it.
+- **State what may differ.** Memory accepts a number that a column does not
+  hold. `only_postgres(step, fails:)` says that PostgreSQL alone ends a step,
+  and with which fault. Both sides then go on from before it, so what the failed
+  turn wrote must be gone. A difference that does not occur is reported as well.
+  Two values that differ cannot be allowed: bring them to one form in the
+  function that reads back.
+- **Look at what each step came to.** `run` returns it. Two stores that fail
+  alike agree.
+- **Cover the edges yourself.** It sees only the commands it is given: the
+  largest number, and one past it; a sum that passes the column although each
+  amount fits; one key twice in a command; an empty list and one out of order; a
+  value that is there and then absent.
+
+It does not see:
+
+- a mistake that both ports share, or one in the rules. The outcomes beside the
+  commands are for those;
+- a fact of a port that is not `recorded`, until it changes an outcome;
+- a race, a deadlock, a damaged row or a lost connection. Memory has none of
+  them. Those need a [race test](#a-race-test) and an
+  [unreadable row](#an-unreadable-row);
+- a message on its way out. An outlet's work is compared as it is queued, and
+  stays queued. Submit the answer as a step.
+
+Give it checked stores. The read after each `save` finds a `load` that reads its
+own columns wrongly at once, and not only at the next turn. If the report is
+that fault and you want to see the values, run it once unchecked.
+
+An application that tests on PostgreSQL alone writes one port and needs none of
+this.
 
 ### A simulation
 
@@ -406,7 +475,8 @@ rules that never fail prove nothing.
 **What it cannot show:** turns run one after another, so it finds no race
 inside a turn, no contention, no `Busy` and no quarantine. It runs the memory
 ports, so it says nothing about your SQL, its column types or its constraints.
-Those need a scenario and a [race test](#a-race-test) on PostgreSQL. It refuses
+Those need [both stores](#one-list-of-commands-both-stores) and a
+[race test](#a-race-test). It refuses
 two contexts of one name, so it does not show the collision
 [above](#two-deployments-one-receiver) either.
 
@@ -418,7 +488,8 @@ it a wrong `save` is silent. In production it would double the reads.
 
 It does not see:
 
-- a fact that `load` missed or read wrongly;
+- a fact that `load` missed or read wrongly. The
+  [comparison of both stores](#one-list-of-commands-both-stores) does;
 - a mistake that `load` and `save` share;
 - a write that `load` does not read back, such as two swapped amounts that no
   state holds, or the counter above. A `CHECK`, or the query that compares the

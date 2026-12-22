@@ -4,7 +4,7 @@ For the library's owner and contributors: what an application may import, and
 why it has this shape. The documentation of each function is in its module
 (`gleam docs build`).
 
-Eleven modules are public. Everything under `folio/internal` is not, although
+Twelve modules are public. Everything under `folio/internal` is not, although
 Gleam cannot stop another package from importing it. Nothing is frozen before a
 published 1.0.
 
@@ -20,6 +20,7 @@ published 1.0.
 | [`folio/simulation`](#foliosimulation) | run schedules of one or several contexts in memory, in tests |
 | [`folio/schedule`](#folioschedule) | write such a schedule, and read what it did |
 | [`folio/telemetry`](#foliotelemetry) | hear how each call of a store ended, and where its time went |
+| [`folio/conformance`](#folioconformance) | compare its memory ports with its PostgreSQL ports, in tests |
 | [`folio/migration`](#foliomigration) | write and check migration files, from the command line |
 
 ## `folio/codec`
@@ -162,6 +163,20 @@ needs these types, and an alias carries no constructors.
 | `Call` (`Submit`, `Deliver`, `Read`, `Upkeep`), `Ending`, `Conflicts`, `Spent` | Which call, how it ended, why it ran again, and where its time went |
 | `Message` | The observer's name is a `Name(Message)` |
 
+## `folio/conformance`
+
+| Items | |
+| --- | --- |
+| `run` | Run the same steps on both stores. What each came to, or the first difference in words |
+| `side` → `Side(mode, state)` | A store, how what it holds is read back, and its steps |
+| `call`, `deliver` → `Step` | Submit a command, or deliver the work that is due next |
+| `only_postgres` | A step that PostgreSQL alone ends, with the fault |
+
+Public because both consumers and `examples/src/billing.gleam` use it as it is.
+Each side has steps of its own, since an address belongs to one definition; the
+lists are compared before the first step. The report is text: nothing branches
+on it.
+
 ## `folio/migration`
 
 `main` is the command that writes a file into `priv/migrations`, or checks
@@ -186,7 +201,7 @@ word of the command, so it writes no files for a context of that name.
 5. **There is no function to try the rules without a store.** `decide`, `evolve`
    and `react` are plain functions. A memory store tests the whole turn.
 6. **There is no loop to deliver by hand** beside the worker. Tests use `ready`
-   and `deliver`, or `simulation`.
+   and `deliver`, `simulation` or `conformance`.
 7. **`Fault` is a transparent type**, because callers branch on its variants.
    After 1.0 a new variant needs a major version. The text in `Port`,
    `Corrupt` and `Internal` is for people, not a contract. Contention inside

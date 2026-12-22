@@ -238,8 +238,9 @@ pool that Folio never uses.
 ### In memory
 
 A test or a simulation can run the same rules over a value of your own. That
-takes a second port; an application that tests on PostgreSQL alone needs only
-the first.
+takes a second port, and [`folio/conformance`](STORAGE.md#one-list-of-commands-both-stores)
+finds where the two differ. An application that tests on PostgreSQL alone needs
+only the first.
 
 ```gleam
 pub type Shelves {
@@ -393,6 +394,7 @@ The modules, each with its own documentation:
 | [`folio/link`](src/folio/link.gleam) | How an outlet of one context reaches an address of another. |
 | [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |
 | [`folio/schedule`](src/folio/schedule.gleam) | A schedule, its trace and its failure, as plain values. |
+| [`folio/conformance`](src/folio/conformance.gleam) | The same commands on a memory store and a PostgreSQL store, and the first difference. |
 
 Examples to read, in [`examples/src/`](examples/src/):
 
