@@ -20,6 +20,7 @@ import folio/internal/sql
 import folio/port.{type Memory, type Postgres}
 import folio/telemetry
 import folio/workflow
+import gleam/bit_array
 import gleam/bool
 import gleam/dict
 import gleam/erlang/process
@@ -695,14 +696,14 @@ fn handling(fault: Fault) -> Handling {
         True -> Postpone
         False -> Count("storage " <> code)
       }
-    error.Internal(reason) -> Count("storage " <> reason)
+    error.Internal(reason) -> Count("storage " <> legible(reason))
     // The receiver's own answer, never one of this context's faults.
     error.Unacknowledged(error.RetryLater(_)) -> Postpone
     error.Unacknowledged(error.Rejected(reason)) ->
-      Count("rejected " <> string.slice(reason, 0, 200))
+      Count("rejected " <> legible(reason))
     error.Corrupt(_) -> Count("corrupt")
     error.CallbackFailed -> Count("callback")
-    error.Port(reason) -> Count("port " <> string.slice(reason, 0, 200))
+    error.Port(reason) -> Count("port " <> legible(reason))
     error.Mismatch(_) -> Count("contract")
     // Another worker took it and an erasure followed: then there is no item to
     // count for. Or it is here again, because the turn that queued it was
@@ -715,6 +716,15 @@ fn handling(fault: Fault) -> Handling {
     | error.DuplicateSlot(_)
     | error.ReusedId
     | error.TooEarly -> Count("invalid")
+  }
+}
+
+// A reason can be any bytes that another system sent. PostgreSQL stores only
+// UTF-8 without a NUL, and a failure that cannot be stored is never counted.
+fn legible(reason: String) -> String {
+  case bit_array.to_string(bit_array.from_string(reason)) {
+    Ok(text) -> string.slice(text, 0, 200) |> string.replace("\u{0000}", "\\0")
+    Error(Nil) -> "(not UTF-8)"
   }
 }
 
@@ -741,14 +751,16 @@ fn attempt(
         Halt -> Error(fault)
         Postpone -> postpone(store, ticket, t, idle)
         // Back off, then pause the item, so later work keeps flowing.
-        Count(reason) -> {
-          use paused <- result.map(failed(store, ticket, t, reason))
-          case paused {
-            False -> Nil
-            True -> quarantined_now(store, ticket, fault)
+        Count(reason) ->
+          case failed(store, ticket, t, reason) {
+            Ok(False) -> Ok(Stop(0))
+            Ok(True) -> {
+              quarantined_now(store, ticket, fault)
+              Ok(Stop(0))
+            }
+            // One failure that cannot be recorded must not end the page.
+            Error(_) -> postpone(store, ticket, t, idle)
           }
-          Stop(0)
-        }
       }
   }
 }
