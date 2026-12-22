@@ -7,6 +7,7 @@
 ////                                 submit that many IDs, each until it is
 ////                                 settled: `settled <id> <answer>`, and last
 ////                                 `loaded <prefix> <what it met>`
+////     clock                      `clock <Unix milliseconds>`, as this host has it
 ////     submit <id> <account> <ms>  submit once: `answer <id> <ms> <late> <answer>`
 ////     hold <turn | bare | call | none>
 ////                                 stop where a turn has saved, `bare` without
@@ -88,6 +89,7 @@ fn serve(node: Node, lines: Subject(String)) -> Nil {
   case string.split(process.receive_forever(lines), " ") {
     ["work"] -> work(node)
     ["hold", place] -> console.hold(place)
+    ["clock"] -> io.println("clock " <> int.to_string(desk.host_clock()))
     ["load", prefix, count, accounts, callers, how] -> {
       let assert [Ok(count), Ok(accounts), Ok(callers)] =
         list.map([count, accounts, callers], int.parse)

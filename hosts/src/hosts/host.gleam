@@ -37,9 +37,18 @@ pub fn millis() -> Int
 
 /// Start a node of a release. Names are unique in a run.
 pub fn start(name: String, database: String, release: String) -> Host {
+  apart(name, database, release, 0)
+}
+
+/// A node whose clock is wrong by so many seconds.
+pub fn apart(name: String, database: String, release: String, by: Int) -> Host {
+  let seconds = case by > 0 {
+    True -> "+" <> int.to_string(by)
+    False -> int.to_string(by)
+  }
   Host(
     name,
-    start_program(env("HOSTS_TOOL"), ["node", name, database, release]),
+    start_program(env("HOSTS_TOOL"), ["node", name, database, release, seconds]),
   )
 }
 

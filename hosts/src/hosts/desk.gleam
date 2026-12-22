@@ -16,6 +16,9 @@ import gleam/option
 import gleam/result
 import pog
 
+@external(erlang, "hosts_ffi", "host_clock")
+pub fn host_clock() -> Int
+
 /// An account and an amount to add.
 pub type Add =
   #(String, Int)
@@ -36,6 +39,9 @@ pub type Release {
     /// Whether an `add` also sends thanks, to a workflow and a table that the
     /// first release does not know.
     thanks: Bool,
+    /// Whether an `add` counts its deadline from the clock of the database, as
+    /// Folio gives it, or from that of its own host.
+    stamped: Bool,
   )
 }
 
@@ -43,13 +49,14 @@ pub type Release {
 /// run beside the first. `second` keeps the balance in hundredths, which the
 /// first would read wrong by a factor of a hundred, silently, so it raises the
 /// revision. `unfenced` is WRONG ON PURPOSE, for a control: the same change
-/// under the old number.
+/// under the old number. So is `unstamped`, which reads the clock of its host.
 pub fn release(name: String) -> Release {
   case name {
-    "first" -> Release(1, 1, False)
-    "beside" -> Release(1, 1, True)
-    "second" -> Release(2, 100, False)
-    "unfenced" -> Release(1, 100, False)
+    "first" -> Release(1, 1, False, True)
+    "beside" -> Release(1, 1, True, True)
+    "second" -> Release(2, 100, False, True)
+    "unfenced" -> Release(1, 100, False, True)
+    "unstamped" -> Release(1, 1, False, False)
     _ -> panic as { "no release " <> name }
   }
 }
@@ -62,7 +69,7 @@ pub fn new(
   bare bare: fn() -> Bool,
   saved saved: fn(String) -> Nil,
 ) -> Desk {
-  let Release(revision:, unit:, thanks:) = release
+  let Release(revision:, unit:, thanks:, stamped:) = release
   let ctx = context.new("desk") |> context.revision(revision)
   let amount = codec.pair(codec.text, codec.integer)
   let #(ctx, pay) = workflow.outlet(ctx, "pay", amount)
@@ -120,6 +127,10 @@ pub fn new(
       },
       evolve: fn(balance, amount) { balance + amount },
       react: fn(s, now) {
+        let now = case stamped {
+          True -> now
+          False -> host_clock()
+        }
         let after = [
           workflow.publish(pay, s.command),
           workflow.arm(

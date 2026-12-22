@@ -9,6 +9,10 @@ source "${BASH_SOURCE%/*}/../scripts/cluster"
 
 node() {
   local server
+  if [[ "$4" != 0 ]]; then
+    echo "hosts: programs of one machine have one clock" >&2
+    return 1
+  fi
   export HOSTS_NODE="$1" HOSTS_DATABASE="$2" HOSTS_RELEASE="$3"
   echo $$ > "$HOSTS_FOLDER/$1.pid"
   for server in first second; do

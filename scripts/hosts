@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Folio on several hosts: nodes that are killed, cut off or replaced while they
 # serve one database. `hosts/src/hosts.gleam` has the scenarios and judges them.
-# Usage: scripts/hosts --processes [scenario ...]
+# Usage: scripts/hosts [--processes] [scenario ...]
+#
+# Each node and each server is a container of its own, on a network of this run
+# (`hosts/containers.sh`). Nothing is downloaded: what is missing is named, and
+# the run stops.
 #
 # With --processes a node is a program of this machine, a server a disposable
 # cluster, and the network between them a relay. That is enough to work on a
-# scenario, and no evidence about hosts or a network.
+# scenario, and no evidence about hosts or a network. The scenario `clocks` needs
+# containers.
 #
 # It is no part of `scripts/check`, which must run without Docker.
 set -euo pipefail
@@ -19,7 +24,9 @@ beam() {
 
 # The judge calls this script again, as HOSTS_TOOL, with one of these words:
 #
-# node <name> <database> <release>   run a node until its input ends
+# node <name> <database> <release> <seconds>
+#                         run a node until its input ends, with a clock that is
+#                         wrong by that much
 # kill <name>             SIGKILL
 # cut <name> <server>     lose every packet between this node and this server
 # heal <name> <server>    and no more
@@ -40,20 +47,30 @@ fi
 
 cd "$(dirname "$0")/.."
 root=$PWD
-if [[ "${1:-}" != --processes ]]; then
-  sed -n 4p "$0" >&2
-  exit 1
+export HOSTS_KIND="$root/hosts/containers.sh"
+scenarios="shared killed release cut vanished linked failover"
+if [[ "${1:-}" == --processes ]]; then
+  HOSTS_KIND="$root/hosts/processes.sh"
+  shift
+else
+  scenarios="$scenarios clocks"
 fi
-shift
-export HOSTS_KIND="$root/hosts/processes.sh"
-export HOSTS_SCENARIOS="${*:-shared killed release cut vanished linked failover}"
+export HOSTS_SCENARIOS="${*:-$scenarios}"
 export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_FIRST_HOST=127.0.0.1 HOSTS_SECOND_HOST=127.0.0.1
 
 source "$HOSTS_KIND"
 HOSTS_FOLDER=$(mktemp -d /tmp/folio.XXXXXXXX)
 export HOSTS_FOLDER
-trap remove EXIT
+judge=
+# A second signal must not end this before everything is removed.
+over() {
+  trap '' INT TERM HUP
+  if [[ -n "$judge" ]]; then kill -KILL "$judge" 2> /dev/null || true; fi
+  remove
+}
+trap over EXIT
+trap 'exit 130' INT TERM HUP
 (cd hosts && gleam export erlang-shipment > "$HOSTS_FOLDER/build.log" 2>&1) || {
   cat "$HOSTS_FOLDER/build.log"
   exit 1
@@ -62,8 +79,10 @@ trap remove EXIT
 HOSTS_PASSWORD=$(cat "$HOSTS_FOLDER/password")
 servers
 export HOSTS_FIRST_PORT HOSTS_SECOND_PORT HOSTS_PASSWORD HOSTS_TOOL="$root/scripts/hosts"
-# Not `exec`: what the run made is to be removed after it.
-if ! (beam hosts); then
+# Beside this script, which would otherwise hear a signal only after it.
+(beam hosts) &
+judge=$!
+if ! wait "$judge"; then
   tail -n 40 "$HOSTS_FOLDER/nodes.log" >&2
   exit 1
 fi

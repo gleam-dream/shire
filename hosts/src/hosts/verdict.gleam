@@ -153,3 +153,46 @@ pub fn refused(said: List(String)) -> Int {
     }
   })
 }
+
+/// Unix milliseconds, by the first server.
+pub const server_clock =
+  "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"
+
+/// Each turn has the time of the server, and in that time an account's balances
+/// follow each other, and its nth reminder comes 50 ms or more after its nth
+/// `add`. The accounts are `a0` to `a9`.
+pub fn stamped(at: Place) -> List(String) {
+  list.flatten([
+    expect(
+      "turns with another time than the server's",
+      number(
+        at.db,
+        "SELECT count(*) FROM desk.folio_journal
+          WHERE abs(moment - extract(epoch FROM recorded_at) * 1000) > 5000",
+      ),
+      0,
+    ),
+    expect(
+      "turns with an earlier time than the one before",
+      number(
+        at.db,
+        "SELECT count(*) FROM (SELECT moment - lag(moment)
+            OVER (PARTITION BY owner ORDER BY detail::bigint) AS later
+          FROM desk.folio_journal WHERE machine = 'add') AS turns WHERE later < 0",
+      ),
+      0,
+    ),
+    expect(
+      "reminders before they were due",
+      number(
+        at.db,
+        "WITH turns AS (SELECT machine, right(owner, 2) AS account, moment,
+            row_number() OVER (PARTITION BY owner ORDER BY moment) AS n
+          FROM desk.folio_journal)
+        SELECT count(*) FROM turns AS a JOIN turns AS r USING (account, n)
+          WHERE a.machine = 'add' AND r.machine = 'remind' AND r.moment < a.moment + 50",
+      ),
+      0,
+    ),
+  ])
+}

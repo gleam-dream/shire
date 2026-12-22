@@ -38,6 +38,7 @@ pub fn main() -> Nil {
           #("vanished", vanished),
           #("linked", linked_contexts),
           #("failover", lost_server),
+          #("clocks", clocks),
         ],
         name,
       )
@@ -923,4 +924,57 @@ fn asynchronous() -> Nil {
       <> " times and took 120 payments",
     verdict.settled(at, 120, 1),
   )
+}
+
+// --- The hosts' clocks are apart --------------------------------------------
+
+/// Seconds by which the clocks of the two nodes are wrong.
+const ahead = 420
+
+const behind = -300
+
+/// PostgreSQL stamps every turn, so it makes no difference what time a node
+/// thinks it is.
+fn clocks() -> Nil {
+  let #(at, one, other) = apart("clocks", "first")
+  holds(
+    "two nodes, one 7 minutes ahead and one 5 minutes behind, were given the same "
+      <> int.to_string(many)
+      <> " IDs and both delivered: each turn has the server's time, an account's turns follow each other in it, and no reminder came before it was due, or was left after 10 s",
+    list.flatten([
+      verdict.settled(at, many, 1),
+      verdict.agree(one, other),
+      verdict.serial(one, "n", 5),
+      verdict.stamped(at),
+      verdict.expect("nodes that delivered", delivering(at), 2),
+    ]),
+  )
+  let #(at, _, _) = apart("clocks_unstamped", "unstamped")
+  control(
+    "deadlines that count from the host's clock",
+    list.append(verdict.settled(at, many, 1), verdict.stamped(at)),
+  )
+}
+
+fn apart(name: String, release: String) {
+  let at = install.desk(name)
+  let hosts =
+    list.map([#("-a", ahead), #("-b", behind)], fn(node) {
+      let host = host.apart(name <> node.0, name, release, node.1)
+      host.until(host, "ready", 30_000)
+      // Or the scenario shows nothing.
+      host.tell(host, "clock")
+      let assert Ok(theirs) =
+        host.until(host, "clock ", 5000) |> string.drop_start(6) |> int.parse
+      let wrong = theirs - verdict.number(at.db, verdict.server_clock)
+      let assert True = int.absolute_value(wrong - node.1 * 1000) < 2000
+        as { node.0 <> " is wrong by " <> int.to_string(wrong) <> " ms" }
+      host
+    })
+  on(hosts, "work")
+  on(hosts, "load n " <> int.to_string(many) <> " 5 8 folio")
+  let assert [one, other] = list.map(hosts, host.heard(_, "loaded", 120_000))
+  verdict.idle(at, 10_000)
+  over(hosts)
+  #(at, one, other)
 }

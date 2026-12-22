@@ -48,7 +48,7 @@ Modules are in `examples/src/`.
 | An erasure ends between two pages | P5 | `test/erase_check.gleam`: the first page is erased, the second whole, and the next call finishes. | The server stopped inside a page |
 | One person's data after an erasure | | `test/erase_check.gleam` and both consumers search every table of the database, also inside base64, and find the person before and not after. So after a real dump from before the erasure is restored and the list is run again. | Files, WAL, statistics and backups keep bytes; `consumers/ledger/run.sh` counts them |
 | A worker is stopped or killed during a turn or a receiver's call | P4, P6 | `adversity_shutdown`: a stop finishes the item once. A kill leaves it pending, and the receiver is called again with the same ID. No open transaction is left. | A whole VM that is killed: see `killed` [below](#several-nodes) |
-| Something holds a call up at any stage: another turn, a place, the pool, a lock, conflicts, a slow statement, COMMIT, a silent server | P2, P3 | `patience`: with a limit of 1 s each call ended within it, `Busy` with nothing committed and `Uncertain` only for COMMIT, which went through afterwards. Each ID settled once. The control, a late deadline of the driver, lets COMMIT pass the limit. | A port that computes without a query. A network that really drops packets |
+| Something holds a call up at any stage: another turn, a place, the pool, a lock, conflicts, a slow statement, COMMIT, a silent server | P2, P3 | `patience`: with a limit of 1 s each call ended within it, `Busy` with nothing committed and `Uncertain` only for COMMIT, which went through afterwards. Each ID settled once. The control, a late deadline of the driver, lets COMMIT pass the limit. | A port that computes without a query. A real network. For lost packets between containers see `cut` [below](#several-nodes) |
 | A host vanishes in a turn and closes nothing | P3, P5 | `adversity_vanished`: a second program is stopped by a signal, so its connection stays open. With a limit of 1 s for its turn, another went on with the same instance before 2 s had passed, and so did a release. The same when a statement was running; a COMMIT went through first. The stopped program came back and heard `Busy`. Control: without Folio's limit for a silent session, `Busy` for 3 s, and a release failed on its lock. `test/idle_check.gleam`: every kind of transaction has the limit, and no session keeps it. | A host lost while PostgreSQL sends it a large answer: **nothing of Folio's ends that**, and the locks were still there after 20 s. See [OPERATIONS.md](OPERATIONS.md#when-a-host-vanishes). A host that is only paused, for longer than the 5 s of an attempt, hears `Storage("57014")` like any turn that takes too long, and a worker counts one failure |
 | A host vanishes while it applies a migration | P3 | `adversity_vanished`: a program is stopped inside a release's file. With the file's limit set to 1 s, turns went on before 2 s had passed. Control: without it every turn is `Busy` for 3 s. | A statement of the file that sends a large answer |
 | PostgreSQL ends a session under a host that lives | P4, P5 | `adversity_vanished`: a port sets a shorter limit and is silent. The turn runs again, or is `Busy` with nothing committed. A worker delivers the item later and counts no failure. | |
@@ -80,11 +80,16 @@ Everything ran on one host.
 
 ## Several nodes
 
-`scripts/hosts --processes [scenario]` starts each node as a program of its own
-and does it harm. `scripts/check` only compiles it. **All of it ran on one
-machine.** The network is a relay there that holds back what passes; it still
-accepts connections while it is cut, and there is one clock. So this shows what
-programs do that share only their database, and not yet what hosts do.
+`scripts/hosts [scenario]` starts each node and each PostgreSQL server in a
+container of its own and does them harm. `scripts/check` only compiles it.
+Nodes are killed with SIGKILL. A cut loses every packet in both directions, on
+open connections too, and tells nobody. For `clocks` each node has a wrong clock.
+
+**All of it ran on one machine, under one Linux kernel.** So it does not show a
+real network with its delays, loss of some packets and changes of address, a
+host that loses its power, disks that fail apart, clocks that drift or step, or a
+managed PostgreSQL. With `--processes` the scenarios except `clocks` run as
+programs without Docker. Their network is a relay that holds back what passes.
 
 Each scenario must find its control wrong. How long an answer took is judged
 only on a calm machine: beside each call a process does nothing but sleep, and
@@ -98,6 +103,7 @@ if it was woken more than 0.1 s late, the run ends as not judged.
 | `cut`: no packet passes, before a turn, in it, and during COMMIT | P2, P4 | `Busy` with nothing committed before COMMIT, `Uncertain` during it, each at the call's limit. One such COMMIT went through and one was refused. Every ID settled once when sent again. | A new ID after `Uncertain`: credited twice |
 | `vanished`: a host is lost in a turn and closes nothing | P3 | PostgreSQL has its own defaults. The other node went on with the same account within 6 s, and a release went through. | Folio's limit for a silent session taken out: `Busy` for that account during the 20 s of the test, and a release failed on its lock |
 | `linked`: two contexts on two servers, cut off at each step of a delivery, and while an owed answer is settled | P2, P6 | Each case is opened once and told once. | A new ID at each call: opened twice |
+| `clocks`: one node is 7 minutes ahead and one 5 minutes behind, and both serve and deliver | P1, P2 | The server stamps each turn, so an account's turns follow each other in time. No reminder comes before it is due, and none is left after 10 s. | A deadline that counts from the host's clock: about half of the reminders still wait |
 | `failover`: the server is lost and a streaming standby takes its place | P2, P6 | Synchronous, with two nodes at work: nothing that was answered is missing. Asynchronous: the last 20 turns were lost, as [OPERATIONS.md](OPERATIONS.md#backup-and-restore) says. Sent again under their IDs they settled once, and the receiver knew their payments. | The asynchronous standby itself |
 
 ## The driver after a restart of PostgreSQL

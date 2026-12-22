@@ -1,7 +1,7 @@
 %% What the two programs need of the system: the environment, lines in and out,
 %% and other programs.
 -module(hosts_ffi).
--export([env/1, read_line/0, halt/1, millis/0, set/2, get/2, timed/1,
+-export([env/1, read_line/0, halt/1, millis/0, host_clock/0, set/2, get/2, timed/1,
          start/2, tell/2, receive_line/2, run/2, log_nothing/0]).
 
 env(Name) ->
@@ -20,6 +20,8 @@ log_nothing() -> logger:set_primary_config(level, none), nil.
 halt(Code) -> erlang:halt(Code).
 
 millis() -> erlang:monotonic_time(millisecond).
+
+host_clock() -> os:system_time(millisecond).
 
 %% What Work gave, how many milliseconds it took, and the most by which a
 %% process beside it that only slept was woken too late.
