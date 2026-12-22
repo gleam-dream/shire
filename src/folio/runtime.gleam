@@ -1254,7 +1254,8 @@ pub fn erase(
 /// `older_than`, and return how many. **A message whose ID is forgotten
 /// runs again if it is sent again.** What it queues then keeps its old IDs: those
 /// that still have receipts count as done, and with another message they are
-/// quarantined. Nothing else in Folio forgets an ID.
+/// quarantined. The copy of an event counts as done with any message. Nothing
+/// else in Folio forgets an ID.
 pub fn forget(
   store: Store(Postgres),
   older_than age: Duration,

@@ -167,13 +167,18 @@ pub fn copied(event: String, subscriber: String) -> String {
 
 /// The ID of the work at this position of a turn's effects. Work for an outlet
 /// leaves the context, so the deployment that sends it is part of the name:
-/// `origin`. It is empty for work that stays.
+/// `origin`. For a reply that is the obligation, and it is empty for work that
+/// stays.
 @external(erlang, "folio_ffi", "child_id")
 pub fn child_id(origin: String, parent: String, index: Int) -> String
 
 /// The replies to queue in the turn that settles: one for each asker, after
 /// the turn's own effects. Each comes with the obligation that it answers.
 /// `depth` is the turn's.
+///
+/// The ID names that obligation besides the turn: a turn's ID that was erased and
+/// forgotten can settle something else. So does the text, for `erase` and
+/// `recorded`, since an older Folio left it out of the ID.
 pub fn late(
   receipt: Saved,
   effects: Int,
@@ -190,7 +195,7 @@ pub fn late(
   |> list.index_map(fn(one, i) {
     let #(owed, asker) = one
     let body = coding.pack(owed, coding.pack(result, detail))
-    let id = child_id("", receipt.id, effects + i)
+    let id = child_id(owed, receipt.id, effects + i)
     #(
       owed,
       Work(id, receipt.time, Envelope(asker, body), None, None, depth + 1),

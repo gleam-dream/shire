@@ -1062,6 +1062,12 @@ again, and an outlet's receiver is not called. With other content they are
 quarantined as `reused id`. To have all of it run again, erase and forget the
 receipts of what the turn queued together with its own.
 
+**A copy of an event counts as done whatever it says**, because an import may have
+brought it with the row's text of a later day. So if an event's key is used again
+for something else, erase and forget the first event's copies with it. An `about`
+that goes by the message does, one that goes by the time may not: then no listener
+hears of the new event, and nothing says so.
+
 **Over a link, forget an ID at the sender only after the other context has
 forgotten it, and never use it for another message.** A context that has erased a
 message keeps only its digest and cannot tell another one from a repeat. Over

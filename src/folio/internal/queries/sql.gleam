@@ -479,7 +479,8 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
 /// is named by its ID and the time of its turn: under one ID there can be another
 /// by now. With each goes what it owed, the receipt of the reply to that, and the
 /// row of its instance if the latest turn there goes too or is not known, as in
-/// an adopted installation. What one of them settled for another receipt stays,
+/// an adopted installation. The text of a reply says whose it is: see
+/// `recorded.sql`. What one of them settled for another receipt stays,
 /// and names it by the digest.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -496,7 +497,8 @@ pub fn erase(
 -- is named by its ID and the time of its turn: under one ID there can be another
 -- by now. With each goes what it owed, the receipt of the reply to that, and the
 -- row of its instance if the latest turn there goes too or is not known, as in
--- an adopted installation. What one of them settled for another receipt stays,
+-- an adopted installation. The text of a reply says whose it is: see
+-- `recorded.sql`. What one of them settled for another receipt stays,
 -- and names it by the digest.
 WITH chosen AS (
   SELECT j.shard, j.id
@@ -505,14 +507,17 @@ WITH chosen AS (
     ON j.shard = get_byte(sha256(decode(replace(named.id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
     AND j.id = named.id AND j.moment = named.moment
 ), settled AS (
-  DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.reply
+  DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.id, o.reply
+), replies AS (
+  SELECT r.shard, r.id
+  FROM settled s
+  JOIN folio_journal r
+    ON r.shard = get_byte(sha256(decode(replace(s.reply, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+    AND r.id = s.reply AND starts_with(r.command,
+      translate(encode(convert_to(s.id, 'UTF8'::name), 'base64'::text), '+/='::text || chr(10), '-_'::text) || '.'::text)
 ), gone AS (
   DELETE FROM folio_journal
-  WHERE (shard, id) IN (
-    SELECT shard, id FROM chosen
-    UNION ALL
-    SELECT get_byte(sha256(decode(replace(reply, '\\'::text, '\\\\'::text), 'escape'::text)), 0), reply
-    FROM settled)
+  WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
@@ -1156,7 +1161,8 @@ pub type RecordedRow {
 
 /// A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 /// it still waits for: itself if its answer is owed, or the reply that the one
-/// who asked has not taken. The receipt of a reply goes with its request.
+/// who asked has not taken. The text of a reply begins with the receipt that it is
+/// for, as `coding.pack` writes it. The receipt of a reply goes with its request.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1185,12 +1191,14 @@ pub fn recorded(
 
   "-- A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 -- it still waits for: itself if its answer is owed, or the reply that the one
--- who asked has not taken. The receipt of a reply goes with its request.
+-- who asked has not taken. The text of a reply begins with the receipt that it is
+-- for, as `coding.pack` writes it. The receipt of a reply goes with its request.
 SELECT j.shard, j.id, j.machine, j.command, j.moment,
   CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END AS \"waiting?\"
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
-LEFT JOIN folio_pending p ON p.id = o.reply
+LEFT JOIN folio_pending p ON p.id = o.reply AND starts_with(p.command,
+  translate(encode(convert_to(o.id, 'UTF8'::name), 'base64'::text), '+/='::text || chr(10), '-_'::text) || '.'::text)
 WHERE (j.shard, j.id) > ($1::smallint, $2) AND NOT starts_with(j.machine, 'folio_reply:'::text)
 ORDER BY j.shard, j.id LIMIT 500
 "

@@ -325,14 +325,21 @@ fn child(
   let target = engine.destination(ticket)
   case list.contains(events, target) {
     True -> target
-    False -> int.to_string(index(parent, engine.work_id(ticket), 0))
+    False -> int.to_string(index(engine.work(ticket), parent, 0))
   }
 }
 
-fn index(parent: String, id: String, from: Int) -> Int {
-  case p.child_id("", parent, from) == id {
+fn index(work: p.Work, parent: String, from: Int) -> Int {
+  let origin = case
+    p.target(work.message.target),
+    p.read_late(work.message.body)
+  {
+    p.Replies, Ok(#(owed, _)) -> owed
+    _, _ -> ""
+  }
+  case p.child_id(origin, parent, from) == work.id {
     True -> from
-    False -> index(parent, id, from + 1)
+    False -> index(work, parent, from + 1)
   }
 }
 

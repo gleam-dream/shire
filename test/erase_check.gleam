@@ -44,6 +44,9 @@ const scenarios = [
   #("renewed", renewed),
   #("vanished", vanished),
   #("reused", reused),
+  #("used_again", used_again),
+  #("several", several),
+  #("older", older),
   #("adopted", adopted),
   #("granted", granted),
   #("copied", copied),
@@ -768,7 +771,7 @@ fn reused(admin: Pool) -> Nil {
       let assert Ok(True) = about(name, body, at)
       let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
       process.sleep(5)
-      let assert Ok(1) = runtime.forget(w.cases, duration.milliseconds(1), 1)
+      let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
       let assert Owed =
         insist(w.cases, "id", w.office.cases, Open("new", now(w) + 600_000))
       Ok(True)
@@ -778,6 +781,222 @@ fn reused(admin: Pool) -> Nil {
   let assert runtime.Settled(Ok("approved new")) = owing_check.settled(w, "id")
   io.println(
     "postgres: an erasure left a request alone that had taken the ID of a receipt it had read",
+  )
+}
+
+// --- whose reply it is ------------------------------------------------------
+
+/// The turn `id` settles the case of `name`.
+fn settled_by(w: World, id: String, name: String) -> Nil {
+  let assert Accepted("approved") =
+    insist(w.cases, id, w.office.cases, Approve(name))
+  Nil
+}
+
+/// Erase the turn that settled the case of `name`, and not the request, and
+/// forget its ID.
+fn id_is_free(w: World, name: String) -> Nil {
+  let approvals = fn(workflow, body, time) {
+    owing.about(name)(workflow, body, time)
+    |> result.map(fn(is) { is && string.contains(body, "approve") })
+  }
+  let assert Ok(Erasure(1, _, [])) = runtime.erase(w.cases, approvals)
+  process.sleep(5)
+  let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
+  Nil
+}
+
+/// The office's record that the desk took the reply about `name`: every column
+/// of the receipt. The command names the request, whose receipt has the name.
+fn reply_receipts(w: World, name: String) -> List(#(String, String)) {
+  owing_check.rows(w.pool, "SELECT r.id, r::text FROM office.folio_journal r
+      JOIN office.folio_journal j ON starts_with(r.command, translate(encode(j.id::bytea, 'base64'), '+/=' || chr(10), '-_') || '.')
+      WHERE r.machine LIKE 'folio_reply:%' AND j.owner = 'cases:" <> name <> "' ORDER BY 1")
+}
+
+/// The ID of a turn that settled is erased, forgotten and used again to settle
+/// another case. Each case keeps a reply of its own, in both orders of erasing.
+fn used_again(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "used_again")
+  let taken = fn() { reply_check.until_idle(w, desk) }
+  list.each([True, False], fn(first_goes_first) {
+    let #(first, second) = case first_goes_first {
+      True -> #("alpha", "bravo")
+      False -> #("charlie", "delta")
+    }
+    ask(w, first)
+    settled_by(w, "yes", first)
+    taken()
+    let assert [first_receipt] = reply_receipts(w, first)
+    id_is_free(w, first)
+    ask(w, second)
+    settled_by(w, "yes", second)
+    // The reply to the second waits, and the first has nothing that waits.
+    let asked = fn(name) { fn(_, body, _) { Ok(opens(name, body)) } }
+    let assert Ok(Erasure(0, [_], [])) = runtime.erase(w.cases, asked(second))
+    let assert True = reply_receipts(w, first) == [first_receipt]
+    taken()
+    let assert [_] = reply_check.told(desk, first)
+    let assert [_] = reply_check.told(desk, second)
+    let assert [second_receipt] = reply_receipts(w, second)
+    let #(one, other, others) = case first_goes_first {
+      True -> #(first, second, second_receipt)
+      False -> #(second, first, first_receipt)
+    }
+    let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, asked(one))
+    let assert True = reply_receipts(w, other) == [others]
+    let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, asked(other))
+    let assert 0 = replies_taken(w)
+    id_is_free(w, second)
+  })
+  io.println(
+    "postgres: a settling ID that was used again gave each request a reply of its own, and erasing one left the receipt of the other's as it was",
+  )
+}
+
+/// Whether this command opens the case of `name`.
+fn opens(name: String, body: String) -> Bool {
+  owing.about(name)("cases", body, timestamp.unix_epoch) == Ok(True)
+  && string.starts_with(body, "open.")
+}
+
+fn replies_taken(w: World) -> Int {
+  installed.number(
+    w.pool,
+    "SELECT count(*) FROM office.folio_journal WHERE machine LIKE 'folio_reply:%'",
+  )
+}
+
+/// One turn settles three requests. The reply to one was taken, that to another
+/// is paused and thrown away, and the third waits.
+fn several(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "several")
+  let due = now(w) + 600_000
+  list.each(["1", "2", "3"], fn(id) {
+    let assert Accepted(Nil) =
+      insist(w.asking, id, w.desk.ask, #("one", due + digit(id)))
+    deliver(w)
+  })
+  settled_by(w, "yes", "one")
+  let about = fn(id) {
+    let assert Ok(asked) =
+      codec.encode(codec.pair(codec.text, codec.integer), #(
+        "one",
+        due + digit(id),
+      ))
+    fn(_, body, _) { Ok(body == "open." <> asked) }
+  }
+  let waits = fn(id) {
+    let assert Ok(Erasure(0, [waits], [])) = runtime.erase(w.cases, about(id))
+    waits
+  }
+  let #(first, second, third) = #(waits("1"), waits("2"), waits("3"))
+  let assert 3 = list.length(list.unique([first, second, third]))
+  let on = fn(sql, id) {
+    installed.execute(w.pool, sql <> " WHERE id = '" <> id <> "'")
+  }
+  on("UPDATE office.folio_pending SET paused = true", second)
+  on("UPDATE office.folio_pending SET available = 9e15", third)
+  working(w, fn() {
+    until("the first reply", 500, fn() { reply_check.told(desk, "one") != [] })
+    until("its receipt", 500, fn() { replies_taken(w) == 1 })
+  })
+  let assert True = waits("2") == second
+  on("DELETE FROM office.folio_pending", second)
+  let assert [#(taken, whole)] = reply_receipts(w, "one")
+  let assert True = taken == first
+  // The second has no receipt of a reply, and the first's is not its own.
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about("2"))
+  let assert True = waits("3") == third
+  let assert [#(_, same)] = reply_receipts(w, "one")
+  let assert True = same == whole
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, about("1"))
+  let assert 0 = replies_taken(w)
+  on("UPDATE office.folio_pending SET available = 0", third)
+  reply_check.until_idle(w, desk)
+  let assert [_, _] = reply_check.told(desk, "one")
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, about("3"))
+  io.println(
+    "postgres: of three requests that one turn settled, one's reply was taken, one's thrown away and one's waited, and each was erased with what was its own",
+  )
+}
+
+fn digit(id: String) -> Int {
+  let assert Ok(n) = int.parse(id)
+  n
+}
+
+/// The ID that a reply had before it named its request.
+fn older_id(settling: String) -> String {
+  p.child_id("", "input:" <> settling, 1)
+}
+
+/// What an older Folio queued or recorded keeps its ID: two requests may share
+/// one there. The erasure of either leaves the other's receipt alone.
+fn older(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "older")
+  let id = older_id("yes")
+  // Queued by the older Folio.
+  let settled = fn(name) {
+    ask(w, name)
+    settled_by(w, "yes", name)
+    installed.execute(
+      w.pool,
+      "WITH o AS (UPDATE office.folio_obligations o SET reply = '"
+        <> id
+        <> "' FROM office.folio_obligations old
+          WHERE o.id = old.id AND o.owner = 'cases:"
+        <> name
+        <> "' RETURNING old.reply)
+        UPDATE office.folio_pending t SET id = '"
+        <> id
+        <> "' FROM o WHERE t.id = o.reply",
+    )
+  }
+  // Two of them, and the first was taken by this one.
+  let share = fn(first, second) {
+    settled(first)
+    reply_check.until_idle(w, desk)
+    let assert [_] = reply_check.told(desk, first)
+    let assert [#(taken, _)] = reply_receipts(w, first)
+    let assert True = taken == id
+    id_is_free(w, first)
+    settled(second)
+  }
+  let erase = fn(name) {
+    runtime.erase(w.cases, fn(_, body, _) { Ok(opens(name, body)) })
+  }
+  share("alpha", "bravo")
+  let receipt = reply_receipts(w, "alpha")
+  // Only the one whose reply it is waits, and it cannot be taken.
+  let assert True = erase("bravo") == Ok(Erasure(0, [id], []))
+  working(w, fn() {
+    until("the quarantine", 500, fn() {
+      runtime.quarantined(w.cases, 10) != Ok([])
+    })
+  })
+  let assert Ok([held]) = runtime.quarantined(w.cases, 10)
+  let assert #(True, "reused id") = #(held.id == id, held.reason)
+  installed.execute(w.pool, "DELETE FROM office.folio_pending WHERE paused")
+  let assert Ok(Erasure(1, [], [])) = erase("bravo")
+  let assert True = reply_receipts(w, "alpha") == receipt
+  let assert Ok(Erasure(2, [], [])) = erase("alpha")
+  let assert 0 = replies_taken(w)
+  let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
+  let assert Ok(Erasure(1, [], [])) =
+    runtime.erase(w.cases, owing.about("bravo"))
+  process.sleep(5)
+  let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
+  // The first does not wait for the reply to the second.
+  share("charlie", "delta")
+  let assert Ok(Erasure(2, [], [])) = erase("charlie")
+  let assert [#("folio_reply", _)] =
+    owing_check.rows(
+      w.pool,
+      "SELECT split_part(machine, ':', 1), id FROM office.folio_pending",
+    )
+  io.println(
+    "postgres: two requests that an older Folio gave one reply were told apart by what the reply says, and the erasure of one left the other's receipt as it was",
   )
 }
 

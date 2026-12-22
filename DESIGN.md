@@ -344,7 +344,8 @@ and nothing cancels or replaces it.
 
 The ID of a work item comes from its parent's ID and the effect's position, so
 the same message always queues the same IDs. An event's ID comes from its name and
-key instead. For an outlet and an event the deployment's
+key instead, and a reply's from the turn that settles and the request that it
+answers: a turn's ID that was erased and forgotten can settle another one. For an outlet and an event the deployment's
 identity is part of it, so that a receiver can tell two deployments apart. The
 trace keeps the identity, and a copied database replays its original's turns.
 
@@ -604,7 +605,8 @@ at `REPEATABLE READ`, and the message runs a second time.
 - The pending work is read first and the receipts after it. An item that is
   delivered in between is then found as a receipt.
 - A receipt goes in one statement with what it owed, the receipt of the reply
-  to that, and its instance's row. If the turn had settled a request that stays,
+  to that, and its instance's row. A reply's text names its request, so the reply
+  to another one is never taken for it. If the turn had settled a request that stays,
   that settlement names it by the digest.
 - A request whose reply was not taken yet stays whole, because the reply is found
   through it.
