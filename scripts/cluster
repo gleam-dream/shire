@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
 # Sourced by the scripts that need PostgreSQL: a disposable cluster in $tmp,
-# a fresh folder which the caller makes, stops and deletes.
+# a fresh folder which `disposable` makes and removes, or the caller itself.
 #
 # Folio and the applications connect by the Unix socket in $tmp, port 5432,
 # as folio_test without a password. Squirrel speaks only TCP, so the cluster
 # also listens on a free loopback port, where it asks for a password.
+
+# Make $tmp, and at the end of the script stop its cluster and remove it.
+disposable() {
+  tmp=$(mktemp -d /tmp/folio.XXXXXXXX)
+  export FOLIO_SOCKET="$tmp"
+  trap discard EXIT
+}
+
+discard() {
+  if [[ -f "$tmp/db/postmaster.pid" ]]; then
+    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
+  fi
+  rm -rf -- "$tmp"
+}
 
 start_cluster() {
   local attempt

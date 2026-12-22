@@ -5,17 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-tmp=$(mktemp -d /tmp/folio-migrations.XXXXXXXX)
-cleanup() {
-  if [[ -f "$tmp/db/postmaster.pid" ]]; then
-    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
-  fi
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
 source scripts/cluster
+disposable
 start_cluster
-export FOLIO_SOCKET="$tmp" PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test PGDATABASE=postgres
+export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test PGDATABASE=postgres
 
 # An application with the packages the examples fetched, and no code.
 app="$tmp/loans"

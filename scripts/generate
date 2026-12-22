@@ -17,14 +17,7 @@ if [[ -z "$project" ]]; then
   exit 1
 fi
 cd "$root"
-tmp=$(mktemp -d /tmp/folio-generate.XXXXXXXX)
-cleanup() {
-  if [[ -f "$tmp/db/postmaster.pid" ]]; then
-    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
-  fi
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
 source scripts/cluster
+disposable
 start_cluster
 squirrel "$project"

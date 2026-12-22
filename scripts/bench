@@ -4,16 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 module="${1:-overhead}"
-tmp=$(mktemp -d /tmp/folio-bench.XXXXXXXX)
-cleanup() {
-  if [[ -f "$tmp/db/postmaster.pid" ]]; then
-    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
-  fi
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
-export FOLIO_SOCKET="$tmp"
 source scripts/cluster
+disposable
 start_cluster
 migrated examples
 cd examples
