@@ -39,10 +39,11 @@ fn book(store: Store, account: String) -> Option(Book) {
   dict.get(runtime.data(store), account) |> option.from_result
 }
 
-/// The control: a `reopen` port that does not read the open total.
+/// The control: a `reopen` port that does not read the open total, over books
+/// that nothing keeps.
 fn forgetful() -> Ports(Memory(Books)) {
   Ports(
-    ..memory.ports(),
+    ..memory.unkept(),
     reopen: memory.reopen(fn(books, c) {
       let standing = memory.standing(books, c.account)
       #(
@@ -51,6 +52,11 @@ fn forgetful() -> Ports(Memory(Books)) {
       )
     }),
   )
+}
+
+/// The same port over books that keep the limit.
+fn caught() -> Ports(Memory(Books)) {
+  Ports(..memory.ports(), reopen: memory.within_limits(forgetful().reopen))
 }
 
 fn fresh(app: App) -> Store {
@@ -196,6 +202,13 @@ fn reopening() -> Nil {
     )
   let assert Standing(Some(Account(300, 0)), 400) =
     memory.standing(runtime.data(s), "acme")
+  // Where the books keep it, the same port is refused, with the total that it
+  // did not read.
+  let assert Ok(app) = ledger.new(caught())
+  let assert Ok(#(s, runtime.Refused(OverLimit(0, 300)))) =
+    runtime.submit(setup(app), "reopen", app.reopen, Reopen("acme", "a"))
+  let assert #(200, 300) = scenario.within_limit(book(s, "acme"))
+  let assert Ok(runtime.Reproduced) = runtime.replay(s, "reopen")
   let assert Ok(app) = ledger.new(memory.ports())
   let s = setup(app)
   let assert Ok(#(s, runtime.Refused(OverLimit(200, 300)))) =
@@ -212,7 +225,7 @@ fn reopening() -> Nil {
     runtime.submit(s, "reopen-2", app.reopen, Reopen("acme", "a"))
   let assert #(200, 300) = scenario.within_limit(book(s, "acme"))
   io.println(
-    "memory: reopen over the limit was refused with OverLimit(200, 300); without reading the total it broke the limit (open 400 > 300)",
+    "memory: reopen over the limit was refused with OverLimit(200, 300); without reading the total it broke the limit (open 400 > 300), and the constraint refused it with OverLimit(0, 300)",
   )
 }
 
@@ -224,7 +237,8 @@ pub fn main() -> Nil {
   let seeds =
     int.range(from: 0, to: 300, with: [], run: fn(acc, i) { [i, ..acc] })
   // The limit holds after every commit, and no port fails: a fault is a
-  // failure of the run.
+  // failure of the run. The rules alone hold it here, without the constraint.
+  let assert Ok(app) = ledger.new(memory.unkept())
   let #(sim, again) = #(explored(app), explored(app))
   list.each(seeds, fn(seed) {
     case simulation.explore(sim, seed, 80) {
@@ -248,11 +262,26 @@ pub fn main() -> Nil {
       }
     })
   let assert True = broken > 0
+  // None of them does where the books keep it.
+  let assert Ok(app) = ledger.new(caught())
+  let refused =
+    list.count(seeds, fn(seed) {
+      case simulation.explore(explored(app), seed, 80) {
+        Error(failure) -> panic as schedule.show(failure)
+        Ok(run) -> {
+          use frame <- list.any(run.trace)
+          use commit <- list.any(frame.commits)
+          string.starts_with(commit.outcome, "refused OverLimit(0, ")
+        }
+      }
+    })
+  let assert True = refused > 0
   io.println(
     "memory: "
     <> int.to_string(list.length(seeds))
     <> " explored schedules replayed and kept the open total within the limit; without the read "
     <> int.to_string(broken)
-    <> " of them broke it",
+    <> " of them broke it, and with the constraint none did, which refused a reopen in "
+    <> int.to_string(refused),
   )
 }

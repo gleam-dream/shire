@@ -56,18 +56,18 @@ pub fn ports() -> Ports(Postgres) {
       },
       save: fn(db, s: Step(Pay, Paying, Settlement)) {
         let c = s.command
-        // Most payments leave the account as it is, and then do not disturb
-        // the turns that read it.
-        use _ <- result.try(case s.after.account == s.before.account {
-          True -> Ok(Nil)
-          False -> put_account(db, c.account, s.change.account)
-        })
+        // Every turn writes an invoice before its account, which the trigger
+        // behind the credit limit writes too.
         use _ <- result.try(put_invoice(
           db,
           c.account,
           c.invoice,
           s.change.invoice,
         ))
+        use _ <- result.try(case s.after.account == s.before.account {
+          True -> Ok(Nil)
+          False -> put_account(db, c.account, s.change.account)
+        })
         let Payment(invoice, amount, applied) = s.change.payment
         port.wrote(
           db,

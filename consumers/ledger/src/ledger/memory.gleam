@@ -3,6 +3,7 @@
 
 import folio/port.{type Memory, type Port, type Step}
 import gleam/dict.{type Dict}
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import ledger.{type Paying, type Ports, type Settlement, Paying, Ports}
 import ledger/policy.{
@@ -16,7 +17,32 @@ import ledger/wire.{
 pub type Books =
   Dict(String, Book)
 
+/// The ports, over books that keep the credit limit as the tables do.
 pub fn ports() -> Ports(Memory(Books)) {
+  let Ports(credit:, invoice:, payment:, collection:, reopen:) = unkept()
+  Ports(
+    credit: within_limits(credit),
+    invoice: within_limits(invoice),
+    payment: within_limits(payment),
+    collection: within_limits(collection),
+    reopen: within_limits(reopen),
+  )
+}
+
+/// The constraint `accounts_within_limit` of the tables.
+pub fn within_limits(
+  port: Port(Memory(Books), c, s, f, d),
+) -> Port(Memory(Books), c, s, f, d) {
+  use books: Books <- port.constrained(port)
+  let over = fn(book: Book) { policy.open_total(book) > book.account.limit }
+  case list.any(dict.values(books), over) {
+    True -> Error("accounts_within_limit")
+    False -> Ok(Nil)
+  }
+}
+
+/// The ports over books that nothing keeps, which only a test needs.
+pub fn unkept() -> Ports(Memory(Books)) {
   Ports(
     credit: port.memory(
       load: fn(books, c: CreditCommand) {
@@ -77,7 +103,8 @@ pub fn ports() -> Ports(Memory(Books)) {
   )
 }
 
-/// The `reopen` port over another load, which only a test needs.
+/// The `reopen` port over another load and over books that nothing keeps, which
+/// only a test needs.
 pub fn reopen(
   load: fn(Books, Reopen) -> #(Option(Invoice), Standing),
 ) -> Port(Memory(Books), Reopen, Option(Invoice), Standing, Invoice) {

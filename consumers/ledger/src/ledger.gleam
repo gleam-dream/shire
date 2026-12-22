@@ -11,14 +11,16 @@
 //// - `reopen` reopens a cancelled invoice and arms a deadline of its own for
 ////   the next collection step.
 ////
-//// The shared rule, `policy.admit`, spans all invoices of an account, and
-//// no `CHECK` can state it. It holds because the three workflows that can
-//// break it, `credit`, `invoice` and `reopen`, load the account's
-//// `Standing` in their own turn and decide from it. PostgreSQL's
-//// serializable transactions then refuse two turns that each fit but
-//// together do not. A new workflow that raises the open total has to do the
-//// same: nothing in the types, the engine or the schema makes it. The query
-//// `ledger/sql/over_limit.sql` finds an account where one did not.
+//// The shared rule, `policy.admit`, spans all invoices of an account. The
+//// three workflows that can break it, `credit`, `invoice` and `reopen`, load
+//// the account's `Standing` in their own turn and decide from it, so they
+//// refuse with the numbers. PostgreSQL's serializable transactions then refuse
+//// two turns that each fit but together do not.
+////
+//// Behind them the database keeps the rule for every writer, also for one that
+//// forgets to load the total: a trigger counts what each account owes, and the
+//// constraint `accounts_within_limit` holds that to the limit. `reopen` names
+//// the constraint, so there it is a refusal. Anywhere else it is a fault.
 ////
 //// The rules are here, once. `ledger/memory` and `ledger/postgres` hold the
 //// ports.
@@ -32,9 +34,9 @@ import gleam/result
 import ledger/policy.{
   type Account, type Invoice, type Payment, type Refusal, type Stage,
   type Standing, Account, Cancelled, Current, InvalidAmount, InvalidLimit,
-  Invoice, InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep, Overdue, Paid,
-  PartiallyPaid, Payment, Reminded, Settled, Standing, UnknownAccount,
-  UnknownInvoice,
+  Invoice, InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep, OverLimit,
+  Overdue, Paid, PartiallyPaid, Payment, Reminded, Settled, Standing,
+  UnknownAccount, UnknownInvoice,
 }
 import ledger/wire.{
   type Collect, type CreditCommand, type InvoiceAnswer, type InvoiceCommand,
@@ -330,7 +332,12 @@ fn decide_reopen(
       let value = Invoice(..value, status: Open)
       let amount = policy.outstanding(value)
       case policy.admit(limits.limit, open, amount) {
-        Ok(_) -> workflow.Accept(amount, value)
+        Ok(_) ->
+          workflow.Accept(amount, value)
+          |> workflow.Unless(
+            constraint: "accounts_within_limit",
+            refusal: OverLimit(open, limits.limit),
+          )
         Error(refusal) -> workflow.Refuse(refusal)
       }
     }

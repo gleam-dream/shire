@@ -32,6 +32,43 @@ FROM generate_series(1, $2::integer) AS n
   |> pog.execute(db)
 }
 
+/// A row you get from running the `miscounted` query
+/// defined in `./src/ledger_postgres/sql/miscounted.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type MiscountedRow {
+  MiscountedRow(id: String)
+}
+
+/// Every account whose total differs from what its invoices say.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn miscounted(
+  db: pog.Connection,
+) -> Result(pog.Returned(MiscountedRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(MiscountedRow(id:))
+  }
+
+  "-- Every account whose total differs from what its invoices say.
+SELECT id
+FROM ledger.accounts
+WHERE open_cents <> (
+  SELECT coalesce(sum(amount_cents - paid_cents), 0)
+  FROM ledger.invoices
+  WHERE account_id = accounts.id AND status = 'open')
+ORDER BY id
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Receipts that sort between '<account>-early' and '<account>-late': $2 of
 /// them, so that those two message IDs are on different pages of the journal's
 /// index. Folio stores the ID of a submission behind the prefix 'input:'.

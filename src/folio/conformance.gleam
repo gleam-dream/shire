@@ -40,7 +40,8 @@ pub fn deliver(within milliseconds: Int) -> Step {
 }
 
 /// State a difference: PostgreSQL ends this step with `fault`, and memory,
-/// which has no columns and no constraints, records it. Both stores then go on
+/// which has no columns and only the constraints of `port.constrained`, records
+/// it. Both stores then go on
 /// from before the step, so PostgreSQL must have kept nothing of it. A step
 /// that ends in any other way is reported.
 pub fn only_postgres(step: Step, fails fault: Fault) -> Step {

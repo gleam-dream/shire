@@ -1,8 +1,12 @@
 //// PostgreSQL entry point: `FOLIO_SOCKET=<dir> gleam run -m ledger_postgres`
 //// (see run.sh, which applies the migrations first). Opens, runs the scenario
 //// and compares its audits and its book with memory, then checks the credit
-//// limit under concurrency, with two controls that break it, and the
-//// duplicate-submission contract.
+//// limit under concurrency, and the duplicate-submission contract.
+////
+//// It does all that in two databases. In `ledger` the schema keeps the limit.
+//// `unprotected` lacks the migration that does it, so there the ports alone
+//// hold the limit, and two ports that forget how break it. In `ledger` the
+//// same two do not.
 
 import folio/conformance
 import folio/error
@@ -35,13 +39,13 @@ import pog
 @external(erlang, "ledger_ffi", "socket")
 fn socket() -> String
 
-fn connect() -> process.Name(pog.Message) {
+fn connect(database: String) -> process.Name(pog.Message) {
   let assert True = socket() != "" as "FOLIO_SOCKET is not set"
   let name = process.new_name("ledger_pool")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
     |> pog.user("folio_test")
-    |> pog.database("ledger")
+    |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)
     |> pog.pool_size(16)
@@ -768,11 +772,7 @@ fn audited(db: pog.Connection) -> List(#(String, Int)) {
   list.map(found.rows, fn(row) { #(row.id, row.open_cents) })
 }
 
-/// The limit holds because `reopen` loads the open total too, in its turn. One
-/// control runs the same schedules over a port that does not load it, and
-/// breaks the limit. The other loads it outside the turn, which only the
-/// overtaken reopens show. The crowd held the limit over that port too in
-/// every run tried, because its turns share index pages.
+/// The limit holds because `reopen` loads the open total too, in its turn.
 fn credit_limit(
   pool: process.Name(pog.Message),
   db: pog.Connection,
@@ -802,7 +802,19 @@ fn credit_limit(
     "postgres: a reopen overtaken after its load by a reopen, an issue or a limit cut ran again and was refused",
   )
   let assert [] = audited(db)
+  Nil
+}
 
+/// The controls, where no constraint is behind the ports. One runs the same
+/// schedules over a port that does not load the total, and breaks the limit.
+/// The other loads it outside the turn, which only the overtaken reopens show.
+/// The crowd held the limit over that port too in every run tried, because its
+/// turns share index pages.
+fn controls(
+  pool: process.Name(pog.Message),
+  db: pog.Connection,
+  read: Read,
+) -> Nil {
   let #(store, app) = reopening(pool, forgetful)
   let #(serial, crowded) =
     crowd(runtime.checked(store), app, read, "control-crowd")
@@ -845,6 +857,206 @@ fn credit_limit(
   )
 }
 
+/// The same ports where the schema keeps the limit: one after another, in the
+/// crowd, and overtaken.
+fn protected(
+  pool: process.Name(pog.Message),
+  db: pog.Connection,
+  read: Read,
+) -> Nil {
+  let #(store, app) = reopening(pool, forgetful)
+  let #(serial, crowded) = crowd(runtime.checked(store), app, read, "kept")
+  // The refusal is made from what the port loaded, which was no total.
+  let assert runtime.Refused(OverLimit(0, 1000)) = serial
+  let assert Crowd(accepted: 2, open: 1000, ..) = crowded
+    as string.inspect(crowded)
+  let assert 10 = crowded.reopens_over + crowded.issues_over
+  io.println(
+    "postgres: the port that does not read the total, with the constraint: the same race -> "
+    <> describe(crowded),
+  )
+  list.each(rivals(), fn(rival) {
+    let #(kind, rival) = rival
+    let #(_, outcome, open, limit) =
+      overtaken(pool, forgetful, read, "kept-pair-" <> kind, rival)
+    let assert True =
+      outcome == runtime.Refused(OverLimit(0, limit)) && open == limit
+      as string.inspect(#(kind, outcome, open, limit))
+    // The other control meets the account's row, which its turn did not see
+    // change, and so runs again and sees the total.
+    let #(seen, outcome, open, limit) =
+      overtaken(pool, outside(pool), read, "kept-outside-" <> kind, rival)
+    let assert [100, _, ..] = seen
+    let assert True =
+      outcome == runtime.Refused(OverLimit(open, limit)) && open == limit
+      as string.inspect(#(kind, seen, outcome, open, limit))
+  })
+  io.println(
+    "postgres: overtaken, neither control broke the limit where the schema keeps it",
+  )
+
+  // What was refused stays refused, and the record explains itself.
+  let id = "kept-pair-issue-early"
+  let again = fn() {
+    runtime.submit(store, id, app.reopen, Reopen("kept-pair-issue", "a"))
+  }
+  let assert Ok(#(_, runtime.Accepted(_))) =
+    runtime.submit(store, "room", app.credit, SetLimit("kept-pair-issue", 1000))
+  let assert Ok(#(_, runtime.Refused(OverLimit(0, 200)))) = again()
+  let assert Ok(runtime.Reproduced) = runtime.replay(store, id)
+
+  careless(pool, read)
+  written(db)
+  let assert [] = audited(db)
+  let assert Ok(pog.Returned(rows: [], ..)) = fixture.miscounted(db)
+  io.println(
+    "postgres: every account's total was the sum of its open invoices, and none was over its limit",
+  )
+}
+
+/// The forgetful port on both stores: one receipt, which names the constraint.
+fn alike(pool: process.Name(pog.Message), read: Read) -> Nil {
+  let #(store, app) = reopening(pool, forgetful)
+  let forgets =
+    memory.reopen(fn(books, c) {
+      let standing = memory.standing(books, c.account)
+      #(
+        memory.invoice(books, c.account, c.invoice),
+        Standing(..standing, open: 0),
+      )
+    })
+    |> memory.within_limits
+  let assert Ok(reference) =
+    ledger.new(Ports(..memory.ports(), reopen: forgets))
+  let model = runtime.memory(reference.definition, dict.new())
+  let steps = fn(app: Ledger(mode)) {
+    [
+      conformance.call("alike", app.credit, OpenAccount("alike", 300)),
+      conformance.call("alike-a", app.invoice, Issue("alike", "a", 200, far)),
+      conformance.call("alike-cancel", app.invoice, Cancel("alike", "a")),
+      conformance.call("alike-b", app.invoice, Issue("alike", "b", 200, far)),
+      conformance.call("alike-reopen", app.reopen, Reopen("alike", "a")),
+      // The comparison needs an empty queue, and leaves one.
+      conformance.call("alike-empty", app.invoice, Cancel("alike", "b")),
+    ]
+  }
+  let assert Ok(told) =
+    conformance.run(
+      postgres: conformance.side(
+        runtime.checked(store),
+        fn(_) { read("alike") },
+        steps(app),
+      ),
+      memory: conformance.side(
+        runtime.checked(model),
+        fn(store) {
+          dict.get(runtime.data(store), "alike") |> option.from_result
+        },
+        steps(reference),
+      ),
+    )
+  let assert [_, _, _, _, "refused OverLimit(0, 300)", "accepted Released(200)"] =
+    told
+    as string.inspect(told)
+  io.println(
+    "postgres: memory and PostgreSQL agreed on the refusal by the constraint, and on its receipt",
+  )
+}
+
+/// A due time that no run reaches.
+const far = 9_000_000_000_000
+
+/// A new writer that forgets the total, in a workflow whose decision does not
+/// name the constraint either: the limit holds, and the turn is a fault.
+fn careless(pool: process.Name(pog.Message), read: Read) -> Nil {
+  let invoice =
+    port.postgres(
+      load: fn(db, c: wire.InvoiceCommand) {
+        use account <- result.map(postgres.account(db, c.account))
+        #(option.None, Some(Standing(account, open: 0)))
+      },
+      save: fn(db, s) {
+        let c = s.command
+        let next: Invoice = s.change
+        port.wrote(db, rows: 1, query: sql.put_invoice(
+          _,
+          c.account,
+          c.invoice,
+          next.amount,
+          next.paid,
+          next.due,
+          sql.Open,
+          sql.Current,
+        ))
+      },
+    )
+  let assert Ok(app) = ledger.new(Ports(..postgres.ports(), invoice:))
+  let assert Ok(s) = runtime.open(app.definition, pool)
+  let assert Ok(#(s, runtime.Accepted(100))) =
+    runtime.submit(s, "careless", app.credit, OpenAccount("careless", 100))
+  let assert Ok(#(s, runtime.Accepted(_))) =
+    runtime.submit(s, "careless-1", app.invoice, Issue("careless", "1", 60, 9))
+  let assert Error(error.Constraint("accounts_within_limit")) =
+    runtime.submit(s, "careless-2", app.invoice, Issue("careless", "2", 60, 9))
+  let assert Ok(option.None) = runtime.audit(s, "careless-2")
+  let assert #(60, 100) = scenario.within_limit(read("careless"))
+  io.println(
+    "postgres: a workflow that neither reads the total nor names the constraint ended with the fault, and the limit held",
+  )
+}
+
+/// Writers that are no workflows, at READ COMMITTED.
+fn written(db: pog.Connection) -> Nil {
+  let run = fn(statement) { pog.query(statement) |> pog.execute(db) }
+  let does = fn(statement) {
+    let assert Ok(_) = run(statement) as statement
+    Nil
+  }
+  let breaks = fn(statement) {
+    let assert Error(pog.ConstraintViolated(
+      constraint: "accounts_within_limit",
+      ..,
+    )) = run(statement)
+      as statement
+    Nil
+  }
+  let invoice = fn(account, id, cents) {
+    "INSERT INTO ledger.invoices VALUES ('"
+    <> account
+    <> "', '"
+    <> id
+    <> "', "
+    <> int.to_string(cents)
+    <> ", 0, 1, 'open', 'current')"
+  }
+  does("INSERT INTO ledger.accounts VALUES ('p', 200, 0), ('q', 100, 0)")
+  does(invoice("p", "1", 150))
+  does(invoice("q", "2", 100))
+  breaks(invoice("p", "3", 51))
+  breaks("UPDATE ledger.invoices SET amount_cents = 201 WHERE account_id = 'p'")
+  breaks("UPDATE ledger.invoices SET account_id = 'q' WHERE account_id = 'p'")
+  breaks("UPDATE ledger.accounts SET limit_cents = 149 WHERE id = 'p'")
+  // Deleting makes room for the invoice that moves.
+  does("DELETE FROM ledger.invoices WHERE account_id = 'q'")
+  does("UPDATE ledger.accounts SET limit_cents = 150 WHERE id = 'q'")
+  does("UPDATE ledger.invoices SET account_id = 'q' WHERE account_id = 'p'")
+  breaks(invoice("q", "4", 1))
+  does(invoice("p", "5", 200))
+  does(
+    "UPDATE ledger.invoices SET paid_cents = 200, status = 'paid' WHERE account_id = 'p'",
+  )
+  // Of ten at once for two hundred, two fit.
+  let ended =
+    int.range(from: 0, to: 10, with: [], run: fn(jobs, n) {
+      [fn() { run(invoice("p", "at-once-" <> int.to_string(n), 100)) }, ..jobs]
+    })
+    |> concurrently
+  let assert 2 = list.count(ended, result.is_ok)
+  io.println(
+    "postgres: plain statements could not pass the limit by an insert, an update, a change of account, a lower limit or ten inserts at once",
+  )
+}
+
 fn describe(crowd: Crowd) -> String {
   "accepted="
   <> int.to_string(crowd.accepted)
@@ -858,12 +1070,36 @@ fn describe(crowd: Crowd) -> String {
 }
 
 pub fn main() -> Nil {
-  let pool = connect()
+  io.println("without the constraint:")
+  let #(pool, db, read) = connected("unprotected")
+  checks(pool, db, read)
+  controls(pool, db, read)
+  io.println("with the constraint:")
+  let #(pool, db, read) = connected("ledger")
+  alike(pool, read)
+  checks(pool, db, read)
+  protected(pool, db, read)
+  io.println("postgres: all checks passed")
+}
+
+fn connected(
+  database: String,
+) -> #(process.Name(pog.Message), pog.Connection, Read) {
+  let pool = connect(database)
   let db = pog.named_connection(pool)
   let read = fn(account) {
     let assert Ok(book) = postgres.book(db, account)
     book
   }
+  #(pool, db, read)
+}
+
+/// Everything that holds in both databases.
+fn checks(
+  pool: process.Name(pog.Message),
+  db: pog.Connection,
+  read: Read,
+) -> Nil {
   let assert Ok(app) = ledger.new(postgres.ports())
   let assert Ok(store) = runtime.open(app.definition, pool)
   let assert Ok(reference) = ledger.new(memory.ports())
@@ -916,5 +1152,4 @@ pub fn main() -> Nil {
   exact_money(reopened, again, read)
   long_history(reopened, again, read, db)
   credit_limit(pool, db, read)
-  io.println("postgres: all checks passed")
 }
