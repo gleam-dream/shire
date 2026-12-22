@@ -209,8 +209,8 @@ old release is refused.
 
 Raise it **when the old code must not write beside the new**: a new column that
 the old code would leave at its default, a changed column type, a changed
-message format. For another change of a rule it is your choice; without a new
-revision, old nodes decide by the old rule until they stop.
+message format. For another change of a rule it is
+[your choice](#when-only-a-rule-changes).
 
 A new workflow, an index, or a table that no old code needs takes no new
 revision. Its migration goes [beside running code](#a-file-beside-running-code);
@@ -221,7 +221,25 @@ tables: if you forget, the first turn that needs the table fails with
 Never use a number again for other tables. If you change only the number in
 the code, or only the view, `open` refuses. If you forget both, old and new
 code run side by side. [The check](#checking-every-file) finds that when there
-is a migration file. **A changed rule without a file goes unnoticed.**
+is a migration file, and
+[the comparison](OPERATIONS.md#comparing-code-with-a-database) when a rule of a
+recorded port changed.
+
+### When only a rule changes
+
+`decide`, `evolve` or `react` comes to another result, and the tables and
+formats stay as they are. If old nodes may decide by the old rule until they
+stop, raise the rules' number, which starts at 0 and needs no migration:
+
+    context.revision(4) |> context.rules(1)
+
+If they may not, raise the revision, and the old nodes are refused.
+
+`open` does not look at the number, and nodes with different numbers serve side
+by side. It is there for the reviewer who reads the change, and in each receipt:
+`runtime.replay` and `runtime.compare` decide a turn again only under its own
+number. So a rule that changed without one is found, and one that says so is
+not reported. After a new revision the number may start at 0 again.
 
 ### Writing the migration
 
@@ -278,7 +296,8 @@ Run it in CI. It needs no database, and fails unless every file in
 
 It prints each schema's revision and every reason, for the reviewer. **It
 cannot judge a reason**, and it does not compare the number in the code: `open`
-does that.
+does that. [A rehearsal](OPERATIONS.md#rehearsing-a-release-in-ci) finds a false
+reason if the old code fails on the new tables.
 
 It reads Cigogne's files only: `<14 digits>-<name>.sql` with the lines
 `--- migration:up`, `--- migration:down` and `--- migration:end`, in the folder
@@ -328,9 +347,9 @@ writes other text under its old `format` stays unseen.
 After a down, the old code reads its own receipts, but an ID that the newer
 code answered in the new form is `Corrupt`.
 
-`runtime.unreadable(definition, pool)` lists the pending work that a
-definition cannot read back. It works at any revision and without an open
-store, so ask the new code before the release.
+`runtime.compare` lists the pending work that a definition cannot read back. It
+works at any revision and without an open store, so ask the new code
+[before the release](OPERATIONS.md#comparing-code-with-a-database).
 
 ## Testing
 

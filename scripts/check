@@ -174,7 +174,7 @@ part_pilot() {
   cd pilot
   unset PGPASSWORD
   export PGPORT=5432 PGDATABASE=casedesk PGUSER=desk_owner PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
-  gleam format --check src
+  gleam format --check src test
   gleam build --warnings-as-errors
   gleam run -m folio/migration -- check
   psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
@@ -270,6 +270,11 @@ SQL
   echo "Packaged pilot: a release refused the older program, and its rollback served it again"
 }
 
+# Old and new code of the pilot take turns on one database.
+part_rehearsal() {
+  scripts/rehearsal
+}
+
 # Two independent consumers, each with its own disposable cluster.
 part_ledger() {
   consumers/ledger/run.sh
@@ -340,7 +345,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library migrations restart turns store delivery adversity pilot reservations ledger rejections"
+beside="library migrations restart turns store delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

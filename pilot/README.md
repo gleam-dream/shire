@@ -73,7 +73,7 @@ CREATE ROLE desk_app LOGIN;
 CREATE DATABASE casedesk OWNER desk_owner;
 ```
 
-`serve`, `submit`, `inspect` and `unreadable` run as a restricted role. After
+`serve`, `submit`, `inspect` and `compare` run as a restricted role. After
 the first `migrate`, the owner grants it:
 
 ```sql
@@ -109,7 +109,7 @@ gleam run -- serve 5                       # run the worker for 5 s, then stop
 gleam run -- serve                         # run until SIGTERM
 gleam run -- submit req-3 resolve case-42
 gleam run -- inspect                       # backlog and quarantine only
-gleam run -- unreadable                    # pending work this program cannot read
+gleam run -- compare                       # what differs between program and database
 gleam run -- rollback                      # undo the last migration
 ```
 
@@ -122,8 +122,9 @@ query, the rest from Folio.
 `migrate` applies each file that the database does not have, in a transaction
 of its own, and then opens the store, so it fails if the program and its files
 are not of one release. Running it again changes nothing. `rollback` undoes
-the last applied file. `unreadable` prints `unreadable <n>`, then one line per
-item.
+the last applied file. `compare` prints a line `differs …` for each
+[difference](../OPERATIONS.md#comparing-code-with-a-database), then `decided <n>
+turns again`. It fails on every difference except another revision.
 
 Exit status is `0` on success, including business refusals, and `1` on
 faults, configuration errors and usage errors.
@@ -180,9 +181,9 @@ grant, then start `serve` as the application role.
 **To release**, keep the older package: a rollback starts it again. With `new`
 and `old` for the two packages' `entrypoint.sh`:
 
-1. Run `new run unreadable` as the application role. If it does not print
-   `unreadable 0`, the new program lost the format of the pending work it
-   lists: do not go on.
+1. Run `new run compare` as the application role. If it fails, the new program
+   lost a format of the pending work, or decides by another rule under the same
+   number: do not go on.
 2. Run `new run migrate` as the owner. It waits for turns in flight. If a file
    cannot get a lock within two seconds it fails whole; run `migrate` again.
 3. Start `new run serve` and stop the old one.
@@ -203,7 +204,7 @@ the old program is refused from step 2 on:
 undo:
 
 1. Stop `new run serve`.
-2. Run `old run unreadable` as the application role, for work the new program
+2. Run `old run compare` as the application role, for work the new program
    queued.
 3. Run `new run rollback` as the owner. It undoes one file; repeat it for a
    release of several.
@@ -255,3 +256,9 @@ an older `serve` runs, it:
    answer that request id, and the `serve` that ran throughout to deliver the
    deadline;
 5. expects a rollback of the first release to be refused while cases exist.
+
+[`scripts/rehearsal`](../scripts/rehearsal) runs beside it. It makes copies of
+the pilot with one change each and lets old and new code take turns on one
+database, through [`test/rehearsal.gleam`](test/rehearsal.gleam).
+[OPERATIONS.md](../OPERATIONS.md#rehearsing-a-release-in-ci) has the steps and
+what stops each change.

@@ -24,10 +24,11 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Both stores agree | `examples/src/check.gleam`, `billing.gleam`, `crew_check`, `lines_check`, `delivery_check` in `test/` | The same scenario gives the same outcomes and audits in memory and on PostgreSQL. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
 | Integers | `test/integer_check.gleam` | Both ends of `int8`, `int4` and `int2` are stored exactly, and one past each is refused. `open` refuses a pool without the check. |
-| Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. |
+| Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. The comparison names the same turns, and decides none of another number of the rules. |
 | Simulation | `roster.gleam`, `handoff.gleam` in `examples/src/`; `ledger_memory`, `reservations_memory` in the consumers | 1,000 explored schedules keep someone on duty and run again to the same trace, and 100 pay every award once. The consumers' rules hold in 300 schedules each, and in 500 of orders and inventory together. In all but `handoff` and the inventory alone a wrong port or decision, planted on purpose, is found. |
+| Comparison at size | `test/crowded_check.gleam` | Over 100,000 receipts and 20,000 pending items it reads both tables by an index, and only the receipts it was asked for. |
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and what two deployments with one receiver do today. |
-| Deployment | `examples/src/deployment.gleam` | The application role's grants suffice and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
+| Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
 | Releases and formats | `upgrade_safety`, `release_fence`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
 | Folio's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
 | Worker and supervision | `automatic`, `runtime_checks`, `supervision`, `lanes`, `delivery_*` in `examples/src/` | Quarantine, repair and resume; two workers on one schema; order within an instance; restarts. |
@@ -36,6 +37,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Races, crashes and damage | `faults`, `boundary_faults`, `network`, `adversity_*` in `examples/src/` | See [FAILURES.md](FAILURES.md). |
 | Load | `stress`, `worker`, one short window of `sustained` in `examples/src/` | Exact balances and receipts, no abandoned call, every deadline delivered once. |
 | Pilot | `pilot/` | The packaged program migrates as the owner and serves as the restricted role. A release refuses the older program and its rollback serves it again. SIGTERM stops it cleanly. |
+| Rehearsal | `scripts/rehearsal`, `pilot/test/rehearsal.gleam` | Old and new code of the pilot take turns on one database. Unchanged code passes, and each of five changes stops at [its own step](OPERATIONS.md#rehearsing-a-release-in-ci). A release that fails, is killed or is undone leaves the old code serving. |
 | Consumers | `consumers/ledger/run.sh`, `consumers/reservations/run.sh` | Two applications on the public API keep their rules under concurrency, with a control that breaks the ledger's. Orders and inventory run in two databases, over the links that the simulation runs. |
 
 `scripts/qualify` runs the same gate and adds:

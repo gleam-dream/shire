@@ -55,6 +55,9 @@ that case fail in a copy of the engine.
 | A release that commits between a turn's snapshot and its check | P1 | `release_fence`: held at exactly that point, the turn runs again on the release's data. 12 callers on two revisions, while the name changes for 3 s, are never served on the other's data. | the names; the snapshot check |
 | A name held for 7 s, with 2 pools, 64 callers and a worker | P3, P5 | `release_fence`: only `Busy`, no connection left behind, no failure counted, and the item is delivered afterwards. | the names; also with the names read before the lock limit is set |
 | Two releases to one number | P4 | `release_fence`: the second fails whole. | nothing: the rename itself fails |
+| A release that fails, or whose program is killed inside its file | P4 | `scripts/rehearsal`: the old code serves, the new code is refused, and the repaired file applies. | |
+| Old code beside a file with a false reason, or a rule that changed without a number | P1 | `scripts/rehearsal`: a renamed or required column fails the old code, and `runtime.compare` names the turn. A column with a default passes. | |
+| A release undone from the older package, or a file undone under the code that needs it | P4 | `scripts/rehearsal`: Cigogne refuses the first. After the second the new code fails with `Storage("42703")`, and the old code serves. | |
 | A changed message format | P2, P5 | `formats`, `replies`: see the table in [STORAGE.md](STORAGE.md#when-a-message-format-changes). | |
 
 Everything ran on one host.

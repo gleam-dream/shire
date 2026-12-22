@@ -225,7 +225,8 @@ Three properties of PostgreSQL do the work:
   can be older than a release committed a moment ago. The statement checks that
   its snapshot holds the name. If not, the transaction runs again.
 
-`unreadable` is asked before a release, so it checks only the engine's name.
+`runtime.compare` is asked before a release, so it takes no fence. It reads the
+views' names as data, in a transaction that cannot write.
 
 `examples/src/release_fence.gleam` and `upgrade_safety.gleam` hold the evidence;
 [FAILURES.md](FAILURES.md#releases) lists the cases, and what fails when a part
@@ -337,7 +338,7 @@ effects. They read none of your tables, write nothing and call no receiver.
 | --- | --- |
 | `Reproduced` | The current rules come to the same result. |
 | `Diverged` | They do not. |
-| `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision, in other formats, or under an older Folio that kept no such evidence. |
+| `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision or number of the rules, in other formats, or under an older Folio that kept no such evidence. |
 | `NotRecorded` | There is no turn with this ID. |
 | `Error(TraceExpired)` | Its trace was pruned. |
 | `Error(Corrupt("journal"))` | Its evidence does not decode. |
@@ -362,6 +363,7 @@ Whatever replay answers, the ID still returns its recorded outcome.
 - An effect whose target belongs to another definition is found by the turn that
   produces it, not by `context.build`.
 - `codec.upgrade` expresses one step after `codec.initial`.
-- `SchemaChanged` does not say what differs.
+- `SchemaChanged` does not say what differs. `runtime.compare` does, except
+  which of Folio's own tables was altered.
 - A simulation runs one turn at a time, so it finds no race and runs no SQL.
 - Worker events carry no count of attempts.

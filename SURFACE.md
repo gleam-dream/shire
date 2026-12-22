@@ -43,7 +43,7 @@ at any depth.
 | Items | |
 | --- | --- |
 | `new`, `rooted` | Start a context without or with a root |
-| `workflow`, `revision` | Register a workflow; name the release of the tables |
+| `workflow`, `revision`, `rules` | Register a workflow; name the release of the tables, and the version of the rules within it |
 | `build` | Seal it, or say what is wrong: `Problem` (`Duplicate`, `InvalidName`, `ForeignDeclaration`, `Empty`, `Undefined`) |
 | `Builder(root, mode)`, `Definition(mode)`, `Root(k)`, `Rootless` | Types for annotations |
 
@@ -93,7 +93,8 @@ outside a turn and answers with a `Fault`.
 | `read` | The application's own queries in one read-only snapshot |
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
-| `backlog`, `quarantined`, `resume`, `unreadable`, `prune_traces`, `now`; `Backlog`, `Quarantined` | Operations |
+| `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
+| `backlog`, `quarantined`, `resume`, `prune_traces`, `now`; `Backlog`, `Quarantined` | Operations |
 | `Store(mode)` | Type for annotations |
 
 `read`, `open`, `connect`, `link`, the workers and the operations except `now` take

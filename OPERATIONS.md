@@ -52,12 +52,13 @@ workflow, let its pending work run out, because nothing takes it afterwards.
 
 ### A release that raises the revision
 
-1. Ask the new code for `runtime.unreadable(definition, pool)`. It lists the
-   pending work that the new code cannot read, and works before the release.
+1. [Compare](#comparing-code-with-a-database) the new code with the
+   production database. Before the release it answers `Revision`, and lists the
+   pending work that the new code cannot read.
 2. Apply the file: `gleam run -m cigogne up`, one release at a time. From its
    commit every old node is refused.
 3. Grant access to new tables, start the new nodes and stop the old ones.
-4. Ask for `unreadable` again, for work that the old nodes queued meanwhile.
+4. Compare again, for work that the old nodes queued meanwhile.
 
 **Service pauses from step 2 until the new nodes run.** Until then every call
 on an old node returns `SchemaChanged` and records nothing, so callers can send
@@ -72,13 +73,84 @@ takes 4, it fails whole and changes nothing. Apply it again. Do not remove the
 two limits: without them a file can hold up every turn after Cigogne itself has
 given up.
 
-**To go back**, ask the old code for `unreadable`, run
-`gleam run -m cigogne down`, and deploy the old release. The down undoes the
-file with the newest stamp. Folio's first file refuses its own down while there
-are receipts or pending work.
+**To go back**, compare the old code with the database, run
+`gleam run -m cigogne down`, and deploy the old release. Run the down from the
+newer release's folder or package: the older one lacks the file, and Cigogne
+refuses. The down undoes the file with the newest stamp. Folio's first file
+refuses its own down while there are receipts or pending work.
+
+Deploying only the old code changes nothing: it is refused until the down ran.
+For a file [beside running code](STORAGE.md#a-file-beside-running-code) the
+order is the other way round. Deploy the old code first, then undo the file,
+or the new code fails at the first turn that needs what the file made.
+
+**An interrupted release leaves the old one serving.** A file that fails, or
+whose program is killed, changes nothing, and once repaired it applies.
 
 `examples/src/upgrade_safety.gleam` and `examples/src/release_fence.gleam` run
 releases up and down beside open nodes.
+
+### Comparing code with a database
+
+`runtime.compare(definition, pool, turns: 1000)` asks a definition whether it
+can take over from the code that serves the database now. It only reads, works
+at any revision, and needs no right that the application's role lacks.
+
+| Difference | Meaning | Action |
+| --- | --- | --- |
+| `Tables` | Folio's tables are missing, of another Folio, or altered | [On SchemaChanged](#on-schemachanged) |
+| `Revision(database:)` | The database is at another revision. Expected before a release and before its down | Any other time, apply the release or deploy the matching code |
+| `Formats(workflow:)` | A message format changed under the same number | Raise the revision, or restore the format |
+| `Unread(id:, workflow:)` | Pending work that this code cannot take | Restore the format or the workflow, or let the work run out first |
+| `Turn(id:, workflow:, replay:)` | A recorded turn comes to another result. Only the latest of each workflow is named | Raise [the revision or the rules' number](STORAGE.md#when-only-a-rule-changes), or restore the rule |
+
+`decided` says how many of the latest `turns` receipts were decided again. A
+receipt counts only if its port is `recorded`, its trace was not pruned, and it
+ran at the definition's own revision and rules. **With `decided: 0` nothing is
+known about the rules**, so print the number.
+
+### Rehearsing a release in CI
+
+The last release's code and the new one's take turns on one empty database.
+Write a module that submits each of your commands once and delivers a deadline;
+[`rehearsal`](pilot/test/rehearsal.gleam) is the pilot's. With `DATABASE_URL`
+and the application's own settings on a disposable database:
+
+```sh
+git worktree add ../last v1.4.0                     # the release that serves now
+(cd ../last && gleam run -m cigogne all)
+(cd ../last && gleam run -m rehearsal first)        # served
+gleam run -m folio/migration -- check
+gleam run -m cigogne all                            # the new files
+gleam run -- compare                                # no difference
+(cd ../last && gleam run -m rehearsal second)       # served, or refused
+gleam run -m rehearsal third                        # served
+```
+
+The old code must be `refused` if the release raises the revision, and `served`
+if it does not. Build the last release in a folder of its own: a build links to
+the migrations of its folder.
+
+What fails, and where, with the pilot (`scripts/rehearsal`):
+
+| Change | Stops at |
+| --- | --- |
+| A new column, in a file that says nothing about old code | `folio/migration -- check`: `it moves no revision` |
+| A message format, without a new revision | `compare`: `Formats("manage")` |
+| A rule, without a number | `compare`: `Turn(…, "manage", Diverged)` |
+| A renamed column, in a file with a false reason | the old code: `Storage("42703")` |
+| A required column without a default, the same way | the old code: `Storage("23502")` |
+| A column with a default, the same way | nothing |
+
+**What no step sees:**
+
+- **A false reason, if the old code still runs.** A column with a default that
+  old code never fills passes everything.
+- **A `load` that changes its meaning**, such as one that counts other rows. A
+  recorded turn is decided again from what the old `load` gave.
+- **A `codec.custom` or `codec.map` that writes other text under its old
+  `format`**, unless pending work shows it.
+- A workflow without a recorded port, and whatever your module does not submit.
 
 ### Copying a large table
 
@@ -435,7 +507,9 @@ The gate restores a schema with pending work and continues it
 
 ## On SchemaChanged
 
-The fault has no detail. Look at the views and formats:
+The fault has no detail. Ask
+[`runtime.compare`](#comparing-code-with-a-database), or look at the views and
+formats:
 `SELECT viewname FROM pg_views WHERE schemaname = 'loans'` and
 `SELECT * FROM loans.folio_formats`.
 
