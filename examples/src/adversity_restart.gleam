@@ -34,6 +34,9 @@ fn write_marker(path: String) -> Nil
 @external(erlang, "adversity_ffi", "marker_exists")
 fn marker_exists(path: String) -> Bool
 
+@external(erlang, "adversity_ffi", "dead")
+fn dead(pool: process.Name(pog.Message)) -> Int
+
 const ring = 8
 
 type Kind {
@@ -245,6 +248,9 @@ pub fn main() -> Nil {
       let assert Ok(records) = process.receive(reply, 60_000)
       records
     })
+  // The driver leaves the connections that the server closed in its pool. A
+  // busy pool never tests them, so the calls must have thrown them away.
+  s.check(dead(pool) == 0, "no dead connection is left in the pool")
   // The slow commit only serves to catch COMMITs in flight at the crash.
   s.sql_eventually(
     admin,

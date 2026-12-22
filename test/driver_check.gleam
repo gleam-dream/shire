@@ -4,8 +4,11 @@
 //// says which, before it can look like a pool that is always busy.
 
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
+import gleam/list
+import installed
 import pog
 
 @external(erlang, "folio_test_ffi", "pool_shape")
@@ -36,6 +39,12 @@ fn driver(work: fn() -> a) -> Result(a, Nil)
 @external(erlang, "folio_test_ffi", "other_pool")
 fn other_pool() -> pog.Connection
 
+@external(erlang, "folio_test_ffi", "dead")
+fn dead(pool: process.Name(pog.Message)) -> Int
+
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
 pub fn run(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   pool_shape(pool, name)
@@ -54,4 +63,63 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   io.println(
     "postgres: pog's pool, its connection and pgo's checkout have the shapes that Folio uses",
   )
+  closed(pool)
+}
+
+/// The server ends every idle connection, as a restart does. pgo leaves them in
+/// the pool, and gives them out again after each failure. Folio throws them
+/// away when it meets them: its own work runs, and so does what comes after it.
+fn closed(admin: pog.Connection) -> Nil {
+  let assert Ok(_) = pog.query("CREATE DATABASE closed") |> pog.execute(admin)
+  let name = installed.connect("closed", pog.pool_size(_, 4))
+  let pool = pog.named_connection(name)
+  let ask = fn(connection) {
+    let assert Ok(_) = pog.query("SELECT 1") |> pog.execute(connection)
+    Nil
+  }
+  let assert 4 = sessions(admin, 100)
+  // The pool gives the one that rested longest, so each is used. One that never
+  // was does not hear that the server closed it.
+  list.each(list.repeat(pool, 8), ask)
+  let assert 4 = counted(admin, "pg_terminate_backend(pid)")
+  let assert 4 = settled_dead(name, 100)
+  let assert Ok(Nil) = with_connection(pool, clock() + 2000, ask)
+  let assert 0 = dead(name)
+  list.each(list.repeat(pool, 20), ask)
+  io.println(
+    "postgres: four connections that the server had closed left the pool at the next call, which ran, as did twenty queries after it",
+  )
+}
+
+/// How many sessions the pool has, waiting for all four.
+fn sessions(admin: pog.Connection, left: Int) -> Int {
+  case counted(admin, "*") {
+    n if n == 4 || left == 0 -> n
+    _ -> {
+      process.sleep(20)
+      sessions(admin, left - 1)
+    }
+  }
+}
+
+fn counted(admin: pog.Connection, what: String) -> Int {
+  let assert Ok(pog.Returned(rows: [n], ..)) =
+    pog.query(
+      "SELECT count("
+      <> what
+      <> ") FROM pg_stat_activity WHERE datname = 'closed' AND state = 'idle'",
+    )
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(admin)
+  n
+}
+
+fn settled_dead(pool: process.Name(pog.Message), left: Int) -> Int {
+  case dead(pool) {
+    n if n == 4 || left == 0 -> n
+    _ -> {
+      process.sleep(10)
+      settled_dead(pool, left - 1)
+    }
+  }
 }

@@ -115,3 +115,12 @@ closed socket, and the pool connects again with a pause of 1 to 10 seconds.
 Work went on 4 to 6 seconds after the restart in the gate. Until then Folio
 returns `Busy`, and plain `pog` queries fail or raise. A client that sends
 again without a pause turns this, or a killed admission process, into load.
+
+`pgo` keeps the closed connections in its pool. It takes one back after each
+failure, and tests them only while the pool rests. Without a cure eight dead
+connections stayed beside eight good ones for as long as four callers went on: a
+third of the turns were left, and half of the application's own queries failed.
+Folio throws a dead connection away when its checkout meets one, so 5 seconds
+after the same restart the turns were at full speed and no query failed. `driver_check`
+holds this for connections that the server ended, and `adversity_restart` for a
+restart under load. A pool that Folio does not use keeps the fault.

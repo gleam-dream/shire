@@ -1,6 +1,6 @@
 %% Fault injection and measurement for the adversity modules only.
 -module(adversity_ffi).
--export([env/1, millis/0, kill_admission/0, admission_alive/0, waiting/0,
+-export([dead/1, env/1, millis/0, kill_admission/0, admission_alive/0, waiting/0,
          settled_memory/0, process_memory/1, supervisor_worker/1,
          kill/1, write_marker/1, marker_exists/1,
          count_retry/0, retries/0, beside/3, hear/2]).
@@ -89,3 +89,9 @@ hear(Port, Ms) ->
         {Port, {exit_status, _}} -> {error, nil}
     after Ms -> {error, nil}
     end.
+
+%% How many connections wait in a pool although their process is dead.
+dead(Name) ->
+    {_, Queue, _} = sys:get_state(Name),
+    length([Holder || {{_, Holder}} <- ets:tab2list(Queue),
+                      not is_process_alive(ets:lookup_element(Holder, '__info__', 2))]).

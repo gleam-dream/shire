@@ -56,11 +56,21 @@ checkout(Name, Until) ->
         error
     end.
 
+%% The process of an idle connection dies with its socket, but pgo leaves the
+%% connection in the pool, takes it back after each failure, and tests only a
+%% pool that rests. So after a restart of the server a busy pool would keep all
+%% of its dead connections. One that comes up here is thrown away for the next.
 fetch(Name, Until, Caller, Tag) ->
     try pgo:checkout(Name, [{timeout, infinity}, {deadline, Until}]) of
-        {ok, {_, _, _, Holder} = Held, Conn} ->
-            try ets:give_away(Holder, Caller, {Tag, Held, Conn})
-            catch error:badarg -> pgo:checkin(Held, Conn)
+        {ok, {_, _, _, Holder} = Held, Conn} when is_pid(element(2, Conn)) ->
+            case is_process_alive(element(2, Conn)) of
+                true ->
+                    try ets:give_away(Holder, Caller, {Tag, Held, Conn})
+                    catch error:badarg -> pgo:checkin(Held, Conn)
+                    end;
+                false ->
+                    pgo_pool:disconnect(Held, {error, closed}, Conn, []),
+                    fetch(Name, Until, Caller, Tag)
             end;
         {error, _} -> ok;
         Other -> unknown({checkout, Other})
