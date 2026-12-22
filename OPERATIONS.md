@@ -350,8 +350,10 @@ It starts at eight, halves after a conflict and grows again. A pool larger than
 
 A delivery worker takes a page of up to 16 items and delivers them side by
 side, one per workflow instance. It competes with callers for the same 16
-places and for the pool. If callers see `Busy` while a backlog drains, give the
-worker a pool of its own or enlarge the shared one.
+places and for the pool. On a filled database that costs callers little: while
+6,000 items were due at once, another caller's p95 was 4.2 ms.
+[A pool of its own](#a-pool-for-the-worker-or-an-import) takes most of that away
+too.
 
 A call answers within 10 seconds, whatever it waits for: other turns, a place, a
 connection, a lock, conflicts or COMMIT. Until then the store tries again by
@@ -400,6 +402,68 @@ worker counts as a failure.
 
 [DESIGN.md](DESIGN.md#what-a-caller-does-with-each-result) lists what a caller
 does with every other result.
+
+### A pool for the worker or an import
+
+Places belong to a context *and a pool*. So a store that is opened on a second
+pool has its own places, its own adaptation to conflicts and its own
+connections. A flood through one cannot take a place from calls through the
+other. It needs no setting: start a second `pog` pool, and give its name to
+`runtime.open` in the worker's start function, or in the import.
+`examples/src/own_pool.gleam` checks it in the gate.
+
+Do it when callers must stay fast beside a backlog, a bulk import or any flood
+that meets many conflicts. Measured side by side, in ms
+([what was run](RESULTS.md#beside-a-flood)):
+
+| In the way | The other caller's p95, one pool | Two pools |
+| --- | ---: | ---: |
+| 2,500 commands a second that conflict | 38.1 | 5.6 |
+| 6,000 due items, filled database | 4.2 | 1.7 |
+| 6,000 due items, new database | 6.9 | 1.4 |
+
+What it costs:
+
+- **Connections.** Four were enough for a worker. They count towards
+  PostgreSQL's `max_connections`.
+- **Perhaps somewhat fewer deliveries.** The median was between 3% less and 2%
+  more, which is within what the runs differ by; on a busy machine it was up to
+  17% less.
+- **The queue of an instance is per pool as well.** Turns of one instance that
+  come through both pools no longer wait in the VM. They meet in PostgreSQL,
+  where one of them conflicts and runs again. With callers and deliveries all
+  on *one* account, 23% of the callers' attempts were lost, against none on one
+  pool. Their p95 rose from 1.5 ms to 122, and a sixth fewer items were
+  delivered. Keep one pool if callers and the worker mostly use the same
+  instances.
+
+A second pool does not make the flood itself faster, and does not help when
+PostgreSQL or the machine has no capacity left. Nor does it keep a call from
+conflicts of its own: in the first row above the caller's message IDs sort next
+to those of the flood, so 18% of its attempts were lost and ran again. Where
+its IDs were random, its p95 was 1.2 ms.
+
+### Conflicts between turns that share nothing
+
+PostgreSQL tracks an index lookup by page. Two turns that each look a row up
+and add one on the same page conflict, although their rows differ. Each
+conflict halves the context's places, so all its callers wait while PostgreSQL
+is nearly idle.
+
+In the [events](#events) it is this pattern, over many calls:
+
+- `conflicts.serialization` is above 0 in several percent of the calls, on
+  instances and rows that have nothing in common;
+- `spent.place` holds most of the time, also in calls without a conflict;
+- `spent.running` and `spent.commit` stay as they are on a quiet day.
+
+If the commands do write the same row, the conflicts are real: the narrowing is
+right, and the cure is in the model. If they do not, look for a table where
+many commands create rows whose
+[keys sort by arrival](STORAGE.md#keys-of-rows-that-many-commands-create).
+A new database has such conflicts until its tables outgrow a few pages. Folio's
+journal has them too, for message IDs that sort next to each other
+([measured](RESULTS.md#beside-a-flood)).
 
 ## Monitoring
 

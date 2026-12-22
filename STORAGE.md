@@ -153,6 +153,26 @@ one of them:
 The counter of `inventory` is of the first kind with a constraint behind it: a
 workflow that writes a hold and forgets to move the counter passes.
 
+## Keys of rows that many commands create
+
+**Such a key should not sort by arrival.** A counter, a time in front, or a
+UUID of version 7 puts all new rows at the end of the index, on one page. A
+turn that looks its row up there and then adds it conflicts with every other
+turn that does so at the same time, because PostgreSQL tracks the lookup by
+page. The rows need not have anything in common, and the table's size does not
+help.
+
+Opening 1,000 accounts a second, with keys that sorted by arrival, left another
+caller with a p95 of 587 ms (27 to 2,336 in five runs on a busy machine), and
+27% of the flood ended `Busy`. With random keys it was 1.3 ms, and nothing was
+`Busy`.
+
+Use a random key, such as a UUID of version 4, or put a hash of the natural key
+in front. If people need a number in order, keep it in a column that `load`
+does not search. From which rate on it matters was not measured.
+[OPERATIONS](OPERATIONS.md#conflicts-between-turns-that-share-nothing) says how
+the events show it.
+
 ## A rule that every writer must keep
 
 An account of the [ledger](consumers/ledger/src/ledger.gleam) may not owe more

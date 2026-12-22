@@ -147,6 +147,48 @@ with overlapping transfers, each request sent twice.
 | The other caller, meanwhile | 48 | 0.6 | 34.4 | 0 |
 | Transfers with duplicates | 192 | 7.4 | 12.5 | 0 |
 
+**Read the other caller's p95 with care.** It rests on 48 calls, so it is about
+the third slowest of them. Neither is a wait for the hot instance:
+
+- Beside 64 keys it is the wait for a place. The run's message IDs sort next to
+  each other, so turns that share nothing meet on one page of the journal's
+  index and conflict. The context then narrows to one or two turns at a time.
+  The program now runs the 64 keys with neighbouring and with random IDs, on a
+  journal of 100,000 turns; the table above is from before that.
+- Beside one key it is the pause before the caller's own retry, after such a
+  conflict. Taken again, on a busy machine, it was 1.6 to 9.3 ms.
+
+### Beside a flood
+
+`examples/src/contention.gleam` offers its load at a fixed rate, whatever the
+system does, for 3 seconds: a slow system is not offered less. The other caller
+sends 100 commands a second to accounts that nobody else uses. Medians of five
+or six runs, with the range of the p95; one pool and two ran by turns.
+
+| Load | Store of the load | Other caller p50 / p95 / p99 ms | Served |
+| --- | --- | --- | ---: |
+| 2,500 commands a second, 64 accounts, IDs in order | the same pool | 35.1 / 38.1 (36–39) / 70.8 | 1,682 a second |
+| | a pool of its own | 0.8 / 5.6 (3.6–8.5) / 19.1 | 1,737 a second |
+| The same, random IDs | the same pool | 0.9 / 1.2 (1.1–1.4) / 1.9 | 2,499 a second |
+| | a pool of its own | 0.9 / 1.2 (1.1–2.1) / 1.6 | 2,498 a second |
+| 6,000 items due at once | the same pool | 1.0 / 4.2 (3.5–6.6) / 5.8 | 3,969 in the window |
+| | a pool of its own | 1.0 / 1.7 (1.5–1.8) / 1.9 | 3,857 in the window |
+| The same, new installation | the same pool | 1.0 / 6.9 (6.8–7.1) / 7.6 | 2,131 in the window |
+| | a pool of its own | 0.8 / 1.4 (1.3–1.5) / 3.9 | 2,177 in the window |
+
+None of these calls ended `Busy`. With IDs in order 7% of the flood's attempts
+were lost to conflicts, with random IDs 0.2%. On two pools the other caller
+does not wait for a place, but it still loses 18% of its attempts, because its
+own IDs sort next to the flood's. In three runs in which only its IDs were
+random it lost none, and its p95 was 1.2 ms.
+
+300 callers a second and 4,000 due items, all of one account:
+
+| Store of the worker | Those callers p50 / p95 / p99 ms | Their attempts lost | Delivered in the window |
+| --- | --- | ---: | ---: |
+| the same pool | 0.9 / 1.5 (1.4–1.6) / 1.9 | 0% | 2,512 |
+| a pool of its own | 7.2 / 122 (43–541) / 172 | 23% | 2,104 |
+
 ### Adopting a journal of ten million turns
 
 An installation of 0.1 with ten million small turns. The `adopt` file alone
