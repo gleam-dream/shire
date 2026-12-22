@@ -418,7 +418,11 @@ unrelated items came late was:
 the last column is a worker that kept the caller's limit.) Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
-has connected again.
+has connected again. The driver keeps the closed connections in its pool. Folio
+throws them away as its calls meet them, and so clears the pool for your own
+queries too. **A pool that Folio does not use keeps them while it is busy**, and
+each query that gets one fails, with pgo 0.20: use the pool that you gave Folio,
+or start your own again after a restart.
 
 ### When a host vanishes
 
@@ -932,7 +936,7 @@ ID that it had. Whoever still has it takes it for a repeat, so send again too
 many rather than too few.
 
 1. **What this context received.** For each context that sends here, list what
-   its outlet delivered from some minutes before the backup on, and call
+   its outlet delivered from some minutes before the backup **began** on, and call
    `send_again` **there** for each ID, with a store that has the link:
 
    ```sql
@@ -955,6 +959,9 @@ many rather than too few.
 
 - **An outlet with a receiver of your own** is called again too. That is safe
   while the other system still remembers the ID; ask how long it does.
+- **Finish this before you [run the list of erasures
+  again](#after-a-restore-and-in-a-copy).** An erasure does not see a message that
+  `send_again` is just offering, and it could bring the person back.
 - **Do not submit such a message by hand.** A hand-made request does not say who
   asked, so nobody hears of its settlement, and a wrong command under the right
   ID cannot be taken back.
