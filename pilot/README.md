@@ -63,7 +63,7 @@ A second installation needs a second database.
 
 ## Roles
 
-Run `migrate` and `rollback` as the schema owner. The owner creates the
+Run `migrate`, `rollback` and `erase` as the schema owner. The owner creates the
 schema, and Cigogne's table `public._migrations`; a role that owns the
 database can do both:
 
@@ -73,7 +73,7 @@ CREATE ROLE desk_app LOGIN;
 CREATE DATABASE casedesk OWNER desk_owner;
 ```
 
-`serve`, `submit`, `inspect` and `compare` run as a restricted role. After
+`serve`, `submit`, `inspect`, `resume` and `compare` run as a restricted role. After
 the first `migrate`, the owner grants it:
 
 ```sql
@@ -109,6 +109,8 @@ gleam run -- serve 5                       # run the worker for 5 s, then stop
 gleam run -- serve                         # run until SIGTERM
 gleam run -- submit req-3 resolve case-42
 gleam run -- inspect                       # backlog and quarantine only
+gleam run -- resume work:4f…               # deliver a quarantined item again
+gleam run -- erase case-42                 # a resolved case, as the owner
 gleam run -- compare                       # what differs between program and database
 gleam run -- rollback                      # undo the last migration
 ```
@@ -118,6 +120,14 @@ followed by `request=<id>`. `inspect` prints `case <id> status=… revision=…
 due_ms=…`, then `backlog pending=… due=… quarantined=… oldest_due_ms=…`,
 then one line per quarantined item. The case comes from the application's own
 query, the rest from Folio.
+
+`resume` prints `resumed id=…`, and fails if no item is paused under that ID.
+`erase` runs as the owner. It removes the row of a resolved case and then what
+Folio keeps of it, and prints `erased receipts=<n>`; again it prints 0. It fails
+on a case that is not resolved, and names what still waits. The request IDs of
+an erased case answer `Erased`. The case ID may name a person; the request IDs
+must not. The pilot sends nothing to another context, so it has no command for
+`runtime.send_again`.
 
 `migrate` applies each file that the database does not have, in a transaction
 of its own, and then opens the store, so it fails if the program and its files
@@ -159,8 +169,8 @@ The observer of the store prints `delivered id=… to=… late_ms=… ending=…
 each delivery, `delayed id=… to=… fault=…` for each failed attempt, and
 `store unavailable fault=…` when polling fails. No line holds a command or an
 answer. A delivery that keeps failing is quarantined: `paused id=…` is printed
-and `inspect` lists it. The CLI has no command to resume
-it; call `runtime.resume` (see [OPERATIONS.md](../OPERATIONS.md#quarantine-and-repair)).
+and `inspect` lists it with a reason. Repair the cause, then `resume` it (see
+[OPERATIONS.md](../OPERATIONS.md#quarantine-and-repair)).
 
 ## Install, release and roll back
 
@@ -242,7 +252,11 @@ applies the grants above. As `desk_app` it then:
 3. resolves the case;
 4. starts `serve 15`, sends SIGTERM once it prints `serving`, and expects
    `stopping (SIGTERM)` and `stopped` in its output;
-5. expects `inspect test-case` to show `status=resolved revision=3`.
+5. expects `inspect test-case` to show `status=resolved revision=3`;
+6. takes a right away, so that a deadline is quarantined, gives it back, resumes
+   the item and expects its delivery;
+7. erases that case as `desk_owner` once it is resolved, and expects its first
+   request ID to answer `Erased`.
 
 It then makes the package of a next release: a copy of the shipment with
 revision 2 compiled into it and the file that `folio/migration` writes. While

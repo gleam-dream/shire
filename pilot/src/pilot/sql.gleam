@@ -69,3 +69,23 @@ SET status = excluded.status, revision = excluded.revision, due_ms = excluded.du
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
+
+/// Remove a resolved case. No later command changes one.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn remove_case(
+  db: pog.Connection,
+  case_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Remove a resolved case. No later command changes one.
+DELETE FROM casedesk.cases WHERE case_id = $1 AND status = 'resolved'
+"
+  |> pog.query
+  |> pog.parameter(pog.text(case_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}

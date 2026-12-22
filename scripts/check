@@ -283,6 +283,24 @@ SQL
   grep 'stopping (SIGTERM)' "$tmp/serve.log"
   grep '^stopped' "$tmp/serve.log"
   "$pilot" run inspect test-case | grep 'status=resolved revision=3'
+  # An operator's repair: a right that was missing, and the item it paused.
+  "$pilot" run submit held open held-case 100 | grep '^accepted'
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "REVOKE UPDATE ON casedesk.cases FROM desk_app"
+  "$pilot" run serve 2 > "$tmp/held.log" 2>&1
+  held=$("$pilot" run inspect | sed -n 's/^quarantined id=\([^ ]*\) .* reason=storage 42501$/\1/p')
+  [[ "$held" == work:* ]]
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "GRANT UPDATE ON casedesk.cases TO desk_app"
+  "$pilot" run resume "$held" | grep '^resumed'
+  refused 'no item is paused' "$pilot" run resume "$held"
+  "$pilot" run serve 1
+  "$pilot" run inspect held-case | grep 'status=escalated revision=2'
+  # A case erased by the owner. Its request is known, and runs nothing.
+  PGUSER=desk_owner refused 'resolve it first' "$pilot" run erase held-case
+  "$pilot" run submit closed resolve held-case | grep '^accepted'
+  PGUSER=desk_owner "$pilot" run erase held-case | grep '^erased receipts=3$'
+  PGUSER=desk_owner "$pilot" run erase held-case | grep '^erased receipts=0$'
+  "$pilot" run inspect held-case | grep 'case held-case not found'
+  refused 'Erased' "$pilot" run submit held open held-case 100
   echo "Packaged pilot passed under the application role"
   # The next release's package: this one with the module that names the
   # revision compiled anew, and the file that `folio/migration` writes.

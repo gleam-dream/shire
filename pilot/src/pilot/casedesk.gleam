@@ -160,6 +160,19 @@ fn command_codec() -> Codec(Command) {
   )
 }
 
+fn manage_command() -> Codec(Command) {
+  codec.initial("casedesk.command", command_codec())
+}
+
+fn deadline_command() -> Codec(Deadline) {
+  codec.initial(
+    "casedesk.deadline",
+    text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
+      #(c.case_id, c.revision)
+    }),
+  )
+}
+
 fn reply_codec() -> Codec(Reply) {
   via(
     codec.pair(codec.text, codec.integer),
@@ -199,7 +212,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       ctx,
       "manage",
       key: fn(c: Command) { c.case_id },
-      command: codec.initial("casedesk.command", command_codec()),
+      command: manage_command(),
       answer: codec.initial("casedesk.reply", reply_codec()),
       refusal:,
     )
@@ -208,12 +221,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       ctx,
       "deadline",
       key: fn(c: Deadline) { c.case_id },
-      command: codec.initial(
-        "casedesk.deadline",
-        text_int("casedesk.deadline.v1", Deadline, fn(c: Deadline) {
-          #(c.case_id, c.revision)
-        }),
-      ),
+      command: deadline_command(),
       answer: codec.initial("casedesk.deadline.reply", codec.unit),
       refusal:,
     )
@@ -344,6 +352,22 @@ fn in_postgres(case_id: fn(command) -> String) -> CasePort(Postgres, command) {
       )
     },
   )
+}
+
+/// Whether a command concerns this case, for `runtime.erase`.
+pub fn about(id: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  fn(workflow, command, _) {
+    case workflow {
+      "manage" ->
+        codec.decode(manage_command(), command)
+        |> result.map(fn(c) { c.case_id == id })
+      "deadline" ->
+        codec.decode(deadline_command(), command)
+        |> result.map(fn(c) { c.case_id == id })
+      _ -> Error(Nil)
+    }
+    |> result.replace_error(Nil)
+  }
 }
 
 /// The case, inside a turn or outside one.

@@ -8,6 +8,9 @@
 ////   submit <request-id> extend <case> <extra_ms>
 ////   submit <request-id> resolve <case>
 ////   inspect [case]                   case state, backlog, quarantine
+////   resume <id>                      deliver a quarantined item again
+////   erase <case>                     remove a resolved case, and what Folio
+////                                    keeps of it (owner role)
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
 
 import cigogne
@@ -29,6 +32,7 @@ import gleam/result
 import gleam/string
 import pilot/casedesk.{type Desk}
 import pilot/config.{type Settings}
+import pilot/sql
 import pog
 
 @external(erlang, "pilot_ffi", "args")
@@ -55,6 +59,8 @@ const usage =
        pilot submit <request-id> extend <case> <extra_ms>
        pilot submit <request-id> resolve <case>
        pilot inspect [case]
+       pilot resume <id>
+       pilot erase <case>
        pilot smoke [memory]"
 
 pub fn main() -> Nil {
@@ -71,6 +77,8 @@ pub fn main() -> Nil {
     ["submit", request, ..rest] -> with_settings(submit(_, request, rest))
     ["inspect"] -> with_settings(inspect(_, None))
     ["inspect", id] -> with_settings(inspect(_, Some(id)))
+    ["resume", id] -> with_settings(resume(_, id))
+    ["erase", id] -> with_settings(erase(_, id))
     ["smoke", "memory"] -> memory_smoke()
     ["smoke"] -> {
       use _ <- result.try(memory_smoke())
@@ -408,6 +416,56 @@ fn inspect(settings: Settings, id: Option(String)) -> Result(Nil, String) {
       <> item.reason,
     )
   })
+}
+
+// ----------------------------------------------------------------- repair
+
+/// After the cause is repaired. A running `serve` takes the item at once.
+fn resume(settings: Settings, id: String) -> Result(Nil, String) {
+  use Opened(store:, ..) <- result.try(open(settings))
+  case runtime.resume(store, id) {
+    Ok(Nil) -> Ok(io.println("resumed id=" <> id))
+    Error(error.Obsolete) -> Error("no item is paused under this id")
+    Error(f) -> Error(fault("resume")(f))
+  }
+}
+
+/// The case's own row first, then what Folio keeps of it. It may be run again
+/// after any failure.
+fn erase(settings: Settings, id: String) -> Result(Nil, String) {
+  use opened <- result.try(open(settings))
+  use found <- result.try(case_of(opened, id))
+  use _ <- result.try(case found {
+    None | Some(casedesk.Case(status: casedesk.Resolved, ..)) -> Ok(Nil)
+    Some(_) -> Error("the case is not resolved: resolve it first")
+  })
+  use _ <- result.try(
+    sql.remove_case(pog.named_connection(opened.pool), id)
+    |> result.map_error(fn(e) { "remove failed: " <> string.inspect(e) }),
+  )
+  use erased <- result.map(erased(opened.store, id, 0))
+  io.println("erased receipts=" <> int.to_string(erased))
+}
+
+/// Until nothing is found.
+fn erased(
+  store: runtime.Store(port.Postgres),
+  id: String,
+  before: Int,
+) -> Result(Int, String) {
+  case runtime.erase(store, casedesk.about(id)) {
+    Ok(runtime.Erasure(0, [], [])) -> Ok(before)
+    Ok(runtime.Erasure(erased: n, waiting: [], unread: [])) ->
+      erased(store, id, before + n)
+    Ok(left) ->
+      Error(
+        "not finished: waiting="
+        <> string.join(left.waiting, ",")
+        <> " unread="
+        <> string.join(left.unread, ","),
+      )
+    Error(f) -> Error(fault("erase")(f))
+  }
 }
 
 // ------------------------------------------------------------------ smoke
