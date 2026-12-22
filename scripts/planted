@@ -91,6 +91,8 @@ listeners() {
   module=apart_check
   without "a loop for each outlet" stopped "$runtime" 'list.map(engine.queues(store))' 'list.map([store])'
   without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
+  module=behind_check
+  without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.answers(name)'
 }
 
 "${1:?name the guards: erasure or listeners}"

@@ -660,8 +660,8 @@ ORDER BY due, id LIMIT $3
   |> pog.execute(db)
 }
 
-/// Postpone an item that the poll at `$2` read, without counting a failure.
-/// The delay grows with how late the item already is.
+/// Postpone an item that the poll at `$2` read, without counting a failure, and
+/// keep why. The delay grows with how late the item already is.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -670,19 +670,21 @@ pub fn postpone(
   db: pog.Connection,
   id: String,
   arg_2: Int,
+  reason: String,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Postpone an item that the poll at `$2` read, without counting a failure.
--- The delay grows with how late the item already is.
+  "-- Postpone an item that the poll at `$2` read, without counting a failure, and
+-- keep why. The delay grows with how late the item already is.
 UPDATE folio_pending
-SET available = tick + least(greatest((tick - due) / 4, 100), 10000)
+SET available = tick + least(greatest((tick - due) / 4, 100), 10000), reason = $3
 FROM (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000::numeric)::bigint AS tick) clock
 WHERE id = $1 AND NOT paused AND available <= $2
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
   |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.text(reason))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -791,6 +793,72 @@ ON CONFLICT (slot) DO UPDATE
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(arg_4))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `queues` query
+/// defined in `./src/folio/internal/queries/sql/queues.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type QueuesRow {
+  QueuesRow(
+    machine: String,
+    pending: Int,
+    late: Int,
+    paused: Int,
+    oldest: Option(Int),
+    reason: String,
+  )
+}
+
+/// What is queued under each name. An item is late from its due time on, also
+/// while it is postponed. The reason is the one that the oldest of them was last
+/// postponed for.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn queues(
+  db: pog.Connection,
+) -> Result(pog.Returned(QueuesRow), pog.QueryError) {
+  let decoder = {
+    use machine <- decode.field(0, decode.string)
+    use pending <- decode.field(1, decode.int)
+    use late <- decode.field(2, decode.int)
+    use paused <- decode.field(3, decode.int)
+    use oldest <- decode.field(4, decode.optional(decode.int))
+    use reason <- decode.field(5, decode.string)
+    decode.success(QueuesRow(
+      machine:,
+      pending:,
+      late:,
+      paused:,
+      oldest:,
+      reason:,
+    ))
+  }
+
+  "-- What is queued under each name. An item is late from its due time on, also
+-- while it is postponed. The reason is the one that the oldest of them was last
+-- postponed for.
+SELECT machine, pending AS \"pending!\", late AS \"late!\", paused AS \"paused!\", oldest AS \"oldest?\",
+  coalesce((SELECT o.reason FROM folio_pending o
+    WHERE o.machine = q.machine AND NOT o.paused AND o.due <= q.tick
+    ORDER BY o.due, o.id LIMIT 1), ''::text) AS \"reason!\"
+FROM (
+  SELECT machine, tick, count(*) AS pending,
+    count(*) FILTER (WHERE NOT p.paused AND due <= tick) AS late,
+    count(*) FILTER (WHERE p.paused) AS paused,
+    min(due) FILTER (WHERE NOT p.paused AND due <= tick) AS oldest
+  FROM folio_pending p CROSS JOIN
+    (SELECT floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS tick) clock
+  GROUP BY machine, tick) q
+ORDER BY machine
+"
+  |> pog.query
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

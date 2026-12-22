@@ -436,7 +436,8 @@ pub type Quarantined {
 }
 
 /// Operational counts exclude message payloads. Pending includes paused
-/// and future work. Due counts only items eligible for delivery now.
+/// and future work. Due counts only items eligible for delivery now, so not
+/// those that wait after a passing fault. `queues` counts by receiver.
 pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
   use tx <- engine.database(store)
   use rows <- result.try(sql.rows(tx, queries.backlog))
@@ -460,6 +461,85 @@ pub fn quarantined(
       Quarantined(row.id, row.machine, row.due, row.failures, row.reason)
     }
   }
+}
+
+/// Whom queued work is for.
+pub type Queue {
+  /// The context's own workflows: commands and deadlines.
+  Own
+  Outlet(name: String)
+  /// Replies that another context has not fetched yet, by the name that
+  /// `folio_reply:<context>:<deployment>:<outlet>` gives it.
+  Reply(to: String)
+  /// An outlet or a workflow that this definition does not have. **No worker of
+  /// this release takes it.** It is another release's, or it was removed too
+  /// early.
+  Unserved(name: String)
+}
+
+/// What waits in a queue. `late` counts what is due and not paused, also while
+/// it is postponed after a passing fault, and `oldest` is the due time of the
+/// first of it. `reason` is what kept that one back at its last attempt, and empty
+/// if it had none. It can be a receiver's own text.
+pub type Queued {
+  Queued(
+    queue: Queue,
+    pending: Int,
+    late: Int,
+    paused: Int,
+    oldest: Option(Int),
+    reason: String,
+  )
+}
+
+/// The backlog by receiver, which tells the one that is behind: first the
+/// context's own work, then each outlet of the definition, also if nothing waits
+/// there, and then what no worker of this definition delivers. No turn has to
+/// run again for this look.
+pub fn queues(store: Store(Postgres)) -> Result(List(Queued), Fault) {
+  use rows <- result.map({
+    use tx <- engine.aside(store)
+    sql.rows(tx, queries.queues)
+  })
+  let #(workflows, outlets) = engine.names_of(store)
+  let known = list.append(workflows, outlets)
+  let others =
+    list.map(rows, fn(row) { row.machine })
+    |> list.filter(fn(name) { !list.contains(known, name) })
+  [
+    queued(Own, workflows, rows),
+    ..list.append(
+      list.map(outlets, fn(name) { queued(Outlet(name), [name], rows) }),
+      list.map(others, fn(name) {
+        case p.answers(name) {
+          True -> queued(Reply(name), [name], rows)
+          False -> queued(Unserved(name), [name], rows)
+        }
+      }),
+    )
+  ]
+}
+
+fn queued(
+  queue: Queue,
+  names: List(String),
+  rows: List(queries.QueuesRow),
+) -> Queued {
+  use sum, row <- list.fold(rows, Queued(queue, 0, 0, 0, None, ""))
+  use <- bool.guard(!list.contains(names, row.machine), sum)
+  let #(oldest, reason) = case sum.oldest, row.oldest {
+    Some(a), Some(b) if b < a -> #(row.oldest, row.reason)
+    None, Some(_) -> #(row.oldest, row.reason)
+    _, _ -> #(sum.oldest, sum.reason)
+  }
+  Queued(
+    queue:,
+    pending: sum.pending + row.pending,
+    late: sum.late + row.late,
+    paused: sum.paused + row.paused,
+    oldest:,
+    reason:,
+  )
 }
 
 /// Repair the underlying problem before resuming the original ID.
@@ -506,9 +586,10 @@ fn defer(
   store: Store(Postgres),
   ticket: Ticket,
   fetched: Int,
+  reason: String,
 ) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
-  sql.count(tx, queries.postpone(_, engine.work_id(ticket), fetched))
+  sql.count(tx, queries.postpone(_, engine.work_id(ticket), fetched, reason))
   |> result.replace(Nil)
 }
 
@@ -696,8 +777,9 @@ type Handling {
   Skip
   // The store cannot serve this definition: report and back off the worker.
   Halt
-  // A later attempt can clear it: postpone without counting.
-  Postpone
+  // A later attempt can clear it: postpone without counting, and keep the
+  // reason for `queues`.
+  Postpone(reason: String)
   // Count towards quarantine, with this reason.
   Count(reason: String)
 }
@@ -707,15 +789,15 @@ fn handling(fault: Fault) -> Handling {
     error.Obsolete -> Skip
     error.SchemaChanged -> Halt
     // Contention is retried inside the attempt and surfaces as Busy.
-    error.Busy | error.Uncertain -> Postpone
+    error.Busy | error.Uncertain -> Postpone(meter.label(fault))
     error.Storage(code) ->
       case engine.transient(code) {
-        True -> Postpone
+        True -> Postpone("storage " <> code)
         False -> Count("storage " <> code)
       }
     error.Internal(reason) -> Count("storage " <> legible(reason))
     // The receiver's own answer, never one of this context's faults.
-    error.Unacknowledged(error.RetryLater(_)) -> Postpone
+    error.Unacknowledged(error.RetryLater(reason)) -> Postpone(legible(reason))
     error.Unacknowledged(error.Rejected(reason)) ->
       Count("rejected " <> legible(reason))
     error.Corrupt(_) -> Count("corrupt")
@@ -766,7 +848,7 @@ fn attempt(
       case handling(fault) {
         Skip -> Ok(Continue)
         Halt -> Error(fault)
-        Postpone -> postpone(store, ticket, t, idle)
+        Postpone(reason) -> postpone(store, ticket, t, reason, idle)
         // Back off, then pause the item, so later work keeps flowing.
         Count(reason) ->
           case failed(store, ticket, t, reason) {
@@ -776,7 +858,14 @@ fn attempt(
               Ok(Stop(0))
             }
             // One failure that cannot be recorded must not end the page.
-            Error(_) -> postpone(store, ticket, t, idle)
+            Error(_) ->
+              postpone(
+                store,
+                ticket,
+                t,
+                "a failure that was not recorded",
+                idle,
+              )
           }
       }
   }
@@ -802,9 +891,10 @@ fn postpone(
   store: Store(Postgres),
   ticket: Ticket,
   t: Int,
+  reason: String,
   idle: Int,
 ) -> Result(Next, Fault) {
-  case defer(store, ticket, t) {
+  case defer(store, ticket, t, reason) {
     Ok(Nil) -> Ok(Stop(0))
     Error(_) -> Ok(Stop(idle))
   }
@@ -858,7 +948,7 @@ fn start_worker(
 ///
 /// Each outlet has a loop of its own beside that of the context's own work, and
 /// so has each other context that may owe this one a reply. One that is stopped,
-/// slow or far behind delays nothing in the others.
+/// slow or far behind delays nothing in the others. `queues` tells which it is.
 ///
 /// The worker does not use the limit that `within` gave the store. An item
 /// that meets contention keeps the next page of its queue waiting, so the worker

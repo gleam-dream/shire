@@ -225,7 +225,7 @@ fn folios_own(pool: Pool) -> Nil {
   }
   let postponed = fn(at) {
     use tx <- sql.serial(call())
-    sql.count(tx, queries.postpone(_, "nothing", at))
+    sql.count(tx, queries.postpone(_, "nothing", at, "why"))
   }
   let assert Ok(0) = postponed(most)
   let assert Error(error.Internal("query parameters")) = postponed(most + 1)

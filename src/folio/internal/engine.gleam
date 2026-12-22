@@ -1485,6 +1485,18 @@ pub fn database(
   }
 }
 
+/// Like `database`, for a look at or a repair of the whole queue: PostgreSQL
+/// does not track what it reads, so no turn has to run again for it.
+pub fn aside(
+  store: Store(Postgres),
+  run: fn(sql.Tx) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  case store.db {
+    Pool(pool, _) -> upkeep(store, pool, sql.aside(_, run))
+    Snapshot(_, _, _) -> Error(error.Mismatch("postgres"))
+  }
+}
+
 pub fn read(
   store: Store(Postgres),
   query: fn(port.Db(port.Reading)) -> Result(a, port.Failure),
@@ -2112,6 +2124,14 @@ pub fn queues(store: Store(Postgres)) -> List(Store(Postgres)) {
     list.map(store.returns, working),
   ]
   |> list.flatten
+}
+
+/// The names of the workflows, and of the outlets, of a store's definition.
+pub fn names_of(store: Store(mode)) -> #(List(String), List(String)) {
+  let #(outlets, own) =
+    list.partition(store.program.members, fn(m) { m.id.external })
+  let name = fn(m: Member(mode)) { m.id.name }
+  #(list.map(own, name), list.map(outlets, name))
 }
 
 fn travel(

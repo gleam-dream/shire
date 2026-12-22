@@ -45,8 +45,8 @@ const operators = [
 
 const functions = [
   "floor", "date_part", "extract", "current_setting", "set_config",
-  "statement_timestamp", "clock_timestamp", "now", "count", "min", "string_agg",
-  "unnest", "format_type", "pg_get_expr", "to_jsonb",
+  "statement_timestamp", "clock_timestamp", "now", "count", "min", "max",
+  "string_agg", "unnest", "format_type", "pg_get_expr", "to_jsonb",
 ]
 
 /// Make each name for every one and every two of the types.
@@ -377,10 +377,14 @@ pub fn run(
     }
   }
   let assert 6 = refused as "three refusals for each item"
-  list.each(quarantined, fn(item) {
+  let assert [first, second] = quarantined
+  list.each([first, second], fn(item) {
     let assert runtime.Quarantined(workflow: "news", failures: 3, ..) = item
-    let assert Ok(Nil) = runtime.resume(s, item.id)
   })
+  let assert Ok([_, runtime.Queued(runtime.Outlet("news"), paused: 2, ..)]) =
+    runtime.queues(s)
+  let assert Ok(Nil) = runtime.resume(s, first.id)
+  let assert Ok(Nil) = runtime.resume(s, second.id)
   let #(Nil, accepted) = {
     use <- answering(calls, Ok(Nil))
     case runtime.backlog(s) {
