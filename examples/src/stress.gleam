@@ -18,6 +18,9 @@ import pog
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
 
+@external(erlang, "contention_ffi", "md5")
+fn md5(text: String) -> String
+
 fn repeat(n: Int, f: fn(Int) -> a) -> List(a) {
   list.index_map(list.repeat(Nil, n), fn(_, i) { f(i) })
 }
@@ -82,8 +85,41 @@ fn timed(run: fn() -> Result(a, error.Fault)) -> #(Int, Int) {
   #(micros() - before, busy)
 }
 
-fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
+/// The message IDs of a flood. IDs that sort next to each other are on the same
+/// few pages of the journal's index, however long the journal is, and
+/// PostgreSQL then sees conflicts between turns that share nothing.
+type Ids {
+  Neighbours
+  Random
+}
+
+fn flood(
+  pool: process.Name(pog.Message),
+  name: String,
+  distinct: Bool,
+  ids: Ids,
+) -> Nil {
   installed.emptied(pool, "bank")
+  case distinct {
+    // A journal of one page, or accounts that are new, would add conflicts of
+    // their own, and hide what random IDs change.
+    True -> {
+      run(
+        pool,
+        "INSERT INTO bank.folio_journal
+          (id, owner, machine, command, moment, result, detail, trace)
+        SELECT 'input:' || md5(n::text), '', '', '', 0, 'ok', '', 'null'
+        FROM generate_series(1, 100000) AS n",
+      )
+      run(
+        pool,
+        "INSERT INTO bank.accounts (id, balance)
+        SELECT n::text, 0 FROM generate_series(0, 63) AS n
+        UNION ALL SELECT 'control', 0",
+      )
+    }
+    False -> Nil
+  }
   let assert Ok(app) = bank.new(bank.postgres())
   let s = installed.open(app.program, pool)
   let before = micros()
@@ -100,6 +136,10 @@ fn flood(pool: process.Name(pog.Message), name: String, distinct: Bool) -> Nil {
       }
       repeat(n, fn(i) {
         let id = int.to_string(worker) <> "-" <> int.to_string(i)
+        let id = case ids {
+          Neighbours -> "order-" <> id
+          Random -> md5(id)
+        }
         timed(fn() { runtime.submit(s, id, app.credit, #(key, 1)) })
       })
     })
@@ -153,6 +193,14 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
   Nil
 }
 
+fn run(pool: process.Name(pog.Message), statement: String) -> Nil {
+  let assert Ok(_) =
+    pog.query(statement)
+    |> pog.timeout(60_000)
+    |> pog.execute(pog.named_connection(pool))
+  Nil
+}
+
 fn scalar(pool: process.Name(pog.Message), statement: String) -> Int {
   let assert Ok(pog.Returned(rows: [n], ..)) =
     pog.query(statement)
@@ -163,8 +211,9 @@ fn scalar(pool: process.Name(pog.Message), statement: String) -> Int {
 
 pub fn main() -> Nil {
   let pool = check.connect()
-  flood(pool, "hot", False)
-  flood(pool, "spread", True)
+  flood(pool, "hot", False, Neighbours)
+  flood(pool, "spread", True, Neighbours)
+  flood(pool, "spread, random IDs", True, Random)
   transfers(pool)
 }
 
