@@ -25,15 +25,14 @@ fn role() -> String
 fn changes(key: fn(c) -> String) -> Port(Postgres, c, Int, Nil, Int) {
   port.postgres(
     load: fn(db, c) {
-      use row <- result.map(port.optional(sql.changes(db, key(c))))
+      use row <- result.map(port.optional(db, sql.changes(_, key(c))))
       case row {
         option.Some(row) -> #(row.changes, Nil)
         option.None -> #(0, Nil)
       }
     },
     save: fn(db, s) {
-      use changes <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_changes(db, key(s.command), changes), rows: 1)
+      port.wrote(db, sql.put_changes(_, key(s.command), s.after), rows: 1)
     },
   )
   |> port.recorded(state: codec.integer, facts: codec.unit)

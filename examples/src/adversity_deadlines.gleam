@@ -106,14 +106,13 @@ fn describe(versions: List(Int)) -> String {
 fn history() -> Port(port.Postgres, Change, List(Int), Nil, Int) {
   port.postgres(
     load: fn(db, c: Change) {
-      use rows <- result.map(port.rows(sql.changes(db, c.0)))
+      use rows <- result.map(port.rows(db, sql.changes(_, c.0)))
       #(list.map(rows, fn(row) { row.version }), Nil)
     },
     save: fn(db, s) {
       let #(lease, version) = s.command
-      use version <- result.try(port.bigint(version))
       let position = list.length(s.after)
-      port.wrote(sql.add_change(db, lease, position, version), rows: 1)
+      port.wrote(db, sql.add_change(_, lease, position, version), rows: 1)
     },
   )
 }
@@ -122,15 +121,12 @@ fn history() -> Port(port.Postgres, Change, List(Int), Nil, Int) {
 fn times() -> Port(port.Postgres, Change, Int, Nil, Int) {
   port.postgres(
     load: fn(db, c: Change) {
-      use version <- result.try(port.bigint(c.1))
-      use row <- result.map(port.optional(sql.times(db, c.0, version)))
+      use row <- result.map(port.optional(db, sql.times(_, c.0, c.1)))
       #(option.map(row, fn(row) { row.times }) |> option.unwrap(0), Nil)
     },
     save: fn(db, s) {
       let #(lease, version) = s.command
-      use version <- result.try(port.bigint(version))
-      use times <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_times(db, lease, version, times), rows: 1)
+      port.wrote(db, sql.put_times(_, lease, version, s.after), rows: 1)
     },
   )
 }

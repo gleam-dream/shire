@@ -22,7 +22,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Failure, type Port, type Postgres}
+import folio/port.{type Db, type Failure, type Port, type Postgres, type Reading}
 import folio/runtime
 import folio/workflow
 import gleam/dict
@@ -94,8 +94,8 @@ pub fn postgres() -> Port(Postgres, #(String, String), Option(Int), Int, Int) {
 }
 
 /// How many places of an event are taken.
-fn taken(db: pog.Connection, event: String) -> Result(Int, Failure) {
-  use all <- result.map(port.one(sql.count_taken(db, event)))
+fn taken(db: Db(access), event: String) -> Result(Int, Failure) {
+  use all <- result.map(port.one(db, sql.count_taken(_, event)))
   all.taken
 }
 
@@ -105,17 +105,16 @@ fn taken(db: pog.Connection, event: String) -> Result(Int, Failure) {
 /// lock the index page that the rival's row goes to, and PostgreSQL would
 /// refuse the claim whatever it counted.
 fn counting(
-  taken: fn(pog.Connection, String) -> Result(Int, Failure),
+  taken: fn(Db(Reading), String) -> Result(Int, Failure),
 ) -> Port(Postgres, #(String, String), Option(Int), Int, Int) {
   port.postgres(
     load: fn(db, c: Claim) {
       use taken <- result.try(taken(db, c.0))
-      use mine <- result.map(port.optional(sql.place(db, c.0, c.1)))
+      use mine <- result.map(port.optional(db, sql.place(_, c.0, c.1)))
       #(option.map(mine, fn(row) { row.place }), taken)
     },
     save: fn(db, s) {
-      use place <- result.try(port.integer(s.change))
-      port.wrote(sql.take(db, s.command.0, s.command.1, place), rows: 1)
+      port.wrote(db, sql.take(_, s.command.0, s.command.1, s.change), rows: 1)
     },
   )
 }
@@ -211,7 +210,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
 /// because a check loads again.
 fn overtaken(
   pool: process.Name(pog.Message),
-  taken: fn(pog.Connection, String) -> Result(Int, Failure),
+  taken: fn(Db(Reading), String) -> Result(Int, Failure),
 ) -> #(List(Int), runtime.Outcome(Int, String), Int) {
   installed.emptied(pool, "seats")
   installed.spread(pool, "seats")
@@ -247,8 +246,9 @@ fn overtaken(
       40,
       s.Contention,
     )
-  let assert Ok(taken) = taken(pog.named_connection(pool), "e")
-  #(drain(seen), outcome, taken)
+  let assert Ok(pog.Returned(_, [all])) =
+    sql.count_taken(pog.named_connection(pool), "e")
+  #(drain(seen), outcome, all.taken)
 }
 
 fn drain(seen: process.Subject(a)) -> List(a) {
@@ -267,7 +267,10 @@ fn race(pool: process.Name(pog.Message), admin: pog.Connection) -> Nil {
   // The claim counted one free place, was not committed, and counted again.
   let assert #([6, 7, ..], runtime.Refused("full"), 7) = overtaken(pool, taken)
   // Control: counted on another connection, the same claim commits.
-  let outside = fn(_, event) { taken(admin, event) }
+  let outside = fn(db, event) {
+    use all <- result.map(port.one(db, fn(_) { sql.count_taken(admin, event) }))
+    all.taken
+  }
   let assert #([6], runtime.Accepted(7), 8) = overtaken(pool, outside)
   io.println(
     "A claim overtaken after its count ran again and was refused; counted outside its turn, it let an eighth guest in",

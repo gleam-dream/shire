@@ -8,7 +8,9 @@ import adversity_support as support
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
 import folio/runtime
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
@@ -206,19 +208,19 @@ fn memory() -> Ports(Memory(Names)) {
 /// How the two rules over other names' rows are read.
 type Facts {
   Facts(
-    user_exists: fn(pog.Connection, String) -> Result(Bool, Failure),
-    owns_others: fn(pog.Connection, String) -> Result(Bool, Failure),
+    user_exists: fn(Db(Reading), String) -> Result(Bool, Failure),
+    owns_others: fn(Db(Reading), String) -> Result(Bool, Failure),
   )
 }
 
 fn facts() -> Facts {
   Facts(
     user_exists: fn(db, user) {
-      port.one(sql.user_exists(db, user))
+      port.one(db, sql.user_exists(_, user))
       |> result.map(fn(row) { row.found })
     },
     owns_others: fn(db, user) {
-      port.one(sql.owns_others(db, user))
+      port.one(db, sql.owns_others(_, user))
       |> result.map(fn(row) { row.found })
     },
   )
@@ -226,7 +228,7 @@ fn facts() -> Facts {
 
 fn postgres(facts: Facts) -> Ports(Postgres) {
   let held = fn(db, name) {
-    use row <- result.map(port.one(sql.held(db, name)))
+    use row <- result.map(port.one(db, sql.held(_, name)))
     Held(row.user, row.tag, row.handle)
   }
   Ports(
@@ -240,9 +242,13 @@ fn postgres(facts: Facts) -> Ports(Postgres) {
       // checked at commit.
       save: fn(db, s) {
         let #(name, owner) = s.change
-        use _ <- result.try(port.wrote(sql.put_tag(db, name, owner), rows: 1))
-        use _ <- result.try(port.wrote(sql.put_handle(db, name, owner), rows: 1))
-        port.wrote(sql.put_user(db, name), rows: 1)
+        use _ <- result.try(port.wrote(db, sql.put_tag(_, name, owner), rows: 1))
+        use _ <- result.try(port.wrote(
+          db,
+          sql.put_handle(_, name, owner),
+          rows: 1,
+        ))
+        port.wrote(db, sql.put_user(_, name), rows: 1)
       },
     ),
     remove: port.postgres(
@@ -252,12 +258,17 @@ fn postgres(facts: Facts) -> Ports(Postgres) {
         #(held, owns)
       },
       save: fn(db, s) {
-        use _ <- result.try(port.wrote(sql.remove_tag(db, s.command), rows: 1))
         use _ <- result.try(port.wrote(
-          sql.remove_handle(db, s.command),
+          db,
+          sql.remove_tag(_, s.command),
           rows: 1,
         ))
-        port.wrote(sql.remove_user(db, s.command), rows: 1)
+        use _ <- result.try(port.wrote(
+          db,
+          sql.remove_handle(_, s.command),
+          rows: 1,
+        ))
+        port.wrote(db, sql.remove_user(_, s.command), rows: 1)
       },
     ),
   )
@@ -409,14 +420,19 @@ fn raced(pool: process.Name(pog.Message)) -> Nil {
   let db = pog.named_connection(pool)
   support.sql(db, "ALTER TABLE links.tags DROP CONSTRAINT tags_owner")
   support.sql(db, "ALTER TABLE links.handles DROP CONSTRAINT handles_owner")
-  let Facts(user_exists:, owns_others:) = facts()
   list.each(support.range(1, 5), fn(_) {
     let assert #([_], []) = race(pool, facts())
   })
   let outside =
     Facts(
-      user_exists: fn(_, user) { user_exists(db, user) },
-      owns_others: fn(_, user) { owns_others(db, user) },
+      user_exists: fn(turn, user) {
+        port.one(turn, fn(_) { sql.user_exists(db, user) })
+        |> result.map(fn(row) { row.found })
+      },
+      owns_others: fn(turn, user) {
+        port.one(turn, fn(_) { sql.owns_others(db, user) })
+        |> result.map(fn(row) { row.found })
+      },
     )
   let assert #([], ["shop"]) = race(pool, outside)
   installed.emptied(pool, "links")

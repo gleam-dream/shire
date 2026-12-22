@@ -4,7 +4,8 @@
 import folio/codec
 import folio/context
 import folio/port.{
-  type Failure, type Memory, type Port, type Postgres, type Step,
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Step, type Writing,
 }
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
@@ -12,7 +13,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
 import loans/sql
-import pog
 
 pub type Command {
   Lend(book: String, member: String, due: Int)
@@ -114,14 +114,14 @@ pub fn postgres() -> LoanPort(Postgres) {
 }
 
 fn load(
-  db: pog.Connection,
+  db: Db(Reading),
   c: Command,
 ) -> Result(#(Option(Loan), Member), Failure) {
-  use row <- result.try(port.optional(sql.loan(db, c.book)))
+  use row <- result.try(port.optional(db, sql.loan(_, c.book)))
   let loan = option.map(row, fn(r) { Loan(r.member, r.due, r.late) })
   case c {
     Lend(member:, ..) -> {
-      use member <- result.map(port.one(sql.member_exists(db, member)))
+      use member <- result.map(port.one(db, sql.member_exists(_, member)))
       case member.found {
         True -> #(loan, Known)
         False -> #(loan, Unknown)
@@ -132,15 +132,17 @@ fn load(
 }
 
 fn save(
-  db: pog.Connection,
+  db: Db(Writing),
   s: Step(Command, Option(Loan), Option(Loan)),
 ) -> Result(Nil, Failure) {
   case s.after {
-    Some(Loan(member, due, late)) -> {
-      use due <- result.try(port.bigint(due))
-      port.wrote(sql.put_loan(db, s.command.book, member, due, late), rows: 1)
-    }
-    None -> port.wrote(sql.remove_loan(db, s.command.book), rows: 1)
+    Some(Loan(member, due, late)) ->
+      port.wrote(
+        db,
+        sql.put_loan(_, s.command.book, member, due, late),
+        rows: 1,
+      )
+    None -> port.wrote(db, sql.remove_loan(_, s.command.book), rows: 1)
   }
 }
 

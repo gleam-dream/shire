@@ -120,22 +120,21 @@ pub fn postgres() -> Ports(Postgres) {
   Ports(
     start: port.postgres(
       load: fn(db, id) {
-        use review <- result.map(port.one(sql.scheduled(db, id)))
+        use review <- result.map(port.one(db, sql.scheduled(_, id)))
         #(review.found, Nil)
       },
-      save: fn(db, s) { port.wrote(sql.schedule(db, s.command), rows: 1) },
+      save: fn(db, s) { port.wrote(db, sql.schedule(_, s.command), rows: 1) },
     ),
     remind: port.postgres(
       load: fn(db, id) {
-        use row <- result.map(port.optional(sql.count(db, id)))
+        use row <- result.map(port.optional(db, sql.count(_, id)))
         case row {
           Some(row) -> #(row.count, Nil)
           None -> #(0, Nil)
         }
       },
       save: fn(db, s) {
-        use count <- result.try(port.bigint(s.after))
-        port.wrote(sql.put_count(db, s.command, count), rows: 1)
+        port.wrote(db, sql.put_count(_, s.command, s.after), rows: 1)
       },
     ),
   )

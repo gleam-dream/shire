@@ -11,7 +11,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Port, type Postgres}
+import folio/port.{type Db, type Port, type Postgres, type Writing}
 import folio/runtime
 import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
@@ -51,13 +51,13 @@ fn text_query(db: pog.Connection, query: String, id: String) {
 }
 
 fn write(
-  db: pog.Connection,
+  db: Db(Writing),
   query: String,
   values: List(pog.Value),
 ) -> Result(Nil, port.Failure) {
+  use db <- port.wrote(db, rows: 1)
   list.fold(values, pog.query(query), pog.parameter)
   |> pog.execute(db)
-  |> port.wrote(rows: 1)
 }
 
 /// Every operation of a store is refused, and it cannot open again.
@@ -99,13 +99,13 @@ type Items {
 fn present(
   table: String,
   key: fn(c) -> String,
-  insert: fn(pog.Connection, c) -> Result(Nil, port.Failure),
+  insert: fn(Db(Writing), c) -> Result(Nil, port.Failure),
 ) -> Port(Postgres, c, Bool, Nil, Bool) {
   port.postgres(
     load: fn(db, c) {
       use found <- result.map(
-        port.optional(text_query(
-          db,
+        port.optional(db, text_query(
+          _,
           "SELECT id FROM " <> table <> " WHERE id=$1",
           key(c),
         )),
@@ -195,7 +195,7 @@ fn items(second: Bool) -> Items {
       drop,
       port.postgres(
         load: fn(db, id) {
-          port.rows(text_query(db, claimed, id))
+          port.rows(db, text_query(_, claimed, id))
           |> result.map(fn(found) { #(Nil, found != []) })
         },
         save: fn(db, s) {
@@ -373,23 +373,24 @@ fn totals(
   let rows =
     port.postgres(
       load: fn(db, c: #(String, Int)) {
-        use found <- result.map(port.optional(
-          pog.query("SELECT n FROM " <> schema <> ".totals WHERE id=$1")
-          |> pog.parameter(pog.text(c.0))
-          |> pog.returning(d.at([0], d.int))
-          |> pog.execute(db),
-        ))
+        use found <- result.map(
+          port.optional(db, fn(db) {
+            pog.query("SELECT n FROM " <> schema <> ".totals WHERE id=$1")
+            |> pog.parameter(pog.text(c.0))
+            |> pog.returning(d.at([0], d.int))
+            |> pog.execute(db)
+          }),
+        )
         loaded()
         #(found, Nil)
       },
       save: fn(db, s) {
-        use n <- result.try(port.bigint(option.unwrap(s.after, 0)))
         write(
           db,
           "INSERT INTO "
             <> schema
             <> ".totals (id,n) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET n=excluded.n",
-          [pog.text(s.command.0), pog.int(n)],
+          [pog.text(s.command.0), pog.int(option.unwrap(s.after, 0))],
         )
       },
     )
@@ -502,8 +503,8 @@ fn painted(revision: Int, tag: String) -> Painted {
     port.postgres(
       load: fn(db, id) {
         use found <- result.try(
-          port.optional(text_query(
-            db,
+          port.optional(db, text_query(
+            _,
             "SELECT tone FROM safety_tones.notes WHERE id=$1",
             id,
           )),

@@ -185,11 +185,11 @@ fn statements() -> Statements {
       refusal: codec.unit,
     )
   let number = fn(db, query, id) {
+    use db <- port.optional(db)
     pog.query(query)
     |> pog.parameter(pog.text(id))
     |> pog.returning(decode.at([0], decode.int))
     |> pog.execute(db)
-    |> port.optional
   }
   let closing =
     workflow.define(
@@ -228,7 +228,7 @@ fn statements() -> Statements {
         },
         save: fn(db, s) {
           let #(id, balance) = s.command
-          use balance <- result.try(port.bigint(balance))
+          use db <- port.wrote(db, rows: 1)
           pog.query(
             "INSERT INTO bank.statements (account, balance) VALUES ($1, $2)
              ON CONFLICT (account) DO UPDATE SET balance = excluded.balance",
@@ -236,7 +236,6 @@ fn statements() -> Statements {
           |> pog.parameter(pog.text(id))
           |> pog.parameter(pog.int(balance))
           |> pog.execute(db)
-          |> port.wrote(rows: 1)
         },
       ),
       decide: fn(_, _, c: #(String, Int), _) { workflow.Accept(Nil, c.1) },

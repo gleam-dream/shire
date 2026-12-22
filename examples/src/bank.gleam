@@ -8,7 +8,9 @@
 import bank/sql
 import folio/codec
 import folio/context
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
+}
 import folio/runtime
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
@@ -200,17 +202,16 @@ pub fn memory() -> Ports(Memory(Books)) {
 
 // --- PostgreSQL ------------------------------------------------------------
 
-fn read(db: pog.Connection, id: String) -> Result(Int, Failure) {
-  use row <- result.map(port.optional(sql.balance(db, id)))
+fn read(db: Db(access), id: String) -> Result(Int, Failure) {
+  use row <- result.map(port.optional(db, sql.balance(_, id)))
   case row {
     Some(row) -> row.balance
     None -> 0
   }
 }
 
-fn write(db: pog.Connection, id: String, balance: Int) -> Result(Nil, Failure) {
-  use balance <- result.try(port.bigint(balance))
-  port.wrote(sql.put_balance(db, id, balance), rows: 1)
+fn write(db: Db(Writing), id: String, balance: Int) -> Result(Nil, Failure) {
+  port.wrote(db, sql.put_balance(_, id, balance), rows: 1)
 }
 
 pub fn postgres() -> Ports(Postgres) {
@@ -243,12 +244,12 @@ pub fn postgres() -> Ports(Postgres) {
     ),
     assign: port.postgres(
       load: fn(db, c: Assign) {
-        use owner <- result.try(port.optional(sql.alias(db, c.0)))
-        use account <- result.map(port.one(sql.account_exists(db, c.1)))
+        use owner <- result.try(port.optional(db, sql.alias(_, c.0)))
+        use account <- result.map(port.one(db, sql.account_exists(_, c.1)))
         #(option.map(owner, fn(row) { row.account }), account.found)
       },
       save: fn(db, s) {
-        port.wrote(sql.put_alias(db, s.command.0, s.change), rows: 1)
+        port.wrote(db, sql.put_alias(_, s.command.0, s.change), rows: 1)
       },
     ),
   )

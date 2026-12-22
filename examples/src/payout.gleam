@@ -123,24 +123,27 @@ fn on_postgres() -> Ports(Postgres) {
   Ports(
     grant: port.postgres(
       load: fn(db, c: #(String, Award)) {
-        use row <- result.map(port.optional(sql.award(db, c.0)))
+        use row <- result.map(port.optional(db, sql.award(_, c.0)))
         #(option.map(row, instruction), Nil)
       },
       save: fn(db, s) {
         let #(account, amount) = s.change
-        use amount <- result.try(port.bigint(amount))
-        port.wrote(sql.grant_award(db, s.command.0, account, amount), rows: 1)
+        port.wrote(
+          db,
+          sql.grant_award(_, s.command.0, account, amount),
+          rows: 1,
+        )
       },
     ),
     acknowledge: port.postgres(
       load: fn(db, id) {
-        use row <- result.map(port.one(sql.settlement(db, id)))
+        use row <- result.map(port.one(db, sql.settlement(_, id)))
         #(row.settled, row.awarded)
       },
       save: fn(db, s) {
         case s.before {
           True -> Ok(Nil)
-          False -> port.wrote(sql.settle(db, s.command), rows: 1)
+          False -> port.wrote(db, sql.settle(_, s.command), rows: 1)
         }
       },
     ),

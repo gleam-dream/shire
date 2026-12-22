@@ -46,10 +46,10 @@ pub fn main() {
       grant,
       port.postgres(
         load: fn(db, recipient) {
-          use row <- result.map(port.one(sql.given(db, recipient)))
+          use row <- result.map(port.one(db, sql.given(_, recipient)))
           #(row.given, Nil)
         },
-        save: fn(db, s) { port.wrote(sql.give(db, s.command), rows: 1) },
+        save: fn(db, s) { port.wrote(db, sql.give(_, s.command), rows: 1) },
       ),
       decide: fn(given, _, _, _) {
         case given {

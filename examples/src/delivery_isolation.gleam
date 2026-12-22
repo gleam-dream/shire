@@ -46,15 +46,14 @@ fn string_pad(i: Int) -> String {
 fn counter() -> Port(Postgres, String, Int, Nil, Int) {
   port.postgres(
     load: fn(db, key) {
-      use row <- result.map(port.optional(sql.bumps(db, key)))
+      use row <- result.map(port.optional(db, sql.bumps(_, key)))
       case row {
         Some(row) -> #(row.bumps, Nil)
         None -> #(0, Nil)
       }
     },
     save: fn(db, s) {
-      use bumps <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_bumps(db, s.command, bumps), rows: 1)
+      port.wrote(db, sql.put_bumps(_, s.command, s.after), rows: 1)
     },
   )
 }

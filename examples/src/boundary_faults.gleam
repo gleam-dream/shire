@@ -87,15 +87,14 @@ type App {
 fn progress() -> Port(Postgres, String, Int, Nil, Nil) {
   port.postgres(
     load: fn(db, key) {
-      use row <- result.map(port.optional(sql.steps(db, key)))
+      use row <- result.map(port.optional(db, sql.steps(_, key)))
       case row {
         Some(row) -> #(row.steps, Nil)
         None -> #(0, Nil)
       }
     },
     save: fn(db, s) {
-      use steps <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_steps(db, s.command, steps), rows: 1)
+      port.wrote(db, sql.put_steps(_, s.command, s.after), rows: 1)
     },
   )
 }
@@ -375,7 +374,7 @@ fn reads(pool, _admin: pog.Connection) -> Nil {
         outcome(fn() {
           use db <- runtime.read(app.db)
           once(label, arm)
-          use row <- result.map(port.optional(sql.steps(db, "x")))
+          use row <- result.map(port.optional(db, sql.steps(_, "x")))
           option.map(row, fn(row) { row.steps })
         })
       s.check(

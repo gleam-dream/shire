@@ -59,16 +59,16 @@ type Account {
 fn account() -> Port(Postgres, #(String, Int), Account, Nil, Int) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
-      use row <- result.map(port.optional(sql.account(db, c.0)))
+      use row <- result.map(port.optional(db, sql.account(_, c.0)))
       case row {
         Some(row) -> #(Account(row.status, row.total), Nil)
         None -> #(Account(sql.Open, 0), Nil)
       }
     },
     save: fn(db, s) {
-      use total <- result.try(port.bigint(s.after.total))
       port.wrote(
-        sql.put_account(db, s.command.0, s.after.status, total),
+        db,
+        sql.put_account(_, s.command.0, s.after.status, s.after.total),
         rows: 1,
       )
     },

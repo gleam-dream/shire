@@ -15,9 +15,11 @@ import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/option.{None}
+import gleam/result
 import installed
 import pog
 import roster
+import roster/sql as roster_sql
 import timing
 
 fn sql(pool: pog.Connection, statement: String) -> Nil {
@@ -253,7 +255,10 @@ pub fn main() -> Nil {
 fn write_skew(name: process.Name(pog.Message)) -> Nil {
   let assert [_] = both_leave(name, roster.postgres())
   // Control: counted on another connection, outside the turn, both leave.
-  let outside = fn(_) { roster.people(pog.named_connection(name)) }
+  let outside = fn(db) {
+    port.one(db, fn(_) { roster_sql.on_duty(pog.named_connection(name)) })
+    |> result.map(fn(row) { row.people })
+  }
   let assert [] = both_leave(name, roster.counting(outside))
   io.println("Write skew across independent rows kept the last person on duty")
 }
@@ -290,7 +295,7 @@ fn both_leave(
         }
       }
     })
-  let assert True = roster.people(pool) == Ok(list.length(refused))
+  let assert True = runtime.read(s, roster.people) == Ok(list.length(refused))
   refused
 }
 
@@ -396,7 +401,7 @@ fn balances(
   store: runtime.Store(Postgres),
 ) -> Result(List(bank_sql.AccountsRow), error.Fault) {
   use db <- runtime.read(store)
-  port.rows(bank_sql.accounts(db))
+  port.rows(db, bank_sql.accounts)
 }
 
 fn committing(pool: pog.Connection, left: Int) -> Nil {

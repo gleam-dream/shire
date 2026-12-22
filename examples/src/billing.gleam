@@ -9,7 +9,9 @@ import billing/sql
 import folio/codec.{type Codec}
 import folio/context
 import folio/error
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
+}
 import folio/runtime
 import folio/simulation
 import folio/workflow.{type Address, Accept, Refuse}
@@ -256,21 +258,21 @@ fn to_line(title: String, cents: Int, paid: Bool) -> Line {
 }
 
 fn invoice(
-  db: pog.Connection,
+  db: Db(access),
   customer: String,
   id: String,
 ) -> Result(Option(Line), Failure) {
-  use row <- result.map(port.optional(sql.invoice(db, customer, id)))
+  use row <- result.map(port.optional(db, sql.invoice(_, customer, id)))
   use row <- option.map(row)
   to_line(row.title, row.cents, row.paid)
 }
 
 fn read(
-  db: pog.Connection,
+  db: Db(access),
   customer: String,
   id: String,
 ) -> Result(#(Account, Nil), Failure) {
-  use balance <- result.try(port.optional(sql.balance(db, customer)))
+  use balance <- result.try(port.optional(db, sql.balance(_, customer)))
   use invoice <- result.map(invoice(db, customer, id))
   let balance = case balance {
     Some(row) -> row.balance_cents
@@ -280,12 +282,11 @@ fn read(
 }
 
 fn put_balance(
-  db: pog.Connection,
+  db: Db(Writing),
   customer: String,
   balance: Int,
 ) -> Result(Nil, Failure) {
-  use balance <- result.try(port.bigint(balance))
-  port.wrote(sql.put_balance(db, customer, balance), rows: 1)
+  port.wrote(db, sql.put_balance(_, customer, balance), rows: 1)
 }
 
 /// Every save writes the customer before the invoice, and only the columns
@@ -298,15 +299,14 @@ pub fn postgres() -> Ports(Postgres) {
         let #(customer, #(id, _)) = s.command
         let Line(title:, cents:, ..) = s.change
         use _ <- result.try(put_balance(db, customer, s.after.balance))
-        use cents <- result.try(port.bigint(cents))
-        port.wrote(sql.add_invoice(db, customer, id, title, cents), rows: 1)
+        port.wrote(db, sql.add_invoice(_, customer, id, title, cents), rows: 1)
       },
     ),
     pay: port.postgres(
       load: fn(db, c: Payment) { read(db, c.0, c.1) },
       save: fn(db, s) {
         use _ <- result.try(put_balance(db, s.command.0, s.after.balance))
-        port.wrote(sql.settle_invoice(db, s.command.0, s.command.1), rows: 1)
+        port.wrote(db, sql.settle_invoice(_, s.command.0, s.command.1), rows: 1)
       },
     ),
     rename: port.postgres(
@@ -316,7 +316,7 @@ pub fn postgres() -> Ports(Postgres) {
       },
       save: fn(db, s) {
         let #(customer, #(id, _)) = s.command
-        port.wrote(sql.retitle_invoice(db, customer, id, s.change), rows: 1)
+        port.wrote(db, sql.retitle_invoice(_, customer, id, s.change), rows: 1)
       },
     ),
   )
@@ -508,7 +508,11 @@ pub fn totals(pool: process.Name(pog.Message)) -> Nil {
       pay: port.postgres(
         load: fn(db, c: Payment) { read(db, c.0, c.1) },
         save: fn(db, s) {
-          port.wrote(sql.settle_invoice(db, s.command.0, s.command.1), rows: 1)
+          port.wrote(
+            db,
+            sql.settle_invoice(_, s.command.0, s.command.1),
+            rows: 1,
+          )
         },
       ),
     )

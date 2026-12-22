@@ -62,15 +62,14 @@ fn all_due(store: runtime.Store(port.Postgres), count: Int, attempts: Int) {
 fn logged() -> port.Port(port.Postgres, #(String, Int), Int, Nil, Int) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
-      use row <- result.map(port.optional(sql.last(db, c.0)))
+      use row <- result.map(port.optional(db, sql.last(_, c.0)))
       case row {
         Some(row) -> #(row.last, Nil)
         None -> #(0, Nil)
       }
     },
     save: fn(db, s) {
-      use last <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_last(db, s.command.0, last), rows: 1)
+      port.wrote(db, sql.put_last(_, s.command.0, s.after), rows: 1)
     },
   )
 }

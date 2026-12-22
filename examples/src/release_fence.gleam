@@ -67,7 +67,8 @@ fn ticks(schema: String, revision: Int, wrong: process.Subject(Int)) -> Tick {
       load: fn(db, id) {
         use at <- result.try(
           port.one(
-            int_query(db, "SELECT revision FROM " <> schema <> ".at", []),
+            db,
+            int_query(_, "SELECT revision FROM " <> schema <> ".at", []),
           ),
         )
         case at == revision {
@@ -76,7 +77,8 @@ fn ticks(schema: String, revision: Int, wrong: process.Subject(Int)) -> Tick {
         }
         use n <- result.map(
           port.optional(
-            int_query(db, "SELECT n FROM " <> schema <> ".ticks WHERE id=$1", [
+            db,
+            int_query(_, "SELECT n FROM " <> schema <> ".ticks WHERE id=$1", [
               pog.text(id),
             ]),
           ),
@@ -84,14 +86,14 @@ fn ticks(schema: String, revision: Int, wrong: process.Subject(Int)) -> Tick {
         #(option.unwrap(n, 0), Nil)
       },
       save: fn(db, s) {
-        use n <- result.try(port.bigint(s.after))
         port.wrote(
+          db,
           int_query(
-            db,
+            _,
             "INSERT INTO "
               <> schema
               <> ".ticks (id,n) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET n=excluded.n RETURNING n",
-            [pog.text(s.command), pog.int(n)],
+            [pog.text(s.command), pog.int(s.after)],
           ),
           rows: 1,
         )

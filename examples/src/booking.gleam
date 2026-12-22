@@ -4,7 +4,7 @@
 import booking/sql
 import folio/codec
 import folio/context
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{type Db, type Failure, type Memory, type Port, type Postgres}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
@@ -293,16 +293,16 @@ pub fn postgres() -> Ports(Postgres) {
   Ports(
     room: port.postgres(
       load: fn(db, c: #(String, Bool)) {
-        use row <- result.map(port.optional(sql.room(db, c.0)))
+        use row <- result.map(port.optional(db, sql.room(_, c.0)))
         #(row == Some(sql.RoomRow(open: True)), Nil)
       },
       save: fn(db, s) {
-        port.wrote(sql.put_room(db, s.command.0, s.after), rows: 1)
+        port.wrote(db, sql.put_room(_, s.command.0, s.after), rows: 1)
       },
     ),
     booking: port.postgres(
       load: fn(db, c: Request) {
-        use holder <- result.try(port.optional(sql.holder(db, c.room)))
+        use holder <- result.try(port.optional(db, sql.holder(_, c.room)))
         use room <- result.map(case c {
           Release(..) -> Ok(Unread)
           Hold(..) -> vacancy(db, c.room, holder != None)
@@ -312,32 +312,27 @@ pub fn postgres() -> Ports(Postgres) {
       save: fn(db, s) {
         let #(room, guest) = #(s.command.room, s.command.guest)
         case s.before, s.after {
-          False, True -> port.wrote(sql.hold(db, room, guest), rows: 1)
-          True, False -> port.wrote(sql.release(db, room, guest), rows: 1)
+          False, True -> port.wrote(db, sql.hold(_, room, guest), rows: 1)
+          True, False -> port.wrote(db, sql.release(_, room, guest), rows: 1)
           True, True | False, False -> Ok(Nil)
         }
       },
     ),
     notice: port.postgres(
       load: fn(db, guest) {
-        use row <- result.map(port.optional(sql.sent(db, guest)))
+        use row <- result.map(port.optional(db, sql.sent(_, guest)))
         #(option.map(row, fn(r) { r.sent }) |> option.unwrap(0), Nil)
       },
       save: fn(db, s) {
-        use sent <- result.try(port.bigint(s.after))
-        port.wrote(sql.put_sent(db, s.command, sent), rows: 1)
+        port.wrote(db, sql.put_sent(_, s.command, s.after), rows: 1)
       },
     ),
   )
 }
 
 /// The room, which stays as it was read until the turn commits.
-fn vacancy(
-  db: pog.Connection,
-  room: String,
-  held: Bool,
-) -> Result(Room, Failure) {
-  use row <- result.map(port.optional(sql.pinned_room(db, room)))
+fn vacancy(db: Db(access), room: String, held: Bool) -> Result(Room, Failure) {
+  use row <- result.map(port.optional(db, sql.pinned_room(_, room)))
   case row, held {
     None, _ -> Missing
     Some(sql.PinnedRoomRow(open: False)), _ -> Shut

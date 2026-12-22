@@ -15,7 +15,7 @@ import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Port, type Postgres}
+import folio/port.{type Db, type Port, type Postgres, type Reading}
 import folio/runtime
 import folio/workflow
 import gleam/erlang/process
@@ -56,15 +56,14 @@ type App {
 fn hopping() -> Port(Postgres, #(String, Int), Int, Nil, Nil) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
-      use row <- result.map(port.optional(sql.hops(db, c.0)))
+      use row <- result.map(port.optional(db, sql.hops(_, c.0)))
       case row {
         Some(row) -> #(row.hops, Nil)
         None -> #(0, Nil)
       }
     },
     save: fn(db, s) {
-      use hops <- result.try(port.bigint(s.after))
-      port.wrote(sql.put_hops(db, s.command.0, hops), rows: 1)
+      port.wrote(db, sql.put_hops(_, s.command.0, s.after), rows: 1)
     },
   )
 }
@@ -74,12 +73,12 @@ type Items =
 
 /// The facts are the batch's items, once `admit` lets the batch be read.
 fn batch(
-  admit: fn(pog.Connection, String) -> Result(Nil, port.Failure),
+  admit: fn(Db(Reading), String) -> Result(Nil, port.Failure),
 ) -> Port(Postgres, String, Nil, Items, Nil) {
   port.postgres(
     load: fn(db, id) {
       use _ <- result.try(admit(db, id))
-      use items <- result.map(port.rows(sql.items(db, id)))
+      use items <- result.map(port.rows(db, sql.items(_, id)))
       #(Nil, list.map(items, fn(row) { #(row.item, row.amount) }))
     },
     save: fn(_, _) { Ok(Nil) },
@@ -91,11 +90,11 @@ fn batch(
 }
 
 fn at_most(
-  db: pog.Connection,
+  db: Db(access),
   id: String,
   limit: Int,
 ) -> Result(Nil, port.Failure) {
-  use counted <- result.try(port.one(sql.counted(db, id, limit + 1)))
+  use counted <- result.try(port.one(db, sql.counted(_, id, limit + 1)))
   case counted.found <= limit {
     True -> Ok(Nil)
     False ->

@@ -66,10 +66,10 @@ fn grants() -> Grants {
       grant,
       port.postgres(
         load: fn(db, id) {
-          use grant <- result.map(port.one(sql.granted(db, id)))
+          use grant <- result.map(port.one(db, sql.granted(_, id)))
           #(grant.found, Nil)
         },
-        save: fn(db, s) { port.wrote(sql.grant(db, s.command), rows: 1) },
+        save: fn(db, s) { port.wrote(db, sql.grant(_, s.command), rows: 1) },
       ),
       decide: fn(granted, _, _, _) {
         case granted {

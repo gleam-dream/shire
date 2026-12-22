@@ -4,7 +4,9 @@
 
 import folio/codec
 import folio/context
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
 import folio/runtime
 import folio/simulation as sim
 import folio/workflow.{type Address, Accept, Refuse}
@@ -14,7 +16,6 @@ import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
-import pog
 import roster/sql
 
 /// A person, and whether they go on duty or off.
@@ -86,18 +87,18 @@ pub fn postgres() -> ChangePort(Postgres) {
 }
 
 /// How many are on duty.
-pub fn people(db: pog.Connection) -> Result(Int, Failure) {
-  use row <- result.map(port.one(sql.on_duty(db)))
+pub fn people(db: Db(access)) -> Result(Int, Failure) {
+  use row <- result.map(port.one(db, sql.on_duty))
   row.people
 }
 
 /// The port with another way to count who is on duty.
 pub fn counting(
-  people: fn(pog.Connection) -> Result(Int, Failure),
+  people: fn(Db(Reading)) -> Result(Int, Failure),
 ) -> ChangePort(Postgres) {
   port.postgres(
     load: fn(db, c: Change) {
-      use row <- result.try(port.optional(sql.member(db, c.0)))
+      use row <- result.try(port.optional(db, sql.member(_, c.0)))
       let on = case row {
         Some(row) -> row.on_duty
         None -> False
@@ -109,7 +110,7 @@ pub fn counting(
       #(on, people)
     },
     save: fn(db, s) {
-      port.wrote(sql.put_member(db, s.command.0, s.after), rows: 1)
+      port.wrote(db, sql.put_member(_, s.command.0, s.after), rows: 1)
     },
   )
 }
