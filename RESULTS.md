@@ -25,11 +25,11 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored schedules keep someone on duty and run again to the same trace. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
-| Releases and formats | `upgrade_safety`, `release_fence`, `formats` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
+| Releases and formats | `upgrade_safety`, `release_fence`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
 | Folio's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
 | Worker and supervision | `automatic`, `runtime_checks`, `supervision`, `lanes`, `delivery_*` in `examples/src/` | Quarantine, repair and resume; two workers on one schema; order within an instance; restarts. |
 | Outlets | `examples/src/handoff.gleam`, `payout.gleam` | A lost acknowledgement repeats the call, not the effect. |
-| Backup | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A restored schema delivers its old deadline with an upgraded command codec, replays, and still knows its old IDs after pruning. |
+| Backup | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A restored schema replays its old turn. After a release that upgrades the command's codec it delivers its old deadline, replays that turn, and still knows its old IDs after pruning. |
 | Races, crashes and damage | `faults`, `boundary_faults`, `network`, `adversity_*` in `examples/src/` | See [FAILURES.md](FAILURES.md). |
 | Load | `stress`, `worker`, one short window of `sustained` in `examples/src/` | Exact balances and receipts, no abandoned call, every deadline delivered once. |
 | Pilot | `pilot/` | The packaged program migrates as the owner and serves as the restricted role. A release refuses the older program and its rollback serves it again. SIGTERM stops it cleanly. |

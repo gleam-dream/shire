@@ -15,6 +15,7 @@ import gleam/string
 import installed
 import pog
 import recovery/sql
+import releases
 import timing
 
 @external(erlang, "check_ffi", "role")
@@ -38,8 +39,8 @@ fn changes(key: fn(c) -> String) -> Port(Postgres, c, Int, Nil, Int) {
   |> port.recorded(state: codec.integer, facts: codec.unit)
 }
 
-fn app(command: codec.Codec(c), key: fn(c) -> String) {
-  let ctx = context.rooted("recovery", codec.text) |> context.revision(1)
+fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
+  let ctx = context.rooted("recovery", codec.text) |> context.revision(revision)
   let #(ctx, record) =
     workflow.at(
       ctx,
@@ -82,9 +83,12 @@ fn app(command: codec.Codec(c), key: fn(c) -> String) {
   #(p, record, schedule)
 }
 
+fn first() {
+  app(1, codec.initial("booking", codec.text), fn(x) { x })
+}
+
 fn seed(pool: process.Name(pog.Message)) {
-  let #(p, record, schedule) =
-    app(codec.initial("booking", codec.text), fn(x) { x })
+  let #(p, record, schedule) = first()
   let db = runtime.checked(installed.open(p, pool))
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(db, "first", record, "x")
@@ -92,13 +96,17 @@ fn seed(pool: process.Name(pog.Message)) {
   io.println("Seeded a version-one receipt and undelivered deadline")
 }
 
-/// Only this newer code serves the copy, so it stays at the release it was
-/// dumped at. With old nodes beside it, the new command would need its own.
+/// The code that wrote the copy replays it. Then the next release changes the
+/// command's format, and the newer code serves what the copy holds.
 fn restore(pool: process.Name(pog.Message)) {
+  let #(p, _, _) = first()
+  let old = runtime.checked(installed.open(p, pool))
+  let assert Ok(runtime.Reproduced) = runtime.replay(old, "first")
+  releases.release(pog.named_connection(pool), "recovery", 1, 2, [])
   let version =
     codec.upgrade("booking", codec.text, codec.pair(codec.text, codec.integer))
   let #(p, record, _) =
-    app(version, fn(c) {
+    app(2, version, fn(c) {
       case c {
         codec.Previous(id) -> id
         codec.Current(pair) -> pair.0
@@ -119,7 +127,8 @@ fn restore(pool: process.Name(pog.Message)) {
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(db, "new", record, codec.Current(#("x", 2)))
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(db, w)
-  let assert Ok(runtime.Reproduced) = runtime.replay(db, "first")
+  // Evidence of another revision is not compared.
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "first")
   process.sleep(10)
   let assert Ok(1) = runtime.prune_traces(db, 1, 1)
   let assert Ok(3) = runtime.prune_traces(db, 1, 10)

@@ -246,15 +246,16 @@ pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
   )
 }
 
-/// Versioned commands retain their original wire revision. Resubmitting an
-/// old ID must preserve its variant, even after a deployment.
+/// A command, answer or refusal in the form it was written in. To send an old
+/// ID again, send its command as `Previous`, or the answer is `ReusedId`.
 pub type Revision(a, b) {
   Previous(a)
   Current(b)
 }
 
-/// Establish a stable family before writing the first version. Roll out
-/// upgrade readers to all nodes before enabling Current producers.
+/// The first form of a command, answer or refusal that may change later. Wrap
+/// its codec in the first release: `upgrade` reads what this wrote. The family
+/// and the codec stay as they are from then on.
 pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
   coding.compound(
     "revision." <> coding.pack(family, coding.format(old)),
@@ -268,8 +269,10 @@ pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
   )
 }
 
-/// Keep the old canonical bytes for queued commands and receipts. A new
-/// variant carries its codec format so a mismatched decoder fails closed.
+/// The next form beside the first. What `initial` wrote reads as `Previous`,
+/// and is written back byte for byte; the new form is `Current`. Older code
+/// does not read it, so this is another format and takes a new
+/// `context.revision`: under the old number `open` answers `SchemaChanged`.
 pub fn upgrade(
   family: String,
   old: Codec(a),
@@ -277,7 +280,7 @@ pub fn upgrade(
 ) -> Codec(Revision(a, b)) {
   let first = initial(family, old)
   coding.compound(
-    coding.format(first),
+    coding.pack(coding.format(first), coding.format(next)),
     fn(v) {
       case v {
         Previous(a) -> coding.encode(first, a)

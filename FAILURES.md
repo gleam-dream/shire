@@ -52,7 +52,7 @@ that case fail in a copy of the engine.
 | A release that commits between a turn's snapshot and its check | P1 | `release_fence`: held at exactly that point, the turn runs again on the release's data. 12 callers on two revisions, while the name changes for 3 s, are never served on the other's data. | the names; the snapshot check |
 | A name held for 7 s, with 2 pools, 64 callers and a worker | P3, P5 | `release_fence`: only `Busy`, no connection left behind, no failure counted, and the item is delivered afterwards. | the names; also with the names read before the lock limit is set |
 | Two releases to one number | P4 | `release_fence`: the second fails whole. | nothing: the rename itself fails |
-| A changed message format | P2, P5 | `formats`: see the table in [STORAGE.md](STORAGE.md#when-a-message-format-changes). | |
+| A changed message format | P2, P5 | `formats`, `replies`: see the table in [STORAGE.md](STORAGE.md#when-a-message-format-changes). | |
 
 Everything ran on one host.
 

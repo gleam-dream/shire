@@ -30,7 +30,7 @@ published 1.0.
 | `variants`, with `variant`, `constant`, `tag`, `case_of` and the types `Variant`, `Tagged`, `Case` | Variants with payloads |
 | `map` | A type written as another codec writes its base |
 | `custom` | An encoding that the others cannot express |
-| `initial`, `upgrade`, `Revision` (`Previous`, `Current`) | A command format that changes later |
+| `initial`, `upgrade`, `Revision` (`Previous`, `Current`) | A command, answer or refusal whose format changes later |
 | `format`, `encode`, `decode` | Use a codec directly, with the checks Folio makes |
 
 A value is written only if its text decodes to the same value and holds no NUL

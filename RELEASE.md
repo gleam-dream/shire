@@ -10,7 +10,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Migrations and releases | Yes, up and down, and from 0.1 | A release under real traffic. A release that raises the revision interrupts service. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Outlets in memory. |
 | Operations | Backlog, quarantine, resume, pruning, events | Telemetry integration, attempt counts, a `SchemaChanged` that says what differs, removing old receipts and instances, erasure |
-| Changed message formats | One step for a command | A third form of a codec. An upgrade of an answer or a refusal is not tested. |
+| Changed message formats | One step, always with a new revision | A third form of a codec |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
 | Public surface | Eight modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |

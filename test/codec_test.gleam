@@ -313,3 +313,17 @@ pub fn a_nul_is_refused_at_any_depth_test() -> Nil {
   // What an older release wrote is still read.
   assert codec.decode(codec.list(codec.text), "YQBi.") == Ok([nul])
 }
+
+/// `open` compares format names, so an upgraded codec has one of its own, and
+/// another next form is another format.
+pub fn upgraded_format_test() {
+  let first = codec.initial("f", codec.text)
+  let upgraded = codec.upgrade("f", codec.text, codec.integer)
+  assert codec.format(upgraded) != codec.format(first)
+  assert codec.format(upgraded)
+    != codec.format(codec.upgrade("f", codec.text, codec.unit))
+  // The text of the first form stays as it was.
+  let assert Ok(old) = codec.encode(first, "x")
+  assert codec.encode(upgraded, codec.Previous("x")) == Ok(old)
+  assert codec.decode(upgraded, old) == Ok(codec.Previous("x"))
+}

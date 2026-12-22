@@ -180,12 +180,13 @@ Add your changes under the marked lines, and undo them in the `down` part.
 ### When a message format changes
 
 Commands, answers and refusals are stored as text, and a new codec meets the
-old text. `examples/src/formats.gleam` changes each on its own:
+old text. `formats` and `replies` in `examples/src/` change each on its own:
 
 | Changed | An old ID, submitted again | Work already pending |
 | --- | --- | --- |
 | Command, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome | delivered |
 | Command, never wrapped | `ReusedId` | `Corrupt`, paused at the third failure |
+| Answer or refusal, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, as `Previous` | not affected |
 | Answer or refusal, and the old text does not read | `Corrupt` | not affected |
 | Answer or refusal, and **the old text reads as something else** | **a wrong answer, undetected** | not affected |
 | Key | `ReusedId` | delivered to a new instance; the old one's deadline is neither replaced nor cancelled |
@@ -209,12 +210,15 @@ So:
    out first.
 
 `codec.upgrade` expresses one step. There is no settled way to add a third
-form. `examples/src/recovery.gleam` upgrades a command; no test upgrades an
-answer or a refusal with it.
+form.
 
 `open` compares the formats with those recorded at the revision. Other formats
-at the same number are `SchemaChanged`: the new number was forgotten.
-`codec.upgrade` keeps the format's name, so `open` cannot see that change.
+at the same number are `SchemaChanged`: the new number was forgotten. An
+upgraded codec is another format. Only a `codec.custom` or `codec.map` that
+writes other text under its old `format` stays unseen.
+
+After a down, the old code reads its own receipts, but an ID that the newer
+code answered in the new form is `Corrupt`.
 
 `runtime.unreadable(definition, pool)` lists the pending work that a
 definition cannot read back. It works at any revision and without an open

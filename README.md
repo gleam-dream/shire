@@ -359,7 +359,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
 | `handoff`, `payout` | An outlet to another context, and a lost acknowledgement |
 | `automatic` | The worker, quarantine, repair and resume |
-| `formats`, `upgrade_safety` | Changed message formats; a release beside open nodes |
+| `formats`, `replies`, `upgrade_safety` | Changed message formats; a release beside open nodes |
 
 Three complete applications use only the public API:
 [the pilot](pilot/README.md), a case desk packaged for deployment;

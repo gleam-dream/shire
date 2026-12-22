@@ -315,8 +315,8 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
   let wrapped = Formats(..first(), command: codec.initial("payment", plain()))
   before(pool, "formats_wrapped", wrapped, same)
   let upgraded = codec.upgrade("payment", plain(), swapped())
-  // It keeps the format's name, so `open` cannot see the change by itself.
-  let assert Ok(_) =
+  // Another format, so under the same number it does not open.
+  let assert Error(error.SchemaChanged) =
     runtime.open(
       pay("formats_wrapped", 0, never, with_command(upgraded, turned)).definition,
       pool,
