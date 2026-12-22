@@ -11,6 +11,7 @@ import folio/runtime.{
   type Queued, Accepted, Erasure, Event, Queued, Subscriber, Unserved,
 }
 import folio/telemetry
+import gate.{gated, held}
 import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode as d
@@ -242,9 +243,9 @@ fn fan(w: World) -> Nil {
 /// writes, so two of them never run into each other over it.
 fn untracked(w: World) -> Nil {
   let _ = process_with(w, ["billing"])
-  gated(w, "shop.folio_pending", "order_placed")
+  gated(w.pool, "shop.folio_pending", "order_placed")
   let read = process.new_subject()
-  held(w, fn() { place(w, "a", 1) }, fn() {
+  held(w.pool, fn() { place(w, "a", 1) }, fn() {
     rows(
       w.pool,
       "SELECT relation::regclass::text, count(*) FROM pg_locks
@@ -316,9 +317,9 @@ fn cut(w: World) -> Nil {
 fn late(w: World) -> Nil {
   let old = process_with(w, ["billing"])
   place(w, "a", 1)
-  gated(w, "shop.folio_pending", "order_placed/billing")
+  gated(w.pool, "shop.folio_pending", "order_placed/billing")
   let copying = {
-    use <- held(w, fn() {
+    use <- held(w.pool, fn() {
       let assert Ok([ticket]) = runtime.ready(old, 10)
       runtime.deliver(old, ticket)
     })
@@ -933,9 +934,9 @@ fn copying(w: World) -> Nil {
   let s = process_with(w, ["billing", "loyalty"])
   place(w, "zoe-1", 1)
   installed.execute(w.pool, "DELETE FROM shop.orders")
-  gated(w, "shop.folio_pending", "order_placed/loyalty")
+  gated(w.pool, "shop.folio_pending", "order_placed/loyalty")
   let erasing = {
-    use <- held(w, fn() {
+    use <- held(w.pool, fn() {
       let assert Ok([ticket]) = runtime.ready(s, 10)
       runtime.deliver(s, ticket)
     })
@@ -949,44 +950,6 @@ fn copying(w: World) -> Nil {
   io.println(
     "postgres: an erasure beside an open copying said that the event waits, and then that its copies do",
   )
-}
-
-/// Rows with this queue's name wait before they are written in `table`, as long
-/// as `held` holds the lock.
-fn gated(w: World, table: String, queue: String) -> Nil {
-  list.each(
-    [
-      "CREATE FUNCTION shop.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(78); RETURN NEW; END $$",
-      "CREATE TRIGGER gate BEFORE INSERT ON "
-        <> table
-        <> " FOR EACH ROW WHEN (NEW.machine = '"
-        <> queue
-        <> "') EXECUTE FUNCTION shop.gate()",
-    ],
-    installed.execute(w.pool, _),
-  )
-}
-
-/// Begin `work`, and once it waits at the gate do `beside`. Gives what `work`
-/// came to.
-fn held(w: World, work: fn() -> a, beside: fn() -> b) -> a {
-  let done = process.new_subject()
-  let assert Ok(_) =
-    pog.transaction(pog.named_connection(w.pool), fn(gate) {
-      let assert Ok(_) =
-        pog.query("SELECT pg_advisory_xact_lock(78)::text") |> pog.execute(gate)
-      process.spawn(fn() { process.send(done, work()) })
-      until("the wait at the gate", fn() {
-        installed.number(
-          w.pool,
-          "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-        )
-        == 1
-      })
-      Ok(beside())
-    })
-  let assert Ok(value) = process.receive(done, 10_000)
-  value
 }
 
 /// A listener that was restored to an older backup gets its copies again, by

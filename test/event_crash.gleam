@@ -4,6 +4,7 @@
 
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted}
+import gate.{killed}
 import gleam/dynamic/decode as d
 import gleam/erlang/process.{type Name}
 import gleam/int
@@ -18,14 +19,6 @@ import shop.{type Shop, Order}
 
 type Pool =
   Name(pog.Message)
-
-type Child
-
-@external(erlang, "folio_test_ffi", "child")
-fn begin(module: String, name: String, value: String) -> Child
-
-@external(erlang, "folio_test_ffi", "kill")
-fn kill(child: Child) -> Nil
 
 @external(erlang, "folio_test_ffi", "env")
 fn env(name: String) -> String
@@ -102,47 +95,8 @@ fn crashed(admin: Pool, point: Point) -> Nil {
   })
   // The subscriptions are there before the program begins.
   let #(selling, store) = program(pool)
-  installed.execute(
-    pool,
-    "CREATE FUNCTION public.held() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(79); RETURN NEW; END $$",
-  )
-  list.index_map(point.held, fn(row, i) {
-    installed.execute(
-      pool,
-      "CREATE TRIGGER held_"
-        <> int.to_string(i)
-        <> " BEFORE INSERT ON "
-        <> row.0
-        <> " FOR EACH ROW WHEN (NEW.machine = '"
-        <> row.1
-        <> "') EXECUTE FUNCTION public.held()",
-    )
-  })
+  killed(pool, "event_crash", database, point.held, fn() { Nil })
   let count = installed.number(pool, _)
-  let assert Ok(Nil) =
-    pog.transaction(pog.named_connection(pool), fn(gate) {
-      let assert Ok(_) =
-        pog.query("SELECT pg_advisory_xact_lock(79)::text") |> pog.execute(gate)
-      let child = begin("event_crash", "FOLIO_DATABASE", database)
-      until("the program at the point", 1000, fn() {
-        count(
-          "SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid)
-             WHERE locktype = 'advisory' AND NOT granted AND datname = current_database()",
-        )
-        == list.length(point.held)
-      })
-      kill(child)
-      Ok(Nil)
-    })
-  // The server ends what the program had begun.
-  until("the end of its sessions", 1000, fn() {
-    count(
-      "SELECT count(*) FROM pg_stat_activity
-         WHERE datname = current_database() AND application_name = 'child'",
-    )
-    == 0
-  })
-  installed.execute(pool, "DROP FUNCTION public.held() CASCADE")
   let found = #(
     count("SELECT count(*) FROM shop.orders"),
     waits(pool),
