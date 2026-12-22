@@ -97,12 +97,13 @@ Some mistakes the transaction cannot repair:
 | A query function uses its connection for more than one query, and commits or rolls back with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **What that function writes afterwards commits by itself and stays**, unless the [pool is read-only by default](OPERATIONS.md#a-pool-that-only-turns-can-write-through). |
 | It changes the session with `SELECT set_config(…, false)` or `SELECT pg_advisory_lock(…)::text` | Not detected. The setting or the lock stays on the pool's connection. |
 | `load` writes in a query that returns every row it wrote | Not detected. |
+| A port keeps a handle and uses it inside another turn's port | Not detected. The query runs on the connection of the turn that the handle came from. Outside of any port's function a handle fails. |
 | It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`, so test on one. |
 | `decide` relies on a fact that `load` did not read | Not detected. Only a [race test](#a-race-test) shows it. |
 | `save` writes something other than the evolved state | Not detected in production. `runtime.checked` finds it in a test. |
 
 `test/port_check.gleam` runs the failures of the first table, and the first,
-the fourth and the sixth of the second. `examples/src/faults.gleam` cuts the
+the fifth and the seventh of the second. `examples/src/faults.gleam` cuts the
 connection during COMMIT.
 
 ## A rule over many rows
