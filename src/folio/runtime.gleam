@@ -368,18 +368,6 @@ fn defer(
   |> result.replace(Nil)
 }
 
-// Storage errors that a later attempt can clear: lost connections (08),
-// exhausted resources (53), shutdowns (57P), and conflicts that escaped the
-// retry budget (40, 55P03). Anything else, such as a missing privilege or a
-// statement timeout, repeats, so it is counted towards quarantine.
-fn transient(code: String) -> Bool {
-  string.starts_with(code, "08")
-  || string.starts_with(code, "53")
-  || string.starts_with(code, "57P")
-  || string.starts_with(code, "40")
-  || code == "55P03"
-}
-
 fn failed(
   store: Store(Postgres),
   ticket: Ticket,
@@ -598,7 +586,7 @@ fn handling(fault: Fault) -> Handling {
     // Contention is retried inside the attempt and surfaces as Busy.
     error.Busy | error.Uncertain -> Postpone
     error.Storage(code) ->
-      case transient(code) {
+      case engine.transient(code) {
         True -> Postpone
         False -> Count("storage " <> code)
       }
@@ -798,6 +786,19 @@ pub fn connect(
   receiver: fn(String, c, Int) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
   engine.connect(store, outlet, receiver)
+}
+
+/// Serve one of `store`'s outlets by a link to the context in `to`, instead of
+/// a receiver written by hand. While the other context is busy, unreachable or
+/// being released, the item waits and is tried again; any other fault there
+/// counts towards quarantine. The two may share a database and a pool: a
+/// delivery holds no connection while it waits for the other side.
+pub fn link(
+  store: Store(Postgres),
+  link: engine.Link,
+  to other: Store(Postgres),
+) -> Result(Store(Postgres), Fault) {
+  engine.link(store, link, other)
 }
 
 /// Remove the traces of at most `limit` receipts that were written more than

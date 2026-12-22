@@ -19,6 +19,7 @@ import gleam/result
 import installed
 import integer_check
 import lines_check
+import link_check
 import pog
 import port_check
 import read_check
@@ -40,6 +41,7 @@ pub fn main() -> Nil {
   crowded_check.run(pool)
   slot_check.run(pool)
   integer_check.run(pool, configured)
+  link_check.run(pool, configured)
   port_check.run(pool, configured)
 }
 

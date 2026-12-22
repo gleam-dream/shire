@@ -70,7 +70,7 @@ pub type Choice(answer, change, refusal) {
   Declined(refusal)
 }
 
-type Identity {
+pub opaque type Identity {
   Identity(name: String, token: Reference, shape: String, external: Bool)
 }
 
@@ -235,6 +235,7 @@ pub opaque type Member(mode) {
     owner: fn(String) -> Result(String, Fault),
     run: fn(mode, Input, Bool) -> Result(#(Turn, mode), Fault),
     rerun: fn(Input, ledger.Kept) -> Result(Option(Turn), Fault),
+    describe: fn(p.Saved) -> #(String, String),
   )
 }
 
@@ -275,7 +276,7 @@ fn owner(ep: Endpoint(c, a, r), body: String) -> Result(String, Fault) {
 }
 
 @external(erlang, "folio_ffi", "child_id")
-fn child_id(parent: String, index: Int) -> String
+pub fn child_id(parent: String, index: Int) -> String
 
 fn compile_effects(
   input: Input,
@@ -414,7 +415,34 @@ pub fn define(
       None -> Ok(None)
     }
   }
-  Member(ep.id, owner(ep, _), run, rerun)
+  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _))
+}
+
+/// A turn's command and outcome as a person reads them, for a trace.
+fn describe(ep: Endpoint(c, a, r), saved: p.Saved) -> #(String, String) {
+  let show = fn(codec, body) {
+    case decode(codec, body) {
+      Ok(value) -> string.inspect(value)
+      Error(_) -> body
+    }
+  }
+  let outcome = case p.reply(saved) {
+    Ok(p.Yes(body)) ->
+      "accepted "
+      <> result.unwrap(
+        result.map(decode(ep.answer, body), string.inspect),
+        body,
+      )
+    Ok(p.No(body)) ->
+      "refused "
+      <> result.unwrap(
+        result.map(decode(ep.reason, body), string.inspect),
+        body,
+      )
+    Ok(p.Later) -> "owed"
+    Error(_) -> saved.result
+  }
+  #(show(ep.command, saved.message.body), outcome)
 }
 
 fn formats(codecs: #(Codec(s), Codec(f))) -> String {
@@ -750,6 +778,27 @@ pub fn submit(
   }
 }
 
+/// `submit` for a command that is text already.
+pub fn accept(
+  store: Store(mode),
+  id: String,
+  message: Message,
+) -> Result(#(Store(mode), p.Saved), Fault) {
+  use m <- result.try(resolve(store.program, message.to.name))
+  case m.id == message.to, id != "" && p.bounded(id) {
+    False, _ -> Error(error.Mismatch(message.to.name))
+    _, False -> Error(error.Invalid("message id"))
+    True, True ->
+      execute(
+        store,
+        m,
+        "input:" <> id,
+        p.Envelope(message.to.name, message.body),
+        None,
+      )
+  }
+}
+
 /// Consuming a queued message is part of its receiver's turn. Redelivery
 /// of an already committed ticket reuses its receipt and returns the
 /// turn recorded first.
@@ -1041,7 +1090,7 @@ fn forward(store: Store(mode), work: p.Work) -> Result(Nil, Fault) {
       case pending, now < work.due {
         _, True -> Error(error.TooEarly)
         True, False -> {
-          let id = "folio:" <> schema.name <> ":" <> work.id
+          let id = outward(schema.name, work)
           case
             call_within(fn() { send(id, work.message.body, now) }, receiver_ms)
           {
@@ -1077,4 +1126,267 @@ pub fn poll(
   list.map(rows, fn(pair) {
     #(pair.0, Ticket(store.program.schema.name, store.lineage, pair.1))
   })
+}
+
+// --- links -----------------------------------------------------------------
+
+/// A command as text, and the address it is for.
+pub type Message {
+  Message(to: Identity, body: String)
+}
+
+pub fn message(to: Endpoint(c, a, r), command: c) -> Result(Message, Fault) {
+  use body <- result.map(checked(to.command, command))
+  Message(to.id, body)
+}
+
+/// Where an outlet's commands go when the receiver is another context: pure
+/// mappings over the text that the stores keep, so one list holds the links
+/// of any contexts, and both backends run the same one.
+pub opaque type Link {
+  Link(outlet: Identity, route: Option(Route))
+}
+
+type Route {
+  Route(
+    to: Identity,
+    carry: fn(String) -> Result(Message, Fault),
+    reply: Option(Reply),
+  )
+}
+
+type Reply {
+  Reply(to: Identity, answer: fn(String, p.Saved) -> Result(Message, Fault))
+}
+
+pub fn onward(
+  outlet: Outlet(c),
+  to: Endpoint(d, a, r),
+  command: fn(c) -> d,
+) -> Link {
+  Link(outlet.ep.id, Some(route_to(outlet, to, command, None)))
+}
+
+pub fn request(
+  outlet: Outlet(c),
+  to: Endpoint(d, a, r),
+  command: fn(c) -> d,
+  reply: Endpoint(e, x, y),
+  with: fn(c, Result(a, r)) -> e,
+) -> Link {
+  let answer = fn(body, saved) {
+    use sent <- result.try(decode(outlet.ep.command, body))
+    use outcome <- result.try(p.reply(saved))
+    use outcome <- result.try(case outcome {
+      p.Yes(body) -> result.map(decode(to.answer, body), Ok)
+      p.No(body) -> result.map(decode(to.reason, body), Error)
+      // There is nothing to reply until the obligation is settled.
+      p.Later -> Error(error.Unacknowledged(error.Rejected("owed")))
+    })
+    message(reply, with(sent, outcome))
+  }
+  let back = Some(Reply(reply.id, answer))
+  Link(outlet.ep.id, Some(route_to(outlet, to, command, back)))
+}
+
+/// An outlet whose receiver is outside and always accepts.
+pub fn outside(outlet: Outlet(c)) -> Link {
+  Link(outlet.ep.id, None)
+}
+
+fn route_to(
+  outlet: Outlet(c),
+  to: Endpoint(d, a, r),
+  command: fn(c) -> d,
+  reply: Option(Reply),
+) -> Route {
+  let carry = fn(body) {
+    use sent <- result.try(decode(outlet.ep.command, body))
+    message(to, command(sent))
+  }
+  Route(to.id, carry, reply)
+}
+
+/// The next transaction of a delivery over a link. Each `There` and `Back` is
+/// one commit; after `Consume` the source records the delivery, a commit too.
+/// Whoever runs the steps may stop after any of them and start again.
+pub type Leg {
+  There(id: String, message: Message)
+  Back(id: String, message: Message)
+  Consume
+}
+
+pub fn first_leg(link: Link, id: String, body: String) -> Result(Leg, Fault) {
+  case link.route {
+    None -> Ok(Consume)
+    Some(route) -> result.map(route.carry(body), There(id, _))
+  }
+}
+
+/// `saved` is what the leg just done recorded.
+pub fn next_leg(
+  link: Link,
+  id: String,
+  body: String,
+  done: Leg,
+  saved: p.Saved,
+) -> Result(Leg, Fault) {
+  case done, link.route {
+    There(..), Some(Route(reply: Some(reply), ..)) ->
+      result.map(reply.answer(body, saved), Back(id <> ":reply", _))
+    _, _ -> Ok(Consume)
+  }
+}
+
+/// The commits of a whole delivery.
+pub fn commits(link: Link) -> Int {
+  case link.route {
+    None -> 1
+    Some(Route(reply: None, ..)) -> 2
+    Some(Route(reply: Some(_), ..)) -> 3
+  }
+}
+
+/// The message ID that a receiver is given for a work item of a context.
+pub fn outward(context: String, work: p.Work) -> String {
+  "folio:" <> context <> ":" <> work.id
+}
+
+pub fn declares(store: Store(mode), id: Identity) -> Bool {
+  list.any(store.program.members, fn(m) { m.id == id })
+}
+
+/// The outlets that no link of `links` serves.
+pub fn unlinked(store: Store(mode), links: List(Link)) -> List(String) {
+  use m <- list.filter_map(store.program.members)
+  case m.id.external && !list.any(links, fn(l) { l.outlet == m.id }) {
+    True -> Ok(m.id.name)
+    False -> Error(Nil)
+  }
+}
+
+/// Whether the link's outlet, and its reply address if it has one, are this
+/// store's.
+pub fn departs(store: Store(mode), link: Link) -> Bool {
+  declares(store, link.outlet)
+  && case link.route {
+    Some(Route(reply: Some(reply), ..)) -> declares(store, reply.to)
+    _ -> True
+  }
+}
+
+pub fn arrives(store: Store(mode), link: Link) -> Bool {
+  case link.route {
+    Some(route) -> declares(store, route.to)
+    None -> True
+  }
+}
+
+pub fn serves(link: Link, workflow: String) -> Bool {
+  link.outlet.name == workflow
+}
+
+pub fn name(store: Store(mode)) -> String {
+  store.program.schema.name
+}
+
+pub fn work(ticket: Ticket) -> p.Work {
+  ticket.work
+}
+
+pub fn described(store: Store(mode), saved: p.Saved) -> #(String, String) {
+  case resolve(store.program, saved.message.target) {
+    Ok(m) -> m.describe(saved)
+    Error(_) -> #(saved.message.body, saved.result)
+  }
+}
+
+/// Record a delivery whose receiver has done its part, in memory.
+pub fn consume(
+  store: Store(Memory(db)),
+  ticket: Ticket,
+) -> Result(#(Store(Memory(db)), p.Saved), Fault) {
+  use m <- result.try(resolve(store.program, ticket.work.message.target))
+  execute(store, m, ticket.work.id, ticket.work.message, Some(ticket.work))
+}
+
+/// Serve an outlet of `store` by a link to the context in `to`.
+pub fn link(
+  store: Store(Postgres),
+  link: Link,
+  to: Store(Postgres),
+) -> Result(Store(Postgres), Fault) {
+  let name = link.outlet.name
+  case
+    departs(store, link)
+    && arrives(to, link)
+    && link.route != None
+    && !dict.has_key(store.sinks, name)
+  {
+    False -> Error(error.Mismatch(name))
+    True -> {
+      // Runs as a receiver does, outside any transaction of `store`.
+      let forward = fn(id, body, _) {
+        use leg <- result.try(first_leg(link, id, body))
+        travel(link, store, to, id, body, leg)
+      }
+      Ok(Store(..store, sinks: dict.insert(store.sinks, name, forward)))
+    }
+  }
+}
+
+fn travel(
+  link: Link,
+  from: Store(Postgres),
+  to: Store(Postgres),
+  id: String,
+  body: String,
+  leg: Leg,
+) -> Result(Nil, Fault) {
+  let on = fn(done) {
+    use #(_, saved) <- result.try(done)
+    use next <- result.try(next_leg(link, id, body, leg, saved))
+    travel(link, from, to, id, body, next)
+  }
+  case leg {
+    There(id, message) ->
+      on(accept(to, id, message) |> result.map_error(answered))
+    // This context's own turn, so its faults are its own.
+    Back(id, message) -> on(accept(from, id, message))
+    Consume -> Ok(Nil)
+  }
+}
+
+/// A fault of the other context, as its answer to the sender. What the worker
+/// postpones in its own context it postpones here, and the rest is counted,
+/// because it stays until somebody repairs it.
+///
+/// `SchemaChanged` is the exception. In its own context it stops the worker and
+/// counts nothing. Here it says that the other context is being released, or
+/// that this node still has the old code for it. New code at the next start
+/// clears it, so the item waits, and quarantine would only add a `resume`.
+fn answered(fault: Fault) -> Fault {
+  let reason = string.inspect(fault)
+  error.Unacknowledged(case fault {
+    error.Busy | error.Uncertain | error.SchemaChanged ->
+      error.RetryLater(reason)
+    error.Storage(code) ->
+      case transient(code) {
+        True -> error.RetryLater(reason)
+        False -> error.Rejected(reason)
+      }
+    _ -> error.Rejected(reason)
+  })
+}
+
+/// Storage errors that a later attempt can clear: lost connections (08),
+/// exhausted resources (53), shutdowns (57P), and conflicts that escaped the
+/// retry budget (40, 55P03). Anything else, such as a missing privilege or a
+/// statement timeout, repeats, so it is counted towards quarantine.
+pub fn transient(code: String) -> Bool {
+  string.starts_with(code, "08")
+  || string.starts_with(code, "53")
+  || string.starts_with(code, "57P")
+  || string.starts_with(code, "40")
+  || code == "55P03"
 }
