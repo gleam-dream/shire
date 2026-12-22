@@ -5,6 +5,7 @@
 //// Each scenario has a control, the same run without a protection. A control
 //// must be found wrong, or the scenario proves nothing.
 
+import gleam/dict
 import gleam/int
 import gleam/io
 import gleam/list
@@ -20,7 +21,9 @@ pub fn main() -> Nil {
   let asked = string.split(env("HOSTS_SCENARIOS"), " ")
   list.each(asked, fn(name) {
     let from = host.millis()
-    let assert Ok(scenario) = list.key_find([#("shared", shared)], name) as name
+    let assert Ok(scenario) =
+      list.key_find([#("shared", shared), #("killed", killed)], name)
+      as name
     scenario(admin)
     io.println(name <> ": " <> int.to_string(host.millis() - from) <> " ms")
   })
@@ -103,4 +106,96 @@ fn both(admin, name: String, how: String) {
   verdict.idle(db, 30_000)
   over(hosts)
   #(db, one, other)
+}
+
+// --- A node is killed -------------------------------------------------------
+
+fn killed(admin: pog.Connection) -> Nil {
+  let #(db, answer) = in_a_turn(admin, "turn", "folio")
+  holds(
+    "a node was killed after its turn had saved: the other settled the ID, and it was credited once. Its answer, "
+      <> answer,
+    verdict.settled(db, 1, 1),
+  )
+  let #(db, _) = in_a_turn(admin, "turn_plain", "plain")
+  control(
+    "killed after a write that is a statement of its own",
+    verdict.credited(db, 1, 1),
+  )
+  in_a_call(admin)
+  under_load(admin)
+}
+
+/// The first node is killed between the write and what comes after it, and the
+/// second is sent the same ID.
+fn in_a_turn(admin, name: String, how: String) {
+  let db = open(admin, name)
+  let first = host.ready(name <> "-a", name, "first")
+  let second = host.ready(name <> "-b", name, "first")
+  host.tell(first, "hold turn")
+  host.tell(first, "load k 1 1 1 " <> how)
+  let _ = host.until(first, "held turn", 10_000)
+  host.kill(first)
+  host.tell(second, "work")
+  host.tell(second, "load k 1 1 1 " <> how)
+  let answer = host.until(second, "settled", 20_000)
+  let met = host.until(second, "loaded", 1000)
+  verdict.idle(db, 10_000)
+  over([second])
+  #(db, answer <> ", " <> met)
+}
+
+/// The receiver had taken the call, and its sender was killed before it heard
+/// so. Folio promises that it is called again, under the same ID.
+fn in_a_call(admin) -> Nil {
+  let db = open(admin, "call")
+  let first = host.ready("call-a", "call", "first")
+  let second = host.ready("call-b", "call", "first")
+  host.tell(first, "hold call")
+  host.tell(first, "work")
+  host.tell(second, "load c 1 1 1 folio")
+  let _ = host.until(first, "held call", 10_000)
+  host.kill(first)
+  host.tell(second, "work")
+  verdict.idle(db, 20_000)
+  over([second])
+  holds(
+    "a node was killed while the receiver had its call: the other called again, and one payment came of it",
+    verdict.settled(db, 1, 1),
+  )
+  control(
+    "a receiver that does not look at the ID",
+    verdict.expect(
+      "payments",
+      verdict.number(db, "SELECT count(*) FROM outside.calls"),
+      1,
+    ),
+  )
+}
+
+/// Both nodes have the same IDs to settle and deliver, and one is killed when
+/// some of them are done.
+fn under_load(admin) -> Nil {
+  let db = open(admin, "load")
+  let first = host.ready("load-a", "load", "first")
+  let second = host.ready("load-b", "load", "first")
+  on([first, second], "work")
+  on([first, second], "load n " <> int.to_string(many) <> " 5 8 folio")
+  let before = host.heard(first, "settled n100 ", 60_000)
+  host.kill(first)
+  let after = host.heard(second, "loaded", 120_000)
+  verdict.idle(db, 30_000)
+  over([second])
+  holds(
+    "a node was killed when it had settled "
+      <> int.to_string(dict.size(verdict.answers(before)))
+      <> " of "
+      <> int.to_string(many)
+      <> " IDs: the other settled them all, with the same answers",
+    list.flatten([
+      verdict.settled(db, many, 1),
+      verdict.agree(before, after),
+      verdict.serial(after, "n", 5),
+    ]),
+  )
 }
