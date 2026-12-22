@@ -2,8 +2,10 @@
 
 import folio/error.{type Fault}
 import folio/telemetry.{type Conflicts, type Event, type Spent}
+import gleam/bit_array
 import gleam/erlang/process.{type Name}
 import gleam/option.{type Option, None, Some}
+import gleam/string
 
 pub type Meter
 
@@ -155,6 +157,52 @@ pub fn label(fault: Fault) -> String {
     error.Unacknowledged(error.Rejected(_)) -> "rejected"
   }
 }
+
+/// Why an item waits or is paused: the fault's name and what Folio knows of it,
+/// for the queue, the quarantine and the sender over a link. These places are
+/// kept and shown, so no text that an application wrote for its caller is in
+/// it. The names are those of the definition and of Folio's own tables.
+pub fn reason(fault: Fault) -> String {
+  case fault {
+    error.Corrupt(resource) ->
+      case string.starts_with(resource, of_a_port) {
+        True -> "corrupt port"
+        False -> "corrupt " <> resource
+      }
+    error.Invalid(what)
+    | error.Mismatch(what)
+    | error.Unbound(what)
+    | error.DuplicateDeadline(what)
+    | error.Internal(what)
+    | error.Port(what) -> label(fault) <> " " <> what
+    error.Unacknowledged(error.RetryLater(text)) -> legible(text)
+    error.Unacknowledged(error.Rejected(text)) -> "rejected " <> legible(text)
+    error.Busy
+    | error.Uncertain
+    | error.Standby
+    | error.SchemaChanged
+    | error.Storage(_)
+    | error.Constraint(_)
+    | error.TraceExpired
+    | error.CallbackFailed
+    | error.ReusedId
+    | error.Erased
+    | error.Obsolete
+    | error.TooEarly -> label(fault)
+  }
+}
+
+// A reason can be any bytes that another system sent. PostgreSQL stores only
+// UTF-8 without a NUL, and a failure that cannot be stored is never counted.
+fn legible(reason: String) -> String {
+  case bit_array.to_string(bit_array.from_string(reason)) {
+    Ok(text) -> string.slice(text, 0, 200) |> string.replace("\u{0000}", "\\0")
+    Error(Nil) -> "(not UTF-8)"
+  }
+}
+
+/// What stands before the text of a port in a `Corrupt`.
+pub const of_a_port = "port: "
 
 /// A port may put any text into these two, and a trigger into its `RAISE`. So
 /// only what looks like a code or a constraint's name is one.

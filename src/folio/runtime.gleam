@@ -21,7 +21,6 @@ import folio/internal/sql
 import folio/port.{type Memory, type Postgres}
 import folio/telemetry
 import folio/workflow
-import gleam/bit_array
 import gleam/bool
 import gleam/dict
 import gleam/erlang/process
@@ -32,7 +31,6 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
-import gleam/string
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import pog
@@ -161,10 +159,8 @@ pub fn submit(
   use #(next, saved) <- result.try(engine.submit(store, id, address, command))
   use reply <- result.try(p.reply(saved))
   use outcome <- result.map(case reply {
-    p.Yes(v) ->
-      result.map(engine.decode(engine.answer_codec(address), v), Accepted)
-    p.No(v) ->
-      result.map(engine.decode(engine.refusal_codec(address), v), Refused)
+    p.Yes(v) -> result.map(engine.answer(address, v), Accepted)
+    p.No(v) -> result.map(engine.refusal(address, v), Refused)
     p.Later -> Ok(Owed)
   })
   #(next, outcome)
@@ -221,10 +217,10 @@ pub fn settlement(
         False, _ -> Error(error.ReusedId)
         True, None | True, Some(p.Later) -> Ok(Some(Open))
         True, Some(p.Yes(body)) ->
-          engine.decode(engine.answer_codec(address), body)
+          engine.answer(address, body)
           |> result.map(fn(answer) { Some(Settled(Ok(answer))) })
         True, Some(p.No(body)) ->
-          engine.decode(engine.refusal_codec(address), body)
+          engine.refusal(address, body)
           |> result.map(fn(refusal) { Some(Settled(Error(refusal))) })
       }
   }
@@ -876,45 +872,36 @@ type Handling {
 }
 
 fn handling(fault: Fault) -> Handling {
+  let reason = meter.reason(fault)
   case fault {
     error.Obsolete -> Skip
     error.SchemaChanged -> Halt
     // Contention is retried inside the attempt and surfaces as Busy.
-    error.Busy | error.Uncertain | error.Standby -> Postpone(meter.label(fault))
+    error.Busy | error.Uncertain | error.Standby -> Postpone(reason)
     error.Storage(code) ->
       case engine.transient(code) {
-        True -> Postpone("storage " <> code)
-        False -> Count("storage " <> code)
+        True -> Postpone(reason)
+        False -> Count(reason)
       }
-    error.Internal(reason) -> Count("storage " <> legible(reason))
     // The receiver's own answer, never one of this context's faults.
-    error.Unacknowledged(error.RetryLater(reason)) -> Postpone(legible(reason))
-    error.Unacknowledged(error.Rejected(reason)) ->
-      Count("rejected " <> legible(reason))
-    error.Corrupt(_) -> Count("corrupt")
-    error.CallbackFailed -> Count("callback")
-    error.Port(reason) -> Count("port " <> legible(reason))
-    error.Mismatch(_) -> Count("contract")
+    error.Unacknowledged(error.RetryLater(_)) -> Postpone(reason)
+    error.Unacknowledged(error.Rejected(_)) -> Count(reason)
     // Another worker took it and an erasure followed: then there is no item to
     // count for. Or it is here again, because the turn that queued it was
     // forgotten and ran again. It would come back at every poll.
-    error.Erased -> Count("erased")
-    error.Unbound(_)
+    error.Erased -> Count(reason)
+    error.Internal(_)
+    | error.Corrupt(_)
+    | error.CallbackFailed
+    | error.Port(_)
+    | error.Mismatch(_)
+    | error.Unbound(_)
     | error.TraceExpired
     | error.Constraint(_)
     | error.Invalid(_)
     | error.DuplicateDeadline(_)
     | error.ReusedId
-    | error.TooEarly -> Count("invalid")
-  }
-}
-
-// A reason can be any bytes that another system sent. PostgreSQL stores only
-// UTF-8 without a NUL, and a failure that cannot be stored is never counted.
-fn legible(reason: String) -> String {
-  case bit_array.to_string(bit_array.from_string(reason)) {
-    Ok(text) -> string.slice(text, 0, 200) |> string.replace("\u{0000}", "\\0")
-    Error(Nil) -> "(not UTF-8)"
+    | error.TooEarly -> Count(reason)
   }
 }
 

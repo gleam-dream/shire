@@ -125,10 +125,10 @@ The rest takes both.
 | `Standby` | The server takes no writes: send the same ID again |
 | `Storage(sqlstate)`, `Constraint(name)` | PostgreSQL refused a statement |
 | `Port(reason)` | A port broke its contract |
-| `Corrupt(resource)` | Stored text or a stored row cannot be read |
+| `Corrupt(resource)` | Stored text or a stored row cannot be read: `"refusal of order"` |
 | `CallbackFailed` | The application's code raised in a delivery |
 | `SchemaChanged` | The database is at another release than the definition |
-| `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written, an address or ticket of another definition or store, an outlet without a receiver |
+| `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written (`"answer of order"`), an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet, or its trace was pruned |
 | `Erased` | The ID was decided before, and its receipt was erased |
 | `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |

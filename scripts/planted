@@ -65,7 +65,7 @@ without "a settled turn is named by its digest" settling "$queries" 'WHERE o.tur
 without "an adopted row goes too" adopted "$queries" '(i.turn IS NULL OR i.turn = gone.id)' 'i.turn = gone.id'
 without "a taken reply's receipt goes with its request" late "$queries" 'FROM settled)' 'FROM settled WHERE false)'
 without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)' 'Ok(works)'
-without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count("erased")' 'error.Erased -> Skip'
+without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count(reason)' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" orphaned "$postgres" 'erased: True' 'erased: False'
 without "a message without a reply is done" linked "$engine" 'Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(Nil)' 'Error(error.Obsolete), Some(Route(reply: None, ..)) -> Ok(Nil)'
 without "a reply taken and erased is done" linked "$engine" 'case accept(from, id, message, None) {

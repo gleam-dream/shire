@@ -176,7 +176,7 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
   let question = publish("q1", asker.ask, "yes ada 2")
   let _ = there(question, "yes ada 2")
   let assert Ok(Erasure(1, [], [])) = runtime.erase(helping, of("ada"))
-  let assert Error(Unacknowledged(Rejected("Erased"))) = deliver(question)
+  let assert Error(Unacknowledged(Rejected("erased"))) = deliver(question)
   let assert 0 = received()
   // The sender's erasure names it, so the sender goes first.
   let assert Ok(Erasure(_, [waiting], [])) = runtime.erase(asking, of("ada"))
@@ -400,7 +400,7 @@ fn orphaned(admin: Pool) -> Nil {
     until("the other reply", 500, fn() { reply_check.told(desk, "other") != [] })
   })
   let assert [item] = held()
-  let assert "rejected Erased" = item.reason
+  let assert "rejected erased" = item.reason
   let assert [] = reply_check.told(desk, person)
   let assert [] = named(desk, person)
   // The office lists it until an operator has decided that nobody needs it.
@@ -414,7 +414,7 @@ fn orphaned(admin: Pool) -> Nil {
   own_rows(w.pool, "office.cases", person)
   let assert [] = named(w.pool, person)
   io.println(
-    "postgres: a reply whose asker had erased the request was quarantined as \"rejected Erased\" and held no other back",
+    "postgres: a reply whose asker had erased the request was quarantined as \"rejected erased\" and held no other back",
   )
 }
 
@@ -483,7 +483,7 @@ fn repeated(admin: Pool) -> Nil {
     })
   })
   let assert [item] = held()
-  let assert #("questions", "rejected Erased") = #(item.workflow, item.reason)
+  let assert #("questions", "rejected erased") = #(item.workflow, item.reason)
   let assert [] = named(w.pool, person)
   // The restored desk has its own list to run. What is quarantined is named.
   let assert Ok(Erasure(1, [listed], [])) = runtime.erase(w.asking, about)
@@ -495,7 +495,7 @@ fn repeated(admin: Pool) -> Nil {
   let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
   let assert [] = named(backup, person)
   io.println(
-    "postgres: a request that a restored desk sent again after its erasure ran nothing, was quarantined as \"rejected Erased\" and held no other back",
+    "postgres: a request that a restored desk sent again after its erasure ran nothing, was quarantined as \"rejected erased\" and held no other back",
   )
 }
 
@@ -642,7 +642,7 @@ fn renewed(admin: Pool) -> Nil {
   let assert Ok(runner) = runtime.start(asking, duration.milliseconds(5))
   until("both in the quarantine", 500, fn() { list.length(held()) == 2 })
   let assert Ok(Nil) = runtime.stop(runner.data)
-  let assert [#("later", "invalid"), #("questions", "invalid")] = held()
+  let assert [#("later", "reused id"), #("questions", "reused id")] = held()
   let assert Error(Nil) = process.receive(seen, 0)
   let assert Ok(left) = runtime.backlog(asking)
   let assert #(0, 2) = #(left.due, left.paused)

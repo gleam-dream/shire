@@ -211,7 +211,7 @@ fn folios_own(pool: Pool) -> Nil {
   let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "most", mark, most)
   let pending = "SELECT due FROM integers.folio_pending"
   let assert True = installed.number(pool, pending) == most
-  let assert Error(error.Invalid("deadline")) =
+  let assert Error(error.Invalid("due time of deadline next of mark")) =
     runtime.submit(s, "past", mark, most + 1)
   let assert True = installed.number(pool, pending) == most
   // Behind the bounds of Folio's own functions: its statements take the same

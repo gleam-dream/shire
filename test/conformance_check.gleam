@@ -545,7 +545,7 @@ fn obligations(pool: Pool) -> Nil {
       "owed",
       "accepted \"approved\"",
       "refused \"closed\"",
-      "failed Invalid(\"settlement\")",
+      "failed Invalid(\"settlement of cases\")",
       "owed",
     ])
     as string.inspect(told_right)

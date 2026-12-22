@@ -52,7 +52,7 @@ pub type Outlet(c) =
 /// `Settle` is `Accept` for a turn that also ends what its instance owes:
 /// `owed` is the answer or the refusal of every command that this instance
 /// answered with `Owe` and has not settled. If there is none, the turn ends
-/// with `Invalid("settlement")` and changes nothing: the state must say
+/// with `Invalid("settlement of <workflow>")` and changes nothing: the state must say
 /// whether the instance owes.
 ///
 /// `Unless` names a constraint of the application's tables, and the refusal to

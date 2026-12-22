@@ -111,7 +111,7 @@ already open.
 | A statement that neither reads nor writes rows: `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `SET`, `LOCK TABLE`, `LISTEN` | `Port(reason)`. The transaction is rolled back, also after a `COMMIT`: a deferred key of Folio's refuses that. |
 | A write in `load` whose rows are not all returned | `Port(reason)` |
 | A row that does not decode | `Corrupt("sql row")` |
-| A row that makes no sense, which `load` or `save` reports with `port.unexpected(reason)` | `Corrupt(…)` |
+| A row that makes no sense, which `load` or `save` reports with `port.unexpected(reason)` | `Corrupt("port: " <> reason)`. The [quarantine](OPERATIONS.md#quarantine-and-repair) keeps only `corrupt port`. |
 | Any other exception | Rolls back. `submit` raises it to its caller; a delivery ends with `CallbackFailed`. |
 
 None of these records anything: the message ID stays unused, except perhaps
@@ -374,7 +374,7 @@ instance owes; the others are those of `Accept`, for the command that ends it.
 
 - **An instance settles all that it owes, once.** The table
   `folio_obligations` lets one turn do it. A `Settle` with nothing open ends as
-  `Invalid("settlement")` and changes nothing, so the state must say whether
+  `Invalid("settlement of <workflow>")` and changes nothing, so the state must say whether
   the instance still owes, and `decide` must look: of an approval, a
   cancellation and a deadline that meet, the first ends it and the others
   refuse.
@@ -440,7 +440,7 @@ one event.
 - It must follow from what your tables keep. An import makes it again from a row.
 - Two events with one key are a mistake. While the first waits to be copied, the
   turn that announces the second fails with `ReusedId`. After that the turn
-  commits, the copying of the second goes to the quarantine as `invalid`, and
+  commits, the copying of the second goes to the quarantine as `reused id`, and
   nobody hears of it. The same event again is no second one.
 
 **From which event on a listener is served.** The first `runtime.link` that names

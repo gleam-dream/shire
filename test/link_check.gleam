@@ -5,6 +5,7 @@
 import folio/error.{
   type Fault, Rejected, RetryLater, SchemaChanged, Storage, Unacknowledged,
 }
+import folio/internal/meter
 import folio/link.{type Link}
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Owed, Recorded, Refused}
@@ -222,12 +223,12 @@ fn faults(w: World) -> Nil {
     #(fault, ms, said)
   }
   let postponed = fn(why: Fault) {
-    Error(Unacknowledged(RetryLater(string.inspect(why))))
+    Error(Unacknowledged(RetryLater(meter.reason(why))))
   }
   let counted = fn(code) {
     let #(fault, _, said) = there(code, code)
     let assert True =
-      fault == Error(Unacknowledged(Rejected(string.inspect(Storage(code)))))
+      fault == Error(Unacknowledged(Rejected("storage " <> code)))
       as { code <> ": " <> said }
   }
   let #(fault, _, said) = there("53100", "53100")
@@ -269,7 +270,7 @@ fn faults(w: World) -> Nil {
 /// Folio to that. The answer of a machine that is in time is asked of one.
 fn limited(w: World) -> Nil {
   let patient = runtime.within(w.asking, duration.milliseconds(1200))
-  let later = fn(fault) { Unacknowledged(RetryLater(string.inspect(fault))) }
+  let later = fn(fault) { Unacknowledged(RetryLater(meter.reason(fault))) }
   let try = fn(context, in_time: Fault, late: List(Fault)) {
     use round <- until_in_time("a delivery to a contended " <> context)
     let ticket = asked(w, "yes, contended " <> context <> round)
@@ -433,8 +434,7 @@ fn released(w: World) -> Nil {
     }
   }
   let assert True =
-    delivered(w, ticket)
-    == Error(Unacknowledged(RetryLater(string.inspect(SchemaChanged))))
+    delivered(w, ticket) == Error(Unacknowledged(RetryLater("schema changed")))
   let #(_, end) =
     watched(w.asking, fn(seen) { list.count(seen, postponed) >= 5 })
   let assert Ok([]) = runtime.quarantined(w.asking, 10)
@@ -447,7 +447,7 @@ fn released(w: World) -> Nil {
   let bare = installed.open(w.asker.definition, w.pool)
   let assert Ok(rejecting) =
     runtime.connect(bare, w.asker.questions, fn(_, _, _) {
-      Error(Rejected("SchemaChanged"))
+      Error(Rejected("schema changed"))
     })
   let assert Ok(rejecting) =
     runtime.link(rejecting, pair.news(w.asker, w.helper), to: w.helping)

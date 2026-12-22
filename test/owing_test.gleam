@@ -106,7 +106,8 @@ pub fn blind_rule_test() {
         simulation.explore(sim, seed, 30) |> result.replace(Nil)
       })
     })
-  assert failure.problem == schedule.Faulted(error.Invalid("settlement"))
+  assert failure.problem
+    == schedule.Faulted(error.Invalid("settlement of cases"))
 }
 
 /// A simulation of stores that have a past: the request was delivered in an
@@ -278,7 +279,7 @@ pub fn blind_test() {
     runtime.submit(s, "open", app.cases, Open("a", 10))
   let assert Ok(#(s, _)) = runtime.submit(s, "yes", app.cases, Cancel("a"))
   assert runtime.submit(s, "late", app.cases, Expire("a"))
-    == Error(error.Invalid("settlement"))
+    == Error(error.Invalid("settlement of cases"))
   assert runtime.settlement(s, "open", app.cases)
     == Ok(Some(Settled(Error("cancelled"))))
 }

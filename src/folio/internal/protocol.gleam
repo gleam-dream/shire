@@ -249,8 +249,14 @@ pub fn read_reply(result: String, detail: String) -> Result(Reply, Fault) {
     "ok" -> Ok(Yes(detail))
     "owe" -> Ok(Later)
     "no" -> Ok(No(detail))
-    other -> Error(error.Corrupt(other <> " " <> detail))
+    "reference" | "invariant" -> Error(error.Corrupt(result <> " " <> detail))
+    _ -> Error(error.Corrupt("receipt"))
   }
+}
+
+/// What is invalid in a turn that settles and finds nothing owed.
+pub fn unsettled(receipt: Saved) -> String {
+  "settlement of " <> receipt.message.target
 }
 
 /// What is kept of the ID of an erased receipt. It is looked up beside the ID.

@@ -177,10 +177,10 @@ pub fn main() -> Nil {
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-sick", app.relay, #("sick", 3))
   // An effect whose payload cannot be encoded aborts its whole turn.
-  let assert Error(error.Invalid("credit")) =
+  let assert Error(error.Invalid("command of credit")) =
     runtime.submit(db, "negative", app.relay, #("neg", -5))
   let assert Ok(None) = runtime.audit(db, "negative")
-  let assert Error(error.Invalid("credit")) =
+  let assert Error(error.Invalid("command of credit")) =
     runtime.submit(db, "negative", app.relay, #("neg", -5))
   s.check(
     s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 3,
@@ -218,9 +218,9 @@ pub fn main() -> Nil {
   let poisoned =
     list.sort(
       [
-        #("work:poison-canon", "corrupt"),
-        #("work:poison-garbage", "corrupt"),
-        #(sick, "corrupt"),
+        #("work:poison-canon", "corrupt command of credit"),
+        #("work:poison-garbage", "corrupt command of credit"),
+        #(sick, "corrupt sql row"),
       ],
       fn(a, b) { string.compare(a.0, b.0) },
     )
@@ -259,8 +259,8 @@ pub fn main() -> Nil {
       total(admin, "sick") == Some(3)
       && quarantine(db)
       == [
-        #("work:poison-canon", "corrupt"),
-        #("work:poison-garbage", "corrupt"),
+        #("work:poison-canon", "corrupt command of credit"),
+        #("work:poison-garbage", "corrupt command of credit"),
       ]
     },
     20_000,

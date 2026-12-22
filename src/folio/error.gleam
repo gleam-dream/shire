@@ -45,6 +45,8 @@ pub type Fault {
   /// that with the connection it was given. What the function wrote afterwards
   /// may have committed by itself.
   Port(reason: String)
+  /// Stored text or a stored row cannot be read. What a port says of it, with
+  /// `port.unexpected`, stands behind `port: `.
   Corrupt(resource: String)
   Invalid(resource: String)
   Mismatch(resource: String)
@@ -66,6 +68,9 @@ pub type Fault {
 /// command. A receiver returns `Ok(Nil)` once it did, or one of these; it
 /// never returns a `Fault`, so nothing it answers can be read as the
 /// source context's own failure.
+///
+/// The reason is kept with the item and shown to operators: write no data of a
+/// person into it.
 pub type Declined {
   /// Not accepted now: call again later with the same ID. The worker
   /// postpones the item with a growing delay and never quarantines it.

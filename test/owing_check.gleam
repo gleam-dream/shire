@@ -564,7 +564,7 @@ fn blind(pool) -> Nil {
       "postgres: decisions that did not look: "
       <> int.to_string(count(Ok(Nil)))
       <> " committed, "
-      <> int.to_string(count(Error(error.Invalid("settlement"))))
+      <> int.to_string(count(Error(error.Invalid("settlement of cases"))))
       <> " refused by the row",
     )
     until("the queues", 500, fn() { idle(w) })

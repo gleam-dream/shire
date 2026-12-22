@@ -111,12 +111,12 @@ pub opaque type Endpoint(c, a, r) {
   )
 }
 
-pub fn answer_codec(ep: Endpoint(c, a, r)) -> Codec(a) {
-  ep.answer
+pub fn answer(ep: Endpoint(c, a, r), body: String) -> Result(a, Fault) {
+  decode(ep.answer, body, "answer", ep.id)
 }
 
-pub fn refusal_codec(ep: Endpoint(c, a, r)) -> Codec(r) {
-  ep.reason
+pub fn refusal(ep: Endpoint(c, a, r), body: String) -> Result(r, Fault) {
+  decode(ep.reason, body, "refusal", ep.id)
 }
 
 fn endpoint(
@@ -215,7 +215,7 @@ type Timer {
 }
 
 pub opaque type Deadline(by, c) {
-  Deadline(timer: Timer, encode: fn(c) -> Result(String, Nil))
+  Deadline(timer: Timer, encode: fn(c) -> Result(String, Fault))
 }
 
 /// Declare a deadline and register it, so that `build` sees two of one name.
@@ -238,16 +238,16 @@ fn called(timer: Timer) -> String {
 
 /// What a workflow whose command is `by` asks for.
 pub opaque type Effect(by) {
-  Post(target: Identity, encoded: Result(String, Nil))
+  Post(target: Identity, encoded: Result(String, Fault))
   /// With the event's key beside its text.
-  Tell(event: Identity, encoded: Result(#(String, String), Nil))
-  Arm(timer: Timer, encoded: Result(String, Nil), due: Int)
+  Tell(event: Identity, encoded: Result(#(String, String), Fault))
+  Arm(timer: Timer, encoded: Result(String, Fault), due: Int)
   Disarm(timer: Timer)
 }
 
-fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Nil) {
-  use encoded <- result.try(coding.verified(to.command, command))
-  use _ <- result.map(result.replace_error(owner(to, encoded), Nil))
+fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Fault) {
+  use encoded <- result.try(checked(to.command, command, "command", to.id))
+  use _ <- result.map(owner(to, encoded))
   encoded
 }
 
@@ -309,34 +309,44 @@ type Turn {
   )
 }
 
-fn checked(c: Codec(t), value: t) -> Result(String, Fault) {
-  result.replace_error(
-    coding.verified(c, value),
-    error.Invalid(coding.format(c)),
-  )
+/// `what` is what the value is to the workflow, outlet or event `of`.
+fn checked(
+  c: Codec(t),
+  value: t,
+  what: String,
+  of: Identity,
+) -> Result(String, Fault) {
+  use _ <- result.map_error(coding.verified(c, value))
+  error.Invalid(part(what, of))
 }
 
 /// Decode stored text, requiring the codec to write it back byte for byte.
-pub fn decode(c: Codec(t), body: String) -> Result(t, Fault) {
-  use value <- result.try(result.replace_error(
-    coding.decode(c, body),
-    error.Corrupt(coding.format(c)),
-  ))
-  case coding.encode(c, value).text == body {
-    True -> Ok(value)
-    False -> Error(error.Corrupt(coding.format(c)))
+fn decode(
+  c: Codec(t),
+  body: String,
+  what: String,
+  of: Identity,
+) -> Result(t, Fault) {
+  case coding.decode(c, body) {
+    Ok(value) ->
+      case coding.encode(c, value).text == body {
+        True -> Ok(value)
+        False -> Error(error.Corrupt(part(what, of)))
+      }
+    Error(Nil) -> Error(error.Corrupt(part(what, of)))
   }
 }
 
+/// As a person reads it, such as "refusal of order".
+fn part(what: String, of: Identity) -> String {
+  what <> " of " <> of.name
+}
+
 fn owner(ep: Endpoint(c, a, r), body: String) -> Result(String, Fault) {
-  use c <- result.try(decode(ep.command, body))
-  use key <- result.try(result.replace_error(
-    ep.key(c),
-    error.Invalid(ep.id.name),
-  ))
-  case p.bounded(key) {
-    True -> Ok(ep.id.name <> ":" <> key)
-    False -> Error(error.Invalid(ep.id.name))
+  use c <- result.try(decode(ep.command, body, "command", ep.id))
+  case ep.key(c) |> result.map(fn(key) { #(key, p.bounded(key)) }) {
+    Ok(#(key, True)) -> Ok(ep.id.name <> ":" <> key)
+    Ok(#(_, False)) | Error(Nil) -> Error(error.Invalid(part("key", ep.id)))
   }
 }
 
@@ -374,13 +384,9 @@ fn compile_effects(
 ) -> Result(List(p.Action), Fault) {
   let slot = fn(timer: Timer) { coding.pack(input.owner, timer.name) }
   let queue = fn(target: Identity, encoded, i, due, slot) {
-    use body <- result.try(result.replace_error(
-      encoded,
-      error.Invalid(target.name),
-    ))
-    use <- bool.guard(!p.time_ok(due), Error(error.Invalid("deadline")))
+    use body <- result.map(encoded)
     let id = p.child_id(origin(input, target), input.id, i)
-    Ok(p.Queue(p.Work(id, due, p.Envelope(target.name, body), slot)))
+    p.Queue(p.Work(id, due, p.Envelope(target.name, body), slot))
   }
   let known = fn(target: Identity, next) {
     case list.contains(input.known, target) {
@@ -421,15 +427,16 @@ fn compile_effects(
       }
       Tell(event, told) -> {
         use <- known(event)
-        use #(body, key) <- result.map(result.replace_error(
-          told,
-          error.Invalid(event.name),
-        ))
+        use #(body, key) <- result.map(told)
         let id = p.announced(input.origin, event.name, key)
         p.Announce(p.Work(id, input.now, p.Envelope(event.name, body), None))
       }
       Arm(timer, encoded, due) -> {
         use <- owned(timer)
+        use <- bool.guard(
+          !p.time_ok(due),
+          Error(error.Invalid("due time of " <> called(timer))),
+        )
         queue(timer.to, encoded, i, due, Some(slot(timer)))
       }
       Disarm(timer) -> {
@@ -464,7 +471,7 @@ pub fn define(
   react: fn(Step(c, s, d), Timestamp) -> List(Effect(c)),
 ) -> Member(mode) {
   let refusal = fn(reason, broken) {
-    use body <- result.map(checked(ep.reason, reason))
+    use body <- result.map(checked(ep.reason, reason, "refusal", ep.id))
     Plan(p.No(body), None, [], [], broken)
   }
   let plan = fn(state, facts, command, input: Input) {
@@ -472,7 +479,7 @@ pub fn define(
     let #(choice, unless) = decide(state, facts, command, now)
     let apply = fn(answer, change) {
       use reply <- result.try(case answer {
-        Some(a) -> result.map(checked(ep.answer, a), p.Yes)
+        Some(a) -> result.map(checked(ep.answer, a, "answer", ep.id), p.Yes)
         None -> Ok(p.Later)
       })
       let step = Step(command, state, change, evolve(state, change))
@@ -486,8 +493,10 @@ pub fn define(
       Deferred(change) -> apply(None, change)
       Discharged(owed, answer, change) -> {
         use settled <- result.try(case owed {
-          Ok(answer) -> result.map(checked(ep.answer, answer), p.Yes)
-          Error(reason) -> result.map(checked(ep.reason, reason), p.No)
+          Ok(answer) ->
+            result.map(checked(ep.answer, answer, "answer", ep.id), p.Yes)
+          Error(reason) ->
+            result.map(checked(ep.reason, reason, "refusal", ep.id), p.No)
         })
         use plan <- result.map(apply(Some(answer), change))
         Plan(..plan, actions: [p.Settle(settled), ..plan.actions])
@@ -505,7 +514,7 @@ pub fn define(
       None -> Ok(None)
       Some(codecs) -> {
         let next = option.map(plan.step, fn(step) { step.after })
-        result.map(evidence(codecs, state, facts, next), Some)
+        result.map(evidence(ep.id, codecs, state, facts, next), Some)
       }
     })
     let trace =
@@ -547,7 +556,7 @@ pub fn define(
     }
   }
   let run = fn(session: p.Session(mode), input: Input, check) {
-    use command <- result.try(decode(ep.command, input.body))
+    use command <- result.try(decode(ep.command, input.body, "command", ep.id))
     use #(#(state, facts), locked) <- result.try(port.load(
       over,
       session.data,
@@ -579,9 +588,14 @@ pub fn define(
     case recorded {
       Some(codecs) -> {
         use <- bool.guard(formats(codecs) != kept.formats, Ok(None))
-        use command <- result.try(decode(ep.command, input.body))
-        use state <- result.try(decode(codecs.0, kept.state))
-        use facts <- result.try(decode(codecs.1, kept.facts))
+        use command <- result.try(decode(
+          ep.command,
+          input.body,
+          "command",
+          ep.id,
+        ))
+        use state <- result.try(decode(codecs.0, kept.state, "state", ep.id))
+        use facts <- result.try(decode(codecs.1, kept.facts, "facts", ep.id))
         use plan <- result.try(plan(state, facts, command, input))
         // Nothing is saved here, so the record says what broke. Rules that do
         // not name it any more accept the change, which differs from the record.
@@ -598,31 +612,21 @@ pub fn define(
   Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), None)
 }
 
+fn shown(c: Codec(t), body: String, what: String, of: Identity) -> String {
+  decode(c, body, what, of)
+  |> result.map(string.inspect)
+  |> result.unwrap(body)
+}
+
 /// A turn's command and outcome as a person reads them, for a trace.
 fn describe(ep: Endpoint(c, a, r), saved: p.Saved) -> #(String, String) {
-  let show = fn(codec, body) {
-    case decode(codec, body) {
-      Ok(value) -> string.inspect(value)
-      Error(_) -> body
-    }
-  }
   let outcome = case p.reply(saved) {
-    Ok(p.Yes(body)) ->
-      "accepted "
-      <> result.unwrap(
-        result.map(decode(ep.answer, body), string.inspect),
-        body,
-      )
-    Ok(p.No(body)) ->
-      "refused "
-      <> result.unwrap(
-        result.map(decode(ep.reason, body), string.inspect),
-        body,
-      )
+    Ok(p.Yes(body)) -> "accepted " <> shown(ep.answer, body, "answer", ep.id)
+    Ok(p.No(body)) -> "refused " <> shown(ep.reason, body, "refusal", ep.id)
     Ok(p.Later) -> "owed"
     Error(_) -> saved.result
   }
-  #(show(ep.command, saved.message.body), outcome)
+  #(shown(ep.command, saved.message.body, "command", ep.id), outcome)
 }
 
 fn formats(codecs: #(Codec(s), Codec(f))) -> String {
@@ -630,16 +634,17 @@ fn formats(codecs: #(Codec(s), Codec(f))) -> String {
 }
 
 fn evidence(
+  of: Identity,
   codecs: #(Codec(s), Codec(f)),
   state: s,
   facts: f,
   next: Option(s),
 ) -> Result(ledger.Evidence, Fault) {
-  use state <- result.try(checked(codecs.0, state))
-  use facts <- result.try(checked(codecs.1, facts))
+  use state <- result.try(checked(codecs.0, state, "state", of))
+  use facts <- result.try(checked(codecs.1, facts, "facts", of))
   use after <- result.map(case next {
     None -> Ok(None)
-    Some(next) -> result.map(checked(codecs.0, next), Some)
+    Some(next) -> result.map(checked(codecs.0, next, "state", of), Some)
   })
   ledger.Evidence(formats(codecs), state, facts, after)
 }
@@ -1217,7 +1222,7 @@ pub fn submit(
     False, _ -> Error(error.Mismatch(ep.id.name))
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
-      use body <- result.try(checked(ep.command, command))
+      use body <- result.try(checked(ep.command, command, "command", ep.id))
       let message = p.Envelope(ep.id.name, body)
       execute(store, on, m, "input:" <> id, message, None, False, None)
     }
@@ -1910,7 +1915,7 @@ pub fn connect(
     False -> Error(error.Mismatch(ep.id.name))
     True -> {
       let forward = fn(_, id, body, time, _) {
-        use command <- result.try(decode(ep.command, body))
+        use command <- result.try(decode(ep.command, body, "command", ep.id))
         // The receiver's answer stays its own: the worker never reads it
         // as a fault of this context.
         receiver(id, command, moment.timestamp(time))
@@ -2039,7 +2044,7 @@ pub type Message {
 }
 
 pub fn message(to: Endpoint(c, a, r), command: c) -> Result(Message, Fault) {
-  use body <- result.map(checked(to.command, command))
+  use body <- result.map(checked(to.command, command, "command", to.id))
   Message(to.id, body)
 }
 
@@ -2089,15 +2094,24 @@ pub fn request(
   with: fn(c, Result(a, r)) -> e,
 ) -> Link {
   let answer = fn(body, outcome) {
-    use sent <- result.try(decode(outlet.ep.command, body))
+    use sent <- result.try(decode(
+      outlet.ep.command,
+      body,
+      "command",
+      outlet.ep.id,
+    ))
     let answered = fn(outcome) {
       message(reply, with(sent, outcome)) |> result.map(Some)
     }
     case outcome {
       p.Yes(body) ->
-        result.try(decode(to.answer, body), fn(a) { answered(Ok(a)) })
+        result.try(decode(to.answer, body, "answer", to.id), fn(a) {
+          answered(Ok(a))
+        })
       p.No(body) ->
-        result.try(decode(to.reason, body), fn(r) { answered(Error(r)) })
+        result.try(decode(to.reason, body, "refusal", to.id), fn(r) {
+          answered(Error(r))
+        })
       p.Later -> Ok(None)
     }
   }
@@ -2117,7 +2131,12 @@ fn route_to(
   reply: Option(Reply),
 ) -> Route {
   let carry = fn(body) {
-    use sent <- result.try(decode(outlet.ep.command, body))
+    use sent <- result.try(decode(
+      outlet.ep.command,
+      body,
+      "command",
+      outlet.ep.id,
+    ))
     message(to, command(sent))
   }
   Route(to.id, carry, reply)
@@ -2487,7 +2506,7 @@ fn rest(delivery: sql.Pace, own: Int, end: Int) -> sql.Pace {
 /// that this node still has the old code for it. New code at the next start
 /// clears it, so the item waits, and quarantine would only add a `resume`.
 fn answered(fault: Fault) -> Fault {
-  let reason = string.inspect(fault)
+  let reason = meter.reason(fault)
   error.Unacknowledged(case fault {
     error.Busy | error.Uncertain | error.Standby | error.SchemaChanged ->
       error.RetryLater(reason)
@@ -2547,10 +2566,14 @@ pub fn announce(event: Event(c), command: c) -> Effect(by) {
 }
 
 /// The text of an event, and its key.
-fn keyed(ep: Endpoint(c, a, r), command: c) -> Result(#(String, String), Nil) {
+fn keyed(
+  ep: Endpoint(c, a, r),
+  command: c,
+) -> Result(#(String, String), Fault) {
   use body <- result.try(outgoing(ep, command))
-  use key <- result.map(ep.key(command))
-  #(body, key)
+  ep.key(command)
+  |> result.map(fn(key) { #(body, key) })
+  |> result.replace_error(error.Invalid(part("key", ep.id)))
 }
 
 const unheard = "unheard"
@@ -2563,6 +2586,8 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
     use known <- result.map(checked(
       names,
       list.map(heard, fn(s) { #(s.id, s.name) }),
+      "subscribers",
+      ep.id,
     ))
     let actions = {
       use one <- list.map(heard)
@@ -2579,14 +2604,14 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
     Turn(p.Yes(told), trace, actions, Some(0))
   }
   let run = fn(session: p.Session(mode), input: Input, _) {
-    use _ <- result.try(decode(ep.command, input.body))
+    use _ <- result.try(decode(ep.command, input.body, "command", ep.id))
     use heard <- result.try(session.subscribers(ep.id.name))
     use turn <- result.map(turn(input, heard))
     #(turn, session.data)
   }
   let rerun = fn(input: Input, kept: ledger.Kept) {
     use <- bool.guard(kept.formats != coding.format(names), Ok(None))
-    use heard <- result.try(decode(names, kept.state))
+    use heard <- result.try(decode(names, kept.state, "subscribers", ep.id))
     turn(input, list.map(heard, fn(s) { p.Subscriber(s.0, s.1) }))
     |> result.map(Some)
   }
@@ -2737,9 +2762,7 @@ pub fn import_page(
   use <- bool.guard(found > 1000, Error(error.Invalid("page")))
   use copies <- result.try({
     use command <- list.try_map(past)
-    use #(body, key) <- result.map(
-      keyed(ep, command) |> result.replace_error(error.Invalid(name)),
-    )
+    use #(body, key) <- result.map(keyed(ep, command))
     let event = p.announced(origin, name, key)
     let message = p.Envelope(subscription.queue(one), body)
     #(p.Work(p.copied(event, one.subscriber), now, message, None), event)

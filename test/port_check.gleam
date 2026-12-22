@@ -416,7 +416,7 @@ fn failures(on: Pools) -> Nil {
     on,
     "an unexpected row",
     loading(fn(_) { Error(port.unexpected("a status nobody knows")) }),
-    error.Corrupt("a status nobody knows"),
+    error.Corrupt("port: a status nobody knows"),
   )
   // Integers. The driver would by itself store the first as 5.
   faults(
@@ -1268,14 +1268,14 @@ fn counted(on: Pools) -> Nil {
     saving(fn(db) { port.wrote(db, ported.put("a", 1), rows: 2) }),
   )
   repaired(
-    "invalid",
+    "constraint tally_kept",
     saving(fn(db) { port.wrote(db, ported.put("a", -1), rows: 1) }),
   )
   repaired(
-    "corrupt",
+    "corrupt port",
     loading(fn(_) { Error(port.unexpected("a status nobody knows")) }),
   )
-  repaired("callback", loading(fn(_) { panic as "a raise in load" }))
+  repaired("raised", loading(fn(_) { panic as "a raise in load" }))
 }
 
 fn paused(s: runtime.Store(Postgres), tries: Int) -> runtime.Quarantined {

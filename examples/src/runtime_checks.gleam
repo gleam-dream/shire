@@ -131,7 +131,7 @@ pub fn main() -> Nil {
       Error(_) -> panic as "producer did not stop"
     }
   let assert Ok([stuck]) = runtime.quarantined(db, 10)
-  let assert "corrupt" = stuck.reason
+  let assert "corrupt sql row" = stuck.reason
 
   // Everything else drains; only the quarantined item remains.
   until(

@@ -384,7 +384,7 @@ fn settle(
         )),
       )
       case rows {
-        [] -> Error(error.Invalid("settlement"))
+        [] -> Error(error.Invalid(p.unsettled(receipt)))
         _ ->
           list.map(rows, fn(row) { #(row.id, row.asker) })
           |> p.late(receipt, list.length(actions) - 1, reply, _)

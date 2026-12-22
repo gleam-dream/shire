@@ -187,7 +187,7 @@ fn ahead(admin: Pool) -> Nil {
       let assert Queued(late: 40, paused: 0, reason:, ..) = queue(store, "two")
       reason
     })
-  let assert True = string.contains(said, "SchemaChanged")
+  let assert True = string.contains(said, "schema changed")
   let assert 0 = received(two, "two")
   let store = connect(hub, [first, pair.helper_at("two", 2)])
   working(store, fn() {
@@ -222,7 +222,7 @@ fn damaged(admin: Pool) -> Nil {
   tell(hub, store, ["yes damaged"])
   until("a reason", 500, fn() { queue(store, "two").reason != "" })
   let assert Queued(late: 1, paused: 0, reason:, ..) = queue(store, "two")
-  let assert True = string.contains(reason, "SchemaChanged") as reason
+  let assert True = string.contains(reason, "schema changed") as reason
   let assert 0 = received(two, "two")
   installed.execute(two, "ALTER TABLE two.folio_pending DROP COLUMN mistake")
   until("the repaired listener", 1500, fn() { received(two, "two") == 1 })

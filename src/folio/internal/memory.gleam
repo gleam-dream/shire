@@ -188,7 +188,10 @@ fn settle(
         dict.filter(owed, fn(_, one) {
           { one.0 }.owner == receipt.owner && { one.0 }.settled == None
         })
-      use <- bool.guard(open == dict.new(), Error(error.Invalid("settlement")))
+      use <- bool.guard(
+        open == dict.new(),
+        Error(error.Invalid(p.unsettled(receipt))),
+      )
       let settled =
         dict.map_values(open, fn(_, one) {
           #(p.Obligation(..one.0, settled: Some(reply)), one.1)

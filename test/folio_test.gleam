@@ -236,7 +236,7 @@ pub fn lossy_codec_test() -> Nil {
       react: quiet,
     ))
     |> context.build
-  let assert Error(error.Invalid("lossy")) =
+  let assert Error(error.Invalid("command of bad")) =
     runtime.submit(runtime.memory(definition, Nil), "bad", bad, 2)
   Nil
 }

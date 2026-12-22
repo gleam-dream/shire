@@ -166,7 +166,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   let assert Ok(Nil) = runtime.stop(runner.data)
   let assert Ok(quarantined) = runtime.quarantined(db, 10)
   s.check(
-    list.all(quarantined, fn(q) { q.failures == 3 && q.reason == "callback" }),
+    list.all(quarantined, fn(q) { q.failures == 3 && q.reason == "raised" }),
     "each poison item was counted three times as a callback failure",
   )
   s.check(list.length(quarantined) == 2, "both poison items paused")

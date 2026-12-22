@@ -50,7 +50,7 @@ pub fn main() {
     500,
   )
   let assert Ok([stuck]) = runtime.quarantined(db, 10)
-  let assert "corrupt" = stuck.reason
+  let assert "corrupt sql row" = stuck.reason
   let assert Ok(_) = runtime.stop(run.data)
   sql(admin, "UPDATE reminders.counts SET count = 0 WHERE item = 'bad'")
   sql(admin, "ALTER TABLE reminders.counts ALTER COLUMN count SET NOT NULL")

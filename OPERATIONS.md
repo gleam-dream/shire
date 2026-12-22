@@ -610,7 +610,7 @@ IDs may sort as they like: the journal's key
 | Signal | Source | Watch for |
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all, including future and paused), `due` (can be delivered now), `paused`, `oldest_due` | `now - oldest_due` growing: delivery falls behind. `paused > 0`: see [quarantine](#quarantine-and-repair). |
-| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each event to copy, each [subscriber](#subscribers), each reply not fetched, and each queue that this process does not serve (`Unserved`): `pending`, `late`, `paused`, `oldest`, `untaken`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `SchemaChanged` or `Standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
+| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each event to copy, each [subscriber](#subscribers), each reply not fetched, and each queue that this process does not serve (`Unserved`): `pending`, `late`, `paused`, `oldest`, `untaken`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `schema changed` or `standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
 | A subscriber that nobody serves | `event.overview(store)`: `queued.untaken`, since when the next copy has been there to take | `now - untaken` over a time of your choice: see [subscribers](#subscribers). |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
 | Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
@@ -663,8 +663,9 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
   your code, SQLSTATEs and the names of constraints.
 - **No event holds a command, an answer, a message ID, an instance key, or text
   of a port or a receiver.** `Failed("port")` and `Failed("retry later")` say
-  only that much. A caller has the whole `Fault`; for a worker's item the text
-  is in `runtime.quarantined` once it was counted. While an item waits, its
+  only that much. A caller has the whole `Fault`; for a worker's item the
+  [reason](#quarantine-and-repair) is in `runtime.quarantined` once it was
+  counted. While an item waits, its
   latest reason is in the column `reason` of `folio_pending`, and `queues` gives
   that of the oldest.
 - **`RefusedBy(constraint)` asks for a look at the code.** The caller was refused,
@@ -702,19 +703,34 @@ waits, later items of the same workflow instance can overtake it; in loaded runs
 20 to 39 did.
 
 Every other failure is counted. The item is tried again after 100 ms and after
-200 ms, and the third failure pauses it with a reason:
+200 ms, and the third failure pauses it with a reason. The reason begins with
+the word that the item's [events](#events) have in `Failed`, and goes on with
+what Folio knows:
 
 | Reason | Cause |
 | --- | --- |
-| `corrupt` | A command, a row or a receipt that the code cannot read. |
-| `callback` | An exception in a codec, key function, rule, port or receiver. |
-| `port <text>` | A port's query returned an unexpected number of rows or an integer out of range, or the port broke its transaction. |
+| `corrupt <what>` | Stored text that the code cannot read: `corrupt command of order`, `corrupt refusal of order`, or a row, `corrupt sql row`. `corrupt port` is a row that a port refused with `port.unexpected`. |
+| `raised` | An exception in a codec, key function, rule, port or receiver. |
+| `port <what>` | A port's query returned an unexpected number of rows (`port wrote 1 rows, expected 2`) or an integer out of range, or the port broke its transaction. |
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
-| `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, an outlet with no receiver, or another message under an ID that has a receipt. The last can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps, because the other context answers `ReusedId`. |
-| `contract` | The work names something this definition does not have. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `constraint <name>` | A write broke this constraint of your tables. `constraint` alone: a trigger raised something else as the name. |
+| `invalid <what>` | A value that cannot be written: `invalid answer of order`, `invalid key of order`, `invalid due time of deadline approval of order`. `invalid settlement of order`: a `Settle` where nothing was owed. |
+| `duplicate deadline <name>` | One turn armed or disarmed this deadline twice. |
+| `mismatch <what>` | The work names something this definition does not have: `mismatch deadline approval of order`. |
+| `unbound <name>` | An outlet with no receiver. |
+| `internal <what>` | Folio could not complete the delivery for a reason of its own, which the text says. |
+| `reused id` | Another message has a receipt under this ID. This can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps, because the other context answers `rejected reused id`. |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`. Or the other context of a [link](#links) met a lasting fault, whose reason from this table follows: `rejected storage 42501`. `rejected erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
 | `copied` | The item waited in an outlet, or for a workflow that the definition in use did not have, when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
+
+A reason holds the names of your code and tables, SQLSTATEs and numbers of rows,
+and no value of a command, a row or an answer. The one exception is the text of
+a receiver of your own: write no data of a person into `Rejected` or
+`RetryLater`.
+
+An item that an older Folio paused keeps its reason, such as `invalid`,
+`contract` or `callback`, and `resume_all` takes it.
 
 A paused item blocks nothing else. To repair it:
 
@@ -807,7 +823,7 @@ its own.
   Let it submit the command that asked again, under the same ID. That brings the answer, and
   `resume` then clears the paused reply, which is a repeat. In events a request
   that is repeated after its settlement ends as the settlement, not as `Owed`.
-- **`rejected Erased`**: the asker has erased the request, and nobody waits for
+- **`rejected erased`**: the asker has erased the request, and nobody waits for
   this reply. See [below](#what-waits-and-what-was-not-read).
 - **The poll costs the other context little.** With a poll of 100 ms one took
   1.3 ms, 3 ms beside 20,000 due items of its own and 11 ms beside 200,000
@@ -969,14 +985,14 @@ that age, and only those: `older_than: duration.hours(24 * 30)` is thirty days. 
 sent again.** What it queues has the same IDs as the first time. If those still
 have receipts, they count as done: a reminder with the same content does not run
 again, and an outlet's receiver is not called. With other content they are
-quarantined as `invalid`. To have all of it run again, erase and forget the
+quarantined as `reused id`. To have all of it run again, erase and forget the
 receipts of what the turn queued together with its own.
 
 **Over a link, forget an ID at the sender only after the other context has
 forgotten it, and never use it for another message.** A context that has erased a
 message keeps only its digest and cannot tell another one from a repeat. Over
 `link.forward` the new message then counts as delivered, though the other context
-never took it. Over `link.request` it is paused as `rejected Erased`.
+never took it. Over `link.request` it is paused as `rejected erased`.
 
 Choose an age beyond every retry, restored backup and delayed message. Until then an erased receipt takes about 235 bytes with its index
 entry. A million went in 2 seconds, 1,000 at a time.
@@ -991,13 +1007,13 @@ of it.
 | A deadline or a queued command | Let it be delivered, then erase again. |
 | An item in the [quarantine](#quarantine-and-repair) | Repair and `resume` it, or delete its row from `folio_pending` as the owner. |
 | A request whose answer is still owed | Settle it with a turn of its instance. |
-| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it is paused as `rejected Erased`, or belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
+| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it is paused as `rejected erased`, or belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
 
 Its request keeps its receipt until then. The asker's erasure does not say that
 another context still owes it an answer. If that answer comes, it is paused there
-as `rejected Erased`.
+as `rejected erased`.
 
-An outlet's item paused as `rejected Erased` is a request that was sent again,
+An outlet's item paused as `rejected erased` is a request that was sent again,
 by a restored database for example, after the other context had erased it. It ran
 nothing there, and the answer is gone. Erase the person here too: delete the
 item's row, and call `runtime.erase`.
@@ -1035,7 +1051,7 @@ the whole list of erasures there before it serves. An ID that was erased before
 the backup is still known.
 
 A message that the restored database sends again to a context that has erased it
-runs nothing there. Over `link.request` it is paused as `rejected Erased`, and
+runs nothing there. Over `link.request` it is paused as `rejected erased`, and
 over `link.forward`, where nobody waits for an answer, it counts as delivered.
 
 ## Backup and restore
@@ -1113,7 +1129,7 @@ many rather than too few.
 - **Do not submit such a message by hand.** A hand-made request does not say who
   asked, so nobody hears of its settlement, and a wrong command under the right
   ID cannot be taken back.
-- **`ReusedId`**, from `send_again` or as the reason of a paused reply: the
+- **`ReusedId`**, from `send_again`, or `rejected reused id` as the reason of a paused reply: the
   request was decided again and came to another answer than the one that the
   asker already has. The two contexts disagree now, and a person has to decide
   which one to correct, with a new command.

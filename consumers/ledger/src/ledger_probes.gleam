@@ -163,7 +163,7 @@ fn lossy_refusal() -> Nil {
       ),
     )
     |> context.build
-  let assert Error(error.Invalid("probe.reason.v1")) =
+  let assert Error(error.Invalid("refusal of refuse")) =
     runtime.submit(runtime.memory(definition, 0), "x", address, "a")
   io.println("probe codec: a non-round-tripping refusal became Invalid fault")
 }

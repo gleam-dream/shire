@@ -1091,7 +1091,7 @@ fn older(admin: Pool, w: World) -> Nil {
   place(w, "b", 1)
   place(w, "c", 8)
   let failed = work(new)
-  let assert [error.Unacknowledged(error.Rejected("ReusedId")), ..] = failed
+  let assert [error.Unacknowledged(error.Rejected("reused id")), ..] = failed
   let assert True = list.all(failed, fn(f) { Ok(f) == list.first(failed) })
   let assert [#("a", 1), #("b", 1), #("c", 1)] = heard(w, "loyalty")
   let assert [#("a", 1), #("b", 1), #("c", 1)] = heard(w, "billing")

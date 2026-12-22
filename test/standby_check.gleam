@@ -152,7 +152,7 @@ fn failover(admin: Pool) -> Nil {
     Queued(late: 200, paused: 0, oldest: Some(_), reason:, ..),
     _,
   ]) = runtime.queues(store)
-  let assert "Standby" = reason
+  let assert "standby" = reason
   installed.execute(promoted, "SELECT pg_promote()")
   tell(numbered("after", 20))
   until("the rest", 1500, fn() { sent() == 0 })

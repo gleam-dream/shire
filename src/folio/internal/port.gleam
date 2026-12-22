@@ -3,6 +3,7 @@
 
 import folio/error.{type Fault}
 import folio/internal/coding.{type Codec}
+import folio/internal/meter
 import folio/internal/sql
 import gleam/bool
 import gleam/erlang/reference.{type Reference}
@@ -199,7 +200,7 @@ fn odd(reason: String) -> Failure {
 /// The stored row is at fault, as one that does not decode is. Not remembered: a
 /// port may build one before it knows it needs it, as an argument.
 pub fn unexpected(reason: String) -> Failure {
-  Failure(sql.Refusal(error.Corrupt(reason)))
+  Failure(sql.Refusal(error.Corrupt(meter.of_a_port <> reason)))
 }
 
 /// The first failure that a helper made in this call of a port's function, or
