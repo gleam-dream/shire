@@ -34,6 +34,11 @@ pub type Reopen {
   Reopen(account: String, invoice: String)
 }
 
+/// Delete an account that owes nothing.
+pub type Close {
+  Close(account: String)
+}
+
 pub type Pay {
   Pay(account: String, invoice: String, payment: String, amount: Int)
 }
@@ -110,6 +115,14 @@ pub fn reopen() -> Codec(Reopen) {
     codec.tag(reopen, #(r.account, r.invoice))
   })
   |> codec.initial("ledger reopen", _)
+}
+
+pub fn close() -> Codec(Close) {
+  codec.text
+  |> codec.map("ledger.close", fn(c: Close) { c.account }, fn(a) {
+    Ok(Close(a))
+  })
+  |> codec.initial("ledger close", _)
 }
 
 pub fn pay() -> Codec(Pay) {

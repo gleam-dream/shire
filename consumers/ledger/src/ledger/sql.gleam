@@ -73,6 +73,31 @@ VALUES ($1, $2, $3, $4, $5)
   |> pog.execute(db)
 }
 
+/// Delete an account with its settled history.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn close(
+  db: pog.Connection,
+  account_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete an account with its settled history.
+WITH payments AS (
+  DELETE FROM ledger.payments WHERE account_id = $1
+), invoices AS (
+  DELETE FROM ledger.invoices WHERE account_id = $1
+)
+DELETE FROM ledger.accounts WHERE id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `invoice` query
 /// defined in `./src/ledger/sql/invoice.sql`.
 ///

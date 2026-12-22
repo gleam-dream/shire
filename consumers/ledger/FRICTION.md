@@ -2,20 +2,42 @@
 
 A receivables ledger built only against Folio's public API. It is one context
 rooted on the account ID, with three tables of its own (`accounts`,
-`invoices`, `payments`) and five workflows (`credit`, `invoice`, `payment`,
-`collection`, `reopen`) that write overlapping rows.
+`invoices`, `payments`) and six workflows (`credit`, `invoice`, `payment`,
+`collection`, `reopen`, `closing`) that write overlapping rows.
 
 | File | Holds |
 | --- | --- |
 | `src/ledger/policy.gleam` | the domain types and the credit limit rule, `admit`; no Folio types |
-| `src/ledger.gleam` | the five workflows, written once for both backends |
+| `src/ledger.gleam` | the six workflows, written once for both backends |
 | `src/ledger/postgres.gleam`, `src/ledger/sql/` | the PostgreSQL ports and their queries |
 | `src/ledger/memory.gleam` | the memory ports, over a book per account |
 | `priv/migrations/` | Folio's tables, then the ledger's |
 
 Run `./run.sh` (toolchain on PATH). It runs `src/ledger_memory.gleam`,
 `src/ledger_probes.gleam` (one reproduction for each finding marked *probe*)
-and `src/ledger_postgres.gleam` against a disposable cluster.
+`src/ledger_postgres.gleam` and `src/ledger_erasure.gleam` against a
+disposable cluster.
+
+## Erasing a person
+
+The account ID is the person's address, so it is in keys, commands, message IDs
+and bank references. `src/ledger_erasure.gleam` erases one of two accounts:
+`closing` deletes its rows, and `runtime.erase` with `ledger.about(account)`
+what Folio keeps. `about` decodes the command of each workflow with its codec;
+a workflow that is not listed is reported as `unread`.
+
+- Before, six tables name the person. After the first pass only `folio_pending`
+  does, with the two deadlines that are still to come, which the erasure lists.
+  They are delivered, refused, and gone with the second pass.
+- `public.named` (`scripts/named.sql`) then finds the person in no table. A
+  repeated message, a second delivery and an audit answer `Erased`, and the
+  other account's turn still replays.
+- **A backup brings the person back.** The database is restored from a real dump
+  taken before the erasure, and the same steps erase the person again.
+- **Control.** After `runtime.forget` the old request runs again.
+- **Friction.** Deadlines keep an account from being erased at once: `closing`
+  cannot disarm a slot of another instance (P4 in the
+  [proposals](../../PROPOSALS.md)), so one waits until they are due.
 
 ## The credit limit
 
@@ -83,7 +105,7 @@ controls run, and then exactly their seven accounts. With it, it finds nothing.
   identical submissions share one outcome. 8 racing payloads under one ID give
   1 acceptance and 7 `ReusedId`. One payment ID raced on two invoices commits
   one row and one `DuplicatePayment`, with no duplicate-key fault.
-- **Memory and PostgreSQL agree.** `folio/conformance` sends 48 commands and
+- **Memory and PostgreSQL agree.** `folio/conformance` sends 52 commands and
   deliveries to both, on checked stores. The receipts, with the state and facts
   each turn loaded, the accounts' whole books and the deadlines are equal after
   each. Two numbers past their column end the turn on PostgreSQL alone, one of
@@ -186,7 +208,7 @@ message from inside the port.
 An invoice is now a Gleam type, a table, two Squirrel row types (`InvoiceRow`
 and `InvoicesRow`), a decoder for each, the arguments of `put_invoice`, and a
 codec. The codec exists only because `port.recorded` needs one for the state
-and the facts: about 45 lines for the replay of five workflows. A mapping
+and the facts: about 45 lines for the replay of six workflows. A mapping
 could describe it once, and Folio leaves that to the application.
 
 ### 15. Unsafe: the arguments of a generated insert have no names

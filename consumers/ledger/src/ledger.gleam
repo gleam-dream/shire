@@ -39,9 +39,10 @@ import ledger/policy.{
   UnknownAccount, UnknownInvoice,
 }
 import ledger/wire.{
-  type Collect, type CreditCommand, type InvoiceAnswer, type InvoiceCommand,
-  type Pay, type Receipt, type Reopen, Cancel, Collect, Issue, IssuedWithin,
-  MarkOverdue, OpenAccount, Receipt, Released, Remind, SetLimit,
+  type Close, type Collect, type CreditCommand, type InvoiceAnswer,
+  type InvoiceCommand, type Pay, type Receipt, type Reopen, Cancel, Collect,
+  Issue, IssuedWithin, MarkOverdue, OpenAccount, Receipt, Released, Remind,
+  SetLimit,
 }
 
 /// Ticks between the reminder and the overdue escalation.
@@ -55,6 +56,7 @@ pub type Ledger(mode) {
     payment: Address(Pay, Receipt, Refusal),
     collection: Address(Collect, Stage, Refusal),
     reopen: Address(Reopen, Int, Refusal),
+    closing: Address(Close, Nil, Refusal),
   )
 }
 
@@ -75,6 +77,8 @@ pub type Ports(mode) {
     payment: Port(mode, Pay, Paying, Nil, Settlement),
     collection: Port(mode, Collect, Option(Invoice), Nil, Invoice),
     reopen: Port(mode, Reopen, Option(Invoice), Standing, Invoice),
+    /// The fact is the open total.
+    closing: Port(mode, Close, Option(Account), Int, Nil),
   )
 }
 
@@ -138,6 +142,15 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       key: fn(c: Reopen) { #(c.account, c.invoice) },
       command: wire.reopen(),
       answer: wire.cents(),
+      refusal: reason,
+    )
+  let #(ctx, closing) =
+    workflow.at(
+      ctx,
+      "closing",
+      key: fn(c: Close) { c.account },
+      command: wire.close(),
+      answer: codec.unit,
       refusal: reason,
     )
 
@@ -239,6 +252,24 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
         }
       },
     )
+  let closes =
+    workflow.define(
+      closing,
+      ports.closing
+        |> port.recorded(
+          state: codec.option(wire.account()),
+          facts: codec.integer,
+        ),
+      decide: fn(account, open, _, _) {
+        case account, policy.admit(0, open, 0) {
+          None, _ -> workflow.Refuse(UnknownAccount)
+          _, Error(refusal) -> workflow.Refuse(refusal)
+          Some(_), Ok(_) -> workflow.Accept(Nil, Nil)
+        }
+      },
+      evolve: fn(_, _) { None },
+      react: fn(_, _) { [] },
+    )
   use definition <- result.map(
     ctx
     |> context.workflow(crediting)
@@ -246,9 +277,43 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
     |> context.workflow(paying)
     |> context.workflow(collecting)
     |> context.workflow(reopening)
+    |> context.workflow(closes)
     |> context.build,
   )
-  Ledger(definition:, credit:, invoice:, payment:, collection:, reopen:)
+  Ledger(
+    definition:,
+    credit:,
+    invoice:,
+    payment:,
+    collection:,
+    reopen:,
+    closing:,
+  )
+}
+
+/// Whether a command concerns this account, for `runtime.erase`. A workflow
+/// that is not listed answers `Error(Nil)`, and the erasure then names it.
+pub fn about(account: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  fn(workflow, command, _) {
+    case workflow {
+      "credit" -> read(command, wire.credit_command(), fn(c) { c.account })
+      "invoice" -> read(command, wire.invoice_command(), fn(c) { c.account })
+      "payment" -> read(command, wire.pay(), fn(c) { c.account })
+      "collection" -> read(command, wire.collect(), fn(c) { c.account })
+      "reopen" -> read(command, wire.reopen(), fn(c) { c.account })
+      "closing" -> read(command, wire.close(), fn(c) { c.account })
+      _ -> Error(Nil)
+    }
+    |> result.map(fn(named) { named == account })
+  }
+}
+
+fn read(
+  command: String,
+  codec: codec.Codec(c),
+  account: fn(c) -> String,
+) -> Result(String, Nil) {
+  codec.decode(codec, command) |> result.map(account)
 }
 
 fn paying_state() -> codec.Codec(Paying) {

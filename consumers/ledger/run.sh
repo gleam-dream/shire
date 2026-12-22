@@ -55,5 +55,25 @@ gleam run -m ledger_postgres
 # The audit as an operator schedules it. The controls' accounts are in it.
 [[ -z $(sql -d ledger -f src/ledger/sql/over_limit.sql) ]]
 psql -X -v ON_ERROR_STOP=1 -d unprotected -f src/ledger/sql/over_limit.sql
+# One person erased, from the tables and from a backup taken before it. Then
+# what a file of the cluster still holds: the tables are clean before that is.
+createdb -T generate_ledger erasure
+sql -d erasure -f ../../scripts/named.sql
+step() { LEDGER_DATABASE="$1" ROLE="$2" gleam run --no-print-progress -m ledger_erasure; }
+step erasure seed
+pg_dump -Fc -d erasure -f "$tmp/before.dump"
+step erasure erase
+sql -d erasure -c "SELECT public.forms('ada@example.org')" > "$tmp/forms"
+[[ -s "$tmp/forms" ]]
+held() { (cd "$tmp/db" && { LC_ALL=C grep -rlaF -f "$tmp/forms" "$1" || true; } | wc -l | xargs); }
+statistics() { sql -d erasure -c "SELECT count(DISTINCT s.tablename) FROM pg_stats s, public.forms('ada@example.org') f WHERE s.schemaname = 'ledger' AND strpos(s::text, f) > 0"; }
+sql -d erasure -c CHECKPOINT
+echo "after the erasure: $(held base) data files, $(held pg_wal) log files and the statistics of $(statistics) tables still hold the person"
+sql -d erasure -c 'VACUUM (FULL, ANALYZE)'
+sql -d erasure -c CHECKPOINT
+echo "after VACUUM (FULL, ANALYZE): $(held base) data files, $(held pg_wal) log files and the statistics of $(statistics) tables"
+createdb restored
+pg_restore -d restored --exit-on-error "$tmp/before.dump"
+step restored restored
 # Evidence that the database, not luck, arbitrated the races.
 echo "server log: $(grep -c 'could not serialize access' "$tmp/log" || true) serialization failures, $(grep -c 'deadlock detected' "$tmp/log" || true) deadlocks, $(grep -c 'duplicate key' "$tmp/log" || true) duplicate-key errors"

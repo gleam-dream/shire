@@ -10,8 +10,8 @@ import ledger/policy.{
   type Account, type Book, type Invoice, type Standing, Book, Standing,
 }
 import ledger/wire.{
-  type Collect, type CreditCommand, type InvoiceCommand, type Pay, type Reopen,
-  Cancel, Issue,
+  type Close, type Collect, type CreditCommand, type InvoiceCommand, type Pay,
+  type Reopen, Cancel, Issue,
 }
 
 pub type Books =
@@ -19,13 +19,15 @@ pub type Books =
 
 /// The ports, over books that keep the credit limit as the tables do.
 pub fn ports() -> Ports(Memory(Books)) {
-  let Ports(credit:, invoice:, payment:, collection:, reopen:) = unkept()
+  let Ports(credit:, invoice:, payment:, collection:, reopen:, closing:) =
+    unkept()
   Ports(
     credit: within_limits(credit),
     invoice: within_limits(invoice),
     payment: within_limits(payment),
     collection: within_limits(collection),
     reopen: within_limits(reopen),
+    closing:,
   )
 }
 
@@ -100,6 +102,15 @@ pub fn unkept() -> Ports(Memory(Books)) {
     reopen: reopen(fn(books, c) {
       #(invoice(books, c.account, c.invoice), standing(books, c.account))
     }),
+    closing: port.memory(
+      load: fn(books, c: Close) {
+        let standing = standing(books, c.account)
+        #(standing.account, standing.open)
+      },
+      save: fn(books, s: Step(Close, Option(Account), Nil)) {
+        dict.delete(books, s.command.account)
+      },
+    ),
   )
 }
 

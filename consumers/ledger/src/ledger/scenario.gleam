@@ -16,7 +16,7 @@ import ledger/policy.{
   Current, Invoice, Open, Overdue, Paid, Payment,
 }
 import ledger/wire.{
-  Cancel, Collect, Issue, OpenAccount, Pay, Remind, Reopen, SetLimit,
+  Cancel, Close, Collect, Issue, OpenAccount, Pay, Remind, Reopen, SetLimit,
 }
 
 /// The account's open total and its limit, which it is within.
@@ -81,6 +81,14 @@ pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
         call("inv-1", app.invoice, Issue("acme", "1", 400, base + 100)),
         "accepted IssuedWithin(600)",
       ),
+      // An account that owes nothing can be closed.
+      #(
+        call("close-1", app.closing, Close("acme")),
+        "refused OverLimit(400, 0)",
+      ),
+      #(call("close-2", app.closing, Close("ghost")), "refused UnknownAccount"),
+      #(call("brief", app.credit, OpenAccount("brief", 5)), "accepted 5"),
+      #(call("close-3", app.closing, Close("brief")), "accepted Nil"),
       #(
         call("inv-2", app.invoice, Issue("acme", "2", 500, base + 200)),
         "accepted IssuedWithin(100)",

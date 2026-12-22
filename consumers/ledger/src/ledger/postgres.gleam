@@ -16,8 +16,8 @@ import ledger/policy.{
 }
 import ledger/sql
 import ledger/wire.{
-  type Collect, type CreditCommand, type InvoiceCommand, type Pay, type Reopen,
-  Cancel, Issue,
+  type Close, type Collect, type CreditCommand, type InvoiceCommand, type Pay,
+  type Reopen, Cancel, Issue,
 }
 import pog
 
@@ -86,6 +86,15 @@ pub fn ports() -> Ports(Postgres) {
       },
     ),
     reopen: reopen(load_reopen),
+    closing: port.postgres(
+      load: fn(db, c: Close) {
+        use standing <- result.map(standing(db, c.account))
+        #(standing.account, standing.open)
+      },
+      save: fn(db, s: Step(Close, Option(Account), Nil)) {
+        port.wrote(db, sql.close(_, s.command.account), rows: 1)
+      },
+    ),
   )
 }
 
