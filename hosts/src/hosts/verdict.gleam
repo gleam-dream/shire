@@ -11,6 +11,7 @@ import gleam/option
 import gleam/result
 import gleam/string
 import hosts/host
+import hosts/install.{type Place}
 import pog
 
 pub fn number(db: pog.Connection, query: String) -> Int {
@@ -33,19 +34,19 @@ pub fn expect(what: String, found: Int, wanted: Int) -> List(String) {
 
 /// `count` commands of 1 were settled, each once, with the balances kept as
 /// `unit` for one.
-pub fn credited(db: pog.Connection, count: Int, unit: Int) -> List(String) {
+pub fn credited(at: Place, count: Int, unit: Int) -> List(String) {
   expect(
     "the balances",
-    number(db, "SELECT coalesce(sum(balance), 0)::bigint FROM desk.accounts"),
+    number(at.db, "SELECT coalesce(sum(balance), 0)::bigint FROM desk.accounts"),
     count * unit,
   )
 }
 
 /// And each left one receipt, one reminder and one payment, and nothing waits.
-pub fn settled(db: pog.Connection, count: Int, unit: Int) -> List(String) {
-  let holds = fn(what, query) { expect(what, number(db, query), count) }
+pub fn settled(at: Place, count: Int, unit: Int) -> List(String) {
+  let holds = fn(what, query) { expect(what, number(at.db, query), count) }
   list.flatten([
-    credited(db, count, unit),
+    credited(at, count, unit),
     holds(
       "receipts",
       "SELECT count(*) FROM desk.folio_journal WHERE machine = 'add'",
@@ -54,8 +55,16 @@ pub fn settled(db: pog.Connection, count: Int, unit: Int) -> List(String) {
       "reminders",
       "SELECT coalesce(sum(count), 0)::bigint FROM desk.reminders",
     ),
-    holds("payments", "SELECT count(*) FROM outside.payments"),
-    expect("pending", number(db, "SELECT count(*) FROM desk.folio_pending"), 0),
+    expect(
+      "payments",
+      number(at.other, "SELECT count(*) FROM outside.payments"),
+      count,
+    ),
+    expect(
+      "pending",
+      number(at.db, "SELECT count(*) FROM desk.folio_pending"),
+      0,
+    ),
   ])
 }
 
@@ -65,8 +74,8 @@ pub fn receipt(id: String) -> String {
 }
 
 /// Wait until the workers have done everything, or for `ms`.
-pub fn idle(db: pog.Connection, ms: Int) -> Nil {
-  waits(db, "SELECT count(*) FROM desk.folio_pending", 0, ms)
+pub fn idle(at: Place, ms: Int) -> Nil {
+  waits(at.db, "SELECT count(*) FROM desk.folio_pending", 0, ms)
 }
 
 /// Wait until the query gives this number, or for `ms`: what was waited for is

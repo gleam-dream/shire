@@ -10,15 +10,14 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
-import hosts/database.{env}
+import hosts/database.{First, env}
 import hosts/desk
 import hosts/host
-import hosts/install
+import hosts/install.{type Place}
 import hosts/verdict
 import pog
 
 pub fn main() -> Nil {
-  let admin = pog.named_connection(database.pool("postgres", 1))
   let asked = string.split(env("HOSTS_SCENARIOS"), " ")
   list.each(asked, fn(name) {
     let from = host.millis()
@@ -34,7 +33,7 @@ pub fn main() -> Nil {
         name,
       )
       as name
-    scenario(admin)
+    scenario()
     io.println(name <> ": " <> int.to_string(host.millis() - from) <> " ms")
   })
 }
@@ -54,10 +53,6 @@ fn control(what: String, violations: List(String)) -> Nil {
   }
 }
 
-fn open(admin, name: String) -> pog.Connection {
-  pog.named_connection(install.fresh(admin, name))
-}
-
 fn on(hosts: List(host.Host), line: String) -> Nil {
   list.each(hosts, host.tell(_, line))
 }
@@ -66,38 +61,41 @@ fn on(hosts: List(host.Host), line: String) -> Nil {
 
 const many = 400
 
-fn shared(admin: pog.Connection) -> Nil {
-  let #(db, one, other) = both(admin, "shared", "folio")
+fn shared() -> Nil {
+  let #(at, one, other) = both("shared", "folio")
   holds(
     "two nodes were given the same "
       <> int.to_string(many)
       <> " IDs and both delivered: one receipt, reminder and payment for each, and one answer",
     list.flatten([
-      verdict.settled(db, many, 1),
+      verdict.settled(at, many, 1),
       verdict.agree(one, other),
       verdict.serial(one, "n", 5),
       verdict.serial(other, "n", 5),
-      verdict.expect("nodes that delivered", delivering(db), 2),
+      verdict.expect("nodes that delivered", delivering(at), 2),
     ]),
   )
   io.println(
     "    the receiver was called "
-    <> int.to_string(verdict.number(db, "SELECT count(*) FROM outside.calls"))
+    <> int.to_string(verdict.number(
+      at.other,
+      "SELECT count(*) FROM outside.calls",
+    ))
     <> " times; "
     <> string.inspect(list.last(one))
     <> ", "
     <> string.inspect(list.last(other)),
   )
 
-  let #(db, one, other) = both(admin, "shared_plain", "plain")
+  let #(at, one, other) = both("shared_plain", "plain")
   control(
     "the same work in statements of their own",
-    list.append(verdict.credited(db, many, 1), verdict.agree(one, other)),
+    list.append(verdict.credited(at, many, 1), verdict.agree(one, other)),
   )
 }
 
-fn delivering(db: pog.Connection) -> Int {
-  verdict.number(db, "SELECT count(DISTINCT node) FROM outside.calls")
+fn delivering(at: Place) -> Int {
+  verdict.number(at.other, "SELECT count(DISTINCT node) FROM outside.calls")
 }
 
 /// End the nodes of a run: their connections are needed for the next.
@@ -106,40 +104,40 @@ fn over(hosts: List(host.Host)) -> Nil {
 }
 
 /// Two nodes submit the same IDs at once; what each said.
-fn both(admin, name: String, how: String) {
-  let db = open(admin, name)
+fn both(name: String, how: String) {
+  let at = install.desk(name)
   let hosts =
     list.map(["-a", "-b"], fn(n) { host.ready(name <> n, name, "first") })
   on(hosts, "work")
   on(hosts, "load n " <> int.to_string(many) <> " 5 8 " <> how)
   let assert [one, other] = list.map(hosts, host.heard(_, "loaded", 120_000))
-  verdict.idle(db, 30_000)
+  verdict.idle(at, 30_000)
   over(hosts)
-  #(db, one, other)
+  #(at, one, other)
 }
 
 // --- A node is killed -------------------------------------------------------
 
-fn killed(admin: pog.Connection) -> Nil {
-  let #(db, answer) = in_a_turn(admin, "turn", "folio")
+fn killed() -> Nil {
+  let #(at, answer) = in_a_turn("turn", "folio")
   holds(
     "a node was killed after its turn had saved: the other settled the ID, and it was credited once. Its answer, "
       <> answer,
-    verdict.settled(db, 1, 1),
+    verdict.settled(at, 1, 1),
   )
-  let #(db, _) = in_a_turn(admin, "turn_plain", "plain")
+  let #(at, _) = in_a_turn("turn_plain", "plain")
   control(
     "killed after a write that is a statement of its own",
-    verdict.credited(db, 1, 1),
+    verdict.credited(at, 1, 1),
   )
-  in_a_call(admin)
-  under_load(admin)
+  in_a_call()
+  under_load()
 }
 
 /// The first node is killed between the write and what comes after it, and the
 /// second is sent the same ID.
-fn in_a_turn(admin, name: String, how: String) {
-  let db = open(admin, name)
+fn in_a_turn(name: String, how: String) {
+  let at = install.desk(name)
   let first = host.ready(name <> "-a", name, "first")
   let second = host.ready(name <> "-b", name, "first")
   host.tell(first, "hold turn")
@@ -150,15 +148,15 @@ fn in_a_turn(admin, name: String, how: String) {
   host.tell(second, "load k 1 1 1 " <> how)
   let answer = host.until(second, "settled", 20_000)
   let met = host.until(second, "loaded", 1000)
-  verdict.idle(db, 10_000)
+  verdict.idle(at, 10_000)
   over([second])
-  #(db, answer <> ", " <> met)
+  #(at, answer <> ", " <> met)
 }
 
 /// The receiver had taken the call, and its sender was killed before it heard
 /// so. Folio promises that it is called again, under the same ID.
-fn in_a_call(admin) -> Nil {
-  let db = open(admin, "call")
+fn in_a_call() -> Nil {
+  let at = install.desk("call")
   let first = host.ready("call-a", "call", "first")
   let second = host.ready("call-b", "call", "first")
   host.tell(first, "hold call")
@@ -167,17 +165,17 @@ fn in_a_call(admin) -> Nil {
   let _ = host.until(first, "held call", 10_000)
   host.kill(first)
   host.tell(second, "work")
-  verdict.idle(db, 20_000)
+  verdict.idle(at, 20_000)
   over([second])
   holds(
     "a node was killed while the receiver had its call: the other called again, and one payment came of it",
-    verdict.settled(db, 1, 1),
+    verdict.settled(at, 1, 1),
   )
   control(
     "a receiver that does not look at the ID",
     verdict.expect(
       "payments",
-      verdict.number(db, "SELECT count(*) FROM outside.calls"),
+      verdict.number(at.other, "SELECT count(*) FROM outside.calls"),
       1,
     ),
   )
@@ -185,8 +183,8 @@ fn in_a_call(admin) -> Nil {
 
 /// Both nodes have the same IDs to settle and deliver, and one is killed when
 /// some of them are done.
-fn under_load(admin) -> Nil {
-  let db = open(admin, "load")
+fn under_load() -> Nil {
+  let at = install.desk("load")
   let first = host.ready("load-a", "load", "first")
   let second = host.ready("load-b", "load", "first")
   on([first, second], "work")
@@ -194,7 +192,7 @@ fn under_load(admin) -> Nil {
   let before = host.heard(first, "settled n100 ", 60_000)
   host.kill(first)
   let after = host.heard(second, "loaded", 120_000)
-  verdict.idle(db, 30_000)
+  verdict.idle(at, 30_000)
   over([second])
   holds(
     "a node was killed when it had settled "
@@ -203,7 +201,7 @@ fn under_load(admin) -> Nil {
       <> int.to_string(many)
       <> " IDs: the other settled them all, with the same answers",
     list.flatten([
-      verdict.settled(db, many, 1),
+      verdict.settled(at, many, 1),
       verdict.agree(before, after),
       verdict.serial(after, "n", 5),
     ]),
@@ -212,17 +210,17 @@ fn under_load(admin) -> Nil {
 
 // --- Old and new code beside each other -------------------------------------
 
-fn release(admin: pog.Connection) -> Nil {
-  raising(admin)
-  unfenced(admin)
-  adding(admin)
+fn release() -> Nil {
+  raising()
+  unfenced()
+  adding()
 }
 
 /// Two old nodes serve, and a new one waits for its release, which commits
 /// while they are at work. The new one then has the same IDs to settle.
-fn raising(admin) -> Nil {
-  let #(db, before, after, late) =
-    rolled(admin, "raised", "second", fn(db) {
+fn raising() -> Nil {
+  let #(at, before, after, late) =
+    rolled("raised", "second", fn(db) {
       install.apply(db, ["desk", "2"], [desk.to_hundredths])
     })
   let refused = verdict.refused(before)
@@ -234,7 +232,7 @@ fn raising(admin) -> Nil {
       <> " submissions of the old nodes were refused, and the new one settled every ID once and gave the old answers. Afterwards: "
       <> late,
     list.flatten([
-      verdict.settled(db, many, 100),
+      verdict.settled(at, many, 100),
       verdict.agree(before, after),
       verdict.serial(after, "n", 5),
       verdict.expect(
@@ -250,22 +248,22 @@ fn raising(admin) -> Nil {
   )
 }
 
-fn unfenced(admin) -> Nil {
-  let #(db, _, _, _) =
-    rolled(admin, "unfenced", "unfenced", fn(db) {
+fn unfenced() -> Nil {
+  let #(at, _, _, _) =
+    rolled("unfenced", "unfenced", fn(db) {
       install.execute(db, desk.to_hundredths)
     })
   control(
     "the same change under the old number",
-    verdict.credited(db, many, 100),
+    verdict.credited(at, many, 100),
   )
 }
 
 /// Old nodes at work, then the release, then a new node with the same IDs.
 /// Gives what the old nodes and the new one said, and what an old node answers
 /// to one more ID afterwards.
-fn rolled(admin, name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
-  let db = open(admin, name)
+fn rolled(name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
+  let at = install.desk(name)
   let old =
     list.map(["-a", "-b"], fn(n) { host.ready(name <> n, name, "first") })
   let assert [first, second] = old
@@ -274,7 +272,7 @@ fn rolled(admin, name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
   on(old, "work")
   on(old, load)
   let early = host.heard(first, "settled n100 ", 60_000)
-  migrate(db)
+  migrate(at.db)
   let _ = host.until(new, "ready", 30_000)
   on([new], "work")
   on([new], load)
@@ -285,19 +283,19 @@ fn rolled(admin, name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
       host.heard(second, "loaded", 120_000),
     ])
   let after = host.heard(new, "loaded", 120_000)
-  verdict.idle(db, 30_000)
+  verdict.idle(at, 30_000)
   host.tell(first, "submit late a0 5000")
   let late = host.until(first, "answer late", 10_000)
   over([new, ..old])
-  #(db, before, after, late)
+  #(at, before, after, late)
 }
 
 /// A release that only adds: both nodes serve. What only the new code knows
 /// waits until a new node has a worker, and holds nothing else up.
-fn adding(admin) -> Nil {
-  let db = open(admin, "beside")
+fn adding() -> Nil {
+  let at = install.desk("beside")
   let old = host.ready("beside-a", "beside", "first")
-  install.execute(db, desk.thanks_table)
+  install.execute(at.db, desk.thanks_table)
   let new = host.ready("beside-b", "beside", "beside")
   on([old], "work")
   on([old], "load n 200 5 8 folio")
@@ -306,19 +304,19 @@ fn adding(admin) -> Nil {
   let waiting = fn(condition) {
     "SELECT count(*) FROM desk.folio_pending WHERE machine " <> condition
   }
-  verdict.waits(db, waiting("<> 'thank'"), 0, 30_000)
-  let left = verdict.number(db, waiting("= 'thank'"))
+  verdict.waits(at.db, waiting("<> 'thank'"), 0, 30_000)
+  let left = verdict.number(at.db, waiting("= 'thank'"))
   on([new], "work")
-  verdict.idle(db, 30_000)
+  verdict.idle(at, 30_000)
   over([old, new])
   holds(
     "a release that only adds: old and new code settled 200 IDs each. Work for the new workflow waited for a new node's worker, and then was done once",
     list.flatten([
       verdict.expect("waiting for a new worker", left, 200),
-      verdict.settled(db, 400, 1),
+      verdict.settled(at, 400, 1),
       verdict.expect(
         "thanks",
-        verdict.number(db, "SELECT sum(count)::bigint FROM desk.thanks"),
+        verdict.number(at.db, "SELECT sum(count)::bigint FROM desk.thanks"),
         200,
       ),
     ]),
@@ -330,14 +328,14 @@ fn adding(admin) -> Nil {
 /// What one submission may take beyond its limit.
 const slack = 200
 
-fn cut(admin: pog.Connection) -> Nil {
-  let db = open(admin, "cut")
+fn cut() -> Nil {
+  let at = install.desk("cut")
   let a = host.ready("cut-a", "cut", "first")
   let b = host.ready("cut-b", "cut", "first")
   on([b], "work")
 
   // Before the turn.
-  host.cut(a)
+  host.cut(a, First)
   let answer = submitted(a, "early", "x", 2000)
   holds(
     "cut before the turn: " <> answer.0,
@@ -345,13 +343,13 @@ fn cut(admin: pog.Connection) -> Nil {
       ends(answer, "Busy", 2000),
       verdict.expect(
         "receipts",
-        verdict.number(db, verdict.receipt("early")),
+        verdict.number(at.db, verdict.receipt("early")),
         0,
       ),
       ends(submitted(b, "beside", "y", 2000), "1", 2000),
     ]),
   )
-  host.heal(a)
+  host.heal(a, First)
   settles(a, "early", "x", "1")
 
   // In the turn: its row is written, and its receipt is not.
@@ -359,7 +357,7 @@ fn cut(admin: pog.Connection) -> Nil {
     host.tell(a, "hold turn")
     host.tell(a, "submit middle x 2000")
     let _ = host.until(a, "held turn", 5000)
-    host.cut(a)
+    host.cut(a, First)
     host.tell(a, "hold none")
     answered(a, "middle")
   }
@@ -369,21 +367,21 @@ fn cut(admin: pog.Connection) -> Nil {
       ends(answer, "Busy", 2000),
       verdict.expect(
         "receipts",
-        verdict.number(db, verdict.receipt("middle")),
+        verdict.number(at.db, verdict.receipt("middle")),
         0,
       ),
     ),
   )
-  host.heal(a)
+  host.heal(a, First)
   settles(a, "middle", "x", "2")
 
   // While PostgreSQL commits. Nothing else runs, or a conflict may end it.
-  verdict.idle(db, 10_000)
-  list.each(desk.slow_commit, install.execute(db, _))
-  let committed = cut_at_commit(db, a, "late", "x")
-  verdict.waits(db, verdict.receipt("late"), 1, 5000)
-  let refused = cut_at_commit(db, a, "never", "z")
-  verdict.waits(db, committing, 0, 5000)
+  verdict.idle(at, 10_000)
+  list.each(desk.slow_commit, install.execute(at.db, _))
+  let committed = cut_at_commit(at, a, "late", "x")
+  verdict.waits(at.db, verdict.receipt("late"), 1, 5000)
+  let refused = cut_at_commit(at, a, "never", "z")
+  verdict.waits(at.db, committing, 0, 5000)
   holds(
     "cut during a COMMIT that went through: "
       <> committed.0
@@ -392,35 +390,39 @@ fn cut(admin: pog.Connection) -> Nil {
     list.flatten([
       ends(committed, "Uncertain", 3000),
       ends(refused, "Uncertain", 3000),
-      verdict.expect("receipts", verdict.number(db, verdict.receipt("late")), 1),
       verdict.expect(
         "receipts",
-        verdict.number(db, verdict.receipt("never")),
+        verdict.number(at.db, verdict.receipt("late")),
+        1,
+      ),
+      verdict.expect(
+        "receipts",
+        verdict.number(at.db, verdict.receipt("never")),
         0,
       ),
     ]),
   )
-  install.execute(db, "DROP TRIGGER slow ON desk.accounts")
+  install.execute(at.db, "DROP TRIGGER slow ON desk.accounts")
   settles(a, "late", "x", "3")
   settles(a, "never", "z", "1")
-  verdict.idle(db, 10_000)
-  holds("each of the five IDs was settled once", verdict.settled(db, 5, 1))
+  verdict.idle(at, 10_000)
+  holds("each of the five IDs was settled once", verdict.settled(at, 5, 1))
   let _ = submitted(a, "late-again", "x", 5000)
   control(
     "a caller that takes a new ID after Uncertain",
-    verdict.credited(db, 5, 1),
+    verdict.credited(at, 5, 1),
   )
   over([a, b])
 }
 
 /// Submit, lose the network once PostgreSQL is at the COMMIT, and have it back
 /// when the call has answered.
-fn cut_at_commit(db, on: host.Host, id: String, account: String) {
+fn cut_at_commit(at: Place, on: host.Host, id: String, account: String) {
   host.tell(on, "submit " <> id <> " " <> account <> " 3000")
-  verdict.waits(db, committing, 1, 5000)
-  host.cut(on)
+  verdict.waits(at.db, committing, 1, 5000)
+  host.cut(on, First)
   let answer = answered(on, id)
-  host.heal(on)
+  host.heal(on, First)
   answer
 }
 
@@ -491,24 +493,24 @@ fn settle(on: host.Host, id, account, by: Int) {
 /// A host that loses its power or its network in a turn closes nothing, so
 /// PostgreSQL keeps its session, and the locks of its turn, until TCP or a
 /// setting ends it. The control has PostgreSQL's own settings.
-fn vanished(admin: pog.Connection) -> Nil {
-  let #(answer, violations) = lost(admin, "vanished", "10s")
+fn vanished() -> Nil {
+  let #(answer, violations) = lost("vanished", "10s")
   holds(
     "a host vanished in a turn, and PostgreSQL ends a transaction that is idle for 10 s: the other host's turn of the same account ended with "
       <> answer,
     violations,
   )
-  let #(answer, violations) = lost(admin, "vanished_default", "0")
+  let #(answer, violations) = lost("vanished_default", "0")
   control("the same without that setting, given up with " <> answer, violations)
 }
 
 /// The first host is cut off between a turn's save and its COMMIT, and never
 /// comes back. Gives what the second meets on the same account, for 20 s, and
 /// then a release.
-fn lost(admin, name: String, idle: String) {
-  let db = open(admin, name)
+fn lost(name: String, idle: String) {
+  let at = install.desk(name)
   install.execute(
-    admin,
+    at.db,
     "ALTER DATABASE "
       <> name
       <> " SET idle_in_transaction_session_timeout = '"
@@ -522,14 +524,14 @@ fn lost(admin, name: String, idle: String) {
   host.tell(first, "submit lost x 60000")
   let _ = host.until(first, "held turn", 5000)
   let from = host.millis()
-  host.cut(first)
+  host.cut(first, First)
   host.kill(first)
   // Another account is not concerned.
   let beside = ends(submitted(second, "beside", "y", 2000), "1", 2000)
   let answer = settle(second, "next", "x", from + 20_000)
   let ms = host.millis() - from
-  verdict.idle(db, 5000)
-  let release = case install.tried(db, ["desk", "2"], [desk.to_hundredths]) {
+  verdict.idle(at, 5000)
+  let release = case install.tried(at.db, ["desk", "2"], [desk.to_hundredths]) {
     Ok(Nil) -> []
     Error(problem) -> ["a release: " <> string.inspect(problem)]
   }
@@ -537,7 +539,7 @@ fn lost(admin, name: String, idle: String) {
     list.flatten([
       beside,
       ends(answer, "1", 5000),
-      verdict.settled(db, 2, 100),
+      verdict.settled(at, 2, 100),
       release,
     ])
   over([second])

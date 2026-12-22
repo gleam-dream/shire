@@ -2,24 +2,49 @@
 //// The statements are those of the files that `folio/migration` writes.
 
 import folio/migration
-import gleam/erlang/process
 import gleam/list
 import gleam/result
 import gleam/string
-import hosts/database
+import hosts/database.{First, Second}
 import hosts/desk
 import pog
 
-/// A new database with the first release and the receiver's tables, and a pool
-/// to it.
-pub fn fresh(admin: pog.Connection, name: String) -> process.Name(pog.Message) {
-  execute(admin, "CREATE DATABASE " <> name)
-  let pool = database.pool(name, 2)
-  let db = pog.named_connection(pool)
-  apply(db, ["desk"], [])
-  apply(db, ["desk", "1"], desk.tables)
-  list.each(desk.outside, execute(db, _))
-  pool
+/// The databases of one run: the context's, and what is on the second server.
+pub type Place {
+  Place(name: String, db: pog.Connection, other: pog.Connection)
+}
+
+/// A new database of this name on each server, still empty.
+pub fn places(name: String) -> Place {
+  list.each([First, Second], fn(server) {
+    let admin = pog.named_connection(database.pool(server, "postgres", 1))
+    execute(admin, "CREATE DATABASE " <> name)
+  })
+  Place(
+    name:,
+    db: pog.named_connection(database.pool(First, name, 2)),
+    other: pog.named_connection(database.pool(Second, name, 2)),
+  )
+}
+
+/// With the first release of the desk, and its receiver's tables on the second
+/// server.
+pub fn desk(name: String) -> Place {
+  let at = places(name)
+  context(at.db, "desk", desk.tables)
+  list.each(desk.outside, execute(at.other, _))
+  list.each(desk.plain_tables, execute(at.db, _))
+  at
+}
+
+/// A context at its first release.
+pub fn context(
+  db: pog.Connection,
+  schema: String,
+  tables: List(String),
+) -> Nil {
+  apply(db, [schema], [])
+  apply(db, [schema, "1"], tables)
 }
 
 /// One file of Folio's, and the application's statements under it, in one

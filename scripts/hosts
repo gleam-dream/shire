@@ -3,75 +3,64 @@
 # serve one database. `hosts/src/hosts.gleam` has the scenarios and judges them.
 # Usage: scripts/hosts --processes [scenario ...]
 #
-# With --processes a node is a program of this machine, the database a
-# disposable cluster, and the network between them a relay. That is enough to
-# work on a scenario, and no evidence about hosts or a network.
+# With --processes a node is a program of this machine, a server a disposable
+# cluster, and the network between them a relay. That is enough to work on a
+# scenario, and no evidence about hosts or a network.
 #
 # It is no part of `scripts/check`, which must run without Docker.
 set -euo pipefail
 
-# --- What the judge asks for ------------------------------------------------
-# It calls this script again: HOSTS_TOOL, with one of these words.
-#
-# node <name> <database> <release>   run a node until its input ends
-# kill <name>    SIGKILL
-# cut <name>     lose every packet between this node and the database
-# heal <name>    and no more
-
-run_beam='{ok, _} = application:ensure_all_started(hosts)'
-
-# beam <module>: run a program of the shipment here.
+# beam <module> [argument ...]: run a program of the shipment here.
 beam() {
   ERL_CRASH_DUMP_BYTES=0 exec erl -noshell -pa "$HOSTS_SHIPMENT"/*/ebin \
-    -eval "$run_beam, '$1':main(), halt()."
+    -eval "{ok, _} = application:ensure_all_started(hosts), '$1':main(), halt()." \
+    -extra "${@:2}"
 }
 
-process_node() {
-  export HOSTS_NODE="$1" HOSTS_DATABASE="$2" HOSTS_RELEASE="$3"
-  echo $$ > "$HOSTS_FOLDER/$1.pid"
-  (beam hosts_wire) < /dev/null >> "$HOSTS_FOLDER/nodes.log" 2>&1 &
-  while [[ ! -f "$HOSTS_FOLDER/$1.port" ]]; do sleep 0.02; done
-  HOSTS_DATABASE_PORT=$(cat "$HOSTS_FOLDER/$1.port")
-  beam hosts@node 2>> "$HOSTS_FOLDER/nodes.log"
-}
-process_kill() { kill -KILL "$(cat "$HOSTS_FOLDER/$1.pid")"; }
-process_cut() { touch "$HOSTS_FOLDER/$1.cut"; }
-process_heal() { rm "$HOSTS_FOLDER/$1.cut"; }
-
+# The judge calls this script again, as HOSTS_TOOL, with one of these words:
+#
+# node <name> <database> <release>   run a node until its input ends
+# kill <name>             SIGKILL
+# cut <name> <server>     lose every packet between this node and this server
+# heal <name> <server>    and no more
 if [[ -n "${HOSTS_TOOL:-}" ]]; then
-  "${HOSTS_KIND}_$1" "${@:2}"
+  source "$HOSTS_KIND"
+  case "$1" in
+    kill) kill_node "$2" ;;
+    cut) cut_off "$2" "$3" ;;
+    node | heal) "$@" ;;
+    *) echo "hosts: no $1" >&2; exit 1 ;;
+  esac
   exit
 fi
-
-# --- A run ------------------------------------------------------------------
 
 cd "$(dirname "$0")/.."
 root=$PWD
 if [[ "${1:-}" != --processes ]]; then
-  echo "Usage: scripts/hosts --processes [scenario ...]" >&2
+  sed -n 4p "$0" >&2
   exit 1
 fi
 shift
-export HOSTS_KIND=process
+export HOSTS_KIND="$root/hosts/processes.sh"
 export HOSTS_SCENARIOS="${*:-shared killed release cut vanished}"
 export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
-export HOSTS_DATABASE_HOST=127.0.0.1
+export HOSTS_FIRST_HOST=127.0.0.1 HOSTS_SECOND_HOST=127.0.0.1
 
 source scripts/cluster
-disposable
-export HOSTS_FOLDER="$tmp"
-
-process_database() {
-  start_cluster
-  HOSTS_DATABASE_PORT=$port
+source "$HOSTS_KIND"
+HOSTS_FOLDER=$(mktemp -d /tmp/folio.XXXXXXXX)
+export HOSTS_FOLDER
+trap remove EXIT
+(cd hosts && gleam export erlang-shipment > "$HOSTS_FOLDER/build.log" 2>&1) || {
+  cat "$HOSTS_FOLDER/build.log"
+  exit 1
 }
-
-(cd hosts && gleam export erlang-shipment > "$tmp/build.log" 2>&1) || { cat "$tmp/build.log"; exit 1; }
-"${HOSTS_KIND}_database"
-HOSTS_PASSWORD=$(cat "$tmp/password")
-export HOSTS_DATABASE_PORT HOSTS_PASSWORD HOSTS_TOOL="$root/scripts/hosts"
+(umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$HOSTS_FOLDER/password")
+HOSTS_PASSWORD=$(cat "$HOSTS_FOLDER/password")
+servers
+export HOSTS_FIRST_PORT HOSTS_SECOND_PORT HOSTS_PASSWORD HOSTS_TOOL="$root/scripts/hosts"
 # Not `exec`: what the run made is to be removed after it.
 if ! (beam hosts); then
-  tail -n 40 "$tmp/nodes.log" >&2
+  tail -n 40 "$HOSTS_FOLDER/nodes.log" >&2
   exit 1
 fi

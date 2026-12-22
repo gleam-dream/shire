@@ -20,24 +20,10 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
-import hosts/database.{env}
+import hosts/console.{held}
+import hosts/database.{First, Second, env}
 import hosts/desk.{type Desk}
 import pog
-
-@external(erlang, "hosts_ffi", "read_line")
-fn read_line() -> Result(String, Nil)
-
-@external(erlang, "hosts_ffi", "halt")
-fn halt(code: Int) -> Nil
-
-@external(erlang, "hosts_ffi", "millis")
-fn millis() -> Int
-
-@external(erlang, "hosts_ffi", "set")
-fn set(key: String, value: String) -> Nil
-
-@external(erlang, "hosts_ffi", "get")
-fn get(key: String, default: String) -> String
 
 type Node {
   Node(
@@ -45,30 +31,23 @@ type Node {
     desk: Desk,
     store: runtime.Store(Postgres),
     db: pog.Connection,
+    /// Where the receiver keeps what it took.
+    receiver: pog.Connection,
   )
 }
 
 pub fn main() -> Nil {
-  let pool = database.pool(env("HOSTS_DATABASE"), 16)
-  let desk =
-    desk.new(desk.release(env("HOSTS_RELEASE")), saved: held("turn", _))
-  let lines = process.new_subject()
-  // Its input ends with the judge, also while this waits to open.
-  process.spawn(fn() { read(lines) })
+  let release = env("HOSTS_RELEASE")
+  let name = env("HOSTS_DATABASE")
+  let pool = database.pool(First, name, 16)
+  let there = database.pool(Second, name, 8)
+  let desk = desk.new(desk.release(release), saved: held("turn", _))
+  let lines = console.lines()
   let store = open(desk, pool, False)
-  let db = pog.named_connection(pool)
   io.println("ready")
-  serve(Node(env("HOSTS_NODE"), desk, store, db), lines)
-}
-
-fn read(lines: Subject(String)) -> Nil {
-  case read_line() {
-    Ok(line) -> {
-      process.send(lines, line)
-      read(lines)
-    }
-    Error(Nil) -> halt(0)
-  }
+  let db = pog.named_connection(pool)
+  let receiver = pog.named_connection(there)
+  serve(Node(env("HOSTS_NODE"), desk, store, db, receiver), lines)
 }
 
 /// A node that starts before its release's migration is refused, and tries
@@ -88,34 +67,10 @@ fn open(desk: Desk, pool, waited: Bool) -> runtime.Store(Postgres) {
   }
 }
 
-/// Stop here until the judge says otherwise, if it said so.
-fn held(where: String, what: String) -> Nil {
-  case get("hold", "none") == where {
-    True -> {
-      io.println("held " <> where <> " " <> what)
-      released(where)
-    }
-    False -> Nil
-  }
-}
-
-fn released(where: String) -> Nil {
-  case get("hold", "none") == where {
-    True -> {
-      process.sleep(5)
-      released(where)
-    }
-    False -> Nil
-  }
-}
-
 fn serve(node: Node, lines: Subject(String)) -> Nil {
   case string.split(process.receive_forever(lines), " ") {
     ["work"] -> work(node)
-    ["hold", where] -> {
-      set("hold", where)
-      io.println("holding")
-    }
+    ["hold", place] -> console.hold(place)
     ["load", prefix, count, accounts, callers, how] -> {
       let assert [Ok(count), Ok(accounts), Ok(callers)] =
         list.map([count, accounts, callers], int.parse)
@@ -135,7 +90,7 @@ fn serve(node: Node, lines: Subject(String)) -> Nil {
 fn work(node: Node) -> Nil {
   let assert Ok(store) =
     runtime.connect(node.store, node.desk.pay, fn(id, payment, _) {
-      desk.receive(node.db, node.name, id, payment, held("call", _))
+      desk.receive(node.receiver, node.name, id, payment, held("call", _))
       |> result.replace_error(error.RetryLater("receiver"))
     })
   let assert Ok(_) = runtime.start(store, 20)
@@ -143,7 +98,7 @@ fn work(node: Node) -> Nil {
 }
 
 fn submit(node: Node, id: String, account: String, ms: Int) -> Nil {
-  let from = millis()
+  let from = console.millis()
   let answer =
     runtime.submit(runtime.within(node.store, ms), id, node.desk.add, #(
       account,
@@ -153,7 +108,7 @@ fn submit(node: Node, id: String, account: String, ms: Int) -> Nil {
     "answer "
     <> id
     <> " "
-    <> int.to_string(millis() - from)
+    <> int.to_string(console.millis() - from)
     <> " "
     <> case answer {
       Ok(#(_, runtime.Accepted(balance))) -> int.to_string(balance)

@@ -187,7 +187,12 @@ pub const outside = [
   "CREATE SCHEMA outside",
   "CREATE TABLE outside.payments (id text PRIMARY KEY, account text NOT NULL, amount bigint NOT NULL)",
   "CREATE TABLE outside.calls (n bigint GENERATED ALWAYS AS IDENTITY, id text NOT NULL, node text NOT NULL)",
-  "CREATE TABLE outside.done (id text PRIMARY KEY, answer bigint NOT NULL)",
+]
+
+/// For `plain`.
+pub const plain_tables = [
+  "CREATE SCHEMA plain",
+  "CREATE TABLE plain.done (id text PRIMARY KEY, answer bigint NOT NULL)",
 ]
 
 fn balance(db: pog.Connection, account: String) {
@@ -260,7 +265,7 @@ pub fn plain(
   saved: fn(String) -> Nil,
 ) -> Result(Int, pog.QueryError) {
   use done <- result.try(
-    pog.query("SELECT answer FROM outside.done WHERE id = $1")
+    pog.query("SELECT answer FROM plain.done WHERE id = $1")
     |> pog.parameter(pog.text(id))
     |> pog.returning(decode.at([0], decode.int))
     |> pog.execute(db),
@@ -277,7 +282,7 @@ pub fn plain(
       saved(command.0)
       use _ <- result.map(
         pog.query(
-          "INSERT INTO outside.done VALUES ($1, $2) ON CONFLICT DO NOTHING",
+          "INSERT INTO plain.done VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         |> pog.parameter(pog.text(id))
         |> pog.parameter(pog.int(after))

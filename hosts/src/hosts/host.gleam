@@ -6,7 +6,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
-import hosts/database.{env}
+import hosts/database.{type Server, First, Second, env}
 
 type Program
 
@@ -54,9 +54,9 @@ pub fn tell(host: Host, line: String) -> Nil {
   tell_program(host.program, line)
 }
 
-fn tool(arguments: List(String)) -> Nil {
+fn tool(arguments: List(String)) -> String {
   case run(env("HOSTS_TOOL"), arguments) {
-    #(0, _) -> Nil
+    #(0, said) -> string.trim(said)
     #(status, said) ->
       panic as {
         string.join(arguments, " ")
@@ -70,18 +70,27 @@ fn tool(arguments: List(String)) -> Nil {
 
 /// SIGKILL, and wait until the program is gone.
 pub fn kill(host: Host) -> Nil {
-  tool(["kill", host.name])
+  let _ = tool(["kill", host.name])
   gone(host, millis() + 10_000)
 }
 
-/// From now on every packet between the node and the database is lost, and
+/// From now on every packet between the node and this server is lost, and
 /// nobody is told.
-pub fn cut(host: Host) -> Nil {
-  tool(["cut", host.name])
+pub fn cut(host: Host, from: Server) -> Nil {
+  let _ = tool(["cut", host.name, server(from)])
+  Nil
 }
 
-pub fn heal(host: Host) -> Nil {
-  tool(["heal", host.name])
+pub fn heal(host: Host, from: Server) -> Nil {
+  let _ = tool(["heal", host.name, server(from)])
+  Nil
+}
+
+fn server(server: Server) -> String {
+  case server {
+    First -> "first"
+    Second -> "second"
+  }
 }
 
 fn gone(host: Host, by: Int) -> Nil {
