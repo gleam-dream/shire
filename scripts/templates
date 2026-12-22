@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# A migration file that a release of Folio writes never changes: applications
+# hold copies, and Cigogne checks each by its digest. This writes one file of
+# each kind with the source of the last release and with the present source,
+# and compares them. A file that only the present source writes is a new step.
+#
+# A release is a tag `v<version>` in the history of HEAD. If HEAD itself is
+# one, it is compared with the release before it too.
+# Usage: scripts/templates   (`scripts/check` runs it)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+
+# `-` sorts v1.0.0-rc1 before v1.0.0.
+releases=$(git -c versionsort.suffix=- tag --merged HEAD --sort=-version:refname --list 'v[0-9]*')
+if [[ -z "$releases" ]]; then
+  echo "Templates: no release yet (no tag v<version> in this history), so there is nothing to compare"
+  exit
+fi
+
+tmp=$(mktemp -d /tmp/folio-templates.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+
+# write <tree>: its source writes one file of each kind, and they are moved to
+# <tree>/written under their names without the time.
+write() {
+  local step file
+  cd "$1"
+  mkdir build written
+  if [[ -d "$root/build/packages" ]]; then cp -R "$root/build/packages" build/; fi
+  for step in "loans" "loans 1" "loans 2" "older adopt"; do
+    # shellcheck disable=SC2086
+    gleam run -m folio/migration -- $step > log 2>&1 || { cat log >&2; return 1; }
+  done
+  for file in priv/migrations/*.sql; do mv "$file" "written/${file#priv/migrations/??????????????-}"; done
+}
+
+mkdir "$tmp/present"
+cp -R gleam.toml manifest.toml src "$tmp/present/"
+(write "$tmp/present")
+
+status=0
+for release in $releases; do
+  mkdir "$tmp/$release"
+  git archive "$release" -- gleam.toml manifest.toml src | tar -xf - -C "$tmp/$release"
+  (write "$tmp/$release")
+  count=0
+  for file in "$tmp/$release/written"/*; do
+    name=$(basename "$file")
+    count=$((count + 1))
+    if [[ ! -f "$tmp/present/written/$name" ]]; then
+      echo "Templates: $release writes $name and the present source does not" >&2
+      status=1
+    elif ! diff -u --label "$name in $release" --label "$name now" "$file" "$tmp/present/written/$name" >&2; then
+      echo "Templates: $name is not the file that $release writes. Restore the template, and put the change into a new step." >&2
+      status=1
+    fi
+  done
+  if [[ "$status" == 0 ]]; then echo "Templates: the $count files that $release writes are unchanged"; fi
+  if [[ $(git rev-parse "$release^{commit}") != $(git rev-parse HEAD) ]]; then break; fi
+done
+exit "$status"
