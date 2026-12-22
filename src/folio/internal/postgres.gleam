@@ -315,15 +315,13 @@ pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {
 }
 
 /// Give a copy of a database an identity of its own, unless it has this name
-/// already, and leave to the original what it has still to send.
-pub fn detach(
-  tx: Tx,
-  name: String,
-  outlets: List(String),
-) -> Result(Nil, Fault) {
+/// already, and leave to the original what it has still to send. `own` are the
+/// workflows here. Everything else is held back: this definition may be older
+/// than the one that queued it, and not know an outlet.
+pub fn detach(tx: Tx, name: String, own: List(String)) -> Result(Nil, Fault) {
   use renamed <- result.try(sql.count(tx, queries.detach(_, name)))
   use <- bool.guard(renamed == 0, Ok(Nil))
-  use _ <- result.try(sql.count(tx, queries.withhold(_, outlets)))
+  use _ <- result.try(sql.count(tx, queries.withhold(_, own)))
   sql.count(tx, queries.forget_askers) |> result.replace(Nil)
 }
 

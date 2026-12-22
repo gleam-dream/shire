@@ -1555,11 +1555,11 @@ pub fn detach(store: Store(Postgres), name: String) -> Result(Nil, Fault) {
     !dict.is_empty(store.sinks),
     Error(error.Invalid("detach before link and connect")),
   )
-  let outlets =
-    list.filter(store.program.members, fn(m) { m.id.external })
+  let own =
+    list.filter(store.program.members, fn(m) { !m.id.external })
     |> list.map(fn(m) { m.id.name })
   use tx <- database(store)
-  pg.detach(tx, name, outlets)
+  pg.detach(tx, name, own)
 }
 
 pub fn connect(

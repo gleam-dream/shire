@@ -29,29 +29,9 @@ type App {
 /// A command is published as it is, and once more to a workflow beside it.
 fn app() -> App {
   let ctx = context.new("copies") |> context.revision(1)
-  let address = fn(ctx, name) {
-    workflow.apart(
-      ctx,
-      name,
-      identity: codec.text,
-      key: fn(k) { k },
-      command: codec.text,
-      answer: codec.unit,
-      refusal: codec.unit,
-    )
-  }
   let #(ctx, said) = workflow.outlet(ctx, "said", codec.text)
-  let #(ctx, say) = address(ctx, "say")
-  let #(ctx, note) = address(ctx, "note")
-  let define = fn(address, react) {
-    workflow.define(
-      address,
-      port.none() |> port.recorded(state: codec.unit, facts: codec.unit),
-      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
-      evolve: fn(_, _) { Nil },
-      react:,
-    )
-  }
+  let #(ctx, say) = by_text(ctx, "say")
+  let #(ctx, note) = by_text(ctx, "note")
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -95,11 +75,56 @@ pub fn run(pool: Pool) -> Nil {
   )
   restored(pool)
   copied(pool)
+  earlier(pool)
+}
+
+/// The copy is detached with a definition from before the outlet was added. It
+/// does not know that the item is for one, and holds it back all the same.
+fn earlier(admin: Pool) -> Nil {
+  let original = database(admin, "earlier_original")
+  installed.new(original, "copies", 1, [])
+  submitted(original, "waiting")
+  let pool = copy(admin, "earlier_original", "earlier_copy")
+  let ctx = context.new("copies") |> context.revision(1)
+  let #(ctx, note) = by_text(ctx, "note")
+  let assert Ok(before) =
+    ctx |> context.workflow(define(note, fn(_, _) { [] })) |> context.build
+  let assert Ok(Nil) = runtime.detach(installed.open(before, pool), "staging")
+  let assert Ok([item]) = runtime.quarantined(open(pool), 10)
+  let assert #("said", "copied") = #(item.workflow, item.reason)
+  let assert Ok(Nil) = runtime.detach(open(pool), "staging")
+  let assert [] = delivered(pool)
+  let assert [_] = delivered(again("earlier_original"))
+  io.println(
+    "postgres: a copy detached with a definition that lacks the outlet held back what waited for it",
+  )
+}
+
+fn by_text(ctx, name) {
+  workflow.apart(
+    ctx,
+    name,
+    identity: codec.text,
+    key: fn(k) { k },
+    command: codec.text,
+    answer: codec.unit,
+    refusal: codec.unit,
+  )
+}
+
+fn define(address, react) {
+  workflow.define(
+    address,
+    port.none() |> port.recorded(state: codec.unit, facts: codec.unit),
+    decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+    evolve: fn(_, _) { Nil },
+    react:,
+  )
 }
 
 fn database(admin: Pool, name: String) -> Pool {
   installed.execute(admin, "CREATE DATABASE " <> name)
-  installed.connect(name, pog.pool_size(_, 4))
+  installed.connect(name, pog.pool_size(_, 2))
 }
 
 /// A copy of the database, made as a clone is: with everything in it.
@@ -120,11 +145,11 @@ fn copy(admin: Pool, from: String, to: String) -> Pool {
     )
   installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
   allow("true")
-  installed.connect(to, pog.pool_size(_, 4))
+  installed.connect(to, pog.pool_size(_, 2))
 }
 
 fn again(name: String) -> Pool {
-  installed.connect(name, pog.pool_size(_, 4))
+  installed.connect(name, pog.pool_size(_, 2))
 }
 
 fn open(pool: Pool) -> Store(Postgres) {

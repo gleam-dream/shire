@@ -1007,8 +1007,47 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
-/// Quarantine what a copy would send a second time. The replies that wait are
-/// the original's to give too.
+/// A row you get from running the `touch` query
+/// defined in `./src/folio/internal/queries/sql/touch.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type TouchRow {
+  TouchRow(commands: Int)
+}
+
+/// How many commands of the transaction wrote since its claim, this one included.
+/// Only a write has a number, so this writes the claim again.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn touch(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(TouchRow), pog.QueryError) {
+  let decoder = {
+    use commands <- decode.field(0, decode.int)
+    decode.success(TouchRow(commands:))
+  }
+
+  "-- How many commands of the transaction wrote since its claim, this one included.
+-- Only a write has a number, so this writes the claim again.
+UPDATE folio_instances i SET turn = i.turn
+FROM (SELECT owner, cmin::text::bigint AS claimed FROM folio_instances WHERE owner = $1) AS was
+WHERE i.owner = was.owner
+RETURNING i.cmin::text::bigint - was.claimed AS \"commands!\"
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Quarantine what a copy would send a second time: everything but the work of
+/// the definition's own workflows. The replies that wait are the original's to
+/// give too.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1019,11 +1058,11 @@ pub fn withhold(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Quarantine what a copy would send a second time. The replies that wait are
--- the original's to give too.
+  "-- Quarantine what a copy would send a second time: everything but the work of
+-- the definition's own workflows. The replies that wait are the original's to
+-- give too.
 UPDATE folio_pending SET paused = true, reason = 'copied'
-WHERE (machine = ANY ($1::text[]) OR starts_with(machine, 'folio_reply:'::text))
-  AND NOT paused
+WHERE machine <> ALL ($1::text[]) AND NOT paused
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))

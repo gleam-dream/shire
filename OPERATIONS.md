@@ -652,8 +652,8 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
 | `contract` | The work names something this definition does not have. |
 | `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
-| `erased` | The item's ID was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
-| `copied` | The item waited in an outlet when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
+| `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
+| `copied` | The item waited in an outlet, or for a workflow that the definition in use did not have, when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
 
 A paused item blocks nothing else. To repair it:
 
@@ -984,8 +984,10 @@ sends later can be lost, or make the original's message a repeat.
 receivers.** Call `runtime.detach(store, copy: "staging")` on the copy, before
 `link`, `connect` and the worker. In one transaction it gives the
 copy a new identity and pauses what waits in its outlets, with the reason
-`copied`: the original sends that. Deadlines and messages inside the context go
-on. If it is stopped, nothing of it stays, so run it again. The same name again
+`copied`: the original sends that. Deadlines and messages for the definition's own
+workflows go on. Anything else is paused too, so a definition older than the
+copy's data holds back more, and never sends what it does not know: if one of
+those was for a workflow, `resume` it. If it is stopped, nothing of it stays, so run it again. The same name again
 changes nothing, so the program that serves the copy may call it at every
 start. A copy made anew from the original is detached anew under the same name.
 Give each other copy a name of its own, also a copy of a copy.
