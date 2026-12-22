@@ -15,7 +15,7 @@ as errors and then runs:
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
 | README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
 | Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts and pending work. A release goes up and down; behind a long reader it fails whole and applies later. Installations of 0.1 and `125af44` become equal to a new one and keep every row. A large journal of 0.1 goes past the file's limit and is adopted after the operator's statements. |
-| Generated queries | `scripts/cluster` | Squirrel checks each project's queries against a database that its migrations made. A stale query is found. |
+| Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
 | Both stores agree | `examples/src/check.gleam`, `billing.gleam`, `crew_check`, `lines_check`, `delivery_check` in `test/` | The same scenario gives the same outcomes and audits in memory and on PostgreSQL. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and ports that end the transaction themselves. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. |

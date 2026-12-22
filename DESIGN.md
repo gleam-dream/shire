@@ -71,8 +71,11 @@ importing it, but it is not part of the contract.
 ## A turn, step by step
 
 The code is in [`internal/postgres.gleam`](src/folio/internal/postgres.gleam)
-and [`internal/sql.gleam`](src/folio/internal/sql.gleam). The memory store runs
-the same rules over a value, without steps 1 and 2.
+and [`internal/sql.gleam`](src/folio/internal/sql.gleam). Statements with a
+fixed text are files in
+[`internal/queries/sql`](src/folio/internal/queries/sql), from which Squirrel
+generates the functions. The memory store runs the same rules over a value,
+without steps 1 and 2.
 
 1. Check the address and the ID, encode the command and find the instance. Wait
    for the instance's turn and then for a place in the context
