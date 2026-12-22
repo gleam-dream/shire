@@ -33,17 +33,29 @@ resume_cluster() {
   pg_ctl -D "$tmp/db" -l "$tmp/log" -w start > /dev/null
 }
 
+# generated <project folder>: the name of the database that `migrated` makes.
+generated() {
+  if [[ -f "$1/src/folio/migration.gleam" ]]; then
+    echo generate_folio
+  else
+    echo "generate_$(basename "$1")"
+  fi
+}
+
 # migrated <project folder>
 # Make the database generate_<project>, which holds what the project's
-# migrations make and no rows.
+# migrations make and no rows. Folio itself has no migrations: its database
+# holds what `folio/migration` writes for a context.
 migrated() {
   local folder database
   folder=$(cd "$1" && pwd)
-  database="generate_$(basename "$folder")"
+  database=$(generated "$folder")
   dropdb -h "$tmp" -p 5432 -U folio_test --if-exists "$database" 2> /dev/null
   createdb -h "$tmp" -p 5432 -U folio_test "$database"
   if [[ -d "$folder/priv/migrations" ]]; then
     (cd "$folder" && DATABASE_URL=$(database_url "$database") gleam run -m cigogne all)
+  elif [[ "$database" == generate_folio ]]; then
+    (cd "$folder" && FOLIO_SOCKET="$tmp" gleam run -m queried)
   fi
 }
 
@@ -56,7 +68,7 @@ squirrel() {
   migrated "$folder"
   (
     cd "$folder"
-    DATABASE_URL=$(database_url "generate_$(basename "$folder")")
+    DATABASE_URL=$(database_url "$(generated "$folder")")
     export DATABASE_URL
     gleam run -m squirrel "${@:2}"
   )

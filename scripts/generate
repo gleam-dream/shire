@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Generate the code of a project's queries (`src/**/sql/*.sql`) with Squirrel,
 # on a disposable cluster that holds what the project's migrations make.
-# Usage: scripts/generate <project folder>   (for example examples)
+# Usage: scripts/generate <project folder>   (for example examples, or . for
+# Folio's own queries)
 # It runs from any folder. The project is looked for there, then in this
 # repository.
 set -euo pipefail

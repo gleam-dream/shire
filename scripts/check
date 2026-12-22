@@ -22,8 +22,9 @@ scripts/rejections "$tmp"
 export FOLIO_SOCKET="$tmp"
 source scripts/cluster
 start_cluster
-# Each project's queries match its migrations, and Folio's files hold in Cigogne.
+# Folio's own queries and each project's match their migrations, and Folio's files hold in Cigogne.
 # The examples run in copies of the database that this makes for their project.
+squirrel . check
 squirrel examples check
 squirrel pilot check
 scripts/migrations
