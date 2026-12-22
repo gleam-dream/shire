@@ -4,6 +4,7 @@
 # second one of their processes may be killed with SIGKILL, and is started again.
 # Every order that is copied after the third listener subscribed must reach it.
 # Usage: scripts/event_race [live | import | control] [seconds]
+# It takes longer than that if one of the releases was not at work by then.
 #   import    the newer release also imports the past at each of its starts, and
 #             every order must reach the listener
 #   control   the same library, but it copies for the listeners that the copying
@@ -50,6 +51,11 @@ keep() { # keep <role>
     sleep 0.2
   done
 }
+worked() { # whether both releases have been at work side by side
+  [[ $(psql -X -h "$tmp" -d race -U race_new -Atc "SELECT
+    (SELECT count(*) > 100 FROM shop.orders) AND (SELECT count(*) > 20
+      FROM race.copied WHERE by = 'race_old' AND at > (SELECT min(at) FROM race.marks))") == t ]]
+}
 killer() {
   local role
   while [[ ! -f "$tmp/enough" ]]; do
@@ -68,6 +74,12 @@ sleep $((seconds / 3))
 keep new 2> /dev/null & keepers="$keepers $!"
 killer 2> /dev/null & keepers="$keepers $!"
 sleep $((seconds * 2 / 3))
+# On a busy machine the older release may have been killed each time before it
+# copied anything. `judge` asks for more than this, so it goes on until then.
+for _ in {1..120}; do
+  worked && break
+  sleep 1
+done
 touch "$tmp/enough"
 status=0
 once drained || status=1

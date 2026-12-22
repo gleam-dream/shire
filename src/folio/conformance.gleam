@@ -36,8 +36,9 @@ pub fn call(id: String, address: Address(c, a, r), command: c) -> Step {
 }
 
 /// Deliver the queued work that is due next, except work for an outlet or a
-/// subscriber, and what follows such work. An event is copied for the subscribers that the database has at
-/// the start. The test waits until it is due, for at most `within`.
+/// subscriber, and what follows such work. An event is copied for the
+/// subscribers that the database has at the start. The test waits until it is
+/// due, for at most `within`.
 pub fn deliver(within limit: Duration) -> Step {
   Step(Deliver(moment.milliseconds(limit)), None)
 }
