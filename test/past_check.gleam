@@ -257,7 +257,9 @@ pub fn main() -> Nil {
     send_past(second, new, "report", "")
     sell(second, new, "meanwhile", 10)
     send_past(second, new, "report", "")
-    until("the past", 1500, fn() { drained(new, "report") })
+    until("the past", 1500, fn() {
+      drained(new, "report") && drained(new, "stock")
+    })
   })
   let assert #(260, 260, 260) = #(
     known("shop"),

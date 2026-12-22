@@ -325,6 +325,9 @@ fn stubborn(admin: Pool) -> Nil {
       )
     }
     until("the other events of that listener", 750, fn() { at_one() == 100 })
+    // The listener has an event a moment before its sender is done with it.
+    until("only what keeps failing", 250, fn() { waiting(w) == 20 })
+    process.sleep(100)
     let assert 20 = waiting(w)
     healed(w.one, "one")
     caught_up(w, 120)

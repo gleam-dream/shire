@@ -127,6 +127,7 @@ fn away(admin: Pool) -> Nil {
   use <- working(store)
   tell(hub, store, texts)
   until("the listener that is there", 250, fn() { received(one, "one") == 40 })
+  until("its receipts", 250, fn() { queue(store, "one").pending == 0 })
   until("a reason", 500, fn() { queue(store, "two").reason != "" })
   let assert Queued(
     pending: 40,
