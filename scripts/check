@@ -97,6 +97,11 @@ part_erasure() {
   grep "^postgres:" "$tmp/erase.log"
 }
 
+# The same scenarios, each on a copy of the library without what it proves.
+part_planted() {
+  scripts/planted
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -409,7 +414,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library migrations restart turns store obligations erasure delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library migrations restart turns store obligations erasure planted delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
