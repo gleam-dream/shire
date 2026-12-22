@@ -34,6 +34,8 @@ pub type Desk(mode) {
     ask: Address(#(String, Int), Nil, Nil),
     told: Address(#(String, String), Nil, Nil),
     questions: Outlet(#(String, Int)),
+    /// Work of the desk's own: due 10 ms after it is asked for.
+    later: Address(#(String, Bool), Nil, Nil),
   )
 }
 
@@ -164,8 +166,25 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
   let #(ctx, questions) = workflow.outlet(ctx, "questions", question)
   let #(ctx, ask) = by_id(ctx, "ask", question)
   let #(ctx, told) = by_id(ctx, "told", codec.pair(codec.text, codec.text))
+  let #(ctx, later) = by_id(ctx, "later", codec.pair(codec.text, codec.boolean))
   let assert Ok(definition) =
     ctx
+    |> context.workflow(
+      workflow.define(
+        later,
+        port.none(),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
+        react: fn(s, now) {
+          case s.command {
+            #(id, True) -> [
+              workflow.arm(later, #(id, False), slot: "later", due: now + 10),
+            ]
+            _ -> []
+          }
+        },
+      ),
+    )
     |> context.workflow(
       workflow.define(
         ask,
@@ -185,7 +204,7 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
       ),
     )
     |> context.build
-  Desk(definition:, ask:, told:, questions:)
+  Desk(definition:, ask:, told:, questions:, later:)
 }
 
 pub fn questions(desk: Desk(m), office: Office(n)) -> Link {

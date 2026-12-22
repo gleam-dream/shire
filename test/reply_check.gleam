@@ -1,0 +1,357 @@
+//// The replies to requests that were owed, on PostgreSQL: who fetches which,
+//// what becomes of one that nobody knows, what an observer hears, and what a
+//// copy does with one. `scripts/check` runs it.
+
+import folio/port.{type Postgres}
+import folio/runtime.{type Store, Accepted, Comparison, Owed, Reproduced}
+import folio/telemetry.{type Event, Called, Deliver, Submit}
+import gleam/erlang/process
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/option.{Some}
+import gleam/result
+import gleam/string
+import installed
+import owing.{Approve, Cancel, Open}
+import owing_check.{type World, World, insist, now, opened, rows, until, working}
+import pog
+
+type Pool =
+  process.Name(pog.Message)
+
+pub fn main() -> Nil {
+  let admin = installed.connect("postgres", pog.pool_size(_, 4))
+  let north = database(admin, "north")
+  let south = database(admin, "south")
+  let hub = database(admin, "hub")
+  list.each([north, south], installed.new(_, "desk", 1, [owing.told_table]))
+  installed.new(hub, "office", 1, [owing.case_table])
+  askers(north, south, hub)
+  unknown(opened(north, hub, owing.shared), north)
+  observed(opened(north, hub, owing.shared), north)
+  compared(hub)
+  copied(admin, opened(north, hub, owing.shared))
+}
+
+pub fn database(admin: Pool, name: String) -> Pool {
+  installed.execute(admin, "CREATE DATABASE " <> name)
+  again(name)
+}
+
+pub fn again(name: String) -> Pool {
+  installed.connect(name, pog.pool_size(_, 10))
+}
+
+pub fn told(pool: Pool, id: String) -> List(#(String, String)) {
+  rows(pool, "SELECT id, told FROM desk.told WHERE id = '" <> id <> "'")
+}
+
+/// The case is open, and this many turns are owed its end.
+pub fn owed(w: World, id: String, turns: Int) -> Nil {
+  use <- until("what is owed for " <> id, 500)
+  let owner = "cases:" <> id
+  installed.number(
+    w.pool,
+    "SELECT count(*) FROM office.folio_obligations WHERE turn IS NULL AND owner = '"
+      <> owner
+      <> "'",
+  )
+  == turns
+}
+
+pub fn quiet(w: World, desk: Pool) -> Bool {
+  installed.number(desk, "SELECT count(*) FROM desk.folio_pending") == 0
+  && installed.number(w.pool, "SELECT count(*) FROM office.folio_pending") == 0
+}
+
+/// One turn settles what the case owes to four who asked: twice one desk, once
+/// a desk of the same name in another database, and once a caller. Every one
+/// hears of it once, and nobody of another's.
+fn askers(north: Pool, south: Pool, hub: Pool) -> Nil {
+  let n = opened(north, hub, owing.shared)
+  let s = opened(south, hub, owing.shared)
+  let due = now(n) + 600_000
+  use <- working(n)
+  use <- working(s)
+  // Equal IDs in both desks.
+  let assert Accepted(Nil) = insist(n.asking, "a", n.desk.ask, #("many", due))
+  let assert Accepted(Nil) = insist(s.asking, "a", s.desk.ask, #("many", due))
+  let assert Accepted(Nil) = insist(n.asking, "b", n.desk.ask, #("many", due))
+  let assert Owed = insist(n.cases, "direct", n.office.cases, Open("many", due))
+  owed(n, "many", 4)
+  let assert Accepted("approved") =
+    insist(n.cases, "many approve", n.office.cases, Approve("many"))
+  until("the replies", 500, fn() { quiet(n, north) && quiet(s, south) })
+  let one = #("many", "approved")
+  let assert [_, _] = told(north, "many")
+  let assert True = told(north, "many") == [one, one]
+  let assert True = told(south, "many") == [one]
+  let assert runtime.Settled(Ok("approved")) = owing_check.settled(n, "direct")
+  let assert Ok(Reproduced) = runtime.replay(n.cases, "many approve")
+  io.println(
+    "postgres: one turn settled what it owed to two requests of one desk, one of another deployment of it and a caller; each was told once",
+  )
+}
+
+/// The desk has lost its request, as after the restore of an older backup. The
+/// reply is set aside with a reason, others go on, and once the desk has asked
+/// again it can be resumed.
+fn unknown(w: World, desk: Pool) -> Nil {
+  let due = now(w) + 600_000
+  let ask = fn(id) {
+    let assert Accepted(Nil) = insist(w.asking, id, w.desk.ask, #(id, due))
+    owed(w, id, 1)
+  }
+  let approve = fn(id) {
+    insist(w.cases, id <> " approve", w.office.cases, Approve(id))
+  }
+  use <- working(w)
+  ask("lost")
+  until("the request", 500, fn() { quiet_desk(desk) })
+  // Commands are in base64: this one begins with `lost`.
+  let lost = "SELECT id FROM desk.folio_journal WHERE command LIKE 'bG9zdA%'"
+  installed.execute(
+    desk,
+    "DELETE FROM desk.folio_instances WHERE turn IN (" <> lost <> ")",
+  )
+  installed.execute(
+    desk,
+    "DELETE FROM desk.folio_journal WHERE id IN (" <> lost <> ")",
+  )
+  let assert 0 =
+    installed.number(desk, "SELECT count(*) FROM (" <> lost <> ") AS left_over")
+  let assert Accepted("approved") = approve("lost")
+  let held = fn() {
+    let assert Ok(held) = runtime.quarantined(w.cases, 10)
+    held
+  }
+  until("the quarantine", 1500, fn() { held() != [] })
+  let assert [item] = held()
+  let assert True = string.starts_with(item.workflow, "folio_reply:desk:")
+  let assert True =
+    string.contains(item.reason, "nothing here asked for this reply")
+    as item.reason
+  ask("found")
+  let assert Accepted("approved") = approve("found")
+  until("another reply", 500, fn() {
+    told(desk, "found") == [#("found", "approved")]
+  })
+  let assert [] = told(desk, "lost")
+  let assert Accepted(Nil) =
+    insist(w.asking, "lost", w.desk.ask, #("lost", due))
+  let assert Ok(Nil) = runtime.resume(w.cases, item.id)
+  until("the resumed reply", 500, fn() {
+    told(desk, "lost") == [#("lost", "approved")]
+  })
+  until("the queues", 500, fn() { quiet(w, desk) })
+  io.println(
+    "postgres: a reply to a request that the asker had lost was quarantined at the third try and held no other back; after the request was sent again it was resumed",
+  )
+}
+
+pub fn quiet_desk(desk: Pool) -> Bool {
+  installed.number(desk, "SELECT count(*) FROM desk.folio_pending") == 0
+}
+
+/// It is in each text that the application gives here.
+const secret = "Xq9 geheim"
+
+/// What each side's observer hears of a request, its settlement and the reply.
+fn observed(w: World, desk: Pool) -> Nil {
+  let events = process.new_subject()
+  let cases = installed.observed(w.cases, process.send(events, _))
+  let asking = runtime.open(w.desk.definition, desk)
+  let assert Ok(asking) = asking
+  let assert Ok(asking) =
+    runtime.link(
+      installed.observed(asking, process.send(events, _)),
+      owing.questions(w.desk, w.office),
+      to: cases,
+    )
+  let w = World(..w, asking:, cases:)
+  let id = secret
+  let seen =
+    working(w, fn() {
+      let assert Accepted(Nil) =
+        insist(w.asking, id, w.desk.ask, #(id, now(w) + 600_000))
+      owed(w, id, 1)
+      let assert Accepted("approved") =
+        insist(w.cases, id <> " yes", w.office.cases, Approve(id))
+      until("the reply", 500, fn() { told(desk, id) == [#(id, "approved")] })
+      until("the queues", 500, fn() { quiet(w, desk) })
+      // A few polls that find nothing.
+      process.sleep(50)
+      drained(events, [])
+    })
+  let calls =
+    list.filter_map(seen, fn(event) {
+      case event {
+        Called(context:, call: Submit(workflow), ending:, ..) ->
+          Ok(#(context, "submit " <> workflow, ending))
+        Called(context:, call: Deliver(workflow, _, _), ending:, ..) ->
+          Ok(#(context, "deliver " <> workflow, ending))
+        _ -> Error(Nil)
+      }
+    })
+  let expected = [
+    #("desk", "submit ask", telemetry.Accepted),
+    #("office", "submit cases", telemetry.Owed),
+    #("office", "submit cases", telemetry.Accepted),
+    #("desk", "deliver questions", telemetry.Accepted),
+    #("desk", "submit told", telemetry.Accepted),
+    #("office", "deliver folio_reply", telemetry.Accepted),
+  ]
+  let once = fn(call) { list.count(calls, fn(c) { c == call }) == 1 }
+  let assert True =
+    list.all(expected, once) && list.length(calls) == list.length(expected)
+    as string.inspect(calls)
+  // One start for each worker, whatever the number of queues it reads.
+  let started = fn(context) {
+    list.count(seen, fn(e) { e == telemetry.WorkerStarted(context) })
+  }
+  let assert #(1, 1) = #(started("desk"), started("office"))
+  let assert [#(origin, _)] =
+    rows(desk, "SELECT id, '' FROM desk.folio_deployment")
+  list.each(seen, fn(event) {
+    let text = string.inspect(event)
+    let assert False =
+      list.any([secret, "Xq9", "geheim", origin], string.contains(text, _))
+      as text
+  })
+  io.println(
+    "postgres: "
+    <> int.to_string(list.length(seen))
+    <> " events of a request that was owed: its six turns once each, and no text of the application or name of a deployment",
+  )
+}
+
+fn drained(from: process.Subject(Event), seen: List(Event)) -> List(Event) {
+  case process.receive(from, 0) {
+    Ok(event) -> drained(from, [event, ..seen])
+    Error(Nil) -> list.reverse(seen)
+  }
+}
+
+/// `compare` decides settling turns again and passes over replies that wait.
+fn compared(hub: Pool) -> Nil {
+  let app = owing.office(owing.case_postgres(), owing.shared)
+  let store = installed.open(app.definition, hub)
+  let due = result.unwrap(runtime.now(store), 0) + 600_000
+  // A reply that waits for a desk without a worker.
+  let desk = again("north")
+  let w = opened(desk, hub, owing.shared)
+  let assert Accepted(Nil) =
+    insist(w.asking, "waits", w.desk.ask, #("waits", due))
+  let assert Ok([ticket]) = runtime.ready(w.asking, 10)
+  let assert Ok(_) = runtime.deliver(w.asking, ticket)
+  let assert Accepted("approved") =
+    insist(w.cases, "waits approve", w.office.cases, Approve("waits"))
+  let assert 1 =
+    installed.number(
+      hub,
+      "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'",
+    )
+  let assert Ok(Comparison([], decided)) =
+    runtime.compare(app.definition, hub, turns: 100)
+  let assert True = decided > 8
+  // The control: a rule that settles otherwise.
+  let other =
+    owing.office(owing.case_postgres(), fn(status, command) {
+      case command, status {
+        Approve(_), Some("open") -> owing.rule(status, Cancel(command.id))
+        _, _ -> owing.shared(status, command)
+      }
+    })
+  let assert Ok(Comparison([found], _)) =
+    runtime.compare(other.definition, hub, turns: 100)
+  let assert True =
+    found == runtime.Turn("input:waits approve", "cases", runtime.Diverged)
+  until_idle(w, desk)
+  io.println(
+    "postgres: compare decided "
+    <> int.to_string(decided)
+    <> " turns again beside a reply that waited, and found the settlement that another rule decides otherwise",
+  )
+}
+
+pub fn until_idle(w: World, desk: Pool) -> Nil {
+  use <- working(w)
+  until("the queues", 500, fn() { quiet(w, desk) })
+}
+
+/// A copy of the receiver does not give the replies that its original gives.
+fn copied(admin: Pool, w: World) -> Nil {
+  let due = now(w) + 600_000
+  let ask = fn(id) {
+    let assert Accepted(Nil) = insist(w.asking, id, w.desk.ask, #(id, due))
+    let assert Ok([ticket]) = runtime.ready(w.asking, 10)
+    let assert Ok(_) = runtime.deliver(w.asking, ticket)
+    Nil
+  }
+  ask("settled before")
+  ask("open")
+  let assert Accepted(_) =
+    insist(w.cases, "c1", w.office.cases, Approve("settled before"))
+  let copy = cloned(admin, "hub", "hub_copy")
+  let store = installed.open(w.office.definition, copy)
+  let assert Ok(Nil) = runtime.detach(store, "staging")
+  let assert Ok([held]) = runtime.quarantined(store, 10)
+  let assert "copied" = held.reason
+  // The copy may settle what is open in it. Nobody waits for that.
+  let assert Ok(#(_, Accepted(_))) =
+    runtime.submit(store, "c2", w.office.cases, Cancel("open"))
+  let assert Ok(Some(runtime.Settled(Error("cancelled")))) =
+    settlement_of(store, w, copy)
+  let assert Ok([_]) = runtime.quarantined(store, 10)
+  let assert Ok(runtime.Backlog(pending: 1, ..)) = runtime.backlog(store)
+  // The original goes on.
+  let north = again("north")
+  let w = opened(north, again("hub"), owing.shared)
+  let assert Accepted(_) =
+    insist(w.cases, "c2", w.office.cases, Approve("open"))
+  until_idle(w, north)
+  let assert [_] = told(north, "settled before")
+  let assert [#(_, "approved")] = told(north, "open")
+  io.println(
+    "postgres: a detached copy kept back the reply that waited in it and owed nobody the end of an open case; its original told the desk of both",
+  )
+}
+
+fn settlement_of(store: Store(Postgres), w: World, copy: Pool) {
+  let assert [#(receipt, _)] =
+    rows(
+      copy,
+      "SELECT substr(id, 7), '' FROM office.folio_obligations WHERE owner = 'cases:open'",
+    )
+  runtime.settlement(store, receipt, w.office.cases)
+}
+
+fn cloned(admin: Pool, from: String, to: String) -> Pool {
+  refused(admin, from)
+  installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
+  allowed(admin, from)
+  again(to)
+}
+
+pub fn refused(admin: Pool, database: String) -> Nil {
+  installed.execute(
+    admin,
+    "ALTER DATABASE " <> database <> " ALLOW_CONNECTIONS false",
+  )
+  let _ =
+    installed.number(
+      admin,
+      "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '"
+        <> database
+        <> "'",
+    )
+  Nil
+}
+
+pub fn allowed(admin: Pool, database: String) -> Nil {
+  installed.execute(
+    admin,
+    "ALTER DATABASE " <> database <> " ALLOW_CONNECTIONS true",
+  )
+}

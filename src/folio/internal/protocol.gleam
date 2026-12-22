@@ -1,7 +1,10 @@
 //// What the engine and its two backends say to each other.
 
 import folio/error.{type Fault}
-import gleam/option.{type Option}
+import folio/internal/coding
+import gleam/list
+import gleam/option.{type Option, None}
+import gleam/result
 import gleam/string
 
 pub type Envelope {
@@ -9,7 +12,14 @@ pub type Envelope {
 }
 
 pub type Dispatch {
-  Dispatch(id: String, owner: String, command: Envelope, source: Option(Work))
+  Dispatch(
+    id: String,
+    owner: String,
+    command: Envelope,
+    source: Option(Work),
+    /// Who is to hear of it if the turn owes its answer.
+    asker: Option(String),
+  )
 }
 
 pub type Work {
@@ -34,11 +44,68 @@ pub type Reply {
   No(String)
 }
 
+/// The queue's name for the replies that an outlet waits for. It names the
+/// deployment that asked, so that no other one takes them. No workflow can
+/// have such a name.
+pub fn asker(context: String, origin: String, outlet: String) -> String {
+  replies <> context <> ":" <> origin <> ":" <> outlet
+}
+
+const replies = "folio_reply:"
+
+pub fn answers(target: String) -> Bool {
+  string.starts_with(target, replies)
+}
+
+/// A name for the workflow of an item that an event may hold.
+pub fn label(target: String) -> String {
+  case answers(target) {
+    True -> "folio_reply"
+    False -> target
+  }
+}
+
 /// The ID of the work at this position of a turn's effects. Work for an outlet
 /// leaves the context, so the deployment that sends it is part of the name:
 /// `origin`. It is empty for work that stays.
 @external(erlang, "folio_ffi", "child_id")
 pub fn child_id(origin: String, parent: String, index: Int) -> String
+
+/// The replies to queue in the turn that settles: one for each asker, after
+/// the turn's own effects.
+pub fn late(
+  receipt: Saved,
+  effects: Int,
+  reply: Reply,
+  settled: List(#(String, Option(String))),
+) -> List(Work) {
+  let #(result, detail) = written(reply)
+  settled
+  |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  |> list.filter_map(fn(one) {
+    option.to_result(one.1, Nil) |> result.map(fn(asker) { #(one.0, asker) })
+  })
+  |> list.index_map(fn(one, i) {
+    let #(id, asker) = one
+    let body = coding.pack(id, coding.pack(result, detail))
+    let id = child_id("", receipt.id, effects + i)
+    Work(id, receipt.time, Envelope(asker, body), None)
+  })
+}
+
+/// The receipt that owed, and its settlement, of a queued reply.
+pub fn read_late(body: String) -> Result(#(String, Reply), Fault) {
+  let read = {
+    use #(id, rest) <- result.try(coding.unpack(body))
+    use #(result, detail) <- result.map(coding.unpack(rest))
+    #(id, result, detail)
+  }
+  case read {
+    Ok(#(id, result, detail)) ->
+      result.map(read_reply(result, detail), fn(reply) { #(id, reply) })
+    Error(Nil) -> Error(error.Corrupt("reply"))
+  }
+}
 
 /// `receipt` gives the turn already recorded for this dispatch, or claims the
 /// instance for a new one. `data` is what a port is given: the turn's own

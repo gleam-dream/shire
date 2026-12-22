@@ -8,6 +8,41 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import pog
 
+/// A row you get from running the `asked` query
+/// defined in `./src/folio/internal/queries/sql/asked.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type AskedRow {
+  AskedRow(command: String)
+}
+
+/// The command of an outlet's item, delivered or still pending.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn asked(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(AskedRow), pog.QueryError) {
+  let decoder = {
+    use command <- decode.field(0, decode.string)
+    decode.success(AskedRow(command:))
+  }
+
+  "-- The command of an outlet's item, delivered or still pending.
+SELECT command FROM folio_journal WHERE id = $1
+UNION ALL SELECT command FROM folio_pending WHERE id = $1
+LIMIT 1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `backlog` query
 /// defined in `./src/folio/internal/queries/sql/backlog.sql`.
 ///
@@ -264,6 +299,24 @@ RETURNING paused
   |> pog.execute(db)
 }
 
+/// Whoever asked the original hears from the original.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn forget_askers(
+  db: pog.Connection,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Whoever asked the original hears from the original.
+UPDATE folio_obligations SET asker = NULL WHERE turn IS NULL AND asker IS NOT NULL
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `in_turn` query
 /// defined in `./src/folio/internal/queries/sql/in_turn.sql`.
 ///
@@ -390,7 +443,8 @@ pub fn obligation(
   |> pog.execute(db)
 }
 
-/// Open the obligation of a turn that owes its answer.
+/// Open the obligation of a turn that owes its answer. `$3` holds who is to
+/// hear of its settlement, or nothing.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -399,15 +453,18 @@ pub fn owe(
   db: pog.Connection,
   arg_1: String,
   arg_2: String,
+  arg_3: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Open the obligation of a turn that owes its answer.
-INSERT INTO folio_obligations (id, owner) VALUES ($1, $2)
+  "-- Open the obligation of a turn that owes its answer. `$3` holds who is to
+-- hear of its settlement, or nothing.
+INSERT INTO folio_obligations (id, owner, asker) VALUES ($1, $2, ($3::text[])[1])
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -741,7 +798,8 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
-/// Quarantine what a copy would send a second time.
+/// Quarantine what a copy would send a second time. The replies that wait are
+/// the original's to give too.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -752,9 +810,11 @@ pub fn withhold(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Quarantine what a copy would send a second time.
+  "-- Quarantine what a copy would send a second time. The replies that wait are
+-- the original's to give too.
 UPDATE folio_pending SET paused = true, reason = 'copied'
-WHERE machine = ANY ($1::text[]) AND NOT paused
+WHERE (machine = ANY ($1::text[]) OR starts_with(machine, 'folio_reply:'::text))
+  AND NOT paused
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))

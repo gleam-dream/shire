@@ -1,14 +1,124 @@
-//// Obligations in memory.
+//// Obligations in memory: the reply to a request that was owed, under every
+//// order of deliveries, losses and clocks that the seeds find.
 
 import folio/error
 import folio/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
+import folio/schedule.{Advance, Cut, Deliver, Settle, Submit}
+import folio/simulation
 import gleam/dict
+import gleam/int
+import gleam/list
 import gleam/option.{None, Some}
-import owing.{type Rule, Cancel, Expire, Open}
+import gleam/result
+import owing.{type Rows, type Rule, Approve, Cancel, Expire, Open}
+
+type World {
+  World(cases: Rows, told: Rows)
+}
 
 fn office(rule: Rule) {
   let office = owing.office(owing.case_memory(), rule)
   #(office, runtime.checked(runtime.memory(office.definition, dict.new())))
+}
+
+/// Told at most once, and what became of the case.
+fn agree(w: World) -> Result(Nil, String) {
+  use #(id, told) <- list.try_each(dict.to_list(w.told))
+  case dict.get(w.cases, id) == Ok(told) {
+    True -> Ok(Nil)
+    False -> Error(id <> " was told something else")
+  }
+}
+
+fn simulated(rule: Rule) {
+  let #(office, cases) = office(rule)
+  let desk = owing.desk(owing.told_memory())
+  let told = runtime.memory(desk.definition, dict.new())
+  let assert Ok(sim) =
+    simulation.new(
+      world: World(dict.new(), dict.new()),
+      contexts: [
+        simulation.context(told, fn(w, s) { World(..w, told: runtime.data(s)) }),
+        simulation.context(cases, fn(w, s) {
+          World(..w, cases: runtime.data(s))
+        }),
+      ],
+      links: [owing.questions(desk, office)],
+      calls: [
+        simulation.call("ask", desk.ask, #("a", 100)),
+        simulation.call("ask b", desk.ask, #("b", 100)),
+        simulation.call("approve", office.cases, Approve("a")),
+        simulation.call("cancel", office.cases, Cancel("a")),
+        simulation.call("cancel b", office.cases, Cancel("b")),
+      ],
+      always: agree,
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(w: World) {
+        case dict.size(w.told) == dict.size(w.cases) {
+          True -> Ok(Nil)
+          False -> Error("somebody was not told")
+        }
+      },
+    )
+  sim
+}
+
+pub fn every_order_test() {
+  let sim = simulated(owing.rule)
+  let ends =
+    int.range(0, 400, [], fn(ends, seed) {
+      let assert Ok(run) = simulation.explore(sim, seed, 30)
+      dict.values(run.world.told) |> list.flatten |> list.append(ends)
+    })
+  let count = fn(end) { list.count(ends, fn(e) { e == end }) }
+  assert count("approved") > 20
+  assert count("cancelled") > 20
+  assert count("expired") > 20
+}
+
+/// The control: a decision that settles without looking ends in a fault.
+pub fn blind_rule_test() {
+  let sim = simulated(owing.blind)
+  let assert Error(failure) =
+    int.range(0, 50, Ok(Nil), fn(so_far, seed) {
+      result.try(so_far, fn(_) {
+        simulation.explore(sim, seed, 30) |> result.replace(Nil)
+      })
+    })
+  assert failure.problem == schedule.Faulted(error.Invalid("settlement"))
+}
+
+/// Stop after every commit of an owed request, and do it again.
+pub fn every_boundary_test() {
+  let sim = simulated(owing.rule)
+  list.each([[], [Cut("ask.0", 1)], [Cut("ask.0", 2)]], fn(before) {
+    list.each([[], [Cut("approve.1", 1)], [Cut("approve.1", 2)]], fn(after) {
+      let schedule =
+        list.flatten([
+          [Submit("ask")],
+          before,
+          [Deliver("ask.0"), Submit("approve")],
+          after,
+          [Settle],
+        ])
+      let assert Ok(run) = simulation.run(sim, schedule)
+      assert dict.to_list(run.world.told) == [#("a", ["approved"])]
+    })
+  })
+  // The case is settled, and its reply delivered, before the desk's own
+  // record of the request.
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("ask"),
+      Cut("ask.0", 1),
+      Submit("approve"),
+      Deliver("approve.1"),
+      Deliver("ask.0"),
+      Submit("cancel"),
+      Advance("office", 100),
+      Settle,
+    ])
+  assert dict.to_list(run.world.told) == [#("a", ["approved"])]
 }
 
 pub fn direct_test() {

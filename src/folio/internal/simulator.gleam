@@ -35,7 +35,8 @@ pub opaque type Context(w) {
     departs: fn(Link) -> Bool,
     arrives: fn(Link) -> Bool,
     unlinked: fn(List(Link)) -> List(String),
-    accept: fn(String, engine.Message) -> Result(Turn(w), Fault),
+    accept: fn(String, engine.Message, Option(String)) -> Result(Turn(w), Fault),
+    asked: fn(String) -> Result(Option(String), Fault),
     deliver: fn(engine.Ticket) -> Result(Turn(w), Fault),
   )
 }
@@ -71,7 +72,10 @@ pub fn context(
     departs: engine.departs(store, _),
     arrives: engine.arrives(store, _),
     unlinked: engine.unlinked(store, _),
-    accept: fn(id, message) { turned(engine.accept(store, id, message)) },
+    accept: fn(id, message, asker) {
+      turned(engine.accept(store, id, message, asker))
+    },
+    asked: engine.command_of(store, _),
     deliver: fn(ticket) { turned(engine.consume(store, ticket)) },
   )
 }
@@ -295,6 +299,24 @@ fn due(state: State(w)) -> List(Item) {
   engine.due(item.ticket) <= c.now
 }
 
+/// The link whose request a queued reply answers, and the context that asked.
+fn reply_to(
+  sim: Simulation(w),
+  state: State(w),
+  item: Item,
+) -> Option(#(Link, Context(w))) {
+  let target = Some(engine.destination(item.ticket))
+  use <- bool.guard(!p.answers(engine.destination(item.ticket)), None)
+  list.find_map(sim.links, fn(link) {
+    use c <- result.try(find(state, fn(c) { c.departs(link) }))
+    case engine.asker(link, c.name, "") == target {
+      True -> Ok(#(link, c))
+      False -> Error(Nil)
+    }
+  })
+  |> option.from_result
+}
+
 fn link_of(sim: Simulation(w), item: Item) -> Option(Link) {
   list.find(sim.links, engine.serves(_, engine.destination(item.ticket)))
   |> option.from_result
@@ -307,12 +329,43 @@ fn deliver(
   budget: Int,
 ) -> Step(w) {
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
-  case link_of(sim, item) {
-    None ->
+  case link_of(sim, item), reply_to(sim, state, item) {
+    _, Some(#(link, asking)) -> {
+      let body = engine.work(item.ticket).message.body
+      let found = {
+        use answered <- result.try(engine.answered_item(asking.name, body))
+        use leg <- result.map(engine.late_leg(
+          link,
+          asking.name,
+          body,
+          asking.asked,
+        ))
+        #(answered, leg)
+      }
+      case found {
+        Error(fault) -> Error(Stop(Faulted(fault), []))
+        Ok(#(answered, #(id, message))) -> {
+          let assert Ok(name) = dict.get(state.names, answered)
+          use state, _, commits <- commit(
+            sim,
+            state,
+            name <> ":reply",
+            [],
+            asking.accept(id, message, None),
+          )
+          use <- bool.guard(budget <= 1, Ok(#(state, commits)))
+          // The reply's turn may have changed this context too.
+          let assert Ok(source) = find(state, fn(c) { c.name == item.context })
+          let done = source.deliver(item.ticket)
+          commit(sim, state, item.name, commits, done, finish)
+        }
+      }
+    }
+    None, None ->
       commit(sim, state, item.name, [], source.deliver(item.ticket), finish)
-    Some(link) -> {
+    Some(link), None -> {
       let work = engine.work(item.ticket)
-      let id = engine.outward(source.name, work)
+      let id = engine.outward(source.name, work.id)
       let body = work.message.body
       travel(
         sim,
@@ -352,10 +405,11 @@ fn travel(
     Error(fault) -> Error(Stop(Faulted(fault), commits))
     Ok(engine.There(id, message) as leg) -> {
       let assert Ok(target) = find(state, fn(c) { c.declares(message) })
-      on(item.name, leg, target.accept(id, message))
+      let asker = engine.asker(link, source.name, "")
+      on(item.name, leg, target.accept(id, message, asker))
     }
     Ok(engine.Back(id, message) as leg) ->
-      on(item.name <> ":reply", leg, source.accept(id, message))
+      on(item.name <> ":reply", leg, source.accept(id, message, None))
     Ok(engine.Consume) ->
       commit(
         sim,
@@ -377,7 +431,7 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
         Error(Nil) -> nothing
         Ok(message) -> {
           let assert Ok(c) = find(state, fn(c) { c.declares(message) })
-          commit(sim, state, id, [], c.accept(id, message), finish)
+          commit(sim, state, id, [], c.accept(id, message, None), finish)
         }
       }
     Deliver(name) ->
@@ -388,9 +442,10 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
     Cut(name, after) ->
       case ready(name) {
         Ok(item) ->
-          case link_of(sim, item) {
-            Some(_) -> deliver(sim, state, item, after)
-            None -> nothing
+          case link_of(sim, item), reply_to(sim, state, item) {
+            None, None -> nothing
+            _, _ if after <= 0 -> nothing
+            _, _ -> deliver(sim, state, item, after)
           }
         Error(Nil) -> nothing
       }
@@ -622,7 +677,11 @@ fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
   let delivers = list.map(ready, fn(item) { Deliver(item.name) })
   let cuts =
     list.flat_map(ready, fn(item) {
-      case option.map(link_of(sim, item), engine.commits) {
+      let commits = case reply_to(sim, state, item) {
+        Some(_) -> Some(2)
+        None -> option.map(link_of(sim, item), engine.commits)
+      }
+      case commits {
         Some(3) -> [Cut(item.name, 1), Cut(item.name, 2)]
         Some(2) -> [Cut(item.name, 1)]
         _ -> []

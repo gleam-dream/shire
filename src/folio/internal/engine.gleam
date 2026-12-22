@@ -639,6 +639,9 @@ pub opaque type Store(mode) {
     db: Database(mode),
     lineage: Reference,
     sinks: dict.Dict(String, Sink(mode)),
+    /// The other contexts of request links, each as a store that serves only
+    /// the replies they owe this one.
+    returns: List(Store(mode)),
     checked: Bool,
     pace: sql.Pace,
     observer: Option(meter.Observer),
@@ -735,7 +738,7 @@ fn ended(turned: #(Store(mode), p.Saved)) -> telemetry.Ending {
 /// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
   let start = Snapshot(mem.empty(), 0, port.Memory(db))
-  Store(program, start, reference.new(), dict.new(), False, usual, None)
+  Store(program, start, reference.new(), dict.new(), [], False, usual, None)
 }
 
 /// The application's value after the turns so far.
@@ -795,15 +798,24 @@ pub fn work_id(ticket: Ticket) -> String {
   ticket.work.id
 }
 
-/// The workflow instance a ticket is addressed to, or an error when its
-/// destination or payload cannot be read. Runs the command's decoder and
-/// key function, which can raise.
-pub fn instance_of(store: Store(mode), ticket: Ticket) -> Result(String, Nil) {
-  use member <- result.try(
-    resolve(store.program, ticket.work.message.target)
-    |> result.replace_error(Nil),
-  )
-  member.owner(ticket.work.message.body) |> result.replace_error(Nil)
+/// What a ticket's delivery may wait for: the workflow instance it is addressed
+/// to, or the one that the other context of a link would serve. An error when
+/// its destination or payload cannot be read. Runs the command's decoder, a
+/// link's mapping and the key function, which can raise.
+pub fn lane_of(store: Store(mode), ticket: Ticket) -> Result(String, Nil) {
+  let p.Envelope(target, body) = ticket.work.message
+  let owner = {
+    use member <- result.try(resolve(store.program, target))
+    member.owner(body)
+  }
+  case dict.get(store.sinks, target) {
+    Error(Nil) -> owner
+    Ok(sink) -> {
+      use owner <- result.try(owner)
+      sink.lane(ticket.work) |> result.map(coding.pack(owner, _))
+    }
+  }
+  |> result.replace_error(Nil)
 }
 
 /// Return a bounded page, oldest due time first. A ticket is tied to
@@ -856,8 +868,12 @@ fn resolve(
   program: Program(mode),
   name: String,
 ) -> Result(Member(mode), Fault) {
-  list.find(program.members, fn(m) { m.id.name == name })
-  |> result.replace_error(error.Mismatch(name))
+  case p.answers(name) {
+    True -> Ok(answering(name))
+    False ->
+      list.find(program.members, fn(m) { m.id.name == name })
+      |> result.replace_error(error.Mismatch(name))
+  }
 }
 
 fn attempt(
@@ -931,9 +947,10 @@ fn execute(
   id: String,
   message: p.Envelope,
   source: Option(p.Work),
+  asker: Option(String),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use owner <- result.try(member.owner(message.body))
-  let dispatch = p.Dispatch(id, owner, message, source)
+  let dispatch = p.Dispatch(id, owner, message, source, asker)
   let run = attempt(store.program, member, store.checked, dispatch, _)
   case on {
     On(call, data) -> {
@@ -970,16 +987,19 @@ pub fn submit(
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       use body <- result.try(checked(ep.command, command))
-      execute(store, on, m, "input:" <> id, p.Envelope(ep.id.name, body), None)
+      let message = p.Envelope(ep.id.name, body)
+      execute(store, on, m, "input:" <> id, message, None, None)
     }
   }
 }
 
-/// `submit` for a command that is text already.
+/// `submit` for a command that is text already, with who is to hear of the
+/// settlement if the answer is owed.
 pub fn accept(
   store: Store(mode),
   id: String,
   message: Message,
+  asker: Option(String),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   let name = message.to.name
   use on <- turn(store, fn(_) { telemetry.Submit(name) })
@@ -989,7 +1009,7 @@ pub fn accept(
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       let message = p.Envelope(name, message.body)
-      execute(store, on, m, "input:" <> id, message, None)
+      execute(store, on, m, "input:" <> id, message, None, asker)
     }
   }
 }
@@ -1004,7 +1024,7 @@ pub fn deliver(
   let work = ticket.work
   use on <- turn(store, fn(now) {
     let late = option.map(now, fn(now) { now - work.due })
-    telemetry.Deliver(work.message.target, work.id, late)
+    telemetry.Deliver(p.label(work.message.target), work.id, late)
   })
   // PostgreSQL refuses early work against the stamped time in the turn.
   let early = case on {
@@ -1023,7 +1043,7 @@ pub fn deliver(
         // A memory store has no receivers.
         True, InMemory(..) -> Error(error.Unbound(m.id.name))
       })
-      execute(store, on, m, work.id, work.message, Some(work))
+      execute(store, on, m, work.id, work.message, Some(work), None)
     }
   }
 }
@@ -1160,7 +1180,7 @@ pub fn open(
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(unreported(pool, program.schema)))
   let db = Pool(pool, port.Postgres)
-  Store(program, db, reference.new(), dict.new(), False, usual, None)
+  Store(program, db, reference.new(), dict.new(), [], False, usual, None)
 }
 
 /// What differs between a definition and the database it is asked about.
@@ -1285,6 +1305,8 @@ fn unreadable_after(
       let #(id, workflow, command) = item
       // Reading a command runs the application's codec and key function. One
       // that raises cannot read the item, as in a delivery.
+      // A reply that waits here is for another context to read.
+      use <- bool.guard(p.answers(workflow), found)
       let read =
         protect(fn() {
           use member <- result.try(resolve(program, workflow))
@@ -1334,10 +1356,32 @@ pub opaque type Outlet(c) {
   Outlet(ep: Endpoint(c, Nil, Nil))
 }
 
-/// Offers a message under its ID: from the store that delivers, with its body
-/// and the time of the offer. It is ended at the time given last.
-type Sink(mode) =
-  fn(Store(mode), String, String, Int, Int) -> Result(Nil, Fault)
+type Sink(mode) {
+  Sink(
+    /// Offer a message under its ID: from the store that delivers, with its
+    /// body and the time of the offer. It is ended at the time given last.
+    send: fn(Store(mode), String, String, Int, Int) -> Result(Nil, Fault),
+    /// What an item's delivery may wait for.
+    lane: fn(p.Work) -> Result(String, Fault),
+  )
+}
+
+/// The turn that consumes a reply in the context that owed it. It is no
+/// workflow of the application's definition.
+fn answering(name: String) -> Member(mode) {
+  let #(_, ep) =
+    endpoint(
+      new(name),
+      name,
+      "reply",
+      fn(_) { Ok("") },
+      coding.text,
+      coding.unit,
+      coding.unit,
+      True,
+    )
+  route(Outlet(ep))
+}
 
 /// Declare an outlet and register the turn that forwards to it.
 pub fn outlet(
@@ -1422,7 +1466,10 @@ pub fn connect(
         receiver(id, command, time)
         |> result.map_error(error.Unacknowledged)
       }
-      Ok(Store(..store, sinks: dict.insert(store.sinks, ep.id.name, forward)))
+      // Nothing says for whom a receiver acts, so its items wait for each
+      // other.
+      let sink = Sink(forward, fn(_) { Ok("") })
+      Ok(Store(..store, sinks: dict.insert(store.sinks, ep.id.name, sink)))
     }
   }
 }
@@ -1458,7 +1505,7 @@ fn forward(
   work: p.Work,
 ) -> Result(sql.Call, Fault) {
   let name = work.message.target
-  use send <- result.try(
+  use Sink(send:, ..) <- result.try(
     dict.get(store.sinks, name)
     |> result.replace_error(error.Unbound(name)),
   )
@@ -1471,7 +1518,7 @@ fn forward(
   case pending, now < work.due {
     _, True -> Error(error.TooEarly)
     True, False -> {
-      let id = outward(call.schema.name, work)
+      let id = outward(call.schema.name, work.id)
       let ms = int.min(receiver_ms, left(call.until))
       let end = clock() + ms
       let offer = fn() { send(store, id, work.message.body, now, end) }
@@ -1538,7 +1585,12 @@ type Route {
 }
 
 type Reply {
-  Reply(to: Identity, answer: fn(String, p.Saved) -> Result(Message, Fault))
+  /// `answer` takes the command as the outlet published it, and what came of
+  /// it. Nothing comes of it while the answer is owed.
+  Reply(
+    to: Identity,
+    answer: fn(String, p.Reply) -> Result(Option(Message), Fault),
+  )
 }
 
 pub fn onward(
@@ -1556,16 +1608,18 @@ pub fn request(
   reply: Endpoint(e, x, y),
   with: fn(c, Result(a, r)) -> e,
 ) -> Link {
-  let answer = fn(body, saved) {
+  let answer = fn(body, outcome) {
     use sent <- result.try(decode(outlet.ep.command, body))
-    use outcome <- result.try(p.reply(saved))
-    use outcome <- result.try(case outcome {
-      p.Yes(body) -> result.map(decode(to.answer, body), Ok)
-      p.No(body) -> result.map(decode(to.reason, body), Error)
-      // There is nothing to reply until the obligation is settled.
-      p.Later -> Error(error.Unacknowledged(error.Rejected("owed")))
-    })
-    message(reply, with(sent, outcome))
+    let answered = fn(outcome) {
+      message(reply, with(sent, outcome)) |> result.map(Some)
+    }
+    case outcome {
+      p.Yes(body) ->
+        result.try(decode(to.answer, body), fn(a) { answered(Ok(a)) })
+      p.No(body) ->
+        result.try(decode(to.reason, body), fn(r) { answered(Error(r)) })
+      p.Later -> Ok(None)
+    }
   }
   let back = Some(Reply(reply.id, answer))
   Link(outlet.ep.id, Some(route_to(outlet, to, command, back)))
@@ -1614,9 +1668,78 @@ pub fn next_leg(
   saved: p.Saved,
 ) -> Result(Leg, Fault) {
   case done, link.route {
-    There(..), Some(Route(reply: Some(reply), ..)) ->
-      result.map(reply.answer(body, saved), Back(id <> ":reply", _))
+    There(..), Some(Route(reply: Some(reply), ..)) -> {
+      use outcome <- result.try(p.reply(saved))
+      use message <- result.map(reply.answer(body, outcome))
+      case message {
+        Some(message) -> Back(id <> ":reply", message)
+        // The request is accepted. The reply comes with the settlement.
+        None -> Consume
+      }
+    }
     _, _ -> Ok(Consume)
+  }
+}
+
+/// Who asks over this link, if it wants a reply: the queue's name for it.
+pub fn asker(link: Link, context: String, origin: String) -> Option(String) {
+  case link.route {
+    Some(Route(reply: Some(_), ..)) ->
+      Some(p.asker(context, origin, link.outlet.name))
+    _ -> None
+  }
+}
+
+/// The turn that a queued reply is for, in the context that asked: its ID, the
+/// same as that of a reply at once, and its command. `asked` finds the command
+/// of an outlet's item by the item's ID.
+pub fn late_leg(
+  link: Link,
+  context: String,
+  body: String,
+  asked: fn(String) -> Result(Option(String), Fault),
+) -> Result(#(String, Message), Fault) {
+  use #(receipt, outcome) <- result.try(p.read_late(body))
+  let work = item_of(context, receipt)
+  use sent <- result.try(asked(work))
+  case link.route, sent {
+    Some(Route(reply: Some(reply), ..)), Some(sent) -> {
+      use message <- result.try(reply.answer(sent, outcome))
+      option.map(message, fn(m) { #(outward(context, work) <> ":reply", m) })
+      |> option.to_result(error.Corrupt("reply"))
+    }
+    // This context has lost the request: it was restored to a time before.
+    _, _ -> Error(error.Internal("nothing here asked for this reply"))
+  }
+}
+
+/// The item of the outlet that a queued reply answers.
+pub fn answered_item(context: String, body: String) -> Result(String, Fault) {
+  use #(receipt, _) <- result.map(p.read_late(body))
+  item_of(context, receipt)
+}
+
+fn item_of(context: String, receipt: String) -> String {
+  string.drop_start(receipt, string.length("input:" <> outward(context, "")))
+}
+
+pub fn command_of(
+  store: Store(mode),
+  work: String,
+) -> Result(Option(String), Fault) {
+  case store.db {
+    Snapshot(state, _, _) ->
+      Ok(case mem.entry(state, work) {
+        Some(saved) -> Some(saved.message.body)
+        None ->
+          list.find(mem.pending(state), fn(w) { w.id == work })
+          |> result.map(fn(w) { w.message.body })
+          |> option.from_result
+      })
+    Pool(pool, _) -> {
+      use call <- upkeep(store, pool)
+      sql.serial(call, pg.asked(_, work))
+    }
   }
 }
 
@@ -1630,8 +1753,8 @@ pub fn commits(link: Link) -> Int {
 }
 
 /// The message ID that a receiver is given for a work item of a context.
-pub fn outward(context: String, work: p.Work) -> String {
-  "folio:" <> context <> ":" <> work.id
+pub fn outward(context: String, work: String) -> String {
+  "folio:" <> context <> ":" <> work
 }
 
 pub fn declares(store: Store(mode), id: Identity) -> Bool {
@@ -1691,7 +1814,7 @@ pub fn consume(
   let work = ticket.work
   use on <- turn(store, fn(_) { telemetry.Upkeep })
   use m <- result.try(resolve(store.program, work.message.target))
-  execute(store, on, m, work.id, work.message, Some(work))
+  execute(store, on, m, work.id, work.message, Some(work), None)
 }
 
 /// Serve an outlet of `store` by a link to the context in `to`.
@@ -1709,20 +1832,96 @@ pub fn link(
   {
     False -> Error(error.Mismatch(name))
     True -> {
+      use origin <- result.map(deployment(store))
+      let asker = asker(link, store.program.schema.name, origin)
       // Runs as a receiver does, outside any transaction of `store`.
       let forward = fn(from, id, body, _, end) {
         use leg <- result.try(first_leg(link, id, body))
-        travel(link, from, to, id, body, leg, end)
+        travel(link, from, to, asker, id, body, leg, end)
       }
-      Ok(Store(..store, sinks: dict.insert(store.sinks, name, forward)))
+      // One lane for each instance that the other context would serve.
+      let lane = fn(work: p.Work) {
+        case first_leg(link, "", work.message.body) {
+          Ok(There(_, message)) -> {
+            use member <- result.try(resolve(to.program, message.to.name))
+            member.owner(message.body)
+          }
+          Ok(_) -> Ok("")
+          Error(fault) -> Error(fault)
+        }
+      }
+      let returns = case asker {
+        None -> store.returns
+        Some(asker) ->
+          together(store.returns, returning(link, store, to, asker))
+      }
+      let sinks = dict.insert(store.sinks, name, Sink(forward, lane))
+      Store(..store, sinks:, returns:)
     }
   }
+}
+
+/// The other context's store, serving only the replies it owes `asker`.
+fn returning(
+  link: Link,
+  store: Store(Postgres),
+  to: Store(Postgres),
+  asker: String,
+) -> Store(Postgres) {
+  let send = fn(from: Store(Postgres), _, body, _, end) {
+    // Now `store` is the other side, and its faults are answers.
+    let within = fn() {
+      Store(..store, pace: rest(from.pace, store.pace.begin, end))
+    }
+    {
+      let context = store.program.schema.name
+      use #(id, message) <- result.try(
+        late_leg(link, context, body, command_of(within(), _)),
+      )
+      accept(within(), id, message, None) |> result.replace(Nil)
+    }
+    |> result.map_error(answered)
+  }
+  // Each reply is for an instance of its own, or meets the others there.
+  let sink = Sink(send, fn(work) { Ok(work.id) })
+  let schema = p.Schema(..to.program.schema, contracts: [#(asker, "")])
+  Store(
+    ..to,
+    program: Program(..to.program, schema:, members: []),
+    sinks: dict.from_list([#(asker, sink)]),
+    returns: [],
+  )
+}
+
+/// One poll for each other context, whatever the number of links to it.
+fn together(
+  returns: List(Store(Postgres)),
+  new: Store(Postgres),
+) -> List(Store(Postgres)) {
+  case returns {
+    [] -> [new]
+    [one, ..rest]
+      if one.db == new.db && one.program.schema.name == new.program.schema.name
+    -> {
+      let contracts =
+        list.append(new.program.schema.contracts, one.program.schema.contracts)
+      let schema = p.Schema(..new.program.schema, contracts:)
+      let sinks = dict.merge(one.sinks, new.sinks)
+      [Store(..new, program: Program(..new.program, schema:), sinks:), ..rest]
+    }
+    [one, ..rest] -> [one, ..together(rest, new)]
+  }
+}
+
+pub fn returns(store: Store(mode)) -> List(Store(mode)) {
+  store.returns
 }
 
 fn travel(
   link: Link,
   from: Store(Postgres),
   to: Store(Postgres),
+  asker: Option(String),
   id: String,
   body: String,
   leg: Leg,
@@ -1731,17 +1930,17 @@ fn travel(
   let on = fn(done) {
     use #(_, saved) <- result.try(done)
     use next <- result.try(next_leg(link, id, body, leg, saved))
-    travel(link, from, to, id, body, next, end)
+    travel(link, from, to, asker, id, body, next, end)
   }
   case leg {
     There(id, message) -> {
       let to = Store(..to, pace: rest(from.pace, to.pace.begin, end))
-      on(accept(to, id, message) |> result.map_error(answered))
+      on(accept(to, id, message, asker) |> result.map_error(answered))
     }
     // This context's own turn, so its faults are its own.
     Back(id, message) -> {
       let from = Store(..from, pace: rest(from.pace, from.pace.begin, end))
-      on(accept(from, id, message))
+      on(accept(from, id, message, None))
     }
     Consume -> Ok(Nil)
   }

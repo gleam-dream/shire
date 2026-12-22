@@ -154,14 +154,12 @@ fn outcomes(w: World) -> Nil {
       let assert True = both(w, ticket) == #(Some(news.1), None)
     },
   )
-  // There is no reply to give for a request that is owed: the helper keeps
-  // its obligation, and the item is counted towards quarantine.
+  // A request that is owed is done. Its reply waits for the settlement.
   let ticket = asked(w, "owe an answer")
-  let assert Error(Unacknowledged(Rejected(_))) = delivered(w, ticket)
+  let assert Ok(Nil) = delivered(w, ticket)
   let assert #(Some(Owed), None) = both(w, ticket)
-  discarded(w)
   io.println(
-    "postgres: over a link an answer and a refusal came back once, a refused reply and an owed forward ended the delivery, and an owed request was rejected",
+    "postgres: over a link an answer and a refusal came back once, a refused reply and an owed forward ended the delivery, and an owed request ended without a reply",
   )
 }
 

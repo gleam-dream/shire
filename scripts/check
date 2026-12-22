@@ -55,6 +55,35 @@ part_store() {
   gleam run -m replay_restored
 }
 
+# Requests whose answer is owed: who fetches a reply, and a race of three ends
+# during which the server is stopped at once.
+part_obligations() {
+  local race
+  disposable
+  start_cluster
+  # The driver logs each connection that the server ends, so keep it aside.
+  if ! gleam run -m reply_check > "$tmp/reply.log" 2>&1; then
+    tail -n 80 "$tmp/reply.log"
+    exit 1
+  fi
+  grep "^postgres:" "$tmp/reply.log"
+  gleam run -m owing_check > "$tmp/owing.log" 2>&1 & race=$!
+  while kill -0 "$race" 2> /dev/null; do
+    if [[ -f "$tmp/crash.ready" ]]; then
+      pg_ctl -D "$tmp/db" -m immediate -w stop > /dev/null
+      resume_cluster
+      touch "$tmp/crash.done"
+      break
+    fi
+    sleep 0.05
+  done
+  if ! wait "$race"; then
+    tail -n 80 "$tmp/owing.log"
+    exit 1
+  fi
+  grep "^postgres:" "$tmp/owing.log"
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -291,6 +320,12 @@ part_reservations() {
 
 part_load() {
   examples
+  # What a context that does not answer holds back. A database for each run.
+  if ! (cd .. && gleam run -m reply_wait) > "$tmp/wait.log" 2>&1; then
+    tail -n 80 "$tmp/wait.log"
+    exit 1
+  fi
+  grep "^postgres:" "$tmp/wait.log"
   example stress
   # Unrelated work behind an item that cannot go on.
   example blocked_page
@@ -338,6 +373,13 @@ part_upgrades() {
   (cd "$tmp/layout" && gleam run -m layout_refused)
 }
 
+# What the look for owed replies costs. Only `scripts/qualify` runs it.
+part_looks() {
+  disposable
+  start_cluster
+  gleam run -m return_cost
+}
+
 # --- One part ---------------------------------------------------------------
 
 if [[ $# -gt 0 ]]; then
@@ -352,11 +394,11 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library migrations restart turns store delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library migrations restart turns store obligations delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
-  alone="$alone upgrades"
+  alone="$alone looks upgrades"
 fi
 cores=$(getconf _NPROCESSORS_ONLN)
 places=${FOLIO_PARTS:-$(((cores + 1) / 2))}

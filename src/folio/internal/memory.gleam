@@ -13,8 +13,8 @@ pub opaque type State {
   State(
     entries: Dict(String, p.Saved),
     pending: Dict(String, p.Work),
-    /// What turns owed, by receipt.
-    owed: Dict(String, p.Obligation),
+    /// What turns owed, by receipt, each with who is to hear of it.
+    owed: Dict(String, #(p.Obligation, Option(String))),
     /// Empty, unless the store stands for a deployment on PostgreSQL.
     origin: String,
   )
@@ -83,16 +83,17 @@ pub fn transact(
       let owed = case p.reply(receipt) {
         Ok(p.Later) -> {
           let owing = p.Obligation(receipt.id, receipt.owner, None)
-          dict.insert(state.owed, receipt.id, owing)
+          dict.insert(state.owed, receipt.id, #(owing, request.asker))
         }
         _ -> state.owed
       }
-      use owed <- result.map(list.try_fold(actions, owed, settle(receipt)))
+      use #(owed, replies) <- result.map(settle(owed, receipt, actions))
       let state =
         State(
           ..state,
           entries: dict.insert(state.entries, receipt.id, receipt),
-          pending: list.fold(actions, remaining, change),
+          pending: list.append(actions, list.map(replies, p.Queue))
+            |> list.fold(remaining, change),
           owed:,
         )
       #(state, data, receipt)
@@ -100,31 +101,34 @@ pub fn transact(
   }
 }
 
-fn settle(receipt: p.Saved) {
-  fn(owed: Dict(String, p.Obligation), action) {
-    case action {
-      p.Queue(_) | p.Cancel(_) -> Ok(owed)
-      p.Settle(reply) -> {
-        let open =
-          dict.filter(owed, fn(_, one) {
-            one.owner == receipt.owner && one.settled == None
-          })
-        use <- bool.guard(
-          open == dict.new(),
-          Error(error.Invalid("settlement")),
-        )
-        dict.map_values(open, fn(_, one) {
-          p.Obligation(..one, settled: Some(reply))
+fn settle(
+  owed: Dict(String, #(p.Obligation, Option(String))),
+  receipt: p.Saved,
+  actions: List(p.Action),
+) {
+  case actions {
+    [p.Settle(reply), ..] -> {
+      let open =
+        dict.filter(owed, fn(_, one) {
+          { one.0 }.owner == receipt.owner && { one.0 }.settled == None
         })
-        |> dict.merge(owed, _)
-        |> Ok
-      }
+      use <- bool.guard(open == dict.new(), Error(error.Invalid("settlement")))
+      let settled =
+        dict.map_values(open, fn(_, one) {
+          #(p.Obligation(..one.0, settled: Some(reply)), one.1)
+        })
+      let askers = dict.to_list(open) |> list.map(fn(one) { #(one.0, one.1.1) })
+      let replies = p.late(receipt, list.length(actions) - 1, reply, askers)
+      Ok(#(dict.merge(owed, settled), replies))
     }
+    _ -> Ok(#(owed, []))
   }
 }
 
 pub fn obligation(state: State, id: String) -> Option(p.Obligation) {
-  option.from_result(dict.get(state.owed, id))
+  dict.get(state.owed, id)
+  |> result.map(fn(one) { one.0 })
+  |> option.from_result
 }
 
 pub fn due(

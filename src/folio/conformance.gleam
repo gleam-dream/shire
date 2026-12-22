@@ -209,7 +209,7 @@ fn submit(
   message: Result(engine.Message, Fault),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use message <- result.try(message)
-  engine.accept(store, id, message)
+  engine.accept(store, id, message, None)
 }
 
 /// The memory store at the time of PostgreSQL's turn. A fault records no time,

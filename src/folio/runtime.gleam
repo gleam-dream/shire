@@ -665,7 +665,7 @@ type Lane {
 // way inside the protected attempt and is counted like any other callback
 // failure, while valid siblings go on.
 fn lane_key(store: Store(Postgres), ticket: Ticket) -> Lane {
-  case protect(fn() { engine.instance_of(store, ticket) }) {
+  case protect(fn() { engine.lane_of(store, ticket) }) {
     Ok(Ok(owner)) -> Instance(owner)
     Ok(Error(Nil)) | Error(Nil) -> Unreadable(engine.work_id(ticket))
   }
@@ -757,7 +757,7 @@ fn quarantined_now(
   use context <- engine.report(store)
   telemetry.Quarantined(
     context:,
-    workflow: engine.destination(ticket),
+    workflow: p.label(engine.destination(ticket)),
     work: engine.work_id(ticket),
     fault: meter.label(fault),
   )
@@ -779,6 +779,7 @@ fn postpone(
 
 fn turn(
   store: Store(Postgres),
+  lost: fn() -> Nil,
   poll: Poll,
   poll_ms: Int,
   halted: fn() -> Bool,
@@ -791,7 +792,7 @@ fn turn(
     Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
     Error(fault) -> {
       case fault == page_lost {
-        True -> engine.report(store, telemetry.PageLost)
+        True -> lost()
         False -> Nil
       }
       // Capped exponential backoff while polling keeps failing.
@@ -809,7 +810,7 @@ fn turn(
 fn start_worker(
   initial: Poll,
   lost: fn() -> Nil,
-  tick: fn(Poll, fn() -> Bool) -> #(Poll, Int),
+  ticks: List(fn(Poll, fn() -> Bool) -> #(Poll, Int)),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
@@ -839,11 +840,16 @@ pub fn supervised(
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
     let lost = fn() { engine.report(store, telemetry.PageLost) }
-    use started <- result.map(
-      start_worker(fresh, lost, fn(poll, halted) {
-        turn(store, poll, poll_ms, halted)
-      }),
-    )
+    // One loop for its own work, and one for each other context that may owe it
+    // a reply, so that one which is away holds nothing else back.
+    let loops = {
+      use served <- list.map([
+        store,
+        ..list.map(engine.returns(store), engine.working)
+      ])
+      fn(poll, halted) { turn(served, lost, poll, poll_ms, halted) }
+    }
+    use started <- result.map(start_worker(fresh, lost, loops))
     engine.report(store, telemetry.WorkerStarted)
     started
   })

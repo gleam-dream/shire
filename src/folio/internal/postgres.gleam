@@ -182,30 +182,34 @@ pub fn transact(
     }
     p.Commit(receipt, actions, _) -> {
       use _ <- result.try(record(tx, receipt))
-      use _ <- result.try(owe(tx, receipt))
-      use _ <- result.try(settle(tx, receipt, actions))
-      use _ <- result.map(list.try_each(actions, pending(tx, _)))
+      use _ <- result.try(owe(tx, receipt, dispatch.asker))
+      use replies <- result.try(settle(tx, receipt, actions))
+      use _ <- result.map(
+        list.append(actions, list.map(replies, p.Queue))
+        |> list.try_each(pending(tx, _)),
+      )
       receipt
     }
   }
 }
 
-fn owe(tx: Tx, receipt: p.Saved) -> Result(Nil, Fault) {
+fn owe(tx: Tx, receipt: p.Saved, asker: Option(String)) -> Result(Nil, Fault) {
   case p.reply(receipt) {
     Ok(p.Later) ->
-      sql.count(tx, queries.owe(_, receipt.id, receipt.owner))
+      sql.count(tx, queries.owe(_, receipt.id, receipt.owner, slot(asker)))
       |> result.replace(Nil)
     _ -> Ok(Nil)
   }
 }
 
-/// Settle what the instance owes. A turn that settles nothing commits
-/// nothing: its decision took a settled state for an open one.
+/// Settle what the instance owes, and give the replies to queue. A turn that
+/// settles nothing commits nothing: its decision took a settled state for an
+/// open one.
 fn settle(
   tx: Tx,
   receipt: p.Saved,
   actions: List(p.Action),
-) -> Result(Nil, Fault) {
+) -> Result(List(p.Work), Fault) {
   case actions {
     [p.Settle(reply), ..] -> {
       let #(result, detail) = p.written(reply)
@@ -220,11 +224,22 @@ fn settle(
       )
       case rows {
         [] -> Error(error.Invalid("settlement"))
-        _ -> Ok(Nil)
+        _ ->
+          list.map(rows, fn(row) { #(row.id, row.asker) })
+          |> p.late(receipt, list.length(actions) - 1, reply, _)
+          |> Ok
       }
     }
-    _ -> Ok(Nil)
+    _ -> Ok([])
   }
+}
+
+/// The command of an outlet's item, by the item's ID.
+pub fn asked(tx: Tx, id: String) -> Result(Option(String), Fault) {
+  use rows <- result.map(sql.rows(tx, queries.asked(_, id)))
+  list.first(rows)
+  |> result.map(fn(row) { row.command })
+  |> option.from_result
 }
 
 pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {
@@ -251,7 +266,8 @@ pub fn detach(
 ) -> Result(Nil, Fault) {
   use renamed <- result.try(sql.count(tx, queries.detach(_, name)))
   use <- bool.guard(renamed == 0, Ok(Nil))
-  sql.count(tx, queries.withhold(_, outlets)) |> result.replace(Nil)
+  use _ <- result.try(sql.count(tx, queries.withhold(_, outlets)))
+  sql.count(tx, queries.forget_askers) |> result.replace(Nil)
 }
 
 /// The latest receipts whose trace was not pruned, newest first.

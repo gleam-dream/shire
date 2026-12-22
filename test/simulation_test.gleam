@@ -287,12 +287,15 @@ pub fn link_failures_test() -> Nil {
   assert fails("yes unmappable").problem == schedule.Raised
   assert fails("yes unspeakable").problem == schedule.Raised
   assert fails("raise").problem == schedule.Raised
-  let owed = fails("owe an answer")
-  assert owed.problem
-    == schedule.Faulted(error.Unacknowledged(error.Rejected("owed")))
-  // The helper's turn is committed all the same.
-  let assert Ok(Frame(_, [there])) = list.last(owed.trace)
-  assert there.outcome == "owed"
+}
+
+/// A request that is owed is done. The reply comes with the settlement.
+pub fn owed_request_test() -> Nil {
+  let sim = asking([#("ask", "owe an answer")])
+  let assert Ok(run) = simulation.run(sim, [Submit("owe an answer"), Settle])
+  let assert Ok(Frame(_, commits)) = list.last(run.trace)
+  assert list.map(commits, fn(c) { #(c.context, c.outcome) })
+    == [#("helper", "owed"), #("asker", "accepted Nil")]
 }
 
 /// A delivery cut after each of its commits ends as one that was not.
