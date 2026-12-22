@@ -78,13 +78,12 @@ pub fn within(ms: Int) -> Pace {
 }
 
 /// A worker's. Its next page waits for this one, and the queue offers the
-/// item again, so it gives up on contention early: after five attempts, or
-/// when 5 s have passed before one could begin. An attempt that has begun
-/// keeps its own 5 s, for a turn that is slow.
+/// item again, so it gives up on contention early: after five attempts, as
+/// many as an item had before calls had a limit, or when 5 s have passed
+/// before one could begin. An attempt that has begun keeps its own 5 s, for a
+/// turn that is slow. `blocked_page` measures how long other items wait.
 pub const worker = Pace(5000, turn_ms, Some(5))
 
-/// As many as one item had before calls had a limit. `blocked_page` measures
-/// how long unrelated items wait behind it.
 /// Where a call's transactions run, and when it gives up, as times of
 /// `clock`: everything has ended by `until`, and nothing is waited for and
 /// no attempt begun after `begin`. One call has one of each, for all it does.
@@ -268,15 +267,30 @@ fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
         True -> Done(Error(over))
         False -> Lost
       }
-    // The server gives a statement nine tenths of the time. One that somebody
-    // else cancelled ends sooner.
     Done(Error(error.Storage("57014"))) ->
-      case clock() >= until - { until - began } / 10 {
+      case timed_out(clock(), began, until) {
         True -> Done(Error(over))
         False -> Done(Error(error.Storage("57014")))
       }
     ended -> ended
   }
+}
+
+/// Whether a statement that was cancelled at this time had used up what it was
+/// given (`allowance`). One that somebody else cancelled ends sooner, or in the
+/// last part of the time, where `Busy` is as true: nothing was committed.
+///
+/// The line is at eight tenths of the time. PostgreSQL and Erlang measure it
+/// by clocks that may differ by 1%, and each in whole milliseconds.
+pub fn timed_out(at: Int, began: Int, until: Int) -> Bool {
+  at >= until - { until - began } / 5 - 2
+}
+
+/// What the server gives a statement of what is left: nine tenths, so that
+/// its cancellation arrives before the driver closes the connection.
+/// PostgreSQL reads 0 as no limit.
+pub fn allowance(left: Int) -> Int {
+  int.max(1, left * 9 / 10)
 }
 
 fn connected(
@@ -525,12 +539,8 @@ fn fence(
 
 /// Set the transaction's limits and scope. This names no table, so it never
 /// waits: the lock timeout holds before anything can.
-///
-/// A statement gets nine tenths of what is left, so that its cancellation
-/// arrives before the driver closes the connection. PostgreSQL reads 0 as no
-/// limit.
 fn prelude(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
-  let statement = int.max(1, left(tx.until) * 9 / 10)
+  let statement = allowance(left(tx.until))
   let lock = int.min(750, statement)
   exec(
     tx,

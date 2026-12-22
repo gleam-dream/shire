@@ -208,7 +208,7 @@ pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
 }' 'Type mismatch'
 accept 'query of Folio through the rule for its errors' 'import folio/internal/queries/sql as queries
 import folio/internal/sql
-pub fn good(pool,schema,id){sql.serial(pool,schema,fn(tx){sql.count(tx,queries.resume(_,id))})}'
+pub fn good(call,id){sql.serial(call,fn(tx){sql.count(tx,queries.resume(_,id))})}'
 reject 'a query of Folio past the rule for its errors' 'import folio/internal/queries/sql as queries
 import folio/internal/sql
-pub fn bad(pool,schema,id){sql.serial(pool,schema,fn(tx){queries.resume(sql.connection(tx),id)})}' 'Type mismatch' 'fn(sql.Tx) -> Result(pog.Returned(Nil), error.Fault)' 'fn(sql.Tx) -> Result(pog.Returned(Nil), pog.QueryError)'
+pub fn bad(call,id){sql.serial(call,fn(tx){queries.resume(sql.connection(tx),id)})}' 'Type mismatch' 'fn(sql.Tx) -> Result(pog.Returned(Nil), error.Fault)' 'fn(sql.Tx) -> Result(pog.Returned(Nil), pog.QueryError)'
