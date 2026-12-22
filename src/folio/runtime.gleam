@@ -856,9 +856,13 @@ fn start_worker(
 /// postponed or quarantined, later items of its instance are delivered and
 /// overtake it. `decide` must expect either order.
 ///
+/// Each outlet has a loop of its own beside that of the context's own work, and
+/// so has each other context that may owe this one a reply. One that is stopped,
+/// slow or far behind delays nothing in the others.
+///
 /// The worker does not use the limit that `within` gave the store. An item
-/// that meets contention keeps the next page waiting, so the worker postpones
-/// it after five attempts, or when none could begin within 5 s. A turn that
+/// that meets contention keeps the next page of its queue waiting, so the worker
+/// postpones it after five attempts, or when none could begin within 5 s. A turn that
 /// has begun may take its own 5 s.
 ///
 /// To see what the worker does, give it a store that is `observed`.
@@ -873,14 +877,11 @@ pub fn supervised(
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
     let lost = fn() { engine.report(store, telemetry.PageLost) }
-    // One loop for its own work, and one for each other context that may owe it
-    // a reply, so that one which is away holds nothing else back.
+    // A page waits for its slowest item. So each receiver has a loop of its
+    // own, and one that is away or slow holds nothing else back.
     let loops = {
-      use served <- list.map([
-        store,
-        ..list.map(engine.returns(store), engine.working)
-      ])
-      fn(poll, halted) { turn(served, lost, poll, poll_ms, halted) }
+      use queue <- list.map(engine.queues(store))
+      fn(poll, halted) { turn(queue, lost, poll, poll_ms, halted) }
     }
     use started <- result.map(start_worker(fresh, lost, loops))
     engine.report(store, telemetry.WorkerStarted)

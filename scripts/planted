@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# What an erasure must not do without: each guard below is taken out of a copy
-# of the library, and the scenario of `test/erase_check.gleam` that holds it
-# must fail. `scripts/check` runs this after the scenarios have passed on the
-# library as it is.
-# Usage: scripts/planted
+# What the library must not do without: each guard below is taken out of a copy
+# of it, and the scenario that holds the guard must fail. `scripts/check` runs
+# the scenarios on the library as it is.
+# Usage: scripts/planted erasure      the guards of an erasure
+#        scripts/planted listeners    those that keep listeners apart
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -17,6 +17,10 @@ cp -R build/packages build/dev "$copy/build/"
 engine=src/folio/internal/engine.gleam
 postgres=src/folio/internal/postgres.gleam
 queries=src/folio/internal/queries/sql.gleam
+runtime=src/folio/runtime.gleam
+
+# The module that has the scenarios.
+module=erase_check
 
 # without <what> <scenario> <file> <text> <what stands there instead>
 without() {
@@ -35,13 +39,13 @@ without() {
     disposable
     start_cluster
     cd "$copy"
-    FOLIO_SCENARIO="$2" gleam run -m erase_check
+    FOLIO_SCENARIO="$2" gleam run -m "$module"
   ) > "$tmp/planted" 2>&1; then
     echo "planted: \"$2\" passed without the guard \"$1\"" >&2
     exit 1
   fi
   # The scenario itself, or a function inside it: `-name/1-anonymous-0-`.
-  if ! grep -qE "erase_check\.-?$2([^a-z_]|$)" "$tmp/planted"; then
+  if ! grep -qE "$module\.-?$2([^a-z_]|$)" "$tmp/planted"; then
     tail -n 40 "$tmp/planted" >&2
     echo "planted: \"$2\" failed for another reason without the guard \"$1\"" >&2
     exit 1
@@ -50,12 +54,13 @@ without() {
   echo "without \"$1\" the scenario \"$2\" fails ($((SECONDS - began)) s)"
 }
 
+erasure() {
 without "a look for the digest" owed "$postgres" 'WHERE digest=$2' 'WHERE digest=$2 AND false'
 without "a settled turn is named by its digest" settling "$queries" 'WHERE o.turn = gone.id AND' 'WHERE false AND'
 without "an adopted row goes too" adopted "$queries" '(i.turn IS NULL OR i.turn = gone.id)' 'i.turn = gone.id'
 without "a taken reply's receipt goes with its request" late "$queries" 'FROM settled)' 'FROM settled WHERE false)'
 without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)' 'Ok(works)'
-without "a worker sets the item aside" worker src/folio/runtime.gleam 'error.Erased -> Count("erased")' 'error.Erased -> Skip'
+without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count("erased")' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" orphaned "$postgres" 'erased: True' 'erased: False'
 without "a message without a reply is done" linked "$engine" 'Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(Nil)' 'Error(error.Obsolete), Some(Route(reply: None, ..)) -> Ok(Nil)'
 without "a reply taken and erased is done" linked "$engine" 'case accept(from, id, message, None) {
@@ -80,3 +85,12 @@ without "a receipt is erased by its time too" reused "$queries" ' AND j.moment =
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
       sql.count(tx, queries.erase' '      use tx <- sql.serial(call)
       sql.count(tx, queries.erase'
+}
+
+listeners() {
+  module=apart_check
+  without "a loop for each outlet" stopped "$runtime" 'list.map(engine.queues(store))' 'list.map([store])'
+  without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
+}
+
+"${1:?name the guards: erasure or listeners}"

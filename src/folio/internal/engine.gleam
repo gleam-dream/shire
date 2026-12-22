@@ -2095,8 +2095,23 @@ fn together(
   }
 }
 
-pub fn returns(store: Store(mode)) -> List(Store(mode)) {
-  store.returns
+/// The queues of a worker, each as a store whose polls find only that part of
+/// the pending work: the context's own, that of each outlet, and for each other
+/// context the replies that it owes this one.
+pub fn queues(store: Store(Postgres)) -> List(Store(Postgres)) {
+  let #(outlets, own) =
+    list.partition(store.program.members, fn(m) { m.id.external })
+  let only = fn(members: List(Member(Postgres))) {
+    let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
+    let schema = p.Schema(..store.program.schema, contracts:)
+    Store(..store, program: Program(..store.program, schema:))
+  }
+  [
+    [only(own)],
+    list.map(outlets, fn(m) { only([m]) }),
+    list.map(store.returns, working),
+  ]
+  |> list.flatten
 }
 
 fn travel(
