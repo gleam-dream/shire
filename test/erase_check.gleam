@@ -4,7 +4,7 @@
 
 import folio/codec
 import folio/conformance.{call}
-import folio/error.{Erased, Rejected, Unacknowledged}
+import folio/error.{type Fault, Erased, Rejected, Unacknowledged}
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/runtime.{Accepted, Erasure, Owed, Refused}
@@ -12,6 +12,7 @@ import folio/workflow
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -23,6 +24,7 @@ import owing_check.{type World, insist, now, opened, until, working}
 import pair
 import pog
 import reply_check
+import rounds.{until_in_time}
 
 /// `scripts/planted` runs them by name, each with one guard taken out.
 const scenarios = [
@@ -857,18 +859,26 @@ fn raced(admin: Pool) -> Nil {
   let runs = fn() { installed.number(desk, "SELECT count(*) FROM desk.told") }
 
   let repeat = opened(late, w.pool, naming)
-  let again = fn() {
-    runtime.submit(repeat.asking, "m", repeat.desk.told, #(person, "told"))
+  {
+    use round <- until_in_time("a repeat beside its first turn")
+    let id = "m" <> round
+    let again = fn() {
+      runtime.submit(repeat.asking, id, repeat.desk.told, #(person, "told"))
+      |> told
+    }
+    let before = runs()
+    let ended =
+      beside(desk, [again], ends: Error("Erased"), with: fn() { first(id) })
+    // Whatever the repeat heard, it did not run.
+    let assert 1 = runs() - before as string.inspect(ended)
+    ended
   }
-  let assert #(Nil, [Error(Erased)]) =
-    beside(desk, [again], fn() { first("m") })
-  let assert 1 = runs()
 
   // The control: the statements of a turn, at two levels. Only the one that
   // tracks its reads is stopped.
-  let by_hand = fn(id, level) {
+  let statements = fn(id, level, ends) {
     let turn = fn() {
-      use db <- pog.transaction(pog.named_connection(late))
+      use db <- by_hand(late)
       list.try_each(
         [
           "SET TRANSACTION ISOLATION LEVEL " <> level,
@@ -895,14 +905,13 @@ fn raced(admin: Pool) -> Nil {
         fn(sql) { pog.query(sql) |> pog.execute(db) },
       )
     }
-    let assert #(Nil, [ended]) = beside(desk, [turn], fn() { first(id) })
-    ended
+    let before = runs()
+    // It has no limit that a busy machine could reach.
+    let assert Ok(Nil) = beside(desk, [turn], ends:, with: fn() { first(id) })
+    runs() - before
   }
-  let assert Error(pog.TransactionRolledBack(pog.PostgresqlError("40001", _, _))) =
-    by_hand("n", "SERIALIZABLE")
-  let assert 2 = runs()
-  let assert Ok(Nil) = by_hand("o", "REPEATABLE READ")
-  let assert 4 = runs()
+  let assert 1 = statements("n", "SERIALIZABLE", Error("40001"))
+  let assert 2 = statements("o", "REPEATABLE READ", Ok(Nil))
   io.println(
     "postgres: a repeat that had missed the first receipt heard Erased and ran nothing; with reads that are not tracked it ran a second time",
   )
@@ -927,33 +936,32 @@ fn apart(admin: Pool) -> Nil {
       FROM desk.folio_journal, generate_series(1, 100000) n",
   )
   installed.execute(desk, "ANALYZE desk.folio_journal")
-  // What both had read, and how often one of the two had to run again.
-  let both = fn(run: fn(String) -> Bool, meanwhile) {
-    let tries = fn() {
-      installed.number(desk, "SELECT last_value FROM public.stands")
-    }
-    let before = tries()
-    let #(read, ended) =
-      beside(desk, [fn() { run("a") }, fn() { run("z") }], fn() {
+  // What both had read. Together they have to run again `reruns` times.
+  let both = fn(what, run, reruns: Int, meanwhile) {
+    use round <- until_in_time("two turns beside " <> what)
+    let meanwhile = meanwhile(round)
+    let before = stood(desk)
+    let late = [fn() { run("a" <> round) }, fn() { run("z" <> round) }]
+    let ended =
+      beside(desk, late, ends: Ok(Nil), with: fn() {
         let read = owing_check.rows(desk, both_read)
         meanwhile()
         list.map(read, fn(row) { row.0 })
       })
-    let assert [True, True] = ended
-    #(read, tries() - before - 2)
+    let again = stood(desk) - before - 2
+    let said = string.inspect(#(ended, again))
+    // A turn that ran out of its time does not run again, and may have ended
+    // before its first try.
+    let assert True = again <= reruns as said
+    let assert True = again == reruns || result.is_error(ended) as said
+    ended
   }
-  let turn = fn(round) {
-    fn(id) {
-      runtime.submit(turns.asking, id <> round, turns.desk.later, #(
-        id <> round,
-        True,
-      ))
-      |> result.is_ok
-    }
+  let turn = fn(id) {
+    runtime.submit(turns.asking, id, turns.desk.later, #(id, True)) |> told
   }
-  let erase = fn(id) {
+  let erase = fn(round) {
     let assert Accepted(Nil) =
-      insist(w.asking, id, w.desk.told, #(person, "told"))
+      insist(w.asking, "m" <> round, w.desk.told, #(person, "told"))
     fn() {
       let assert Ok(Erasure(1, [], [])) =
         runtime.erase(w.asking, owing.about(person))
@@ -961,64 +969,67 @@ fn apart(admin: Pool) -> Nil {
     }
   }
   // With no erased receipt, with one, and once the planner knows of two.
-  let undisturbed = fn(round, id) {
-    let assert #(read, 0) = both(turn(round), erase(id))
-    let assert ["folio_deployment", "folio_erased" <> _] = read
+  let undisturbed = fn(nth) {
+    let turn = fn(id) { turn(id <> nth) }
+    let erase = fn(round) { erase(round <> nth) }
+    let assert ["folio_deployment", "folio_erased" <> _] =
+      both("the " <> nth <> " erasure", turn, 0, erase)
   }
-  undisturbed("1", "m")
-  undisturbed("2", "n")
+  undisturbed("first")
+  undisturbed("second")
   installed.execute(desk, "ANALYZE desk.folio_erased")
-  undisturbed("3", "o")
+  undisturbed("third")
 
   // The controls. Digests among the receipts, under one number, are one place
   // for all, where a turn writes. And an erasure that tracks its reads stops
   // both.
   let mixed = fn(id) {
-    let looked =
-      pog.transaction(pog.named_connection(late), fn(db) {
-        list.try_each(
-          [
-            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-            "SELECT id FROM desk.folio_journal WHERE shard = 0 AND id IN ('input:"
-              <> id
-              <> "', 'erased:"
-              <> p.digest(id)
-              <> "')",
-            "INSERT INTO desk.folio_instances (owner, revision) VALUES ('"
-              <> id
-              <> "', 1)",
-          ],
-          fn(sql) { pog.query(sql) |> pog.execute(db) },
-        )
-      })
-    looked == Ok(Nil)
-  }
-  let assert #(["folio_journal_pkey"], 0) = both(mixed, fn() { Nil })
-  let assert Accepted(Nil) =
-    insist(w.asking, "p", w.desk.told, #(person, "told"))
-  let moment =
-    installed.number(
-      desk,
-      "SELECT moment FROM desk.folio_journal WHERE id = 'input:p'",
+    use db <- by_hand(late)
+    list.try_each(
+      [
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        "SELECT id FROM desk.folio_journal WHERE shard = 0 AND id IN ('input:"
+          <> id
+          <> "', 'erased:"
+          <> p.digest(id)
+          <> "')",
+        "INSERT INTO desk.folio_instances (owner, revision) VALUES ('"
+          <> id
+          <> "', 1)",
+      ],
+      fn(sql) { pog.query(sql) |> pog.execute(db) },
     )
-  let tracked = fn() {
-    let assert Ok(1) =
-      pog.transaction(pog.named_connection(desk), fn(db) {
-        use _ <- result.try(
-          list.try_each(
-            [
-              "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-              "SET LOCAL search_path = desk",
-            ],
-            fn(sql) { pog.query(sql) |> pog.execute(db) },
-          ),
-        )
-        queries.erase(db, ["input:p"], [moment])
-        |> result.map(fn(returned) { returned.count })
-      })
-    Nil
   }
-  let assert #(_, 2) = both(turn("4"), tracked)
+  let assert ["folio_journal_pkey"] =
+    both("digests among the receipts", mixed, 0, fn(_) { fn() { Nil } })
+  let tracked = fn(round) {
+    let id = "p" <> round
+    let assert Accepted(Nil) =
+      insist(w.asking, id, w.desk.told, #(person, "told"))
+    let moment =
+      installed.number(
+        desk,
+        "SELECT moment FROM desk.folio_journal WHERE id = 'input:" <> id <> "'",
+      )
+    fn() {
+      let assert Ok(1) =
+        pog.transaction(pog.named_connection(desk), fn(db) {
+          use _ <- result.try(
+            list.try_each(
+              [
+                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+                "SET LOCAL search_path = desk",
+              ],
+              fn(sql) { pog.query(sql) |> pog.execute(db) },
+            ),
+          )
+          queries.erase(db, ["input:" <> id], [moment])
+          |> result.map(fn(returned) { returned.count })
+        })
+      Nil
+    }
+  }
+  both("an erasure that tracks its reads", turn, 2, tracked)
   io.println(
     "postgres: two unrelated turns had both read only what no turn writes, and an erasure beside them stopped neither; with digests among the receipts they shared a page of these, and an erasure that tracks its reads made both run again",
   )
@@ -1056,44 +1067,120 @@ fn standing(desk: Pool, database: String) -> Pool {
   |> pog.connection_parameter("raced.late", "on")
 }
 
+/// How often a turn of such a pool has come to the place where it stands.
+fn stood(desk: Pool) -> Int {
+  installed.number(desk, "SELECT last_value FROM public.stands")
+}
+
+/// How a turn ended, or its fault.
+fn told(ended: Result(a, Fault)) -> Result(Nil, String) {
+  ended |> result.replace(Nil) |> result.map_error(string.inspect)
+}
+
+/// A transaction without Folio, and its SQLSTATE if it failed.
+fn by_hand(
+  pool: Pool,
+  work: fn(pog.Connection) -> Result(Nil, pog.QueryError),
+) -> Result(Nil, String) {
+  case patiently(pool, work) {
+    Ok(Nil) -> Ok(Nil)
+    Error(pog.TransactionRolledBack(pog.PostgresqlError(code, _, _))) ->
+      Error(code)
+    Error(other) -> Error(string.inspect(other))
+  }
+}
+
+/// The driver takes back a connection of `pog.transaction` after 5 s.
+fn patiently(
+  pool: Pool,
+  work: fn(pog.Connection) -> Result(a, e),
+) -> Result(a, pog.TransactionError(e)) {
+  let until = clock() + 60_000
+  let assert Ok(ended) =
+    with_connection(pog.named_connection(pool), until, pog.transaction(_, work))
+  ended
+}
+
+@external(erlang, "folio_ffi", "with_connection")
+fn with_connection(
+  pool: pog.Connection,
+  until: Int,
+  work: fn(pog.Connection) -> a,
+) -> Result(a, Nil)
+
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
 /// Run `late` until all of it stands still, then `meanwhile`, and then let it
-/// go on.
+/// go on. Each of `late` has to end as `ends` says.
+///
+/// On a busy machine a turn of Folio's can stand for longer than its 5 s. Then
+/// PostgreSQL or the driver ends it, and the answer in words is an error, for
+/// `until_in_time`. Every other ending fails here, with its fault and time.
 fn beside(
   desk: Pool,
-  late: List(fn() -> a),
-  meanwhile: fn() -> b,
-) -> #(b, List(a)) {
+  late: List(fn() -> Result(Nil, String)),
+  ends expected: Result(Nil, String),
+  with meanwhile: fn() -> a,
+) -> Result(a, String) {
   let holding = process.new_subject()
   process.spawn(fn() {
     let release = process.new_subject()
     let assert Ok(Nil) =
-      pog.transaction(pog.named_connection(desk), fn(db) {
+      patiently(desk, fn(db) {
         let assert Ok(_) =
           pog.query("SELECT 1 FROM pg_advisory_xact_lock(7)") |> pog.execute(db)
         process.send(holding, release)
-        process.receive(release, 20_000)
+        process.receive(release, 50_000)
       })
   })
-  let assert Ok(release) = process.receive(holding, 1000)
+  let assert Ok(release) = process.receive(holding, 20_000)
+  let before = stood(desk)
   let running =
     list.map(late, fn(run) {
       let done = process.new_subject()
-      process.spawn(fn() { process.send(done, run()) })
-      done
+      let pid =
+        process.spawn(fn() {
+          let started = clock()
+          let ended = run()
+          process.send(done, #(ended, clock() - started))
+        })
+      #(pid, done)
     })
-  until("the turns to stand still", 200, fn() {
-    installed.number(
-      desk,
-      "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'",
-    )
-    == list.length(late)
+  // One that has ended already will not stand any more. It is judged below.
+  until("the turns to stand still", 1000, fn() {
+    let over = list.count(running, fn(turn) { !process.is_alive(turn.0) })
+    stood(desk) - before + over >= list.length(late)
   })
   let between = meanwhile()
   process.send(release, Nil)
   let ended =
-    list.map(running, fn(done) {
-      let assert Ok(ended) = process.receive(done, 20_000)
+    list.map(running, fn(turn) {
+      let assert Ok(ended) = process.receive(turn.1, 20_000)
       ended
     })
-  #(between, ended)
+  let said =
+    list.map(ended, fn(one) {
+      string.inspect(one.0) <> " after " <> int.to_string(one.1) <> " ms"
+    })
+    |> string.join(", ")
+  let #(as_expected, others) = list.partition(ended, fn(e) { e.0 == expected })
+  let assert True = list.all(others, ran_out) as said
+  case as_expected == ended {
+    True -> Ok(between)
+    False -> Error(said)
+  }
+}
+
+/// Whether a turn ended because its time was over. An attempt has 5 s, and a
+/// statement that PostgreSQL cancels then is `Storage("57014")`, or `Uncertain`
+/// if it was the COMMIT. `Busy` comes at the call's own 10 s. Folio counts from
+/// eight tenths of the time, as `sql.timed_out` does. The same fault earlier has
+/// another reason.
+fn ran_out(ended: #(Result(Nil, String), Int)) -> Bool {
+  case ended {
+    #(Error("Storage(\"57014\")"), ms) | #(Error("Uncertain"), ms) -> ms >= 4000
+    #(Error("Busy"), ms) -> ms >= 8000
+    _ -> False
+  }
 }
