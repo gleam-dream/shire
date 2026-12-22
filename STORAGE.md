@@ -295,21 +295,19 @@ shows `request`.
 
 ### Two deployments, one receiver
 
-**Two deployments of one context must not send to one receiver as they are.**
-An example is one database for each customer, and one billing context for all.
-The ID that the receiver gets is `folio:<schema>:<work item>`. The work item's
-ID comes from the message ID that queued it and from the effect's position, and
-nothing in it names the deployment. If two deployments use one message ID, such
-as `order-1`, both send the same ID:
+Several deployments of one context may send to one receiver. An example is one
+database for each customer, and one billing context for all. The ID that the
+receiver gets is `folio:<schema>:<work item>`. The work item's ID comes from the
+message ID that queued it, from the effect's position, and from an identity
+that the first `open` gave the database. So two deployments that both use the
+message ID `order-1` send two IDs, and the receiver takes both commands.
 
-- with an equal command, the receiver takes the second for a repeat. **The
-  second command is lost, and its delivery reports success;**
-- with another command, the receiver answers `ReusedId`, and the third try
-  quarantines the item.
+The identity stays with the database, also when a backup takes its place. A
+**copy** that runs beside its original has the same one, and
+[must be detached](OPERATIONS.md#a-copy-beside-the-original) before it sends.
 
-Until Folio closes this, give each deployment another context name, or a
-receiver of its own. The same holds for a receiver written by hand that
-deduplicates by `id`. `test/link_check.gleam` shows both cases.
+Work that stays inside the context has no identity in its ID, so a memory store
+gives it the same one.
 
 ## A new release
 
@@ -590,8 +588,8 @@ inside a turn, no contention, no `Busy` and no quarantine. It runs the memory
 ports, so it says nothing about your SQL, its column types or its constraints.
 Those need [both stores](#one-list-of-commands-both-stores) and a
 [race test](#a-race-test). It refuses
-two contexts of one name, so it does not show the collision
-[above](#two-deployments-one-receiver) either.
+two contexts of one name, so it does not show
+[two deployments](#two-deployments-one-receiver) either.
 
 ### `runtime.checked`
 

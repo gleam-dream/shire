@@ -446,9 +446,8 @@ fn one_connection(pool: process.Name(pog.Message)) -> Nil {
   )
 }
 
-/// TODAY'S BEHAVIOUR, WHICH ITEM 7 MUST CHANGE. Two deployments of the asker,
-/// a database each, send to one helper. A message ID holds the schema's name
-/// and not the deployment, so equal message IDs of two callers collide there.
+/// Two deployments of the asker, a database each, send to one helper. Their
+/// message IDs are equal, and what they send does not meet.
 fn deployments(pool: process.Name(pog.Message)) -> Nil {
   installed.execute(pool, "CREATE DATABASE south")
   let other = installed.connect("south", pog.pool_size(_, 2))
@@ -479,17 +478,14 @@ fn deployments(pool: process.Name(pog.Message)) -> Nil {
   let assert #(_, Ok(Nil)) = send(north, "from the north", "yes")
   let assert #(_, Ok(Nil)) = send(south, "from the south", "yes")
   let assert True = answers() == before + 2
-  // Equal commands: the second is taken for the first and is lost.
   let assert #(a, Ok(Nil)) = send(north, "same", "yes")
   let assert #(b, Ok(Nil)) = send(south, "same", "yes")
-  let assert True = runtime.id(a) == runtime.id(b)
-  let assert True = answers() == before + 3
-  // Different ones: the second is refused, and paused at the third try.
-  let assert #(_, Ok(Nil)) = send(north, "other", "yes, north")
-  let assert #(_, Error(Unacknowledged(Rejected("ReusedId")))) =
-    send(south, "other", "yes, south")
+  let assert True = runtime.id(a) != runtime.id(b)
   let assert True = answers() == before + 4
+  let assert #(_, Ok(Nil)) = send(north, "other", "yes, north")
+  let assert #(_, Ok(Nil)) = send(south, "other", "yes, south")
+  let assert True = answers() == before + 6
   io.println(
-    "postgres: TODAY two deployments of one context collide at a shared receiver: an equal command is lost and another one rejected",
+    "postgres: two deployments of one context sent equal message IDs to a shared receiver, and each command was taken",
   )
 }

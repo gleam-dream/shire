@@ -28,6 +28,8 @@ CREATE TABLE "reminders".folio_obligations (
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "reminders".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "reminders".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW "reminders".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "reminders".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -41,5 +43,5 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE "reminders".folio_instances, "reminders".folio_pending, "reminders".folio_journal, "reminders".folio_formats,
-  "reminders".folio_obligations;
+  "reminders".folio_obligations, "reminders".folio_deployment;
 --- migration:end

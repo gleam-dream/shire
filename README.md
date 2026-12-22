@@ -365,8 +365,7 @@ let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
 
 and in memory, where `folio/simulation` runs many orders of the deliveries,
 repeats them, and stops them after each commit. Each side commits by itself, so
-[read what a link does and does not promise](STORAGE.md#sending-to-another-context),
-above all if two deployments of one context send to one receiver.
+[read what a link does and does not promise](STORAGE.md#sending-to-another-context).
 
 ## Where to go next
 

@@ -1,10 +1,14 @@
 -module(folio_ffi).
--export([child_id/2, with_connection/3, contend/1, lose/0, broke/0, attempt/1, driver/1,
+-export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, attempt/1, driver/1,
          digest/1, clock/0, left/1, watch/2, remember/1, standing/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
-child_id(Parent, Index) ->
-    Digest = crypto:hash(sha256, <<Index:64, Parent/binary>>),
+child_id(Origin, Parent, Index) ->
+    Named = case Origin of
+        <<>> -> Parent;
+        _ -> <<Origin/binary, 0, Parent/binary>>
+    end,
+    Digest = crypto:hash(sha256, <<Index:64, Named/binary>>),
     <<"work:", (binary:encode_hex(Digest, lowercase))/binary>>.
 
 %% Run Work on a connection of the pool: {ok, Result}, or {error, nil} if none

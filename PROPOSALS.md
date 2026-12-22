@@ -25,11 +25,6 @@ with the owner computed from the target's key.
 
 ## P7. Protocols between two contexts
 
-- A message ID holds the name of the sending context and not its deployment, so
-  two deployments that send to one receiver
-  [collide there](STORAGE.md#two-deployments-one-receiver). An identity of the
-  deployment in the ID would end that. `test/link_check.gleam` holds today's
-  behaviour.
 - A `link.request` whose receiver answers `Owe` is rejected as `owed`, because
   the answer comes later and nothing brings it back. A settlement that replies
   would.
@@ -47,4 +42,5 @@ Each gap has a sign that would bring the work back.
 | A changed rule is found only for a recorded port, and a changed `load`, or a false reason under which old code still runs, not at all | An old writer in production that the rehearsal let through | Run the new `load` beside the old one on the same rows |
 | Service pauses at each new revision | A consumer that cannot accept it | Let a definition serve two revisions |
 | Cigogne gives 5 s to a whole batch | A migration that cannot be split | Ask Cigogne for a setting |
+| Folio does not notice that a database was copied | One copy that sent its original's messages | Keep where the database runs, and refuse to send from another place until somebody says why it moved |
 | A server's clock can step back, and Folio does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |

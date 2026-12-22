@@ -70,6 +70,8 @@ const grants = [
   #("SELECT", "bank.folio_instances"),
   #("INSERT", "bank.folio_instances"),
   #("UPDATE", "bank.folio_instances"),
+  #("SELECT", "bank.folio_deployment"),
+  #("INSERT", "bank.folio_deployment"),
   #("SELECT", "bank.folio_formats"),
   #("INSERT", "bank.folio_formats"),
   #("UPDATE", "bank.folio_formats"),
@@ -120,7 +122,7 @@ fn least(admin: Name, role: Name, app: bank.Bank(Postgres)) -> Nil {
     runtime.compare(app.program, role, turns: 1000)
   let assert True = decided > 0
   io.println(
-    "The bank opened, served, delivered and compared under a role with 23 grants, and not without any one of them",
+    "The bank opened, served, delivered and compared under a role with 25 grants, and not without any one of them",
   )
 }
 

@@ -631,6 +631,9 @@ const system_tables = [
     "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default",
     ["id"],
   ),
+  #("folio_deployment", "one:boolean,id:text/default,copy:text?/default", [
+    "one",
+  ]),
 ]
 
 // Indexes that serve correctness or the engine's hot paths. Extra ordinary
@@ -740,6 +743,10 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   }
   let keyed = fn(suffix: String, ending: String) {
     list.map(system_tables, fn(t) {
+      let suffix = case t.0 {
+        "folio_deployment" -> ""
+        _ -> suffix
+      }
       let key = list.map(t.2, fn(k) { k <> suffix })
       #(t.0, "p|" <> string.join(key, ",") <> ending)
     })
@@ -764,7 +771,27 @@ pub fn verify(call: Call) -> Result(Nil, Fault) {
   use tx <- serial(call)
   use _ <- result.try(integers(tx))
   use _ <- result.try(catalog(tx, call.schema))
-  formats(tx, call.schema)
+  use _ <- result.try(formats(tx, call.schema))
+  // The first store of a deployment gives it its identity.
+  exec(
+    tx,
+    "INSERT INTO "
+      <> quoted(call.schema.name)
+      <> ".folio_deployment (one,id) VALUES (true,gen_random_uuid()::text) ON CONFLICT (one) DO NOTHING",
+    [],
+  )
+  |> result.replace(Nil)
+}
+
+/// The deployment's identity, which every turn reads with its receipt.
+pub fn deployment(tx: Tx) -> Result(String, Fault) {
+  use found <- result.try(query(
+    tx,
+    "SELECT id FROM folio_deployment",
+    [],
+    d.at([0], d.string),
+  ))
+  list.first(found) |> result.replace_error(error.SchemaChanged)
 }
 
 /// Whether the driver refuses an integer past each type on this pool.

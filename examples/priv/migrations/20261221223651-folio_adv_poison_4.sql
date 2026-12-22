@@ -28,6 +28,8 @@ CREATE TABLE "adv_poison".folio_obligations (
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "adv_poison".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "adv_poison".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW "adv_poison".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "adv_poison".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -41,5 +43,5 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE "adv_poison".folio_instances, "adv_poison".folio_pending, "adv_poison".folio_journal, "adv_poison".folio_formats,
-  "adv_poison".folio_obligations;
+  "adv_poison".folio_obligations, "adv_poison".folio_deployment;
 --- migration:end

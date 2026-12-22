@@ -98,6 +98,27 @@ ON CONFLICT (owner) DO UPDATE
   |> pog.execute(db)
 }
 
+/// A new identity for a copy of this name, once.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn detach(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- A new identity for a copy of this name, once.
+UPDATE folio_deployment SET id = gen_random_uuid()::text, copy = $1::text
+WHERE copy IS DISTINCT FROM $1::text
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `due` query
 /// defined in `./src/folio/internal/queries/sql/due.sql`.
 ///
@@ -716,6 +737,27 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.parameter(pog.text(command))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
   |> pog.parameter(pog.int(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Quarantine what a copy would send a second time.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn withhold(
+  db: pog.Connection,
+  arg_1: List(String),
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Quarantine what a copy would send a second time.
+UPDATE folio_pending SET paused = true, reason = 'copied'
+WHERE machine = ANY ($1::text[]) AND NOT paused
+"
+  |> pog.query
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

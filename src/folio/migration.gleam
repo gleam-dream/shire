@@ -67,6 +67,8 @@ CREATE TABLE {schema}.folio_obligations (
   asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE {schema}.folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
@@ -81,7 +83,7 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
-  {schema}.folio_obligations;
+  {schema}.folio_obligations, {schema}.folio_deployment;
 "
 
 // The lock keeps out the older engines that read their fence from this table.
@@ -119,13 +121,15 @@ INSERT INTO {schema}.folio_obligations (id, owner)
   SELECT id, owner FROM {schema}.folio_journal WHERE result = 'owe'
   ON CONFLICT (id) DO NOTHING;
 DROP INDEX {schema}.folio_owing;
+CREATE TABLE {schema}.folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
 
 const adopt_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
-DROP TABLE {schema}.folio_formats, {schema}.folio_obligations;
+DROP TABLE {schema}.folio_formats, {schema}.folio_obligations, {schema}.folio_deployment;
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "

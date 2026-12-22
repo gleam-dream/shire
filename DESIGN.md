@@ -68,8 +68,8 @@ concurrency, no retries and no quarantine. Its outlets are served only in a
 - **A changed rule under the same revision.** Only the revision number and the
   message formats are compared.
 - **Another system.** Whether a receiver deduplicates is up to it.
-- **Who sends.** A message ID names the sending context, not its deployment.
-  See [STORAGE.md](STORAGE.md#two-deployments-one-receiver).
+- **A copied database.** It has its original's identity until somebody
+  [detaches it](OPERATIONS.md#a-copy-beside-the-original).
 
 The engine is in `folio/internal/*`. Gleam does not stop another package from
 importing it, but it is not part of the contract.
@@ -231,6 +231,7 @@ to the versions whose pool and connection it knows, and
 | `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. |
 | `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
+| `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
 Two views hold no data. Their names say which engine and which release the
@@ -408,9 +409,9 @@ Whatever replay answers, the ID still returns its recorded outcome.
 ## Known limitations
 
 - There is no transaction across contexts. Outlets deliver at least once.
-- Two deployments of one context that send to one receiver can collide there,
-  and a command can be lost without a fault
-  ([STORAGE.md](STORAGE.md#two-deployments-one-receiver)).
+- A copy of a database that sends beside its original, and was not
+  [detached](OPERATIONS.md#a-copy-beside-the-original), can make the receiver
+  take one command for another, without a fault.
 - A `link.request` whose receiver answers `Owe` gets no reply. It is rejected as
   `owed`.
 - Work for a context that stays at another release waits for as long as that

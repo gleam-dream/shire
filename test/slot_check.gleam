@@ -28,6 +28,11 @@ const texts = [
 
 pub fn run(name: process.Name(pog.Message)) -> Nil {
   installed.new(name, schema.name, schema.revision, [])
+  // A store does this when it opens.
+  installed.execute(
+    name,
+    "INSERT INTO slots.folio_deployment VALUES (true, 'here')",
+  )
   let pool = pog.named_connection(name)
   let call = fn() {
     sql.call(pool, schema, sql.within(10_000), meter.new(False))

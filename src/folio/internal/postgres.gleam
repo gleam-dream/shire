@@ -59,14 +59,14 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
 }
 
 fn saved() -> d.Decoder(p.Saved) {
-  use id <- d.field(2, d.string)
-  use owner <- d.field(3, d.string)
-  use target <- d.field(4, d.string)
-  use command <- d.field(5, d.string)
-  use time <- d.field(6, d.int)
-  use result <- d.field(7, d.string)
-  use detail <- d.field(8, d.string)
-  use trace <- d.field(9, d.string)
+  use id <- d.field(3, d.string)
+  use owner <- d.field(4, d.string)
+  use target <- d.field(5, d.string)
+  use command <- d.field(6, d.string)
+  use time <- d.field(7, d.int)
+  use result <- d.field(8, d.string)
+  use detail <- d.field(9, d.string)
+  use trace <- d.field(10, d.string)
   d.success(p.Saved(
     id:,
     owner:,
@@ -78,23 +78,24 @@ fn saved() -> d.Decoder(p.Saved) {
   ))
 }
 
-/// A transaction that starts with a receipt, looked up by ID in the statement
-/// that holds the fence and reads the clock.
+/// A transaction that starts with the deployment's identity and a receipt,
+/// looked up by ID in the statement that holds the fence and reads the clock.
 fn with_receipt(
   call: sql.Call,
   id: String,
-  run: fn(Tx, Int, Option(p.Saved)) -> Result(a, Fault),
+  run: fn(Tx, Int, #(String, Option(p.Saved))) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   sql.beside(
     call,
-    ",j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
+    ",(SELECT id FROM folio_deployment),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
     " LEFT JOIN folio_journal j ON j.id=$1",
     [pog.text(id)],
     {
-      use found <- d.field(2, d.optional(d.string))
+      use origin <- d.field(2, d.string)
+      use found <- d.field(3, d.optional(d.string))
       case found {
-        None -> d.success(None)
-        Some(_) -> d.map(saved(), Some)
+        None -> d.success(#(origin, None))
+        Some(_) -> d.map(saved(), fn(e) { #(origin, Some(e)) })
       }
     },
     run,
@@ -102,7 +103,7 @@ fn with_receipt(
 }
 
 pub fn receipt(call: sql.Call, id: String) -> Result(Option(p.Saved), Fault) {
-  use _, _, found <- with_receipt(call, id)
+  use _, _, #(_, found) <- with_receipt(call, id)
   Ok(found)
 }
 
@@ -151,7 +152,7 @@ pub fn transact(
   run: p.Run(mode),
 ) -> Result(p.Saved, Fault) {
   use <- sql.instance(call, dispatch.owner)
-  use tx, now, recorded <- with_receipt(call, dispatch.id)
+  use tx, now, #(origin, recorded) <- with_receipt(call, dispatch.id)
   let claim = fn() {
     case recorded {
       Some(_) -> Ok(recorded)
@@ -171,6 +172,7 @@ pub fn transact(
       mark: fn() { sql.mark(tx) },
       undo: fn() { sql.undo(tx) },
       now:,
+      origin:,
     )),
   )
   case attempt {
@@ -238,6 +240,18 @@ pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {
       Some(p.Obligation(id, row.owner, settled))
     }
   }
+}
+
+/// Give a copy of a database an identity of its own, unless it has this name
+/// already, and leave to the original what it has still to send.
+pub fn detach(
+  tx: Tx,
+  name: String,
+  outlets: List(String),
+) -> Result(Nil, Fault) {
+  use renamed <- result.try(sql.count(tx, queries.detach(_, name)))
+  use <- bool.guard(renamed == 0, Ok(Nil))
+  sql.count(tx, queries.withhold(_, outlets)) |> result.replace(Nil)
 }
 
 /// The latest receipts whose trace was not pruned, newest first.

@@ -132,10 +132,10 @@ fn times() -> Port(port.Postgres, Change, Int, Nil, Int) {
 }
 
 @external(erlang, "folio_ffi", "child_id")
-fn child_id(parent: String, index: Int) -> String
+fn child_id(origin: String, parent: String, index: Int) -> String
 
 fn work_of(id: String) -> String {
-  child_id("input:" <> id, 0)
+  child_id("", "input:" <> id, 0)
 }
 
 fn ticket(store: runtime.Store(m), id: String) -> runtime.Ticket {

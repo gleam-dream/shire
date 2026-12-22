@@ -28,6 +28,8 @@ CREATE TABLE "ledger".folio_obligations (
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "ledger".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "ledger".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW "ledger".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "ledger".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -41,5 +43,5 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE "ledger".folio_instances, "ledger".folio_pending, "ledger".folio_journal, "ledger".folio_formats,
-  "ledger".folio_obligations;
+  "ledger".folio_obligations, "ledger".folio_deployment;
 --- migration:end

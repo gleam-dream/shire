@@ -344,6 +344,23 @@ pub fn open(
   engine.open(definition, pool)
 }
 
+/// Make a copy of a database a deployment of its own: a dump that is restored
+/// beside the original, a clone, or a database made from a template. Call it on
+/// the copy before `link`, `connect` and any worker. Folio cannot notice a copy
+/// by itself, and a worker on one sends what the original sends too.
+///
+/// In one transaction the copy gets a new identity, so that what it sends from
+/// then on is not taken for the original's, and what waits in its outlets is
+/// quarantined with the reason `copied`: the original sends that. The same name
+/// again changes nothing, so a program that serves a copy may call this at
+/// every start. Give each copy a name of its own, also a copy of a copy.
+///
+/// A database that takes the original's place needs nothing: a restored backup,
+/// a failover or an upgrade in place.
+pub fn detach(store: Store(Postgres), copy name: String) -> Result(Nil, Fault) {
+  engine.detach(store, name)
+}
+
 /// Why a definition cannot take over from the code that serves a database
 /// now, or serve beside it.
 pub type Difference {

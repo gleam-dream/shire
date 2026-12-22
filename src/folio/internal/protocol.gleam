@@ -34,11 +34,18 @@ pub type Reply {
   No(String)
 }
 
+/// The ID of the work at this position of a turn's effects. Work for an outlet
+/// leaves the context, so the deployment that sends it is part of the name:
+/// `origin`. It is empty for work that stays.
+@external(erlang, "folio_ffi", "child_id")
+pub fn child_id(origin: String, parent: String, index: Int) -> String
+
 /// `receipt` gives the turn already recorded for this dispatch, or claims the
 /// instance for a new one. `data` is what a port is given: the turn's own
 /// connection, or the application's value in memory. `now` is the turn's time
 /// as the backend's clock gives it: PostgreSQL stamps it in the transaction;
-/// memory uses the store's explicit clock.
+/// memory uses the store's explicit clock. `origin` is the deployment's
+/// identity.
 ///
 /// `mark` comes before a save that may break a constraint the decision names,
 /// and `undo` after one that did: nothing is saved then, and the turn goes on.
@@ -51,6 +58,7 @@ pub type Session(mode) {
     mark: fn() -> Result(Nil, Fault),
     undo: fn() -> Result(Nil, Fault),
     now: Int,
+    origin: String,
   )
 }
 

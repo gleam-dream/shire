@@ -30,7 +30,7 @@ import installed
 import pog
 
 @external(erlang, "folio_ffi", "child_id")
-fn child_id(parent: String, index: Int) -> String
+fn child_id(origin: String, parent: String, index: Int) -> String
 
 const good = 200
 
@@ -213,7 +213,7 @@ pub fn main() -> Nil {
   let assert Error(error.Corrupt("sql row")) =
     runtime.submit(db, "direct-sick", app.credit, #("sick", 1))
   let assert Ok(None) = runtime.audit(db, "direct-sick")
-  let sick = child_id("input:relay-sick", 0)
+  let sick = child_id("", "input:relay-sick", 0)
   let poisoned =
     list.sort(
       [

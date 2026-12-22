@@ -39,6 +39,8 @@ CREATE TABLE \"loans\".folio_obligations (
   asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE \"loans\".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -52,7 +54,7 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
-  \"loans\".folio_obligations;
+  \"loans\".folio_obligations, \"loans\".folio_deployment;
 --- migration:end
 "
 
@@ -92,6 +94,8 @@ INSERT INTO \"loans\".folio_obligations (id, owner)
   SELECT id, owner FROM \"loans\".folio_journal WHERE result = 'owe'
   ON CONFLICT (id) DO NOTHING;
 DROP INDEX \"loans\".folio_owing;
+CREATE TABLE \"loans\".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -99,7 +103,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
-DROP TABLE \"loans\".folio_formats, \"loans\".folio_obligations;
+DROP TABLE \"loans\".folio_formats, \"loans\".folio_obligations, \"loans\".folio_deployment;
 ALTER TABLE \"loans\".folio_instances DROP COLUMN turn;
 DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 --- migration:end

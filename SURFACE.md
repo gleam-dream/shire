@@ -55,7 +55,7 @@ at any depth.
 | --- | --- |
 | `at`, `under`, `apart` | Declare an address: on the root, on a part under it, or apart from any root |
 | `define` | Bind an address to a port and to `decide`, `evolve` and `react` |
-| `Decision` (`Accept`, `Owe`, `Refuse`, `Unless`) | What `decide` returns. `Unless` gives the refusal for a constraint that the save breaks |
+| `Decision` (`Accept`, `Owe`, `Settle`, `Refuse`, `Unless`) | What `decide` returns. `Unless` gives the refusal for a constraint that the save breaks |
 | `send`, `arm`, `disarm`, `publish` | What `react` returns: `Effect` |
 | `outlet` | Declare a destination outside the context |
 | `Address(c, a, r)`, `Workflow(mode)`, `Outlet(c)` | Types for annotations |
@@ -92,13 +92,14 @@ outside a turn and answers with a `Fault`.
 | `checked` | Check every `save`, in tests |
 | `within`, `observed` | The same store with another limit for each call, or with an observer |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
+| `settlement` → `Settlement` (`Open`, `Settled`) | What became of a command that was `Owed` |
 | `ready`, `deliver` → `Recorded`; `Ticket` with `due`, `workflow`, `id` | Deliver queued work by hand, in tests |
 | `supervised`, `start`, `stop`, `Runner` | Deliver it in an application |
 | `read` | The application's own queries in one read-only snapshot |
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
-| `backlog`, `quarantined`, `resume`, `prune_traces`, `now`; `Backlog`, `Quarantined` | Operations |
+| `backlog`, `quarantined`, `resume`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
 | `Store(mode)` | Type for annotations |
 
 `read`, `open`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take

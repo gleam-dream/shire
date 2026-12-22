@@ -1,8 +1,9 @@
 //// The trace of a turn, as exact JSON text, so replay compares it without
 //// writing or sending anything.
 ////
-//// It names its version with `v` and holds the revision the turn ran at, and
-//// the number of its rules unless that is 0. A recorded port adds the state and
+//// It names its version with `v` and holds the revision the turn ran at, the
+//// number of its rules unless that is 0, and the deployment's identity if work
+//// left the context. A recorded port adds the state and
 //// facts it loaded, a digest of the formats that wrote them, a digest of the
 //// state after (null for a refusal) and the outgoing work. If the save broke a
 //// constraint that the decision named, `broken` is its name, and what was
@@ -30,6 +31,7 @@ pub type Kept {
   Kept(
     revision: Int,
     rules: Int,
+    origin: String,
     formats: String,
     state: String,
     facts: String,
@@ -40,6 +42,7 @@ pub type Kept {
 pub fn trace(
   revision: Int,
   rules: Int,
+  origin: String,
   evidence: Option(Evidence),
   actions: List(p.Action),
   broken: Option(String),
@@ -60,6 +63,10 @@ pub fn trace(
   let kept = case broken {
     None -> kept
     Some(name) -> [#("broken", j.string(name)), ..kept]
+  }
+  let kept = case origin {
+    "" -> kept
+    _ -> [#("origin", j.string(origin)), ..kept]
   }
   let kept = case rules {
     0 -> kept
@@ -96,6 +103,7 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
   let recorded = {
     use revision <- d.field("revision", d.int)
     use rules <- d.optional_field("rules", 0, d.int)
+    use origin <- d.optional_field("origin", "", d.string)
     use formats <- d.optional_field("formats", None, d.map(d.string, Some))
     case formats {
       None -> d.success(None)
@@ -103,7 +111,9 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
         use state <- d.field("state", d.string)
         use facts <- d.field("facts", d.string)
         use broken <- d.optional_field("broken", None, d.map(d.string, Some))
-        d.success(Some(Kept(revision, rules, formats, state, facts, broken)))
+        d.success(
+          Some(Kept(revision, rules, origin, formats, state, facts, broken)),
+        )
       }
     }
   }

@@ -15,11 +15,17 @@ pub opaque type State {
     pending: Dict(String, p.Work),
     /// What turns owed, by receipt.
     owed: Dict(String, p.Obligation),
+    /// Empty, unless the store stands for a deployment on PostgreSQL.
+    origin: String,
   )
 }
 
 pub fn empty() -> State {
-  State(dict.new(), dict.new(), dict.new())
+  State(dict.new(), dict.new(), dict.new(), "")
+}
+
+pub fn alike(state: State, origin: String) -> State {
+  State(..state, origin:)
 }
 
 fn clear(pending: Dict(String, p.Work), slot: String) -> Dict(String, p.Work) {
@@ -64,6 +70,7 @@ pub fn transact(
       mark: fn() { Ok(Nil) },
       undo: fn() { Ok(Nil) },
       now:,
+      origin: state.origin,
     )
   use attempt <- result.try(run(session))
   case attempt {
@@ -83,6 +90,7 @@ pub fn transact(
       use owed <- result.map(list.try_fold(actions, owed, settle(receipt)))
       let state =
         State(
+          ..state,
           entries: dict.insert(state.entries, receipt.id, receipt),
           pending: list.fold(actions, remaining, change),
           owed:,

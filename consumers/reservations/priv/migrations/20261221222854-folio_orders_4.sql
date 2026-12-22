@@ -28,6 +28,8 @@ CREATE TABLE "orders".folio_obligations (
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "orders".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "orders".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW "orders".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "orders".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -41,5 +43,5 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE "orders".folio_instances, "orders".folio_pending, "orders".folio_journal, "orders".folio_formats,
-  "orders".folio_obligations;
+  "orders".folio_obligations, "orders".folio_deployment;
 --- migration:end

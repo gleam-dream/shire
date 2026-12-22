@@ -89,6 +89,10 @@ pub fn run(
       list.map(postgres.steps, told),
       list.map(memory.steps, told),
     ))
+    use origin <- result.try(
+      engine.deployment(postgres.store) |> result.map_error(unread),
+    )
+    let memory = Side(..memory, store: engine.alike(memory.store, origin))
     use _ <- result.try(at_rest(postgres, memory))
     use now <- result.try(
       engine.now(postgres.store) |> result.map_error(unread),

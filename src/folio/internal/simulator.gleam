@@ -272,7 +272,7 @@ fn commit(
 }
 
 fn child(parent: String, id: String, index: Int) -> Int {
-  case engine.child_id(parent, index) == id {
+  case p.child_id("", parent, index) == id {
     True -> index
     False -> child(parent, id, index + 1)
   }

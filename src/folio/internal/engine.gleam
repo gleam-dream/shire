@@ -234,6 +234,7 @@ type Input {
     known: List(Identity),
     revision: Int,
     rules: Int,
+    origin: String,
   )
 }
 
@@ -286,8 +287,30 @@ fn owner(ep: Endpoint(c, a, r), body: String) -> Result(String, Fault) {
   }
 }
 
-@external(erlang, "folio_ffi", "child_id")
-pub fn child_id(parent: String, index: Int) -> String
+/// What the ID of work for `target` is made with besides the turn.
+fn origin(input: Input, target: Identity) -> String {
+  case target.external {
+    True -> input.origin
+    False -> ""
+  }
+}
+
+/// The deployment, if one of these leaves the context, for the trace.
+fn sender(input: Input, actions: List(p.Action)) -> String {
+  let leaves = fn(action) {
+    case action {
+      p.Queue(work) ->
+        list.any(input.known, fn(id) {
+          id.external && id.name == work.message.target
+        })
+      p.Cancel(_) | p.Settle(_) -> False
+    }
+  }
+  case list.any(actions, leaves) {
+    True -> input.origin
+    False -> ""
+  }
+}
 
 fn compile_effects(
   input: Input,
@@ -329,7 +352,7 @@ fn compile_effects(
             True, True ->
               Ok(
                 p.Queue(p.Work(
-                  child_id(input.id, i),
+                  p.child_id(origin(input, target), input.id, i),
                   due,
                   p.Envelope(target.name, body),
                   key,
@@ -415,6 +438,7 @@ pub fn define(
       ledger.trace(
         input.revision,
         input.rules,
+        sender(input, plan.actions),
         evidence,
         plan.actions,
         plan.broken,
@@ -860,6 +884,7 @@ fn attempt(
           dispatch.owner,
           session.now,
           dispatch.command,
+          session.origin,
         )
       use #(turn, data) <- result.map(member.run(session, input, check))
       p.Commit(
@@ -884,6 +909,7 @@ fn input(
   owner: String,
   now: Int,
   message: p.Envelope,
+  origin: String,
 ) -> Input {
   let known = list.map(program.members, fn(m) { m.id })
   Input(
@@ -894,6 +920,7 @@ fn input(
     known,
     program.schema.revision,
     program.rules,
+    origin,
   )
 }
 
@@ -1108,7 +1135,7 @@ fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
     -> {
       use member <- result.try(resolve(program, e.message.target))
       use owner <- result.try(member.owner(e.message.body))
-      let input = input(program, e.id, owner, e.time, e.message)
+      let input = input(program, e.id, owner, e.time, e.message, kept.origin)
       use turn <- result.map(member.rerun(input, kept))
       case turn {
         None -> InsufficientEvidence
@@ -1347,6 +1374,35 @@ fn route(outlet: Outlet(c)) -> Member(mode) {
     fn(_, _) { Nil },
     fn(_, _) { [] },
   )
+}
+
+/// The deployment's identity.
+pub fn deployment(store: Store(Postgres)) -> Result(String, Fault) {
+  use tx <- database(store)
+  sql.deployment(tx)
+}
+
+/// A memory store that stands for this deployment.
+pub fn alike(store: Store(Memory(db)), origin: String) -> Store(Memory(db)) {
+  let assert Snapshot(state, clock, data) = store.db
+  Store(..store, db: Snapshot(mem.alike(state, origin), clock, data))
+}
+
+/// Make a copied database a deployment of its own, once for each name.
+pub fn detach(store: Store(Postgres), name: String) -> Result(Nil, Fault) {
+  use <- bool.guard(
+    name == "" || !p.bounded(name),
+    Error(error.Invalid("name of the copy")),
+  )
+  use <- bool.guard(
+    !dict.is_empty(store.sinks),
+    Error(error.Invalid("detach before link and connect")),
+  )
+  let outlets =
+    list.filter(store.program.members, fn(m) { m.id.external })
+    |> list.map(fn(m) { m.id.name })
+  use tx <- database(store)
+  pg.detach(tx, name, outlets)
 }
 
 pub fn connect(

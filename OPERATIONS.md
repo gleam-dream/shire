@@ -256,20 +256,23 @@ For a context `casedesk` with one table, `cases`:
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
 GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 ```
 
 - The first five lines are the same for every context. Each is needed:
-  `examples/src/deployment.gleam` takes them away one by one.
+  `examples/src/deployment.gleam` takes them away one by one. Only those on
+  `folio_obligations` are for contexts that return `Owe` or `Settle`.
 - On your own tables grant what the ports do. A `SELECT … FOR SHARE` needs
   `UPDATE` too.
-- `folio_formats` is written by the first `open` at each revision.
+- `folio_formats` is written by the first `open` at each revision, and
+  `folio_deployment` by the first `open` of all.
 - The grant on a view stays when a release renames the view.
-- `runtime.prune_traces` needs `UPDATE` on `folio_journal`. Run it as the
-  owner or a maintenance role.
+- `runtime.prune_traces` needs `UPDATE` on `folio_journal`, and
+  `runtime.detach` on `folio_deployment`. Run them as the owner or a
+  maintenance role.
 
 Only the application's workflows should write the tables that a decision reads.
 Another program must do it in a serializable transaction. A trigger can change
@@ -548,15 +551,9 @@ the same `work`, as calls of the other context's store that end with
 `SchemaChanged` if you observe that store, and in the backlog, where
 `now - oldest_due` grows. Alert on both. Replace the node when the other context has been released.
 
-**Two deployments of one context must not send to one receiver as they are.**
-Their message IDs can be equal. Then the receiver takes the second command for
-a repeat: the command is lost, the sender reports `Accepted`, and neither the
-backlog nor the quarantine shows it. If the two commands differ, the second is
-paused as `rejected ReusedId`. Until Folio closes this, give each deployment
-another context name, or a receiver of its own.
-[STORAGE.md](STORAGE.md#two-deployments-one-receiver) says why. To look for past
-losses, compare the outlet's receipts in every sender with the receipts in the
-receiver: an ID that two senders delivered has one receipt there.
+Several deployments of one context may send to one receiver
+([STORAGE.md](STORAGE.md#two-deployments-one-receiver)). A **copy** of a
+database is the exception until you [detach it](#a-copy-beside-the-original).
 
 ## Time
 
@@ -618,6 +615,33 @@ After a restore:
 
 The gate restores a schema with pending work and continues it
 (`examples/src/recovery.gleam`).
+
+A database that takes its original's place needs nothing else for Folio, also
+after a failover or an upgrade in place. What it sends again has the IDs that
+the receivers know.
+
+### A copy beside the original
+
+A copy is a database that runs while its original does too: a dump restored for
+staging, a clone, a database made from a template that was in use.
+
+**Folio cannot notice a copy by itself.** Both hold the same identity and the
+same waiting messages, so a worker on the copy sends what the original sends
+too. The receiver then takes one of the two for a repeat, and what the copy
+sends later can be lost, or make the original's message a repeat.
+
+**Before a copy starts a worker, detach it, or give it no way to the
+receivers.** Call `runtime.detach(store, copy: "staging")` on the copy, before
+`link`, `connect` and the worker. In one transaction it gives the
+copy a new identity and pauses what waits in its outlets, with the reason
+`copied`: the original sends that. Deadlines and messages inside the context go
+on. If it is stopped, nothing of it stays, so run it again. The same name again
+changes nothing, so the program that serves the copy may call it at every
+start. A copy made anew from the original is detached anew under the same name.
+Give each other copy a name of its own, also a copy of a copy.
+
+A paused item of a copy is a message that its original sends. Leave it, delete
+it, or `resume` it if the copy has receivers of its own.
 
 ## On SchemaChanged
 

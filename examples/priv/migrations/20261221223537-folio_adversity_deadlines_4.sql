@@ -28,6 +28,8 @@ CREATE TABLE "adversity_deadlines".folio_obligations (
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "adversity_deadlines".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "adversity_deadlines".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE VIEW "adversity_deadlines".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "adversity_deadlines".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -41,5 +43,5 @@ DO $folio$ BEGIN
   END IF;
 END $folio$;
 DROP TABLE "adversity_deadlines".folio_instances, "adversity_deadlines".folio_pending, "adversity_deadlines".folio_journal, "adversity_deadlines".folio_formats,
-  "adversity_deadlines".folio_obligations;
+  "adversity_deadlines".folio_obligations, "adversity_deadlines".folio_deployment;
 --- migration:end

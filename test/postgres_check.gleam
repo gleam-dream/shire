@@ -4,6 +4,7 @@
 import clock_check
 import conformance_check
 import constraint_check
+import copy_check
 import crew_check
 import crowded_check
 import delivery_check
@@ -50,6 +51,7 @@ pub fn main() -> Nil {
   link_check.run(pool, configured)
   // After `link_check`, whose `asker` it uses.
   constraint_check.run(pool)
+  copy_check.run(pool)
   port_check.run(pool, configured)
   conformance_check.run(pool)
 }
