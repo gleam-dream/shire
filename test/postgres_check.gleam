@@ -26,6 +26,7 @@ import port_check
 import read_check
 import replay_check
 import slot_check
+import telemetry_check
 import unread_check
 
 pub fn main() -> Nil {
@@ -42,6 +43,7 @@ pub fn main() -> Nil {
   read_check.run(pool, configured)
   crowded_check.run(pool, configured)
   slot_check.run(pool)
+  telemetry_check.run(pool)
   integer_check.run(pool, configured)
   link_check.run(pool, configured)
   port_check.run(pool, configured)
