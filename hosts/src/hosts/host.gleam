@@ -1,0 +1,111 @@
+//// The hosts as the judge handles them. `scripts/hosts` starts a node and does
+//// harm to it, as a container or as a process of this machine: the judge
+//// names what is to happen and does not know which.
+
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/string
+import hosts/database.{env}
+
+type Program
+
+pub opaque type Host {
+  Host(name: String, program: Program)
+}
+
+type Heard {
+  Line(String)
+  Exited(Int)
+  Silent
+}
+
+@external(erlang, "hosts_ffi", "start")
+fn start_program(program: String, arguments: List(String)) -> Program
+
+@external(erlang, "hosts_ffi", "tell")
+fn tell_program(program: Program, line: String) -> Nil
+
+@external(erlang, "hosts_ffi", "receive_line")
+fn receive_line(program: Program, timeout: Int) -> Heard
+
+@external(erlang, "hosts_ffi", "run")
+fn run(program: String, arguments: List(String)) -> #(Int, String)
+
+@external(erlang, "hosts_ffi", "millis")
+pub fn millis() -> Int
+
+/// Start a node of a release. Names are unique in a run.
+pub fn start(name: String, database: String, release: String) -> Host {
+  Host(
+    name,
+    start_program(env("HOSTS_TOOL"), ["node", name, database, release]),
+  )
+}
+
+/// A node that serves.
+pub fn ready(name: String, database: String, release: String) -> Host {
+  let host = start(name, database, release)
+  until(host, "ready", 30_000)
+  host
+}
+
+pub fn tell(host: Host, line: String) -> Nil {
+  tell_program(host.program, line)
+}
+
+/// Do something to the hosts: `scripts/hosts` says what there is.
+pub fn tool(arguments: List(String)) -> Nil {
+  case run(env("HOSTS_TOOL"), arguments) {
+    #(0, _) -> Nil
+    #(status, said) ->
+      panic as {
+        string.join(arguments, " ")
+        <> ": "
+        <> int.to_string(status)
+        <> " "
+        <> said
+      }
+  }
+}
+
+/// SIGKILL, and wait until the program is gone.
+pub fn kill(host: Host) -> Nil {
+  tool(["kill", host.name])
+  gone(host, millis() + 10_000)
+}
+
+fn gone(host: Host, by: Int) -> Nil {
+  case receive_line(host.program, int.max(0, by - millis())) {
+    Exited(_) -> Nil
+    Line(_) -> gone(host, by)
+    Silent -> panic as { host.name <> " did not end" }
+  }
+}
+
+/// Everything the node says up to a line that starts so, which is the last of
+/// the answer.
+pub fn heard(host: Host, start: String, ms: Int) -> List(String) {
+  hear(host, start, millis() + ms, [])
+}
+
+fn hear(host: Host, start, by: Int, lines: List(String)) -> List(String) {
+  case receive_line(host.program, int.max(0, by - millis())) {
+    Line(line) ->
+      case string.starts_with(line, start) {
+        True -> list.reverse([line, ..lines])
+        False -> hear(host, start, by, [line, ..lines])
+      }
+    ended -> {
+      list.each(list.reverse(lines) |> list.take(40), io.println_error)
+      panic as {
+        host.name <> " never said " <> start <> ": " <> string.inspect(ended)
+      }
+    }
+  }
+}
+
+pub fn until(host: Host, start: String, ms: Int) -> String {
+  let assert Ok(line) = list.last(heard(host, start, ms))
+  line
+}

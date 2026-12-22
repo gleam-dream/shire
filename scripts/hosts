@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Folio on several hosts: nodes that are killed, cut off or replaced while they
+# serve one database. `hosts/src/hosts.gleam` has the scenarios and judges them.
+# Usage: scripts/hosts --processes [scenario ...]
+#
+# With --processes a node is a program of this machine and the database a
+# disposable cluster: enough to work on a scenario, but no evidence about hosts.
+#
+# It is no part of `scripts/check`.
+set -euo pipefail
+
+# --- What the judge asks for ------------------------------------------------
+# It calls this script again: HOSTS_TOOL, with the words below.
+
+# beam <module>: run a program of the shipment.
+beam() {
+  export ERL_CRASH_DUMP_BYTES=0
+  exec erl -noshell -pa "$HOSTS_SHIPMENT"/*/ebin -eval \
+    "{ok, _} = application:ensure_all_started(hosts), '$1':main(), halt()."
+}
+
+if [[ -n "${HOSTS_TOOL:-}" ]]; then
+  case "$1" in
+    node) # node <name> <database> <release>, until its input ends
+      export HOSTS_NODE="$2" HOSTS_DATABASE="$3" HOSTS_RELEASE="$4"
+      echo $$ > "$HOSTS_FOLDER/$2.pid"
+      beam hosts@node 2>> "$HOSTS_FOLDER/nodes.log"
+      ;;
+    kill) # kill <name>
+      kill -KILL "$(cat "$HOSTS_FOLDER/$2.pid")"
+      ;;
+    *)
+      echo "hosts: no $1" >&2
+      exit 1
+      ;;
+  esac
+  exit
+fi
+
+# --- A run ------------------------------------------------------------------
+
+cd "$(dirname "$0")/.."
+root=$PWD
+if [[ "${1:-}" != --processes ]]; then
+  echo "Usage: scripts/hosts --processes [scenario ...]" >&2
+  exit 1
+fi
+shift
+source scripts/cluster
+disposable
+(cd hosts && gleam export erlang-shipment > "$tmp/build.log" 2>&1) || { cat "$tmp/build.log"; exit 1; }
+start_cluster
+export HOSTS_TOOL="$root/scripts/hosts" HOSTS_FOLDER="$tmp"
+export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
+export HOSTS_DATABASE_HOST=127.0.0.1 HOSTS_DATABASE_PORT="$port"
+HOSTS_PASSWORD=$(cat "$tmp/password")
+export HOSTS_PASSWORD
+export HOSTS_SCENARIOS="${*:-shared}"
+# Not `exec`: the cluster is to be removed after it.
+if ! (beam hosts); then
+  tail -n 40 "$tmp/nodes.log" >&2
+  exit 1
+fi
