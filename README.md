@@ -135,7 +135,7 @@ lets a codec change in a later release.
 
 ### The tables
 
-Folio writes two migration files: one with its own four tables, and one for your
+Folio writes two migration files: one with its own seven tables, and one for your
 first release.
 
 ```sh

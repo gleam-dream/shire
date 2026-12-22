@@ -6,7 +6,7 @@ document covers what that example leaves out: what to load, a rule over many
 rows, sending to another context, a new release, and tests.
 
 A **port** is how one workflow reaches its data. Folio owns the transaction
-and four tables in the context's schema (`folio_…`). You own every other table
+and seven tables in the context's schema (`folio_…`). You own every other table
 there, its migrations and its queries. The rules for a port's author are at
 the top of [`folio/port`](src/folio/port.gleam); read them first.
 

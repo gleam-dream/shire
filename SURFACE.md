@@ -99,7 +99,7 @@ outside a turn and answers with a `Fault`.
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
-| `backlog`, `quarantined`, `resume`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
+| `backlog`, `quarantined`, `resume`, `send_again`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
 | `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
 
@@ -221,6 +221,6 @@ word of the command, so it writes no files for a context of that name.
     `checked` does, so one call can have its own without an argument on every
     function.
 12. **The application owns its tables.** Folio describes no table, writes none
-    but its own four, and has no way to declare a rule over several rows. The
+    but its own seven, and has no way to declare a rule over several rows. The
     port, the database's constraints and triggers, and a query that audits the
     rule do that. A decision only names the constraint.

@@ -17,8 +17,8 @@ owner applies them, for example with Cigogne:
 gleam run -m cigogne all
 ```
 
-The first file, `folio_loans_4`, creates the schema, Folio's four tables and
-two views. The next, `release_loans_1`, creates the application's tables. Then
+The first file, `folio_loans_4`, creates the schema, Folio's seven tables
+and two views. The next, `release_loans_1`, creates the application's tables. Then
 [grant the application role](#database-roles) its rights and start the
 application. `runtime.open` changes no table: it checks that Folio's tables
 are as this version of Folio made them and that the database is at the
@@ -38,10 +38,14 @@ migration file that does neither
 
 ### A release that only adds
 
-1. Apply its migration, which says in its first line [why old code may go on
+1. [Compare](#comparing-code-with-a-database) the new code with the production
+   database, and **stop the release if it finds a difference**. It is the only
+   step that finds a rule or a format that changed without its number. Without it
+   old and new code write by different rules side by side.
+2. Apply its migration, which says in its first line [why old code may go on
    beside it](STORAGE.md#a-file-beside-running-code), and grant the application
    role access to new tables.
-2. Replace the nodes. Old and new serve side by side.
+3. Replace the nodes. Old and new serve side by side.
 
 A missing migration is not found by `open` but by the first turn that needs
 the table: `Storage("42P01")`. Work for a workflow that only the new release
@@ -54,7 +58,8 @@ workflow, let its pending work run out, because nothing takes it afterwards.
 
 1. [Compare](#comparing-code-with-a-database) the new code with the
    production database. Before the release it answers `Revision`, and lists the
-   pending work that the new code cannot read.
+   pending work that the new code cannot read. **Any other difference stops the
+   release.**
 2. Apply the file: `gleam run -m cigogne up`, one release at a time. From its
    commit every old node is refused.
 3. Grant access to new tables, start the new nodes and stop the old ones.
@@ -93,7 +98,9 @@ releases up and down beside open nodes.
 ### Comparing code with a database
 
 `runtime.compare(definition, pool, turns: 1000)` asks a definition whether it
-can take over from the code that serves the database now. It only reads, works
+can take over from the code that serves the database now. Make it a command of
+your application that fails on a difference, as the [pilot's](pilot/README.md)
+`compare` does, and have every release run it first. It only reads, works
 at any revision, and needs no right that the application's role lacks.
 
 | Difference | Meaning | Action |
@@ -606,6 +613,20 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
 - Over a link the other context's turns are calls of the store given as `to:`.
   Observe that store too, to see what fails there.
 
+## Running a repair
+
+`quarantined`, `resume`, `send_again`, `erase`, `forget`, `prune_traces`,
+`settlement` and `detach` are functions, and need the application's definition.
+Give each one that you use a command in the application's own program. Such a
+command opens a pool and a store, makes the call, prints what it returned and
+ends. It may run beside the workers, on any host that reaches the database; a
+worker finds what it changed at its next poll.
+
+The [pilot](pilot/README.md) has `inspect`, `resume` and `erase` to copy, each a
+few lines in `pilot/src/pilot.gleam`. Only `detach` has to run before the
+workers. `send_again` needs a store with the outlet's `link` or `connect`, and
+some calls need [more rights](#database-roles) than the application's role has.
+
 ## Quarantine and repair
 
 A worker postpones an item that met a passing problem and does not count it:
@@ -626,7 +647,7 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
 | `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
 | `contract` | The work names something this definition does not have. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's ID was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
 | `copied` | The item waited in an outlet when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
 
@@ -703,7 +724,7 @@ its own.
   `folio_reply`, and they are events of the store given as `to:`.
 - **`rejected Internal("nothing here asked for this reply")`**: the asker's
   database does not have the request, as after the restore of an older backup.
-  Let it send the request again under the same ID. That brings the answer, and
+  Let it submit the command that asked again, under the same ID. That brings the answer, and
   `resume` then clears the paused reply, which is a repeat. In events a request
   that is repeated after its settlement ends as the settlement, not as `Owed`.
 - **`rejected Erased`**: the asker has erased the request, and nobody waits for
@@ -904,20 +925,43 @@ again, also one that was owed and settled meanwhile.
 **What it had received is lost.** Another context that delivered a message after
 the backup holds it for done and does not send it again. So is the late reply to
 a request that the backup holds for delivered. A failover to an asynchronous
-standby loses the last commits in the same way. Folio does not notice it. For
-each context that sends here, compare IDs from before the backup until now. To
-look one up, see [One receipt, by hand](#one-receipt-by-hand).
+standby loses the last commits in the same way. Folio does not notice it, and
+this is a step for an operator:
+`runtime.send_again(store, id)` offers a delivered message once more, under the
+ID that it had. Whoever still has it takes it for a repeat, so send again too
+many rather than too few.
 
-- **A message.** The sender has a receipt for each one it delivered, in its
-  `folio_journal` under the outlet's name as `machine`. Here the receipt's ID is
-  `input:folio:<sender>:<that ID>`. If it is missing, submit the command here,
-  under `folio:<sender>:<that ID>`.
-- **A late reply.** It has the ID `input:folio:<this context>:<ID>:reply`, for
-  the ID of this context's own outlet receipt. If it is missing, ask the other
-  context with `runtime.settlement(store, "folio:<this context>:<ID>", address)`.
-  If it is settled, submit the reply here, under the same ID with `:reply`.
+1. **What this context received.** For each context that sends here, list what
+   its outlet delivered from some minutes before the backup on, and call
+   `send_again` **there** for each ID, with a store that has the link:
 
-Submit under exactly these IDs: a message that comes after all is then a repeat.
+   ```sql
+   SELECT id FROM desk.folio_journal
+   WHERE machine = 'questions' AND recorded_at > '2026-12-22 09:55+00'
+   ORDER BY recorded_at;
+   ```
+
+2. **Late replies to this context.** List the requests that have none, whatever
+   their age, and call `send_again` **here** for each:
+
+   ```sql
+   SELECT id FROM desk.folio_journal AS sent
+   WHERE machine = 'questions' AND NOT EXISTS (
+     SELECT FROM desk.folio_journal
+     WHERE id = 'input:folio:desk:' || sent.id || ':reply');
+   ```
+
+   One that was settled brings its reply now. For the others nothing changes.
+
+- **An outlet with a receiver of your own** is called again too. That is safe
+  while the other system still remembers the ID; ask how long it does.
+- **Do not submit such a message by hand.** A hand-made request does not say who
+  asked, so nobody hears of its settlement, and a wrong command under the right
+  ID cannot be taken back.
+- **`ReusedId`**, from `send_again` or as the reason of a paused reply: the
+  request was decided again and came to another answer than the one that the
+  asker already has. The two contexts disagree now, and a person has to decide
+  which one to correct, with a new command.
 
 ### A copy beside the original
 
