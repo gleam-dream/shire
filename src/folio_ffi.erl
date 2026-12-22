@@ -1,6 +1,7 @@
 -module(folio_ffi).
 -export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, astray/0, attempt/1, driver/1,
-         digest/1, clock/0, left/1, watch/2, remember/1, standing/1, locked/0]).
+         digest/1, clock/0, left/1, watch/2, remember/1, standing/1, locked/0,
+         flag/0, raise_flag/1, raised/1]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Origin, Parent, Index) ->
@@ -146,6 +147,11 @@ plumbing(M) ->
     lists:member(M, [erlang, prim_inet, inet, gen_tcp, ssl, gen, gen_server,
                      gen_statem, proc_lib, lists, maps, proplists, io_lib,
                      unicode, binary]).
+
+%% One bit that all processes of the node share, for as long as somebody holds it.
+flag() -> atomics:new(1, []).
+raise_flag(Flag) -> atomics:put(Flag, 1, 1), nil.
+raised(Flag) -> atomics:get(Flag, 1) =:= 1.
 
 digest(Text) -> binary:encode_hex(crypto:hash(sha256, Text), lowercase).
 

@@ -664,7 +664,42 @@ pub opaque type Store(mode) {
     checked: Bool,
     pace: sql.Pace,
     observer: Option(meter.Observer),
+    /// What a store that was not opened checks at its first call.
+    first: Option(First),
   )
+}
+
+/// `done` is raised once the whole of `schema` was found in order.
+type First {
+  First(done: Flag, schema: p.Schema)
+}
+
+type Flag
+
+@external(erlang, "folio_ffi", "flag")
+fn flag() -> Flag
+
+@external(erlang, "folio_ffi", "raise_flag")
+fn raise_flag(flag: Flag) -> Nil
+
+@external(erlang, "folio_ffi", "raised")
+fn raised(flag: Flag) -> Bool
+
+/// Check what `open` checks, unless it was done, within the call that needs
+/// it. One caller looks and the others wait for it: after a failure the next
+/// one looks again.
+fn opened(store: Store(mode), call: sql.Call) -> Result(Nil, Fault) {
+  case store.first {
+    None -> Ok(Nil)
+    Some(First(done:, schema:)) -> {
+      use <- bool.guard(raised(done), Ok(Nil))
+      // No instance has this name.
+      use <- sql.instance(call, "")
+      use <- bool.guard(raised(done), Ok(Nil))
+      sql.verify(sql.Call(..call, schema:))
+      |> result.map(fn(_) { raise_flag(done) })
+    }
+  }
 }
 
 /// Twice what one attempt may take, so a turn that is too slow by itself is
@@ -703,7 +738,9 @@ fn call(
 ) -> Result(a, Fault) {
   let schema = store.program.schema
   use spent <- meter.run(store.observer, schema.name, what, ending)
-  run(sql.call(pool, schema, store.pace, spent))
+  let call = sql.call(pool, schema, store.pace, spent)
+  use _ <- result.try(opened(store, call))
+  run(call)
 }
 
 fn upkeep(
@@ -757,7 +794,17 @@ fn ended(turned: #(Store(mode), p.Saved)) -> telemetry.Ending {
 /// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
   let start = Snapshot(mem.empty(), 0, port.Memory(db))
-  Store(program, start, reference.new(), dict.new(), [], False, usual, None)
+  Store(
+    program,
+    start,
+    reference.new(),
+    dict.new(),
+    [],
+    False,
+    usual,
+    None,
+    None,
+  )
 }
 
 /// The application's value after the turns so far.
@@ -1329,7 +1376,25 @@ pub fn open(
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(unreported(pool, program.schema)))
   let db = Pool(pool, port.Postgres)
-  Store(program, db, reference.new(), dict.new(), [], False, usual, None)
+  Store(program, db, reference.new(), dict.new(), [], False, usual, None, None)
+}
+
+/// A store that is opened by its first call.
+pub fn unopened(
+  program: Program(Postgres),
+  name: process.Name(pog.Message),
+) -> Store(Postgres) {
+  let db = Pool(pog.named_connection(name), port.Postgres)
+  let first = Some(First(flag(), program.schema))
+  Store(program, db, reference.new(), dict.new(), [], False, usual, None, first)
+}
+
+/// Open the store now, if that was left to its first call.
+pub fn prepared(store: Store(Postgres)) -> Result(Nil, Fault) {
+  case store.db, store.first {
+    Pool(pool, _), Some(_) -> upkeep(store, pool, fn(_) { Ok(Nil) })
+    _, _ -> Ok(Nil)
+  }
 }
 
 /// What differs between a definition and the database it is asked about.

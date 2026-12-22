@@ -346,6 +346,25 @@ pub fn open(
   engine.open(definition, pool)
 }
 
+/// The same store, opened by its first call: for the other side of a `link`, so
+/// that a sender starts, and serves everyone else, while that context is away
+/// or at another release.
+///
+///     runtime.link(store, link, to: runtime.unopened(definition, pool))
+///
+/// Every call before that makes the checks of `open` first, within its own
+/// limit, and answers what `open` would. So nothing runs on a database that was
+/// not checked. Over a link `Busy`, `Standby` and `SchemaChanged` make the item
+/// wait, where `queues` shows it, and any other fault counts.
+///
+/// A worker, and a link *from* this store, open it at once.
+pub fn unopened(
+  definition: context.Definition(Postgres),
+  pool: process.Name(pog.Message),
+) -> Store(Postgres) {
+  engine.unopened(definition, pool)
+}
+
 /// Make a copy of a database a deployment of its own: a dump that is restored
 /// beside the original, a clone, or a database made from a template. Call it on
 /// the copy before `link`, `connect` and any worker. Folio cannot notice a copy
@@ -1016,7 +1035,11 @@ fn runnable(
   poll_ms: Int,
 ) -> Result(Nil, actor.StartError) {
   case engine.connected(store) && poll_ms >= 1 && poll_ms <= 60_000 {
-    True -> Ok(Nil)
+    True ->
+      engine.prepared(store)
+      |> result.map_error(fn(fault) {
+        actor.InitFailed("the store does not open: " <> meter.label(fault))
+      })
     False ->
       Error(actor.InitFailed(
         "connect all outlets and set poll_ms between 1 and 60000",

@@ -101,7 +101,12 @@ pub fn helper() -> Helper(mode) {
 }
 
 pub fn helper_in(name: String) -> Helper(mode) {
-  let ctx = context.new(name) |> context.revision(1)
+  helper_at(name, 1)
+}
+
+/// The same at this release.
+pub fn helper_at(name: String, revision: Int) -> Helper(mode) {
+  let ctx = context.new(name) |> context.revision(revision)
   let #(ctx, answer) =
     workflow.apart(
       ctx,

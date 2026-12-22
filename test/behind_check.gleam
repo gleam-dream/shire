@@ -1,8 +1,9 @@
-//// What an operator sees and does about a listener that is behind. `scripts/check` runs it, and
+//// What an operator sees and does about a listener that is behind, and how a
+//// sender starts while one is away. `scripts/check` runs it, and
 //// `scripts/planted` runs scenarios by name.
 
 import fan.{numbered}
-import folio/error.{Rejected}
+import folio/error.{Busy, Mismatch, Rejected, SchemaChanged}
 import folio/port.{type Postgres}
 import folio/runtime.{
   type Queued, type Store, Accepted, Outlet, Own, Queued, Reply, Unserved,
@@ -17,13 +18,18 @@ import gleam/string
 import installed
 import owing
 import owing_check.{insist, stop, until}
+import pair
 import pog
-import reply_check.{database}
+import reply_check.{allowed, database, refused}
 
 type Pool =
   process.Name(pog.Message)
 
 const scenarios = [
+  #("away", away),
+  #("ahead", ahead),
+  #("damaged", damaged),
+  #("nodes", nodes),
   #("queued", queued),
   #("removed", removed),
   #("resumed", resumed),
@@ -55,6 +61,43 @@ fn working(store: Store(Postgres), work: fn() -> a) -> a {
   result
 }
 
+/// A sender in a database of its own, with two listeners in theirs. The second
+/// is asked, and its reply comes back. Neither is opened.
+fn sender(admin: Pool, name: String, second: pair.Helper(Postgres)) {
+  let hub = fan.hub(["one", "two"])
+  let pool = database(admin, name)
+  let pools = [database(admin, name <> "_one"), database(admin, name <> "_two")]
+  installed.new(pool, "hub", 1, [])
+  let helpers = [pair.helper_in("one"), second]
+  let connect = fn(hub: fan.Hub(Postgres), helpers: List(pair.Helper(Postgres))) {
+    use store, #(link, #(helper, at)) <- list.fold(
+      list.zip(fan.links(hub, helpers), list.zip(helpers, pools)),
+      installed.open(hub.definition, pool),
+    )
+    let to = runtime.unopened(helper.definition, at)
+    let assert Ok(store) = runtime.link(store, link, to:)
+    store
+  }
+  let assert [one, two] = pools
+  #(hub, pool, one, two, connect, helpers)
+}
+
+fn received(pool: Pool, schema: String) -> Int {
+  installed.number(
+    pool,
+    "SELECT count(*) FROM "
+      <> schema
+      <> ".folio_journal WHERE owner LIKE 'answer:%'",
+  )
+}
+
+fn told(pool: Pool) -> Int {
+  installed.number(
+    pool,
+    "SELECT count(*) FROM hub.folio_journal WHERE owner LIKE 'told:%'",
+  )
+}
+
 fn tell(hub: fan.Hub(Postgres), store, texts: List(String)) -> Nil {
   use text <- list.each(texts)
   let assert Accepted(Nil) = insist(store, text, hub.tell, text)
@@ -64,6 +107,149 @@ fn queue(store: Store(Postgres), name: String) -> Queued {
   let assert Ok(queues) = runtime.queues(store)
   let assert Ok(found) = list.find(queues, fn(q) { q.queue == Outlet(name) })
   found
+}
+
+/// The second listener takes no connection when its sender starts.
+fn away(admin: Pool) -> Nil {
+  let #(hub, pool, one, two, connect, helpers) =
+    sender(admin, "away", pair.helper_in("two"))
+  installed.new(one, "one", 1, [])
+  installed.new(two, "two", 1, [])
+  refused(admin, "away_two")
+  let store = connect(hub, helpers)
+  let assert [_, second] = helpers
+  let unopened = runtime.unopened(second.definition, two)
+  // A worker of its own does not start on it, and a call says why.
+  let assert Error(_) = runtime.start(runtime.within(unopened, 500), 20)
+  let assert Error(Busy) =
+    runtime.submit(runtime.within(unopened, 500), "x", second.answer, "yes x")
+  let texts = numbered("yes", 40)
+  use <- working(store)
+  tell(hub, store, texts)
+  until("the listener that is there", 250, fn() { received(one, "one") == 40 })
+  until("a reason", 500, fn() { queue(store, "two").reason != "" })
+  let assert Queued(
+    pending: 40,
+    late: 40,
+    paused: 0,
+    oldest: Some(_),
+    reason:,
+    ..,
+  ) = queue(store, "two")
+  let assert Queued(pending: 0, late: 0, oldest: None, reason: "", ..) =
+    queue(store, "one")
+  allowed(admin, "away_two")
+  until("the listener that was away", 1500, fn() { received(two, "two") == 40 })
+  until("its replies", 1500, fn() { told(pool) == 40 })
+  let assert Ok(#(_, Accepted(_))) =
+    runtime.submit(unopened, "x", second.answer, "yes x")
+  io.println(
+    "postgres: a sender started and served one listener while the other took no connection; its queue said "
+    <> reason
+    <> ", and once it was back it had everything",
+  )
+}
+
+/// The second listener's database is at the next release, and then the sender
+/// has the new code too.
+fn ahead(admin: Pool) -> Nil {
+  let #(hub, pool, one, two, connect, helpers) =
+    sender(admin, "ahead", pair.helper_in("two"))
+  installed.new(one, "one", 1, [])
+  installed.new(two, "two", 2, [])
+  let store = connect(hub, helpers)
+  let assert [first, second] = helpers
+  let assert Error(SchemaChanged) =
+    runtime.submit(
+      runtime.unopened(second.definition, two),
+      "x",
+      second.answer,
+      "yes x",
+    )
+  let said =
+    working(store, fn() {
+      tell(hub, store, numbered("yes", 40))
+      until("the other listener", 250, fn() { received(one, "one") == 40 })
+      until("a reason", 500, fn() { queue(store, "two").reason != "" })
+      let assert Queued(late: 40, paused: 0, reason:, ..) = queue(store, "two")
+      reason
+    })
+  let assert True = string.contains(said, "SchemaChanged")
+  let assert 0 = received(two, "two")
+  let store = connect(hub, [first, pair.helper_at("two", 2)])
+  working(store, fn() {
+    until("the listener ahead", 1500, fn() { received(two, "two") == 40 })
+    until("its replies", 1500, fn() { told(pool) == 40 })
+  })
+  io.println(
+    "postgres: a sender started and served one listener while the other was a release ahead; its queue said "
+    <> said
+    <> ", and new code delivered everything",
+  )
+}
+
+/// What `open` refuses, a link refuses when it is first used: nothing runs
+/// there, and the queue says so until it is repaired. What the definitions
+/// alone tell is refused at once.
+fn damaged(admin: Pool) -> Nil {
+  let #(hub, pool, one, two, connect, helpers) =
+    sender(admin, "damaged", pair.helper_in("two"))
+  installed.new(one, "one", 1, [])
+  installed.new(two, "two", 1, [
+    "ALTER TABLE two.folio_pending ADD COLUMN mistake text",
+  ])
+  let assert [_, second] = helpers
+  let assert Error(SchemaChanged) = runtime.open(second.definition, two)
+  let bare = installed.open(hub.definition, pool)
+  let assert [_, link] = fan.links(hub, helpers)
+  let other = runtime.unopened(pair.helper_in("two").definition, two)
+  let assert Error(Mismatch("two")) = runtime.link(bare, link, to: other)
+  let store = connect(hub, helpers)
+  use <- working(store)
+  tell(hub, store, ["yes damaged"])
+  until("a reason", 500, fn() { queue(store, "two").reason != "" })
+  let assert Queued(late: 1, paused: 0, reason:, ..) = queue(store, "two")
+  let assert True = string.contains(reason, "SchemaChanged") as reason
+  let assert 0 = received(two, "two")
+  installed.execute(two, "ALTER TABLE two.folio_pending DROP COLUMN mistake")
+  until("the repaired listener", 1500, fn() { received(two, "two") == 1 })
+  io.println(
+    "postgres: a link to a schema that open refuses ran nothing there, said so, and delivered once it was repaired",
+  )
+}
+
+/// Two nodes serve one sender, and only one has the code for the listener's
+/// release, as during a release. The other one postpones what it takes, and
+/// that delays an item, but holds none back.
+fn nodes(admin: Pool) -> Nil {
+  let #(hub, pool, one, two, connect, helpers) =
+    sender(admin, "nodes", pair.helper_in("two"))
+  installed.new(one, "one", 1, [])
+  installed.new(two, "two", 2, [])
+  let assert [first, _] = helpers
+  let old = connect(hub, helpers)
+  let new = connect(hub, [first, pair.helper_at("two", 2)])
+  use <- working(old)
+  use <- working(new)
+  list.each(numbered("yes", 200), fn(text) {
+    tell(hub, new, [text])
+    process.sleep(20)
+  })
+  until("both listeners", 1000, fn() {
+    received(one, "one") == 200 && told(pool) == 200
+  })
+  let late =
+    installed.number(
+      pool,
+      "SELECT max(r.moment - s.moment)::bigint FROM hub.folio_journal s
+       JOIN hub.folio_journal r ON r.owner = 'told:' || split_part(s.owner, ':', 2)
+       WHERE s.owner LIKE 'tell:%'",
+    )
+  io.println(
+    "postgres: beside a node with old code for a listener, all of 200 events reached it, the last after "
+    <> int.to_string(late)
+    <> " ms",
+  )
 }
 
 /// Each part of a backlog by its name, also what this release does not serve.
