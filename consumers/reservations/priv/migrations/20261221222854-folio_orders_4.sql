@@ -2,6 +2,7 @@
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 CREATE SCHEMA IF NOT EXISTS "orders";
 CREATE TABLE "orders".folio_journal (
   id text COLLATE "C" NOT NULL, owner text NOT NULL, machine text NOT NULL,
@@ -49,6 +50,7 @@ CREATE VIEW "orders".folio_revision_0 AS SELECT true AS released;
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW "orders".folio_engine_4, "orders".folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM "orders".folio_journal) OR EXISTS (SELECT FROM "orders".folio_erased)

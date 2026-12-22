@@ -3,6 +3,7 @@
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 -- What each account owes, kept by a trigger for every writer of an invoice, and
 -- the credit limit as a constraint on it. No writer of `accounts` sets
 -- `open_cents`. The file fails if an account is over its limit already:
@@ -41,6 +42,7 @@ ALTER TABLE ledger.accounts
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 -- Undo them below.
 DROP TRIGGER keep_open_total ON ledger.invoices;
 DROP FUNCTION ledger.keep_open_total(), ledger.owed(ledger.invoices);

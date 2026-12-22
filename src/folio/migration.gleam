@@ -11,9 +11,10 @@
 //// ```
 ////
 //// Apply the first two as they are. Add a release's own changes under the
-//// marked lines, below the rename: turns wait for the rename, and the two
-//// timeouts bound that wait. A file beside running code needs a reason in its
-//// first line, for whoever reviews it.
+//// marked lines, below the rename: turns wait for the rename, and the timeouts
+//// bound that wait, also if the host that applies the file vanishes in it. A
+//// file beside running code needs a reason in its first line, for whoever
+//// reviews it.
 
 import folio/context
 import gleam/bool
@@ -38,6 +39,7 @@ const bounds =
   "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 "
 
 const first_up =

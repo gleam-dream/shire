@@ -13,6 +13,7 @@ const first =
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 CREATE SCHEMA IF NOT EXISTS \"loans\";
 CREATE TABLE \"loans\".folio_journal (
   id text COLLATE \"C\" NOT NULL, owner text NOT NULL, machine text NOT NULL,
@@ -60,6 +61,7 @@ CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM \"loans\".folio_journal) OR EXISTS (SELECT FROM \"loans\".folio_erased)
@@ -78,6 +80,7 @@ const adoption =
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 LOCK TABLE \"loans\".folio_versions IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE \"loans\".folio_journal
   ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
@@ -131,6 +134,7 @@ CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
 DROP TABLE \"loans\".folio_formats, \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment;
 DROP TRIGGER folio_turn_recorded ON \"loans\".folio_instances;
@@ -148,12 +152,14 @@ const release =
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 ALTER VIEW \"loans\".folio_revision_6 RENAME TO folio_revision_7;
 -- Add this release's changes below.
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 ALTER VIEW \"loans\".folio_revision_7 RENAME TO folio_revision_6;
 -- Undo them below.
 --- migration:end
@@ -166,11 +172,13 @@ const besides =
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 -- Add the changes below.
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
 -- Undo them below.
 --- migration:end
 "
@@ -478,6 +486,7 @@ pub fn check_edited_up_test() {
   wrong("ALTER VIEW", "-- ALTER VIEW")
   wrong("ALTER VIEW", "/*\nALTER VIEW")
   wrong("SET LOCAL lock_timeout = '2s';\n", "")
+  wrong("SET LOCAL idle_in_transaction_session_timeout = '4s';\n", "")
   wrong("'4s'", "'60s'")
   wrong("SET TRANSACTION", "CREATE TABLE loans.a ();\nSET TRANSACTION")
   wrong("ALTER VIEW", "CREATE TABLE loans.a ();\nALTER VIEW")
@@ -499,6 +508,7 @@ pub fn check_edited_down_test() {
   wrong("ALTER VIEW", "-- ALTER VIEW")
   wrong("ALTER VIEW \"loans\".folio_revision_1 RENAME TO folio_revision_0;", "")
   wrong("SET LOCAL statement_timeout = '4s';\n", "")
+  wrong("SET LOCAL idle_in_transaction_session_timeout = '4s';\n", "")
   wrong("SET LOCAL", "DROP TABLE loans.a;\nSET LOCAL")
 }
 

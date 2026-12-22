@@ -436,9 +436,13 @@ takes longer is yours: a deferred trigger, or a synchronous standby that does
 not answer.
 
 In the last case PostgreSQL waits for the host to take the answer, and none of
-its limits applies to that wait. It needs an answer that is larger than what the
-system buffers for a connection. Let a port read few rows, and set
-`tcp_user_timeout` on the server, for example to 30 s.
+its limits applies to that wait, `transaction_timeout` of PostgreSQL 17
+included. It needs an answer that is larger than what the system buffers for a
+connection, so let a port read few rows. `pg_stat_activity` shows such a session
+as `active` with the wait event `ClientWrite`, and `pg_terminate_backend` ends
+it at once. By its documentation `tcp_user_timeout` on the server, for example
+30 s, does so by itself; that needs a network that loses packets, and was not
+tried here.
 
 Three settings of the server are still worth having:
 
@@ -451,8 +455,12 @@ Three settings of the server are still worth having:
   hours.
 - `tcp_user_timeout`, as above.
 
+A host that vanishes while it applies a migration holds the name that every
+turn reads. The files of `folio/migration` have PostgreSQL end such a session
+after 4 s of silence, and nothing of the file is applied.
+
 `examples/src/adversity_vanished.gleam` holds the first three rows of the table
-in the gate, with a host that was stopped.
+in the gate, and the migration, with a host that was stopped.
 
 ### The driver's queue, locks and slow turns
 

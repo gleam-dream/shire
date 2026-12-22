@@ -12,6 +12,7 @@ import bank/sql
 import check
 import folio/codec
 import folio/error
+import folio/migration
 import folio/port
 import folio/runtime
 import gleam/dynamic/decode
@@ -52,6 +53,7 @@ const soon = 2000
 pub fn main() -> Nil {
   case s.env("FOLIO_ROLE") {
     "" -> judge()
+    "migrator" as how | "unlimited migrator" as how -> migrator(how)
     how -> host(how)
   }
 }
@@ -86,6 +88,35 @@ fn host(how: String) -> Nil {
     })
   let answer = credit(store, limit, how, how)
   io.println("answer " <> string.inspect(answer))
+}
+
+/// The next release of the bank, which stops before its COMMIT. Then the name
+/// that every turn reads is locked.
+fn migrator(how: String) -> Nil {
+  let assert Ok(#(_, text)) = migration.file(["bank", "2"])
+  let assert Ok(#(up, _)) = string.split_once(text, "--- migration:down")
+  let bound = "SET LOCAL idle_in_transaction_session_timeout = "
+  // One second for the four of the file, or for the control none.
+  let assert Ok(#(before, after)) = string.split_once(up, bound <> "'4s'")
+  let text = case how {
+    "migrator" -> before <> bound <> "'1s'" <> after
+    _ -> before <> bound <> "'0'" <> after
+  }
+  let statements =
+    string.split(text, "\n")
+    |> list.filter(fn(line) { !string.starts_with(line, "--") })
+    |> string.join("\n")
+    |> string.split(";\n")
+    |> list.filter(fn(statement) { string.trim(statement) != "" })
+  let db = pog.named_connection(check.connect())
+  let _ =
+    pog.transaction(db, fn(tx) {
+      list.each(statements, s.sql(tx, _))
+      io.println("saved 1000")
+      process.sleep(60_000)
+      Error(Nil)
+    })
+  Nil
 }
 
 fn opened(pool, saved: fn(port.Db(port.Writing)) -> Result(Nil, port.Failure)) {
@@ -206,6 +237,23 @@ fn judge() -> Nil {
     "Vanished: a host stopped during a COMMIT of 1500 ms, which went through, and another went on after "
     <> int.to_string(ms)
     <> " ms",
+  )
+
+  // A migrator holds the name of the release, which every turn reads.
+  let ms = {
+    use _, _ <- vanished("migrator", look)
+    served(on, "migrator")
+  }
+  let assert True = ms < soon as int.to_string(ms)
+  {
+    use _, _ <- vanished("unlimited migrator", look)
+    let assert Error(error.Busy) = credit(on, 3 * limit, "beside", "anybody")
+    Nil
+  }
+  io.println(
+    "Vanished: a migrator stopped before its COMMIT, and turns went on after "
+    <> int.to_string(ms)
+    <> " ms; CONTROL, without the file's limit every turn was Busy for 3000 ms",
   )
 
   ended(pool, look)
