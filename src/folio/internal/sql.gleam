@@ -17,6 +17,7 @@
 //// files as well.
 
 import folio/error.{type Fault}
+import folio/internal/meter.{type Meter}
 import folio/internal/protocol as p
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -94,13 +95,19 @@ pub type Call {
     until: Int,
     begin: Int,
     attempts: Option(Int),
+    spent: Meter,
   )
 }
 
 /// A call that starts now.
-pub fn call(pool: pog.Connection, schema: p.Schema, pace: Pace) -> Call {
+pub fn call(
+  pool: pog.Connection,
+  schema: p.Schema,
+  pace: Pace,
+  spent: Meter,
+) -> Call {
   let begin = clock() + pace.begin
-  Call(pool, schema, begin + pace.finish, begin, pace.attempts)
+  Call(pool, schema, begin + pace.finish, begin, pace.attempts, spent)
 }
 
 /// The rest of a call whose receiver has acknowledged. Giving up now would
@@ -255,7 +262,7 @@ fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
     True -> error.Busy
     False -> error.Storage("57014")
   }
-  case connected(call.pool, until, work) {
+  case connected(call, until, work) {
     Lost ->
       case clock() >= until {
         True -> Done(Error(over))
@@ -273,10 +280,12 @@ fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
 }
 
 fn connected(
-  pool: pog.Connection,
+  call: Call,
   until: Int,
   work: fn(Tx) -> Result(a, Fault),
 ) -> Attempt(a) {
+  let spent = call.spent
+  meter.stage(spent, meter.Connection)
   use <- attempt()
   // Only a callback that returned Ok can have sent COMMIT. The callback
   // runs synchronously in this process. Drain its private marker on every
@@ -284,10 +293,13 @@ fn connected(
   let marker = process.new_subject()
   let response =
     driver(fn() {
-      use conn <- with_connection(pool, until)
+      use conn <- with_connection(call.pool, until)
       use tx <- pog.transaction(conn)
+      meter.count(spent, meter.Attempt)
+      meter.stage(spent, meter.Running)
       use value <- result.map(work(Tx(tx, until)))
       process.send(marker, Nil)
+      meter.stage(spent, meter.Commit)
       value
     })
     |> result.flatten
@@ -316,7 +328,15 @@ fn connected(
 /// Run attempts until one is done or the call gives up. `tried` also spaces
 /// them: up to 100 ms apart.
 fn retry(call: Call, tried: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
-  case run() {
+  meter.stage(call.spent, meter.Place)
+  let ended = run()
+  meter.stage(call.spent, meter.Rest)
+  case ended {
+    Contended(conflict) -> meter.count(call.spent, counted(conflict))
+    Lost -> meter.count(call.spent, meter.Lost)
+    Done(_) -> Nil
+  }
+  case ended {
     Done(result) -> result
     Contended(_) | Lost if call.attempts == Some(tried) -> Error(error.Busy)
     Contended(_) | Lost -> {
@@ -327,6 +347,15 @@ fn retry(call: Call, tried: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
         _ -> retry(call, tried + 1, run)
       }
     }
+  }
+}
+
+fn counted(conflict: Conflict) -> meter.Count {
+  case conflict {
+    Serialization -> meter.Serialization
+    Deadlock -> meter.Deadlock
+    Lock -> meter.Lock
+    Overtaken -> meter.Overtaken
   }
 }
 
@@ -350,6 +379,7 @@ pub fn instance(
   owner: String,
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault) {
+  meter.stage(call.spent, meter.Instance)
   queued(#(call.pool, call.schema.name, owner), call.begin, work)
 }
 
@@ -408,6 +438,7 @@ pub fn beside(
     args,
     decoder,
   ))
+  meter.stamp(call.spent, now)
   run(tx, now, value)
 }
 

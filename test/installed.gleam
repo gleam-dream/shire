@@ -10,6 +10,7 @@ import folio/context
 import folio/migration
 import folio/port
 import folio/runtime
+import folio/telemetry
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -112,4 +113,14 @@ pub fn number(pool: process.Name(pog.Message), sql: String) -> Int {
     |> pog.execute(pog.named_connection(pool))
     as sql
   n
+}
+
+/// The same store with an observer of its own, linked to the caller.
+pub fn observed(
+  store: runtime.Store(port.Postgres),
+  handle: fn(telemetry.Event) -> Nil,
+) -> runtime.Store(port.Postgres) {
+  let name = process.new_name("observer")
+  let assert Ok(_) = telemetry.observer(name, handle).start()
+  runtime.observed(store, by: name)
 }

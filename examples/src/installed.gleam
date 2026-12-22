@@ -38,6 +38,7 @@
 import folio/context
 import folio/port
 import folio/runtime
+import folio/telemetry
 import gleam/erlang/process
 import pog
 
@@ -78,4 +79,14 @@ pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
       FROM generate_series(1, 2000) AS n")
     |> pog.execute(pog.named_connection(pool))
   Nil
+}
+
+/// The same store with an observer of its own, linked to the caller.
+pub fn observed(
+  store: runtime.Store(port.Postgres),
+  handle: fn(telemetry.Event) -> Nil,
+) -> runtime.Store(port.Postgres) {
+  let name = process.new_name("observer")
+  let assert Ok(_) = telemetry.observer(name, handle).start()
+  runtime.observed(store, by: name)
 }

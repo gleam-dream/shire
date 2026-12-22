@@ -4,6 +4,7 @@
 //// none that a turn does not produce today.
 
 import folio/error
+import folio/internal/meter
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
 import folio/internal/sql
@@ -28,7 +29,9 @@ const texts = [
 pub fn run(name: process.Name(pog.Message)) -> Nil {
   installed.new(name, schema.name, schema.revision, [])
   let pool = pog.named_connection(name)
-  let call = fn() { sql.call(pool, schema, sql.within(10_000)) }
+  let call = fn() {
+    sql.call(pool, schema, sql.within(10_000), meter.new(False))
+  }
   let slots = [None, ..list.map(texts, Some)]
   let works = list.index_map(slots, work)
   let assert Ok(_) = turn(pool, "queue", list.map(works, p.Queue), None)
@@ -102,7 +105,7 @@ fn turn(
   let message = p.Envelope("w", "command")
   let dispatch = p.Dispatch(id, "one", message, source)
   use session <- pg.transact(
-    sql.call(pool, schema, sql.within(10_000)),
+    sql.call(pool, schema, sql.within(10_000), meter.new(False)),
     dispatch,
     fn(_) { Nil },
   )

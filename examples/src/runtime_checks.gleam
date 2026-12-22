@@ -6,6 +6,7 @@
 
 import check
 import folio/runtime
+import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -50,7 +51,7 @@ fn produce(db, start, n: Int, limit: Int, stop, done: process.Subject(Int)) {
   }
 }
 
-fn drain(events: process.Subject(runtime.Event), n: Int) -> Int {
+fn drain(events: process.Subject(telemetry.Event), n: Int) -> Int {
   case process.receive(events, 0) {
     Ok(_) -> drain(events, n + 1)
     Error(_) -> n
@@ -84,13 +85,13 @@ pub fn main() -> Nil {
   // Every observer call reports, then raises. Without isolation the worker
   // would exceed the default restart intensity and take down the tree.
   let events = process.new_subject()
-  let observe = fn(event: runtime.Event) {
+  let observe = fn(event: telemetry.Event) {
     process.send(events, event)
     panic as "observer failure"
   }
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 5, observe))
+    |> supervisor.add(runtime.supervised(installed.observed(db, observe), 5))
     |> supervisor.start
 
   // Keep growing the backlog while the runner works through it.

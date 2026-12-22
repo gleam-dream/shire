@@ -199,7 +199,18 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
-/// Count a failure of an item that the poll at `$2` read. The third pauses it.
+/// A row you get from running the `fail` query
+/// defined in `./src/folio/internal/queries/sql/fail.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type FailRow {
+  FailRow(paused: Bool)
+}
+
+/// Count a failure of an item that the poll at `$2` read. The third pauses it,
+/// and the row returned says so.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -209,15 +220,20 @@ pub fn fail(
   id: String,
   arg_2: Int,
   reason: String,
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+) -> Result(pog.Returned(FailRow), pog.QueryError) {
+  let decoder = {
+    use paused <- decode.field(0, decode.bool)
+    decode.success(FailRow(paused:))
+  }
 
-  "-- Count a failure of an item that the poll at `$2` read. The third pauses it.
+  "-- Count a failure of an item that the poll at `$2` read. The third pauses it,
+-- and the row returned says so.
 UPDATE folio_pending
 SET failures = failures + 1, paused = failures >= 2,
   available = tick + 100 * (1 << least(failures, 6)), reason = $3
 FROM (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000::numeric)::bigint AS tick) clock
 WHERE id = $1 AND NOT paused AND available <= $2
+RETURNING paused
 "
   |> pog.query
   |> pog.parameter(pog.text(id))

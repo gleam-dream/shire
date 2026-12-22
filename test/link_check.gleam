@@ -8,6 +8,7 @@ import folio/error.{
 import folio/link.{type Link}
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Owed, Recorded, Refused}
+import folio/telemetry
 import gleam/bool
 import gleam/erlang/process
 import gleam/int
@@ -313,10 +314,10 @@ fn clock() -> Int
 
 /// Collect what the worker says until `enough`.
 fn events(
-  from: process.Subject(runtime.Event),
-  seen: List(runtime.Event),
-  enough: fn(List(runtime.Event)) -> Bool,
-) -> List(runtime.Event) {
+  from: process.Subject(telemetry.Event),
+  seen: List(telemetry.Event),
+  enough: fn(List(telemetry.Event)) -> Bool,
+) -> List(telemetry.Event) {
   case enough(seen) {
     True -> seen
     False -> {
@@ -345,21 +346,30 @@ fn released(w: World) -> Nil {
     runtime.submit(w.helping, "any", w.helper.answer, "yes")
   let watched = fn(store, enough) {
     let said = process.new_subject()
+    let store = installed.observed(store, process.send(said, _))
     let assert Ok(tree) =
       supervisor.new(supervisor.OneForOne)
-      |> supervisor.add(runtime.supervised(store, 5, process.send(said, _)))
+      |> supervisor.add(runtime.supervised(store, 5))
       |> supervisor.start
     let seen = events(said, [], enough)
     #(seen, fn() { stop(tree.pid) })
   }
-  let later = Unacknowledged(RetryLater(string.inspect(SchemaChanged)))
+  // The outer call says that the receiver answered, and the reason is for the
+  // one who delivers it by hand.
+  let postponed = fn(event) {
+    case event {
+      telemetry.Called(call: telemetry.Deliver(name, work, _), ending:, ..) ->
+        name == "questions"
+        && work == id
+        && ending == telemetry.Failed("retry later")
+      _ -> False
+    }
+  }
+  let assert True =
+    delivered(w, ticket)
+    == Error(Unacknowledged(RetryLater(string.inspect(SchemaChanged))))
   let #(_, end) =
-    watched(w.asking, fn(seen) {
-      list.count(seen, fn(event) {
-        event == runtime.Delayed(id, "questions", later)
-      })
-      >= 5
-    })
+    watched(w.asking, fn(seen) { list.count(seen, postponed) >= 5 })
   let assert Ok([]) = runtime.quarantined(w.asking, 10)
   // The release is taken back, or the asker's node starts with the new code.
   rename("2", "1")
@@ -375,7 +385,18 @@ fn released(w: World) -> Nil {
   let assert Ok(rejecting) =
     runtime.link(rejecting, pair.news(w.asker, w.helper), to: w.helping)
   let control = asked(w, "yes, rejected")
-  let #(_, end) = watched(rejecting, fn(seen) { list.length(seen) >= 3 })
+  let #(_, end) =
+    watched(rejecting, fn(seen) {
+      list.any(seen, fn(event) {
+        event
+        == telemetry.Quarantined(
+          "asker",
+          "questions",
+          runtime.id(control),
+          "rejected",
+        )
+      })
+    })
   until("the quarantine", fn() { runtime.quarantined(w.asking, 10) != Ok([]) })
   let assert Ok(Nil) = end()
   let assert Ok([runtime.Quarantined(id: paused, failures: 3, ..)]) =

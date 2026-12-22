@@ -302,7 +302,7 @@ pub fn run(
   // The worker postpones an item, then counts it until it is quarantined.
   let assert Ok(worker) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(s, 5, fn(_) { Nil }))
+    |> supervisor.add(runtime.supervised(s, 5))
     |> supervisor.start
   let later = error.RetryLater("later")
   let no = error.Rejected("no")

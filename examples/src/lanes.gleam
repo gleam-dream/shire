@@ -9,6 +9,7 @@ import folio/codec
 import folio/context
 import folio/port
 import folio/runtime
+import folio/telemetry
 import folio/workflow
 import gleam/dict
 import gleam/erlang/process
@@ -146,17 +147,25 @@ pub fn main() {
   let events = process.new_subject()
   let assert Ok(worker) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(store, 5, process.send(events, _)))
+    |> supervisor.add(runtime.supervised(
+      installed.observed(store, process.send(events, _)),
+      5,
+    ))
     |> supervisor.start
   drained(store, 400)
   stop_tree(worker.pid)
   let delayed =
     list.filter_map(received(events, []), fn(event) {
       case event {
-        runtime.Delayed(id:, ..) -> dict.get(queued, id)
-        runtime.Processed(..) -> Error(Nil)
-        runtime.Unavailable(_) | runtime.Dropped(_) ->
-          panic as string.inspect(event)
+        telemetry.Called(call: telemetry.Deliver(work:, ..), ending:, ..) ->
+          case ending {
+            telemetry.Accepted | telemetry.Refused | telemetry.Repeated ->
+              Error(Nil)
+            _ -> dict.get(queued, work)
+          }
+        telemetry.Called(ending: telemetry.Done, ..)
+        | telemetry.WorkerStarted(_) -> Error(Nil)
+        _ -> panic as string.inspect(event)
       }
     })
   let assert Ok(pog.Returned(rows: refused, ..)) = sql.refused(pool)
@@ -196,9 +205,9 @@ fn read(command: String) -> #(String, Int) {
 }
 
 fn received(
-  events: process.Subject(runtime.Event),
-  all: List(runtime.Event),
-) -> List(runtime.Event) {
+  events: process.Subject(telemetry.Event),
+  all: List(telemetry.Event),
+) -> List(telemetry.Event) {
   case process.receive(events, 0) {
     Ok(event) -> received(events, [event, ..all])
     Error(Nil) -> all

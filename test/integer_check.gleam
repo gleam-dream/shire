@@ -6,6 +6,7 @@
 import folio/codec
 import folio/context
 import folio/error
+import folio/internal/meter
 import folio/internal/protocol.{Schema}
 import folio/internal/queries/sql as queries
 import folio/internal/sql
@@ -215,7 +216,12 @@ fn folios_own(pool: Pool) -> Nil {
   // refusal, and no number that is not the one they were given.
   let schema = Schema("integers", [], 1)
   let call = fn() {
-    sql.call(pog.named_connection(pool), schema, sql.within(10_000))
+    sql.call(
+      pog.named_connection(pool),
+      schema,
+      sql.within(10_000),
+      meter.new(False),
+    )
   }
   let postponed = fn(at) {
     use tx <- sql.serial(call())

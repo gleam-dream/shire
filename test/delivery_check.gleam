@@ -1,10 +1,11 @@
 //// Delivery outcomes on PostgreSQL, run by `postgres_check`: a delivered
 //// deadline returns its answer or refusal, a redelivery returns the outcome
 //// recorded first, the delivery audit matches memory, and the worker's
-//// `Processed` event carries the outcome it recorded.
+//// events say how each delivery ended.
 
 import alarm.{type Alarm}
 import folio/runtime
+import folio/telemetry
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -39,16 +40,19 @@ fn scenario(
 }
 
 fn processed(
-  events: process.Subject(runtime.Event),
-  found: List(runtime.Event),
+  events: process.Subject(telemetry.Event),
+  found: List(#(String, telemetry.Ending)),
   left: Int,
-) -> List(runtime.Event) {
+) -> List(#(String, telemetry.Ending)) {
   case left {
     0 -> found
     _ ->
       case process.receive(events, 5000) {
-        Ok(runtime.Processed(..) as event) ->
-          processed(events, [event, ..found], left - 1)
+        Ok(telemetry.Called(
+          call: telemetry.Deliver("ring", work, _),
+          ending:,
+          ..,
+        )) -> processed(events, [#(work, ending), ..found], left - 1)
         Ok(_) -> processed(events, found, left)
         Error(Nil) -> panic as "the worker reported no delivery"
       }
@@ -86,15 +90,17 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
     "postgres: delivered deadlines returned their answer and refusal, redeliveries the receipt, and delivery audits matched memory",
   )
 
-  // The supervised worker reports each outcome it recorded.
+  // The supervised worker reports how each delivery ended, and the journal
+  // has its answer.
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "loud-later", app.set, "loud-later")
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "quiet-later", app.set, "quiet-later")
   let events = process.new_subject()
+  let watched = installed.observed(db, process.send(events, _))
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 5, process.send(events, _)))
+    |> supervisor.add(runtime.supervised(watched, 5))
     |> supervisor.start
   let seen = processed(events, [], 2)
   process.unlink(tree.pid)
@@ -102,16 +108,21 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert True =
     list.sort(
       list.map(seen, fn(event) {
-        let assert runtime.Processed(id, "ring", _, outcome) = event
+        let #(id, ending) = event
         let assert Ok(Some(audit)) = runtime.audit_delivery(db, id)
-        let assert True = audit.recorded.outcome == outcome
+        let outcome = audit.recorded.outcome
+        let assert True = case outcome {
+          runtime.Accepted(_) -> ending == telemetry.Accepted
+          runtime.Refused(_) -> ending == telemetry.Refused
+          runtime.Owed -> ending == telemetry.Owed
+        }
         outcome
       }),
       by,
     )
     == [runtime.Accepted("1"), runtime.Refused(alarm.muted)]
   io.println(
-    "postgres: the worker's Processed events carried the accepted and refused outcomes",
+    "postgres: the worker's events said which delivery was accepted and which refused",
   )
 }
 

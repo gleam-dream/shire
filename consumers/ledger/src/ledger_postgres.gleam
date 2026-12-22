@@ -48,14 +48,15 @@ fn connect() -> process.Name(pog.Message) {
   name
 }
 
-/// Busy and Uncertain are redelivered with the same ID and payload, as the
-/// runtime contract asks. Anything else is returned to the caller.
+/// A turn whose commit got no answer is sent again with the same ID and
+/// payload, as the runtime contract asks. The store itself waits out
+/// contention. Anything else is returned to the caller.
 fn redeliver(
   work: fn() -> Result(a, error.Fault),
   attempts: Int,
 ) -> #(Result(a, error.Fault), Int) {
   case work() {
-    Error(error.Busy) | Error(error.Uncertain) if attempts < 100 -> {
+    Error(error.Uncertain) if attempts < 100 -> {
       process.sleep(1 + int.random(5 + attempts))
       redeliver(work, attempts + 1)
     }
@@ -175,7 +176,7 @@ fn hot_account(store: Store, app: App, read: Read) -> Nil {
     <> int.to_string(accepted)
     <> " over_limit="
     <> int.to_string(over)
-    <> " busy_redeliveries="
+    <> " redeliveries="
     <> int.to_string(busy)
     <> " open_total=1000 limit=1000",
   )

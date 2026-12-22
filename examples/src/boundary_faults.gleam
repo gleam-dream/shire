@@ -29,6 +29,7 @@ import folio/context
 import folio/error
 import folio/port.{type Port, type Postgres}
 import folio/runtime
+import folio/telemetry
 import folio/workflow
 import gleam/erlang/process
 import gleam/io
@@ -324,14 +325,17 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
   let delayed = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(
-      runtime.supervised(app.db, 10, fn(event) {
+    |> supervisor.add(runtime.supervised(
+      installed.observed(app.db, fn(event) {
         case event {
-          runtime.Delayed(fault: fault, ..) -> process.send(delayed, fault)
+          telemetry.Called(call: telemetry.Deliver(..), ending:, ..)
+            if ending != telemetry.Accepted
+          -> process.send(delayed, ending)
           _ -> Nil
         }
       }),
-    )
+      10,
+    ))
     |> supervisor.start
   s.until(
     fn() { steps(admin) == 1 },

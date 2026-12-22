@@ -13,6 +13,7 @@ import folio/codec.{type Codec}
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime.{type Store}
+import folio/telemetry
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -282,10 +283,13 @@ fn note_stale(receipt: Option(runtime.Audit), reply: String) -> Nil {
   }
 }
 
-fn observe(w: World, event: runtime.Event) -> Nil {
+fn observe(w: World, event: telemetry.Event) -> Nil {
+  let lost = telemetry.Failed("storage " <> stopped)
   case event {
     // The sender's own commit failed after the other side's.
-    runtime.Delayed(id, workflow, error.Storage(code)) if code == stopped -> {
+    telemetry.Called(call: telemetry.Deliver(workflow, id, _), ending:, ..)
+      if ending == lost
+    -> {
       let receipts = receipts(w, id, workflow)
       let assert Some(_) = receipts.0
       same_receipts(id, receipts)
@@ -294,13 +298,39 @@ fn observe(w: World, event: runtime.Event) -> Nil {
         _ -> Nil
       }
     }
-    runtime.Delayed(_, workflow, error.Unacknowledged(error.RetryLater(why))) ->
-      note("retry:" <> workflow <> ":" <> why)
-    runtime.Delayed(_, workflow, fault) ->
-      note("delayed:" <> workflow <> ":" <> string.inspect(fault))
-    runtime.Unavailable(fault) -> note("unavailable:" <> string.inspect(fault))
-    runtime.Processed(id, "hold_commands" as workflow, ..)
-    | runtime.Processed(id, "hold_events" as workflow, ..) -> {
+    telemetry.Called(call: telemetry.Deliver(workflow, id, _), ending:, ..) ->
+      ended(w, workflow, id, ending)
+    // Why the other side of a link did not take a command is in its own call.
+    telemetry.Called(
+      context:,
+      call: telemetry.Submit(workflow),
+      ending: telemetry.Failed(fault),
+      ..,
+    ) -> note(context <> "." <> workflow <> " failed:" <> fault)
+    telemetry.Called(ending: telemetry.Done, ..)
+    | telemetry.Called(call: telemetry.Submit(_), ..)
+    | telemetry.WorkerStarted(_) -> Nil
+    telemetry.Called(ending:, ..) ->
+      note("unavailable:" <> string.inspect(ending))
+    telemetry.PageLost(context) -> note("page lost:" <> context)
+    telemetry.Quarantined(workflow:, fault:, ..) ->
+      note("quarantined:" <> workflow <> ":" <> fault)
+    telemetry.Dropped(n) -> note("dropped:" <> int.to_string(n))
+  }
+}
+
+fn ended(
+  w: World,
+  workflow: String,
+  id: String,
+  ending: telemetry.Ending,
+) -> Nil {
+  case ending, workflow {
+    telemetry.Accepted, "hold_commands"
+    | telemetry.Repeated, "hold_commands"
+    | telemetry.Accepted, "hold_events"
+    | telemetry.Repeated, "hold_events"
+    -> {
       let receipts = receipts(w, id, workflow)
       let assert Some(_) = receipts.0
       same_receipts(id, receipts)
@@ -313,8 +343,12 @@ fn observe(w: World, event: runtime.Event) -> Nil {
         False -> Nil
       }
     }
-    runtime.Processed(..) -> Nil
-    runtime.Dropped(n) -> note("dropped:" <> int.to_string(n))
+    telemetry.Accepted, _
+    | telemetry.Owed, _
+    | telemetry.Refused, _
+    | telemetry.Repeated, _
+    -> Nil
+    _, _ -> note("delayed:" <> workflow <> ":" <> string.inspect(ending))
   }
 }
 
@@ -339,7 +373,7 @@ fn redeliver(
   attempts: Int,
 ) -> Result(a, Fault) {
   case work() {
-    Error(error.Busy) | Error(error.Uncertain) if attempts < 100 -> {
+    Error(error.Uncertain) if attempts < 100 -> {
       note("caller-redeliveries")
       process.sleep(1 + int.random(5 + attempts))
       redeliver(work, attempts + 1)
@@ -640,7 +674,7 @@ fn hot(w: World) -> Nil {
     <> int.to_string(over)
     <> " refused Oversubscribed, durable held total "
     <> int.to_string(held)
-    <> ", caller redeliveries after Busy "
+    <> ", caller redeliveries "
     <> int.to_string(count("caller-redeliveries")),
   )
   // Mixed race: confirmations, cancellations, new holds and stock changes.
@@ -890,19 +924,22 @@ pub fn main() -> Nil {
   io.println(
     "postgres: one scenario of stock, hold and order commands gave the answers and the state it gives in memory",
   )
+  let observer = process.new_name("observer")
+  let stock = runtime.observed(w.stock, by: observer)
+  let book = runtime.observed(w.book, by: observer)
   let assert Ok(stock_rt) =
-    runtime.link(w.stock, bridge.events(w.inv, w.ord), to: w.book)
+    runtime.link(stock, bridge.events(w.inv, w.ord), to: book)
   let assert Ok(book_rt) =
-    runtime.link(w.book, bridge.commands(w.ord, w.inv), to: w.stock)
+    runtime.link(book, bridge.commands(w.ord, w.inv), to: stock)
   stoppable(w.stock_pool, "inventory")
   stoppable(w.book_pool, "orders")
-  let observe = observe(w, _)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(stock_rt, 10, observe))
-    |> supervisor.add(runtime.supervised(stock_rt, 10, observe))
-    |> supervisor.add(runtime.supervised(book_rt, 10, observe))
-    |> supervisor.add(runtime.supervised(book_rt, 10, observe))
+    |> supervisor.add(telemetry.observer(observer, observe(w, _)))
+    |> supervisor.add(runtime.supervised(stock_rt, 10))
+    |> supervisor.add(runtime.supervised(stock_rt, 10))
+    |> supervisor.add(runtime.supervised(book_rt, 10))
+    |> supervisor.add(runtime.supervised(book_rt, 10))
     |> supervisor.start
   io.println(
     "postgres: inventory and orders opened in separate databases that Cigogne had migrated, each with two supervised runtime workers",
@@ -917,8 +954,7 @@ pub fn main() -> Nil {
   until("o4's event", fn() { count("recovered") == count("lost-acks") }, 20_000)
   let assert 0 = count("mismatch")
   let assert 5 = count("lost-acks")
-  let waited =
-    count("retry:hold_commands:" <> string.inspect(error.Storage(stopped)))
+  let waited = count("inventory.hold failed:storage " <> stopped)
   let assert True = waited > 0
   io.println(
     "postgres: "

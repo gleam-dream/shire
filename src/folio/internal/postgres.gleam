@@ -1,4 +1,5 @@
 import folio/error.{type Fault}
+import folio/internal/meter
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql.{type Tx}
@@ -164,7 +165,10 @@ pub fn transact(
     run(p.Session(data(sql.connection(tx)), claim, take(tx, now, _), now)),
   )
   case attempt {
-    p.Replay(e) -> Ok(e)
+    p.Replay(e) -> {
+      meter.repeated(call.spent)
+      Ok(e)
+    }
     p.Commit(receipt, actions, _) -> {
       use _ <- result.try(record(tx, receipt))
       use _ <- result.map(list.try_each(actions, pending(tx, _)))

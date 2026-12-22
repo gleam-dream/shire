@@ -8,12 +8,14 @@ import folio/error.{type Fault}
 import folio/internal/coding.{type Codec}
 import folio/internal/ledger
 import folio/internal/memory as mem
+import folio/internal/meter
 import folio/internal/port.{
   type Memory, type Port, type Postgres, type Step, Step,
 }
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
 import folio/internal/sql
+import folio/telemetry
 import gleam/bool
 import gleam/dict
 import gleam/erlang/process
@@ -555,6 +557,7 @@ pub opaque type Store(mode) {
     sinks: dict.Dict(String, Sink(mode)),
     checked: Bool,
     pace: sql.Pace,
+    observer: Option(meter.Observer),
   )
 }
 
@@ -571,14 +574,80 @@ pub fn working(store: Store(Postgres)) -> Store(Postgres) {
   Store(..store, pace: sql.worker)
 }
 
-fn call(store: Store(mode), pool: pog.Connection) -> sql.Call {
-  sql.call(pool, store.program.schema, store.pace)
+pub fn observed(
+  store: Store(Postgres),
+  name: process.Name(telemetry.Message),
+) -> Store(Postgres) {
+  Store(..store, observer: Some(meter.observer(name)))
+}
+
+/// Tell the observer of something that is not a call.
+pub fn report(store: Store(mode), event: fn(String) -> telemetry.Event) -> Nil {
+  meter.report(store.observer, event(store.program.schema.name))
+}
+
+/// One call on PostgreSQL: its time starts here, and its event is sent when
+/// it ends.
+fn call(
+  store: Store(mode),
+  pool: pog.Connection,
+  what: fn(Option(Int)) -> telemetry.Call,
+  ending: fn(a) -> telemetry.Ending,
+  run: fn(sql.Call) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  let schema = store.program.schema
+  use spent <- meter.run(store.observer, schema.name, what, ending)
+  run(sql.call(pool, schema, store.pace, spent))
+}
+
+fn upkeep(
+  store: Store(mode),
+  pool: pog.Connection,
+  run: fn(sql.Call) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  call(store, pool, fn(_) { telemetry.Upkeep }, fn(_) { telemetry.Done }, run)
+}
+
+/// A call before there is a store to report it.
+fn unreported(pool: pog.Connection, schema: p.Schema) -> sql.Call {
+  sql.call(pool, schema, usual, meter.new(False))
+}
+
+/// Where a submission or a delivery runs its turn.
+type Place(mode) {
+  InMemory(mem.State, clock: Int, data: mode)
+  On(sql.Call, data: fn(pog.Connection) -> mode)
+}
+
+/// Everything that a submission or a delivery does. On PostgreSQL it is one
+/// call, also if it fails before its first transaction.
+fn turn(
+  store: Store(mode),
+  what: fn(Option(Int)) -> telemetry.Call,
+  run: fn(Place(mode)) -> Result(#(Store(mode), p.Saved), Fault),
+) -> Result(#(Store(mode), p.Saved), Fault) {
+  case store.db {
+    Snapshot(state, clock, data) -> run(InMemory(state, clock, data))
+    Pool(pool, data) -> {
+      use call <- call(store, pool, what, ended)
+      run(On(call, data))
+    }
+  }
+}
+
+fn ended(turned: #(Store(mode), p.Saved)) -> telemetry.Ending {
+  case p.reply({ turned.1 }) {
+    Ok(p.Yes(_)) -> telemetry.Accepted
+    Ok(p.Later) -> telemetry.Owed
+    Ok(p.No(_)) -> telemetry.Refused
+    Error(_) -> telemetry.Failed("corrupt")
+  }
 }
 
 /// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
   let start = Snapshot(mem.empty(), 0, port.Memory(db))
-  Store(program, start, reference.new(), dict.new(), False, usual)
+  Store(program, start, reference.new(), dict.new(), False, usual, None)
 }
 
 /// The application's value after the turns so far.
@@ -615,7 +684,10 @@ pub fn set_time(
 pub fn now(store: Store(mode)) -> Result(Int, Fault) {
   case store.db {
     Snapshot(_, clock, _) -> Ok(clock)
-    Pool(pool, _) -> sql.stamped(call(store, pool), fn(_, now) { Ok(now) })
+    Pool(pool, _) -> {
+      use call <- upkeep(store, pool)
+      sql.stamped(call, fn(_, now) { Ok(now) })
+    }
   }
 }
 
@@ -654,10 +726,11 @@ pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
     True -> {
       use rows <- result.map(case store.db {
         Snapshot(state, clock, _) -> Ok(mem.due(state, clock, limit, -1, ""))
-        Pool(pool, _) ->
-          sql.stamped(call(store, pool), fn(tx, now) {
-            pg.due(tx, machines(store.program), now, limit, -1, "")
-          })
+        Pool(pool, _) -> {
+          use call <- upkeep(store, pool)
+          use tx, now <- sql.stamped(call)
+          pg.due(tx, machines(store.program), now, limit, -1, "")
+        }
       })
       list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
     }
@@ -671,15 +744,11 @@ pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   let end = 9_223_372_036_854_775_807
   use rows <- result.map(case store.db {
     Snapshot(state, _, _) -> Ok(mem.due(state, end, limit, -1, ""))
-    Pool(pool, _) ->
-      sql.serial(call(store, pool), pg.due(
-        _,
-        machines(store.program),
-        end,
-        limit,
-        -1,
-        "",
-      ))
+    Pool(pool, _) -> {
+      use call <- upkeep(store, pool)
+      use tx <- sql.serial(call)
+      pg.due(tx, machines(store.program), end, limit, -1, "")
+    }
   })
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
 }
@@ -766,26 +835,21 @@ fn input(
 
 fn execute(
   store: Store(mode),
+  on: Place(mode),
   member: Member(mode),
   id: String,
   message: p.Envelope,
   source: Option(p.Work),
-  within: Option(sql.Call),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use owner <- result.try(member.owner(message.body))
   let dispatch = p.Dispatch(id, owner, message, source)
   let run = attempt(store.program, member, store.checked, dispatch, _)
-  case store.db {
-    Pool(pool, data) -> {
-      use e <- result.map(pg.transact(
-        option.lazy_unwrap(within, fn() { call(store, pool) }),
-        dispatch,
-        data,
-        run,
-      ))
+  case on {
+    On(call, data) -> {
+      use e <- result.map(pg.transact(call, dispatch, data, run))
       #(store, e)
     }
-    Snapshot(state, clock, data) -> {
+    InMemory(state, clock, data) -> {
       use #(state, data, entry) <- result.map(mem.transact(
         state,
         data,
@@ -808,20 +872,14 @@ pub fn submit(
   ep: Endpoint(c, a, r),
   command: c,
 ) -> Result(#(Store(mode), p.Saved), Fault) {
+  use on <- turn(store, fn(_) { telemetry.Submit(ep.id.name) })
   use m <- result.try(resolve(store.program, ep.id.name))
   case m.id == ep.id, id != "" && p.bounded(id) {
     False, _ -> Error(error.Mismatch(ep.id.name))
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       use body <- result.try(checked(ep.command, command))
-      execute(
-        store,
-        m,
-        "input:" <> id,
-        p.Envelope(ep.id.name, body),
-        None,
-        None,
-      )
+      execute(store, on, m, "input:" <> id, p.Envelope(ep.id.name, body), None)
     }
   }
 }
@@ -832,19 +890,16 @@ pub fn accept(
   id: String,
   message: Message,
 ) -> Result(#(Store(mode), p.Saved), Fault) {
-  use m <- result.try(resolve(store.program, message.to.name))
+  let name = message.to.name
+  use on <- turn(store, fn(_) { telemetry.Submit(name) })
+  use m <- result.try(resolve(store.program, name))
   case m.id == message.to, id != "" && p.bounded(id) {
-    False, _ -> Error(error.Mismatch(message.to.name))
+    False, _ -> Error(error.Mismatch(name))
     _, False -> Error(error.Invalid("message id"))
-    True, True ->
-      execute(
-        store,
-        m,
-        "input:" <> id,
-        p.Envelope(message.to.name, message.body),
-        None,
-        None,
-      )
+    True, True -> {
+      let message = p.Envelope(name, message.body)
+      execute(store, on, m, "input:" <> id, message, None)
+    }
   }
 }
 
@@ -856,21 +911,28 @@ pub fn deliver(
   ticket: Ticket,
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   let work = ticket.work
+  use on <- turn(store, fn(now) {
+    let late = option.map(now, fn(now) { now - work.due })
+    telemetry.Deliver(work.message.target, work.id, late)
+  })
   // PostgreSQL refuses early work against the stamped time in the turn.
-  let early = case store.db {
-    Snapshot(_, clock, _) -> clock < work.due
-    Pool(_, _) -> False
+  let early = case on {
+    InMemory(_, clock, _) -> clock < work.due
+    On(..) -> False
   }
   case ticket.lineage == store.lineage, early {
     False, _ -> Error(error.Mismatch(ticket.context))
     _, True -> Error(error.TooEarly)
     True, False -> {
       use m <- result.try(resolve(store.program, work.message.target))
-      use within <- result.try(case m.id.external {
-        False -> Ok(None)
-        True -> result.map(forward(store, work), Some)
+      use on <- result.try(case m.id.external, on {
+        False, _ -> Ok(on)
+        True, On(call, data) ->
+          result.map(forward(store, call, work), On(_, data))
+        // A memory store has no receivers.
+        True, InMemory(..) -> Error(error.Unbound(m.id.name))
       })
-      execute(store, m, work.id, work.message, Some(work), within)
+      execute(store, on, m, work.id, work.message, Some(work))
     }
   }
 }
@@ -892,7 +954,7 @@ fn find_record(
 ) -> Result(Option(p.Saved), Fault) {
   case store.db {
     Snapshot(s, _, _) -> Ok(mem.entry(s, id))
-    Pool(pool, _) -> pg.receipt(call(store, pool), id)
+    Pool(pool, _) -> upkeep(store, pool, pg.receipt(_, id))
   }
 }
 
@@ -979,9 +1041,9 @@ pub fn open(
   name: process.Name(pog.Message),
 ) -> Result(Store(Postgres), Fault) {
   let pool = pog.named_connection(name)
-  use _ <- result.map(sql.verify(sql.call(pool, program.schema, usual)))
+  use _ <- result.map(sql.verify(unreported(pool, program.schema)))
   let db = Pool(pool, port.Postgres)
-  Store(program, db, reference.new(), dict.new(), False, usual)
+  Store(program, db, reference.new(), dict.new(), False, usual, None)
 }
 
 /// What differs between a definition and the database it is asked about.
@@ -1004,7 +1066,7 @@ pub fn compare(
   let pool = pog.named_connection(name)
   let own = program.schema.revision
   use #(installed, receipts) <- result.try(
-    sql.survey(sql.call(pool, program.schema, usual), pg.latest(_, turns)),
+    sql.survey(unreported(pool, program.schema), pg.latest(_, turns)),
   )
   let unread = fn() {
     use items <- result.map(unreadable(program, name))
@@ -1100,10 +1162,7 @@ fn unreadable_after(
   after: String,
   found: List(#(String, String)),
 ) -> Result(List(#(String, String)), Fault) {
-  use page <- result.try(sql.waiting(
-    sql.call(pool, program.schema, usual),
-    after,
-  ))
+  use page <- result.try(sql.waiting(unreported(pool, program.schema), after))
   let found =
     list.fold(page, found, fn(found, item) {
       let #(id, workflow, command) = item
@@ -1133,7 +1192,7 @@ pub fn database(
   run: fn(sql.Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   case store.db {
-    Pool(pool, _) -> sql.serial(call(store, pool), run)
+    Pool(pool, _) -> upkeep(store, pool, sql.serial(_, run))
     Snapshot(_, _, _) -> Error(error.Mismatch("postgres"))
   }
 }
@@ -1144,7 +1203,10 @@ pub fn read(
 ) -> Result(a, Fault) {
   case store.db {
     Pool(pool, _) -> {
-      use tx <- sql.snapshot(call(store, pool))
+      use call <- call(store, pool, fn(_) { telemetry.Read }, fn(_) {
+        telemetry.Done
+      })
+      use tx <- sql.snapshot(call)
       port.reading(sql.connection(tx), query)
     }
     Snapshot(_, _, _) -> Error(error.Mismatch("postgres"))
@@ -1225,9 +1287,9 @@ pub fn connected(store: Store(Postgres)) -> Bool {
   })
 }
 
-/// How long a receiver may take, if the delivery's budget has that left. A call still running then is killed and
-/// treated as `Uncertain`: its late answer is never read, and the item is
-/// postponed and offered again under the same ID.
+/// How long a receiver may take, if the delivery has that left. A call still
+/// running then is killed and treated as `Uncertain`: its late answer is
+/// never read, and the item is postponed and offered again under the same ID.
 const receiver_ms = 5000
 
 @external(erlang, "folio_poller", "call_within")
@@ -1242,42 +1304,47 @@ fn clock() -> Int
 @external(erlang, "folio_ffi", "left")
 fn left(until: Int) -> Int
 
-/// Gives the call that the delivery goes on with: one deadline for all of it.
-fn forward(store: Store(mode), work: p.Work) -> Result(sql.Call, Fault) {
+/// The first half of a delivery to an outlet: offer the message, unless its
+/// receipt is there. Returns what is left of the call for the second half.
+fn forward(
+  store: Store(mode),
+  call: sql.Call,
+  work: p.Work,
+) -> Result(sql.Call, Fault) {
   let name = work.message.target
-  case store.db, dict.get(store.sinks, name) {
-    Pool(pool, _), Ok(send) -> {
-      let schema = store.program.schema
-      let call = call(store, pool)
-      use #(pending, now) <- result.try(
-        sql.stamped(call, fn(tx, now) {
-          use pending <- result.map(pg.eligible(tx, work, now))
-          #(pending, now)
-        }),
-      )
-      case pending, now < work.due {
-        _, True -> Error(error.TooEarly)
-        True, False -> {
-          let id = outward(schema.name, work)
-          let ms = int.min(receiver_ms, left(call.until))
-          let end = clock() + ms
-          let offer = fn() { send(store, id, work.message.body, now, end) }
-          case call_within(offer, ms) {
-            Ok(answer) -> result.replace(answer, sql.acknowledged(call))
-            // The call may have acted: the next attempt uses the same ID.
-            Error(Nil) -> Error(error.Uncertain)
-          }
-        }
-        False, False -> {
-          use record <- result.try(find_record(store, work.id))
-          case record {
-            Some(r) if r.message == work.message -> Ok(call)
-            _ -> Error(error.Obsolete)
-          }
-        }
+  use send <- result.try(
+    dict.get(store.sinks, name)
+    |> result.replace_error(error.Unbound(name)),
+  )
+  use #(pending, now) <- result.try(
+    sql.stamped(call, fn(tx, now) {
+      use pending <- result.map(pg.eligible(tx, work, now))
+      #(pending, now)
+    }),
+  )
+  case pending, now < work.due {
+    _, True -> Error(error.TooEarly)
+    True, False -> {
+      let id = outward(call.schema.name, work)
+      let ms = int.min(receiver_ms, left(call.until))
+      let end = clock() + ms
+      let offer = fn() { send(store, id, work.message.body, now, end) }
+      meter.stage(call.spent, meter.Receiver)
+      let answer = call_within(offer, ms)
+      meter.stage(call.spent, meter.Rest)
+      case answer {
+        Ok(answer) -> result.replace(answer, sql.acknowledged(call))
+        // The call may have acted: the next attempt uses the same ID.
+        Error(Nil) -> Error(error.Uncertain)
       }
     }
-    _, _ -> Error(error.Unbound(name))
+    False, False -> {
+      use record <- result.try(pg.receipt(call, work.id))
+      case record {
+        Some(r) if r.message == work.message -> Ok(call)
+        _ -> Error(error.Obsolete)
+      }
+    }
   }
 }
 
@@ -1475,15 +1542,10 @@ pub fn consume(
   store: Store(Memory(db)),
   ticket: Ticket,
 ) -> Result(#(Store(Memory(db)), p.Saved), Fault) {
-  use m <- result.try(resolve(store.program, ticket.work.message.target))
-  execute(
-    store,
-    m,
-    ticket.work.id,
-    ticket.work.message,
-    Some(ticket.work),
-    None,
-  )
+  let work = ticket.work
+  use on <- turn(store, fn(_) { telemetry.Upkeep })
+  use m <- result.try(resolve(store.program, work.message.target))
+  execute(store, on, m, work.id, work.message, Some(work))
 }
 
 /// Serve an outlet of `store` by a link to the context in `to`.

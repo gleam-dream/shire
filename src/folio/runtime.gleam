@@ -13,10 +13,12 @@
 import folio/context
 import folio/error.{type Fault}
 import folio/internal/engine
+import folio/internal/meter
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql
 import folio/port.{type Memory, type Postgres}
+import folio/telemetry
 import folio/workflow
 import gleam/bool
 import gleam/dict
@@ -117,6 +119,18 @@ pub fn checked(store: Store(m)) -> Store(m) {
 /// `supervised` does not use the limit of its store.
 pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
   engine.within(store, ms)
+}
+
+/// The same store, reporting each of its calls to the `telemetry.observer` of
+/// this name, once the call has given back its connection and its place. A
+/// worker on it reports its deliveries as calls, and also when it starts,
+/// quarantines an item or loses a page. Observe a store once, when it is
+/// opened, not for each call.
+pub fn observed(
+  store: Store(Postgres),
+  by name: process.Name(telemetry.Message),
+) -> Store(Postgres) {
+  engine.observed(store, name)
 }
 
 /// Move a memory store's clock to `now`. An earlier time than its clock is
@@ -438,46 +452,25 @@ fn failed(
   ticket: Ticket,
   fetched: Int,
   reason: String,
-) -> Result(Nil, Fault) {
+) -> Result(Bool, Fault) {
   use tx <- engine.database(store)
   // Count an observed failure once even if two replicas raced the same ID:
   // the first to record it moves availability past the poll's time.
   // Renewing a deadline changes its ID and cannot inherit this failure.
-  sql.count(tx, queries.fail(_, engine.work_id(ticket), fetched, reason))
-  |> result.replace(Nil)
+  use rows <- result.map(
+    sql.rows(tx, queries.fail(_, engine.work_id(ticket), fetched, reason)),
+  )
+  rows == [queries.FailRow(paused: True)]
 }
 
 @external(erlang, "folio_poller", "safe_delivery")
 fn safe_delivery(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
-
-// What a page gets from its worker: where to send events, and whether the
-// worker is stopping, in which case no new poll or item starts.
-type Hooks {
-  Hooks(emit: fn(Event) -> Nil, halted: fn() -> Bool)
-}
 
 @external(erlang, "folio_poller", "protect")
 fn protect(work: fn() -> a) -> Result(a, Nil)
 
 @external(erlang, "folio_poller", "join")
 fn join(lanes: List(fn() -> a), died: a) -> List(a)
-
-pub type Event {
-  /// A delivery committed, or had committed before, with this outcome.
-  /// `late_ms` is the delivering turn's database time minus the item's due
-  /// time; for a redelivery, the turn that first consumed it.
-  Processed(
-    id: String,
-    workflow: String,
-    late_ms: Int,
-    outcome: Outcome(String, String),
-  )
-  Delayed(id: String, workflow: String, fault: Fault)
-  Unavailable(Fault)
-  /// This many earlier events were dropped because the observer fell 256
-  /// events behind.
-  Dropped(events: Int)
-}
 
 // Tickets per page query. Bounds page staleness and the unstarted tail
 // dropped when a worker stops mid page (those rows stay durable).
@@ -504,12 +497,12 @@ fn step(
   store: Store(Postgres),
   poll: Poll,
   idle: Int,
-  hooks: Hooks,
+  halted: fn() -> Bool,
 ) -> Result(#(Poll, Int), Fault) {
-  use <- bool.guard(hooks.halted(), Ok(#(poll, idle)))
+  use <- bool.guard(halted(), Ok(#(poll, idle)))
   case poll.batch {
     [_, ..] as page -> {
-      use delay <- result.map(deliver_page(store, page, idle, hooks))
+      use delay <- result.map(deliver_page(store, page, idle, halted))
       #(Poll(..poll, batch: [], pass: poll.pass + list.length(page)), delay)
     }
     [] -> {
@@ -547,18 +540,18 @@ fn deliver_page(
   store: Store(Postgres),
   page: List(#(Int, Ticket)),
   idle: Int,
-  hooks: Hooks,
+  halted: fn() -> Bool,
 ) -> Result(Int, Fault) {
   lanes(store, page)
   |> list.map(fn(lane) {
     fn() {
-      case protect(fn() { run_lane(store, lane, idle, hooks) }) {
+      case protect(fn() { run_lane(store, lane, idle, halted) }) {
         Ok(outcome) -> outcome
-        Error(Nil) -> Error(error.Internal("delivery lane"))
+        Error(Nil) -> Error(page_lost)
       }
     }
   })
-  |> join(Error(error.Internal("delivery lane")))
+  |> join(Error(page_lost))
   |> list.try_fold(0, fn(delay, outcome) {
     use lane_delay <- result.map(outcome)
     int.max(delay, lane_delay)
@@ -576,16 +569,16 @@ fn run_lane(
   store: Store(Postgres),
   lane: List(#(Int, Ticket)),
   idle: Int,
-  hooks: Hooks,
+  halted: fn() -> Bool,
 ) -> Result(Int, Fault) {
-  case lane, hooks.halted() {
+  case lane, halted() {
     [], _ -> Ok(0)
     // A stopping worker starts no further item; the rest stays pending.
     _, True -> Ok(0)
     [#(t, ticket), ..rest], False -> {
-      use next <- result.try(attempt(store, ticket, t, idle, hooks))
+      use next <- result.try(attempt(store, ticket, t, idle))
       case next {
-        Continue -> run_lane(store, rest, idle, hooks)
+        Continue -> run_lane(store, rest, idle, halted)
         Stop(delay) -> Ok(delay)
       }
     }
@@ -674,49 +667,53 @@ fn handling(fault: Fault) -> Handling {
   }
 }
 
+// How a page ends that gave no answer. It is no fault of the store, whose
+// calls report their own.
+const page_lost = error.Internal("delivery page")
+
 fn attempt(
   store: Store(Postgres),
   ticket: Ticket,
   t: Int,
   idle: Int,
-  hooks: Hooks,
 ) -> Result(Next, Fault) {
-  let id = engine.work_id(ticket)
-  let workflow = engine.destination(ticket)
   let delivery =
     safe_delivery(fn() {
       use #(_, saved) <- result.try(engine.deliver(store, ticket))
-      use delivered <- result.map(recorded(saved))
-      Processed(
-        id:,
-        workflow:,
-        late_ms: saved.time - engine.due(ticket),
-        outcome: delivered.outcome,
-      )
+      recorded(saved)
     })
   case delivery {
-    Ok(processed) -> {
-      hooks.emit(processed)
-      Ok(Continue)
-    }
+    Ok(_) -> Ok(Continue)
     Error(fault) ->
       case handling(fault) {
         Skip -> Ok(Continue)
-        Halt -> {
-          hooks.emit(Delayed(id, workflow, fault))
-          Error(fault)
-        }
-        Postpone -> {
-          hooks.emit(Delayed(id, workflow, fault))
-          postpone(store, ticket, t, idle)
-        }
+        Halt -> Error(fault)
+        Postpone -> postpone(store, ticket, t, idle)
         // Back off, then pause the item, so later work keeps flowing.
         Count(reason) -> {
-          hooks.emit(Delayed(id, workflow, fault))
-          result.replace(failed(store, ticket, t, reason), Stop(0))
+          use paused <- result.map(failed(store, ticket, t, reason))
+          case paused {
+            False -> Nil
+            True -> quarantined_now(store, ticket, fault)
+          }
+          Stop(0)
         }
       }
   }
+}
+
+fn quarantined_now(
+  store: Store(Postgres),
+  ticket: Ticket,
+  fault: Fault,
+) -> Nil {
+  use context <- engine.report(store)
+  telemetry.Quarantined(
+    context:,
+    workflow: engine.destination(ticket),
+    work: engine.work_id(ticket),
+    fault: meter.label(fault),
+  )
 }
 
 // A deferred item stops its lane without slowing the worker. If the deferral
@@ -737,16 +734,19 @@ fn turn(
   store: Store(Postgres),
   poll: Poll,
   poll_ms: Int,
-  hooks: Hooks,
+  halted: fn() -> Bool,
 ) -> #(Poll, Int) {
-  let outcome = case protect(fn() { step(store, poll, poll_ms, hooks) }) {
+  let outcome = case protect(fn() { step(store, poll, poll_ms, halted) }) {
     Ok(outcome) -> outcome
-    Error(Nil) -> Error(error.Internal("poller"))
+    Error(Nil) -> Error(page_lost)
   }
   case outcome {
     Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
     Error(fault) -> {
-      hooks.emit(Unavailable(fault))
+      case fault == page_lost {
+        True -> engine.report(store, telemetry.PageLost)
+        False -> Nil
+      }
       // Capped exponential backoff while polling keeps failing.
       let errors = int.min(poll.errors + 1, 10)
       let backoff = poll_ms * int.bitwise_shift_left(1, errors - 1)
@@ -761,8 +761,8 @@ fn turn(
 @external(erlang, "folio_poller", "start")
 fn start_worker(
   initial: Poll,
-  observe: fn(Event) -> Nil,
-  tick: fn(Poll, fn(Event) -> Nil, fn() -> Bool) -> #(Poll, Int),
+  lost: fn() -> Nil,
+  tick: fn(Poll, fn() -> Bool) -> #(Poll, Int),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
@@ -775,25 +775,30 @@ fn start_worker(
 /// postponed or quarantined, later items of its instance are delivered and
 /// overtake it. `decide` must expect either order.
 ///
-/// The observer runs in a process of its own, one event at a time, so it
-/// never holds a delivery. Its exceptions are ignored. If 256 events are
-/// waiting for it, further events are dropped and counted, and it gets
-/// `Dropped(n)` before its next event. If its process is killed, a new one
-/// takes over; the events that were queued for the old one are lost.
+/// The worker does not use the limit that `within` gave the store. An item
+/// that meets contention keeps the next page waiting, so the worker postpones
+/// it after five attempts, or when none could begin within 5 s. A turn that
+/// has begun may take its own 5 s.
+///
+/// To see what the worker does, give it a store that is `observed`.
 ///
 /// On shutdown the worker starts no new poll or item, waits up to 8 s for
 /// the current page and then kills it; unfinished work stays pending.
 pub fn supervised(
   store: Store(Postgres),
   poll_ms: Int,
-  observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
   let store = engine.working(store)
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
-    start_worker(fresh, observe, fn(poll, emit, halted) {
-      turn(store, poll, poll_ms, Hooks(emit, halted))
-    })
+    let lost = fn() { engine.report(store, telemetry.PageLost) }
+    use started <- result.map(
+      start_worker(fresh, lost, fn(poll, halted) {
+        turn(store, poll, poll_ms, halted)
+      }),
+    )
+    engine.report(store, telemetry.WorkerStarted)
+    started
   })
   |> supervision.timeout(10_000)
 }
@@ -816,7 +821,7 @@ pub opaque type Runner {
 }
 
 /// Start a linked supervisor for a single context. Use `supervised` for
-/// several contexts, or to observe events, in your application's OTP tree.
+/// several contexts in your application's OTP tree.
 pub fn start(
   store: Store(Postgres),
   poll_ms: Int,
@@ -824,7 +829,7 @@ pub fn start(
   use Nil <- result.try(runnable(store, poll_ms))
   use started <- result.map(
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(supervised(store, poll_ms, fn(_) { Nil }))
+    |> supervisor.add(supervised(store, poll_ms))
     |> supervisor.start,
   )
   actor.Started(started.pid, Runner(started.pid))

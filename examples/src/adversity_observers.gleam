@@ -1,6 +1,6 @@
 //// Slow, raising and hanging observers.
 ////
-//// An observer runs in a process of its own, fed by the worker. A raising
+//// An observer runs in a process of its own, fed by the store. A raising
 //// observer must not stop or restart delivery, a slow one sees every event
 //// late but slows no delivery, and a worker whose observer hangs must not
 //// hold back a second worker. In every case each item is applied exactly
@@ -9,6 +9,7 @@
 import adversity_support as s
 import check
 import folio/runtime
+import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -32,7 +33,7 @@ fn delivered_once(pool, keys: List(String)) -> Bool {
 }
 
 fn observed(
-  events: process.Subject(runtime.Event),
+  events: process.Subject(telemetry.Event),
   n: Int,
   want: Int,
   deadline: Int,
@@ -59,8 +60,12 @@ pub fn main() -> Nil {
 
   // A slow observer that raises after every event.
   let events = process.new_subject()
-  let slow = fn(event: runtime.Event) {
-    process.send(events, event)
+  let slow = fn(event: telemetry.Event) {
+    case event {
+      telemetry.Called(call: telemetry.Deliver(..), ..) ->
+        process.send(events, event)
+      _ -> Nil
+    }
     process.sleep(20)
     panic as "observer failure"
   }
@@ -68,7 +73,7 @@ pub fn main() -> Nil {
   let began = s.millis()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 5, slow))
+    |> supervisor.add(runtime.supervised(installed.observed(db, slow), 5))
     |> supervisor.start
   s.until(fn() { delivered_once(pool, first) }, 20_000, "slow observer")
   let slow_ms = s.millis() - began
@@ -81,10 +86,10 @@ pub fn main() -> Nil {
 
   // One worker hangs 1.5 s in its observer on every event; a second
   // worker on the same store keeps delivering.
-  let hang = fn(_: runtime.Event) { process.sleep(1500) }
+  let hang = fn(_: telemetry.Event) { process.sleep(1500) }
   let assert Ok(stuck) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 5, hang))
+    |> supervisor.add(runtime.supervised(installed.observed(db, hang), 5))
     |> supervisor.start
   let assert Ok(other) = runtime.start(db, 5)
   let second = submit_batch(db, app.start, "hang", 60)

@@ -14,6 +14,7 @@ import folio/context
 import folio/error
 import folio/port.{type Port, type Postgres}
 import folio/runtime
+import folio/telemetry
 import folio/workflow
 import gleam/erlang/process
 import gleam/int
@@ -298,19 +299,23 @@ fn source(pool, admin: pog.Connection) {
 }
 
 /// Run one worker with an observer for `ms`, then stop it. Returns how
-/// many `Unavailable` events the source poller raised.
+/// many of its calls failed that were no delivery.
 fn serve(db: runtime.Store(Postgres), ms: Int) -> Int {
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(
-      runtime.supervised(db, 10, fn(event) {
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, fn(event) {
         case event {
-          runtime.Unavailable(_) -> process.send(events, Nil)
+          telemetry.Called(call: telemetry.Upkeep, ending: telemetry.Done, ..) ->
+            Nil
+          telemetry.Called(call: telemetry.Upkeep, ..)
+          | telemetry.PageLost(_) -> process.send(events, Nil)
           _ -> Nil
         }
       }),
-    )
+      10,
+    ))
     |> supervisor.start
   process.sleep(ms)
   process.unlink(tree.pid)

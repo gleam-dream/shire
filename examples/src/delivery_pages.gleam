@@ -5,7 +5,7 @@
 ////   polls again nor stops while another lane is still in its receiver.
 //// - Retry availability counts from the failure, not from the poll that
 ////   fetched the item, so a slow receiver is not called again at once.
-//// - `Processed.late_ms` is measured to the delivering turn, not the poll.
+//// - `late_ms` is measured to the delivering turn, not the poll.
 //// - An observer that never returns cannot hold the page, and its
 ////   abandoned call can do nothing more.
 
@@ -16,6 +16,7 @@ import folio/context
 import folio/error
 import folio/port
 import folio/runtime
+import folio/telemetry
 import folio/workflow
 import gleam/dict
 import gleam/erlang/process
@@ -240,15 +241,19 @@ fn timing(pool, admin: pog.Connection) -> Nil {
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(
-      runtime.supervised(db, 10, fn(event) {
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, fn(event) {
         case event {
-          runtime.Processed(workflow: "lane", late_ms: late, ..) ->
-            process.send(events, late)
+          telemetry.Called(
+            call: telemetry.Deliver("lane", _, option.Some(late)),
+            ending: telemetry.Accepted,
+            ..,
+          ) -> process.send(events, late)
           _ -> Nil
         }
       }),
-    )
+      10,
+    ))
     |> supervisor.start
   s.until(
     fn() { pending(admin) == 0 },
@@ -299,7 +304,7 @@ fn timing(pool, admin: pog.Connection) -> Nil {
 /// up to a bound; the rest are dropped and counted, and it is told how many
 /// once it runs again.
 fn hung_observer(pool, admin: pog.Connection) -> Nil {
-  let total = 300
+  let total = 1200
   let source = source(pool, ["out"])
   list.each(s.range(1, total), fn(i) {
     publish(source, "out", int.to_string(i))
@@ -309,7 +314,7 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
   let dropped = process.new_subject()
   let observe = fn(event) {
     case event {
-      runtime.Processed(..) ->
+      telemetry.Called(call: telemetry.Deliver(..), ..) ->
         case bump("observer:processed") {
           // Hangs until the test wakes it.
           1 -> {
@@ -319,14 +324,14 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
           }
           _ -> Nil
         }
-      runtime.Dropped(n) -> process.send(dropped, n)
+      telemetry.Dropped(n) -> process.send(dropped, n)
       _ -> Nil
     }
   }
   let began = s.millis()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 10, observe))
+    |> supervisor.add(runtime.supervised(installed.observed(db, observe), 10))
     |> supervisor.start
   s.until(
     fn() { pending(admin) == 0 },
@@ -338,14 +343,15 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
   let assert Ok(wake) = process.receive(hung, 0)
   process.send(wake, Nil)
   let assert Ok(lost) = process.receive(dropped, 5000)
-  s.until(
-    fn() { count("observer:processed") + lost == total },
-    5000,
-    "every event was either observed or counted as dropped",
-  )
   process.unlink(tree.pid)
   stop_tree(tree.pid)
-  s.check(lost > 0, "events beyond the bound were dropped")
+  // The other events are of the worker's polls; `observed` accounts for every
+  // event of a known number of calls.
+  s.check(lost >= total - 1001, "events beyond the bound were dropped")
+  s.check(
+    count("observer:processed") <= 1001,
+    "no more than the bound waited for it",
+  )
   s.check(receipts(admin, "out") == total, "one receipt per item")
   io.println(
     "Pages: with its observer hung, one worker delivered "
@@ -360,16 +366,17 @@ fn hung_observer(pool, admin: pog.Connection) -> Nil {
   )
 }
 
-/// R6: an observer whose process is killed is replaced. What it was handling
+/// R6: an observer whose process is killed is restarted by its supervisor. What it was handling
 /// and what waited for it are lost; later events are observed again, and
 /// delivery never stops.
 fn killed_observer(pool, admin: pog.Connection) -> Nil {
   let source = source(pool, ["out"])
   let db = connect(source.db, source, "out", fn(_, _, _) { Ok(Nil) })
   let seen = process.new_subject()
+  let name = process.new_name("killed_observer")
   let observe = fn(event) {
     case event {
-      runtime.Processed(id: id, ..) ->
+      telemetry.Called(call: telemetry.Deliver(work: id, ..), ..) ->
         case bump("observer:killed") {
           1 -> {
             process.send(seen, id)
@@ -382,7 +389,8 @@ fn killed_observer(pool, admin: pog.Connection) -> Nil {
   }
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(runtime.supervised(db, 10, observe))
+    |> supervisor.add(telemetry.observer(name, observe))
+    |> supervisor.add(runtime.supervised(runtime.observed(db, by: name), 10))
     |> supervisor.start
   publish(source, "out", "first")
   let assert Ok(_) = process.receive(seen, 10_000)
@@ -396,9 +404,9 @@ fn killed_observer(pool, admin: pog.Connection) -> Nil {
   let again = process.receive(seen, 5000)
   process.unlink(tree.pid)
   stop_tree(tree.pid)
-  s.check(result.is_ok(again), "a replaced observer sees later events")
+  s.check(result.is_ok(again), "a restarted observer sees later events")
   io.println(
-    "Pages: an observer killed on its first event was replaced; delivery went on and the next event was observed",
+    "Pages: an observer killed on its first event was restarted; delivery went on and the next event was observed",
   )
 }
 
@@ -425,14 +433,16 @@ fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
   let faults = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(
-      runtime.supervised(db, 10, fn(event) {
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, fn(event) {
         case event {
-          runtime.Delayed(fault: fault, ..) -> process.send(faults, fault)
+          telemetry.Called(call: telemetry.Deliver(..), ending:, ..) ->
+            process.send(faults, ending)
           _ -> Nil
         }
       }),
-    )
+      10,
+    ))
     |> supervisor.start
   s.until(
     fn() { pending(admin) == 0 },
@@ -441,7 +451,7 @@ fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
   )
   process.unlink(tree.pid)
   stop_tree(tree.pid)
-  let assert Ok(error.Uncertain) = process.receive(faults, 0)
+  let assert Ok(telemetry.Uncertain) = process.receive(faults, 0)
   case process.receive(late, 1500) {
     Ok(_) -> panic as "the expired receiver call went on after its deadline"
     Error(Nil) -> Nil
@@ -600,21 +610,22 @@ fn dead_lane(pool, admin: pog.Connection) -> Nil {
   let faults = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(
-      runtime.supervised(db, 10, fn(event) {
+    |> supervisor.add(runtime.supervised(
+      installed.observed(db, fn(event) {
         case event {
-          runtime.Unavailable(fault) -> process.send(faults, fault)
+          telemetry.PageLost(context) -> process.send(faults, context)
           _ -> Nil
         }
       }),
-    )
+      10,
+    ))
     |> supervisor.start
   s.until(
     fn() { pending(admin) == 0 },
     10_000,
     "the item of a dead lane was delivered later",
   )
-  let assert Ok(error.Internal("delivery page")) = process.receive(faults, 0)
+  let assert Ok("pages") = process.receive(faults, 0)
   s.check(process.is_alive(tree.pid), "the worker's supervisor kept running")
   process.unlink(tree.pid)
   stop_tree(tree.pid)

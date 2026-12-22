@@ -15,6 +15,7 @@ import cigogne/config as cigogne_config
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime
+import folio/telemetry
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -224,53 +225,72 @@ fn compare(settings: Settings) -> Result(Nil, String) {
 
 // ------------------------------------------------------------------ serve
 
-fn observe(event: runtime.Event) -> Nil {
+fn observe(event: telemetry.Event) -> Nil {
   case event {
-    runtime.Processed(id, workflow, late, outcome) ->
-      io.println(
-        "delivered id="
-        <> id
-        <> " to="
-        <> workflow
-        <> " late_ms="
-        <> int.to_string(late)
-        <> " outcome="
-        <> string.inspect(outcome),
-      )
-    runtime.Delayed(id, workflow, f) ->
+    telemetry.Called(call: telemetry.Deliver(workflow, work, late), ending:, ..) -> {
+      let about = "id=" <> work <> " to=" <> workflow
+      let late = case late {
+        Some(ms) -> " late_ms=" <> int.to_string(ms)
+        None -> ""
+      }
+      case ending {
+        telemetry.Accepted
+        | telemetry.Owed
+        | telemetry.Refused
+        | telemetry.Repeated ->
+          io.println(
+            "delivered "
+            <> about
+            <> late
+            <> " ending="
+            <> string.inspect(ending),
+          )
+        // It was replaced or cancelled after the worker had read it.
+        telemetry.Failed("obsolete") -> Nil
+        _ ->
+          io.println_error(
+            "delayed " <> about <> late <> " fault=" <> string.inspect(ending),
+          )
+      }
+    }
+    telemetry.Called(ending: telemetry.Done, ..) -> Nil
+    telemetry.Called(ending:, ..) ->
+      io.println_error("store unavailable fault=" <> string.inspect(ending))
+    telemetry.Quarantined(workflow:, work:, fault:, ..) ->
       io.println_error(
-        "delayed id="
-        <> id
-        <> " to="
-        <> workflow
-        <> " fault="
-        <> string.inspect(f),
+        "paused id=" <> work <> " to=" <> workflow <> " fault=" <> fault,
       )
-    runtime.Unavailable(f) ->
-      io.println_error("store unavailable fault=" <> string.inspect(f))
-    runtime.Dropped(n) ->
+    telemetry.WorkerStarted(_) -> io.println("worker started")
+    telemetry.PageLost(_) -> io.println_error("a page of deliveries was lost")
+    telemetry.Dropped(n) ->
       io.println_error("dropped events=" <> int.to_string(n))
   }
 }
 
-/// Pool first, then the delivery worker (rest-for-one: a pool restart also
-/// restarts the worker, which re-opens and re-validates the store).
+/// The observer, the pool, then the delivery worker (rest-for-one: a pool
+/// restart also restarts the worker, which re-opens and re-validates the
+/// store).
 pub fn start_tree(
   settings: Settings,
 ) -> Result(actor.Started(supervisor.Supervisor), String) {
   let name = process.new_name("pilot_serve_pool")
+  let observer = process.new_name("pilot_observer")
   use desk <- result.try(casedesk.app(casedesk.postgres()))
   let worker =
     supervision.worker(fn() {
       case runtime.open(desk.definition, name) {
         Ok(store) ->
-          runtime.supervised(store, settings.poll_ms, observe).start()
+          runtime.supervised(
+            runtime.observed(store, by: observer),
+            settings.poll_ms,
+          ).start()
         Error(f) -> Error(actor.InitFailed(refused(f)))
       }
     })
     |> supervision.timeout(10_000)
   supervisor.new(supervisor.RestForOne)
   |> supervisor.restart_tolerance(intensity: 5, period: 30)
+  |> supervisor.add(telemetry.observer(observer, observe))
   |> supervisor.add(pog.supervised(config.pool(settings, name)))
   |> supervisor.add(worker)
   |> supervisor.start
