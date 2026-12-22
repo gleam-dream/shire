@@ -539,7 +539,7 @@ difference. Write the commands once, with what each must come to:
 #(call("s3", inv.stock, Restock("S", 0)), "refused InvalidStock"),
 #(call("s4", inv.stock, Restock("S", 3)), "accepted 3"),
 // The restock fits the column, and the new level does not.
-unfit(call("past", inv.stock, Restock("S", most))),
+#(call("past", inv.stock, Restock("S", most)), "refused InvalidStock"),
 #(call("s5", inv.stock, Restock("S", 2)), "accepted 5"),
 ```
 

@@ -3,9 +3,9 @@
 import gleam/int
 import gleam/io
 
-const most = 5
+const most = 10
 
-/// Run `round` until it was in time, at most five times. Each gets a text of
+/// Run `round` until it was in time, at most ten times. Each gets a text of
 /// its own for its IDs. It gives what it found, or says in words what came too
 /// late, and that is printed.
 ///

@@ -53,11 +53,12 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Mistake or edge | Both stores compared | On PostgreSQL alone |
 | --- | --- | --- |
 | Smallest and largest integer, and one past it | `conformance_check` for `int8`, the consumers | `integer_check`, for each type |
-| A calculated total past its column | A balance in `billing`, a credit in the ledger, a stock level in inventory | `port_check`, for a sum that the statement computes: `Storage("22003")` |
+| A calculated total past its column | A balance in `billing`. The ledger and the reservations refuse theirs, on both stores | `port_check`, for a sum that the statement computes: `Storage("22003")` |
 | A mapping that is wrong, a NULL, the order of rows | `conformance_check` | |
 | Custom types | Invoice status and stage in the ledger | `adversity_poison`, for a label that the code does not know |
 | A corrupt row | Memory has none | `faults`, `adversity_poison` |
-| A write that stops half-way, and rollback | An order whose second line does not fit | `port_check`; `faults`, for a COMMIT that fails |
+| A write that stops half-way, and rollback | `conformance_check` | `port_check`; `faults`, for a COMMIT that fails |
+| A write in `load` | Memory cannot | `port_check`, `constraint_check`: a refusal keeps nothing, and a checked turn ends |
 | One key twice in a command | Refused by the rules of `orders` | `port_check`, for `port.each` and for a duplicate key: `Constraint(name)` |
 | A constraint, named or not | `constraint_check`, the ledger with a port that forgets its limit | `constraint_check`, for a deferred one; the ledger, for plain statements |
 | A deadlock, two transfers in opposite directions | Memory has none | `port_check`, `faults` |
