@@ -440,9 +440,11 @@ its limits applies to that wait, `transaction_timeout` of PostgreSQL 17
 included. It needs an answer that is larger than what the system buffers for a
 connection, so let a port read few rows. `pg_stat_activity` shows such a session
 as `active` with the wait event `ClientWrite`, and `pg_terminate_backend` ends
-it at once. By its documentation `tcp_user_timeout` on the server, for example
-30 s, does so by itself; that needs a network that loses packets, and was not
-tried here.
+it at once. `tcp_user_timeout` on the server does so by itself. Tried once
+between two containers, a client was cut off while a large answer came: with a
+setting of 10 s its session and locks were gone after 12 s, and without one they
+were still there after 40 s. Choose it longer than the interruptions that your
+network has and gets over, for example 30 s.
 
 Three settings of the server are still worth having:
 
