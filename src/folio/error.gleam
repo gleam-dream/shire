@@ -15,7 +15,7 @@ pub type Fault {
   /// Redeliver with the same id and payload to learn which.
   Uncertain
   /// PostgreSQL refused a statement with this SQLSTATE. A connection
-  /// failure (classes 08 and 57P0, a closed socket, or a driver exception)
+  /// failure (classes 08 and 57P0, 25P03, a closed socket, or a driver raise)
   /// never surfaces here: before COMMIT is sent it is retried within the
   /// limit and then `Busy`, and while COMMIT is outstanding it is
   /// `Uncertain`. Serialization failures, deadlocks and lock timeouts are

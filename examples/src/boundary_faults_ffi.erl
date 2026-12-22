@@ -74,13 +74,18 @@ arm(Point) ->
     nil.
 
 %% The calling process's next statement is not sent and returns, as pog
-%% converts them, the error of a connection closed under it (closed) or of
-%% a server shutting down (shutdown). The connection itself stays usable,
+%% converts them, the error of a connection closed under it (closed), of a
+%% server shutting down (shutdown), or of a session that was idle in its
+%% transaction for too long (idle). The connection itself stays usable,
 %% so the rollback succeeds.
 arm_returned(closed) -> arm_returned_error(query_timeout);
 arm_returned(shutdown) ->
     arm_returned_error({postgresql_error, <<"57P01">>, <<"admin_shutdown">>,
-                        <<"terminating connection due to administrator command">>}).
+                        <<"terminating connection due to administrator command">>});
+arm_returned(idle) ->
+    arm_returned_error({postgresql_error, <<"25P03">>,
+                        <<"idle_in_transaction_session_timeout">>,
+                        <<"terminating connection due to idle-in-transaction timeout">>}).
 
 arm_returned_error(Error) ->
     persistent_term:put(?FLAG, {returned, self(), Error}),

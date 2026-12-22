@@ -179,6 +179,12 @@ part_adversity() {
     exit 1
   fi
   grep "^Shutdown:" "$tmp/shutdown.log"
+  # The driver logs the connections that the server ended.
+  if ! example adversity_vanished > "$tmp/vanished.log" 2>&1; then
+    tail -n 80 "$tmp/vanished.log"
+    exit 1
+  fi
+  grep "^Vanished:" "$tmp/vanished.log"
   example adversity_observers
   example adversity_memory
   FOLIO_ROLE=setup example adversity_twin

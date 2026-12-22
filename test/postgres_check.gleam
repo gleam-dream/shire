@@ -20,6 +20,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/option
 import gleam/result
+import idle_check
 import installed
 import integer_check
 import lines_check
@@ -45,6 +46,7 @@ pub fn main() -> Nil {
   unread_check.run(pool)
   read_check.run(pool, configured)
   crowded_check.run(pool, configured)
+  idle_check.run(pool)
   slot_check.run(pool)
   telemetry_check.run(pool)
   integer_check.run(pool, configured)

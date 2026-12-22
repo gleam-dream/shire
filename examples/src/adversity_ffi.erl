@@ -3,7 +3,7 @@
 -export([env/1, millis/0, kill_admission/0, admission_alive/0, waiting/0,
          settled_memory/0, process_memory/1, supervisor_worker/1,
          kill/1, write_marker/1, marker_exists/1,
-         count_retry/0, retries/0]).
+         count_retry/0, retries/0, beside/3, hear/2]).
 
 env(Name) ->
     list_to_binary(os:getenv(binary_to_list(Name), "")).
@@ -65,3 +65,27 @@ retry_counter() ->
 count_retry() -> counters:add(retry_counter(), 1, 1), nil.
 
 retries() -> counters:get(retry_counter(), 1).
+
+%% Run Work beside another program of this code, `Module:main()` with these
+%% variables in its environment. Work gets the program and its process ID. The
+%% program is killed at the end, also if it was stopped or Work raised.
+beside(Module, Variables, Work) ->
+    Code = [P || P <- code:get_path(), not lists:prefix(code:lib_dir(), P)],
+    Run = "logger:set_primary_config(level, none), {ok, _} = application:ensure_all_started(folio_examples), "
+        ++ binary_to_list(Module) ++ ":main(), halt().",
+    Port = open_port({spawn_executable, os:find_executable("erl")},
+                     [{args, ["-noshell", "-pa" | Code] ++ ["-eval", Run]},
+                      {env, [{binary_to_list(K), binary_to_list(V)} || {K, V} <- Variables]},
+                      {line, 4096}, binary, exit_status, use_stdio]),
+    {os_pid, Pid} = erlang:port_info(Port, os_pid),
+    try Work(Port, Pid)
+    after patience_ffi:signal([Pid], <<"KILL">>)
+    end.
+
+%% The next line that the program says, within Ms.
+hear(Port, Ms) ->
+    receive
+        {Port, {data, {_, Line}}} -> {ok, Line};
+        {Port, {exit_status, _}} -> {error, nil}
+    after Ms -> {error, nil}
+    end.

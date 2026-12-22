@@ -179,7 +179,8 @@ pub fn settings(pool: process.Name(pog.Message)) -> List(String) {
     pog.query(
       "SELECT ARRAY[current_setting('search_path'), current_setting('lock_timeout'),
         current_setting('statement_timeout'), coalesce(current_setting('folio.turn', true), ''),
-        current_setting('transaction_isolation'), current_setting('transaction_read_only')]",
+        current_setting('transaction_isolation'), current_setting('transaction_read_only'),
+        current_setting('idle_in_transaction_session_timeout')]",
     )
     |> pog.returning(d.at([0], d.list(d.string)))
     |> pog.execute(pog.named_connection(pool))

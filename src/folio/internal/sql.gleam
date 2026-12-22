@@ -175,7 +175,8 @@ fn classify(e: pog.QueryError) -> Fault {
 fn connection_lost(e: pog.QueryError) -> Bool {
   case e {
     pog.ConnectionUnavailable | pog.QueryTimeout -> True
-    pog.PostgresqlError("57P0" <> _, _, _)
+    pog.PostgresqlError("25P03", _, _)
+    | pog.PostgresqlError("57P0" <> _, _, _)
     | pog.PostgresqlError("08" <> _, _, _) -> True
     _ -> False
   }
@@ -298,6 +299,16 @@ pub fn timed_out(at: Int, began: Int, until: Int) -> Bool {
 /// PostgreSQL reads 0 as no limit.
 pub fn allowance(left: Int) -> Int {
   int.max(1, left * 9 / 10)
+}
+
+/// After how much silence the server ends the session of an attempt that has
+/// this much time left. A host that vanishes closes nothing, so without this
+/// its session would keep the locks of its turn until TCP gives the host up.
+///
+/// It is longer than the attempt itself, by a tenth and 0.1 s: a host that
+/// lives has always ended the attempt before.
+pub fn silence(left: Int) -> Int {
+  left + left / 10 + 100
 }
 
 fn connected(
@@ -579,18 +590,21 @@ pub fn undo(tx: Tx) -> Result(Nil, Fault) {
 /// Set the transaction's limits and scope. This names no table, so it never
 /// waits: the lock timeout holds before anything can.
 fn prelude(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
-  let statement = allowance(left(tx.until))
+  let left = left(tx.until)
+  let statement = allowance(left)
   let lock = int.min(750, statement)
   exec(
     tx,
     "SELECT pg_catalog.set_config('lock_timeout',$2::text,true),
       pg_catalog.set_config('statement_timeout',$3::text,true),
+      pg_catalog.set_config('idle_in_transaction_session_timeout',$4::text,true),
       pg_catalog.set_config('search_path',$1::text,true),
       pg_catalog.set_config('folio.turn','on',true)",
     [
       pog.text(quoted(schema.name) <> ",pg_temp"),
       pog.text(int.to_string(lock)),
       pog.text(int.to_string(statement)),
+      pog.text(int.to_string(silence(left))),
     ],
   )
 }

@@ -413,6 +413,49 @@ the last column is a worker that kept the caller's limit.) Keep turns short, or 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
 has connected again.
 
+### When a host vanishes
+
+A host that loses its power or its network closes no connection. If it was in a
+turn, PostgreSQL still holds the locks of that turn: on the rows it wrote, and
+on the names that a release changes. Until they are free, calls for the same
+instance wait or answer `Busy`, and a release fails on its `lock_timeout` and has
+to be applied again. Calls that touch none of those rows go on.
+
+Folio limits this in each of its own transactions, and needs no setting for it:
+
+| Lost | The locks are free |
+| --- | --- |
+| between two statements, or before COMMIT | when the session was silent for the rest of its attempt, a tenth more and 0.1 s: at most 5.6 s |
+| while a statement runs | when the statement ends, at most 4.5 s, and then at most 5.6 s of silence |
+| during COMMIT | when COMMIT has gone through or was refused. It asks nothing of the host |
+| while PostgreSQL sends a large answer | **only when TCP gives the host up** |
+
+COMMIT has no limit of its own, with or without a host. Folio's part of it, the
+check that a claim has its receipt, is one lookup and waits for nobody. What
+takes longer is yours: a deferred trigger, or a synchronous standby that does
+not answer.
+
+In the last case PostgreSQL waits for the host to take the answer, and none of
+its limits applies to that wait. It needs an answer that is larger than what the
+system buffers for a connection. Let a port read few rows, and set
+`tcp_user_timeout` on the server, for example to 30 s.
+
+Three settings of the server are still worth having:
+
+- `idle_in_transaction_session_timeout`, for the application's own transactions.
+  Folio does not see them, and they can hold the same rows. Inside its own
+  transactions Folio's value counts, also where yours is shorter.
+- `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count`. A
+  lost host's sessions stay open after their locks are gone, and count towards
+  `max_connections`. By default Linux looks for a silent host only after two
+  hours.
+- `tcp_user_timeout`, as above.
+
+`examples/src/adversity_vanished.gleam` holds the first three rows of the table
+in the gate, with a host that was stopped.
+
+### The driver's queue, locks and slow turns
+
 Keep the pool's `queue_target` and `queue_interval` at the driver's defaults.
 They decide when the pool turns a caller away, and Folio asks again until its
 limit.

@@ -204,6 +204,15 @@ whatever it waits for. If COMMIT was outstanding then, it may still go through
 in the server, and the answer is `Uncertain` and never `Busy`.
 `examples/src/patience.gleam` holds a call at each stage.
 
+Both need a host that is still there. One that vanishes closes nothing, and
+PostgreSQL would keep its session with the locks of its turn. So the statement
+that sets the other limits, before a transaction touches a table, also sets
+`idle_in_transaction_session_timeout`: what is left of the attempt, a tenth of
+that, and 0.1 s. It is longer than the attempt on purpose. A host that lives has
+always ended the attempt before, so nothing changes for it. If a session does
+end under a living host, that is a lost connection like any other.
+[OPERATIONS.md](OPERATIONS.md#when-a-host-vanishes) says what this leaves open.
+
 The second run after a [named constraint](STORAGE.md#a-rule-that-every-writer-must-keep)
 belongs to the same call and its limit. It begins at once and is not contention:
 it takes none of a worker's attempts and does not halve the context's places. If

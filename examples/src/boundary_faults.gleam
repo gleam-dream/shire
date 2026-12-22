@@ -73,6 +73,7 @@ type Point {
 type Returned {
   Closed
   Shutdown
+  Idle
 }
 
 type App {
@@ -224,14 +225,17 @@ fn returned_loss(pool, admin: pog.Connection) -> Nil {
       use <- once(k)
       case k {
         "closed" | "closed receipt" -> arm_returned(Closed)
+        "idle" | "idle receipt" -> arm_returned(Idle)
         _ -> arm_returned(Shutdown)
       }
     })
   let attempts = [
     #(app.step, "closed"),
     #(app.step, "shutdown"),
+    #(app.step, "idle"),
     #(app.bare, "closed receipt"),
     #(app.bare, "shutdown receipt"),
+    #(app.bare, "idle receipt"),
   ]
   list.each(attempts, fn(attempt) {
     let #(address, id) = attempt
@@ -246,10 +250,10 @@ fn returned_loss(pool, admin: pog.Connection) -> Nil {
         }
     }
   })
-  s.check(steps(admin) == 2, "each retried turn committed once")
-  s.check(bares(admin) == 2, "each retried receipt committed once")
+  s.check(steps(admin) == 3, "each retried turn committed once")
+  s.check(bares(admin) == 3, "each retried receipt committed once")
   io.println(
-    "Boundary: a statement failing as a closed connection or a server shutdown before COMMIT was retried and committed once",
+    "Boundary: a statement failing as a closed connection, a server shutdown or a session ended when idle before COMMIT was retried and committed once",
   )
 }
 
