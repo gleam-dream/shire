@@ -1,5 +1,5 @@
-//// Leaves deadlines that wait, by the last commit in which a deadline was a
-//// string. `scripts/check` copies this into the tree of that commit and runs it
+//// Leaves deadlines that wait, by the last commit with engine 4, in which a
+//// deadline was a string. `scripts/check` copies this into the tree of that commit and runs it
 //// there. `test/waiting_check.gleam` declares the same contract and goes on
 //// with what this left. Keep the names and codecs of the two the same.
 
@@ -57,5 +57,5 @@ pub fn main() -> Nil {
   ])
   let assert Ok(#(_, runtime.Accepted(_))) =
     runtime.submit(store, id, order, #(id, wait))
-  io.println("c2fa0eb left two deadlines of the order " <> id)
+  io.println("ca45e29 left two deadlines of the order " <> id)
 }

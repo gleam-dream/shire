@@ -60,7 +60,7 @@ part_waiting() {
   disposable
   start_cluster
   mkdir "$tmp/strings"
-  git archive c2fa0eb -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/strings"
+  git archive ca45e29 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/strings"
   cp scripts/waiting_seed.gleam "$tmp/strings/test/"
   (cd "$tmp/strings" && gleam run -m waiting_seed)
   gleam run -m waiting_check

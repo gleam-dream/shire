@@ -1,6 +1,6 @@
 //// Goes on with the deadlines that `scripts/waiting_seed.gleam` left, when they
-//// were strings: this code delivers, cancels and moves them, and replays the
-//// receipts of the turns that armed them.
+//// were strings and the engine was 4: this code upgrades the schema, delivers,
+//// cancels and moves them, and replays the receipts of the turns that armed them.
 
 import folio/codec
 import folio/context
@@ -63,6 +63,7 @@ pub fn main() -> Nil {
     )
     |> context.build
   let pool = installed.connect("postgres", fn(c) { c })
+  installed.upgrade(pool, "waiting")
   let store = runtime.checked(installed.open(definition, pool))
   list.each(["fires", "cancelled", "moved:é"], fn(id) {
     let assert Ok(runtime.Reproduced) = runtime.replay(store, id)
