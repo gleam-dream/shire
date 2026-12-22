@@ -2,6 +2,7 @@
 //// `scripts/check` starts. Each makes its own schema.
 
 import clock_check
+import conformance_check
 import crew_check
 import crowded_check
 import delivery_check
@@ -47,6 +48,7 @@ pub fn main() -> Nil {
   integer_check.run(pool, configured)
   link_check.run(pool, configured)
   port_check.run(pool, configured)
+  conformance_check.run(pool)
 }
 
 /// How often a word was counted.
