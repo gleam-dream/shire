@@ -122,9 +122,11 @@ pub fn dated_receipt(
   Ok(#(now, found))
 }
 
-/// PostgreSQL numbers the commands of a transaction that write, and gives a row
-/// the number of its own. So the distance between the claim's row and a later
-/// one tells how many wrote, whatever they returned and to whom.
+/// PostgreSQL numbers the commands of a transaction that write, from zero, and
+/// gives a row the number of its own. The claim is the first. So a later row of
+/// ours tells how many wrote before it, whatever they returned and to whom.
+/// Asking the claim's row for its number instead would be a tracked read, and
+/// turns that share nothing would conflict.
 fn unwritten(commands: Int, allowed: Int) -> Result(Nil, Fault) {
   case commands <= allowed {
     True -> Ok(Nil)
@@ -133,7 +135,7 @@ fn unwritten(commands: Int, allowed: Int) -> Result(Nil, Fault) {
   }
 }
 
-/// `commands` are those that may have written since the claim, if it is known.
+/// `commands` are those that may have written before the receipt, if it is known.
 fn record(tx: Tx, e: p.Saved, commands: Option(Int)) -> Result(Nil, Fault) {
   // The guard: `folio.turn` was set for the turn's own transaction only, so
   // it is gone once a port has committed or rolled that transaction back.
@@ -195,13 +197,15 @@ pub fn transact(
       }
     }
   }
-  // The commands of a turn that saves nothing: its item, its receipt, and the
-  // reads that lock.
+  // What may have written in a turn that saves nothing: the claim, the item, and
+  // the reads that lock.
   let allowed = fn(locked) {
     list.length(option.values([dispatch.source])) + 1 + locked
   }
   let still = fn(locked) {
-    use rows <- result.try(sql.rows(tx, queries.touch(_, dispatch.owner)))
+    use rows <- result.try(
+      sql.rows(tx, queries.touch(_, dispatch.owner, dispatch.id)),
+    )
     case rows {
       [row] -> unwritten(row.commands, allowed(locked))
       _ -> Error(error.Port("the port ended the turn's transaction"))

@@ -807,7 +807,7 @@ pub type RecordRow {
 
 /// Write the receipt, unless the port has ended the turn's transaction:
 /// `folio.turn` was set for that transaction only. Gives how many commands of
-/// the transaction wrote since its claim, this one included.
+/// the transaction wrote before this one, the claim among them.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -830,13 +830,12 @@ pub fn record(
 
   "-- Write the receipt, unless the port has ended the turn's transaction:
 -- `folio.turn` was set for that transaction only. Gives how many commands of
--- the transaction wrote since its claim, this one included.
+-- the transaction wrote before this one, the claim among them.
 INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json
 WHERE current_setting('folio.turn'::text, true) = 'on'
 ON CONFLICT (shard, id) DO NOTHING
-RETURNING cmin::text::bigint
-  - (SELECT i.cmin::text::bigint FROM folio_instances i WHERE i.owner = $2) AS \"commands!\"
+RETURNING cmin::text::bigint AS \"commands!\"
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -1046,8 +1045,9 @@ pub type TouchRow {
   TouchRow(commands: Int)
 }
 
-/// How many commands of the transaction wrote since its claim, this one included.
-/// Only a write has a number, so this writes the claim again.
+/// How many commands of the transaction wrote before this one, its claim among
+/// them. Only a write has a number, so this writes the claim again, and as the
+/// claim does it without a read that is tracked.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1055,21 +1055,23 @@ pub type TouchRow {
 pub fn touch(
   db: pog.Connection,
   arg_1: String,
+  arg_2: String,
 ) -> Result(pog.Returned(TouchRow), pog.QueryError) {
   let decoder = {
     use commands <- decode.field(0, decode.int)
     decode.success(TouchRow(commands:))
   }
 
-  "-- How many commands of the transaction wrote since its claim, this one included.
--- Only a write has a number, so this writes the claim again.
-UPDATE folio_instances i SET turn = i.turn
-FROM (SELECT owner, cmin::text::bigint AS claimed FROM folio_instances WHERE owner = $1) AS was
-WHERE i.owner = was.owner
-RETURNING i.cmin::text::bigint - was.claimed AS \"commands!\"
+  "-- How many commands of the transaction wrote before this one, its claim among
+-- them. Only a write has a number, so this writes the claim again, and as the
+-- claim does it without a read that is tracked.
+INSERT INTO folio_instances (owner, revision, turn) VALUES ($1, 1, $2)
+ON CONFLICT (owner) DO UPDATE SET turn = excluded.turn
+RETURNING cmin::text::bigint AS \"commands!\"
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

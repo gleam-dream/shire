@@ -1,6 +1,6 @@
--- How many commands of the transaction wrote since its claim, this one included.
--- Only a write has a number, so this writes the claim again.
-UPDATE folio_instances i SET turn = i.turn
-FROM (SELECT owner, cmin::text::bigint AS claimed FROM folio_instances WHERE owner = $1) AS was
-WHERE i.owner = was.owner
-RETURNING i.cmin::text::bigint - was.claimed AS "commands!"
+-- How many commands of the transaction wrote before this one, its claim among
+-- them. Only a write has a number, so this writes the claim again, and as the
+-- claim does it without a read that is tracked.
+INSERT INTO folio_instances (owner, revision, turn) VALUES ($1, 1, $2)
+ON CONFLICT (owner) DO UPDATE SET turn = excluded.turn
+RETURNING cmin::text::bigint AS "commands!"
