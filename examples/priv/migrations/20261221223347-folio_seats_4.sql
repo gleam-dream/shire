@@ -15,8 +15,8 @@ CREATE TABLE "seats".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "seats".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "seats".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "seats".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "seats".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "seats".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "seats".folio_engine_4, "seats".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "seats".folio_journal) OR EXISTS (SELECT FROM "seats".folio_pending) THEN
+  IF EXISTS (SELECT FROM "seats".folio_journal) OR EXISTS (SELECT FROM "seats".folio_erased)
+    OR EXISTS (SELECT FROM "seats".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "seats".folio_instances, "seats".folio_pending, "seats".folio_journal, "seats".folio_formats,
-  "seats".folio_obligations, "seats".folio_deployment;
+  "seats".folio_erased, "seats".folio_obligations, "seats".folio_deployment;
 --- migration:end

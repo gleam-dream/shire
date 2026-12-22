@@ -6,6 +6,5 @@ SELECT j.id, j.machine, j.command, j.moment,
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
 LEFT JOIN folio_pending p ON p.id = o.reply
-WHERE j.id > $1 AND j.result <> 'erased'
-  AND NOT starts_with(j.machine, 'folio_reply:'::text)
+WHERE j.id > $1 AND NOT starts_with(j.machine, 'folio_reply:'::text)
 ORDER BY j.id LIMIT 500

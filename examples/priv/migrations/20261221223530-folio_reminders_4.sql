@@ -15,8 +15,8 @@ CREATE TABLE "reminders".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "reminders".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "reminders".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "reminders".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "reminders".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "reminders".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "reminders".folio_engine_4, "reminders".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "reminders".folio_journal) OR EXISTS (SELECT FROM "reminders".folio_pending) THEN
+  IF EXISTS (SELECT FROM "reminders".folio_journal) OR EXISTS (SELECT FROM "reminders".folio_erased)
+    OR EXISTS (SELECT FROM "reminders".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "reminders".folio_instances, "reminders".folio_pending, "reminders".folio_journal, "reminders".folio_formats,
-  "reminders".folio_obligations, "reminders".folio_deployment;
+  "reminders".folio_erased, "reminders".folio_obligations, "reminders".folio_deployment;
 --- migration:end

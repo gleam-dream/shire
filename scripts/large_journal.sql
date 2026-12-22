@@ -8,8 +8,6 @@ ALTER TABLE legacy.folio_journal
   ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-CREATE INDEX IF NOT EXISTS folio_erased
-  ON legacy.folio_journal (recorded_at) WHERE result = 'erased';
 CREATE INDEX IF NOT EXISTS folio_owing ON legacy.folio_journal (id) WHERE result = 'owe';
 CREATE TABLE IF NOT EXISTS legacy.folio_obligations (
   id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,

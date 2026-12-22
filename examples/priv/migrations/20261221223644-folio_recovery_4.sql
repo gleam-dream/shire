@@ -15,8 +15,8 @@ CREATE TABLE "recovery".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "recovery".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "recovery".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "recovery".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "recovery".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "recovery".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "recovery".folio_engine_4, "recovery".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "recovery".folio_journal) OR EXISTS (SELECT FROM "recovery".folio_pending) THEN
+  IF EXISTS (SELECT FROM "recovery".folio_journal) OR EXISTS (SELECT FROM "recovery".folio_erased)
+    OR EXISTS (SELECT FROM "recovery".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "recovery".folio_instances, "recovery".folio_pending, "recovery".folio_journal, "recovery".folio_formats,
-  "recovery".folio_obligations, "recovery".folio_deployment;
+  "recovery".folio_erased, "recovery".folio_obligations, "recovery".folio_deployment;
 --- migration:end

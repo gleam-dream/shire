@@ -5,21 +5,17 @@
 -- and names it by the digest.
 WITH settled AS (
   DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
-), chosen AS (
-  SELECT id, owner,
-    'erased:'::text || encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
-  FROM folio_journal
-  WHERE result <> 'erased'
-    AND id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+), gone AS (
+  DELETE FROM folio_journal
+  WHERE id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+  RETURNING id, owner, recorded_at,
+    encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
-  DELETE FROM folio_instances i USING chosen
-  WHERE i.owner = chosen.owner
-    AND (i.turn IS NULL OR i.turn IN (SELECT c.id FROM chosen c))
+  DELETE FROM folio_instances i USING gone
+  WHERE i.owner = gone.owner
+    AND (i.turn IS NULL OR i.turn = gone.id)
 ), settling AS (
-  UPDATE folio_obligations o SET turn = chosen.digest
-  FROM chosen WHERE o.turn = chosen.id AND o.id <> ALL ($1::text[])
+  UPDATE folio_obligations o SET turn = gone.digest
+  FROM gone WHERE o.turn = gone.id AND o.id <> ALL ($1::text[])
 )
-UPDATE folio_journal j
-SET id = chosen.digest, owner = '', machine = '', command = '', moment = 0,
-  result = 'erased', detail = '', trace = 'null'::json
-FROM chosen WHERE j.id = chosen.id
+INSERT INTO folio_erased (digest, recorded_at) SELECT digest, recorded_at FROM gone

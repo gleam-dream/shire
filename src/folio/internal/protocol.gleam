@@ -205,21 +205,9 @@ pub fn read_reply(result: String, detail: String) -> Result(Reply, Fault) {
   }
 }
 
-/// The ID of a receipt after its erasure. It is looked up beside the ID.
-pub fn tombstone(id: String) -> String {
-  "erased:" <> digest(id)
-}
-
+/// What is kept of the ID of an erased receipt. It is looked up beside the ID.
 @external(erlang, "folio_ffi", "digest")
-fn digest(text: String) -> String
-
-/// The receipt, unless only its tombstone is left.
-pub fn whole(saved: Option(Saved)) -> Result(Option(Saved), Fault) {
-  case saved {
-    Some(Saved(result: "erased", ..)) -> Error(error.Erased)
-    _ -> Ok(saved)
-  }
-}
+pub fn digest(id: String) -> String
 
 pub fn bounded(s: String) -> Bool {
   !string.contains(s, "\u{0000}") && string.code_unit_size(s) <= 512

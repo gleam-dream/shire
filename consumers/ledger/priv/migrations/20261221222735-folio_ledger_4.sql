@@ -15,8 +15,8 @@ CREATE TABLE "ledger".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "ledger".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "ledger".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "ledger".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "ledger".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "ledger".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "ledger".folio_engine_4, "ledger".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "ledger".folio_journal) OR EXISTS (SELECT FROM "ledger".folio_pending) THEN
+  IF EXISTS (SELECT FROM "ledger".folio_journal) OR EXISTS (SELECT FROM "ledger".folio_erased)
+    OR EXISTS (SELECT FROM "ledger".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "ledger".folio_instances, "ledger".folio_pending, "ledger".folio_journal, "ledger".folio_formats,
-  "ledger".folio_obligations, "ledger".folio_deployment;
+  "ledger".folio_erased, "ledger".folio_obligations, "ledger".folio_deployment;
 --- migration:end

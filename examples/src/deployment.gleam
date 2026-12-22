@@ -65,6 +65,7 @@ const grants = [
   #("USAGE", "SCHEMA bank"),
   #("SELECT", "bank.folio_engine_4"),
   #("SELECT", "bank.folio_revision_1"),
+  #("SELECT", "bank.folio_erased"),
   #("SELECT", "bank.folio_journal"),
   #("INSERT", "bank.folio_journal"),
   #("SELECT", "bank.folio_instances"),

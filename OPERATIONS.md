@@ -210,9 +210,10 @@ instance settles it. Nobody is told, unless the request comes again over a
 
 The down of the `adopt` file keeps every receipt and leaves the tables of
 `125af44`, which can then serve again. It drops the settlements, so a second
-adoption finds every owed turn open. 0.1 cannot serve again: to go back to it,
-restore a backup. `125af44` does not know erased receipts: a message that was
-[erased](#retention-and-erasure) runs again there if it is sent again.
+adoption finds every owed turn open. It also drops what is known of
+[erased](#retention-and-erasure) receipts: their messages run again if they are
+sent again, in `125af44` and after a second adoption. 0.1 cannot serve again: to
+go back to it, restore a backup.
 
 ### Adopting a large journal of 0.1
 
@@ -232,8 +233,6 @@ ALTER TABLE legacy.folio_journal
   ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-CREATE INDEX IF NOT EXISTS folio_erased
-  ON legacy.folio_journal (recorded_at) WHERE result = 'erased';
 CREATE INDEX IF NOT EXISTS folio_owing ON legacy.folio_journal (id) WHERE result = 'owe';
 CREATE TABLE IF NOT EXISTS legacy.folio_obligations (
   id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
@@ -261,7 +260,7 @@ For a context `casedesk` with one table, `cases`:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
@@ -277,10 +276,10 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
   `folio_deployment` by the first `open` of all.
 - The grant on a view stays when a release renames the view.
 - `runtime.prune_traces` needs `UPDATE` on `folio_journal`, and
-  `runtime.detach` on `folio_deployment`. `runtime.erase` needs `UPDATE` on
-  `folio_journal`, and `DELETE` on `folio_instances` and `folio_obligations`.
-  `runtime.forget` needs `UPDATE` and `DELETE` on `folio_journal`. Run them as
-  the owner or a maintenance role.
+  `runtime.detach` on `folio_deployment`. `runtime.erase` needs `DELETE` on
+  `folio_journal`, `folio_instances` and `folio_obligations`, and `INSERT` on
+  `folio_erased`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
+  Run them as the owner or a maintenance role.
 
 Only the application's workflows should write the tables that a decision reads.
 Another program must do it in a serializable transaction. A trigger can change
@@ -698,8 +697,8 @@ whether it concerns the person, or `Error(Nil)` if it cannot tell.
 5. Run the list again now and then. A message about the person that comes later
    is a new one, and its receipt, also of a refusal, names them again.
 
-Of a receipt are left the SHA-256 digest of its ID and the time it was written.
-The command, outcome, trace and instance key are gone. So are the instance's row
+Of a receipt are left the SHA-256 digest of its ID and the time it was written,
+in `folio_erased`. The command, outcome, trace and instance key are gone. So are the instance's row
 if its latest turn is erased, and what the turn owed, with the answer. Whoever
 sends the message again hears `Erased`, whatever the command, and nothing runs.
 
@@ -707,10 +706,14 @@ sends the message again hears `Erased`, whatever the command, and nothing runs.
   ID can tell that it was used. One machine computed a million such digests in
   half a second. Where that matters, use random message IDs. IDs of queued work
   are digests too.
-- It is safe beside turns, workers and a second erasure, and may be interrupted.
-  It reads every receipt, in pages of 500, and ends after the last one. On one
-  machine a million took 3 seconds with an `about` that compares the text, and
-  13 seconds, in an earlier build, with one that decodes each command.
+- It is safe beside turns, workers and a second erasure. It makes a turn run
+  again only if both write the same row.
+- It may be interrupted: each page of receipts is one transaction, and the next
+  call finishes.
+- It reads every receipt, in pages of 500, and ends after the last one. On one
+  machine a million took 3 seconds with an `about` that compares the text, 9 in
+  a run beside other programs, and 13, in an earlier build, with one that decodes
+  each command.
 - `about` sees commands. It does not find a person whom only a message ID, an
   answer, or the trace of somebody else's turn names. Keep people out of IDs,
   and prune traces by age.
@@ -762,9 +765,9 @@ that the code does not have any more counts too.
 - **backups**, until they expire;
 - the logs of PostgreSQL and of the application.
 
-In one run of `consumers/ledger/run.sh` 16 data files and one WAL file held the
+In one run of `consumers/ledger/run.sh` 15 data files and one WAL file held the
 person after the erasure. After `VACUUM (FULL, ANALYZE)` it was one data file, the
-statistics of a table that had become empty.
+statistics of a table that had become empty, and two WAL files.
 
 If that is not enough, encrypt personal data in the codecs with a key for each
 person, and destroy the key: that covers backups and the WAL too. Folio has

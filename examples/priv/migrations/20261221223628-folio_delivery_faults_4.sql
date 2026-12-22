@@ -15,8 +15,8 @@ CREATE TABLE "delivery_faults".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "delivery_faults".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "delivery_faults".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "delivery_faults".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "delivery_faults".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "delivery_faults".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "delivery_faults".folio_engine_4, "delivery_faults".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "delivery_faults".folio_journal) OR EXISTS (SELECT FROM "delivery_faults".folio_pending) THEN
+  IF EXISTS (SELECT FROM "delivery_faults".folio_journal) OR EXISTS (SELECT FROM "delivery_faults".folio_erased)
+    OR EXISTS (SELECT FROM "delivery_faults".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "delivery_faults".folio_instances, "delivery_faults".folio_pending, "delivery_faults".folio_journal, "delivery_faults".folio_formats,
-  "delivery_faults".folio_obligations, "delivery_faults".folio_deployment;
+  "delivery_faults".folio_erased, "delivery_faults".folio_obligations, "delivery_faults".folio_deployment;
 --- migration:end

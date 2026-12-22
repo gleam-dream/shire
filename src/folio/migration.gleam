@@ -54,8 +54,8 @@ CREATE TABLE {schema}.folio_instances (
   turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded
     REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON {schema}.folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE {schema}.folio_erased (
+  digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE {schema}.folio_pending (
   id text COLLATE \"C\" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL,
@@ -82,12 +82,13 @@ CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 const first_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM {schema}.folio_journal) OR EXISTS (SELECT FROM {schema}.folio_pending) THEN
+  IF EXISTS (SELECT FROM {schema}.folio_journal) OR EXISTS (SELECT FROM {schema}.folio_erased)
+    OR EXISTS (SELECT FROM {schema}.folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
-  {schema}.folio_obligations, {schema}.folio_deployment;
+  {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
 "
 
 // The lock keeps out the older engines that read their fence from this table.
@@ -108,8 +109,8 @@ ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\"
   CONSTRAINT folio_turn_recorded
     REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED;
 CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX IF NOT EXISTS folio_erased
-  ON {schema}.folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE {schema}.folio_erased (
+  digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 INSERT INTO {schema}.folio_versions (resource, shape) VALUES
   ('engine:delivery', '2'), ('engine:retention', '1'), ('engine:turn', '1')
   ON CONFLICT (resource) DO NOTHING;
@@ -137,8 +138,7 @@ CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 
 const adopt_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
-DROP TABLE {schema}.folio_formats, {schema}.folio_obligations, {schema}.folio_deployment;
-DROP INDEX {schema}.folio_erased;
+DROP TABLE {schema}.folio_formats, {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "

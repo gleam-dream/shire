@@ -60,8 +60,8 @@ pub type AskedRow {
   AskedRow(command: String, erased: Bool)
 }
 
-/// The command of an outlet's item, delivered or still pending. `$2` is the ID
-/// of its receipt after an erasure.
+/// The command of an outlet's item, delivered or still pending. `$2` is the
+/// digest of its ID.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -69,7 +69,7 @@ pub type AskedRow {
 pub fn asked(
   db: pog.Connection,
   id: String,
-  arg_2: String,
+  digest: String,
 ) -> Result(pog.Returned(AskedRow), pog.QueryError) {
   let decoder = {
     use command <- decode.field(0, decode.string)
@@ -77,15 +77,16 @@ pub fn asked(
     decode.success(AskedRow(command:, erased:))
   }
 
-  "-- The command of an outlet's item, delivered or still pending. `$2` is the ID
--- of its receipt after an erasure.
-SELECT command, result = 'erased' AS \"erased!\" FROM folio_journal WHERE id IN ($1, $2)
+  "-- The command of an outlet's item, delivered or still pending. `$2` is the
+-- digest of its ID.
+SELECT ''::text AS command, true AS \"erased!\" FROM folio_erased WHERE digest = $2
+UNION ALL SELECT command, false FROM folio_journal WHERE id = $1
 UNION ALL SELECT command, false FROM folio_pending WHERE id = $1
 LIMIT 1
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
-  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(digest))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -324,24 +325,20 @@ pub fn erase(
 -- and names it by the digest.
 WITH settled AS (
   DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
-), chosen AS (
-  SELECT id, owner,
-    'erased:'::text || encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
-  FROM folio_journal
-  WHERE result <> 'erased'
-    AND id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+), gone AS (
+  DELETE FROM folio_journal
+  WHERE id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+  RETURNING id, owner, recorded_at,
+    encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
-  DELETE FROM folio_instances i USING chosen
-  WHERE i.owner = chosen.owner
-    AND (i.turn IS NULL OR i.turn IN (SELECT c.id FROM chosen c))
+  DELETE FROM folio_instances i USING gone
+  WHERE i.owner = gone.owner
+    AND (i.turn IS NULL OR i.turn = gone.id)
 ), settling AS (
-  UPDATE folio_obligations o SET turn = chosen.digest
-  FROM chosen WHERE o.turn = chosen.id AND o.id <> ALL ($1::text[])
+  UPDATE folio_obligations o SET turn = gone.digest
+  FROM gone WHERE o.turn = gone.id AND o.id <> ALL ($1::text[])
 )
-UPDATE folio_journal j
-SET id = chosen.digest, owner = '', machine = '', command = '', moment = 0,
-  result = 'erased', detail = '', trace = 'null'::json
-FROM chosen WHERE j.id = chosen.id
+INSERT INTO folio_erased (digest, recorded_at) SELECT digest, recorded_at FROM gone
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
@@ -393,8 +390,7 @@ RETURNING paused
   |> pog.execute(db)
 }
 
-/// Delete the oldest erased receipts of at least this age. Their IDs are new
-/// again.
+/// Delete erased receipts of at least this age. Their IDs are new again.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -406,15 +402,13 @@ pub fn forget(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Delete the oldest erased receipts of at least this age. Their IDs are new
--- again.
+  "-- Delete erased receipts of at least this age. Their IDs are new again.
 WITH batch AS (
-  SELECT id FROM folio_journal
-  WHERE result = 'erased'
-    AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
-  ORDER BY recorded_at LIMIT $2 FOR UPDATE SKIP LOCKED
+  SELECT digest FROM folio_erased
+  WHERE recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
+  LIMIT $2 FOR UPDATE SKIP LOCKED
 )
-DELETE FROM folio_journal j USING batch WHERE j.id = batch.id
+DELETE FROM folio_erased e USING batch WHERE e.digest = batch.digest
 "
   |> pog.query
   |> pog.parameter(pog.int(arg_1))
@@ -868,8 +862,7 @@ SELECT j.id, j.machine, j.command, j.moment,
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
 LEFT JOIN folio_pending p ON p.id = o.reply
-WHERE j.id > $1 AND j.result <> 'erased'
-  AND NOT starts_with(j.machine, 'folio_reply:'::text)
+WHERE j.id > $1 AND NOT starts_with(j.machine, 'folio_reply:'::text)
 ORDER BY j.id LIMIT 500
 "
   |> pog.query

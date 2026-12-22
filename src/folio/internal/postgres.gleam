@@ -59,14 +59,14 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
 }
 
 fn saved() -> d.Decoder(p.Saved) {
-  use id <- d.field(3, d.string)
-  use owner <- d.field(4, d.string)
-  use target <- d.field(5, d.string)
-  use command <- d.field(6, d.string)
-  use time <- d.field(7, d.int)
-  use result <- d.field(8, d.string)
-  use detail <- d.field(9, d.string)
-  use trace <- d.field(10, d.string)
+  use id <- d.field(4, d.string)
+  use owner <- d.field(5, d.string)
+  use target <- d.field(6, d.string)
+  use command <- d.field(7, d.string)
+  use time <- d.field(8, d.int)
+  use result <- d.field(9, d.string)
+  use detail <- d.field(10, d.string)
+  use trace <- d.field(11, d.string)
   d.success(p.Saved(
     id:,
     owner:,
@@ -80,6 +80,8 @@ fn saved() -> d.Decoder(p.Saved) {
 
 /// A transaction that starts with the deployment's identity and a receipt,
 /// looked up by ID in the statement that holds the fence and reads the clock.
+/// It looks for the digest of an erased receipt in the same snapshot, so one of
+/// the two is found whenever the ID was decided before.
 fn with_receipt(
   call: sql.Call,
   id: String,
@@ -87,18 +89,20 @@ fn with_receipt(
 ) -> Result(a, Fault) {
   sql.beside(
     call,
-    ",(SELECT id FROM folio_deployment),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
-    " LEFT JOIN folio_journal j ON j.id IN ($1,$2)",
-    [pog.text(id), pog.text(p.tombstone(id))],
+    ",(SELECT id FROM folio_deployment),EXISTS(SELECT FROM folio_erased WHERE digest=$2),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
+    " LEFT JOIN folio_journal j ON j.id=$1",
+    [pog.text(id), pog.text(p.digest(id))],
     {
       use origin <- d.field(2, d.string)
-      use found <- d.field(3, d.optional(d.string))
-      case found {
-        None -> d.success(#(origin, None))
-        Some(_) -> d.map(saved(), fn(e) { #(origin, Some(e)) })
+      use erased <- d.field(3, d.bool)
+      use found <- d.field(4, d.optional(d.string))
+      case erased, found {
+        True, _ -> d.success(Error(error.Erased))
+        False, None -> d.success(Ok(#(origin, None)))
+        False, Some(_) -> d.map(saved(), fn(e) { Ok(#(origin, Some(e))) })
       }
     },
-    run,
+    fn(tx, now, found) { result.try(found, run(tx, now, _)) },
   )
 }
 
@@ -280,7 +284,7 @@ fn replied(
 
 /// The command of an outlet's item, by the item's ID.
 pub fn asked(tx: Tx, id: String) -> Result(Option(String), Fault) {
-  use rows <- result.try(sql.rows(tx, queries.asked(_, id, p.tombstone(id))))
+  use rows <- result.try(sql.rows(tx, queries.asked(_, id, p.digest(id))))
   case rows {
     [] -> Ok(None)
     [queries.AskedRow(erased: True, ..), ..] -> Error(error.Erased)

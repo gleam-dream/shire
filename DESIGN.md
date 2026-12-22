@@ -235,6 +235,7 @@ to the versions whose pool and connection it knows, and
 | `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
+| `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
@@ -432,22 +433,31 @@ Whatever replay answers, the ID still returns its recorded outcome, or
 
 ## Erasure
 
-`runtime.erase` replaces a receipt by one whose ID is the digest of the old ID.
-A turn, an audit and a link look for both IDs in one statement, so a message is
-found whether its receipt was erased or not.
+`runtime.erase` deletes a receipt and writes the digest of its ID into
+`folio_erased`, in one statement. A turn, an audit and a link look in both tables
+in one statement, so a message is found whether its receipt was erased or not.
+
+The digests have a table of their own because every turn looks for one.
+PostgreSQL tracks that look by page, or by table while the table is small, so
+turns that have nothing to do with each other read the same place. In
+`folio_erased` no turn writes there. Among the receipts one would, and the others
+would run again. The erasure itself runs at `REPEATABLE READ`, where PostgreSQL
+does not track its reads: a serializable one stopped every turn beside it.
+`test/erase_check.gleam` holds two turns still and reads `pg_locks`, with controls
+for both.
 
 **A message that is decided while its earlier receipt is erased does not run
 twice.** Suppose that a repeat began before the first turn committed, and found
-no receipt. The first turn commits and is erased, and neither the instance's row
-nor the ID is left to collide with. But each of the two turns looked for the
-receipt that the other one writes, and PostgreSQL refuses the second for that.
-It runs again and hears `Erased`. `test/erase_check.gleam` forces this order. Its
-control runs the same statements at `REPEATABLE READ`, and the message runs a
-second time.
+neither a receipt nor a digest. The first turn commits and is erased, and
+neither the instance's row nor the ID is left to collide with. But each of the
+two turns looked for the receipt that the other one writes, and PostgreSQL
+refuses the second for that. It runs again and hears `Erased`.
+`test/erase_check.gleam` forces this order. Its control runs the same statements
+at `REPEATABLE READ`, and the message runs a second time.
 
 - The pending work is read first and the receipts after it. An item that is
   delivered in between is then found as a receipt.
-- A receipt goes in one transaction with what it owed, the receipt of the reply
+- A receipt goes in one statement with what it owed, the receipt of the reply
   to that, and its instance's row. If the turn had settled a request that stays,
   that settlement names it by the digest.
 - A request whose reply was not taken yet stays whole, because the reply is found

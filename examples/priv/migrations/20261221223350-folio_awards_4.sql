@@ -15,8 +15,8 @@ CREATE TABLE "awards".folio_instances (
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "awards".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
 CREATE INDEX folio_latest ON "awards".folio_instances (turn) WHERE turn IS NOT NULL;
-CREATE INDEX folio_erased
-  ON "awards".folio_journal (recorded_at) WHERE result = 'erased';
+CREATE TABLE "awards".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
 CREATE TABLE "awards".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -42,10 +42,11 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW "awards".folio_engine_4, "awards".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM "awards".folio_journal) OR EXISTS (SELECT FROM "awards".folio_pending) THEN
+  IF EXISTS (SELECT FROM "awards".folio_journal) OR EXISTS (SELECT FROM "awards".folio_erased)
+    OR EXISTS (SELECT FROM "awards".folio_pending) THEN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
 DROP TABLE "awards".folio_instances, "awards".folio_pending, "awards".folio_journal, "awards".folio_formats,
-  "awards".folio_obligations, "awards".folio_deployment;
+  "awards".folio_erased, "awards".folio_obligations, "awards".folio_deployment;
 --- migration:end

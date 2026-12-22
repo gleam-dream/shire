@@ -78,7 +78,7 @@ the first `migrate`, the owner grants it:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;

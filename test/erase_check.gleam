@@ -6,6 +6,7 @@ import folio/codec
 import folio/conformance.{call}
 import folio/error.{Erased, Rejected, Unacknowledged}
 import folio/internal/protocol as p
+import folio/internal/queries/sql as queries
 import folio/runtime.{Accepted, Erasure, Owed}
 import folio/workflow
 import gleam/dict
@@ -23,23 +24,38 @@ import pair
 import pog
 import reply_check
 
+/// `scripts/planted` runs them by name, each with one guard taken out.
+const scenarios = [
+  #("owed", owed),
+  #("linked", linked),
+  #("moving", moving),
+  #("late", late),
+  #("orphaned", orphaned),
+  #("taken", taken),
+  #("repeated", repeated),
+  #("settling", settling),
+  #("worker", worker),
+  #("adopted", adopted),
+  #("granted", granted),
+  #("copied", copied),
+  #("compared", compared),
+  #("cut", cut),
+  #("raced", raced),
+  #("apart", apart),
+]
+
 pub fn main() -> Nil {
   let pool = installed.connect("postgres", pog.pool_size(_, 8))
-  owed(pool)
-  linked(pool)
-  moving(pool)
-  late(pool)
-  orphaned(pool)
-  taken(pool)
-  repeated(pool)
-  settling(pool)
-  worker(pool)
-  adopted(pool)
-  granted(pool)
-  copied(pool)
-  compared(pool)
-  raced(pool)
+  let only = scenario()
+  use #(name, run) <- list.each(scenarios)
+  case only == "" || only == name {
+    True -> run(pool)
+    False -> Nil
+  }
 }
+
+@external(erlang, "folio_test_ffi", "scenario")
+fn scenario() -> String
 
 @external(erlang, "file", "read_file")
 fn read_file(path: String) -> Result(String, Dynamic)
@@ -133,10 +149,7 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
     runtime.deliver(asking, ticket) |> result.replace(Nil)
   }
   let received = fn() {
-    installed.number(
-      pool,
-      "SELECT count(*) FROM helper.folio_journal WHERE result <> 'erased'",
-    )
+    installed.number(pool, "SELECT count(*) FROM helper.folio_journal")
   }
 
   // Without a reply the item is done.
@@ -187,7 +200,10 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
 
 /// A pending message is delivered while the erasure looks. It is found where
 /// it was or where it went. Looking at the receipts first would miss both.
-fn moving(pool: process.Name(pog.Message)) -> Nil {
+fn moving(admin: Pool) -> Nil {
+  let pool = database(admin, "moving")
+  installed.new(pool, "asker", 1, [])
+  installed.new(pool, "helper", 1, [])
   let #(asker, helper) = #(pair.asker(), pair.helper())
   let helping = installed.open(helper.definition, pool)
   let asking = installed.open(asker.definition, pool)
@@ -265,7 +281,8 @@ fn world(admin: Pool, name: String) -> #(Pool, World) {
 
 fn database(admin: Pool, name: String) -> Pool {
   installed.execute(admin, "CREATE DATABASE " <> name)
-  reply_check.few(name)
+  // Every scenario has two, and all their connections stay open.
+  installed.connect(name, pog.pool_size(_, 2))
 }
 
 /// The desk asks for a case, and the office has the request.
@@ -538,10 +555,7 @@ fn worker(admin: Pool) -> Nil {
   let assert [item] = held()
   let assert #("later", "erased") = #(item.workflow, item.reason)
   let assert 1 =
-    installed.number(
-      desk,
-      "SELECT count(*) FROM desk.folio_journal WHERE id LIKE 'erased:%'",
-    )
+    installed.number(desk, "SELECT count(*) FROM desk.folio_erased")
   io.println(
     "postgres: a worker quarantined an item whose receipt was erased, and went on",
   )
@@ -573,7 +587,7 @@ fn granted(admin: Pool) -> Nil {
     [
       "CREATE ROLE keeper LOGIN",
       "GRANT USAGE ON SCHEMA desk TO keeper",
-      "GRANT SELECT ON desk.folio_engine_4, desk.folio_revision_1 TO keeper",
+      "GRANT SELECT ON desk.folio_engine_4, desk.folio_revision_1, desk.folio_erased TO keeper",
       "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
       "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",
@@ -583,20 +597,24 @@ fn granted(admin: Pool) -> Nil {
   let keeper =
     installed.connect("granted_desk", fn(config) { pog.user(config, "keeper") })
     |> installed.open(w.desk.definition, _)
-  let denied = Error(error.Storage("42501"))
+  let denied = error.Storage("42501")
   let erased = fn() { runtime.erase(keeper, owing.about(person)) }
-  let assert True = erased() == denied
-  run("GRANT UPDATE ON desk.folio_journal TO keeper")
-  let assert True = erased() == denied
+  let assert True = erased() == Error(denied)
+  run("GRANT DELETE ON desk.folio_journal TO keeper")
+  let assert True = erased() == Error(denied)
   run("GRANT DELETE ON desk.folio_instances TO keeper")
-  let assert True = erased() == denied
+  let assert True = erased() == Error(denied)
   run("GRANT DELETE ON desk.folio_obligations TO keeper")
+  let assert True = erased() == Error(denied)
+  run("GRANT INSERT ON desk.folio_erased TO keeper")
   let assert Ok(Erasure(1, [], [])) = erased()
   process.sleep(5)
-  let assert Error(error.Storage("42501")) = runtime.forget(keeper, 1, 10)
-  run("GRANT DELETE ON desk.folio_journal TO keeper")
+  let assert True = runtime.forget(keeper, 1, 10) == Error(denied)
+  run("GRANT DELETE ON desk.folio_erased TO keeper")
+  let assert True = runtime.forget(keeper, 1, 10) == Error(denied)
+  run("GRANT UPDATE ON desk.folio_erased TO keeper")
   let assert Ok(1) = runtime.forget(keeper, 1, 10)
-  io.println("postgres: an erasure needs three rights more, and forgetting one")
+  io.println("postgres: an erasure needs four rights more, and forgetting two")
 }
 
 /// An erasure does not reach a copy, detached or not, and a copy has its own.
@@ -682,32 +700,62 @@ fn compared(admin: Pool) -> Nil {
   )
 }
 
+/// An erasure over three pages of receipts that ends between two of them. What a page left is
+/// whole, and the next call finishes.
+fn cut(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "cut")
+  let about = owing.about(person)
+  let count = fn(table) {
+    installed.number(desk, "SELECT count(*) FROM desk." <> table)
+  }
+  // 1200 receipts of the person, whose times are numbers in the order of the
+  // IDs. The 700th is on the second page.
+  let assert Accepted(Nil) =
+    insist(w.asking, "a", w.desk.told, #(person, "told"))
+  installed.execute(
+    desk,
+    "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+      SELECT id || n, owner, machine, command, n, result, detail, trace
+      FROM desk.folio_journal, generate_series(1001, 2199) n",
+  )
+  let reached = process.new_subject()
+  let running =
+    process.spawn_unlinked(fn() {
+      use workflow, command, time <- runtime.erase(w.asking)
+      case time {
+        1700 -> {
+          process.send(reached, Nil)
+          process.sleep_forever()
+        }
+        _ -> Nil
+      }
+      about(workflow, command, time)
+    })
+  let assert Ok(Nil) = process.receive(reached, 5000)
+  process.kill(running)
+  // What is erased is gone, and what is not is as it was.
+  let assert #(700, 500) = #(count("folio_journal"), count("folio_erased"))
+  let assert Error(Erased) = runtime.audit(w.asking, "a1001")
+  let assert Ok(Some(_)) = runtime.audit(w.asking, "a2199")
+  let assert ["desk.folio_journal", "desk.told"] = named(desk, person)
+  let assert Ok(Erasure(700, [], [])) = runtime.erase(w.asking, about)
+  let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
+  let assert #(0, 1200) = #(count("folio_journal"), count("folio_erased"))
+  let assert ["desk.told"] = named(desk, person)
+  io.println(
+    "postgres: an erasure whose process was ended between two pages had erased the first and left the second, and the next call finished it",
+  )
+}
+
 // --- a message that is decided while its receipt is erased -----------------
 
 /// A first turn and a repeat of its message begin together, and the repeat
-/// finds no receipt. The first commits and is erased, and nothing is left that
+/// finds neither a receipt nor its digest. The first commits and is erased, and nothing is left that
 /// the repeat could run into: neither the instance's row nor the ID. Each of
 /// the two looked for the receipt that the other wrote, and that stops it.
 fn raced(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "raced")
-  let late =
-    installed.connect("raced_desk", fn(config) {
-      config
-      |> pog.pool_size(2)
-      |> pog.connection_parameter("raced.late", "on")
-    })
-  // The repeat stands still between its look at the receipts and its claim.
-  installed.execute(
-    desk,
-    "CREATE FUNCTION public.stand() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-      IF current_setting('raced.late', true) = 'on' THEN
-        WHILE NOT pg_try_advisory_xact_lock(7) LOOP PERFORM pg_sleep(0.005); END LOOP;
-      END IF; RETURN NEW; END $$",
-  )
-  installed.execute(
-    desk,
-    "CREATE TRIGGER stand BEFORE INSERT ON desk.folio_instances FOR EACH ROW EXECUTE FUNCTION public.stand()",
-  )
+  let late = standing(desk, "raced_desk")
   let first = fn(id) {
     let assert Accepted(Nil) =
       insist(w.asking, id, w.desk.told, #(person, "told"))
@@ -718,25 +766,25 @@ fn raced(admin: Pool) -> Nil {
   let runs = fn() { installed.number(desk, "SELECT count(*) FROM desk.told") }
 
   let repeat = opened(late, w.pool, naming)
-  let ended =
-    beside(desk, fn() { first("m") }, fn() {
-      runtime.submit(repeat.asking, "m", repeat.desk.told, #(person, "told"))
-    })
-  let assert Error(Erased) = ended
+  let again = fn() {
+    runtime.submit(repeat.asking, "m", repeat.desk.told, #(person, "told"))
+  }
+  let assert #(Nil, [Error(Erased)]) =
+    beside(desk, [again], fn() { first("m") })
   let assert 1 = runs()
 
   // The control: the statements of a turn, at two levels. Only the one that
   // tracks its reads is stopped.
   let by_hand = fn(id, level) {
-    beside(desk, fn() { first(id) }, fn() {
+    let turn = fn() {
       use db <- pog.transaction(pog.named_connection(late))
       list.try_each(
         [
           "SET TRANSACTION ISOLATION LEVEL " <> level,
-          "SELECT id FROM desk.folio_journal WHERE id IN ('input:"
+          "SELECT 1 WHERE EXISTS (SELECT FROM desk.folio_journal WHERE id = 'input:"
             <> id
-            <> "','"
-            <> p.tombstone("input:" <> id)
+            <> "') OR EXISTS (SELECT FROM desk.folio_erased WHERE digest = '"
+            <> p.digest("input:" <> id)
             <> "')",
           "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('told:"
             <> id
@@ -753,7 +801,9 @@ fn raced(admin: Pool) -> Nil {
         ],
         fn(sql) { pog.query(sql) |> pog.execute(db) },
       )
-    })
+    }
+    let assert #(Nil, [ended]) = beside(desk, [turn], fn() { first(id) })
+    ended
   }
   let assert Error(pog.TransactionRolledBack(pog.PostgresqlError("40001", _, _))) =
     by_hand("n", "SERIALIZABLE")
@@ -765,10 +815,155 @@ fn raced(admin: Pool) -> Nil {
   )
 }
 
-/// Run `late` until it stands still, then `meanwhile`, and then let it go on.
-fn beside(desk: Pool, meanwhile: fn() -> Nil, late: fn() -> a) -> a {
+/// Two turns of different instances at one moment. A turn conflicts with
+/// whoever writes where it has read, so what both have read is a place that no
+/// turn writes to. An erasure writes to one of them and tracks no reads: it
+/// makes nobody run again.
+fn apart(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "apart")
+  let late = standing(desk, "apart_desk")
+  let turns = opened(late, w.pool, naming)
+  // Receipts enough that `a` and `z` lie on different pages.
+  let assert Accepted(Nil) =
+    insist(w.asking, "k", w.desk.told, #("other", "told"))
+  installed.execute(
+    desk,
+    "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+      SELECT 'input:' || chr(98 + n % 24) || n, owner, machine, command, moment, result, detail, trace
+      FROM desk.folio_journal, generate_series(1, 6000) n",
+  )
+  installed.execute(desk, "ANALYZE desk.folio_journal")
+  // What both had read, and how often one of the two had to run again.
+  let both = fn(run: fn(String) -> Bool, meanwhile) {
+    let tries = fn() {
+      installed.number(desk, "SELECT last_value FROM public.stands")
+    }
+    let before = tries()
+    let #(read, ended) =
+      beside(desk, [fn() { run("a") }, fn() { run("z") }], fn() {
+        let read = owing_check.rows(desk, both_read)
+        meanwhile()
+        list.map(read, fn(row) { row.0 })
+      })
+    let assert [True, True] = ended
+    #(read, tries() - before - 2)
+  }
+  let turn = fn(round) {
+    fn(id) {
+      runtime.submit(turns.asking, id <> round, turns.desk.later, #(
+        id <> round,
+        True,
+      ))
+      |> result.is_ok
+    }
+  }
+  let erase = fn(id) {
+    let assert Accepted(Nil) =
+      insist(w.asking, id, w.desk.told, #(person, "told"))
+    fn() {
+      let assert Ok(Erasure(1, [], [])) =
+        runtime.erase(w.asking, owing.about(person))
+      Nil
+    }
+  }
+  // With no erased receipt, with one, and once the planner knows of two.
+  let undisturbed = fn(round, id) {
+    let assert #(read, 0) = both(turn(round), erase(id))
+    let assert ["folio_deployment", "folio_erased" <> _] = read
+  }
+  undisturbed("1", "m")
+  undisturbed("2", "n")
+  installed.execute(desk, "ANALYZE desk.folio_erased")
+  undisturbed("3", "o")
+
+  // The controls. Digests among the receipts are one place for all, where a
+  // turn writes. And an erasure that tracks its reads stops both.
+  let mixed = fn(id) {
+    let looked =
+      pog.transaction(pog.named_connection(late), fn(db) {
+        list.try_each(
+          [
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SELECT id FROM desk.folio_journal WHERE id IN ('input:"
+              <> id
+              <> "', 'erased:"
+              <> p.digest(id)
+              <> "')",
+            "INSERT INTO desk.folio_instances (owner, revision) VALUES ('"
+              <> id
+              <> "', 1)",
+          ],
+          fn(sql) { pog.query(sql) |> pog.execute(db) },
+        )
+      })
+    looked == Ok(Nil)
+  }
+  let assert #(["folio_journal_pkey"], 0) = both(mixed, fn() { Nil })
+  let assert Accepted(Nil) =
+    insist(w.asking, "p", w.desk.told, #(person, "told"))
+  let tracked = fn() {
+    let assert Ok(1) =
+      pog.transaction(pog.named_connection(desk), fn(db) {
+        use _ <- result.try(
+          list.try_each(
+            [
+              "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+              "SET LOCAL search_path = desk",
+            ],
+            fn(sql) { pog.query(sql) |> pog.execute(db) },
+          ),
+        )
+        queries.erase(db, ["input:p"])
+        |> result.map(fn(returned) { returned.count })
+      })
+    Nil
+  }
+  let assert #(_, 2) = both(turn("4"), tracked)
+  io.println(
+    "postgres: two unrelated turns had both read only what no turn writes, and an erasure beside them stopped neither; with digests among the receipts they shared a page of these, and an erasure that tracks its reads made both run again",
+  )
+}
+
+/// The relations of which two transactions have read the same part.
+const both_read =
+  "SELECT DISTINCT c.relname::text, '' FROM pg_locks a
+  JOIN pg_locks b ON b.relation = a.relation AND b.virtualtransaction > a.virtualtransaction
+    AND (a.page IS NULL OR b.page IS NULL OR a.page = b.page)
+    AND (a.tuple IS NULL OR b.tuple IS NULL OR a.tuple = b.tuple)
+  JOIN pg_class c ON c.oid = a.relation
+  WHERE a.mode = 'SIReadLock' AND b.mode = 'SIReadLock' ORDER BY 1"
+
+/// A pool whose turns stand still between their look at the receipts and their
+/// claim, while lock 7 is held.
+fn standing(desk: Pool, database: String) -> Pool {
+  installed.execute(desk, "CREATE SEQUENCE public.stands MINVALUE 0")
+  let assert 0 = installed.number(desk, "SELECT nextval('public.stands')")
+  installed.execute(
+    desk,
+    "CREATE FUNCTION public.stand() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF current_setting('raced.late', true) = 'on' THEN
+        PERFORM nextval('public.stands');
+        WHILE NOT pg_try_advisory_xact_lock_shared(7) LOOP PERFORM pg_sleep(0.005); END LOOP;
+      END IF; RETURN NEW; END $$",
+  )
+  installed.execute(
+    desk,
+    "CREATE TRIGGER stand BEFORE INSERT ON desk.folio_instances FOR EACH ROW EXECUTE FUNCTION public.stand()",
+  )
+  use config <- installed.connect(database)
+  config
+  |> pog.pool_size(2)
+  |> pog.connection_parameter("raced.late", "on")
+}
+
+/// Run `late` until all of it stands still, then `meanwhile`, and then let it
+/// go on.
+fn beside(
+  desk: Pool,
+  late: List(fn() -> a),
+  meanwhile: fn() -> b,
+) -> #(b, List(a)) {
   let holding = process.new_subject()
-  let done = process.new_subject()
   process.spawn(fn() {
     let release = process.new_subject()
     let assert Ok(Nil) =
@@ -780,16 +975,25 @@ fn beside(desk: Pool, meanwhile: fn() -> Nil, late: fn() -> a) -> a {
       })
   })
   let assert Ok(release) = process.receive(holding, 1000)
-  process.spawn(fn() { process.send(done, late()) })
-  until("the repeat to stand still", 200, fn() {
+  let running =
+    list.map(late, fn(run) {
+      let done = process.new_subject()
+      process.spawn(fn() { process.send(done, run()) })
+      done
+    })
+  until("the turns to stand still", 200, fn() {
     installed.number(
       desk,
       "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'",
     )
-    == 1
+    == list.length(late)
   })
-  meanwhile()
+  let between = meanwhile()
   process.send(release, Nil)
-  let assert Ok(ended) = process.receive(done, 20_000)
-  ended
+  let ended =
+    list.map(running, fn(done) {
+      let assert Ok(ended) = process.receive(done, 20_000)
+      ended
+    })
+  #(between, ended)
 }

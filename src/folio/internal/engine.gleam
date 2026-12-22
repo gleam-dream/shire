@@ -884,7 +884,7 @@ fn attempt(
   dispatch: p.Dispatch,
   session: p.Session(mode),
 ) -> Result(p.Attempt(mode), Fault) {
-  use previous <- result.try(session.receipt() |> result.try(p.whole))
+  use previous <- result.try(session.receipt())
   case previous {
     Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
       Error(error.ReusedId)
@@ -1068,7 +1068,6 @@ fn find_record(
     Snapshot(s, _, _) -> Ok(mem.entry(s, id))
     Pool(pool, _) -> upkeep(store, pool, pg.receipt(_, id))
   }
-  |> result.try(p.whole)
 }
 
 /// What a submission's turn owed, by its message ID.
@@ -1183,7 +1182,11 @@ fn erase_recorded(
   after: String,
   seen: #(Int, #(List(String), List(String))),
 ) -> Result(#(Int, #(List(String), List(String))), Fault) {
-  use page <- result.try(upkeep(store, pool, sql.recorded(_, after)))
+  use page <- result.try({
+    use call <- upkeep(store, pool)
+    use tx <- sql.aside(call)
+    sql.rows(tx, queries.recorded(_, after))
+  })
   let #(chosen, waiting, unread) =
     list.fold(page, #([], seen.1.0, seen.1.1), fn(seen, row) {
       let #(chosen, waiting, unread) = seen
@@ -1198,7 +1201,7 @@ fn erase_recorded(
     [] -> Ok(0)
     _ -> {
       use call <- upkeep(store, pool)
-      use tx <- sql.serial(call)
+      use tx <- sql.aside(call)
       sql.count(tx, queries.erase(_, chosen))
     }
   })
@@ -1630,7 +1633,7 @@ fn forward(
       }
     }
     False, False -> {
-      use record <- result.try(pg.receipt(call, work.id) |> result.try(p.whole))
+      use record <- result.try(pg.receipt(call, work.id))
       case record {
         Some(r) if r.message == work.message -> Ok(call)
         _ -> Error(error.Obsolete)

@@ -19,7 +19,6 @@
 import folio/error.{type Fault}
 import folio/internal/meter.{type Meter}
 import folio/internal/protocol as p
-import folio/internal/queries/sql as queries
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -627,6 +626,9 @@ const system_tables = [
     "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp()",
     ["id"],
   ),
+  #("folio_erased", "digest:text/C,recorded_at:timestamp with time zone", [
+    "digest",
+  ]),
   #(
     "folio_obligations",
     "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default,reply:text?/C",
@@ -643,7 +645,6 @@ const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
-  #("folio_journal", "i|recorded_at|btree|partial"),
   #("folio_instances", "i|turn/C|btree|partial"),
   #("folio_obligations", "i|owner/C|btree|partial"),
 ]
@@ -913,19 +914,17 @@ pub fn survey(
   }
 }
 
-/// A page of receipts after this ID that were not erased. No turn conflicts
-/// with this read, and it needs none to: a receipt's command never changes.
-pub fn recorded(
-  call: Call,
-  after: String,
-) -> Result(List(queries.RecordedRow), Fault) {
-  use call <- retry(call, 1)
-  use tx <- transaction(call)
+/// A transaction of an erasure, behind the release fence. PostgreSQL does not
+/// track its reads: a serializable one looks through whole tables, and every
+/// turn beside it would have to run again. It meets a turn only over a row that
+/// both of them write, and then one of the two runs again.
+pub fn aside(call: Call, run: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
+  use tx <- attempts(call)
   use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
+    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE", []),
   )
   use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
-  rows(tx, queries.recorded(_, after))
+  run(tx)
 }
 
 /// A page of pending work after this ID: ID, workflow, command and due time. It is

@@ -435,7 +435,7 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
     [
       "CREATE ROLE fence_app LOGIN",
       "GRANT USAGE ON SCHEMA fence_role TO fence_app",
-      "GRANT SELECT ON fence_role.folio_engine_4, fence_role.folio_revision_0 TO fence_app",
+      "GRANT SELECT ON fence_role.folio_engine_4, fence_role.folio_revision_0, fence_role.folio_erased TO fence_app",
       "GRANT SELECT, INSERT ON fence_role.folio_journal, fence_role.folio_deployment TO fence_app",
       "GRANT SELECT, INSERT, UPDATE ON fence_role.folio_instances, fence_role.folio_formats, fence_role.folio_obligations TO fence_app",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON fence_role.folio_pending TO fence_app",

@@ -1,7 +1,8 @@
 -module(folio_test_ffi).
--export([socket/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
+-export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
+scenario() -> list_to_binary(os:getenv("FOLIO_SCENARIO","")).
 micros() -> erlang:monotonic_time(microsecond).
 
 raises(Work) ->

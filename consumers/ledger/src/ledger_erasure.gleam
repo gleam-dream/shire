@@ -229,14 +229,12 @@ fn restored(store: Store, app: App, db: pog.Connection) -> Nil {
 /// Nothing names the person, and an erased receipt holds a digest and a time.
 fn clean(db: pog.Connection) -> Nil {
   let assert [] = named(db)
-  let assert [
-    "{\"owner\": \"\", \"trace\": null, \"detail\": \"\", \"moment\": 0, \"result\": \"erased\", \"command\": \"\", \"machine\": \"\"}true",
-  ] =
+  let assert ["digest recorded_at true"] =
     texts(
       db,
-      "SELECT string_agg(DISTINCT (to_jsonb(j) - 'id' - 'recorded_at')::text, ' ')
-       || bool_and(id ~ '^erased:[0-9a-f]{64}$')::text
-       FROM ledger.folio_journal j WHERE result = 'erased'",
+      "SELECT DISTINCT (SELECT string_agg(k, ' ' ORDER BY k) FROM jsonb_object_keys(to_jsonb(e)) k)
+       || ' ' || (digest ~ '^[0-9a-f]{64}$')::text
+       FROM ledger.folio_erased e",
     )
   Nil
 }
