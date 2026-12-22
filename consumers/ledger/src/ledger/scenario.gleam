@@ -2,8 +2,7 @@
 //// `folio/conformance` compares, and what each command must come to.
 
 import folio/codec
-import folio/conformance.{type Step, call, deliver, only_postgres}
-import folio/error
+import folio/conformance.{type Step, call, deliver}
 import folio/runtime
 import gleam/dict
 import gleam/int
@@ -13,7 +12,7 @@ import gleam/string
 import ledger.{type Ledger}
 import ledger/policy.{
   type Book, type Invoice, type Refusal, type Stage, Account, Book, Cancelled,
-  Current, Invoice, Open, Overdue, Paid, Payment,
+  Current, Invoice, Open, Overdue, Paid, Payment, most,
 }
 import ledger/wire.{
   Cancel, Close, Collect, Issue, OpenAccount, Pay, Remind, Reopen, SetLimit,
@@ -52,31 +51,18 @@ pub fn collected(
   }
 }
 
-/// The most that a `bigint` column holds.
-const most = 9_223_372_036_854_775_807
-
-/// PostgreSQL alone ends such a turn; memory has no columns.
-fn unfit(step: Step) -> #(Step, String) {
-  let fault = error.Port("a parameter does not fit int8")
-  #(
-    only_postgres(step, fails: fault),
-    "failed " <> string.inspect(fault) <> " on PostgreSQL alone",
-  )
-}
-
 /// The commands with what each comes to. The invoices of `acme` fall due just
 /// after `base`, which has to be ahead of the database clock, so that every
 /// command runs before the first delivery.
 pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
   let next = deliver(within: 5000)
-  list.append(
+  list.flatten([
     [
       #(call("open", app.credit, OpenAccount("acme", 1000)), "accepted 1000"),
       #(
         call("open-again", app.credit, OpenAccount("acme", 5)),
         "refused AccountExists",
       ),
-      unfit(call("vast", app.credit, OpenAccount("vast", most + 1))),
       #(
         call("inv-1", app.invoice, Issue("acme", "1", 400, base + 100)),
         "accepted IssuedWithin(600)",
@@ -141,7 +127,10 @@ pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
         call("inv-4", app.invoice, Issue("acme", "4", 10, base + 400)),
         "accepted IssuedWithin(490)",
       ),
-      unfit(call("p-4", app.payment, Pay("acme", "4", "p-4", most))),
+      #(
+        call("p-4", app.payment, Pay("acme", "4", "p-4", most)),
+        "refused InvalidAmount",
+      ),
       #(
         call("cancel-4", app.invoice, Cancel("acme", "4")),
         "accepted Released(10)",
@@ -158,7 +147,58 @@ pub fn steps(app: Ledger(mode), base: Int) -> List(#(Step, String)) {
       #(next, "accepted Overdue"),
     ],
     reopened(app, base + 100, next),
-  )
+    vast(app),
+  ])
+}
+
+/// The largest number that each column takes, one past it, and sums that reach
+/// it and pass it. Both stores refuse the same ones, and keep the refusal.
+fn vast(app: Ledger(mode)) -> List(#(Step, String)) {
+  let issue = fn(message, id, amount, due) {
+    call(message, app.invoice, Issue("vast", id, amount, due))
+  }
+  let pay = fn(message, id, amount) {
+    call(message, app.payment, Pay("vast", id, message, amount))
+  }
+  let all = int.to_string(most)
+  [
+    #(
+      call("vast-0", app.credit, OpenAccount("vast", most + 1)),
+      "refused InvalidLimit",
+    ),
+    #(call("vast-1", app.credit, OpenAccount("vast", most)), "accepted " <> all),
+    #(
+      call("vast-2", app.credit, SetLimit("vast", most + 1)),
+      "refused InvalidLimit",
+    ),
+    #(call("vast-3", app.credit, SetLimit("vast", most)), "accepted " <> all),
+    #(issue("vast-4", "1", most + 1, most), "refused InvalidAmount"),
+    #(issue("vast-5", "1", most, most + 1), "refused InvalidAmount"),
+    #(issue("vast-6", "1", most, -1), "refused InvalidAmount"),
+    #(issue("vast-7", "1", most, most), "accepted IssuedWithin(0)"),
+    // The open total would pass the column, and so the limit.
+    #(
+      issue("vast-8", "2", 1, most),
+      "refused OverLimit(" <> all <> ", " <> all <> ")",
+    ),
+    #(pay("vast-9", "1", most + 1), "refused InvalidAmount"),
+    #(pay("vast-10", "1", most), "accepted Receipt(" <> all <> ", 0, True)"),
+    // The credit goes up to the largest number, and not past it.
+    #(
+      issue("vast-11", "2", 10, most),
+      "accepted IssuedWithin(" <> int.to_string(most - 10) <> ")",
+    ),
+    #(
+      pay("vast-12", "2", most),
+      "accepted Receipt(10, " <> int.to_string(most - 10) <> ", True)",
+    ),
+    #(
+      issue("vast-13", "3", 1, most),
+      "accepted IssuedWithin(" <> int.to_string(most - 1) <> ")",
+    ),
+    #(pay("vast-14", "3", 12), "refused InvalidAmount"),
+    #(pay("vast-15", "3", 11), "accepted Receipt(1, 10, True)"),
+  ]
 }
 
 /// A reopened invoice is collected like any other. Every deadline here has
@@ -244,7 +284,22 @@ pub fn books(base: Int) -> List(#(String, Option(Book))) {
       )),
     ),
     #("ghost", None),
-    #("vast", None),
+    #(
+      "vast",
+      Some(Book(
+        account: Account(limit: most, credit: most),
+        invoices: dict.from_list([
+          #("1", Invoice(most, most, most, Paid, Current)),
+          #("2", Invoice(10, 10, most, Paid, Current)),
+          #("3", Invoice(1, 1, most, Paid, Current)),
+        ]),
+        payments: dict.from_list([
+          #("vast-10", Payment("1", most, most)),
+          #("vast-12", Payment("2", most, 10)),
+          #("vast-15", Payment("3", 11, 1)),
+        ]),
+      )),
+    ),
   ]
 }
 

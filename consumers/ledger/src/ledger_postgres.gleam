@@ -469,14 +469,11 @@ fn exact_money(store: Store, app: App, read: Read) -> Nil {
     runtime.submit(s, "big-2", app.invoice, Issue("big", "2", 1, 10))
   let assert Ok(#(s, runtime.Refused(OverLimit(9_007_199_254_740_994, _)))) =
     runtime.submit(s, "big-3", app.invoice, Issue("big", "3", 2, 10))
-  // A limit of 2^63 does not fit its column, so the turn records nothing.
-  let assert Error(error.Port("a parameter does not fit int8")) =
-    runtime.submit(
-      s,
-      "big-limit",
-      app.credit,
-      SetLimit("big", 9_223_372_036_854_775_808),
-    )
+  // A limit of 2^63 does not fit its column, and the refusal is recorded.
+  let past = SetLimit("big", 9_223_372_036_854_775_808)
+  let assert Ok(#(s, runtime.Refused(policy.InvalidLimit))) =
+    runtime.submit(s, "big-limit", app.credit, past)
+  let assert Ok(Some(_)) = runtime.audit(s, "big-limit")
   let assert #(9_007_199_254_740_994, 9_007_199_254_740_995) =
     scenario.within_limit(read("big"))
   io.println(
@@ -1138,7 +1135,7 @@ fn checks(
   io.println(
     "postgres: memory and PostgreSQL agreed after each of "
     <> int.to_string(list.length(steps))
-    <> " steps, in receipts, books and deadlines; two numbers past their column ended the turn on PostgreSQL alone",
+    <> " steps, in receipts, books and deadlines, and refused the same numbers and sums past their column",
   )
   // A second handle from a fresh definition opens the same schema.
   let assert Ok(again) = ledger.new(postgres.ports())

@@ -36,7 +36,7 @@ import ledger/policy.{
   type Standing, Account, Cancelled, Current, InvalidAmount, InvalidLimit,
   Invoice, InvoiceExists, NotCancelled, NotOpen, Open, OutOfStep, OverLimit,
   Overdue, Paid, PartiallyPaid, Payment, Reminded, Settled, Standing,
-  UnknownAccount, UnknownInvoice,
+  UnknownAccount, UnknownInvoice, most,
 }
 import ledger/wire.{
   type Close, type Collect, type CreditCommand, type InvoiceAnswer,
@@ -335,7 +335,8 @@ fn decide_credit(
   _now: Int,
 ) -> workflow.Decision(Int, Account, Refusal) {
   case command, account {
-    _, _ if command.limit < 0 -> workflow.Refuse(InvalidLimit)
+    _, _ if command.limit < 0 || command.limit > most ->
+      workflow.Refuse(InvalidLimit)
     OpenAccount(..), Some(_) -> workflow.Refuse(policy.AccountExists)
     OpenAccount(_, limit), None -> workflow.Accept(limit, Account(limit, 0))
     SetLimit(..), None -> workflow.Refuse(UnknownAccount)
@@ -354,7 +355,10 @@ fn decide_invoice(
   _now: Int,
 ) -> workflow.Decision(InvoiceAnswer, Invoice, Refusal) {
   case command, current, standing {
-    Issue(amount:, ..), _, _ if amount <= 0 -> workflow.Refuse(InvalidAmount)
+    // `react` adds `grace` to a due time only once that has passed.
+    Issue(amount:, due:, ..), _, _
+      if amount <= 0 || amount > most || due < 0 || due > most
+    -> workflow.Refuse(InvalidAmount)
     Issue(..), _, Some(Standing(None, _)) -> workflow.Refuse(UnknownAccount)
     Issue(..), Some(_), _ -> workflow.Refuse(InvoiceExists)
     Issue(amount:, due:, ..), None, Some(Standing(Some(limits), open)) ->
@@ -416,7 +420,8 @@ fn decide_payment(
   _now: Int,
 ) -> workflow.Decision(Receipt, Settlement, Refusal) {
   case state {
-    _ if command.amount <= 0 -> workflow.Refuse(InvalidAmount)
+    _ if command.amount <= 0 || command.amount > most ->
+      workflow.Refuse(InvalidAmount)
     Paying(None, _, _) -> workflow.Refuse(UnknownAccount)
     Paying(_, _, True) -> workflow.Refuse(policy.DuplicatePayment)
     Paying(_, None, _) -> workflow.Refuse(UnknownInvoice)
@@ -424,19 +429,24 @@ fn decide_payment(
       workflow.Refuse(NotOpen)
     Paying(Some(account), Some(invoice), False) -> {
       let #(applied, credited) = policy.split_payment(invoice, command.amount)
+      let credit = account.credit + credited
       let paid = invoice.paid + applied
       let status = case paid == invoice.amount {
         True -> Paid
         False -> Open
       }
-      workflow.Accept(
-        Receipt(applied, credited, status == Paid),
-        Settlement(
-          Account(..account, credit: account.credit + credited),
-          Invoice(..invoice, paid:, status:),
-          Payment(command.invoice, command.amount, applied),
-        ),
-      )
+      case credit <= most {
+        False -> workflow.Refuse(InvalidAmount)
+        True ->
+          workflow.Accept(
+            Receipt(applied, credited, status == Paid),
+            Settlement(
+              Account(..account, credit:),
+              Invoice(..invoice, paid:, status:),
+              Payment(command.invoice, command.amount, applied),
+            ),
+          )
+      }
     }
   }
 }

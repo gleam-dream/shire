@@ -105,18 +105,24 @@ controls run, and then exactly their seven accounts. With it, it finds nothing.
   identical submissions share one outcome. 8 racing payloads under one ID give
   1 acceptance and 7 `ReusedId`. One payment ID raced on two invoices commits
   one row and one `DuplicatePayment`, with no duplicate-key fault.
-- **Memory and PostgreSQL agree.** `folio/conformance` sends 52 commands and
+- **Memory and PostgreSQL agree.** `folio/conformance` sends 67 commands and
   deliveries to both, on checked stores. The receipts, with the state and facts
   each turn loaded, the accounts' whole books and the deadlines are equal after
-  each. Two numbers past their column end the turn on PostgreSQL alone, one of
-  them a credit whose payment fits.
+  each. No step is an exception.
+- **A number past its column is refused, on both stores alike.** `save` cannot
+  refuse, so the rules compare with `policy.most`: limits, amounts, due times,
+  and the credit that a payment would leave. The open total needs no bound of
+  its own, because it stays within the limit. The scenario takes each of them
+  to the largest number and one past it. The caller gets `InvalidLimit` or
+  `InvalidAmount`, which is recorded. A due time gets `InvalidAmount` too: a
+  refusal of its own would be another stored format, and so a new release.
 - **Conflicts were real.** The server log shows 45 serialization failures in the
   database without the trigger and 50 in the one with it, in each of three runs,
   and no deadlock. The two do not run the same checks. No call answered `Busy`
   in the race of 48.
 - **Money is exact.** Amounts are `bigint` columns and Gleam integers. A total
-  of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by the driver's
-  check and the turn records nothing.
+  of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by the rule, and
+  the refusal is recorded.
 
 ## What written ports made better
 
@@ -247,7 +253,7 @@ in place. `s.change.amount` did not compile until `save` was written as
 | 10. An address without a workflow built | `context.build` answers `Undefined` (*probe*). An address of another definition is still found only in the turn |
 | 11. Payments could not reference invoices | see above |
 | 13. A port could not be wrapped in a test | a test builds its own port from functions that the application exports, as STORAGE.md says: `postgres.reopen(load)` and `postgres.load_reopen` |
-| 16. `port.bigint` was easy to forget | the driver refuses an integer that does not fit its column |
+| 16. `port.bigint` was easy to forget | the driver refuses an integer that does not fit its column. That ends the turn with a fault, so the rules refuse such a number first |
 
 ## Rules that are the application's
 

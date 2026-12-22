@@ -6,6 +6,10 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 
+/// The largest number that a `bigint` column holds. Memory has no columns, so
+/// the rules bound what they accept, and both stores refuse the same commands.
+pub const most = 9_223_372_036_854_775_807
+
 pub type Account {
   Account(limit: Int, credit: Int)
 }
@@ -50,11 +54,14 @@ pub type Standing {
 pub type Refusal {
   UnknownAccount
   AccountExists
+  /// Below zero, or past what a column holds.
   InvalidLimit
   /// The open total that already exists and the limit it would breach.
   OverLimit(open: Int, limit: Int)
   InvoiceExists
   UnknownInvoice
+  /// An amount that is not positive, or a number that a column would not hold:
+  /// the amount, the due time, or the credit that a payment would leave.
   InvalidAmount
   NotOpen
   PartiallyPaid
