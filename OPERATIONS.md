@@ -264,8 +264,8 @@ takes milliseconds. 0.1 still runs on a schema prepared this way. `125af44`
 does not open on it: it refuses the column `shard` until the file and the new
 release are there. The same statements prepare its installations; those that it
 has done already change nothing. `scripts/migrations` proves these steps on four
-million turns of 0.1, up and down; they are the ones of
-`scripts/large_journal.sql`.
+million turns of 0.1, up and down, and `scripts/qualify` on a million of
+`125af44`; they are the ones of `scripts/large_journal.sql`.
 
 ## Database roles
 

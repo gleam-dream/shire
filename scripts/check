@@ -391,6 +391,15 @@ part_upgrades() {
   done
   pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
   resume_cluster
+  # A million receipts take the file near its limit, or past it on a busy
+  # machine. So the operator's statements run first, as OPERATIONS.md says, on
+  # both older engines.
+  for old in legacy alarms; do
+    began=$SECONDS
+    sed "s/legacy\./$old./g" scripts/large_journal.sql \
+      | psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres
+    echo "$old: a million receipts were prepared in $((SECONDS - began)) s"
+  done
   gleam run -m adoption
   (cd "$tmp/layout" && gleam run -m layout_refused)
 }
