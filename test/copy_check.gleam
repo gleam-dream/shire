@@ -154,7 +154,8 @@ fn delivered(pool: Pool) -> List(String) {
   let assert Ok(tickets) = runtime.ready(store, 100)
   list.each(tickets, fn(ticket) {
     let assert Ok(_) = runtime.deliver(store, ticket)
-    let assert Ok(Reproduced) = runtime.replay_delivery(store, ticket)
+    let assert Ok(Reproduced) =
+      runtime.replay_delivery(store, runtime.id(ticket))
   })
   received(seen, [])
 }

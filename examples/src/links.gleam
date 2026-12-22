@@ -341,7 +341,8 @@ fn run(
   let s = clock.set(s, 1)
   let assert Ok(#(s, again)) = runtime.deliver(s, ticket)
   let assert True = again == refused
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(s, runtime.id(ticket))
   let assert True = names(s) == no_names()
   // The refusal queued no follow-up either, due or not.
   let assert Ok([]) = runtime.ready(clock.set(s, 10), 10)

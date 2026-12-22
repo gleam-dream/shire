@@ -157,7 +157,7 @@ pub fn cross_context_and_slot_test() -> Nil {
     runtime.deliver(runtime.memory(p, Nil), w)
   let assert Ok(#(s, runtime.Recorded("post", runtime.Accepted("")))) =
     runtime.deliver(s, w)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, w)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, runtime.id(w))
   let assert Ok([_]) = runtime.ready(s, 5)
   Nil
 }
@@ -470,7 +470,8 @@ pub fn document_timer_test() -> Nil {
   let assert Ok(#(_, runtime.Accepted(1))) =
     runtime.submit(done, "one", edit, "first")
   assert runtime.data(done) == Locked(["first"])
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(done, ticket)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(done, runtime.id(ticket))
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "one")
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "two")
   Nil

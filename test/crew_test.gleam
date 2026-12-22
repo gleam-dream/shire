@@ -105,7 +105,8 @@ pub fn a_refused_delivery_is_consumed_test() -> Nil {
   let assert Refused("full") = refused
   let assert Ok([]) = runtime.ready(s, 10)
   let assert 0 = staff(s, "a")
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(s, runtime.id(ticket))
   // Redelivery reuses the receipt.
   let assert Ok(#(_, runtime.Recorded("join", again))) =
     runtime.deliver(s, ticket)

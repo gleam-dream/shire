@@ -139,7 +139,8 @@ fn baseline(pool: process.Name(pog.Message)) -> Nil {
   let assert True = again == negative
   // Its successor is armed one millisecond after this turn.
   let assert Ok(_) = runtime.deliver(db, old)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(db, old)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(db, runtime.id(old))
   let assert [Some(turn)] = claims(pool, "legacy")
   let assert True = turn == baseline_work
   let assert Ok(_) = runtime.deliver(db, old)

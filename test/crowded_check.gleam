@@ -330,7 +330,8 @@ pub fn run(
   let assert Ok(#(_, runtime.Recorded("ring", Accepted("3")))) =
     runtime.deliver(s, ticket)
   let assert Ok(runtime.Reproduced) = runtime.replay(s, "2")
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(s, runtime.id(ticket))
   let assert Ok(Some(_)) = runtime.audit(s, "2")
   let assert Ok(None) = runtime.audit(s, "none")
   let assert Ok(runtime.Comparison([], 3)) =

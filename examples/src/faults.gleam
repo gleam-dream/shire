@@ -323,7 +323,8 @@ fn poison(name: process.Name(pog.Message)) -> Nil {
   let assert Ok([sick, ticket]) = runtime.ready(s, 2)
   let assert Error(error.Corrupt("sql row")) = runtime.deliver(s, sick)
   let assert Ok(#(_, _)) = runtime.deliver(s, ticket)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(s, runtime.id(ticket))
   let assert Ok([_]) = runtime.ready(s, 2)
   sql(pool, "UPDATE booking.notices SET sent=0 WHERE guest='sick'")
   sql(pool, "ALTER TABLE booking.notices ALTER sent SET NOT NULL")

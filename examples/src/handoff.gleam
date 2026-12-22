@@ -171,7 +171,8 @@ fn delivered() -> Nil {
   let assert Ok([again]) = runtime.ready(next, 1)
   let assert Ok(_) = runtime.deliver(next, again)
   let assert Ok(_) = runtime.deliver(next, again)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(next, again)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(next, runtime.id(again))
   let assert Ok([]) = runtime.ready(next, 1)
   let assert [#("user", 11)] = dict.to_list(bank.stored(pool).balances)
   io.println(

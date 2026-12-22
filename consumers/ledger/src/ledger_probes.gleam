@@ -118,7 +118,7 @@ fn delivery_outcome() -> Nil {
   let assert True = audit.recorded == runtime.Recorded("collection", refused)
   // Submissions and deliveries are audited apart.
   let assert Ok(None) = runtime.audit(s, id)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, runtime.id(ticket))
   io.println(
     "probe delivery: a refused deadline returned Refused(Settled), and audit_delivery found it by work id",
   )

@@ -1103,6 +1103,18 @@ pub fn owes(ep: Endpoint(c, a, r), obligation: p.Obligation) -> Bool {
   string.starts_with(obligation.owner, ep.id.name <> ":")
 }
 
+/// Refuse an address of another definition.
+pub fn owned(
+  store: Store(mode),
+  ep: Endpoint(c, a, r),
+  next: fn() -> Result(b, Fault),
+) -> Result(b, Fault) {
+  case declares(store, ep.id) {
+    True -> next()
+    False -> Error(error.Mismatch(ep.id.name))
+  }
+}
+
 /// The recorded turn of a submission, by its message ID.
 pub fn audit(store: Store(mode), id: String) -> Result(Option(p.Saved), Fault) {
   find_record(store, "input:" <> id)
@@ -1220,11 +1232,11 @@ pub fn replay(store: Store(mode), id: String) -> Result(Replayed, Fault) {
 
 pub fn replay_delivery(
   store: Store(mode),
-  ticket: Ticket,
+  id: String,
 ) -> Result(Replayed, Fault) {
-  case store.lineage == ticket.lineage {
-    True -> check_record(store, ticket.work.id)
-    False -> Error(error.Mismatch(ticket.context))
+  case string.starts_with(id, "work:") {
+    True -> check_record(store, id)
+    False -> Ok(Missing)
   }
 }
 

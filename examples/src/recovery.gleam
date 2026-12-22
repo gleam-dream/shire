@@ -125,7 +125,7 @@ fn restore(pool: process.Name(pog.Message)) {
   let assert Ok(_) = runtime.deliver(db, w)
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(db, "new", record, codec.Current(#("x", 2)))
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(db, w)
+  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(db, runtime.id(w))
   // Evidence of another revision is not compared.
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(db, "first")
   process.sleep(10)

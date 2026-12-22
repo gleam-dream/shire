@@ -266,7 +266,7 @@ fn foreign_results(
   let assert True =
     runtime.deliver(s, ticket) |> result.replace(Nil) == breached
   let assert Ok(runtime.InsufficientEvidence) =
-    runtime.replay_delivery(s, ticket)
+    runtime.replay_delivery(s, runtime.id(ticket))
   let assert True = rows() == before
   io.println(
     "postgres: a broken reference and a breached invariant of an older release were corrupt to audit and to redeliver, kept their IDs, and ran nothing",

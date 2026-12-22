@@ -208,7 +208,8 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   // A ticket is tied to the store that fetched it.
   let reopened = installed.open(app.program, pool)
   let assert Error(error.Mismatch(_)) = runtime.deliver(reopened, t4)
-  let assert Ok(runtime.Reproduced) = runtime.replay_delivery(store, t4)
+  let assert Ok(runtime.Reproduced) =
+    runtime.replay_delivery(store, runtime.id(t4))
   let assert Ok([]) = runtime.ready(store, 10)
   Nil
 }

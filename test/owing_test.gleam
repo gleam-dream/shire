@@ -206,6 +206,12 @@ pub fn direct_test() {
   assert settlement(s, "open") == Some(Settled(Error("cancelled")))
   assert runtime.replay(s, "open") == Ok(Reproduced)
   assert runtime.replay(s, "no") == Ok(Reproduced)
+  // An address of another definition, though it has the same name and formats.
+  let #(other, _) = office(owing.rule)
+  assert runtime.settlement(s, "open", other.cases)
+    == Error(error.Mismatch("cases"))
+  assert runtime.settlement(s, "nothing", other.cases)
+    == Error(error.Mismatch("cases"))
 }
 
 /// The control: a decision that settles without looking ends in a fault, and

@@ -68,7 +68,8 @@ pub fn workflow(ticket: Ticket) -> String {
   engine.destination(ticket)
 }
 
-/// The work's ID: `audit_delivery` finds the turn that consumed it.
+/// The work's ID: `audit_delivery` and `replay_delivery` find the turn that
+/// consumed it.
 pub fn id(ticket: Ticket) -> String {
   engine.work_id(ticket)
 }
@@ -199,12 +200,14 @@ pub type Settlement(answer, refusal) {
 }
 
 /// What became of a submission that was `Owed`, by its message ID. None if
-/// its turn owed nothing, or there is no such turn.
+/// its turn owed nothing, or there is no such turn. An address of another
+/// definition is a `Mismatch`, as in `submit`.
 pub fn settlement(
   store: Store(m),
   id: String,
   address: workflow.Address(c, a, r),
 ) -> Result(Option(Settlement(a, r)), Fault) {
+  use <- engine.owned(store, address)
   use found <- result.try(engine.obligation(store, id))
   case found {
     None -> Ok(None)
@@ -318,12 +321,10 @@ pub fn replay(store: Store(m), id: String) -> Result(Replay, Fault) {
   result.map(engine.replay(store, id), replayed)
 }
 
-/// Compare the current rules with the turn that consumed a ticket.
-pub fn replay_delivery(
-  store: Store(m),
-  ticket: Ticket,
-) -> Result(Replay, Fault) {
-  result.map(engine.replay_delivery(store, ticket), replayed)
+/// Compare the current rules with the turn that consumed a work item, by its
+/// work ID as in `audit_delivery`.
+pub fn replay_delivery(store: Store(m), id: String) -> Result(Replay, Fault) {
+  result.map(engine.replay_delivery(store, id), replayed)
 }
 
 /// Open the context for a definition, under the application role: no DDL.
