@@ -5,13 +5,14 @@
 //// its own pool, definition and store and only its own schema, as two
 //// independently deployed services would. The stores are checked: after each
 //// `save` a turn loads again what it saved. Supervised runtimes deliver
-//// deadlines and outlet messages; the outlet receivers are `reservations/bridge` plus
-//// fault injection (lost acknowledgements, a receiver that is not ready).
+//// deadlines, and outlet messages over the links of `reservations/bridge`. The
+//// faults are the databases' own: a turn that may not commit yet stands for a
+//// receiver that is not ready, or for an acknowledgement that is lost.
 
+import folio/codec.{type Codec}
 import folio/error.{type Fault}
 import folio/port
 import folio/runtime.{type Store}
-import gleam/bool
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -20,12 +21,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
-import gleam/result
 import gleam/string
 import pog
 import reservations/bridge
 import reservations/contract.{
-  type HoldCommand, type HoldEvent, Cancel, Confirm, Place, SetStock,
+  type HoldCommand, Cancel, Confirm, HoldLapsed, Place, SetStock,
 }
 import reservations/inventory.{type Inventory, type Sku}
 import reservations/orders.{type Orders, type View}
@@ -120,147 +120,199 @@ fn now(w: World) -> Int {
   t
 }
 
-// --- receivers ---------------------------------------------------------
+// --- faults ------------------------------------------------------------
 
-/// What a destination's fault means for the sender. A busy or unsure
-/// destination is retried later; anything else, including a handle that no
-/// longer matches its schema, is rejected and counted towards quarantine.
-fn declined(fault: Fault) -> error.Declined {
-  case fault {
-    error.Busy | error.Uncertain -> error.RetryLater(string.inspect(fault))
-    _ -> error.Rejected(string.inspect(fault))
+/// What PostgreSQL reports of a turn that `stop` keeps from committing. The
+/// class says that a resource is short, so a later attempt may succeed.
+const stopped = "53400"
+
+/// Let each database refuse the receipts of the commands that `stop` names.
+fn stoppable(pool: process.Name(pog.Message), context: String) -> Nil {
+  execute(pool, "CREATE TABLE public.stopped (command text PRIMARY KEY)", [])
+  execute(
+    pool,
+    "CREATE FUNCTION public.refuse_stopped() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF EXISTS (SELECT FROM public.stopped s WHERE s.command = NEW.command) THEN
+        RAISE EXCEPTION 'stopped' USING ERRCODE = '"
+      <> stopped
+      <> "';
+      END IF;
+      RETURN NEW;
+    END $$",
+    [],
+  )
+  execute(
+    pool,
+    "CREATE TRIGGER refuse_stopped BEFORE INSERT ON "
+      <> context
+      <> ".folio_journal FOR EACH ROW EXECUTE FUNCTION public.refuse_stopped()",
+    [],
+  )
+}
+
+fn unstoppable(pool: process.Name(pog.Message), context: String) -> Nil {
+  execute(
+    pool,
+    "DROP TRIGGER refuse_stopped ON " <> context <> ".folio_journal",
+    [],
+  )
+}
+
+fn execute(
+  pool: process.Name(pog.Message),
+  sql: String,
+  values: List(String),
+) -> Nil {
+  let assert Ok(_) =
+    list.fold(values, pog.query(sql), fn(query, value) {
+      pog.parameter(query, pog.text(value))
+    })
+    |> pog.execute(pog.named_connection(pool))
+    as sql
+  Nil
+}
+
+/// A command as one context's journal has it: its own, or one that its outlet
+/// published and that it records as delivered.
+type Stop {
+  Stop(pool: process.Name(pog.Message), command: String)
+}
+
+fn at_inventory(w: World, command: HoldCommand) -> Stop {
+  Stop(w.stock_pool, written(contract.hold_command(), command))
+}
+
+fn at_orders(
+  w: World,
+  id: String,
+  sku: String,
+  reply: orders.HoldReply,
+) -> Stop {
+  Stop(
+    w.book_pool,
+    written(orders.order_command(), orders.Reply(id, sku, reply)),
+  )
+}
+
+/// Orders has the reply and cannot record that its command is delivered.
+fn command_done(w: World, command: HoldCommand) -> Stop {
+  Stop(w.book_pool, written(contract.hold_command(), command))
+}
+
+/// Orders knows of the event and inventory cannot record that.
+fn event_done(w: World, event: contract.HoldEvent) -> Stop {
+  Stop(w.stock_pool, written(contract.hold_event(), event))
+}
+
+fn written(codec: Codec(a), value: a) -> String {
+  let assert Ok(text) = codec.encode(codec, value)
+  text
+}
+
+fn stop(stop: Stop) -> Nil {
+  execute(stop.pool, "INSERT INTO public.stopped (command) VALUES ($1)", [
+    stop.command,
+  ])
+}
+
+fn go(stop: Stop) -> Nil {
+  execute(stop.pool, "DELETE FROM public.stopped WHERE command = $1", [
+    stop.command,
+  ])
+}
+
+// --- what the workers report -------------------------------------------
+
+/// The receipt that a delivery left in the other context, and that of the
+/// reply to it.
+fn receipts(
+  w: World,
+  id: String,
+  workflow: String,
+) -> #(Option(runtime.Audit), Option(runtime.Audit)) {
+  let audit = fn(store, id) {
+    let assert Ok(audit) = runtime.audit(store, id)
+    audit
+  }
+  case workflow {
+    "hold_commands" -> {
+      let id = "folio:orders:" <> id
+      #(audit(w.stock, id), audit(w.book, id <> ":reply"))
+    }
+    _ -> #(audit(w.book, "folio:inventory:" <> id), None)
   }
 }
 
-/// The acknowledgement is lost once, after the receiver committed.
-fn lose_once(
-  when: Bool,
-  key: String,
-  next: fn() -> Result(Nil, error.Declined),
-) -> Result(Nil, error.Declined) {
-  case when {
-    False -> next()
-    True ->
-      case bump("lose:" <> key) {
-        1 -> {
-          note("lost-acks")
-          Error(error.RetryLater("acknowledgement lost"))
+/// A delivery done again must find exactly what the first one recorded.
+fn same_receipts(
+  id: String,
+  receipts: #(Option(runtime.Audit), Option(runtime.Audit)),
+) -> Nil {
+  let same = fn(name, receipt) {
+    case receipt {
+      None -> Nil
+      Some(_) -> {
+        let seen = string.inspect(receipt)
+        case remember(name <> id, seen) == seen {
+          True -> Nil
+          False -> note("mismatch")
         }
-        2 -> {
-          note("recovered")
-          next()
-        }
-        _ -> next()
       }
+    }
   }
-}
-
-/// Some receivers are not ready yet; they ask to be called later.
-fn ready(w: World, command: HoldCommand, now: Int) -> Bool {
-  case command {
-    // Hold the second confirmation of o4 until orders knows that its hold
-    // lapsed, and that of o7 only until the hold has lapsed.
-    Confirm("B", "o4") -> order_failed(w, "o4")
-    Confirm("D", "o7") -> hold_status(w, "D", "o7") == Some(contract.Expired)
-    // Deliver o5's hold request only after the order's expiry time.
-    Place("A", "o5", ..) -> now >= readback.order(view(w, "o5")).expires_at
-    // Deliver o6's first hold request only after the order failed.
-    Place("B", "o6", ..) -> order_failed(w, "o6")
-    _ -> True
-  }
-}
-
-fn order_failed(w: World, id: String) -> Bool {
-  readback.order(view(w, id)).status == orders.Failed
+  same("there ", receipts.0)
+  same("back ", receipts.1)
 }
 
 /// A reply that found its line settled already.
-fn note_stale(
-  outcome: runtime.Outcome(a, orders.OrderRefusal),
-  reply: String,
-  id: String,
-) -> Nil {
-  case outcome {
-    runtime.Refused(orders.Stale(sku)) ->
+fn note_stale(receipt: Option(runtime.Audit), reply: String) -> Nil {
+  case receipt {
+    Some(runtime.Audit(
+      recorded: runtime.Recorded(_, runtime.Refused(reason)),
+      command:,
+      ..,
+    )) -> {
+      let assert Ok(orders.Stale(sku)) =
+        codec.decode(orders.order_refusal(), reason)
+      let assert Ok(orders.Reply(order: id, ..)) =
+        codec.decode(orders.order_command(), command)
       note("stale " <> reply <> ":" <> id <> ":" <> sku)
+    }
     _ -> Nil
   }
 }
 
-fn command_sink(
-  w: World,
-  id: String,
-  command: HoldCommand,
-  now: Int,
-) -> Result(Nil, error.Declined) {
-  case ready(w, command, now) {
-    False -> Error(error.RetryLater("not ready"))
-    True -> {
-      use #(_, outcome) <- result.try(
-        runtime.submit(w.stock, id, w.inv.hold, command)
-        |> result.map_error(declined),
-      )
-      // A redelivery must see exactly the outcome first recorded.
-      let seen = string.inspect(outcome)
-      case remember(id, seen) == seen {
-        True -> Nil
-        False -> note("mismatch")
-      }
-      let is_place = case command {
-        Place(..) -> True
-        _ -> False
-      }
-      use <- lose_once(command.hold == "o3" && is_place, "inventory:" <> id)
-      use reply <- result.try(
-        bridge.reply(command, outcome) |> result.map_error(declined),
-      )
-      use #(_, answered) <- result.try(
-        runtime.submit(
-          w.book,
-          bridge.reply_id(id),
-          w.ord.order,
-          orders.Reply(command.hold, command.sku, reply),
-        )
-        |> result.map_error(declined),
-      )
-      note_stale(answered, "answer", command.hold)
-      use <- lose_once(command.hold == "o3" && !is_place, "orders:" <> id)
-      Ok(Nil)
-    }
-  }
-}
-
-fn event_sink(
-  w: World,
-  id: String,
-  event: HoldEvent,
-) -> Result(Nil, error.Declined) {
-  // Hold the event of o7 until the late confirmation has failed the order.
-  use <- bool.guard(
-    event.reference == "o7" && !order_failed(w, "o7"),
-    Error(error.RetryLater("not ready")),
-  )
-  use #(_, outcome) <- result.try(
-    bridge.event(w.book, w.ord, id, event) |> result.map_error(declined),
-  )
-  let seen = string.inspect(outcome)
-  case remember(id, seen) == seen {
-    True -> Nil
-    False -> note("mismatch")
-  }
-  note_stale(outcome, "event", event.reference)
-  note("lapsed:" <> event.reference <> ":" <> event.sku)
-  use <- lose_once(event.reference == "o4", "event:" <> id)
-  Ok(Nil)
-}
-
-fn observe(event: runtime.Event) -> Nil {
+fn observe(w: World, event: runtime.Event) -> Nil {
   case event {
+    // The sender's own commit failed after the other side's.
+    runtime.Delayed(id, workflow, error.Storage(code)) if code == stopped -> {
+      let receipts = receipts(w, id, workflow)
+      let assert Some(_) = receipts.0
+      same_receipts(id, receipts)
+      case bump("lost:" <> id) {
+        1 -> note("lost-acks")
+        _ -> Nil
+      }
+    }
     runtime.Delayed(_, workflow, error.Unacknowledged(error.RetryLater(why))) ->
       note("retry:" <> workflow <> ":" <> why)
     runtime.Delayed(_, workflow, fault) ->
       note("delayed:" <> workflow <> ":" <> string.inspect(fault))
     runtime.Unavailable(fault) -> note("unavailable:" <> string.inspect(fault))
+    runtime.Processed(id, "hold_commands" as workflow, ..)
+    | runtime.Processed(id, "hold_events" as workflow, ..) -> {
+      let receipts = receipts(w, id, workflow)
+      let assert Some(_) = receipts.0
+      same_receipts(id, receipts)
+      case workflow {
+        "hold_commands" -> note_stale(receipts.1, "answer")
+        _ -> note_stale(receipts.0, "event")
+      }
+      case count("lost:" <> id) > 0 && bump("recovered:" <> id) == 1 {
+        True -> note("recovered")
+        False -> Nil
+      }
+    }
     runtime.Processed(..) -> Nil
     runtime.Dropped(n) -> note("dropped:" <> int.to_string(n))
   }
@@ -331,13 +383,21 @@ fn place_order(
   lines: List(#(String, Int)),
   ttl: Int,
 ) -> Nil {
-  let t = now(w)
+  place_order_until(w, id, lines, now(w) + ttl)
+}
+
+fn place_order_until(
+  w: World,
+  id: String,
+  lines: List(#(String, Int)),
+  expires_at: Int,
+) -> Nil {
   let assert Ok(#(_, runtime.Accepted(orders.Pending))) =
     runtime.submit(
       w.book,
       id,
       w.ord.order,
-      orders.PlaceOrder(id, "customer-" <> id, lines, t + ttl),
+      orders.PlaceOrder(id, "customer-" <> id, lines, expires_at),
     )
   Nil
 }
@@ -394,8 +454,23 @@ fn refused_second(w: World) -> Nil {
 }
 
 fn lost_acks(w: World) -> Nil {
+  let grants =
+    list.map(["A", "B"], fn(sku) { at_orders(w, "o3", sku, orders.Granted) })
+  let confirmations =
+    list.map(["A", "B"], fn(sku) { command_done(w, Confirm(sku, "o3")) })
+  list.each(list.append(grants, confirmations), stop)
   place_order(w, "o3", [#("A", 1), #("B", 1)], 60_000)
+  // Inventory holds both lines, and orders has heard of neither.
+  until("o3 grants lost", fn() { count("lost-acks") >= 2 }, 20_000)
+  let assert Some(contract.Held) = hold_status(w, "A", "o3")
+  let assert Some(contract.Held) = hold_status(w, "B", "o3")
+  let assert orders.Requested = readback.line(view(w, "o3"), "A")
+  let assert orders.Requested = readback.line(view(w, "o3"), "B")
+  list.each(grants, go)
+  // Orders is complete, and its commands are not recorded as delivered.
   until("o3 complete", status_is(w, "o3", orders.Complete), 20_000)
+  until("o3 answers lost", fn() { count("lost-acks") >= 4 }, 20_000)
+  list.each(confirmations, go)
   until("o3 acks recovered", fn() { count("recovered") >= 4 }, 20_000)
   let assert Some(contract.Confirmed) = hold_status(w, "A", "o3")
   let assert Some(contract.Confirmed) = hold_status(w, "B", "o3")
@@ -416,10 +491,43 @@ fn lost_acks(w: World) -> Nil {
 /// already failed. All four run at once.
 fn late(w: World) -> Nil {
   set_stock(w, "D", 1)
-  place_order(w, "o4", [#("A", 1), #("B", 1)], 1500)
-  place_order(w, "o7", [#("A", 1), #("D", 1)], 1500)
-  place_order(w, "o5", [#("A", 1)], 300)
-  place_order(w, "o6", [#("B", 1), #("C", 5)], 60_000)
+  let t = now(w)
+  // The second confirmations of o4 and o7 wait, as does o7's event.
+  let confirm_o4 = at_inventory(w, Confirm("B", "o4"))
+  let confirm_o7 = at_inventory(w, Confirm("D", "o7"))
+  let event_o7 = at_orders(w, "o7", "D", orders.Expired)
+  // The acknowledgement of o4's event is lost.
+  let event_o4 = event_done(w, HoldLapsed("B", "o4", "o4"))
+  // The hold requests of o5 and the first one of o6 wait.
+  let hold_o5 = at_inventory(w, Place("A", "o5", "o5", 1, t + 300))
+  let hold_o6 = at_inventory(w, Place("B", "o6", "o6", 1, t + 60_000))
+  list.each(
+    [confirm_o4, confirm_o7, event_o7, event_o4, hold_o5, hold_o6],
+    stop,
+  )
+  let lost = count("lost-acks")
+  place_order_until(w, "o4", [#("A", 1), #("B", 1)], t + 1500)
+  place_order_until(w, "o7", [#("A", 1), #("D", 1)], t + 1500)
+  place_order_until(w, "o5", [#("A", 1)], t + 300)
+  place_order_until(w, "o6", [#("B", 1), #("C", 5)], t + 60_000)
+  until("o5's expiry", fn() { now(w) >= t + 300 }, 20_000)
+  go(hold_o5)
+  until("o6 failed", status_is(w, "o6", orders.Failed), 20_000)
+  let assert orders.Requested = readback.line(view(w, "o6"), "B")
+  go(hold_o6)
+  // The confirmation of o7 goes first, and the event of o4.
+  until(
+    "o7's hold expired",
+    fn() { hold_status(w, "D", "o7") == Some(contract.Expired) },
+    20_000,
+  )
+  go(confirm_o7)
+  until("o7 failed", status_is(w, "o7", orders.Failed), 20_000)
+  go(event_o7)
+  until("o4 failed", status_is(w, "o4", orders.Failed), 20_000)
+  go(confirm_o4)
+  until("o4's event lost", fn() { count("lost-acks") > lost }, 20_000)
+  go(event_o4)
   list.each([#("o4", "B", "answer"), #("o7", "D", "event")], fn(lapsed) {
     let #(id, on, second) = lapsed
     until(id <> " failed", status_is(w, id, orders.Failed), 20_000)
@@ -778,13 +886,12 @@ pub fn main() -> Nil {
     "postgres: one scenario of stock, hold and order commands gave the answers and the state it gives in memory",
   )
   let assert Ok(stock_rt) =
-    runtime.connect(w.stock, w.inv.events, fn(id, event, _) {
-      event_sink(w, id, event)
-    })
+    runtime.link(w.stock, bridge.events(w.inv, w.ord), to: w.book)
   let assert Ok(book_rt) =
-    runtime.connect(w.book, w.ord.commands, fn(id, command, t) {
-      command_sink(w, id, command, t)
-    })
+    runtime.link(w.book, bridge.commands(w.ord, w.inv), to: w.stock)
+  stoppable(w.stock_pool, "inventory")
+  stoppable(w.book_pool, "orders")
+  let observe = observe(w, _)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(runtime.supervised(stock_rt, 10, observe))
@@ -802,15 +909,21 @@ pub fn main() -> Nil {
   refused_second(w)
   lost_acks(w)
   late(w)
+  until("o4's event", fn() { count("recovered") == count("lost-acks") }, 20_000)
   let assert 0 = count("mismatch")
-  let assert True = count("lost-acks") == count("recovered")
+  let assert 5 = count("lost-acks")
+  let waited =
+    count("retry:hold_commands:" <> string.inspect(error.Storage(stopped)))
+  let assert True = waited > 0
   io.println(
     "postgres: "
     <> int.to_string(count("lost-acks"))
     <> " lost acknowledgements, all redelivered with the recorded outcome; "
-    <> int.to_string(count("retry:hold_commands:not ready"))
+    <> int.to_string(waited)
     <> " deliveries deferred while a receiver was not ready",
   )
+  unstoppable(w.stock_pool, "inventory")
+  unstoppable(w.book_pool, "orders")
   hot(w)
   race(w)
   durable(w)
