@@ -38,6 +38,7 @@ const scenarios = [
   #("settling", settling),
   #("worker", worker),
   #("renewed", renewed),
+  #("vanished", vanished),
   #("reused", reused),
   #("adopted", adopted),
   #("granted", granted),
@@ -639,6 +640,108 @@ fn renewed(admin: Pool) -> Nil {
   let assert #(0, 2) = #(left.due, left.paused)
   io.println(
     "postgres: with other messages under those IDs a worker quarantined both items, and called no receiver",
+  )
+}
+
+/// A delivery to an outlet looks at the receipt, and once more in its turn. In
+/// between, the receipt is erased and forgotten. The receiver was not called,
+/// so the turn may not write a receipt that says it was.
+fn vanished(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "vanished")
+  let late = standing(desk, "vanished_desk")
+  let seen = process.new_subject()
+  let connected = fn(pool) {
+    let assert Ok(store) =
+      runtime.connect(
+        installed.open(w.desk.definition, pool),
+        w.desk.questions,
+        fn(id, question, _) {
+          process.send(seen, #(id, question))
+          Ok(Nil)
+        },
+      )
+    store
+  }
+  let asking = connected(desk)
+  let slow = connected(late)
+  let encoded = fn(question) {
+    let assert Ok(text) =
+      codec.encode(codec.pair(codec.text, codec.integer), question)
+    text
+  }
+  // The item of the one turn that has just run.
+  let queued = fn(id, question) {
+    let assert Accepted(Nil) = insist(asking, id, w.desk.ask, question)
+    let assert Ok([ticket]) = runtime.ready(asking, 10)
+    ticket
+  }
+  let gone = fn(workflow, question) {
+    let body = encoded(question)
+    let assert Ok(Erasure(1, _, [])) =
+      runtime.erase(asking, fn(name, found, _) {
+        Ok(name == workflow && found == body)
+      })
+    process.sleep(5)
+    let assert Ok(1) = runtime.forget(asking, 1, 10)
+    Nil
+  }
+  // The same message under the old ID, and another one.
+  use #(what, second) <- list.each([#("the same", 1), #("another", 2)])
+  use round <- until_in_time("a receipt that vanished under " <> what)
+  let who = person <> " " <> what <> round
+  let ticket = queued(who, #(who, 1))
+  let assert Ok(_) = runtime.deliver(asking, ticket)
+  let id = runtime.id(ticket)
+  let assert Ok(#(outside, _)) = process.receive(seen, 0)
+  gone("ask", #(who, 1))
+  let again = queued(who, #(who, second))
+  let assert True = runtime.id(again) == id
+  let assert Accepted(Nil) =
+    insist(asking, "first " <> who, w.desk.ask, #("first " <> who, 0))
+  let assert Ok([_, _] as tickets) = runtime.ready(slow, 10)
+  let assert #([behind], [first]) =
+    list.partition(tickets, fn(ticket) { runtime.id(ticket) == id })
+  // The turns of one outlet follow each other. The first stands still, and
+  // the second waits for it with what it has seen.
+  let done = process.new_subject()
+  use Nil <- result.map(
+    beside(
+      desk,
+      [fn() { runtime.deliver(slow, first) |> told }],
+      ends: Ok(Nil),
+      with: fn() {
+        process.spawn(fn() {
+          process.send(done, runtime.deliver(slow, behind) |> told)
+        })
+        process.sleep(700)
+        gone("questions", #(who, 1))
+      },
+    ),
+  )
+  let assert Ok(ended) = process.receive(done, 20_000)
+  let assert Ok(_) = process.receive(seen, 0)
+  // On a machine so slow that the second had not looked yet, it was called.
+  let called = process.receive(seen, 0)
+  let said = string.inspect(#(what, ended, called))
+  let assert Ok(kept) = runtime.audit_delivery(asking, id)
+  let assert True = option.is_some(kept) == result.is_ok(called) as said
+  case called {
+    Ok(_) -> Nil
+    Error(Nil) -> {
+      let assert Error("Busy") = ended as said
+      // Nothing was lost: it is there, and the next delivery calls.
+      let assert Ok(_) = runtime.deliver(asking, again)
+      let assert Ok(call) = process.receive(seen, 0)
+      let assert True = call == #(outside, #(who, second))
+        as string.inspect(call)
+      Nil
+    }
+  }
+  let assert Ok([]) = runtime.ready(asking, 10)
+  io.println(
+    "postgres: a receipt of "
+    <> what
+    <> " message vanished inside a delivery, which then wrote none without a call",
   )
 }
 

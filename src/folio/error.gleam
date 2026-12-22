@@ -4,7 +4,9 @@
 pub type Fault {
   /// Nothing was committed until the call's limit (`runtime.within`), or 256
   /// callers were waiting already: contention, no place or connection, or one
-  /// that failed before COMMIT was sent. Redeliver later.
+  /// that failed before COMMIT was sent. Or an outlet's item had a receipt when
+  /// its delivery began, which was erased and forgotten before it ended.
+  /// Redeliver later.
   Busy
   Unbound(name: String)
   TraceExpired

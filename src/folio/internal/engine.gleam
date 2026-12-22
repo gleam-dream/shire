@@ -916,6 +916,8 @@ fn attempt(
         | Some(Error(error.TooEarly)) -> Ok(p.Replay(e))
         Some(Error(fault)) -> Error(fault)
       }
+    // The receipt was erased and forgotten since. The next delivery calls.
+    None if dispatch.known -> Error(error.Busy)
     None -> {
       use _ <- result.try(case dispatch.source {
         None -> Ok(Nil)
@@ -976,10 +978,11 @@ fn execute(
   id: String,
   message: p.Envelope,
   source: Option(p.Work),
+  known: Bool,
   asker: Option(String),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use owner <- result.try(member.owner(message.body))
-  let dispatch = p.Dispatch(id, owner, message, source, asker)
+  let dispatch = p.Dispatch(id, owner, message, source, known, asker)
   let run = attempt(store.program, member, store.checked, dispatch, _)
   case on {
     On(call, data) -> {
@@ -1017,7 +1020,7 @@ pub fn submit(
     True, True -> {
       use body <- result.try(checked(ep.command, command))
       let message = p.Envelope(ep.id.name, body)
-      execute(store, on, m, "input:" <> id, message, None, None)
+      execute(store, on, m, "input:" <> id, message, None, False, None)
     }
   }
 }
@@ -1038,7 +1041,7 @@ pub fn accept(
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       let message = p.Envelope(name, message.body)
-      execute(store, on, m, "input:" <> id, message, None, asker)
+      execute(store, on, m, "input:" <> id, message, None, False, asker)
     }
   }
 }
@@ -1065,14 +1068,16 @@ pub fn deliver(
     _, True -> Error(error.TooEarly)
     True, False -> {
       use m <- result.try(resolve(store.program, work.message.target))
-      use on <- result.try(case m.id.external, on {
-        False, _ -> Ok(on)
-        True, On(call, data) ->
-          result.map(forward(store, call, work), On(_, data))
+      use #(on, known) <- result.try(case m.id.external, on {
+        False, _ -> Ok(#(on, False))
+        True, On(call, data) -> {
+          use #(call, known) <- result.map(forward(store, call, work))
+          #(On(call, data), known)
+        }
         // A memory store has no receivers.
         True, InMemory(..) -> Error(error.Unbound(m.id.name))
       })
-      execute(store, on, m, work.id, work.message, Some(work), None)
+      execute(store, on, m, work.id, work.message, Some(work), known, None)
     }
   }
 }
@@ -1666,22 +1671,23 @@ fn offer(
 }
 
 /// The first half of a delivery to an outlet: offer the message, unless its
-/// receipt is there. Returns what is left of the call for the second half.
+/// receipt is there. Returns what is left of the call for the second half, and
+/// whether that has to find the receipt again.
 fn forward(
   store: Store(mode),
   call: sql.Call,
   work: p.Work,
-) -> Result(sql.Call, Fault) {
+) -> Result(#(sql.Call, Bool), Fault) {
   use sink <- result.try(sink(store, work.message.target))
   use #(now, found) <- result.try(pg.outgoing(call, work))
   case found, now < work.due {
     _, True -> Error(error.TooEarly)
     // Delivered before. The second half gives that receipt, or refuses an item
     // that has its ID and another message.
-    pg.Delivered, False -> Ok(call)
+    pg.Delivered, False -> Ok(#(call, True))
     pg.Waiting, False ->
       offer(store, call, sink, work.id, work.message.body, now)
-      |> result.replace(sql.acknowledged(call))
+      |> result.replace(#(sql.acknowledged(call), False))
     _, False -> Error(error.Obsolete)
   }
 }
@@ -1986,7 +1992,7 @@ pub fn consume(
   let work = ticket.work
   use on <- turn(store, fn(_) { telemetry.Upkeep })
   use m <- result.try(resolve(store.program, work.message.target))
-  execute(store, on, m, work.id, work.message, Some(work), None)
+  execute(store, on, m, work.id, work.message, Some(work), False, None)
 }
 
 /// Serve an outlet of `store` by a link to the context in `to`.

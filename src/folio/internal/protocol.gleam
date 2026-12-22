@@ -17,6 +17,9 @@ pub type Dispatch {
     owner: String,
     command: Envelope,
     source: Option(Work),
+    /// A receipt was seen for this item of an outlet, so its receiver was not
+    /// called. The turn may repeat that receipt, and may not write one.
+    known: Bool,
     /// Who is to hear of it if the turn owes its answer.
     asker: Option(String),
   )

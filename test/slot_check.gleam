@@ -107,7 +107,7 @@ fn turn(
   source: Option(p.Work),
 ) -> Result(p.Saved, error.Fault) {
   let message = p.Envelope("w", "command")
-  let dispatch = p.Dispatch(id, "one", message, source, None)
+  let dispatch = p.Dispatch(id, "one", message, source, False, None)
   use session <- pg.transact(
     sql.call(pool, schema, sql.within(10_000), meter.new(False)),
     dispatch,
