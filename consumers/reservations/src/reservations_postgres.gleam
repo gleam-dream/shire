@@ -741,11 +741,12 @@ fn hot(w: World) -> Nil {
   )
 }
 
-/// Confirmations submitted at the edge of expiry race the deadline the
-/// runtime delivers. Each hold must end with exactly one winner. The
-/// database stamps each confirmation, so one that lands after the expiry
-/// time but before the deadline is delivered is refused as lapsed and the
-/// deadline then expires the hold: a loss like the one the deadline wins.
+/// Confirmations race the deadline the runtime delivers: ten come early, and
+/// twenty from 75 ms before the expiry to 25 ms after it. Each hold must end
+/// with exactly one winner, and both sides must win some, or no race took
+/// place. The database stamps each confirmation, so one that lands after the
+/// expiry time but before the deadline is delivered is refused as lapsed and
+/// the deadline then expires the hold: a loss like the one the deadline wins.
 fn race(w: World) -> Nil {
   set_stock(w, "RACE", 100)
   let n = 30
@@ -767,16 +768,19 @@ fn race(w: World) -> Nil {
         _ -> False
       }
     })
-  let wait = e - now(w) - 25
+  let wait = e - now(w) - 300
   case wait > 0 {
     True -> process.sleep(wait)
     False -> Nil
   }
   let confirms =
     concurrently(
-      list.map(ids, fn(id) {
+      list.index_map(ids, fn(id, i) {
         fn() {
-          process.sleep(int.random(50))
+          process.sleep(case i < 10 {
+            True -> i * 20
+            False -> 225 + int.random(100)
+          })
           #(id, hold_outcome(w, "rc-" <> id, Confirm("RACE", id)))
         }
       }),
@@ -806,6 +810,7 @@ fn race(w: World) -> Nil {
     })
   let assert #(100, confirmed, 0) = within_stock(w, "RACE")
   let assert True = confirmed == won
+  let assert True = won > 0 && lost > 0 as "only one side of the race won"
   io.println(
     "postgres: "
     <> int.to_string(n)
