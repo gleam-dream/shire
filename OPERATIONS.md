@@ -359,10 +359,10 @@ unrelated items came late was:
 | A lock held on its row | 3.8 s | 3.8 s | 10.0 s |
 | A conflict in every attempt | 0.03 s | 0.03 s | 10.0 s |
 | Attempts of 1 s that end in a conflict | 5.1 s | 5.1 s | 9.9 s |
-| A turn of 4 s | 20.1 s | 8.0 s | 9.8 s |
+| Attempts of 4 s, of which the first ends in a conflict | 20.1 s | 8.0 s | 9.8 s |
 
-(`examples/src/blocked_page.gleam`, one item due every 50 ms, each a single
-run.) Keep turns short, or give slow workflows a context of their own.
+(`examples/src/blocked_page.gleam`, one item due every 50 ms, each a single run;
+the last column is a worker that kept the caller's limit.) Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
 has connected again.
