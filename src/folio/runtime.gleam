@@ -471,6 +471,22 @@ pub fn resume(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   }
 }
 
+/// Offer a message of an outlet again that was delivered before, by the ID of
+/// its receipt here, `work:…`. It is for a receiver that has lost it, as after
+/// the restore of an older backup.
+///
+/// The receiver gets the message under the ID that it had, so one that still
+/// has it takes it for a repeat. Over a `link.request` the answer comes back
+/// too, at once or when it is settled, if this context does not have it yet.
+/// Nothing here changes otherwise, and it may be done again after any fault.
+///
+/// `Obsolete` means that no delivered message has this ID: one that still
+/// waits is the worker's, or `resume`'s. The store must have the outlet's link
+/// or receiver, and needs no worker.
+pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
+  engine.send_again(store, id)
+}
+
 /// The store's time: a memory store's clock, or the database clock in Unix
 /// milliseconds, the time PostgreSQL turns are stamped with.
 pub fn now(store: Store(m)) -> Result(Int, Fault) {

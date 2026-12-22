@@ -2,6 +2,7 @@
 //// what becomes of one that nobody knows, what an observer hears, and what a
 //// copy does with one. `scripts/check` runs it.
 
+import folio/error
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Comparison, Owed, Reproduced}
 import folio/telemetry.{type Event, Called, Deliver, Submit}
@@ -34,6 +35,7 @@ pub fn main() -> Nil {
   restored(admin, hub)
   bereft(admin, hub)
   copied(admin, opened(north, hub, owing.shared))
+  forgotten(admin)
 }
 
 pub fn database(admin: Pool, name: String) -> Pool {
@@ -344,13 +346,10 @@ fn restored(admin: Pool, hub: Pool) -> Nil {
 }
 
 /// The backup is of after the request was delivered and before its reply came.
-/// Nothing sends either again. An operator finds what is missing by the IDs, and
-/// submits the reply under the ID that it had.
+/// Nothing sends either again until an operator has the request sent again.
 fn bereft(admin: Pool, hub: Pool) -> Nil {
   let w = opened(few("north"), hub, owing.shared)
-  insist(w.asking, "gone", w.desk.ask, #("gone", now(w) + 600_000))
-  let assert Ok([ticket]) = runtime.ready(w.asking, 10)
-  let assert Ok(_) = runtime.deliver(w.asking, ticket)
+  let item = asked(w, few("north"), "gone")
   let backup = cloned(admin, "north", "north_later")
   let north = few("north")
   let w = opened(north, w.pool, owing.shared)
@@ -361,26 +360,80 @@ fn bereft(admin: Pool, hub: Pool) -> Nil {
   let w = opened(backup, w.pool, owing.shared)
   working(w, fn() { process.sleep(500) })
   let assert [] = told(backup, "gone")
-  // Commands are in base64: this one begins with `gone`.
-  let assert [#(item, _)] =
+  // The query of OPERATIONS.md for requests without a reply.
+  let unanswered =
+    "SELECT id, '' FROM desk.folio_journal AS sent
+     WHERE machine = 'questions' AND NOT EXISTS (
+       SELECT FROM desk.folio_journal
+       WHERE id = 'input:folio:desk:' || sent.id || ':reply')"
+  let assert True = list.key_find(rows(backup, unanswered), item) == Ok("")
+  let assert Ok(Nil) = runtime.send_again(w.asking, item)
+  let assert False = list.key_find(rows(backup, unanswered), item) == Ok("")
+  let assert [#(_, "approved")] = told(backup, "gone")
+  // It may be done twice.
+  let assert Ok(Nil) = runtime.send_again(w.asking, item)
+  let assert [_] = told(backup, "gone")
+  io.println(
+    "postgres: a desk restored to between its request and the reply did not hear by itself; the request, sent again, brought the settlement, and once more changed nothing",
+  )
+}
+
+/// Submit a request and deliver it. Gives the ID of the outlet's item.
+fn asked(w: World, desk: Pool, id: String) -> String {
+  insist(w.asking, id, w.desk.ask, #(id, now(w) + 600_000))
+  let assert Ok([ticket]) = runtime.ready(w.asking, 10)
+  let assert Ok(_) = runtime.deliver(w.asking, ticket)
+  let assert [#(item, "")] =
     rows(
-      backup,
-      "SELECT id, '' FROM desk.folio_journal WHERE machine = 'questions' AND command LIKE 'Z29uZQ%'",
+      desk,
+      "SELECT id, '' FROM desk.folio_journal WHERE machine = 'questions' ORDER BY recorded_at DESC LIMIT 1",
     )
-  let id = "folio:desk:" <> item
-  let assert 0 =
+  let assert True = item == runtime.id(ticket)
+  item
+}
+
+/// The office is restored to before a request came. The desk holds it for
+/// delivered. Sent again it is owed again, and the desk hears of the end.
+fn forgotten(admin: Pool) -> Nil {
+  let w = opened(few("north"), few("hub"), owing.shared)
+  let before = asked(w, few("north"), "kept")
+  let backup = cloned(admin, "hub", "hub_earlier")
+  let w = opened(few("north"), few("hub"), owing.shared)
+  let item = asked(w, few("north"), "forgotten")
+  let north = few("north")
+  let w = opened(north, backup, owing.shared)
+  let owing_now = fn() {
     installed.number(
       backup,
-      "SELECT count(*) FROM desk.folio_journal WHERE id = 'input:"
-        <> id
-        <> ":reply'",
+      "SELECT count(*) FROM office.folio_obligations WHERE turn IS NULL AND owner = 'cases:forgotten'",
     )
-  let assert runtime.Settled(Ok("approved")) = owing_check.settled(w, id)
-  let assert Accepted(Nil) =
-    insist(w.asking, id <> ":reply", w.desk.told, #("gone", "approved"))
-  let assert [#(_, "approved")] = told(backup, "gone")
+  }
+  working(w, fn() { process.sleep(300) })
+  let assert 0 = owing_now()
+  // The one that the office still has is a repeat there.
+  let assert Ok(Nil) = runtime.send_again(w.asking, before)
+  let assert Ok(Nil) = runtime.send_again(w.asking, item)
+  let assert Ok(Nil) = runtime.send_again(w.asking, item)
+  let assert 1 = owing_now()
+  let approve = fn(id) {
+    let assert Accepted("approved") =
+      insist(w.cases, id <> " approve", w.office.cases, Approve(id))
+  }
+  approve("kept")
+  approve("forgotten")
+  until_idle(w, north)
+  let assert [#(_, "approved")] = told(north, "kept")
+  let assert [#(_, "approved")] = told(north, "forgotten")
+
+  // What is no delivered message of an outlet that this store serves.
+  let assert Error(error.Obsolete) = runtime.send_again(w.asking, "work:none")
+  let assert Error(error.Obsolete) =
+    runtime.send_again(w.asking, "input:forgotten")
+  let unlinked = installed.open(w.desk.definition, north)
+  let assert Error(error.Unbound("questions")) =
+    runtime.send_again(unlinked, item)
   io.println(
-    "postgres: a desk restored to between its request and the reply did not hear by itself; the settlement in the office and the reply's ID repaired it",
+    "postgres: an office restored to before a request had no trace of it; the desk sent it again, and heard of its settlement once",
   )
 }
 

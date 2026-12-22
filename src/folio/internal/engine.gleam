@@ -1598,6 +1598,30 @@ fn clock() -> Int
 @external(erlang, "folio_ffi", "left")
 fn left(until: Int) -> Int
 
+fn sink(store: Store(mode), name: String) -> Result(Sink(mode), Fault) {
+  dict.get(store.sinks, name) |> result.replace_error(error.Unbound(name))
+}
+
+/// Call an outlet's receiver with a message, by its work ID.
+fn offer(
+  store: Store(mode),
+  call: sql.Call,
+  sink: Sink(mode),
+  work: String,
+  body: String,
+  now: Int,
+) -> Result(Nil, Fault) {
+  let id = outward(call.schema.name, work)
+  let ms = int.min(receiver_ms, left(call.until))
+  let end = clock() + ms
+  meter.stage(call.spent, meter.Receiver)
+  let answer = call_within(fn() { sink.send(store, id, body, now, end) }, ms)
+  meter.stage(call.spent, meter.Rest)
+  // Without an answer the call may have acted: the next attempt uses the same
+  // ID.
+  result.unwrap(answer, Error(error.Uncertain))
+}
+
 /// The first half of a delivery to an outlet: offer the message, unless its
 /// receipt is there. Returns what is left of the call for the second half.
 fn forward(
@@ -1605,11 +1629,7 @@ fn forward(
   call: sql.Call,
   work: p.Work,
 ) -> Result(sql.Call, Fault) {
-  let name = work.message.target
-  use Sink(send:, ..) <- result.try(
-    dict.get(store.sinks, name)
-    |> result.replace_error(error.Unbound(name)),
-  )
+  use sink <- result.try(sink(store, work.message.target))
   use #(pending, now) <- result.try(
     sql.stamped(call, fn(tx, now) {
       use pending <- result.map(pg.eligible(tx, work, now))
@@ -1618,25 +1638,36 @@ fn forward(
   )
   case pending, now < work.due {
     _, True -> Error(error.TooEarly)
-    True, False -> {
-      let id = outward(call.schema.name, work.id)
-      let ms = int.min(receiver_ms, left(call.until))
-      let end = clock() + ms
-      let offer = fn() { send(store, id, work.message.body, now, end) }
-      meter.stage(call.spent, meter.Receiver)
-      let answer = call_within(offer, ms)
-      meter.stage(call.spent, meter.Rest)
-      case answer {
-        Ok(answer) -> result.replace(answer, sql.acknowledged(call))
-        // The call may have acted: the next attempt uses the same ID.
-        Error(Nil) -> Error(error.Uncertain)
-      }
-    }
+    True, False ->
+      offer(store, call, sink, work.id, work.message.body, now)
+      |> result.replace(sql.acknowledged(call))
     False, False -> {
       use record <- result.try(pg.receipt(call, work.id))
       case record {
         Some(r) if r.message == work.message -> Ok(call)
         _ -> Error(error.Obsolete)
+      }
+    }
+  }
+}
+
+/// Offer a delivered message of an outlet again, by its receipt here.
+pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
+  use <- bool.guard(!p.bounded(id), Error(error.Invalid("message id")))
+  case store.db {
+    Snapshot(..) -> Error(error.Mismatch("postgres"))
+    Pool(pool, _) -> {
+      use call <- upkeep(store, pool)
+      use #(now, found) <- result.try(pg.dated_receipt(call, id))
+      case found {
+        None -> Error(error.Obsolete)
+        Some(saved) -> {
+          let name = saved.message.target
+          use member <- result.try(resolve(store.program, name))
+          use <- bool.guard(!member.id.external, Error(error.Obsolete))
+          use sink <- result.try(sink(store, name))
+          offer(store, call, sink, id, saved.message.body, now)
+        }
       }
     }
   }

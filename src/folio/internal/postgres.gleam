@@ -110,8 +110,16 @@ fn with_receipt(
 }
 
 pub fn receipt(call: sql.Call, id: String) -> Result(Option(p.Saved), Fault) {
-  use _, _, #(_, found) <- with_receipt(call, id)
-  Ok(found)
+  result.map(dated_receipt(call, id), fn(dated) { dated.1 })
+}
+
+/// The same with the time of the transaction that looked.
+pub fn dated_receipt(
+  call: sql.Call,
+  id: String,
+) -> Result(#(Int, Option(p.Saved)), Fault) {
+  use _, now, #(_, found) <- with_receipt(call, id)
+  Ok(#(now, found))
 }
 
 fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
