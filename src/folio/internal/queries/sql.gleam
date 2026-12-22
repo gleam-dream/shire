@@ -258,6 +258,66 @@ SELECT coalesce(current_setting('folio.turn'::text, true), '') = 'on' AS \"in_tu
   |> pog.execute(db)
 }
 
+/// A row you get from running the `latest` query
+/// defined in `./src/folio/internal/queries/sql/latest.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type LatestRow {
+  LatestRow(
+    id: String,
+    owner: String,
+    machine: String,
+    command: String,
+    moment: Int,
+    result: String,
+    detail: String,
+    trace: String,
+  )
+}
+
+/// The latest receipts that still have a trace, newest first.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn latest(
+  db: pog.Connection,
+  arg_1: Int,
+) -> Result(pog.Returned(LatestRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use owner <- decode.field(1, decode.string)
+    use machine <- decode.field(2, decode.string)
+    use command <- decode.field(3, decode.string)
+    use moment <- decode.field(4, decode.int)
+    use result <- decode.field(5, decode.string)
+    use detail <- decode.field(6, decode.string)
+    use trace <- decode.field(7, decode.string)
+    decode.success(LatestRow(
+      id:,
+      owner:,
+      machine:,
+      command:,
+      moment:,
+      result:,
+      detail:,
+      trace:,
+    ))
+  }
+
+  "-- The latest receipts that still have a trace, newest first.
+SELECT id, owner, machine, command, moment, result, detail, trace::text AS \"trace!\"
+FROM folio_journal WHERE trace::text <> 'null'::text
+ORDER BY recorded_at DESC, id DESC LIMIT $1
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `poll` query
 /// defined in `./src/folio/internal/queries/sql/poll.sql`.
 ///

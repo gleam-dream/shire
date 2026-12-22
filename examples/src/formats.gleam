@@ -1,6 +1,6 @@
 //// What a changed command, answer, refusal or key format does to the
 //// receipts and pending work already stored, each changed on its own, and
-//// how `open` and `runtime.unreadable` see it. `STORAGE.md` says how to
+//// how `open` and `runtime.compare` see it. `STORAGE.md` says how to
 //// change a format.
 
 import check
@@ -144,10 +144,20 @@ type Found(c) {
     /// The first release's timer, and what the second could not read of it
     /// before the release.
     timer: runtime.Ticket,
-    unreadable: Bool,
+    unread: Bool,
     accepted: Result(Outcome(Int, String), Fault),
     refused: Result(Outcome(Int, String), Fault),
   )
+}
+
+/// How the definition differs. These turns keep no evidence.
+fn compared(
+  definition: context.Definition(Postgres),
+  pool: process.Name(pog.Message),
+) -> List(runtime.Difference) {
+  let assert Ok(runtime.Comparison(differences, 0)) =
+    runtime.compare(definition, pool, turns: 100)
+  differences
 }
 
 fn after(
@@ -159,20 +169,14 @@ fn after(
   let app = pay(schema, 1, never, formats)
   // The new code asks before the release, when it cannot open yet.
   let assert Error(error.SchemaChanged) = runtime.open(app.definition, pool)
-  let assert Ok(unreadable) = runtime.unreadable(app.definition, pool)
+  let assert [runtime.Revision(0), ..unread] = compared(app.definition, pool)
   releases.release(pog.named_connection(pool), schema, 0, 1, [])
   // `open` succeeds whatever is pending.
   let assert Ok(store) = runtime.open(app.definition, pool)
   let assert Ok([timer]) = runtime.ready(store, 5)
-  let unreadable = case unreadable {
-    [] -> False
-    found -> {
-      let assert True = found == [#(runtime.id(timer), "pay")]
-      True
-    }
-  }
-  let assert Ok(again) = runtime.unreadable(app.definition, pool)
-  let assert True = unreadable == { again != [] }
+  let assert True =
+    unread == [] || unread == [runtime.Unread(runtime.id(timer), "pay")]
+  let assert True = compared(app.definition, pool) == unread
   // Every old receipt still audits, whatever its formats.
   let assert Ok(Some(_)) = runtime.audit(store, "accepted")
   let assert Ok(Some(_)) = runtime.audit(store, "refused")
@@ -184,7 +188,7 @@ fn after(
     app,
     store,
     timer,
-    unreadable,
+    unread != [],
     send("accepted", #("x", 700)),
     send("refused", #("y", -1)),
   )
@@ -224,8 +228,13 @@ fn recorded(pool: process.Name(pog.Message)) -> Nil {
   releases.release(db, schema, 0, 1, [])
   let assert Ok(Nil) = opens(base(1))
   let assert Error(error.SchemaChanged) = opens(other(1))
+  let assert [runtime.Formats("pay")] = compared(other(1), pool)
+  let assert [] = compared(base(1), pool)
   let assert Ok(Nil) = opens(base(1))
   releases.release(db, schema, 1, 2, [])
+  // Formats recorded at another revision are history.
+  let assert [] = compared(other(2), pool)
+  let assert [runtime.Revision(2)] = compared(base(1), pool)
   let assert Ok(Nil) = opens(other(2))
   let assert 2 =
     releases.number(
@@ -307,7 +316,7 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
   let as_before = fn(found: Found(c)) {
     let assert Ok(Accepted(700)) = found.accepted
     let assert Ok(Refused("negative")) = found.refused
-    let assert False = found.unreadable
+    let assert False = found.unread
     let assert Ok(runtime.Recorded("pay", Accepted("700"))) = delivered(found)
     Nil
   }
@@ -338,7 +347,7 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
       let found = after(pool, schema, Formats(..first(), command:), same)
       let assert Error(error.ReusedId) = found.accepted
       let assert Error(error.ReusedId) = found.refused
-      let assert True = found.unreadable
+      let assert True = found.unread
       let assert Error(error.Corrupt(_)) = delivered(found)
       let assert Ok(runtime.Backlog(pending: 1, paused: 0, ..)) =
         runtime.backlog(found.store)
@@ -351,7 +360,7 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
     },
   )
   io.println(
-    "Commands: a wrapped or remembering codec kept old IDs and timers; one that converts or replaces answered ReusedId, and its timer was listed as unreadable, counted and paused",
+    "Commands: a wrapped or remembering codec kept old IDs and timers; one that converts or replaces answered ReusedId, and its timer was listed as unread, counted and paused",
   )
 }
 
@@ -377,7 +386,7 @@ fn replies(pool: process.Name(pog.Message)) -> Nil {
     before(pool, schema, first(), same)
     let found = after(pool, schema, formats, same)
     // Pending work holds no answer or refusal.
-    let assert False = found.unreadable
+    let assert False = found.unread
     let assert Ok(runtime.Recorded("pay", Accepted(_))) = delivered(found)
     found
   }
@@ -434,7 +443,7 @@ fn keys(pool: process.Name(pog.Message)) -> Nil {
     )
   let assert Error(error.ReusedId) = found.accepted
   let assert Error(error.ReusedId) = found.refused
-  let assert False = found.unreadable
+  let assert False = found.unread
   let assert 2 = timers(found)
   let assert Ok(runtime.Recorded("pay", Accepted("700"))) = delivered(found)
   io.println(
@@ -442,7 +451,7 @@ fn keys(pool: process.Name(pog.Message)) -> Nil {
   )
 }
 
-// --- unreadable ------------------------------------------------------------
+// --- unread ----------------------------------------------------------------
 
 /// The old code asks before a down, about work it cannot read, does not
 /// declare, or whose codec raises, over more than one page.
@@ -459,15 +468,12 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
       never,
       with_command(codec.upgrade("payment", plain(), swapped()), turned),
     )
-  let assert Error(error.SchemaChanged) =
-    runtime.unreadable(
-      pay("formats_absent", 0, never, first()).definition,
-      pool,
-    )
+  let assert [runtime.Tables] =
+    compared(pay("formats_absent", 0, never, first()).definition, pool)
   releases.release(db, schema, 0, 1, [])
   let assert Ok(s) = runtime.open(new.definition, pool)
   let assert Ok(_) = runtime.submit(s, "old form", new.pay, Previous(#("a", 1)))
-  let assert Ok([]) = runtime.unreadable(old.definition, pool)
+  let assert [runtime.Revision(1)] = compared(old.definition, pool)
   // A thousand timers the old code reads, then one it does not.
   releases.execute(
     db,
@@ -477,7 +483,8 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   )
   let assert Ok(_) = runtime.submit(s, "new form", new.pay, Current(#(5, "z")))
   let assert Error(error.SchemaChanged) = runtime.open(old.definition, pool)
-  let assert Ok([#(item, "pay")]) = runtime.unreadable(old.definition, pool)
+  let assert [runtime.Revision(1), runtime.Unread(item, "pay")] =
+    compared(old.definition, pool)
   let assert True =
     releases.number(
       db,
@@ -486,13 +493,13 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
         <> "'",
     )
     == 1
-  let assert Ok([]) = runtime.unreadable(new.definition, pool)
+  let assert [] = compared(new.definition, pool)
   releases.execute(
     db,
     "INSERT INTO formats_down.folio_pending (id,due,machine,command) VALUES ('work:zz',1,'later','x')",
   )
-  let assert Ok([#("work:zz", "later")]) =
-    runtime.unreadable(new.definition, pool)
+  let assert [runtime.Unread("work:zz", "later")] =
+    compared(new.definition, pool)
   releases.execute(
     db,
     "DELETE FROM formats_down.folio_pending WHERE id<>'work:zz' AND slot IS NULL",
@@ -503,12 +510,16 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
       encode: fn(_: Payment) { "" },
       decode: fn(_) { panic as "cannot read" },
     )
-  let assert Ok([_, _, _]) =
-    runtime.unreadable(
-      pay(schema, 0, never, with_command(raising, same)).definition,
-      pool,
-    )
+  let raises = pay(schema, 0, never, with_command(raising, same)).definition
+  let assert [runtime.Revision(1), ..unread] = compared(raises, pool)
+  let assert [_, _, _] = unread
+  // An altered table is told apart, and the work is still listed. Without the
+  // table there is none.
+  releases.execute(db, "DROP INDEX formats_down.folio_ready")
+  let assert True = compared(raises, pool) == [runtime.Tables, ..unread]
+  releases.execute(db, "DROP TABLE formats_down.folio_pending CASCADE")
+  let assert [runtime.Tables] = compared(raises, pool)
   io.println(
-    "Unreadable: old and new code listed exactly the pending items they cannot take, at a revision neither could open",
+    "Unread: old and new code listed exactly the pending items they cannot take, at a revision neither could open",
   )
 }

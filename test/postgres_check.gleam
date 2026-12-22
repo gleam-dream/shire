@@ -38,7 +38,7 @@ pub fn main() -> Nil {
   replay_check.run(pool)
   unread_check.run(pool)
   read_check.run(pool, configured)
-  crowded_check.run(pool)
+  crowded_check.run(pool, configured)
   slot_check.run(pool)
   integer_check.run(pool, configured)
   link_check.run(pool, configured)

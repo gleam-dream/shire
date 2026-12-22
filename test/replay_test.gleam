@@ -8,6 +8,7 @@ import folio/port.{type Memory}
 import folio/runtime.{Accepted, Diverged, Owed, Refused, Reproduced}
 import gleam/dict
 import gleam/list
+import gleam/option.{Some}
 
 @external(erlang, "replay_test_ffi", "writer")
 fn rules() -> capped.Rules
@@ -98,6 +99,20 @@ pub fn a_refusal_from_a_fact_test() -> Nil {
     #(first, Reproduced),
     #(Rules(..first, strict: False), Diverged),
   ])
+}
+
+/// The number of the rules is in the receipt, unless it is 0.
+pub fn the_number_of_the_rules_test() -> Nil {
+  let trace = fn(number) {
+    use_rules(Rules(..first, number:))
+    let #(app, s) = fixture()
+    let #(s, _) = set(app, s)
+    let assert Ok(Reproduced) = runtime.replay(s, "turn")
+    let assert Ok(Some(audit)) = runtime.audit(s, "turn")
+    audit.trace
+  }
+  let assert "{\"v\":2,\"revision\":1,\"formats\":" <> kept = trace(0)
+  assert trace(3) == "{\"v\":2,\"revision\":1,\"rules\":3,\"formats\":" <> kept
 }
 
 /// Replay decides from the recorded fact, not from what is there now.

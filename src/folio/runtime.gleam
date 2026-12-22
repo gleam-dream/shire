@@ -8,7 +8,7 @@
 ////
 //// Every call that reaches the database checks first that it is at the
 //// definition's `context.revision`, and answers `SchemaChanged` otherwise.
-//// Only `unreadable` takes a definition at any revision.
+//// Only `compare` takes a definition at any revision.
 
 import folio/context
 import folio/error.{type Fault}
@@ -231,9 +231,10 @@ pub fn audit_delivery(
 pub type Replay {
   Reproduced
   Diverged
-  /// The turn's port was not `recorded`, or it ran at another revision or
-  /// with other state and facts formats, where other rules may rightly
-  /// decide differently, or an older release of Folio wrote the trace.
+  /// The turn's port was not `recorded`, or it ran at another revision, under
+  /// another number of `context.rules` or with other state and facts formats,
+  /// where other rules may rightly decide differently, or an older release of
+  /// Folio wrote the trace.
   InsufficientEvidence
   NotRecorded
 }
@@ -267,7 +268,7 @@ pub fn replay_delivery(
 /// `SchemaChanged`. The first `open` at a revision records the formats of its
 /// commands, answers and refusals; a later one with other formats at the same
 /// revision is refused, because the new number was forgotten. Pending work is
-/// not read: ask `unreadable`.
+/// not read: ask `compare`.
 ///
 /// The pool must have started after the application `folio`, as one that the
 /// application's own supervisor starts has. Folio makes the driver refuse an
@@ -280,17 +281,62 @@ pub fn open(
   engine.open(definition, pool)
 }
 
-/// The ID and workflow of each pending item that this definition's codecs
-/// cannot read back exactly, or whose workflow it does not declare. The
-/// definition needs no open store and the database may be at any revision:
-/// ask the new code before a release and the old code before its down, and
-/// again once the other nodes have stopped. A worker counts such an item as a
-/// failure and pauses it, and `resume` releases it after a repair.
-pub fn unreadable(
+/// Why a definition cannot take over from the code that serves a database
+/// now, or serve beside it.
+pub type Difference {
+  /// Folio's tables are missing, of another version of Folio, or altered.
+  Tables
+  /// The database is at another revision than the definition.
+  Revision(database: Int)
+  /// The workflow's formats changed under the same revision.
+  Formats(workflow: String)
+  /// A pending item that the definition's codecs cannot read back exactly, or
+  /// whose workflow it does not declare. A worker counts it as a failure and
+  /// pauses it, and `resume` releases it after a repair.
+  Unread(id: String, workflow: String)
+  /// A recorded turn that the definition decides differently (`Diverged`), or
+  /// whose recorded state or facts it reads in another format
+  /// (`InsufficientEvidence`), under the same revision and rules. It is the
+  /// latest one of its workflow, by its ID in the journal.
+  Turn(id: String, workflow: String, replay: Replay)
+}
+
+/// `decided` is how many recorded turns were decided again. With 0, nothing
+/// is known about the rules.
+pub type Comparison {
+  Comparison(differences: List(Difference), decided: Int)
+}
+
+/// Ask a definition about a database before it serves there. It reads the
+/// installed revision, the formats, all pending work and the latest `turns`
+/// receipts, 1 to 1000, and decides those again that ran under the
+/// definition's own revision and rules and kept evidence.
+///
+/// It writes nothing, needs no open store and no right that a store does not,
+/// and the database may be at any revision. Ask the new code before a release,
+/// the old code before its down, and either again once the other nodes have
+/// stopped.
+///
+/// It does not see a changed `load` or `save`, a codec that writes other text
+/// under its old format, or anything about the application's own tables.
+pub fn compare(
   definition: context.Definition(Postgres),
   pool: process.Name(pog.Message),
-) -> Result(List(#(String, String)), Fault) {
-  engine.unreadable(definition, pool)
+  turns turns: Int,
+) -> Result(Comparison, Fault) {
+  use #(found, decided) <- result.map(engine.compare(definition, pool, turns))
+  let differences =
+    list.map(found, fn(difference) {
+      case difference {
+        engine.Tables -> Tables
+        engine.Revision(database) -> Revision(database)
+        engine.Formats(workflow) -> Formats(workflow)
+        engine.Unread(id, workflow) -> Unread(id, workflow)
+        engine.Decided(id, workflow, replay) ->
+          Turn(id, workflow, replayed(replay))
+      }
+    })
+  Comparison(differences, decided)
 }
 
 pub type Backlog {

@@ -245,7 +245,8 @@ SQL
   "$pilot" run submit before open next-case 600000 | grep '^accepted'
   "$pilot" run serve 60 > "$tmp/old.log" 2>&1 & old=$!
   logged '^serving' "$tmp/old.log"
-  "$next" run unreadable | grep '^unreadable 0'
+  # Each program asks about the other's release before it goes there.
+  "$next" run compare | grep '^differs Revision(1)'
   refused "$other" "$next" run inspect
   PGUSER=desk_owner "$next" run migrate
   # The older program is refused, by the handle it holds and from a new start.
@@ -256,7 +257,7 @@ SQL
   "$next" run submit timed open timed-case 100 | grep '^accepted'
   # Back again: the older program serves what the newer one recorded, and the
   # server that ran throughout delivers the newer one's timer.
-  "$pilot" run unreadable | grep '^unreadable 0'
+  "$pilot" run compare | grep '^differs Revision(2)'
   PGUSER=desk_owner "$next" run rollback
   refused "$other" "$next" run submit later open later-case 100
   "$pilot" run submit after resolve next-case | grep '^accepted'

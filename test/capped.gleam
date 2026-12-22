@@ -33,10 +33,12 @@ pub type Rules {
     owes: Bool,
     /// Whether an alias needs an owner that exists.
     strict: Bool,
+    /// The number for `context.rules`.
+    number: Int,
   )
 }
 
-pub const first = Rules(11, "cap", "n", False, True)
+pub const first = Rules(11, "cap", "n", False, True, 0)
 
 /// An alias and its owner.
 pub type Alias =
@@ -74,7 +76,10 @@ fn gives(rules: Rules, change: d) -> workflow.Decision(Nil, d, String) {
 }
 
 pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
-  let ctx = context.rooted("replays", codec.text) |> context.revision(1)
+  let ctx =
+    context.rooted("replays", codec.text)
+    |> context.revision(1)
+    |> context.rules(rules().number)
   let #(ctx, set) =
     workflow.at(
       ctx,

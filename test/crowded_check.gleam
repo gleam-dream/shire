@@ -128,7 +128,67 @@ fn leaver() -> Port(Postgres, String, Nil, Nil, Int) {
   })
 }
 
-pub fn run(pool: process.Name(pog.Message)) -> Nil {
+/// How often PostgreSQL read a table of the schema from end to end, and how
+/// many rows its indexes gave.
+fn scans(pool: process.Name(pog.Message), table: String) -> #(Int, Int) {
+  let count = fn(column) {
+    installed.number(
+      pool,
+      "SELECT "
+        <> column
+        <> " FROM pg_stat_user_tables, pg_stat_force_next_flush()
+          WHERE schemaname = 'crowded' AND relname = '"
+        <> table
+        <> "'",
+    )
+  }
+  // The first statement makes the session report what it did.
+  let _ = count("seq_scan")
+  #(count("seq_scan"), count("idx_tup_fetch"))
+}
+
+/// Over 100,000 receipts and 20,000 pending items, a comparison reads the
+/// latest receipts by the index on their age and pages through the work by its
+/// ID. `one` has a single session, so its counters hold all of it.
+fn large(
+  one: process.Name(pog.Message),
+  definition: context.Definition(Postgres),
+) -> Nil {
+  installed.execute(
+    one,
+    "INSERT INTO crowded.folio_journal
+        (id, owner, machine, command, moment, result, detail, trace, recorded_at)
+      SELECT 'input:m' || n, 'o', 'write', 'a', 0, 'ok', '1',
+        '{\"v\":2,\"revision\":1}', now() - n * interval '1 second'
+      FROM generate_series(1, 100000) AS n",
+  )
+  installed.execute(
+    one,
+    "INSERT INTO crowded.folio_pending (id, due, machine, command)
+      SELECT 'work:' || n, 9000000000000000, 'ring', 'a'
+      FROM generate_series(1, 20000) AS n",
+  )
+  installed.execute(one, "ANALYZE crowded.folio_journal, crowded.folio_pending")
+  let before = #(scans(one, "folio_journal"), scans(one, "folio_pending"))
+  let assert Ok(runtime.Comparison([], 0)) =
+    runtime.compare(definition, one, turns: 1000)
+  let after = #(scans(one, "folio_journal"), scans(one, "folio_pending"))
+  let assert True =
+    after.0.0 == before.0.0
+    && after.0.1 - before.0.1 == 1000
+    && after.1.0 == before.1.0
+    // The planner looks up a few more.
+    && after.1.1 - before.1.1 < 21_000
+    as string.inspect(#(before, after))
+  io.println(
+    "postgres: a comparison over 100,000 receipts and 20,000 pending items read each table by an index, and 1,000 receipts",
+  )
+}
+
+pub fn run(
+  pool: process.Name(pog.Message),
+  configured: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
+) -> Nil {
   installed.new(pool, "crowded", 1, tables)
   look_alikes(pool)
   // The control: this call has no exact match, and finds a look-alike.
@@ -225,7 +285,8 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(runtime.Reproduced) = runtime.replay_delivery(s, ticket)
   let assert Ok(Some(_)) = runtime.audit(s, "2")
   let assert Ok(None) = runtime.audit(s, "none")
-  let assert Ok([]) = runtime.unreadable(definition, pool)
+  let assert Ok(runtime.Comparison([], 3)) =
+    runtime.compare(definition, pool, turns: 1000)
   let assert Ok(#(_, Accepted(4))) = runtime.submit(s, "3", write, "a")
   let assert Ok([4]) =
     runtime.read(s, fn(db) {
@@ -286,6 +347,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   io.println(
     "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Folio uses",
   )
+  large(configured(pog.pool_size(_, 1)), definition)
 }
 
 fn settle(probe: fn() -> Result(a, Nil)) -> a {

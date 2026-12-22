@@ -8,7 +8,7 @@
 import capped.{type Capped, Rules, first}
 import folio/error
 import folio/port.{type Postgres}
-import folio/runtime.{Accepted, Diverged, Refused, Reproduced}
+import folio/runtime.{Accepted, Comparison, Diverged, Refused, Reproduced, Turn}
 import gleam/erlang/process.{type Subject}
 import gleam/io
 import gleam/list
@@ -34,6 +34,56 @@ pub fn reopen(
       Ok(Nil)
     })
   #(app, s)
+}
+
+/// What the comparison says of the definition with these rules.
+fn compared(
+  pool: process.Name(pog.Message),
+  rules: capped.Rules,
+) -> runtime.Comparison {
+  let app = capped.new(capped.postgres(), fn() { rules })
+  let assert Ok(found) = runtime.compare(app.definition, pool, turns: 1000)
+  found
+}
+
+/// Rules with another number decide no turn of the first again, and the first
+/// none of theirs, although both serve the same tables at once.
+fn numbered(pool: process.Name(pog.Message), calls: Subject(String)) -> Nil {
+  let second = Rules(..first, reason: "limit", number: 2)
+  let assert Comparison([], 0) = compared(pool, second)
+  let #(_, old) = reopen(pool, first, calls)
+  let #(app, new) = reopen(pool, second, calls)
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(new, "over")
+  let assert Ok(#(_, Refused("limit"))) =
+    runtime.submit(new, "second", app.set, "d")
+  let assert Ok(Reproduced) = runtime.replay(new, "second")
+  let assert Ok(runtime.InsufficientEvidence) = runtime.replay(old, "second")
+  let assert Comparison([], 1) = compared(pool, second)
+  let assert Comparison([], 2) = compared(pool, first)
+  // The same change under the same number.
+  let assert Comparison([Turn("input:second", "set", Diverged)], 1) =
+    compared(pool, Rules(..second, reason: "cap"))
+  // Only the latest turn is asked for.
+  let latest = fn(definition, turns) {
+    runtime.compare(definition, pool, turns:)
+  }
+  let first_app = capped.new(capped.postgres(), fn() { first })
+  let assert Ok(Comparison([], 0)) = latest(first_app.definition, 1)
+  let assert Error(error.Invalid("turns")) = latest(first_app.definition, 0)
+  let assert Error(error.Invalid("turns")) = latest(first_app.definition, 1001)
+  // Rules that raise: only the build gets an answer.
+  let once = process.new_subject()
+  process.send(once, second)
+  let raising =
+    capped.new(capped.postgres(), fn() {
+      let assert Ok(rules) = process.receive(once, 0)
+      rules
+    })
+  let assert Ok(Comparison([Turn("input:second", "set", Diverged)], 1)) =
+    latest(raising.definition, 1000)
+  io.println(
+    "postgres: the comparison named the turns that changed rules decide otherwise, and decided a turn only under its own number of the rules",
+  )
 }
 
 /// Replace a receipt's trace with other text, as an earlier release or a
@@ -89,6 +139,12 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       let replayed = #(runtime.replay(s, "over"), runtime.replay(s, "early"))
       let assert True = replayed == #(Ok(over), Ok(early))
         as string.inspect(#(rules, replayed))
+      // The comparison names the same turns, newest first.
+      let expected =
+        [#("early", "alias", early), #("over", "set", over)]
+        |> list.filter(fn(turn) { turn.2 != Reproduced })
+        |> list.map(fn(turn) { Turn("input:" <> turn.0, turn.1, turn.2) })
+      let assert True = compared(pool, rules) == Comparison(expected, 2)
       // A duplicate returns the recorded outcome even where replay
       // diverges.
       let assert Ok(#(_, Refused("cap"))) =
@@ -98,6 +154,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       untouched(pool, s)
     },
   )
+  numbered(pool, calls)
   let assert Error(Nil) = process.receive(calls, 0)
   // Rules that forget the owner meet the foreign key: a fault, and an unused
   // message ID.
@@ -114,6 +171,10 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
     runtime.submit(s, "damaged", app.set, "c")
   rewrite(pool, "damaged", "{\"v\":2,\"revision\":1,\"formats\":\"f\"}")
   let assert Error(error.Corrupt("journal")) = runtime.replay(s, "damaged")
+  let assert Comparison(
+    [Turn("input:damaged", "set", runtime.InsufficientEvidence)],
+    3,
+  ) = compared(pool, first)
   // A turn recorded before its workflow had a port audits and deduplicates as
   // before, and replay reports that its evidence is insufficient.
   rewrite(pool, "over", capped.breach_before)

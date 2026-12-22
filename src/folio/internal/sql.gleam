@@ -604,14 +604,7 @@ fn integers(tx: Tx) -> Result(Nil, Fault) {
 /// was forgotten. A row of another revision is history, and is replaced.
 fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   let table = quoted(schema.name) <> ".folio_formats"
-  use stored <- result.try(
-    query(tx, "SELECT workflow,revision,shape FROM " <> table, [], {
-      use workflow <- d.field(0, d.string)
-      use revision <- d.field(1, d.int)
-      use shape <- d.field(2, d.string)
-      d.success(#(workflow, #(revision, shape)))
-    }),
-  )
+  use stored <- result.try(stored_formats(tx, schema))
   use #(workflow, shape) <- list.try_each(schema.contracts)
   case list.key_find(stored, workflow) {
     Ok(#(revision, known)) if revision == schema.revision ->
@@ -628,6 +621,73 @@ fn formats(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
         [pog.text(workflow), pog.int(schema.revision), pog.text(shape)],
       )
       |> result.replace(Nil)
+  }
+}
+
+fn stored_formats(
+  tx: Tx,
+  schema: p.Schema,
+) -> Result(List(#(String, #(Int, String))), Fault) {
+  let table = quoted(schema.name) <> ".folio_formats"
+  query(tx, "SELECT workflow,revision,shape FROM " <> table, [], {
+    use workflow <- d.field(0, d.string)
+    use revision <- d.field(1, d.int)
+    use shape <- d.field(2, d.string)
+    d.success(#(workflow, #(revision, shape)))
+  })
+}
+
+/// What a schema holds of Folio, whatever the revision.
+pub type Installed {
+  /// Not the tables of this engine.
+  Absent
+  /// Its tables, but not as it made them.
+  Altered
+  Installed(revision: Int, formats: List(#(String, #(Int, String))))
+}
+
+/// Look at a schema from code of any revision, and if Folio's tables are in
+/// order, `read` them: one snapshot, in which PostgreSQL refuses every write.
+pub fn survey(
+  pool: pog.Connection,
+  schema: p.Schema,
+  read: fn(Tx) -> Result(List(a), Fault),
+) -> Result(#(Installed, List(a)), Fault) {
+  use <- retry(5)
+  use tx <- transaction(pool)
+  use _ <- result.try(
+    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
+  )
+  use _ <- result.try(prelude(tx, schema))
+  use names <- result.try(query(
+    tx,
+    "SELECT c.relname::text FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname::text=$1::text AND c.relkind::text='v'::text",
+    [pog.text(schema.name)],
+    d.at([0], d.string),
+  ))
+  let revision =
+    list.find_map(names, fn(name) {
+      case name {
+        "folio_revision_" <> n -> int.parse(n)
+        _ -> Error(Nil)
+      }
+    })
+  case list.contains(names, engine_view), revision {
+    True, Ok(revision) ->
+      case catalog(tx, schema) {
+        Error(error.SchemaChanged) -> Ok(#(Altered, []))
+        Error(fault) -> Error(fault)
+        Ok(Nil) -> {
+          // The look at the catalog left the schema out of the search path.
+          use _ <- result.try(prelude(tx, schema))
+          use formats <- result.try(stored_formats(tx, schema))
+          use found <- result.map(read(tx))
+          #(Installed(revision, formats), found)
+        }
+      }
+    _, _ -> Ok(#(Absent, []))
   }
 }
 

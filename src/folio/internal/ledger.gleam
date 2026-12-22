@@ -1,10 +1,10 @@
 //// The trace of a turn, as exact JSON text, so replay compares it without
 //// writing or sending anything.
 ////
-//// It names its version with `v` and holds the revision the turn ran at. A
-//// recorded port adds the state and facts it loaded, a digest of the formats
-//// that wrote them, a digest of the state after (null for a refusal) and the
-//// outgoing work. A trace without `v` is of a release before ports. It holds
+//// It names its version with `v` and holds the revision the turn ran at, and
+//// the number of its rules unless that is 0. A recorded port adds the state and
+//// facts it loaded, a digest of the formats that wrote them, a digest of the
+//// state after (null for a refusal) and the outgoing work. A trace without `v` is of a release before ports. It holds
 //// rows of tables that Folio knew then, and replay compares nothing with it.
 
 import folio/error.{type Fault}
@@ -24,11 +24,12 @@ pub type Evidence {
 
 /// What a trace keeps for replay.
 pub type Kept {
-  Kept(revision: Int, formats: String, state: String, facts: String)
+  Kept(revision: Int, rules: Int, formats: String, state: String, facts: String)
 }
 
 pub fn trace(
   revision: Int,
+  rules: Int,
   evidence: Option(Evidence),
   actions: List(p.Action),
 ) -> String {
@@ -44,6 +45,10 @@ pub fn trace(
       ),
       #("effects", j.array(actions, action)),
     ]
+  }
+  let kept = case rules {
+    0 -> kept
+    _ -> [#("rules", j.int(rules)), ..kept]
   }
   [#("v", j.int(version)), #("revision", j.int(revision)), ..kept]
   |> j.object
@@ -71,13 +76,14 @@ pub fn digest(text: String) -> String
 pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
   let recorded = {
     use revision <- d.field("revision", d.int)
+    use rules <- d.optional_field("rules", 0, d.int)
     use formats <- d.optional_field("formats", None, d.map(d.string, Some))
     case formats {
       None -> d.success(None)
       Some(formats) -> {
         use state <- d.field("state", d.string)
         use facts <- d.field("facts", d.string)
-        d.success(Some(Kept(revision, formats, state, facts)))
+        d.success(Some(Kept(revision, rules, formats, state, facts)))
       }
     }
   }

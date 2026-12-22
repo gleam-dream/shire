@@ -67,6 +67,15 @@ pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
   engine.revision(builder, revision)
 }
 
+/// The version of the rules within a revision, 0 unless set. Raise it when
+/// `decide`, `evolve` or `react` comes to another result and old nodes may
+/// still decide by the old rule until they stop. If they may not, raise the
+/// revision instead. Each receipt keeps the number, and `runtime.replay` and
+/// `runtime.compare` decide a turn again only under its own.
+pub fn rules(builder: Builder(r, mode), rules: Int) -> Builder(r, mode) {
+  engine.rules(builder, rules)
+}
+
 pub fn build(builder: Builder(r, mode)) -> Result(Definition(mode), Problem) {
   engine.build(builder) |> result.map_error(problem)
 }

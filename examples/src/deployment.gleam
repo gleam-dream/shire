@@ -116,8 +116,11 @@ fn least(admin: Name, role: Name, app: bank.Bank(Postgres)) -> Nil {
     grant(db, needed)
   })
   let assert Ok(Nil) = served(db, role, app, "again")
+  let assert Ok(runtime.Comparison([], decided)) =
+    runtime.compare(app.program, role, turns: 1000)
+  let assert True = decided > 0
   io.println(
-    "The bank opened, served and delivered under a role with 23 grants, and not without any one of them",
+    "The bank opened, served, delivered and compared under a role with 23 grants, and not without any one of them",
   )
 }
 
@@ -142,6 +145,9 @@ fn served(
   use _ <- result.try(runtime.submit(s, id("close"), next.close, "a"))
   use due <- result.try(runtime.ready(s, 10))
   use _ <- result.try(list.try_each(due, runtime.deliver(s, _)))
+  // The comparison needs no other right: it reads the pending work and the
+  // receipts of the application's workflows.
+  use _ <- result.try(runtime.compare(app.program, role, turns: 100))
   case runtime.resume(s, "work:none") {
     Error(error.Obsolete) -> Ok(Nil)
     other -> other

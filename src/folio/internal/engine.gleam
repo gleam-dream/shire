@@ -41,19 +41,24 @@ pub opaque type Builder(root, mode) {
     addresses: List(Identity),
     members: List(Member(mode)),
     revision: Int,
+    rules: Int,
   )
 }
 
 pub fn new(name: String) -> Builder(Rootless, mode) {
-  Builder(name, Rootless, [], [], 0)
+  Builder(name, Rootless, [], [], 0, 0)
 }
 
 pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k), mode) {
-  Builder(name, Root(key), [], [], 0)
+  Builder(name, Root(key), [], [], 0, 0)
 }
 
 pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
   Builder(..builder, revision: revision)
+}
+
+pub fn rules(builder: Builder(r, mode), rules: Int) -> Builder(r, mode) {
+  Builder(..builder, rules: rules)
 }
 
 pub fn register(
@@ -213,7 +218,7 @@ pub fn disarm(slot: String) -> Effect {
   Disarm(slot)
 }
 
-/// `known` are the addresses effects may name, and `revision` the
+/// `known` are the addresses effects may name, and `revision` and `rules` the
 /// definition's.
 type Input {
   Input(
@@ -223,6 +228,7 @@ type Input {
     body: String,
     known: List(Identity),
     revision: Int,
+    rules: Int,
   )
 }
 
@@ -377,7 +383,8 @@ pub fn define(
         result.map(evidence(codecs, state, facts, next), Some)
       }
     })
-    let trace = ledger.trace(input.revision, evidence, plan.actions)
+    let trace =
+      ledger.trace(input.revision, input.rules, evidence, plan.actions)
     Turn(plan.reply, trace, plan.actions)
   }
   let run = fn(data, input: Input, check) {
@@ -474,7 +481,7 @@ pub type Rejection {
 }
 
 pub opaque type Program(mode) {
-  Program(schema: p.Schema, members: List(Member(mode)))
+  Program(schema: p.Schema, members: List(Member(mode)), rules: Int)
 }
 
 fn valid_name(s: String) -> Bool {
@@ -526,7 +533,8 @@ pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
     _, _, Ok(a) -> Error(Undefined(a.name))
     _, _, _ -> {
       let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
-      Ok(Program(p.Schema(builder.name, contracts, builder.revision), members))
+      let schema = p.Schema(builder.name, contracts, builder.revision)
+      Ok(Program(schema, members, builder.rules))
     }
   }
 }
@@ -727,7 +735,15 @@ fn input(
   message: p.Envelope,
 ) -> Input {
   let known = list.map(program.members, fn(m) { m.id })
-  Input(id, owner, now, message.body, known, program.schema.revision)
+  Input(
+    id,
+    owner,
+    now,
+    message.body,
+    known,
+    program.schema.revision,
+    program.rules,
+  )
 }
 
 fn execute(
@@ -838,7 +854,8 @@ pub type Replayed {
   Same
   Different
   /// The record does not hold what a comparison needs: the port was not
-  /// recorded, or the turn ran at another revision or with other formats.
+  /// recorded, or the turn ran at another revision, under other rules or with
+  /// other formats.
   InsufficientEvidence
   Missing
 }
@@ -905,9 +922,12 @@ fn reproduce(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
 fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
   use kept <- result.try(ledger.kept(e.trace))
   case kept {
-    // Another revision's rules may rightly decide differently, and may lack
-    // the workflow or read its command in another format.
-    Some(kept) if kept.revision == program.schema.revision -> {
+    // Another revision or number of the rules may rightly decide differently,
+    // and another revision may lack the workflow or read its command in
+    // another format.
+    Some(kept)
+      if kept.revision == program.schema.revision && kept.rules == program.rules
+    -> {
       use member <- result.try(resolve(program, e.message.target))
       use owner <- result.try(member.owner(e.message.body))
       let input = input(program, e.id, owner, e.time, e.message)
@@ -938,8 +958,110 @@ pub fn open(
   Store(program, db, reference.new(), dict.new(), False)
 }
 
+/// What differs between a definition and the database it is asked about.
+pub type Difference {
+  Tables
+  Revision(database: Int)
+  Formats(workflow: String)
+  Unread(id: String, workflow: String)
+  Decided(id: String, workflow: String, replayed: Replayed)
+}
+
+/// The differences, and how many of the latest `turns` receipts this
+/// definition decided again.
+pub fn compare(
+  program: Program(Postgres),
+  name: process.Name(pog.Message),
+  turns: Int,
+) -> Result(#(List(Difference), Int), Fault) {
+  use <- bool.guard(turns < 1 || turns > 1000, Error(error.Invalid("turns")))
+  let pool = pog.named_connection(name)
+  let own = program.schema.revision
+  use #(installed, receipts) <- result.try(
+    sql.survey(pool, program.schema, pg.latest(_, turns)),
+  )
+  let unread = fn() {
+    use items <- result.map(unreadable(program, name))
+    list.map(items, fn(item) { Unread(item.0, item.1) })
+  }
+  case installed {
+    sql.Absent -> Ok(#([Tables], 0))
+    sql.Altered ->
+      // What was altered may be the pending work's own table or column.
+      case unread() {
+        Error(error.SchemaChanged) | Error(error.Storage("42703")) ->
+          Ok(#([Tables], 0))
+        found -> result.map(found, fn(unread) { #([Tables, ..unread], 0) })
+      }
+    sql.Installed(revision:, ..) if revision != own -> {
+      use unread <- result.map(unread())
+      #([Revision(revision), ..unread], 0)
+    }
+    sql.Installed(revision:, formats:) -> {
+      use unread <- result.map(unread())
+      let changed =
+        list.filter_map(program.schema.contracts, fn(contract) {
+          case list.key_find(formats, contract.0) {
+            Ok(#(at, shape)) if at == revision && shape != contract.1 ->
+              Ok(Formats(contract.0))
+            _ -> Error(Nil)
+          }
+        })
+      let #(differ, decided) = decide_all(program, receipts)
+      #(list.flatten([changed, unread, differ]), decided)
+    }
+  }
+}
+
+/// Decide receipts again: the latest of each workflow that differs, because
+/// one changed rule changes many, and how many were decided.
+fn decide_all(
+  program: Program(mode),
+  receipts: List(p.Saved),
+) -> #(List(Difference), Int) {
+  let #(differ, decided) =
+    list.fold(receipts, #([], 0), fn(seen, e) {
+      let #(differ, decided) = seen
+      let workflow = e.message.target
+      let add = fn(replayed) {
+        case list.key_find(differ, workflow) {
+          Ok(_) -> differ
+          Error(Nil) -> [
+            #(workflow, Decided(e.id, workflow, replayed)),
+            ..differ
+          ]
+        }
+      }
+      case again(program, e) {
+        None -> seen
+        Some(Same) -> #(differ, decided + 1)
+        Some(Different) -> #(add(Different), decided + 1)
+        Some(replayed) -> #(add(replayed), decided)
+      }
+    })
+  #(list.reverse(differ) |> list.map(fn(pair) { pair.1 }), decided)
+}
+
+/// Decide a receipt again, or None if it says nothing about this definition:
+/// it kept no evidence, ran at another revision or under other rules, or is of
+/// a workflow that is gone.
+fn again(program: Program(mode), e: p.Saved) -> Option(Replayed) {
+  case ledger.kept(e.trace), resolve(program, e.message.target) {
+    Error(_), _ -> Some(InsufficientEvidence)
+    Ok(Some(kept)), Ok(_)
+      if kept.revision == program.schema.revision && kept.rules == program.rules
+    ->
+      // This runs the application's codecs and rules, which can raise.
+      case protect(fn() { reproduce(program, e) }) {
+        Ok(Ok(replayed)) -> Some(replayed)
+        Ok(Error(_)) | Error(Nil) -> Some(Different)
+      }
+    _, _ -> None
+  }
+}
+
 /// The pending items, of any workflow, that this definition could not take.
-pub fn unreadable(
+fn unreadable(
   program: Program(Postgres),
   name: process.Name(pog.Message),
 ) -> Result(List(#(String, String)), Fault) {

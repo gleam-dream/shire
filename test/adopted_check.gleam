@@ -18,7 +18,8 @@ pub fn main() -> Nil {
 
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = alarm.new("alarms", alarm.postgres("alarms"))
-  let assert Ok([]) = runtime.unreadable(app.definition, pool)
+  let assert Ok(runtime.Comparison([runtime.Revision(0)], 0)) =
+    runtime.compare(app.definition, pool, turns: 1000)
   let assert Error(error.SchemaChanged) = runtime.open(app.definition, pool)
   installed.release(pool, "alarms", 1, alarm.release("alarms"))
   let s = runtime.checked(installed.open(app.definition, pool))

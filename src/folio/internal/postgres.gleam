@@ -186,6 +186,21 @@ pub fn transact(
   }
 }
 
+/// The latest receipts whose trace was not pruned, newest first.
+pub fn latest(tx: Tx, limit: Int) -> Result(List(p.Saved), Fault) {
+  use rows <- result.map(sql.rows(tx, queries.latest(_, limit)))
+  use row <- list.map(rows)
+  p.Saved(
+    id: row.id,
+    owner: row.owner,
+    message: p.Envelope(row.machine, row.command),
+    time: row.moment,
+    result: row.result,
+    detail: row.detail,
+    trace: row.trace,
+  )
+}
+
 /// Confirm the delivery is still pending before calling an external sink.
 /// This read commits before any I/O. It is not an exclusive lease.
 pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {

@@ -2,7 +2,7 @@
 ////
 ////   migrate                          apply this program's migrations (owner role)
 ////   rollback                         undo the last migration (owner role)
-////   unreadable                       pending work this program cannot read
+////   compare                          what differs between program and database
 ////   serve [seconds]                  supervised pool + delivery worker
 ////   submit <request-id> open <case> <sla_ms>
 ////   submit <request-id> extend <case> <extra_ms>
@@ -48,7 +48,7 @@ fn unique() -> String
 const usage =
   "usage: pilot migrate
        pilot rollback
-       pilot unreadable
+       pilot compare
        pilot serve [seconds]
        pilot submit <request-id> open <case> <sla_ms>
        pilot submit <request-id> extend <case> <extra_ms>
@@ -60,7 +60,7 @@ pub fn main() -> Nil {
   let outcome = case args() {
     ["migrate"] -> with_settings(migrate)
     ["rollback"] -> with_settings(rollback)
-    ["unreadable"] -> with_settings(unreadable)
+    ["compare"] -> with_settings(compare)
     ["serve"] -> with_settings(serve(_, 0))
     ["serve", secs] ->
       case int.parse(secs) {
@@ -195,19 +195,31 @@ fn rollback(settings: Settings) -> Result(Nil, String) {
   io.println("rolled back one migration " <> config.describe(settings))
 }
 
-/// Works at any release of the schema: run the new program's before
-/// `migrate`, and the old program's before `rollback`.
-fn unreadable(settings: Settings) -> Result(Nil, String) {
+/// Works at any release of the schema and writes nothing: run the new
+/// program's before `migrate`, and the old program's before `rollback`. The
+/// other release is what they are asked about, so it alone is no failure.
+fn compare(settings: Settings) -> Result(Nil, String) {
   use pool <- result.try(connect(settings))
   use desk <- result.try(casedesk.app(casedesk.postgres()))
-  use items <- result.map(
-    runtime.unreadable(desk.definition, pool)
-    |> result.map_error(fault("unreadable")),
+  use found <- result.try(
+    runtime.compare(desk.definition, pool, turns: 1000)
+    |> result.map_error(fault("compare")),
   )
-  io.println("unreadable " <> int.to_string(list.length(items)))
-  list.each(items, fn(item) {
-    io.println("unreadable id=" <> item.0 <> " to=" <> item.1)
+  list.each(found.differences, fn(difference) {
+    io.println("differs " <> string.inspect(difference))
   })
+  io.println("decided " <> int.to_string(found.decided) <> " turns again")
+  case
+    list.all(found.differences, fn(difference) {
+      case difference {
+        runtime.Revision(_) -> True
+        _ -> False
+      }
+    })
+  {
+    True -> Ok(Nil)
+    False -> Error("this program cannot take over from the one that serves")
+  }
 }
 
 // ------------------------------------------------------------------ serve

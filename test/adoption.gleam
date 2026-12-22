@@ -69,7 +69,8 @@ fn baseline(pool: process.Name(pog.Message)) -> Nil {
   let assert Error(error.SchemaChanged) = runtime.open(definition, pool)
   let adopted = timed(fn() { installed.adopt(pool, "legacy") })
   // The new code reads what is pending, and does not open before its release.
-  let assert Ok([]) = runtime.unreadable(definition, pool)
+  let assert Ok(runtime.Comparison([runtime.Revision(0)], 0)) =
+    runtime.compare(definition, pool, turns: 1000)
   let assert Error(error.SchemaChanged) = runtime.open(definition, pool)
   // The copy runs before the release, whose statements may take 4 seconds.
   // The fleet is stopped, so nothing writes the old table meanwhile.
