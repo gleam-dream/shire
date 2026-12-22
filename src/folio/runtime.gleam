@@ -93,7 +93,10 @@ pub fn data(store: Store(Memory(db))) -> db {
 }
 
 /// The same store, checking its ports and rules. After each `save` the turn
-/// loads again and faults with `Port` unless the state is the evolved one.
+/// loads again and faults with `Port` unless the state is the evolved one. What
+/// that second `load` does to the database is taken back. A turn whose `load`
+/// wrote a row, the first or the second time, in any table and also through a
+/// function, ends with `Port` too.
 /// `key`, `decide`, `evolve` and `react` run twice in a turn, and one that
 /// gives something else the second time is the fault
 /// `Port("react of order gave something else the second time")`: it reads a
@@ -105,6 +108,8 @@ pub fn data(store: Store(Memory(db))) -> db {
 /// - a rule that gives the same twice by chance, such as one that reads a
 ///   clock in whole seconds;
 /// - a fact that `load` missed or read wrongly;
+/// - what `load` does besides writing rows: a sequence that it moves, or what it
+///   does on another connection;
 /// - a mistake that `load` and `save` share;
 /// - anything that `save` writes beside the state, such as a counter on
 ///   another row. That needs a test, and a query that compares the counter

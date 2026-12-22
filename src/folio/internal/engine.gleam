@@ -633,6 +633,16 @@ pub fn define(
       }
     }
   }
+  // A load on a store that is checked, which may not write a row.
+  let loaded = fn(session: p.Session(mode), data, command) {
+    use before <- result.try(session.written())
+    use loaded <- result.try(port.load(over, data, command))
+    use after <- result.try(session.written())
+    case after == before {
+      True -> Ok(loaded)
+      False -> Error(p.load_wrote)
+    }
+  }
   let run = fn(session: p.Session(mode), input: Input, check) {
     use command <- result.try(decode(ep.command, input.body, "command", ep.id))
     let moved = check && owner(ep, input.body) != Ok(input.owner)
@@ -640,11 +650,10 @@ pub fn define(
       True -> changed("key", ep.id)
       False -> Ok(Nil)
     })
-    use #(#(state, facts), locked) <- result.try(port.load(
-      over,
-      session.data,
-      command,
-    ))
+    use #(#(state, facts), locked) <- result.try(case check {
+      True -> loaded(session, session.data, command)
+      False -> port.load(over, session.data, command)
+    })
     use locked <- result.try(case check {
       True -> session.unwritten(locked) |> result.replace(None)
       False -> Ok(Some(locked))
@@ -653,7 +662,8 @@ pub fn define(
     use #(plan, data) <- result.try(save(session, plan, locked))
     use _ <- result.try(case plan.step {
       Some(step) if check -> {
-        use #(#(again, _), _) <- result.try(port.load(over, data, command))
+        use <- session.trial
+        use #(#(again, _), _) <- result.try(loaded(session, data, command))
         case again == step.after {
           True -> Ok(Nil)
           False ->

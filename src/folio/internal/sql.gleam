@@ -653,6 +653,14 @@ pub fn undo(tx: Tx) -> Result(Nil, Fault) {
   }
 }
 
+/// Run this and take back what it wrote. If it fails, the attempt ends and takes
+/// all of it back.
+pub fn trial(tx: Tx, run: fn() -> Result(Nil, Fault)) -> Result(Nil, Fault) {
+  use _ <- result.try(exec(tx, "SAVEPOINT folio_trial", []))
+  use _ <- result.try(run())
+  exec(tx, "ROLLBACK TO SAVEPOINT folio_trial", []) |> result.replace(Nil)
+}
+
 /// Set the transaction's limits and scope. This names no table, so it never
 /// waits: the lock timeout holds before anything can.
 fn prelude(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {

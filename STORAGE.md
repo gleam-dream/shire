@@ -126,7 +126,7 @@ Some mistakes the transaction cannot repair:
 | --- | --- |
 | A query function uses its connection for more than one query, and commits or rolls back with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **What that function writes afterwards commits by itself and stays**, unless the [pool is read-only by default](OPERATIONS.md#a-pool-that-only-turns-can-write-through). |
 | It changes the session with `SELECT set_config(…, false)` or `SELECT pg_advisory_lock(…)::text` | Not detected. The setting or the lock stays on the pool's connection. |
-| `load` writes in a query that returns every row it wrote | A turn that refuses ends with `Port(reason)`, and nothing stays. One that accepts keeps the write: only `runtime.checked` finds it, in a test. Each query through `port.locking` hides one write, there or elsewhere in the same `load`. |
+| `load` writes in a query that returns every row it wrote | The write is kept if the turn accepts. See [below](#a-write-in-load). |
 | A port keeps a handle and uses it later | It raises. A handle works only in the call of `load` or `save` that was given it. |
 | It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`, so test on one. |
 | `decide` relies on a fact that `load` did not read | Not detected. Only a [race test](#a-race-test) shows it. |
@@ -135,6 +135,35 @@ Some mistakes the transaction cannot repair:
 `test/port_check.gleam` runs the failures of the first table, and of the
 second the first, the third to the fifth and the seventh. `examples/src/faults.gleam` cuts the
 connection during COMMIT.
+
+### A write in `load`
+
+`load` has a handle that cannot write, but its SQL is yours. Folio does not read
+it, so it can only look at what a transaction did. In production that costs
+nothing, because it takes the answer from statements that the turn sends anyway.
+A checked store asks the server's statistics around each `load`.
+
+| `load` writes | In production | `runtime.checked` |
+| --- | --- | --- |
+| and the query returns fewer rows than it wrote | `Port(reason)` | `Port(reason)` |
+| and the turn refuses | `Port(reason)`, and nothing is kept | the same |
+| and the turn refuses, and a query through `port.locking` locked no row | **Not found, and kept**: one write for each such query | `Port(reason)` |
+| and the turn accepts | **Not found, and kept** | `Port(reason)` |
+| only when it runs after the `save` | It does not run then | `Port(reason)`, and what it did is taken back |
+
+It makes no difference to a checked store whether the write is in the query, a
+SQL function, a trigger, a partition or a cascade, or whether the role may read the
+table. It needs PostgreSQL's setting `track_counts`, which is on unless somebody
+turned it off, and ends with `Port(reason)` without it.
+
+**Neither finds** what is no row of this database's tables: a sequence that `load`
+moves, a setting or a lock that it leaves on the session, a row of a foreign
+table behind `port.locking`, or anything it does on another connection. Keep these
+out of `load` yourself.
+
+So a wrong `load` can store something in production that no decision made. The
+receipts, claims and queued work are not touched by that: they belong to the turn
+as before.
 
 ## A rule over many rows
 
@@ -940,7 +969,9 @@ two contexts of one name, so it does not show
 
 Wrap the store in every test that runs a port. After each `save` the turn loads
 again and ends with `Port(reason)` unless the state is the evolved one. Without
-it a wrong `save` is silent. It also runs `key`, `decide`, `evolve` and `react`
+it a wrong `save` is silent. What this second `load` does to the database is taken
+back. A `load` that wrote a row ends the turn too:
+[what is found where](#a-write-in-load). It also runs `key`, `decide`, `evolve` and `react`
 twice, and ends with `Port("react of order gave something else the second time")`
 if one of them reads a clock or a random number. In production it would double
 the reads and the rules.

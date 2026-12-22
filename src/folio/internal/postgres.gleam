@@ -233,12 +233,22 @@ pub fn dated_receipt(
 fn unwritten(commands: Int, allowed: Int) -> Result(Nil, Fault) {
   case commands <= allowed {
     True -> Ok(Nil)
-    False ->
-      Error(error.Port("load wrote, or locked rows without `port.locking`"))
+    False -> Error(p.load_wrote)
   }
 }
 
 const ended = error.Port("the port ended the turn's transaction")
+
+/// Every row that this transaction has written, for a store that is checked.
+fn written(tx: Tx) -> Result(Int, Fault) {
+  use found <- result.try(sql.rows(tx, queries.written))
+  case found {
+    [queries.WrittenRow(in_turn: True, counted: True, rows:)] -> Ok(rows)
+    [queries.WrittenRow(in_turn: True, ..)] ->
+      Error(error.Port("a checked store needs PostgreSQL's track_counts"))
+    _ -> Error(ended)
+  }
+}
 
 /// `commands` are those that may have written before the receipt, if it is known.
 fn record(tx: Tx, e: p.Saved, commands: Option(Int)) -> Result(Nil, Fault) {
@@ -328,6 +338,15 @@ pub fn transact(
         option.map(locked, still) |> option.unwrap(Ok(Nil))
       },
       undo: fn() { sql.undo(tx) },
+      written: fn() { written(tx) },
+      trial: fn(run) {
+        // Without a transaction there is no savepoint.
+        use fault <- result.map_error(sql.trial(tx, run))
+        case fault {
+          error.Storage("25P01") -> ended
+          other -> other
+        }
+      },
       subscribers: fn(event) {
         use all <- result.map(subscriptions(tx, [event]))
         use one <- list.map(subscription.heard_by(all))

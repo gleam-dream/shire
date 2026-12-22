@@ -107,6 +107,8 @@ pub fn transact(
       unwritten: fn(_) { Ok(Nil) },
       mark: fn(_) { Ok(Nil) },
       undo: fn() { Ok(Nil) },
+      written: fn() { Ok(0) },
+      trial: fn(run) { run() },
       subscribers: fn(event) {
         subscription.heard_by(subscriptions(state, event))
         |> list.map(fn(one) {

@@ -13,10 +13,11 @@
 ////
 //// 1. `load` and `save` may run several times for one turn. Do nothing in
 ////    them that a rollback cannot undo.
-//// 2. `load` never writes. Its handle has no `wrote` and no `each`. A query
-////    that writes all the same ends every turn that would refuse, with the
-////    fault `Port`, so a refusal leaves nothing. A turn that accepts ends so
-////    only under `runtime.checked`: use it in tests.
+//// 2. `load` never writes. Its handle has no `wrote` and no `each`, but the
+////    SQL is yours, and Folio does not read it. **In production a write in
+////    `load` is kept if the turn accepts.** `runtime.checked` finds it: run
+////    every port under it in tests. STORAGE.md, "A write in `load`", says what
+////    each of the two finds and what neither does.
 //// 3. A query function runs one query on the connection it is given, and does
 ////    nothing else with it. The query leaves nothing on the session: no
 ////    `set_config` that is not local, and no session lock.
@@ -149,8 +150,9 @@ pub fn recorded(
 ///
 /// PostgreSQL counts a lock as a write, so without this a turn that refuses ends
 /// as one whose `load` wrote. Each query through this handle may count as one
-/// write. So give it to that query alone, which may lock with one statement, and
-/// know that a write in its place, here or elsewhere in `load`, is not noticed.
+/// write. So give it to that query alone, which may lock with one statement. If
+/// it locks no row, a write elsewhere in `load` can take its place, and then a
+/// refusal keeps that write in production. `runtime.checked` finds it.
 pub fn locking(db: Db(Reading)) -> Db(Reading) {
   port.locking(db)
 }

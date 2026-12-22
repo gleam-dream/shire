@@ -6,6 +6,7 @@
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
 #        scripts/planted chains       those of an order, a chain and a refusal
+#        scripts/planted ports        what a checked store asks of a port
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -181,4 +182,13 @@ WHERE id = \$1"
   without "a turn looks for what comes before its item" receiver "$engine" 'use _ <- result.try(its_turn(on, work))' ''
 }
 
-"${1:?name the guards: erasure, listeners, events or chains}"
+ports() {
+  module=port_check
+  without "a checked load may not write" hidden "$engine" 'case after == before {' 'case after >= before {'
+  without "nor the one after the save" hidden "$engine" 'result.try(loaded(session, data, command))' 'result.try(port.load(over, data, command))'
+  without "the load after the save is taken back" hidden "$sql" '"ROLLBACK TO SAVEPOINT folio_trial"' '"RELEASE SAVEPOINT folio_trial"'
+  without "it is still the turn's transaction" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(counted: True, rows:, ..)]'
+  without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
+}
+
+"${1:?name the guards: erasure, listeners, events, chains or ports}"

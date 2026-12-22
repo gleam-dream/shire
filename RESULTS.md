@@ -65,7 +65,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Custom types | Invoice status and stage in the ledger | `adversity_poison`, for a label that the code does not know |
 | A corrupt row | Memory has none | `faults`, `adversity_poison` |
 | A write that stops half-way, and rollback | `conformance_check` | `port_check`; `faults`, for a COMMIT that fails |
-| A write in `load` | Memory cannot | `port_check`, `constraint_check`: a refusal keeps nothing, and a checked turn ends |
+| A write in `load` | Memory cannot | `port_check`, `constraint_check`: a refusal keeps nothing, unless a query that may lock locked no row, and a turn that accepts keeps it. A checked turn finds each and ends |
 | One key twice in a command | Refused by the rules of `orders` | `port_check`, for `port.each` and for a duplicate key: `Constraint(name)` |
 | A constraint, named or not | `constraint_check`, the ledger with a port that forgets its limit | `constraint_check`, for a deferred one; the ledger, for plain statements |
 | A deadlock, two transfers in opposite directions | Memory has none | `port_check`, `faults` |

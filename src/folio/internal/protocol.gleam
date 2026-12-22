@@ -239,11 +239,18 @@ pub type Session(mode) {
     // With the number for `unwritten`, unless that was asked already.
     mark: fn(Option(Int)) -> Result(Nil, Fault),
     undo: fn() -> Result(Nil, Fault),
+    // For a store that is checked: how many rows the turn has written so far,
+    // and a run whose writes are taken back.
+    written: fn() -> Result(Int, Fault),
+    trial: fn(fn() -> Result(Nil, Fault)) -> Result(Nil, Fault),
     subscribers: fn(String) -> Result(List(Subscriber), Fault),
     now: Int,
     origin: String,
   )
 }
+
+pub const load_wrote =
+  error.Port("load wrote, or locked rows without `port.locking`")
 
 /// `id` is the first name of the subscription, and `name` the present one.
 pub type Subscriber {

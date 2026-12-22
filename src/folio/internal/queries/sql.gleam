@@ -1577,3 +1577,43 @@ WHERE machine <> ALL ($1::text[]) AND NOT paused
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
+
+/// A row you get from running the `written` query
+/// defined in `./src/folio/internal/queries/sql/written.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type WrittenRow {
+  WrittenRow(in_turn: Bool, counted: Bool, rows: Int)
+}
+
+/// How many rows this transaction has written so far, in whatever table, by a
+/// function or a cascade too, and whoever may read it. The server counts them for
+/// the session, also those of a savepoint that was taken back. A lock is none.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn written(
+  db: pog.Connection,
+) -> Result(pog.Returned(WrittenRow), pog.QueryError) {
+  let decoder = {
+    use in_turn <- decode.field(0, decode.bool)
+    use counted <- decode.field(1, decode.bool)
+    use rows <- decode.field(2, decode.int)
+    decode.success(WrittenRow(in_turn:, counted:, rows:))
+  }
+
+  "-- How many rows this transaction has written so far, in whatever table, by a
+-- function or a cascade too, and whoever may read it. The server counts them for
+-- the session, also those of a savepoint that was taken back. A lock is none.
+SELECT coalesce(current_setting('folio.turn'::text, true), '') = 'on' AS \"in_turn!\",
+  current_setting('track_counts'::text) = 'on' AS \"counted!\",
+  (SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint
+    FROM pg_catalog.pg_stat_xact_all_tables) AS \"rows!\"
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}

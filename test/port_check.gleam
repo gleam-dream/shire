@@ -44,6 +44,22 @@ type Pools {
   Pools(turn: process.Name(pog.Message), look: pog.Connection)
 }
 
+/// `scripts/planted` runs the scenarios that hold a guard by name.
+pub fn main() -> Nil {
+  let connect = fn(configure) { installed.connect("postgres", configure) }
+  let look = connect(pog.pool_size(_, 1))
+  use_rules(plain)
+  installed.new(look, "ported", 3, ported.tables)
+  let on = Pools(connect(pog.pool_size(_, 1)), pog.named_connection(look))
+  case scenario() {
+    "hidden" -> hidden(on, connect)
+    other -> panic as other
+  }
+}
+
+@external(erlang, "folio_test_ffi", "scenario")
+fn scenario() -> String
+
 pub fn run(
   look: process.Name(pog.Message),
   connect: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
@@ -62,6 +78,10 @@ pub fn run(
   failures(on)
   io.println(
     "postgres: every failure of a port ended its turn with its own fault and left nothing",
+  )
+  hidden(on, connect)
+  io.println(
+    "postgres: a checked store found every write of a load, before and after the save, behind a read that may lock, in a function, a partition, a cascade and a table that its role cannot read, and kept none",
   )
   retried(on, connect(pog.pool_size(_, 4)))
   io.println(
@@ -718,6 +738,171 @@ fn written(on: Pools) -> Nil {
   io.println(
     "postgres: a load that wrote, whatever its query returned, ended a turn that refused and every checked one; a read that locks said so and passed",
   )
+}
+
+/// Writes of a `load` that a turn of an unchecked store commits, because their
+/// query returned every row, or because a query that may lock locked nothing.
+/// Every one is found on a checked store, in the first `load` and in the one
+/// after the save, whoever's table it went to.
+fn hidden(
+  on: Pools,
+  connect: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
+) -> Nil {
+  list.each(
+    [
+      "CREATE SCHEMA aside",
+      "CREATE TABLE aside.log (n bigint)",
+      "CREATE FUNCTION ported.logs() RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN INSERT INTO aside.log VALUES (1); RETURN 0; END $$",
+      "CREATE FUNCTION ported.empties() RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN TRUNCATE aside.log; RETURN 0; END $$",
+      "CREATE TABLE aside.parts (id bigint, n bigint) PARTITION BY RANGE (id)",
+      "CREATE TABLE aside.low PARTITION OF aside.parts FOR VALUES FROM (0) TO (10)",
+      "CREATE TABLE aside.high PARTITION OF aside.parts FOR VALUES FROM (10) TO (20)",
+      "INSERT INTO aside.parts VALUES (1, 0)",
+      "CREATE TABLE aside.owners (id bigint PRIMARY KEY)",
+      "CREATE TABLE aside.owned (id bigint REFERENCES aside.owners ON DELETE CASCADE)",
+      "INSERT INTO aside.owners VALUES (0), (1)",
+      "INSERT INTO aside.owned VALUES (0), (0), (1)",
+      "CREATE ROLE clerk",
+      "GRANT USAGE ON SCHEMA ported, aside TO clerk",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ported TO clerk",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON aside.parts, aside.owners, aside.owned TO clerk",
+    ],
+    execute(on.look, _),
+  )
+  let elsewhere = fn() {
+    let assert Ok(pog.Returned(_, [found])) =
+      number(
+        "SELECT (SELECT count(*) FROM aside.log) * 1000 + (SELECT sum(id) FROM aside.parts) * 100
+          + (SELECT count(*) FROM aside.owners) * 10 + (SELECT count(*) FROM aside.owned)",
+      )(on.look)
+    found
+  }
+  execute(on.look, "INSERT INTO aside.log VALUES (0)")
+  let before = elsewhere()
+  let writes = [
+    #(
+      "insert",
+      "INSERT INTO ported.tallies VALUES ('stray' || pg_catalog.clock_timestamp()::text, 0) RETURNING n",
+    ),
+    #("function", "SELECT ported.logs()"),
+    #("truncate", "SELECT ported.empties()"),
+    #("partition", "UPDATE aside.parts SET id = 11 RETURNING 0::bigint"),
+    #("cascade", "DELETE FROM aside.owners WHERE id = 0 RETURNING id"),
+  ]
+  // The application's own role may read neither the log nor its statistics.
+  let clerk =
+    Pools(..on, turn: {
+      use config <- connect
+      config |> pog.pool_size(1) |> pog.connection_parameter("role", "clerk")
+    })
+  let fault = error.Port("load wrote, or locked rows without `port.locking`")
+  // A server that does not count, or not for this role, is no check.
+  let blind =
+    Pools(..on, turn: {
+      use config <- connect
+      config
+      |> pog.pool_size(1)
+      |> pog.connection_parameter("track_counts", "off")
+    })
+  clear(on)
+  let #(app, s) = open(blind, ported.postgres())
+  let assert Error(error.Port("a checked store needs PostgreSQL's track_counts")) =
+    submitted(runtime.checked(s), app)
+  let assert Ok(#(_, Accepted(5))) = submitted(s, app)
+  use on <- list.each([on, clerk])
+  let turn = fn(label, port, check: fn(_) -> _) {
+    clear(on)
+    let #(app, s) = open(on, port)
+    #(label, submitted(check(s), app) |> result.map(fn(pair) { pair.1 }))
+  }
+  // Two reads of the state, without and with a write beside them.
+  let state = fn(db) {
+    port.one(
+      db,
+      number(
+        "SELECT coalesce((SELECT n FROM ported.tallies WHERE id = 'a'), 0)::bigint",
+      ),
+    )
+  }
+  list.each(writes, fn(write) {
+    let #(label, sql) = write
+    let sends = fn(db) { port.one(db, number(sql)) }
+    let locks = fn(db) {
+      port.one(port.locking(db), number("SELECT 1::bigint"))
+    }
+    let ports = [
+      #("first load", fn(db) {
+        use _ <- result.try(sends(db))
+        state(db)
+      }),
+      #("behind a read that may lock", fn(db) {
+        use _ <- result.try(locks(db))
+        use _ <- result.try(sends(db))
+        state(db)
+      }),
+      #("as a read that may lock", fn(db) {
+        use _ <- result.try(sends(port.locking(db)))
+        state(db)
+      }),
+      #("second load", fn(db) {
+        use n <- result.try(state(db))
+        case n {
+          0 -> Ok(n)
+          _ -> result.replace(sends(db), n)
+        }
+      }),
+    ]
+    use #(place, load) <- list.each(ports)
+    let #(label, answer) =
+      turn(label <> ", " <> place, loading(load), runtime.checked)
+    let assert True = answer == Error(fault)
+      as { label <> ": " <> string.inspect(answer) }
+    let assert True = left(on) == #([], #(0, 0, 0)) as label
+    let assert True = elsewhere() == before as label
+  })
+  // What the second load does to the session goes too, and a lock is no write.
+  let lasting = fn(db) {
+    use _ <- result.try(port.optional(
+      port.locking(db),
+      number("SELECT n FROM ported.tallies WHERE id = 'a' FOR UPDATE"),
+    ))
+    use n <- result.try(state(db))
+    case n {
+      0 -> Ok(n)
+      _ ->
+        port.rows(
+          db,
+          query("SELECT pg_catalog.set_config('ported.seen', 'yes', false)"),
+        )
+        |> result.replace(n)
+    }
+  }
+  let #(label, answer) = turn("a lock", loading(lasting), runtime.checked)
+  let assert True = answer == Ok(Accepted(5))
+    as { label <> ": " <> string.inspect(answer) }
+  let assert Ok(pog.Returned(_, [""])) =
+    pog.query(
+      "SELECT coalesce(pg_catalog.current_setting('ported.seen', true), '')",
+    )
+    |> pog.returning(d.at([0], d.string))
+    |> pog.execute(pog.named_connection(on.turn))
+  // One that ends the transaction in its second run.
+  use commit <- list.each([True, False])
+  let ending = fn(db) {
+    use n <- result.try(state(db))
+    case n {
+      0 -> Nil
+      _ -> spoiled(db, commit)
+    }
+    Ok(n)
+  }
+  let #(label, answer) =
+    turn("ended in the second load", loading(ending), runtime.checked)
+  let assert True =
+    answer == Error(error.Port("the port ended the turn's transaction"))
+    as { label <> ": " <> string.inspect(answer) }
+  let assert #(_, #(0, 0, 0)) = left(on) as label
+  Nil
 }
 
 /// A save that stores something else is silent unless the store is checked.
