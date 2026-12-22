@@ -139,7 +139,9 @@ fn away(admin: Pool) -> Nil {
   let assert Queued(pending: 0, late: 0, oldest: None, reason: "", ..) =
     queue(store, "one")
   allowed(admin, "away_two")
-  until("the listener that was away", 1500, fn() { received(two, "two") == 40 })
+  // Its own pool may still be connecting again.
+  let look = installed.connect("away_two", pog.pool_size(_, 1))
+  until("the listener that was away", 1500, fn() { received(look, "two") == 40 })
   until("its replies", 1500, fn() { told(pool) == 40 })
   let assert Ok(#(_, Accepted(_))) =
     runtime.submit(unopened, "x", second.answer, "yes x")
