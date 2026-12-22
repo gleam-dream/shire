@@ -40,7 +40,8 @@ without() {
     echo "planted: \"$2\" passed without the guard \"$1\"" >&2
     exit 1
   fi
-  if ! grep -q "erase_check.$2" "$tmp/planted"; then
+  # The scenario itself, or a function inside it: `-name/1-anonymous-0-`.
+  if ! grep -qE "erase_check\.-?$2([^a-z_]|$)" "$tmp/planted"; then
     tail -n 40 "$tmp/planted" >&2
     echo "planted: \"$2\" failed for another reason without the guard \"$1\"" >&2
     exit 1
