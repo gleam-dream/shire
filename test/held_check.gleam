@@ -275,7 +275,25 @@ fn overtaken(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   // The control: it was this that held it back.
   set("available = 0")
   let assert Ok(_) = runtime.deliver(store, ticket)
+  // The same for a message of an outlet: its receiver is not called.
+  let calls = process.new_subject()
+  let assert Ok(serving) =
+    runtime.connect(store, app.said, fn(_, text, _) {
+      process.send(calls, text)
+      Ok(Nil)
+    })
+  let assert Ok(#(_, Accepted(Nil))) =
+    runtime.submit(serving, "overtaken", app.say, "overtaken")
+  let assert [ticket] = timing.ready(serving, 1, 10)
+  set("paused = true")
+  let assert Error(error.Obsolete) = runtime.deliver(serving, ticket)
+  set("paused = false, available = due + 600000")
+  let assert Error(error.Obsolete) = runtime.deliver(serving, ticket)
+  let assert [] = received(calls, [])
+  set("available = 0")
+  let assert Ok(_) = runtime.deliver(serving, ticket)
+  let assert ["overtaken"] = received(calls, [])
   io.println(
-    "postgres: a deadline that was paused or postponed after it was read did not run from the older page",
+    "postgres: a deadline and an outlet's message that were paused or postponed after they were read did not go out from the older page",
   )
 }
