@@ -131,7 +131,7 @@ The rest takes both.
 | Items | |
 | --- | --- |
 | `forward` → `Link` | What an outlet publishes is a command for an address of another context |
-| `request` → `Link` | The same, and what came of it is a command for the context that asked |
+| `request` → `Link` | The same, and what came of it, at once or when it is settled, is a command for the context that asked |
 
 `Link` has no type parameters, so one list holds the links of any contexts.
 

@@ -917,6 +917,9 @@ pub fn connect(
 /// being released, the item waits and is tried again; any other fault there
 /// counts towards quarantine. The two may share a database and a pool: a
 /// delivery holds no connection while it waits for the other side.
+///
+/// If a `link.request` is owed its answer, the worker of `store` also polls the
+/// other context's queue for the reply, in a loop of its own.
 pub fn link(
   store: Store(Postgres),
   link: engine.Link,

@@ -32,6 +32,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Limits | `patience`, `blocked_page` in `examples/src/`, `test/driver_check.gleam` | See [FAILURES.md](FAILURES.md). The driver's pool and connection have the shape that Folio knows, and any other raises. |
 | Events | `test/telemetry_check.gleam`, `observed_cost`, `measures` in `examples/src/` | See [FAILURES.md](FAILURES.md). The parts of a call's time are the whole call. 200 items make fewer than ten series of a metric. |
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and two deployments with one receiver. |
+| Owed answers | `test/owing_test.gleam`; `reply_check`, `named_check`, `owing_check` (part `obligations`), `reply_wait` | One settlement ends all that an instance owes, and each asker hears of it once: two requests of one desk, one of another deployment, and a caller. Also in a race during which the server stops. See [FAILURES.md](FAILURES.md). |
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
 | Releases and formats | `upgrade_safety`, `release_fence`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
@@ -66,6 +67,8 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
   receipts, and an earlier layout of Folio's tables. Old receipts, pending work
   and IDs keep their meaning (`test/adoption.gleam`). It prints times, so it
   runs alone at the end;
+- what a worker's look for owed replies costs the other context
+  (`test/return_cost.gleam`);
 - 100,000 simulated schedules (`examples/src/qualify.gleam`).
 
 `scripts/release` runs that gate on a clone. Before it, an application outside

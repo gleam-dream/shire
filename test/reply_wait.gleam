@@ -2,6 +2,7 @@
 //// measures, so `scripts/check` runs it beside nothing.
 
 import folio/runtime.{Accepted}
+import folio/telemetry.{Called, Deliver}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -9,7 +10,7 @@ import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import installed
 import owing.{Approve}
-import owing_check.{type World, insist, now, opened, stop, until, working}
+import owing_check.{type World, World, insist, now, opened, stop, until, working}
 import pog
 import reply_check.{
   again, allowed, database, owed, quiet, quiet_desk, refused, told, until_idle,
@@ -38,7 +39,7 @@ pub fn main() -> Nil {
     insist(w.asking, "held", w.desk.ask, #("held", due))
   let release =
     holding(
-      hub,
+      "hub",
       "INSERT INTO office.folio_instances (owner, revision) VALUES ('cases:held', 1)",
     )
   let took = late(w, north, "request ")
@@ -52,12 +53,35 @@ pub fn main() -> Nil {
     insist(w.cases, "held approve", w.office.cases, Approve("held"))
   let release =
     holding(
-      north,
+      "north",
       "INSERT INTO desk.folio_instances (owner, revision) VALUES ('told:held', 1)",
     )
-  let took = late(w, north, "reply ")
+  // Its delivery has a worker's limit too, five attempts at a lock, and the
+  // reply is offered again.
+  let events = process.new_subject()
+  let cases = installed.observed(w.cases, process.send(events, _))
+  let assert Ok(asking) =
+    runtime.link(
+      installed.open(w.desk.definition, north),
+      owing.questions(w.desk, w.office),
+      to: cases,
+    )
+  let took = late(World(..w, asking:), north, "reply ")
   let assert True = took < 1000
   report("a reply held at the desk", took)
+  let tries = fetched(events, [])
+  let assert [_, ..] = tries
+  list.each(tries, fn(try) {
+    let assert #(telemetry.Failed("retry later"), ms) = try
+    let assert True = ms < 4500 as int.to_string(ms)
+  })
+  io.println(
+    "postgres: the held reply was offered "
+    <> int.to_string(list.length(tries))
+    <> " times, each for at most "
+    <> int.to_string(list.fold(tries, 0, fn(most, t) { int.max(most, t.1) }))
+    <> " ms",
+  )
   release()
   until_idle(w, north)
   let assert [#("held", "approved")] = told(north, "held")
@@ -85,6 +109,25 @@ pub fn main() -> Nil {
   })
 }
 
+/// How each delivery of a reply ended, and how long it took in ms.
+fn fetched(events, seen) {
+  case process.receive(events, 0) {
+    Ok(Called(call: Deliver("folio_reply", ..), ending:, spent: s, ..)) -> {
+      let us =
+        s.instance
+        + s.place
+        + s.connection
+        + s.running
+        + s.commit
+        + s.receiver
+        + s.rest
+      fetched(events, [#(ending, us / 1000), ..seen])
+    }
+    Ok(_) -> fetched(events, seen)
+    Error(Nil) -> seen
+  }
+}
+
 fn until_idle_but(w: World, north: Pool) -> Nil {
   use <- working(w)
   until("the request", 1500, fn() { quiet_desk(north) })
@@ -101,26 +144,29 @@ fn report(held: String, late: Int) -> Nil {
   )
 }
 
-/// Another session runs this and stays in its transaction until it is told.
-fn holding(pool: Pool, sql: String) -> fn() -> Nil {
-  let gates = process.new_subject()
-  let owner = process.new_subject()
+/// Another session runs this and stays in its transaction until it is ended.
+/// The driver gives a call up after 5 s and closes the connection, but the
+/// server goes on with the statement.
+fn holding(database: String, statement: String) -> fn() -> Nil {
+  let session = installed.connect(database, pog.pool_size(_, 1))
+  let sql =
+    "DO $$ BEGIN " <> statement <> "; PERFORM pg_sleep(300); END $$ -- holding"
   process.spawn(fn() {
-    let gate = process.new_subject()
-    let _ =
-      pog.transaction(pog.named_connection(pool), fn(db) {
-        let assert Ok(_) = pog.query(sql) |> pog.execute(db)
-        process.send(gates, gate)
-        let _ = process.receive(gate, 120_000)
-        Error(Nil)
-      })
-    process.send(owner, Nil)
+    pog.query(sql) |> pog.execute(pog.named_connection(session))
   })
-  let assert Ok(gate) = process.receive(gates, 5000)
+  let pool = installed.connect(database, pog.pool_size(_, 1))
+  let held = fn(what) {
+    installed.number(
+      pool,
+      "SELECT count("
+        <> what
+        <> ") FROM pg_stat_activity WHERE query LIKE 'DO $$%-- holding' AND state = 'active' AND wait_event = 'PgSleep'",
+    )
+  }
+  until("the held lock", 250, fn() { held("*") == 1 })
   fn() {
-    process.send(gate, Nil)
-    let assert Ok(Nil) = process.receive(owner, 5000)
-    Nil
+    let assert 1 = held("pg_terminate_backend(pid)")
+    until("the lock's end", 250, fn() { held("*") == 0 })
   }
 }
 

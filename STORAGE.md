@@ -287,11 +287,42 @@ shows `request`.
   ends the delivery.
 - **A mapping is pure and total.** It runs again on every attempt, and if it
   raises, the third attempt pauses the item.
-- **A `request` needs an answer or a refusal.** If the receiver answers `Owe`,
-  its turn is committed, but there is nothing to reply. The delivery is rejected
-  as `owed`, and the third try [quarantines it](OPERATIONS.md#links). Use
-  `forward`, and let the other context send a message of its own when it is
-  done.
+- **A `request` may be owed its answer.** The delivery is done, and the reply
+  comes [when the other context settles](#an-answer-that-comes-later).
+
+### An answer that comes later
+
+An order is complete once inventory has confirmed each line. Until then `decide`
+returns `Owe`, and the turn that ends the order returns `Settle`
+([`orders.gleam`](consumers/reservations/src/reservations/orders.gleam)):
+
+```gleam
+case status {
+  Complete -> workflow.Settle(Ok(status), status, change)
+  Failed if current.status != Failed ->
+    workflow.Settle(Error(Unavailable(sku)), status, change)
+  Pending | Confirming | Failed -> workflow.Accept(status, change)
+}
+```
+
+The first value is the answer, or the refusal, of every command that this
+instance owes; the others are those of `Accept`, for the command that ends it.
+
+- **An instance settles all that it owes, once.** The table
+  `folio_obligations` lets one turn do it. A `Settle` with nothing open ends as
+  `Invalid("settlement")` and changes nothing, so the state must say whether
+  the instance still owes, and `decide` must look: of an approval, a
+  cancellation and a deadline that meet, the first ends it and the others
+  refuse.
+- **A deadline is yours.** Folio does not end what is owed for long. Arm a slot
+  in the turn that owes, and settle with a refusal when it is due.
+- **The receipt stays as it was.** The command's ID answers `Owed` for ever;
+  `runtime.settlement(store, id, address)` says what became of it.
+- **Whoever asked over a `link.request` is sent the reply.** The settling turn
+  queues it, and the worker of the context that asked fetches it over the same
+  link: the context that owed needs no way back.
+- **A constraint can refuse a settlement.** With `Unless` around `Settle`, a
+  broken constraint settles nothing, and the instance owes as before.
 
 ### Two deployments, one receiver
 
@@ -302,7 +333,8 @@ message ID that queued it, from the effect's position, and from an identity
 that the first `open` gave the database. So two deployments that both use the
 message ID `order-1` send two IDs, and the receiver takes both commands.
 
-The identity stays with the database, also when a backup takes its place. A
+The identity also says which deployment a late reply is for. It stays with the
+database, also when a backup takes its place. A
 **copy** that runs beside its original has the same one, and
 [must be detached](OPERATIONS.md#a-copy-beside-the-original) before it sends.
 

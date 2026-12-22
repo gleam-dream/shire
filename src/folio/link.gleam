@@ -23,7 +23,9 @@ pub fn forward(
 }
 
 /// Submit what the outlet publishes to `to`, and submit what came of it, an
-/// answer or a refusal, to `reply` in the context that asked.
+/// answer or a refusal, to `reply` in the context that asked. If the answer is
+/// owed, the reply comes when it is settled: the worker of the context that
+/// asked fetches it.
 pub fn request(
   from outlet: Outlet(c),
   to address: Address(d, a, r),

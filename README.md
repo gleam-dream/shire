@@ -357,7 +357,7 @@ fn pays(awards: Awards(m), bank: Bank(n)) -> Link {
 ```
 
 `link.request` also brings the answer or the refusal back, as a command of the
-context that asked. The same link runs on PostgreSQL:
+context that asked, also when the other one owes it and settles later. The same link runs on PostgreSQL:
 
 ```gleam
 let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)

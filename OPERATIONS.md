@@ -487,7 +487,8 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
 | `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, or an outlet with no receiver. |
 | `contract` | The work names something this definition does not have. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected owed`: it answered a request with `Owe`. |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, or the other context of a [link](#links) met a lasting fault, which the text names. On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `copied` | The item waited in an outlet when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
 
 A paused item blocks nothing else. To repair it:
 
@@ -542,7 +543,6 @@ What the worker does with a fault of the other context:
 | `Busy`, `Uncertain`, a lost connection, a database short of resources or shutting down | waits | a later try can succeed |
 | `SchemaChanged` | waits | that context is being released, or this node has the old code for it. The new code clears it. |
 | Any other, such as `Storage("42501")` or `ReusedId` | is paused at the third try | somebody has to repair it |
-| `Owe` as the answer to a `link.request` | is paused at the third try, as `rejected owed` | there is nothing to reply. The other context has committed its turn and keeps the obligation. `resume` meets the same answer until that code changes. |
 
 **A receiver that stays at another release is not in the quarantine.** The
 sender's work waits for as long as it lasts, with pauses of up to 10 seconds.
@@ -550,6 +550,28 @@ It shows as deliveries that end with `Failed("retry later")` again and again for
 the same `work`, as calls of the other context's store that end with
 `SchemaChanged` if you observe that store, and in the backlog, where
 `now - oldest_due` grows. Alert on both. Replace the node when the other context has been released.
+
+#### Replies that were owed
+
+The reply to a `link.request` whose answer was owed waits in the queue of the
+context that owed it, as `folio_reply:<context>:<deployment>:<outlet>`. The
+worker of the context that asked fetches it, and polls that queue as often as
+its own.
+
+- **It waits there while the asker has no worker**, or no longer has the link. It
+  counts in the `backlog` of the context that owed. In events its workflow is
+  `folio_reply`, and they are events of the store given as `to:`.
+- **`rejected Internal("nothing here asked for this reply")`**: the asker's
+  database does not have the request, as after the restore of an older backup.
+  Let it send the request again under the same ID, and `resume` the reply.
+- **The poll costs the other context little.** With a poll of 100 ms one took
+  1.3 ms, 3 ms beside 20,000 due items of its own and 11 ms beside 200,000
+  (`test/return_cost.gleam`, each the median of 5 seconds of one run).
+- **A context that is away holds up no other work for longer than
+  [any item can](#pool-size-and-busy).** With one request held by a lock there,
+  the asker's own work came at most 3.8 s late; with a held reply, or a
+  database that took no connection, less than 0.1 s (`test/reply_wait.gleam`,
+  one item due every 50 ms, single runs).
 
 Several deployments of one context may send to one receiver
 ([STORAGE.md](STORAGE.md#two-deployments-one-receiver)). A **copy** of a
@@ -579,6 +601,7 @@ Pruning does not erase:
 
 - the receipt's ID, instance key, command, time and answer or refusal;
 - `folio_instances`, whose keys hold domain keys;
+- `folio_obligations`, with instance keys and the answers that settled them;
 - commands waiting in `folio_pending`;
 - your own tables, backups and logs.
 
@@ -642,6 +665,12 @@ Give each other copy a name of its own, also a copy of a copy.
 
 A paused item of a copy is a message that its original sends. Leave it, delete
 it, or `resume` it if the copy has receivers of its own.
+
+**Replies that are owed stay with the original.** `detach` also pauses the
+replies that wait in the copy, and forgets who asked for what is still open:
+the copy may settle that, and tells nobody. What the original had asked of
+another context is answered to the original. The copy never hears of it, so an
+instance that waits for such a reply waits until its own deadline.
 
 ## On SchemaChanged
 

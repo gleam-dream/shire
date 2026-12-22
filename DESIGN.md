@@ -90,8 +90,8 @@ without steps 1 and 2.
    lock, and [for a statement](#the-limit-of-a-call)), the search path, and a setting that marks the
    transaction as this turn's own. It names no table, so it cannot wait.
 3. One statement checks [the release](#the-release-fence), reads the clock,
-   which is the turn's `now`, and looks for the ID's receipt. A receipt ends
-   the turn here.
+   which is the turn's `now`, looks for the ID's receipt, and reads the
+   deployment's identity. A receipt ends the turn here.
 4. Claim the instance: insert or raise its row, and name this turn's receipt in
    it by a foreign key that is checked at COMMIT. For a delivery, delete the
    item. If it is gone, replaced or paused the delivery is `Obsolete`; before
@@ -104,7 +104,9 @@ without steps 1 and 2.
 6. Insert the receipt, only if the transaction is still marked as the turn's
    own. A query function that ended the transaction is found here, or by the
    foreign key.
-7. Queue work, replace and cancel deadlines, and commit.
+7. If the turn owes its answer, open an obligation. If it settles, close those
+   of its instance in one statement; if none was open, nothing commits. Queue
+   work, replace and cancel deadlines, and commit.
 
 A second turn with the same ID on another instance cannot commit: its receipt
 meets the first one, it runs again, and step 3 answers.
@@ -158,7 +160,7 @@ commits.
 | Result of `submit` | Action |
 | --- | --- |
 | `Ok(#(store, Accepted(answer)))` | Return the answer. |
-| `Ok(#(store, Owed))` | Say that the obligation is recorded. Its settlement is work of the domain. |
+| `Ok(#(store, Owed))` | Say that the obligation is recorded. `runtime.settlement` tells what became of it. |
 | `Ok(#(store, Refused(reason)))` | Return the refusal. A new attempt needs a new ID. |
 | `Error(Busy)` | The store has tried for the whole limit. Say that the request was not done, or send the same ID and command again later. |
 | `Error(Uncertain)` | Send the identical command under the same ID to learn the outcome. |
@@ -291,7 +293,9 @@ of the fence is taken away. Folio 0.1 and `125af44` do not know this fence.
 - `workflow.publish(outlet, command)` queues work for another system.
 
 The ID of a work item comes from its parent's ID and the effect's position, so
-the same message always queues the same IDs.
+the same message always queues the same IDs. For an outlet the deployment's
+identity is part of it, so that a receiver can tell two deployments apart. The
+trace keeps the identity, and a copied database replays its original's turns.
 
 Inside a context a delivered item commits one turn at most, because the turn
 deletes the item in its own transaction. A second delivery returns the receipt.
@@ -302,7 +306,9 @@ cancels it.
 
 The worker ([`folio_poller.erl`](src/folio_poller.erl)) reads due items in pages
 of 16, oldest first. It delivers a page side by side, one lane for each
-instance. A lane delivers its items in due order and stops at its first
+instance. Commands for an outlet have one lane for each instance that the other
+context of a [link](#links) would serve, and one together for a receiver written
+by hand. A lane delivers its items in due order and stops at its first
 failure; it never holds up another lane. After 64 deliveries the worker goes
 back to the oldest item.
 
@@ -310,7 +316,8 @@ back to the oldest item.
 sees its items in due order, but a postponed item can be overtaken by later
 items of the same instance.
 
-Pages do not overlap. A page that dies is reported as `PageLost`, and its items
+Pages do not overlap. For each other context that may owe it a reply the worker
+has a loop of its own, so that one which does not answer holds up nothing else. A page that dies is reported as `PageLost`, and its items
 stay pending. After a failed poll, also for `SchemaChanged`, the worker tries
 again with a pause that doubles up to 30 seconds. Several workers, on one VM or
 many, may serve one schema.
@@ -362,6 +369,13 @@ its own:
 2. For a `request`, submit what was recorded there, an answer or a refusal, to
    the reply's address in the sending context, under the same ID with `:reply`.
 
+If the answer is owed there is no second turn yet. The turn that settles the
+obligation queues one reply for each request, under a name that holds the
+asker's context, deployment and outlet. The worker of the asker reads the other
+context's queue for that name, submits the reply as in 2, under the ID that it
+would have had at once, and consumes the item there. If the asker has lost its
+request, the reply is paused in the other context's quarantine.
+
 Step 3 then consumes the item. A delivery that stops anywhere starts again from
 the first turn, and each turn that had committed returns its receipt. So each
 command and each reply is decided once, and between two commits one context
@@ -412,8 +426,12 @@ Whatever replay answers, the ID still returns its recorded outcome.
 - A copy of a database that sends beside its original, and was not
   [detached](OPERATIONS.md#a-copy-beside-the-original), can make the receiver
   take one command for another, without a fault.
-- A `link.request` whose receiver answers `Owe` gets no reply. It is rejected as
-  `owed`.
+- A reply waits in the context that owed it for as long as the asker has no
+  worker, or no longer has the link.
+- Messages to one receiver have no order, and orders and inventory need none: in
+  34 of 500 explored schedules a cancellation overtook its confirmation, and
+  every rule held. The sign to build ordered streams is a consumer that reads another
+  context's changes one after another.
 - Work for a context that stays at another release waits for as long as that
   lasts. It is never quarantined.
 - Every new revision interrupts service until the new nodes run.
