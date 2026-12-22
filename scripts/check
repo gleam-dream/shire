@@ -344,6 +344,13 @@ part_reservations() {
   consumers/reservations/run.sh
 }
 
+# The programs of `scripts/hosts`, which the gate compiles and does not run.
+part_hosts() {
+  cd hosts
+  gleam format --check src
+  gleam build --warnings-as-errors
+}
+
 # --- Parts that measure -----------------------------------------------------
 
 part_load() {
@@ -431,7 +438,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library migrations restart turns store obligations erasure planted delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store obligations erasure planted delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 (cd examples && gleam deps download)
-for project in pilot consumers/ledger consumers/reservations; do
+for project in pilot hosts consumers/ledger consumers/reservations; do
   if [[ ! -d "$project/build/packages" ]]; then
     mkdir -p "$project/build"
     cp -R examples/build/packages "$project/build/"
