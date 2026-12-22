@@ -233,6 +233,6 @@ million. `scripts/migrations` adopts four million, up and down, on every run.
 
 ## Not covered
 
-More than one host, a real network, partitions, failover, power loss, schemas
-of production size, runs longer than a minute, several workers under sustained
+More than one host, a real network, clocks that differ, power loss, schemas of
+production size, runs longer than a minute, several workers under sustained
 load, and any comparison with another implementation.

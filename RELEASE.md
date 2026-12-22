@@ -6,7 +6,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Area | Works locally | Missing |
 | --- | --- | --- |
 | Contexts, workflows and ports | Yes | The open points in [PROPOSALS.md](PROPOSALS.md) and in the consumers' reports |
-| Transactions and concurrency | Yes | Evidence across hosts, over a network and through a failover |
+| Transactions and concurrency | Yes. Nodes that are killed, cut off or replaced, and a failover, [as programs of one machine](FAILURES.md#several-nodes) | The same across hosts and over a real network, and clocks that differ |
 | Migrations and releases | Yes, up and down, from 0.1, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
 | Operations | Backlog, quarantine, resume, pruning, erasure, events | Metrics and alerts in a real deployment |
@@ -35,7 +35,8 @@ In a deployment:
 
 1. Latency and delivery at production pool sizes, over a network, with
    production volumes.
-2. A failover of a managed PostgreSQL, and callers that settle `Uncertain`.
+2. A failover of a managed PostgreSQL, with its own fencing of the old server,
+   its change of address and its delays, and callers that settle `Uncertain`.
 3. A release and a rollback under traffic.
 4. Several workers on several hosts, and operators who repair a quarantine.
 5. A restore with pending work at real size.
