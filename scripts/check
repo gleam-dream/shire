@@ -71,6 +71,7 @@ part_turns() {
   # of the database that this makes.
   squirrel examples check
   cd examples
+  gleam run -m folio/migration -- check
   gleam run -m quickstart
   example reminders
   example billing
@@ -175,6 +176,7 @@ part_pilot() {
   export PGPORT=5432 PGDATABASE=casedesk PGUSER=desk_owner PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
   gleam format --check src
   gleam build --warnings-as-errors
+  gleam run -m folio/migration -- check
   psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
     -c "CREATE ROLE desk_owner LOGIN" -c "CREATE ROLE desk_app LOGIN" \
     -c "CREATE DATABASE casedesk OWNER desk_owner" -c "CREATE DATABASE casedesk_smoke OWNER desk_owner"
@@ -234,6 +236,7 @@ SQL
     cd "$tmp/next"
     gleam build
     gleam run -m folio/migration -- casedesk 2
+    gleam run -m folio/migration -- check
     cp build/dev/erlang/pilot/ebin/pilot@casedesk.beam shipment/pilot/ebin/
     cp priv/migrations/*-release_casedesk_2.sql shipment/pilot/priv/migrations/
   )

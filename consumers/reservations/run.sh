@@ -15,6 +15,7 @@ cleanup() {
 trap cleanup EXIT
 gleam build --warnings-as-errors
 gleam format --check src
+gleam run -m folio/migration -- check
 gleam run -m reservations_memory
 gleam run -m reservations_probes
 export FOLIO_SOCKET="$tmp"

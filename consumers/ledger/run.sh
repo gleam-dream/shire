@@ -14,6 +14,7 @@ cleanup() {
 trap cleanup EXIT
 gleam build --warnings-as-errors
 gleam format --check src
+gleam run -m folio/migration -- check
 gleam run -m ledger_memory
 gleam run -m ledger_probes
 export FOLIO_SOCKET="$tmp"
