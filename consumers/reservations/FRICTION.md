@@ -60,10 +60,11 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   protection is taken away: with Folio's turns at `READ COMMITTED` it stops
   at `Constraint("skus_not_oversold")`, and without that `CHECK` as well it
   counts 52 units placed out of 40.
-- **Confirm racing expiry has exactly one winner.** 30 confirmations,
-  ten early and twenty around the expiry, race the deadline the supervised
-  runtime delivers: 15 to 22 confirmed and 8 to 15 expired in each of five
-  runs, never both, never neither, and each confirmation's outcome matches the
+- **Confirm racing expiry has exactly one winner.** Of 30 confirmations ten
+  are done before, and twenty, sent from 75 ms before the expiry to 20 ms after
+  it, race the deadline the supervised runtime delivers: 21 to 23 confirmed on
+  a calm machine and 10 to 19 in 56 runs on a busy one, the rest expired,
+  never both, never neither, and each confirmation's outcome matches the
   stored status. Confirm, cancel and expire share the hold's address, so they
   serialize on one instance and confirm can disarm the deadline.
 - **Handoff.** An order for two SKUs is confirmed in inventory; an order

@@ -753,54 +753,30 @@ fn hot(w: World) -> Nil {
   )
 }
 
-/// Confirmations race the deadline the runtime delivers: ten come early, and
-/// twenty from 75 ms before the expiry to 25 ms after it. Each hold must end
-/// with exactly one winner, and both sides must win some, or no race took
-/// place. The database stamps each confirmation, so one that lands after the
-/// expiry time but before the deadline is delivered is refused as lapsed and
-/// the deadline then expires the hold: a loss like the one the deadline wins.
-fn race(w: World) -> Nil {
-  set_stock(w, "RACE", 100)
-  let n = 30
-  let e = now(w) + 1500
-  let ids =
-    int.range(from: 0, to: n, with: [], run: fn(acc, i) {
-      ["r" <> int.to_string(i), ..acc]
-    })
-  let placed =
+/// Confirmations race the deadline the runtime delivers: ten come before, and
+/// twenty from 75 ms before the expiry to 20 ms after it, 5 ms apart. Each hold
+/// must end with exactly one winner, and both sides must win some, or no race
+/// took place. The database stamps each confirmation, so one that lands after
+/// the expiry time but before the deadline is delivered is refused as lapsed
+/// and the deadline then expires the hold: a loss like the one the deadline
+/// wins. The answer is the SKU that they raced for.
+fn race(w: World) -> String {
+  let Start(name, e, ids, before) = start_line(w, 1500)
+  let left = e - now(w)
+  let beside =
     concurrently(
-      list.map(ids, fn(id) {
-        fn() { hold_outcome(w, "rp-" <> id, Place("RACE", id, 1, e)) }
-      }),
-    )
-  let assert True =
-    list.all(placed, fn(o) {
-      case o {
-        runtime.Accepted(_) -> True
-        _ -> False
-      }
-    })
-  let wait = e - now(w) - 300
-  case wait > 0 {
-    True -> process.sleep(wait)
-    False -> Nil
-  }
-  let confirms =
-    concurrently(
-      list.index_map(ids, fn(id, i) {
+      list.index_map(list.drop(ids, 10), fn(id, i) {
         fn() {
-          process.sleep(case i < 10 {
-            True -> i * 20
-            False -> 225 + int.random(100)
-          })
-          #(id, hold_outcome(w, "rc-" <> id, Confirm("RACE", id)))
+          process.sleep(int.max(0, left - 75 + i * 5))
+          confirmation(w, name, id)
         }
       }),
     )
+  let confirms = list.append(before, beside)
   until(
     "race settled",
     fn() {
-      let assert Some(race) = sku(w, "RACE")
+      let assert Some(race) = sku(w, name)
       list.all(dict.values(race.holds), fn(h) { h.status != contract.Held })
     },
     20_000,
@@ -808,7 +784,7 @@ fn race(w: World) -> Nil {
   let #(won, lost) =
     list.fold(confirms, #(0, 0), fn(acc, pair) {
       let #(id, outcome) = pair
-      case outcome, hold_status(w, "RACE", id) {
+      case outcome, hold_status(w, name, id) {
         runtime.Accepted(_), Some(contract.Confirmed) -> #(acc.0 + 1, acc.1)
         runtime.Refused(contract.NotHeld(contract.Expired)),
           Some(contract.Expired)
@@ -820,22 +796,75 @@ fn race(w: World) -> Nil {
           }
       }
     })
-  let assert #(100, confirmed, 0) = within_stock(w, "RACE")
+  let assert #(100, confirmed, 0) = within_stock(w, name)
   let assert True = confirmed == won
   let assert True = won > 0 && lost > 0 as "only one side of the race won"
   io.println(
     "postgres: "
-    <> int.to_string(n)
+    <> int.to_string(list.length(ids))
     <> " confirmations raced the delivered expiry deadline -> "
     <> int.to_string(won)
     <> " confirmed, "
     <> int.to_string(lost)
     <> " expired, exactly one winner per hold",
   )
+  name
+}
+
+type Confirmed =
+  #(String, runtime.Outcome(contract.HoldAnswer, contract.HoldRefusal))
+
+/// Thirty holds with one expiry, ten of them confirmed.
+type Start {
+  Start(sku: String, expiry: Int, ids: List(String), confirmed: List(Confirmed))
+}
+
+fn confirmation(w: World, name: String, id: String) -> Confirmed {
+  #(id, hold_outcome(w, "rc-" <> name <> id, Confirm(name, id)))
+}
+
+/// A hold's expiry is fixed when it is placed, before it is known how long a
+/// busy machine takes to place thirty. If less than 100 ms are left for the
+/// race then, start again with twice the time.
+fn start_line(w: World, lead: Int) -> Start {
+  let name = "RACE" <> int.to_string(lead)
+  set_stock(w, name, 100)
+  let e = now(w) + lead
+  let ids =
+    int.range(from: 0, to: 30, with: [], run: fn(acc, i) {
+      ["r" <> int.to_string(i), ..acc]
+    })
+  let placed =
+    concurrently(
+      list.map(ids, fn(id) {
+        fn() { hold_outcome(w, "rp-" <> name <> id, Place(name, id, 1, e)) }
+      }),
+    )
+  let confirmed =
+    concurrently(
+      list.map(list.take(ids, 10), fn(id) { fn() { confirmation(w, name, id) } }),
+    )
+  case e - now(w) >= 100 {
+    True -> {
+      let assert True =
+        list.all(placed, fn(o) {
+          case o {
+            runtime.Accepted(_) -> True
+            _ -> False
+          }
+        })
+      Start(name, e, ids, confirmed)
+    }
+    False -> {
+      let assert True = lead < 48_000
+        as "thirty holds and ten confirmations took longer than 48 s"
+      start_line(w, lead * 2)
+    }
+  }
 }
 
 /// Fresh definitions open the same schemas; every fact is read back.
-fn durable(before: World) -> Nil {
+fn durable(before: World, raced: String) -> Nil {
   let w = open(before.stock_pool, before.book_pool)
   let expect = [
     #("o1", orders.Complete, [
@@ -876,7 +905,7 @@ fn durable(before: World) -> Nil {
   let assert #(5, 3, 0) = within_stock(w, "B")
   let assert #(1, 0, 0) = within_stock(w, "C")
   let _ = within_stock(w, "HOT")
-  let _ = within_stock(w, "RACE")
+  let _ = within_stock(w, raced)
   until(
     "nothing due",
     fn() {
@@ -992,6 +1021,6 @@ pub fn main() -> Nil {
   unstoppable(w.stock_pool, "inventory")
   unstoppable(w.book_pool, "orders")
   hot(w)
-  race(w)
-  durable(w)
+  let raced = race(w)
+  durable(w, raced)
 }
