@@ -271,6 +271,8 @@ fn observe(event: telemetry.Event) -> Nil {
       io.println_error(
         "paused id=" <> work <> " to=" <> workflow <> " fault=" <> fault,
       )
+    telemetry.Unheard(event:, work:, ..) ->
+      io.println("unheard event=" <> event <> " id=" <> work)
     telemetry.WorkerStarted(_) -> io.println("worker started")
     telemetry.PageLost(_) -> io.println_error("a page of deliveries was lost")
     telemetry.Dropped(n) ->

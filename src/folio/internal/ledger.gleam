@@ -84,7 +84,7 @@ fn action(a: p.Action) -> j.Json {
       let #(result, detail) = p.written(reply)
       j.object([#("settle", j.string(result)), #("body", j.string(detail))])
     }
-    p.Queue(w) ->
+    p.Queue(w) | p.Announce(w) | p.Copy(w) ->
       j.object([
         #("id", j.string(w.id)),
         #("target", j.string(w.message.target)),

@@ -16,6 +16,7 @@ import folio/internal/postgres as pg
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql
+import folio/internal/subscription.{type Subscription}
 import folio/telemetry
 import gleam/bool
 import gleam/dict
@@ -82,7 +83,18 @@ pub type Choice(answer, change, refusal) {
 }
 
 pub opaque type Identity {
-  Identity(name: String, token: Reference, shape: String, external: Bool)
+  Identity(name: String, token: Reference, shape: String, kind: Kind)
+}
+
+/// What the turn of a queued message does.
+type Kind {
+  /// A workflow's: it decides.
+  Decides
+  /// An outlet's, a subscriber's or a reply's: a receiver has the message, and
+  /// the turn records that.
+  Forwards
+  /// An event's: it queues a copy for each subscriber.
+  Copies
 }
 
 pub opaque type Endpoint(c, a, r) {
@@ -111,7 +123,7 @@ fn endpoint(
   command: Codec(c),
   answer: Codec(a),
   reason: Codec(r),
-  external: Bool,
+  kind: Kind,
 ) -> #(Builder(root, mode), Endpoint(c, a, r)) {
   let signature =
     coding.pack(
@@ -121,7 +133,7 @@ fn endpoint(
         coding.pack(coding.format(answer), coding.format(reason)),
       ),
     )
-  let id = Identity(name, reference.new(), signature, external)
+  let id = Identity(name, reference.new(), signature, kind)
   #(
     Builder(..builder, addresses: [id, ..builder.addresses]),
     Endpoint(id, command, answer, reason, key),
@@ -145,7 +157,7 @@ pub fn at(
     command,
     answer,
     reason,
-    False,
+    Decides,
   )
 }
 
@@ -167,7 +179,7 @@ pub fn under(
     command,
     answer,
     reason,
-    False,
+    Decides,
   )
 }
 
@@ -188,7 +200,7 @@ pub fn apart(
     command,
     answer,
     reason,
-    False,
+    Decides,
   )
 }
 
@@ -198,6 +210,8 @@ pub opaque type Effect {
     encoded: Result(String, Nil),
     timer: Option(#(String, Int)),
   )
+  /// With the event's key beside its text.
+  Tell(event: Identity, encoded: Result(#(String, String), Nil))
   Disarm(slot: String)
 }
 
@@ -249,6 +263,8 @@ pub opaque type Member(mode) {
     run: fn(p.Session(mode), Input, Bool) -> Result(#(Turn, mode), Fault),
     rerun: fn(Input, ledger.Kept) -> Result(Option(Turn), Fault),
     describe: fn(p.Saved) -> #(String, String),
+    /// Of an event: the turn that a copy for this subscriber ends in.
+    copy: Option(fn(String) -> Member(mode)),
   )
 }
 
@@ -296,21 +312,22 @@ fn owner(ep: Endpoint(c, a, r), body: String) -> Result(String, Fault) {
 
 /// What the ID of work for `target` is made with besides the turn.
 fn origin(input: Input, target: Identity) -> String {
-  case target.external {
-    True -> input.origin
-    False -> ""
+  case target.kind {
+    Forwards -> input.origin
+    Decides | Copies -> ""
   }
 }
 
-/// The deployment, if one of these leaves the context, for the trace.
+/// The deployment, if it is part of an ID among these, for the trace.
 fn sender(input: Input, actions: List(p.Action)) -> String {
   let leaves = fn(action) {
     case action {
       p.Queue(work) ->
         list.any(input.known, fn(id) {
-          id.external && id.name == work.message.target
+          id.kind == Forwards && id.name == work.message.target
         })
-      p.Cancel(_) | p.Settle(_) -> False
+      p.Announce(_) -> True
+      p.Copy(_) | p.Cancel(_) | p.Settle(_) -> False
     }
   }
   case list.any(actions, leaves) {
@@ -344,6 +361,18 @@ fn compile_effects(
       let key = option.map(slot, fn(s) { coding.pack(input.owner, s) })
       use action <- result.map(case e {
         Disarm(s) -> Ok(p.Cancel(coding.pack(input.owner, s)))
+        Tell(event, told) -> {
+          use #(body, key) <- result.try(result.replace_error(
+            told,
+            error.Invalid(event.name),
+          ))
+          let id = p.announced(input.origin, event.name, key)
+          let message = p.Envelope(event.name, body)
+          case list.contains(input.known, event) {
+            True -> Ok(p.Announce(p.Work(id, input.now, message, None)))
+            False -> Error(error.Mismatch(event.name))
+          }
+        }
         Post(target, body, timer) -> {
           use body <- result.try(result.replace_error(
             body,
@@ -528,7 +557,7 @@ pub fn define(
       None -> Ok(None)
     }
   }
-  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _))
+  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), None)
 }
 
 /// A turn's command and outcome as a person reads them, for a trace.
@@ -658,9 +687,11 @@ pub opaque type Store(mode) {
     db: Database(mode),
     lineage: Reference,
     sinks: dict.Dict(String, Sink(mode)),
-    /// The other contexts of request links, each as a store that serves only
+    /// The other contexts of request links, each as a store that takes only
     /// the replies they owe this one.
     returns: List(Store(mode)),
+    /// The queues that this store takes work from, if not all that it serves.
+    only: Option(List(String)),
     checked: Bool,
     pace: sql.Pace,
     observer: Option(meter.Observer),
@@ -800,6 +831,7 @@ pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
     reference.new(),
     dict.new(),
     [],
+    None,
     False,
     usual,
     None,
@@ -895,7 +927,7 @@ pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
         Pool(pool, _) -> {
           use call <- upkeep(store, pool)
           use tx, now <- sql.stamped(call)
-          pg.due(tx, machines(store.program), now, limit, -1, "")
+          pg.due(tx, machines(store), now, limit, -1, "")
         }
       })
       list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
@@ -913,7 +945,7 @@ pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
     Pool(pool, _) -> {
       use call <- upkeep(store, pool)
       use tx <- sql.serial(call)
-      pg.due(tx, machines(store.program), end, limit, -1, "")
+      pg.due(tx, machines(store), end, limit, -1, "")
     }
   })
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
@@ -926,20 +958,68 @@ pub fn pending(store: Store(Memory(db))) -> List(Ticket) {
   |> list.map(Ticket(store.program.schema.name, store.lineage, _))
 }
 
-fn machines(program: Program(mode)) -> List(String) {
-  list.map(program.schema.contracts, fn(contract) { contract.0 })
+/// Whom a store serves, and the names of their queues.
+pub type Served {
+  Workflows(queues: List(String))
+  AnOutlet(queue: String)
+  AnEvent(queue: String)
+  /// A subscriber that this process has a link for.
+  ASubscriber(event: String, name: String, queue: String)
+}
+
+/// Everything that a store serves. What is polled, what has a loop of its own
+/// and what an operator is told all follow from this list.
+pub fn served(store: Store(mode)) -> List(Served) {
+  let of = fn(kind) {
+    list.filter(store.program.members, fn(m) { m.id.kind == kind })
+    |> list.map(fn(m) { m.id.name })
+  }
+  let subscribers = {
+    use queue <- list.filter_map(dict.keys(store.sinks))
+    case p.target(queue) {
+      p.Copies(event, name) -> Ok(ASubscriber(event, name, queue))
+      p.Declared(_) | p.Replies -> Error(Nil)
+    }
+  }
+  [
+    [Workflows(of(Decides))],
+    list.map(of(Forwards), AnOutlet),
+    list.map(of(Copies), AnEvent),
+    subscribers,
+  ]
+  |> list.flatten
+}
+
+fn machines(store: Store(mode)) -> List(String) {
+  use <- option.lazy_unwrap(store.only)
+  list.flat_map(served(store), queues_of)
+}
+
+pub fn queues_of(served: Served) -> List(String) {
+  case served {
+    Workflows(queues) -> queues
+    AnOutlet(queue) | AnEvent(queue) | ASubscriber(queue:, ..) -> [queue]
+  }
 }
 
 fn resolve(
   program: Program(mode),
   name: String,
 ) -> Result(Member(mode), Fault) {
-  case p.answers(name) {
-    True -> Ok(answering(name))
-    False ->
-      list.find(program.members, fn(m) { m.id.name == name })
-      |> result.replace_error(error.Mismatch(name))
+  let found = fn(name) {
+    list.find(program.members, fn(m) { m.id.name == name })
   }
+  case p.target(name) {
+    p.Replies -> Ok(answering(name))
+    p.Declared(name) -> found(name)
+    // Any subscriber's, also one that this process has no link for.
+    p.Copies(event, subscriber) -> {
+      use member <- result.try(found(event))
+      use copy <- result.map(option.to_result(member.copy, Nil))
+      copy(subscriber)
+    }
+  }
+  |> result.replace_error(error.Mismatch(name))
 }
 
 fn attempt(
@@ -1115,16 +1195,31 @@ pub fn deliver(
     _, True -> Error(error.TooEarly)
     True, False -> {
       use m <- result.try(resolve(store.program, work.message.target))
-      use #(on, known) <- result.try(case m.id.external, on {
-        False, _ -> Ok(#(on, False))
-        True, On(call, data) -> {
+      use #(on, known) <- result.try(case m.id.kind, on {
+        Decides, _ | Copies, _ -> Ok(#(on, False))
+        Forwards, On(call, data) -> {
           use #(call, known) <- result.map(forward(store, call, work))
           #(On(call, data), known)
         }
         // A memory store has no receivers.
-        True, InMemory(..) -> Error(error.Unbound(m.id.name))
+        Forwards, InMemory(..) -> Error(error.Unbound(m.id.name))
       })
-      execute(store, on, m, work.id, work.message, Some(work), known, None)
+      use #(store, saved) <- result.map(execute(
+        store,
+        on,
+        m,
+        work.id,
+        work.message,
+        Some(work),
+        known,
+        None,
+      ))
+      case m.id.kind == Copies && saved.detail == unheard {
+        True ->
+          report(store, telemetry.Unheard(_, event: m.id.name, work: work.id))
+        False -> Nil
+      }
+      #(store, saved)
     }
   }
 }
@@ -1226,12 +1321,40 @@ pub fn erase(
       let picked = fn(workflow, command, time) {
         protect(fn() { about(workflow, command, time) }) |> result.flatten
       }
+      // One that has read the person would bring them back after this.
+      use _ <- result.try(case events(store) {
+        [] -> Ok(Nil)
+        _ -> upkeep(store, pool, sql.after_imports)
+      })
       use seen <- result.try(erase_pending(store, pool, picked, "", #([], [])))
       use #(erased, #(waiting, unread)) <- result.map(
         erase_recorded(store, pool, picked, #(0, ""), #(0, seen)),
       )
       #(erased, list.reverse(waiting), list.reverse(unread))
     }
+  }
+}
+
+/// Whether this process has a receiver for what is in this queue.
+pub fn has_link(store: Store(mode), queue: String) -> Bool {
+  dict.has_key(store.sinks, queue)
+}
+
+/// The names of the events that the definition declares.
+pub fn events(store: Store(mode)) -> List(String) {
+  use one <- list.filter_map(served(store))
+  case one {
+    AnEvent(name) -> Ok(name)
+    Workflows(_) | AnOutlet(_) | ASubscriber(..) -> Error(Nil)
+  }
+}
+
+/// The name that `about` is asked with. A copy has that of its event, so that
+/// another subscriber asks for nothing new.
+fn asked_as(queue: String) -> String {
+  case p.target(queue) {
+    p.Copies(event, _) -> event
+    p.Declared(_) | p.Replies -> queue
   }
 }
 
@@ -1254,7 +1377,8 @@ fn erase_pending(
     list.fold(page, seen, fn(seen, item) {
       let #(id, workflow, command, due) = item
       // A reply waits for its request, which the receipts name.
-      use <- bool.guard(p.answers(workflow), seen)
+      use <- bool.guard(p.target(workflow) == p.Replies, seen)
+      let workflow = asked_as(workflow)
       case about(workflow, command, due) {
         Ok(False) -> seen
         Ok(True) -> #([id, ..seen.0], seen.1)
@@ -1282,11 +1406,12 @@ fn erase_recorded(
   let #(chosen, waiting, unread) =
     list.fold(page, #([], seen.1.0, seen.1.1), fn(seen, row) {
       let #(chosen, waiting, unread) = seen
-      case about(row.machine, row.command, row.moment), row.waiting {
+      let workflow = asked_as(row.machine)
+      case about(workflow, row.command, row.moment), row.waiting {
         Ok(False), _ -> seen
         Ok(True), Some(id) -> #(chosen, [id, ..waiting], unread)
         Ok(True), None -> #([#(row.id, row.moment), ..chosen], waiting, unread)
-        Error(Nil), _ -> #(chosen, waiting, noted(unread, row.machine))
+        Error(Nil), _ -> #(chosen, waiting, noted(unread, workflow))
       }
     })
   // Each by its time as well. Since the page was read an ID can have been erased,
@@ -1376,7 +1501,7 @@ pub fn open(
   let pool = pog.named_connection(name)
   use _ <- result.map(sql.verify(unreported(pool, program.schema)))
   let db = Pool(pool, port.Postgres)
-  Store(program, db, reference.new(), dict.new(), [], False, usual, None, None)
+  Store(..opening(program, db), first: None)
 }
 
 /// A store that is opened by its first call.
@@ -1385,8 +1510,15 @@ pub fn unopened(
   name: process.Name(pog.Message),
 ) -> Store(Postgres) {
   let db = Pool(pog.named_connection(name), port.Postgres)
-  let first = Some(First(flag(), program.schema))
-  Store(program, db, reference.new(), dict.new(), [], False, usual, None, first)
+  Store(..opening(program, db), first: Some(First(flag(), program.schema)))
+}
+
+fn opening(
+  program: Program(Postgres),
+  db: Database(Postgres),
+) -> Store(Postgres) {
+  let lineage = reference.new()
+  Store(program, db, lineage, dict.new(), [], None, False, usual, None, None)
 }
 
 /// Open the store now, if that was left to its first call.
@@ -1520,7 +1652,7 @@ fn unreadable_after(
       // Reading a command runs the application's codec and key function. One
       // that raises cannot read the item, as in a delivery.
       // A reply that waits here is for another context to read.
-      use <- bool.guard(p.answers(workflow), found)
+      use <- bool.guard(p.target(workflow) == p.Replies, found)
       let read =
         protect(fn() {
           use member <- result.try(resolve(program, workflow))
@@ -1604,7 +1736,7 @@ fn answering(name: String) -> Member(mode) {
       coding.text,
       coding.unit,
       coding.unit,
-      True,
+      Forwards,
     )
   route(Outlet(ep))
 }
@@ -1624,7 +1756,7 @@ pub fn outlet(
       command,
       coding.unit,
       coding.unit,
-      True,
+      Forwards,
     )
   let outlet = Outlet(ep)
   #(register(builder, route(outlet)), outlet)
@@ -1652,10 +1784,26 @@ pub fn deployment(store: Store(Postgres)) -> Result(String, Fault) {
   sql.deployment(tx)
 }
 
-/// A memory store that stands for this deployment.
-pub fn alike(store: Store(Memory(db)), origin: String) -> Store(Memory(db)) {
+/// A memory store that stands for the deployment of `other`, with its
+/// subscriptions.
+pub fn alike(
+  store: Store(Memory(db)),
+  other: Store(Postgres),
+) -> Result(Store(Memory(db)), Fault) {
   let assert Snapshot(state, clock, data) = store.db
-  Store(..store, db: Snapshot(mem.alike(state, origin), clock, data))
+  let events = events(other)
+  use origin <- result.try(deployment(other))
+  use subscriptions <- result.map(aside(other, pg.subscriptions(_, events)))
+  let state = mem.alike(state, origin, subscriptions)
+  Store(..store, db: Snapshot(state, clock, data))
+}
+
+/// The same store, which also lists the copies that wait for subscribers it has
+/// no link for.
+pub fn with_copies(store: Store(Postgres)) -> Result(Store(Postgres), Fault) {
+  use all <- result.map(aside(store, pg.subscriptions(_, events(store))))
+  let queues = list.append(machines(store), list.map(all, subscription.queue))
+  Store(..store, only: Some(list.unique(queues)))
 }
 
 /// Make a copied database a deployment of its own, once for each name.
@@ -1669,7 +1817,8 @@ pub fn detach(store: Store(Postgres), name: String) -> Result(Nil, Fault) {
     Error(error.Invalid("detach before link and connect")),
   )
   let own =
-    list.filter(store.program.members, fn(m) { !m.id.external })
+    // The original copies an event that waits, under the same IDs.
+    list.filter(store.program.members, fn(m) { m.id.kind == Decides })
     |> list.map(fn(m) { m.id.name })
   use tx <- database(store)
   pg.detach(tx, name, own)
@@ -1702,7 +1851,7 @@ pub fn connect(
 
 pub fn connected(store: Store(Postgres)) -> Bool {
   list.all(store.program.members, fn(m) {
-    !m.id.external || dict.has_key(store.sinks, m.id.name)
+    m.id.kind != Forwards || dict.has_key(store.sinks, m.id.name)
   })
 }
 
@@ -1782,7 +1931,7 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
         Some(saved) -> {
           let name = saved.message.target
           use member <- result.try(resolve(store.program, name))
-          use <- bool.guard(!member.id.external, Error(error.Obsolete))
+          use <- bool.guard(member.id.kind != Forwards, Error(error.Obsolete))
           use sink <- result.try(sink(store, name))
           offer(store, call, sink, id, saved.message.body, now)
         }
@@ -1801,7 +1950,7 @@ pub fn poll(
     Some(t) -> #(t.work.due, t.work.id)
   }
   use tx <- database(store)
-  use rows <- result.map(pg.poll(tx, machines(store.program), limit, after, id))
+  use rows <- result.map(pg.poll(tx, machines(store), limit, after, id))
   list.map(rows, fn(pair) {
     #(pair.0, Ticket(store.program.schema.name, store.lineage, pair.1))
   })
@@ -1823,7 +1972,13 @@ pub fn message(to: Endpoint(c, a, r), command: c) -> Result(Message, Fault) {
 /// mappings over the text that the stores keep, so one list holds the links
 /// of any contexts, and both backends run the same one.
 pub opaque type Link {
-  Link(outlet: Identity, route: Option(Route))
+  /// With `heard`, `outlet` is an event, and its copies for a subscriber go here.
+  Link(outlet: Identity, heard: Option(Heard), route: Option(Route))
+}
+
+/// The subscriber's name, and those that its listener is known to have besides.
+type Heard {
+  Heard(name: String, beside: List(String))
 }
 
 type Route {
@@ -1848,7 +2003,7 @@ pub fn onward(
   to: Endpoint(d, a, r),
   command: fn(c) -> d,
 ) -> Link {
-  Link(outlet.ep.id, Some(route_to(outlet, to, command, None)))
+  Link(outlet.ep.id, None, Some(route_to(outlet, to, command, None)))
 }
 
 pub fn request(
@@ -1872,12 +2027,12 @@ pub fn request(
     }
   }
   let back = Some(Reply(reply.id, answer))
-  Link(outlet.ep.id, Some(route_to(outlet, to, command, back)))
+  Link(outlet.ep.id, None, Some(route_to(outlet, to, command, back)))
 }
 
 /// An outlet whose receiver is outside and always accepts.
 pub fn outside(outlet: Outlet(c)) -> Link {
-  Link(outlet.ep.id, None)
+  Link(outlet.ep.id, None, None)
 }
 
 fn route_to(
@@ -2015,7 +2170,8 @@ pub fn declares(store: Store(mode), id: Identity) -> Bool {
 /// The outlets that no link of `links` serves.
 pub fn unlinked(store: Store(mode), links: List(Link)) -> List(String) {
   use m <- list.filter_map(store.program.members)
-  case m.id.external && !list.any(links, fn(l) { l.outlet == m.id }) {
+  let served = list.any(links, fn(l) { l.outlet == m.id })
+  case m.id.kind == Forwards && !served {
     True -> Ok(m.id.name)
     False -> Error(Nil)
   }
@@ -2038,12 +2194,17 @@ pub fn arrives(store: Store(mode), link: Link) -> Bool {
   }
 }
 
-pub fn outlet_of(link: Link) -> Identity {
-  link.outlet
+/// What no two links of a store may share: the outlet, or the event with the
+/// subscriber's name.
+pub fn end_of(link: Link) -> #(Identity, Option(String)) {
+  #(link.outlet, option.map(link.heard, fn(heard) { heard.name }))
 }
 
-pub fn serves(link: Link, workflow: String) -> Bool {
-  link.outlet.name == workflow
+pub fn serves(link: Link, queue: String) -> Bool {
+  case link.heard {
+    None -> link.outlet.name == queue
+    Some(heard) -> p.copies(link.outlet.name, heard.name) == queue
+  }
 }
 
 pub fn name(store: Store(mode)) -> String {
@@ -2079,15 +2240,19 @@ pub fn link(
   to: Store(Postgres),
 ) -> Result(Store(Postgres), Fault) {
   let name = link.outlet.name
-  case
-    departs(store, link)
-    && arrives(to, link)
-    && link.route != None
-    && !dict.has_key(store.sinks, name)
-  {
+  case departs(store, link) && arrives(to, link) && link.route != None {
     False -> Error(error.Mismatch(name))
     True -> {
-      use origin <- result.map(deployment(store))
+      use origin <- result.try(deployment(store))
+      use name <- result.try(case link.heard, link.route {
+        Some(heard), Some(route) ->
+          subscribe(store, name, heard, listener(to, route))
+        _, _ -> Ok(name)
+      })
+      use <- bool.guard(
+        dict.has_key(store.sinks, name),
+        Error(error.Mismatch(name)),
+      )
       let asker = asker(link, store.program.schema.name, origin)
       // Runs as a receiver does, outside any transaction of `store`.
       let forward = fn(from, id, body, _, end) {
@@ -2111,7 +2276,7 @@ pub fn link(
           together(store.returns, returning(link, store, to, asker))
       }
       let sinks = dict.insert(store.sinks, name, Sink(forward, lane))
-      Store(..store, sinks:, returns:)
+      Ok(Store(..store, sinks:, returns:))
     }
   }
 }
@@ -2143,12 +2308,12 @@ fn returning(
   }
   // Each reply is for an instance of its own, or meets the others there.
   let sink = Sink(send, fn(work) { Ok(work.id) })
-  let schema = p.Schema(..to.program.schema, contracts: [#(asker, "")])
   Store(
     ..to,
-    program: Program(..to.program, schema:, members: []),
+    program: Program(..to.program, members: []),
     sinks: dict.from_list([#(asker, sink)]),
     returns: [],
+    only: Some([asker]),
   )
 }
 
@@ -2162,41 +2327,34 @@ fn together(
     [one, ..rest]
       if one.db == new.db && one.program.schema.name == new.program.schema.name
     -> {
-      let contracts =
-        list.append(new.program.schema.contracts, one.program.schema.contracts)
-      let schema = p.Schema(..new.program.schema, contracts:)
-      let sinks = dict.merge(one.sinks, new.sinks)
-      [Store(..new, program: Program(..new.program, schema:), sinks:), ..rest]
+      let only = Some(list.append(machines(new), machines(one)))
+      [Store(..new, only:, sinks: dict.merge(one.sinks, new.sinks)), ..rest]
     }
     [one, ..rest] -> [one, ..together(rest, new)]
   }
 }
 
-/// The queues of a worker, each as a store whose polls find only that part of
-/// the pending work: the context's own, that of each outlet, and for each other
-/// context the replies that it owes this one.
-pub fn queues(store: Store(Postgres)) -> List(Store(Postgres)) {
-  let #(outlets, own) =
-    list.partition(store.program.members, fn(m) { m.id.external })
-  let only = fn(members: List(Member(Postgres))) {
-    let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
-    let schema = p.Schema(..store.program.schema, contracts:)
-    Store(..store, program: Program(..store.program, schema:))
+/// The loops of a worker, each as a store that takes only its part of the
+/// pending work: the context's own with the events to copy, that of each outlet
+/// and of each subscriber, and for each other context the replies that it owes
+/// this one.
+pub fn loops(store: Store(Postgres)) -> List(Store(Postgres)) {
+  let #(own, others) =
+    list.partition(served(store), fn(one) {
+      case one {
+        Workflows(_) | AnEvent(_) -> True
+        AnOutlet(_) | ASubscriber(..) -> False
+      }
+    })
+  let taking = fn(part) {
+    Store(..store, only: Some(list.flat_map(part, queues_of)))
   }
   [
-    [only(own)],
-    list.map(outlets, fn(m) { only([m]) }),
+    [taking(own)],
+    list.map(others, fn(one) { taking([one]) }),
     list.map(store.returns, working),
   ]
   |> list.flatten
-}
-
-/// The names of the workflows, and of the outlets, of a store's definition.
-pub fn names_of(store: Store(mode)) -> #(List(String), List(String)) {
-  let #(outlets, own) =
-    list.partition(store.program.members, fn(m) { m.id.external })
-  let name = fn(m: Member(mode)) { m.id.name }
-  #(list.map(own, name), list.map(outlets, name))
 }
 
 fn travel(
@@ -2277,4 +2435,250 @@ pub fn transient(code: String) -> Bool {
   || string.starts_with(code, "57P")
   || string.starts_with(code, "40")
   || code == "55P03"
+}
+
+// --- events ----------------------------------------------------------------
+
+/// What a context announces, without knowing who listens. An event is queued
+/// once. Its delivery is a turn of this context that reads the subscriptions
+/// from the database and queues a copy for each. A copy is delivered over the
+/// subscriber's link, as an outlet's item is.
+pub opaque type Event(c) {
+  Event(ep: Endpoint(c, Nil, Nil))
+}
+
+pub fn event(
+  builder: Builder(r, mode),
+  name: String,
+  key: fn(c) -> String,
+  command: Codec(c),
+) -> #(Builder(r, mode), Event(c)) {
+  let #(builder, ep) =
+    endpoint(
+      builder,
+      name,
+      "event",
+      fn(c) { Ok(key(c)) },
+      command,
+      coding.unit,
+      coding.unit,
+      Copies,
+    )
+  #(register(builder, copying(ep)), Event(ep))
+}
+
+pub fn announce(event: Event(c), command: c) -> Effect {
+  Tell(event.ep.id, keyed(event.ep, command))
+}
+
+/// The text of an event, and its key.
+fn keyed(ep: Endpoint(c, a, r), command: c) -> Result(#(String, String), Nil) {
+  use body <- result.try(outgoing(ep, command))
+  use key <- result.map(ep.key(command))
+  #(body, key)
+}
+
+const unheard = "unheard"
+
+/// The turn that copies an event. Its answer names who got a copy, and its
+/// trace keeps that too, so a replay copies for the same ones.
+fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
+  let names = codec.list(codec.pair(codec.text, codec.text))
+  let turn = fn(input: Input, heard: List(p.Subscriber)) {
+    use known <- result.map(checked(
+      names,
+      list.map(heard, fn(s) { #(s.id, s.name) }),
+    ))
+    let actions = {
+      use one <- list.map(heard)
+      let message = p.Envelope(p.copies(ep.id.name, one.id), input.body)
+      p.Copy(p.Work(p.copied(input.id, one.id), input.now, message, None))
+    }
+    let evidence = Some(ledger.Evidence(coding.format(names), known, "", None))
+    let trace =
+      ledger.trace(input.revision, input.rules, "", evidence, actions, None)
+    let told = case heard {
+      [] -> unheard
+      _ -> "heard by " <> string.join(list.map(heard, fn(s) { s.name }), ", ")
+    }
+    Turn(p.Yes(told), trace, actions, Some(0))
+  }
+  let run = fn(session: p.Session(mode), input: Input, _) {
+    use _ <- result.try(decode(ep.command, input.body))
+    use heard <- result.try(session.subscribers(ep.id.name))
+    use turn <- result.map(turn(input, heard))
+    #(turn, session.data)
+  }
+  let rerun = fn(input: Input, kept: ledger.Kept) {
+    use <- bool.guard(kept.formats != coding.format(names), Ok(None))
+    use heard <- result.try(decode(names, kept.state))
+    turn(input, list.map(heard, fn(s) { p.Subscriber(s.0, s.1) }))
+    |> result.map(Some)
+  }
+  let describe = fn(saved: p.Saved) { #(describe(ep, saved).0, saved.detail) }
+  let copy = fn(subscriber) {
+    let name = p.copies(ep.id.name, subscriber)
+    let id = Identity(..ep.id, name:, kind: Forwards)
+    route(Outlet(Endpoint(..ep, id:, key: fn(_) { Ok("") })))
+  }
+  Member(ep.id, owner(ep, _), run, rerun, describe, Some(copy))
+}
+
+/// Send a subscriber's copies of an event to an address of its context.
+pub fn listening(
+  event: Event(c),
+  subscriber: String,
+  beside: List(String),
+  to: Endpoint(d, a, r),
+  command: fn(c) -> d,
+) -> Link {
+  let route = route_to(Outlet(event.ep), to, command, None)
+  Link(event.ep.id, Some(Heard(subscriber, beside)), Some(route))
+}
+
+fn listener(to: Store(mode), route: Route) -> String {
+  to.program.schema.name <> "." <> route.to.name
+}
+
+fn wished(
+  event: String,
+  heard: Heard,
+  listener: String,
+) -> Result(subscription.Wish, Fault) {
+  let Heard(name:, beside:) = heard
+  use _ <- result.map(subscriber_name(name))
+  subscription.Wish(event:, name:, listener:, beside:)
+}
+
+pub fn subscriber_name(name: String) -> Result(Nil, Fault) {
+  case valid_name(name) {
+    True -> Ok(Nil)
+    False -> Error(error.Invalid("subscriber \"" <> name <> "\""))
+  }
+}
+
+/// Find the subscription that a link is for, or begin it, and give its queue.
+/// Only the first start that names it writes: a turn that copies an event reads
+/// the table.
+fn subscribe(
+  store: Store(Postgres),
+  event: String,
+  heard: Heard,
+  listener: String,
+) -> Result(String, Fault) {
+  use wish <- result.try(wished(event, heard, listener))
+  use tx, now <- dated(store)
+  use all <- result.try(pg.subscriptions(tx, [event]))
+  use #(one, new) <- result.try(subscription.begin(all, wish, now))
+  case new {
+    True -> pg.subscribe(tx, one)
+    False -> Ok(Nil)
+  }
+  |> result.replace(subscription.queue(one))
+}
+
+/// The same in memory, for a link of which this store has the event.
+pub fn hear(
+  store: Store(Memory(db)),
+  link: Link,
+  listener: String,
+) -> Result(Store(Memory(db)), Fault) {
+  case link.heard, departs(store, link), store.db {
+    Some(heard), True, Snapshot(state, clock, data) -> {
+      let event = link.outlet.name
+      use wish <- result.try(wished(event, heard, listener))
+      let all = mem.subscriptions(state, event)
+      use #(one, new) <- result.map(subscription.begin(all, wish, clock))
+      case new {
+        True -> {
+          let state = mem.subscribe(state, one)
+          Store(..store, db: Snapshot(state, clock, data))
+        }
+        False -> store
+      }
+    }
+    _, _, _ -> Ok(store)
+  }
+}
+
+/// The name of the listener at the end of a link, if it is this store's.
+pub fn hears(store: Store(mode), link: Link) -> Result(String, Nil) {
+  case link.route {
+    Some(route) if link.heard != None ->
+      case declares(store, route.to) {
+        True -> Ok(listener(store, route))
+        False -> Error(Nil)
+      }
+    _ -> Error(Nil)
+  }
+}
+
+fn dated(
+  store: Store(Postgres),
+  run: fn(sql.Tx, Int) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  case store.db {
+    Pool(pool, _) -> upkeep(store, pool, sql.stamped(_, run))
+    Snapshot(..) -> Error(error.Mismatch("postgres"))
+  }
+}
+
+/// Look at an event's subscriptions, or change one, in a transaction that has
+/// this time.
+pub fn subscribed(
+  store: Store(Postgres),
+  event: Event(c),
+  run: fn(sql.Tx, Int, List(Subscription)) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  let Identity(name:, ..) = event.ep.id
+  use <- bool.guard(!declares(store, event.ep.id), Error(error.Mismatch(name)))
+  use tx, now <- dated(store)
+  use all <- result.try(pg.subscriptions(tx, [name]))
+  run(tx, now, all)
+}
+
+/// Queue past events for one subscriber: a page that the application reads from
+/// its own tables, in the transaction that queues it. Gives the last event of
+/// the page, how many it had, and how many were new.
+///
+/// The subscription is older than the snapshot. So what was copied without it
+/// is in the application's tables, and what is copied later is copied for it.
+pub fn import_page(
+  store: Store(Postgres),
+  event: Event(c),
+  subscriber: String,
+  page: fn(port.Db(port.Reading)) -> Result(List(c), port.Failure),
+) -> Result(#(Option(c), Int, Int), Fault) {
+  let ep = event.ep
+  let name = ep.id.name
+  use <- bool.guard(!declares(store, ep.id), Error(error.Mismatch(name)))
+  use tx, now <- importing(store)
+  use all <- result.try(pg.subscriptions(tx, [name]))
+  use one <- result.try(subscription.find(all, subscriber))
+  use <- bool.guard(one.ended != None, Error(error.Obsolete))
+  use origin <- result.try(sql.deployment(tx))
+  use past <- result.try(port.reading(sql.connection(tx), page))
+  let found = list.length(past)
+  use <- bool.guard(found > 1000, Error(error.Invalid("page")))
+  use copies <- result.try({
+    use command <- list.try_map(past)
+    use #(body, key) <- result.map(
+      keyed(ep, command) |> result.replace_error(error.Invalid(name)),
+    )
+    let event = p.announced(origin, name, key)
+    let message = p.Envelope(subscription.queue(one), body)
+    #(p.Work(p.copied(event, one.subscriber), now, message, None), event)
+  })
+  use new <- result.map(pg.copy(tx, copies, now))
+  #(option.from_result(list.last(past)), found, new)
+}
+
+fn importing(
+  store: Store(Postgres),
+  run: fn(sql.Tx, Int) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  case store.db {
+    Pool(pool, _) -> upkeep(store, pool, sql.importing(_, run))
+    Snapshot(..) -> Error(error.Mismatch("postgres"))
+  }
 }

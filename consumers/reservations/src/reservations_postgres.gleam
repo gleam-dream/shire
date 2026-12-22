@@ -291,6 +291,7 @@ fn observe(w: World, event: telemetry.Event) -> Nil {
     telemetry.PageLost(context) -> note("page lost:" <> context)
     telemetry.Quarantined(workflow:, fault:, ..) ->
       note("quarantined:" <> workflow <> ":" <> fault)
+    telemetry.Unheard(event:, ..) -> note("unheard:" <> event)
     telemetry.Dropped(n) -> note("dropped:" <> int.to_string(n))
   }
 }

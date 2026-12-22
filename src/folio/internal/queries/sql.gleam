@@ -8,6 +8,36 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import pog
 
+/// Queue an event under the ID that its key gives. The same event may wait there
+/// already; with another text no row is written.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn announce(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Int,
+  arg_3: String,
+  arg_4: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Queue an event under the ID that its key gives. The same event may wait there
+-- already; with another text no row is written.
+INSERT INTO folio_pending (id, due, machine, command) VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO UPDATE SET command = excluded.command
+  WHERE folio_pending.machine = excluded.machine AND folio_pending.command = excluded.command
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `ask_again` query
 /// defined in `./src/folio/internal/queries/sql/ask_again.sql`.
 ///
@@ -182,6 +212,46 @@ ON CONFLICT (owner) DO UPDATE
   |> pog.execute(db)
 }
 
+/// Queue those copies that never were: neither waiting nor delivered, and
+/// neither they nor their event (`$2`) erased since. All fall due at `$5`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn copy(
+  db: pog.Connection,
+  arg_1: List(String),
+  arg_2: List(String),
+  arg_3: List(String),
+  arg_4: List(String),
+  arg_5: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Queue those copies that never were: neither waiting nor delivered, and
+-- neither they nor their event (`$2`) erased since. All fall due at `$5`.
+INSERT INTO folio_pending (id, due, machine, command)
+SELECT n.id, $5, n.machine, n.command
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS n (id, event, machine, command)
+WHERE NOT EXISTS (SELECT FROM folio_pending p WHERE p.id = n.id)
+  AND NOT EXISTS (SELECT FROM folio_journal j
+    WHERE j.shard = get_byte(sha256(decode(replace(n.id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND j.id = n.id)
+  AND NOT EXISTS (SELECT FROM folio_erased e WHERE e.digest IN (
+    encode(sha256(convert_to(n.id, 'UTF8'::name)), 'hex'::text),
+    encode(sha256(convert_to(n.event, 'UTF8'::name)), 'hex'::text)))
+ON CONFLICT (id) DO NOTHING
+"
+  |> pog.query
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_2))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A new identity for a copy of this name, once.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -199,6 +269,48 @@ WHERE copy IS DISTINCT FROM $1::text
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `discard` query
+/// defined in `./src/folio/internal/queries/sql/discard.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DiscardRow {
+  DiscardRow(discarded: Int, last: Option(String))
+}
+
+/// Delete a page of the copies that wait in the queue `$1`, after the ID `$2`:
+/// how many, and the last of them.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn discard(
+  db: pog.Connection,
+  machine: String,
+  arg_2: String,
+) -> Result(pog.Returned(DiscardRow), pog.QueryError) {
+  let decoder = {
+    use discarded <- decode.field(0, decode.int)
+    use last <- decode.field(1, decode.optional(decode.string))
+    decode.success(DiscardRow(discarded:, last:))
+  }
+
+  "-- Delete a page of the copies that wait in the queue `$1`, after the ID `$2`:
+-- how many, and the last of them.
+WITH gone AS (
+  DELETE FROM folio_pending WHERE id IN (SELECT id FROM folio_pending
+    WHERE machine = $1 AND id > $2 ORDER BY id LIMIT 500)
+  RETURNING id)
+SELECT count(*) AS \"discarded!\", max(id) AS \"last?\" FROM gone
+"
+  |> pog.query
+  |> pog.parameter(pog.text(machine))
+  |> pog.parameter(pog.text(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -811,12 +923,14 @@ pub type QueuesRow {
     paused: Int,
     oldest: Option(Int),
     reason: String,
+    untaken: Option(Int),
   )
 }
 
 /// What is queued under each name. An item is late from its due time on, also
 /// while it is postponed. The reason is the one that the oldest of them was last
-/// postponed for.
+/// postponed for. `untaken` says since when the first item that a worker would
+/// take now has been there to take.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -831,6 +945,7 @@ pub fn queues(
     use paused <- decode.field(3, decode.int)
     use oldest <- decode.field(4, decode.optional(decode.int))
     use reason <- decode.field(5, decode.string)
+    use untaken <- decode.field(6, decode.optional(decode.int))
     decode.success(QueuesRow(
       machine:,
       pending:,
@@ -838,16 +953,21 @@ pub fn queues(
       paused:,
       oldest:,
       reason:,
+      untaken:,
     ))
   }
 
   "-- What is queued under each name. An item is late from its due time on, also
 -- while it is postponed. The reason is the one that the oldest of them was last
--- postponed for.
+-- postponed for. `untaken` says since when the first item that a worker would
+-- take now has been there to take.
 SELECT machine, pending AS \"pending!\", late AS \"late!\", paused AS \"paused!\", oldest AS \"oldest?\",
   coalesce((SELECT o.reason FROM folio_pending o
     WHERE o.machine = q.machine AND NOT o.paused AND o.due <= q.tick
-    ORDER BY o.due, o.id LIMIT 1), ''::text) AS \"reason!\"
+    ORDER BY o.due, o.id LIMIT 1), ''::text) AS \"reason!\",
+  (SELECT greatest(o.available, o.due) FROM folio_pending o
+    WHERE o.machine = q.machine AND NOT o.paused AND greatest(o.available, o.due) <= q.tick
+    ORDER BY o.due, o.id LIMIT 1) AS \"untaken?\"
 FROM (
   SELECT machine, tick, count(*) AS pending,
     count(*) FILTER (WHERE NOT p.paused AND due <= tick) AS late,
@@ -1005,6 +1125,35 @@ FROM unnest($1::text[], $2::text[]) AS r (id, reply) WHERE o.id = r.id
   |> pog.execute(db)
 }
 
+/// Write a changed subscription. `$5` holds when it ended, or nothing.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn resubscribe(
+  db: pog.Connection,
+  event: String,
+  subscriber: String,
+  arg_3: List(String),
+  arg_4: Int,
+  arg_5: List(Int),
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Write a changed subscription. `$5` holds when it ended, or nothing.
+UPDATE folio_subscriptions SET names = $3::text[], since = $4, ended = ($5::bigint[])[1]
+WHERE event = $1 AND subscriber = $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(event))
+  |> pog.parameter(pog.text(subscriber))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
+  |> pog.parameter(pog.int(arg_4))
+  |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Runs the `resume` query
 /// defined in `./src/folio/internal/queries/sql/resume.sql`.
 ///
@@ -1107,6 +1256,88 @@ RETURNING id, asker
   |> pog.parameter(pog.text(arg_2))
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(detail))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Runs the `subscribe` query
+/// defined in `./src/folio/internal/queries/sql/subscribe.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn subscribe(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: List(String),
+  arg_4: String,
+  arg_5: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "INSERT INTO folio_subscriptions (event, subscriber, names, listener, since)
+VALUES ($1, $2, $3::text[], $4, $5)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `subscriptions` query
+/// defined in `./src/folio/internal/queries/sql/subscriptions.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type SubscriptionsRow {
+  SubscriptionsRow(
+    event: String,
+    subscriber: String,
+    names: List(String),
+    listener: String,
+    since: Int,
+    ended: Option(Int),
+  )
+}
+
+/// Runs the `subscriptions` query
+/// defined in `./src/folio/internal/queries/sql/subscriptions.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn subscriptions(
+  db: pog.Connection,
+  arg_1: List(String),
+) -> Result(pog.Returned(SubscriptionsRow), pog.QueryError) {
+  let decoder = {
+    use event <- decode.field(0, decode.string)
+    use subscriber <- decode.field(1, decode.string)
+    use names <- decode.field(2, decode.list(decode.string))
+    use listener <- decode.field(3, decode.string)
+    use since <- decode.field(4, decode.int)
+    use ended <- decode.field(5, decode.optional(decode.int))
+    decode.success(SubscriptionsRow(
+      event:,
+      subscriber:,
+      names:,
+      listener:,
+      since:,
+      ended:,
+    ))
+  }
+
+  "SELECT event, subscriber, names, listener, since, ended FROM folio_subscriptions
+WHERE event = ANY ($1::text[]) ORDER BY event, subscriber
+"
+  |> pog.query
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

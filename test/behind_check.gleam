@@ -279,7 +279,15 @@ fn queued(admin: Pool) -> Nil {
      WHERE id = (SELECT max(id) FROM hub.folio_pending WHERE machine = 'two')",
   )
   let assert Ok([
-    Queued(Own, pending: 1, late: 0, paused: 0, oldest: None, reason: ""),
+    Queued(
+      Own,
+      pending: 1,
+      late: 0,
+      paused: 0,
+      oldest: None,
+      reason: "",
+      untaken: None,
+    ),
     Queued(Outlet("one"), pending: 3, late: 3, paused: 0, oldest: Some(_), ..),
     Queued(Outlet("two"), pending: 3, late: 2, paused: 1, oldest: Some(_), ..),
     Queued(

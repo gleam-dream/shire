@@ -33,6 +33,10 @@ pub type Event {
   /// is the name that `Failed` has. The backlog counts it as paused, and
   /// `runtime.quarantined` gives the reason in full.
   Quarantined(context: String, workflow: String, work: String, fault: String)
+  /// An event was taken from the queue and had no subscriber. `work` is its
+  /// receipt. Nothing is kept for one who subscribes later: see
+  /// `event.import_past`.
+  Unheard(context: String, event: String, work: String)
   /// A worker started: once for each `supervised` or `start`, and again for
   /// each restart by its supervisor.
   WorkerStarted(context: String)

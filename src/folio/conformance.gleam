@@ -33,8 +33,9 @@ pub fn call(id: String, address: Address(c, a, r), command: c) -> Step {
   Step(Submit(id, string.inspect(command), message), None)
 }
 
-/// Deliver the queued work that is due next, except work for an outlet. The
-/// test waits until it is due, for at most `within` milliseconds.
+/// Deliver the queued work that is due next, except work for an outlet or a
+/// subscriber. An event is copied for the subscribers that the database has at
+/// the start. The test waits until it is due, for at most `within` milliseconds.
 pub fn deliver(within milliseconds: Int) -> Step {
   Step(Deliver(milliseconds), None)
 }
@@ -89,17 +90,21 @@ pub fn run(
       list.map(postgres.steps, told),
       list.map(memory.steps, told),
     ))
-    use origin <- result.try(
-      engine.deployment(postgres.store) |> result.map_error(unread),
+    use store <- result.try(
+      engine.alike(memory.store, postgres.store) |> result.map_error(unread),
     )
-    let memory = Side(..memory, store: engine.alike(memory.store, origin))
+    let memory = Side(..memory, store:)
+    use store <- result.try(
+      engine.with_copies(postgres.store) |> result.map_error(unread),
+    )
+    let postgres = Side(..postgres, store:)
     use _ <- result.try(at_rest(postgres, memory))
     use now <- result.try(
       engine.now(postgres.store) |> result.map_error(unread),
     )
-    at(memory.store, now)
+    at(memory.store, now) |> result.map(fn(store) { #(postgres, store) })
   }
-  use store <- result.try(
+  use #(postgres, store) <- result.try(
     start |> result.map_error(report("before the first step", _, [])),
   )
   let memory = Side(..memory, store:)
@@ -245,7 +250,12 @@ fn next(
     engine.upcoming(postgres, most) |> result.map_error(unread),
   )
   let own =
-    list.find(queued, fn(t) { !list.contains(outlets, engine.destination(t)) })
+    list.find(queued, fn(t) {
+      case p.target(engine.destination(t)) {
+        p.Declared(name) -> !list.contains(outlets, name)
+        p.Copies(..) | p.Replies -> False
+      }
+    })
   case own {
     Error(Nil) -> Error(Stopped("no work is queued"))
     Ok(ticket) -> wait(postgres, ticket, within)

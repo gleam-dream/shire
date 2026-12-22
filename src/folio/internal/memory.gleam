@@ -1,5 +1,6 @@
 import folio/error.{type Fault}
 import folio/internal/protocol as p
+import folio/internal/subscription.{type Subscription}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -17,15 +18,50 @@ pub opaque type State {
     owed: Dict(String, #(p.Obligation, Option(String))),
     /// Empty, unless the store stands for a deployment on PostgreSQL.
     origin: String,
+    subscriptions: List(Subscription),
   )
 }
 
 pub fn empty() -> State {
-  State(dict.new(), dict.new(), dict.new(), "")
+  State(dict.new(), dict.new(), dict.new(), "", [])
 }
 
-pub fn alike(state: State, origin: String) -> State {
-  State(..state, origin:)
+/// The state of a deployment with this identity and these subscriptions.
+pub fn alike(
+  state: State,
+  origin: String,
+  subscriptions: List(Subscription),
+) -> State {
+  State(..state, origin:, subscriptions:)
+}
+
+pub fn subscriptions(state: State, event: String) -> List(Subscription) {
+  use one <- list.filter(state.subscriptions)
+  one.event == event
+}
+
+pub fn subscribe(state: State, new: Subscription) -> State {
+  let subscriptions =
+    [new, ..state.subscriptions]
+    |> list.sort(fn(a, b) { string.compare(a.subscriber, b.subscriber) })
+  State(..state, subscriptions:)
+}
+
+/// Whether to queue this, as `announce` and `copy` decide it in SQL.
+fn queues(state: State, action: p.Action) -> Result(Bool, Fault) {
+  case action {
+    p.Announce(work) ->
+      case dict.get(state.pending, work.id) {
+        Ok(other) if other.message != work.message -> Error(error.ReusedId)
+        waits -> Ok(waits == Error(Nil))
+      }
+    p.Copy(work) ->
+      Ok(
+        !dict.has_key(state.pending, work.id)
+        && !dict.has_key(state.entries, work.id),
+      )
+    p.Queue(_) | p.Cancel(_) | p.Settle(_) -> Ok(True)
+  }
 }
 
 fn clear(pending: Dict(String, p.Work), slot: String) -> Dict(String, p.Work) {
@@ -39,7 +75,7 @@ fn change(
   case action {
     p.Settle(_) -> pending
     p.Cancel(slot) -> clear(pending, slot)
-    p.Queue(work) -> {
+    p.Queue(work) | p.Announce(work) | p.Copy(work) -> {
       let remaining = case work.slot {
         None -> pending
         Some(slot) -> clear(pending, slot)
@@ -71,6 +107,13 @@ pub fn transact(
       unwritten: fn(_) { Ok(Nil) },
       mark: fn(_) { Ok(Nil) },
       undo: fn() { Ok(Nil) },
+      subscribers: fn(event) {
+        subscription.heard_by(subscriptions(state, event))
+        |> list.map(fn(one) {
+          p.Subscriber(one.subscriber, subscription.name(one))
+        })
+        |> Ok
+      },
       now:,
       origin: state.origin,
     )
@@ -92,7 +135,17 @@ pub fn transact(
         }
         _ -> state.owed
       }
-      use #(owed, replies) <- result.map(settle(owed, receipt, actions))
+      use #(owed, replies) <- result.try(settle(owed, receipt, actions))
+      use actions <- result.map(
+        list.try_fold(actions, [], fn(all, action) {
+          use queued <- result.map(queues(state, action))
+          case queued {
+            True -> [action, ..all]
+            False -> all
+          }
+        }),
+      )
+      let actions = list.reverse(actions)
       let state =
         State(
           ..state,

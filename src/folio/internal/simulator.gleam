@@ -28,6 +28,7 @@ pub opaque type Context(w) {
   Context(
     name: String,
     now: Int,
+    events: List(String),
     pending: List(engine.Ticket),
     see: fn(w) -> w,
     at: fn(Int) -> Context(w),
@@ -37,6 +38,8 @@ pub opaque type Context(w) {
     unlinked: fn(List(Link)) -> List(String),
     accept: fn(String, engine.Message, Option(String)) -> Result(Turn(w), Fault),
     asked: fn(String) -> Result(Option(String), Fault),
+    hears: fn(Link) -> Result(String, Nil),
+    hear: fn(Link, String) -> Result(Context(w), Fault),
     deliver: fn(engine.Ticket) -> Result(Turn(w), Fault),
   )
 }
@@ -62,6 +65,7 @@ pub fn context(
   Context(
     name: engine.name(store),
     now:,
+    events: engine.events(store),
     pending: engine.pending(store),
     see: see(_, store),
     at: fn(now) {
@@ -76,6 +80,10 @@ pub fn context(
       turned(engine.accept(store, id, message, asker))
     },
     asked: engine.command_of(store, _),
+    hears: engine.hears(store, _),
+    hear: fn(link, listener) {
+      engine.hear(store, link, listener) |> result.map(context(_, see))
+    },
     deliver: fn(ticket) { turned(engine.consume(store, ticket)) },
   )
 }
@@ -154,7 +162,16 @@ pub fn new(
       }
     }),
   )
-  use <- unique(list.map(links, engine.outlet_of), "link")
+  use <- unique(list.map(links, engine.end_of), "link")
+  // Every link to an event is a subscription from the start.
+  use contexts <- result.try(
+    list.try_fold(links, contexts, fn(all, link) {
+      case list.find_map(all, fn(c) { c.hears(link) }) {
+        Error(Nil) -> Ok(all)
+        Ok(listener) -> list.try_map(all, fn(c) { c.hear(link, listener) })
+      }
+    }),
+  )
   use calls <- result.map(
     list.try_map(calls, fn(call) {
       use message <- result.try(call.message)
@@ -251,12 +268,12 @@ fn commit(
         list.fold(context.pending, state.names, fn(names, ticket) {
           let id = engine.work_id(ticket)
           use <- bool.guard(dict.has_key(names, id), names)
-          let index = child(saved.id, id, 0)
-          dict.insert(
-            names,
-            id,
-            free(names, turn <> "." <> int.to_string(index)),
-          )
+          let name = case p.target(engine.destination(ticket)) {
+            // `one.order_placed` is copied to `one.order_placed/billing`.
+            p.Copies(_, subscriber) -> turn <> "/" <> subscriber
+            _ -> turn <> "." <> child(context.events, saved.id, ticket)
+          }
+          dict.insert(names, id, free(names, name))
         })
       let world = context.see(state.world)
       let state =
@@ -293,10 +310,24 @@ fn free(names: Dict(String, String), name: String) -> String {
   }
 }
 
-fn child(parent: String, id: String, index: Int) -> Int {
-  case p.child_id("", parent, index) == id {
-    True -> index
-    False -> child(parent, id, index + 1)
+/// The place of an item among the effects of its turn, or the event's name: an
+/// event has its ID from its key.
+fn child(
+  events: List(String),
+  parent: String,
+  ticket: engine.Ticket,
+) -> String {
+  let target = engine.destination(ticket)
+  case list.contains(events, target) {
+    True -> target
+    False -> int.to_string(index(parent, engine.work_id(ticket), 0))
+  }
+}
+
+fn index(parent: String, id: String, from: Int) -> Int {
+  case p.child_id("", parent, from) == id {
+    True -> from
+    False -> index(parent, id, from + 1)
   }
 }
 
@@ -324,7 +355,10 @@ fn reply_to(
   item: Item,
 ) -> Option(#(Link, Context(w))) {
   let target = Some(engine.destination(item.ticket))
-  use <- bool.guard(!p.answers(engine.destination(item.ticket)), None)
+  use <- bool.guard(
+    p.target(engine.destination(item.ticket)) != p.Replies,
+    None,
+  )
   list.find_map(sim.links, fn(link) {
     use c <- result.try(find(state, fn(c) { c.departs(link) }))
     case engine.asker(link, c.name, "") == target {

@@ -52,6 +52,11 @@ fn handle(event: Event, execute: Execute) -> Nil {
         #("fault", fault),
       ])
     }
+    telemetry.Unheard(context:, event:, ..) ->
+      execute("folio.unheard", [#("count", 1)], [
+        #("context", context),
+        #("event", event),
+      ])
     telemetry.WorkerStarted(context) ->
       execute("folio.worker_started", [#("count", 1)], [#("context", context)])
     telemetry.PageLost(context) ->

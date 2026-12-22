@@ -1,6 +1,34 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
+-export([env/1, exists/1, os_pid/0, child/3, kill/1]).
+env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
+exists(Path) -> filelib:is_file(Path).
+os_pid() -> list_to_binary(os:getpid()).
+
+%% Another program with this code, whose environment has Name as Value. It runs
+%% `Module:child()`, and its output is dropped.
+child(Module, Name, Value) ->
+    Paths = lists:append([["-pa", P] || P <- code:get_path(), filelib:is_dir(P)]),
+    Run = "{ok, _} = application:ensure_all_started(folio), " ++ binary_to_list(Module) ++ ":child().",
+    Port = open_port({spawn_executable, os:find_executable("erl")},
+        [{args, ["-noshell"] ++ Paths ++ ["-eval", Run]}, stderr_to_stdout, exit_status, binary,
+         {env, [{binary_to_list(Name), binary_to_list(Value)}]}]),
+    {os_pid, Pid} = erlang:port_info(Port, os_pid),
+    {Port, Pid}.
+
+%% End it at once, and wait until it is gone. `erl` replaces itself by the
+%% emulator, so the ID is the emulator's.
+kill({Port, Pid}) ->
+    os:cmd("kill -9 " ++ integer_to_list(Pid)),
+    ended(Port).
+
+ended(Port) ->
+    receive
+        {Port, {exit_status, _}} -> nil;
+        {Port, {data, _}} -> ended(Port)
+    after 10000 -> erlang:error(child_does_not_end)
+    end.
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
 scenario() -> list_to_binary(os:getenv("FOLIO_SCENARIO","")).
 %% Lead the address of `start_standby` in `scripts/cluster` to a server.

@@ -1,0 +1,131 @@
+//// Events in memory: every listener hears every order once, under every
+//// schedule that is tried, with deliveries that stop halfway.
+
+import folio/error
+import folio/runtime
+import folio/schedule.{Deliver, Submit}
+import folio/simulation
+import gleam/dict.{type Dict}
+import gleam/int
+import gleam/list
+import gleam/result
+import gleam/string
+import shop.{type Book, Order}
+
+type World =
+  Dict(String, Book)
+
+fn world(links, always, settled) {
+  let selling = shop.shop(shop.orders_memory())
+  let names = ["billing", "loyalty", "shipping"]
+  let listeners =
+    list.map(names, fn(name) { shop.listener(name, shop.heard_memory()) })
+  let see = fn(name) {
+    fn(world, s) { dict.insert(world, name, runtime.data(s)) }
+  }
+  let calls = [
+    simulation.call("one", selling.place, Order("1", 5)),
+    simulation.call("two", selling.place, Order("2", 7)),
+    simulation.call("three", selling.place, Order("3", -1)),
+  ]
+  simulation.new(
+    world: dict.new(),
+    contexts: [
+      simulation.context(
+        runtime.memory(selling.definition, dict.new()),
+        see("shop"),
+      ),
+      ..list.map2(names, listeners, fn(name, listener) {
+        simulation.context(
+          runtime.memory(listener.definition, dict.new()),
+          see(name),
+        )
+      })
+    ],
+    links: links(selling, listeners),
+    calls:,
+    always:,
+    idle: fn(_) { Ok(Nil) },
+    settled:,
+  )
+}
+
+fn all(selling, listeners) {
+  let assert [billing, loyalty, shipping] = listeners
+  [
+    shop.heard_by(selling, "billing", billing),
+    shop.heard_by(selling, "loyalty", loyalty),
+    shop.heard_by(selling, "shipping", shipping),
+  ]
+}
+
+fn book(world: World, name: String) -> Book {
+  dict.get(world, name) |> result.unwrap(dict.new())
+}
+
+fn once(world: World) -> Result(Nil, String) {
+  use name <- list.try_each(["billing", "loyalty", "shipping"])
+  case list.all(dict.values(book(world, name)), fn(times) { times == 1 }) {
+    True -> Ok(Nil)
+    False -> Error(name <> " heard an order twice")
+  }
+}
+
+/// Each listener refuses the third order, so it has two.
+fn everyone(names) {
+  fn(world: World) {
+    use name <- list.try_each(names)
+    case dict.keys(book(world, name)) |> list.sort(string.compare) {
+      ["1", "2"] -> Ok(Nil)
+      heard -> Error(name <> " heard " <> string.inspect(heard))
+    }
+  }
+}
+
+pub fn explored_test() -> Nil {
+  let three = ["billing", "loyalty", "shipping"]
+  let assert Ok(sim) = world(all, once, everyone(three))
+  use seed <- list.each(int.range(0, 300, [], fn(all, n) { [n, ..all] }))
+  let assert Ok(run) = simulation.explore(sim, seed, 60)
+  assert simulation.run(sim, run.schedule) == Ok(run)
+}
+
+/// The names that a schedule uses, and what a trace says.
+pub fn named_test() -> Nil {
+  let assert Ok(sim) = world(all, once, fn(_) { Ok(Nil) })
+  let assert Ok(run) =
+    simulation.run(sim, [
+      Submit("one"),
+      Deliver("one.order_placed"),
+      Deliver("one.order_placed/loyalty"),
+    ])
+  assert dict.size(book(run.world, "loyalty")) == 1
+  assert dict.size(book(run.world, "billing")) == 0
+  let assert [_, copied, delivered] = run.trace
+  let assert [commit] = copied.commits
+  assert commit.outcome == "heard by billing, loyalty, shipping"
+  assert list.length(delivered.commits) == 2
+}
+
+/// The control: a listener that is left out is found, with a short schedule.
+pub fn left_out_test() -> Nil {
+  let two = fn(selling, listeners) { list.drop(all(selling, listeners), 1) }
+  let assert Ok(sim) = world(two, once, everyone(["billing"]))
+  let assert Error(failure) = simulation.explore(sim, 1, 60)
+  assert failure.problem == schedule.Broken("billing heard []")
+}
+
+pub fn refused_links_test() -> Nil {
+  let twice = fn(selling, listeners) {
+    let assert [billing, loyalty, _] = listeners
+    [
+      shop.heard_by(selling, "billing", billing),
+      shop.heard_by(selling, "billing", loyalty),
+    ]
+  }
+  let assert Error(error.Invalid("link")) =
+    world(twice, once, fn(_) { Ok(Nil) }) |> result.replace(Nil)
+  // Nobody has to listen.
+  let assert Ok(_) = world(fn(_, _) { [] }, once, fn(_) { Ok(Nil) })
+  Nil
+}

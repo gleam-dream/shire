@@ -371,8 +371,9 @@ pub fn unopened(
 /// by itself, and a worker on one sends what the original sends too.
 ///
 /// In one transaction the copy gets a new identity, so that what it sends from
-/// then on is not taken for the original's, and what waits in its outlets is
-/// quarantined with the reason `copied`: the original sends that. The same name
+/// then on is not taken for the original's. What waits in its outlets, events
+/// that wait to be copied and copies for subscribers are quarantined with the
+/// reason `copied`: the original sends those. The same name
 /// again changes nothing, so a program that serves a copy may call this at
 /// every start. Give each copy a name of its own, also a copy of a copy.
 ///
@@ -487,19 +488,31 @@ pub type Queue {
   /// The context's own workflows: commands and deadlines.
   Own
   Outlet(name: String)
+  /// Events that wait to be copied for their subscribers.
+  Event(name: String)
+  /// The copies of an event for a subscriber that this process has a link for.
+  /// `name` is the subscriber's first one, as in the queue's own name,
+  /// `order_placed/billing`. `event.overview` has the present name.
+  Subscriber(event: String, name: String)
   /// Replies that another context has not fetched yet, by the name that
   /// `folio_reply:<context>:<deployment>:<outlet>` gives it.
   Reply(to: String)
-  /// An outlet or a workflow that this definition does not have. **No worker of
-  /// this release takes it.** It is another release's, or it was removed too
-  /// early.
+  /// What this process has no receiver for: an outlet, a workflow or an event
+  /// that its definition lacks, or a subscriber that it has no link for. **No
+  /// worker of this release takes it.** It is another release's, or it was
+  /// removed too early.
   Unserved(name: String)
 }
 
 /// What waits in a queue. `late` counts what is due and not paused, also while
 /// it is postponed after a passing fault, and `oldest` is the due time of the
-/// first of it. `reason` is what kept that one back at its last attempt, and empty
-/// if it had none. It can be a receiver's own text.
+/// first of it. `reason` is what kept that one back at its last attempt, and
+/// empty if it had none. It can be a receiver's own text.
+///
+/// `untaken` is since when the next item has been there to take, and None if
+/// nothing can be taken now. A worker takes the next one within a few polls. So
+/// if that was minutes ago, no running process serves this queue, or the one
+/// that does is that far behind, and then `pending` falls.
 pub type Queued {
   Queued(
     queue: Queue,
@@ -508,35 +521,43 @@ pub type Queued {
     paused: Int,
     oldest: Option(Int),
     reason: String,
+    untaken: Option(Int),
   )
 }
 
 /// The backlog by receiver, which tells the one that is behind: first the
-/// context's own work, then each outlet of the definition, also if nothing waits
-/// there, and then what no worker of this definition delivers. No turn has to
-/// run again for this look.
+/// context's own work, then each outlet and event of the definition and each
+/// subscriber that has a link here, also if nothing waits there, and then what
+/// no worker of this process delivers. No turn has to run again for this look.
 pub fn queues(store: Store(Postgres)) -> Result(List(Queued), Fault) {
   use rows <- result.map({
     use tx <- engine.aside(store)
     sql.rows(tx, queries.queues)
   })
-  let #(workflows, outlets) = engine.names_of(store)
-  let known = list.append(workflows, outlets)
+  let served = engine.served(store)
+  let known = list.flat_map(served, engine.queues_of)
   let others =
     list.map(rows, fn(row) { row.machine })
     |> list.filter(fn(name) { !list.contains(known, name) })
-  [
-    queued(Own, workflows, rows),
-    ..list.append(
-      list.map(outlets, fn(name) { queued(Outlet(name), [name], rows) }),
-      list.map(others, fn(name) {
-        case p.answers(name) {
-          True -> queued(Reply(name), [name], rows)
-          False -> queued(Unserved(name), [name], rows)
-        }
-      }),
-    )
-  ]
+  let served = {
+    use one <- list.map(served)
+    case one {
+      engine.Workflows(_) -> Own
+      engine.AnOutlet(name) -> Outlet(name)
+      engine.AnEvent(name) -> Event(name)
+      engine.ASubscriber(event:, name:, ..) -> Subscriber(event, name)
+    }
+    |> queued(engine.queues_of(one), rows)
+  }
+  let others = {
+    use name <- list.map(others)
+    case p.target(name) {
+      p.Replies -> Reply(name)
+      p.Declared(_) | p.Copies(..) -> Unserved(name)
+    }
+    |> queued([name], rows)
+  }
+  list.append(served, others)
 }
 
 fn queued(
@@ -544,12 +565,16 @@ fn queued(
   names: List(String),
   rows: List(queries.QueuesRow),
 ) -> Queued {
-  use sum, row <- list.fold(rows, Queued(queue, 0, 0, 0, None, ""))
+  use sum, row <- list.fold(rows, Queued(queue, 0, 0, 0, None, "", None))
   use <- bool.guard(!list.contains(names, row.machine), sum)
   let #(oldest, reason) = case sum.oldest, row.oldest {
     Some(a), Some(b) if b < a -> #(row.oldest, row.reason)
     None, Some(_) -> #(row.oldest, row.reason)
     _, _ -> #(sum.oldest, sum.reason)
+  }
+  let untaken = case sum.untaken, row.untaken {
+    Some(a), Some(b) -> Some(int.min(a, b))
+    a, b -> option.or(a, b)
   }
   Queued(
     queue:,
@@ -558,6 +583,7 @@ fn queued(
     paused: sum.paused + row.paused,
     oldest:,
     reason:,
+    untaken:,
   )
 }
 
@@ -602,9 +628,9 @@ fn resume_after(
   }
 }
 
-/// Offer a message of an outlet again that was delivered before, by the ID of
-/// its receipt here, `work:…`. It is for a receiver that has lost it, as after
-/// the restore of an older backup.
+/// Offer a message of an outlet, or a subscriber's copy of an event, again that
+/// was delivered before, by the ID of its receipt here, `work:…`. It is for a
+/// receiver that has lost it, as after the restore of an older backup.
 ///
 /// The receiver gets the message under the ID that it had, so one that still
 /// has it takes it for a repeat. Over a `link.request` the answer comes back
@@ -996,9 +1022,10 @@ fn start_worker(
 /// postponed or quarantined, later items of its instance are delivered and
 /// overtake it. `decide` must expect either order.
 ///
-/// Each outlet has a loop of its own beside that of the context's own work, and
-/// so has each other context that may owe this one a reply. One that is stopped,
-/// slow or far behind delays nothing in the others. `queues` tells which it is.
+/// Each outlet and each subscriber has a loop of its own beside that of the
+/// context's own work, which also copies events. So has each other context that
+/// may owe this one a reply. One that is stopped, slow or far behind delays
+/// nothing in the others. `queues` tells which it is.
 ///
 /// The worker does not use the limit that `within` gave the store. An item
 /// that meets contention keeps the next page of its queue waiting, so the worker
@@ -1020,7 +1047,7 @@ pub fn supervised(
     // A page waits for its slowest item. So each receiver has a loop of its
     // own, and one that is away or slow holds nothing else back.
     let loops = {
-      use queue <- list.map(engine.queues(store))
+      use queue <- list.map(engine.loops(store))
       fn(poll, halted) { turn(queue, lost, poll, poll_ms, halted) }
     }
     use started <- result.map(start_worker(fresh, lost, loops))
@@ -1091,7 +1118,8 @@ pub fn connect(
 }
 
 /// Serve one of `store`'s outlets by a link to the context in `to`, instead of
-/// a receiver written by hand. While the other context is busy, unreachable or
+/// a receiver written by hand, or subscribe that context to one of its events
+/// (`event.subscribe`). While the other context is busy, unreachable or
 /// being released, the item waits and is tried again; any other fault there
 /// counts towards quarantine. The two may share a database and a pool: a
 /// delivery holds no connection while it waits for the other side.
@@ -1134,7 +1162,7 @@ pub type Erasure {
 }
 
 /// Erase what Folio keeps of the turns and messages that `about` picks. It is
-/// given the name of a workflow or outlet, a command, and the time of its turn
+/// given the name of a workflow, outlet or event, a command, and the time of its turn
 /// or when it is due, and answers whether to erase it, or `Error(Nil)` if it
 /// cannot tell. So it can pick a person, and also an age.
 ///
@@ -1142,6 +1170,12 @@ pub type Erasure {
 /// message does not run again: whoever sends it hears `Error(Erased)`,
 /// whatever its command. The command, the outcome, the trace, the instance's
 /// key and what it owed are gone.
+///
+/// If the context declares events, delete the person from its own tables first.
+/// Then each call begins by waiting for the pages of `event.import_past` that
+/// are open: one that read the person has queued them, and this call finds that;
+/// a later one does not read them. The wait needs the right to `UPDATE`
+/// `folio_subscriptions`. It gives `Busy` if a page stays open.
 ///
 /// Call it again until it gives `Erasure(0, [], [])`: then nothing that was
 /// recorded or queued before that call is left. It may be interrupted, and run

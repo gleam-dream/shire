@@ -513,6 +513,42 @@ pub fn beside(
   run(tx, now, value)
 }
 
+/// Like `stamped`, for an import of past events, which copies what it reads in
+/// the application's tables. An erasure waits for it with `after_imports`. The
+/// lock comes before the snapshot, so an import that an erasure did not wait for
+/// reads what the application's tables hold after that.
+pub fn importing(
+  call: Call,
+  run: fn(Tx, Int) -> Result(a, Fault),
+) -> Result(a, Fault) {
+  use tx <- attempts(call)
+  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
+  use _ <- result.try(lock(tx, call.schema, "ROW EXCLUSIVE", 750))
+  let nothing = d.success(Nil)
+  use #(now, _) <- result.try(fence(tx, call.schema, "", "", [], nothing))
+  meter.stamp(call.spent, now)
+  run(tx, now)
+}
+
+/// Wait until every import that is under way has ended.
+pub fn after_imports(call: Call) -> Result(Nil, Fault) {
+  use tx <- attempts(call)
+  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
+  lock(tx, call.schema, "SHARE", turn_ms)
+}
+
+fn lock(tx: Tx, schema: p.Schema, mode: String, ms: Int) -> Result(Nil, Fault) {
+  let limit = int.min(ms, allowance(left(tx.until)))
+  // Neither statement takes the transaction's snapshot.
+  use _ <- result.try(
+    exec(tx, "SET LOCAL lock_timeout = " <> int.to_string(limit), []),
+  )
+  let table = quoted(schema.name) <> ".folio_subscriptions"
+  exec(tx, "LOCK TABLE " <> table <> " IN " <> mode <> " MODE", [])
+  |> result.replace(Nil)
+  |> result.map_error(absent)
+}
+
 /// One snapshot behind the release fence, in which PostgreSQL refuses every
 /// write. Nothing depends on its COMMIT, so one that is lost is a lost
 /// connection like any other.

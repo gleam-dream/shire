@@ -1,0 +1,13 @@
+-- Queue those copies that never were: neither waiting nor delivered, and
+-- neither they nor their event (`$2`) erased since. All fall due at `$5`.
+INSERT INTO folio_pending (id, due, machine, command)
+SELECT n.id, $5, n.machine, n.command
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS n (id, event, machine, command)
+WHERE NOT EXISTS (SELECT FROM folio_pending p WHERE p.id = n.id)
+  AND NOT EXISTS (SELECT FROM folio_journal j
+    WHERE j.shard = get_byte(sha256(decode(replace(n.id, '\'::text, '\\'::text), 'escape'::text)), 0)
+      AND j.id = n.id)
+  AND NOT EXISTS (SELECT FROM folio_erased e WHERE e.digest IN (
+    encode(sha256(convert_to(n.id, 'UTF8'::name)), 'hex'::text),
+    encode(sha256(convert_to(n.event, 'UTF8'::name)), 'hex'::text)))
+ON CONFLICT (id) DO NOTHING

@@ -2,6 +2,7 @@
 
 import folio/error.{type Fault}
 import folio/internal/coding
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -31,6 +32,10 @@ pub type Work {
 
 pub type Action {
   Queue(Work)
+  /// Queue an event, unless the same one waits.
+  Announce(Work)
+  /// Queue a copy of the event whose turn this is, unless it ever was.
+  Copy(Work)
   Cancel(String)
   /// Settle what the turn's instance owes.
   Settle(Reply)
@@ -56,16 +61,44 @@ pub fn asker(context: String, origin: String, outlet: String) -> String {
 
 const replies = "folio_reply:"
 
-pub fn answers(target: String) -> Bool {
-  string.starts_with(target, replies)
+/// The queue's name for the copies of an event that one subscriber gets.
+pub fn copies(event: String, subscriber: String) -> String {
+  event <> "/" <> subscriber
 }
 
-/// A name for the workflow of an item that an event may hold.
-pub fn label(target: String) -> String {
-  case answers(target) {
-    True -> "folio_reply"
-    False -> target
+/// What the name of a queue says. Every other place asks here.
+pub type Target {
+  /// A workflow, an outlet or an event.
+  Declared(name: String)
+  Copies(event: String, subscriber: String)
+  Replies
+}
+
+pub fn target(name: String) -> Target {
+  use <- bool.guard(string.starts_with(name, replies), Replies)
+  case string.split_once(name, "/") {
+    Ok(#(event, subscriber)) -> Copies(event, subscriber)
+    Error(Nil) -> Declared(name)
   }
+}
+
+/// A name for the workflow of an item that telemetry may hold.
+pub fn label(name: String) -> String {
+  case target(name) {
+    Replies -> "folio_reply"
+    Copies(..) | Declared(_) -> name
+  }
+}
+
+/// The ID of an event, by its key. A turn that announces it and an import of
+/// the past make the same one.
+pub fn announced(origin: String, event: String, key: String) -> String {
+  child_id(origin, "event:" <> event <> ":" <> key, 0)
+}
+
+/// The ID of the copy of an event, by the event's.
+pub fn copied(event: String, subscriber: String) -> String {
+  child_id("", event <> "/" <> subscriber, 0)
 }
 
 /// The ID of the work at this position of a turn's effects. Work for an outlet
@@ -122,6 +155,7 @@ pub fn read_late(body: String) -> Result(#(String, Reply), Fault) {
 /// `mark` comes before a save that may break a constraint the decision names,
 /// and `undo` after one that did: nothing is saved then, and the turn goes on.
 /// Where `undo` does not return, the turn runs again from the start.
+/// `subscribers` are those of an event, as the turn's snapshot has them.
 pub type Session(mode) {
   Session(
     data: mode,
@@ -131,9 +165,15 @@ pub type Session(mode) {
     // With the number for `unwritten`, unless that was asked already.
     mark: fn(Option(Int)) -> Result(Nil, Fault),
     undo: fn() -> Result(Nil, Fault),
+    subscribers: fn(String) -> Result(List(Subscriber), Fault),
     now: Int,
     origin: String,
   )
+}
+
+/// `id` is the first name of the subscription, and `name` the present one.
+pub type Subscriber {
+  Subscriber(id: String, name: String)
 }
 
 pub type Attempt(mode) {

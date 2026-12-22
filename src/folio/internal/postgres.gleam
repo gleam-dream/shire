@@ -3,6 +3,7 @@ import folio/internal/meter
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql.{type Tx}
+import folio/internal/subscription.{type Subscription, Subscription}
 import gleam/bool
 import gleam/dynamic/decode as d
 import gleam/list
@@ -51,10 +52,72 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
   case action {
     // Done by `settle`, which has the turn's receipt.
     p.Settle(_) -> Ok(0)
+    // Done by `copy`, all in one statement.
+    p.Copy(_) -> Ok(0)
+    p.Announce(p.Work(id, due, p.Envelope(target, body), _)) -> {
+      use count <- result.try(
+        sql.count(tx, queries.announce(_, id, due, target, body)),
+      )
+      case count {
+        1 -> Ok(1)
+        // The key names an event that waits, and that one says something else.
+        _ -> Error(error.ReusedId)
+      }
+    }
     p.Cancel(slot) -> sql.count(tx, queries.cancel(_, slot))
     p.Queue(p.Work(id, due, p.Envelope(target, body), held)) ->
       sql.count(tx, queries.queue(_, id, due, target, body, slot(held)))
   }
+  |> result.replace(Nil)
+}
+
+/// Queue those copies that never were, each with the ID of its event, and give
+/// how many.
+pub fn copy(
+  tx: Tx,
+  copies: List(#(p.Work, String)),
+  due: Int,
+) -> Result(Int, Fault) {
+  use <- bool.guard(copies == [], Ok(0))
+  let of = fn(part) { list.map(copies, fn(copy) { part(copy.0) }) }
+  sql.count(tx, queries.copy(
+    _,
+    of(fn(w: p.Work) { w.id }),
+    list.map(copies, fn(copy) { copy.1 }),
+    of(fn(w: p.Work) { w.message.target }),
+    of(fn(w: p.Work) { w.message.body }),
+    due,
+  ))
+}
+
+/// The subscriptions to these events, ended ones too.
+pub fn subscriptions(
+  tx: Tx,
+  events: List(String),
+) -> Result(List(Subscription), Fault) {
+  use rows <- result.map(sql.rows(tx, queries.subscriptions(_, events)))
+  use row <- list.map(rows)
+  Subscription(
+    event: row.event,
+    subscriber: row.subscriber,
+    names: row.names,
+    listener: row.listener,
+    since: row.since,
+    ended: row.ended,
+  )
+}
+
+pub fn subscribe(tx: Tx, new: Subscription) -> Result(Nil, Fault) {
+  let Subscription(event:, subscriber:, names:, listener:, since:, ..) = new
+  sql.count(tx, queries.subscribe(_, event, subscriber, names, listener, since))
+  |> result.replace(Nil)
+}
+
+/// Write a subscription that was changed.
+pub fn resubscribe(tx: Tx, changed: Subscription) -> Result(Nil, Fault) {
+  let Subscription(event:, subscriber:, names:, since:, ended:, ..) = changed
+  let ended = option.values([ended])
+  sql.count(tx, queries.resubscribe(_, event, subscriber, names, since, ended))
   |> result.replace(Nil)
 }
 
@@ -224,6 +287,11 @@ pub fn transact(
         option.map(locked, still) |> option.unwrap(Ok(Nil))
       },
       undo: fn() { sql.undo(tx) },
+      subscribers: fn(event) {
+        use all <- result.map(subscriptions(tx, [event]))
+        use one <- list.map(subscription.heard_by(all))
+        p.Subscriber(one.subscriber, subscription.name(one))
+      },
       now:,
       origin:,
     )),
@@ -237,11 +305,18 @@ pub fn transact(
       use _ <- result.try(record(tx, receipt, option.map(locked, allowed)))
       use _ <- result.try(owe(tx, receipt, dispatch.asker))
       use replies <- result.try(settle(tx, receipt, actions))
-      use _ <- result.map(
+      use _ <- result.try(
         list.append(actions, list.map(replies, p.Queue))
         |> list.try_each(pending(tx, _)),
       )
-      receipt
+      let copies = {
+        use action <- list.filter_map(actions)
+        case action {
+          p.Copy(work) -> Ok(#(work, receipt.id))
+          _ -> Error(Nil)
+        }
+      }
+      copy(tx, copies, receipt.time) |> result.replace(receipt)
     }
   }
 }
