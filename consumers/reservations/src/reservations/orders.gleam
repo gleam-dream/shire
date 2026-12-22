@@ -13,7 +13,8 @@ import folio/codec.{type Codec}
 import folio/context
 import folio/error.{type Fault}
 import folio/port.{
-  type Failure, type Memory, type Port, type Postgres, type Step,
+  type Db, type Failure, type Memory, type Port, type Postgres, type Step,
+  type Writing,
 }
 import folio/runtime.{type Store}
 import folio/workflow.{type Address}
@@ -22,7 +23,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import pog
 import reservations/contract.{type HoldCommand}
 import reservations/orders/sql
 
@@ -475,9 +475,9 @@ pub fn stored(store: Store(Postgres), id: String) -> Result(View, Fault) {
   runtime.read(store, read(_, id))
 }
 
-fn read(db: pog.Connection, id: String) -> Result(View, Failure) {
-  use order <- result.try(port.optional(sql.order(db, id)))
-  use lines <- result.try(port.rows(sql.lines(db, id)))
+fn read(db: Db(access), id: String) -> Result(View, Failure) {
+  use order <- result.try(port.optional(db, sql.order(_, id)))
+  use lines <- result.try(port.rows(db, sql.lines(_, id)))
   use order <- result.try(case order {
     Some(row) ->
       status(order_statuses, row.status)
@@ -501,18 +501,24 @@ fn status(statuses: List(#(String, a)), tag: String) -> Result(a, Failure) {
 /// The order first and then its lines by SKU, so every turn writes in one
 /// order.
 fn save(
-  db: pog.Connection,
+  db: Db(Writing),
   s: Step(OrderCommand, View, Change),
 ) -> Result(Nil, Failure) {
   let id = s.command.order
   let Change(order:, lines:, ..) = s.change
-  use expires_at <- result.try(port.bigint(order.expires_at))
-  use _ <- result.try(
-    sql.put_order(db, id, order.customer, expires_at, order_tag(order.status))
-    |> port.wrote(rows: 1),
-  )
-  use #(sku, line) <- list.try_each(by_sku(lines))
-  use quantity <- result.try(port.bigint(line.quantity))
-  sql.put_line(db, id, sku, quantity, line_tag(line.status))
-  |> port.wrote(rows: 1)
+  use _ <- result.try(port.wrote(
+    db,
+    sql.put_order(
+      _,
+      id,
+      order.customer,
+      order.expires_at,
+      order_tag(order.status),
+    ),
+    rows: 1,
+  ))
+  port.each(db, lines, key: fn(line) { line.0 }, query: fn(db, line) {
+    let #(sku, Line(quantity:, status:)) = line
+    sql.put_line(db, id, sku, quantity, line_tag(status))
+  })
 }

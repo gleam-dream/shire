@@ -1,7 +1,10 @@
 //// The ledger's PostgreSQL ports, over the tables of `priv/migrations`, and
 //// the queries that the application runs outside a turn.
 
-import folio/port.{type Failure, type Port, type Postgres, type Step}
+import folio/port.{
+  type Db, type Failure, type Port, type Postgres, type Reading, type Step,
+  type Writing,
+}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -47,7 +50,7 @@ pub fn ports() -> Ports(Postgres) {
         use account <- result.try(account(db, c.account))
         use invoice <- result.try(invoice(db, c.account, c.invoice))
         use payment <- result.map(
-          port.one(sql.payment_exists(db, c.account, c.payment)),
+          port.one(db, sql.payment_exists(_, c.account, c.payment)),
         )
         #(Paying(account, invoice, payment.found), Nil)
       },
@@ -66,10 +69,11 @@ pub fn ports() -> Ports(Postgres) {
           s.change.invoice,
         ))
         let Payment(invoice, amount, applied) = s.change.payment
-        use amount <- result.try(port.bigint(amount))
-        use applied <- result.try(port.bigint(applied))
-        sql.add_payment(db, c.account, c.payment, invoice, amount, applied)
-        |> port.wrote(rows: 1)
+        port.wrote(
+          db,
+          sql.add_payment(_, c.account, c.payment, invoice, amount, applied),
+          rows: 1,
+        )
       },
     ),
     collection: port.postgres(
@@ -87,8 +91,7 @@ pub fn ports() -> Ports(Postgres) {
 
 /// The `reopen` port over another load, which only a test needs.
 pub fn reopen(
-  load: fn(pog.Connection, Reopen) ->
-    Result(#(Option(Invoice), Standing), Failure),
+  load: fn(Db(Reading), Reopen) -> Result(#(Option(Invoice), Standing), Failure),
 ) -> Port(Postgres, Reopen, Option(Invoice), Standing, Invoice) {
   port.postgres(load:, save: fn(db, s: Step(Reopen, Option(Invoice), Invoice)) {
     put_invoice(db, s.command.account, s.command.invoice, s.change)
@@ -96,7 +99,7 @@ pub fn reopen(
 }
 
 pub fn load_reopen(
-  db: pog.Connection,
+  db: Db(Reading),
   c: Reopen,
 ) -> Result(#(Option(Invoice), Standing), Failure) {
   use invoice <- result.try(invoice(db, c.account, c.invoice))
@@ -105,8 +108,8 @@ pub fn load_reopen(
 }
 
 /// The read behind the credit limit, for every workflow that can break it.
-fn standing(db: pog.Connection, account: String) -> Result(Standing, Failure) {
-  use row <- result.map(port.optional(sql.standing(db, account)))
+fn standing(db: Db(access), account: String) -> Result(Standing, Failure) {
+  use row <- result.map(port.optional(db, sql.standing(_, account)))
   case row {
     Some(row) ->
       Standing(Some(Account(row.limit_cents, row.credit_cents)), row.open_cents)
@@ -115,21 +118,18 @@ fn standing(db: pog.Connection, account: String) -> Result(Standing, Failure) {
   }
 }
 
-pub fn account(
-  db: pog.Connection,
-  id: String,
-) -> Result(Option(Account), Failure) {
-  use row <- result.map(port.optional(sql.account(db, id)))
+pub fn account(db: Db(access), id: String) -> Result(Option(Account), Failure) {
+  use row <- result.map(port.optional(db, sql.account(_, id)))
   use row <- option.map(row)
   Account(row.limit_cents, row.credit_cents)
 }
 
 pub fn invoice(
-  db: pog.Connection,
+  db: Db(access),
   account: String,
   id: String,
 ) -> Result(Option(Invoice), Failure) {
-  use row <- result.map(port.optional(sql.invoice(db, account, id)))
+  use row <- result.map(port.optional(db, sql.invoice(_, account, id)))
   use row <- option.map(row)
   Invoice(
     amount: row.amount_cents,
@@ -141,24 +141,19 @@ pub fn invoice(
 }
 
 fn put_account(
-  db: pog.Connection,
+  db: Db(Writing),
   id: String,
   account: Account,
 ) -> Result(Nil, Failure) {
-  use limit <- result.try(port.bigint(account.limit))
-  use credit <- result.try(port.bigint(account.credit))
-  port.wrote(sql.put_account(db, id, limit, credit), rows: 1)
+  port.wrote(db, sql.put_account(_, id, account.limit, account.credit), rows: 1)
 }
 
 fn put_invoice(
-  db: pog.Connection,
+  db: Db(Writing),
   account: String,
   id: String,
   invoice: Invoice,
 ) -> Result(Nil, Failure) {
-  use amount <- result.try(port.bigint(invoice.amount))
-  use paid <- result.try(port.bigint(invoice.paid))
-  use due <- result.try(port.bigint(invoice.due))
   let status = case invoice.status {
     policy.Open -> sql.Open
     policy.Paid -> sql.Paid
@@ -169,8 +164,20 @@ fn put_invoice(
     policy.Reminded -> sql.Reminded
     policy.Overdue -> sql.Overdue
   }
-  sql.put_invoice(db, account, id, amount, paid, due, status, stage)
-  |> port.wrote(rows: 1)
+  port.wrote(
+    db,
+    sql.put_invoice(
+      _,
+      account,
+      id,
+      invoice.amount,
+      invoice.paid,
+      invoice.due,
+      status,
+      stage,
+    ),
+    rows: 1,
+  )
 }
 
 fn status(status: sql.InvoiceStatus) -> policy.Status {

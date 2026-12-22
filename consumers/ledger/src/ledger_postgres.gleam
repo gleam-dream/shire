@@ -5,7 +5,7 @@
 //// duplicate-submission contract.
 
 import folio/error
-import folio/port.{type Postgres}
+import folio/port.{type Db, type Postgres, type Reading}
 import folio/runtime
 import gleam/dict
 import gleam/erlang/process
@@ -464,7 +464,7 @@ fn exact_money(store: Store, app: App, read: Read) -> Nil {
   let assert Ok(#(s, runtime.Refused(OverLimit(9_007_199_254_740_994, _)))) =
     runtime.submit(s, "big-3", app.invoice, Issue("big", "3", 2, 10))
   // A limit of 2^63 does not fit its column, so the turn records nothing.
-  let assert Error(error.Port(_)) =
+  let assert Error(error.Port("a parameter does not fit int8")) =
     runtime.submit(
       s,
       "big-limit",
@@ -496,12 +496,11 @@ fn long_history(store: Store, app: App, read: Read, db: pog.Connection) -> Nil {
 
 /// A `reopen` port's load: its own invoice and the account's standing.
 type Load =
-  fn(pog.Connection, Reopen) ->
-    Result(#(Option(Invoice), Standing), port.Failure)
+  fn(Db(Reading), Reopen) -> Result(#(Option(Invoice), Standing), port.Failure)
 
 /// The control: it does not read the open total.
 fn forgetful(
-  db: pog.Connection,
+  db: Db(Reading),
   c: Reopen,
 ) -> Result(#(Option(Invoice), Standing), port.Failure) {
   use invoice <- result.try(postgres.invoice(db, c.account, c.invoice))
@@ -514,11 +513,12 @@ fn forgetful(
 fn outside(pool: process.Name(pog.Message)) -> Load {
   fn(db, c: Reopen) {
     use invoice <- result.try(postgres.invoice(db, c.account, c.invoice))
-    use #(_, standing) <- result.map(postgres.load_reopen(
-      pog.named_connection(pool),
-      c,
-    ))
-    #(invoice, standing)
+    let elsewhere = fn(_) {
+      sql.standing(pog.named_connection(pool), c.account)
+    }
+    use row <- result.map(port.one(db, elsewhere))
+    let account = policy.Account(row.limit_cents, row.credit_cents)
+    #(invoice, Standing(Some(account), row.open_cents))
   }
 }
 

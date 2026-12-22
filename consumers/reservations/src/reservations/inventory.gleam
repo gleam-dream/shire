@@ -16,7 +16,8 @@ import folio/codec.{type Codec}
 import folio/context
 import folio/error.{type Fault}
 import folio/port.{
-  type Failure, type Memory, type Port, type Postgres, type Step,
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Step, type Writing,
 }
 import folio/runtime.{type Store}
 import folio/workflow.{type Address}
@@ -24,7 +25,6 @@ import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import pog
 import reservations/contract.{
   type HoldAnswer, type HoldCommand, type HoldEvent, type HoldRefusal,
   type HoldStatus, type StockCommand, type StockRefusal, Cancel, Confirm,
@@ -329,19 +329,18 @@ pub fn memory() -> Ports(Memory(Dict(String, Sku))) {
 pub fn postgres() -> Ports(Postgres) {
   Ports(
     stock: port.postgres(load: load_stock, save: fn(db, s) {
-      use stock <- result.try(port.bigint(s.change))
-      port.wrote(sql.put_stock(db, s.command.sku, stock), rows: 1)
+      port.wrote(db, sql.put_stock(_, s.command.sku, s.change), rows: 1)
     }),
     hold: port.postgres(load: load_hold, save: save_hold),
   )
 }
 
 fn load_stock(
-  db: pog.Connection,
+  db: Db(Reading),
   c: StockCommand,
 ) -> Result(#(Option(Int), Usage), Failure) {
-  use shelf <- result.try(port.optional(sql.shelf(db, c.sku)))
-  use confirmed <- result.map(port.one(sql.confirmed(db, c.sku)))
+  use shelf <- result.try(port.optional(db, sql.shelf(_, c.sku)))
+  use confirmed <- result.map(port.one(db, sql.confirmed(_, c.sku)))
   case shelf {
     Some(row) -> #(Some(row.stock), Usage(confirmed.quantity, row.taken))
     None -> #(None, Usage(0, 0))
@@ -349,10 +348,10 @@ fn load_stock(
 }
 
 fn load_hold(
-  db: pog.Connection,
+  db: Db(Reading),
   c: HoldCommand,
 ) -> Result(#(Option(Hold), Shelf), Failure) {
-  use row <- result.try(port.optional(sql.hold(db, c.sku, c.hold)))
+  use row <- result.try(port.optional(db, sql.hold(_, c.sku, c.hold)))
   use hold <- result.try(case row {
     Some(row) ->
       stored_hold(row.reference, row.quantity, row.expires_at, row.status)
@@ -361,7 +360,7 @@ fn load_hold(
   })
   case c {
     Place(..) -> {
-      use row <- result.map(port.optional(sql.shelf(db, c.sku)))
+      use row <- result.map(port.optional(db, sql.shelf(_, c.sku)))
       case row {
         Some(row) -> #(hold, Shelf(row.stock, row.taken))
         None -> #(hold, Unknown)
@@ -373,21 +372,30 @@ fn load_hold(
 
 /// The SKU first and then the hold, so every turn writes in one order.
 fn save_hold(
-  db: pog.Connection,
+  db: Db(Writing),
   s: Step(HoldCommand, Option(Hold), Hold),
 ) -> Result(Nil, Failure) {
   let #(sku, id, hold) = #(s.command.sku, s.command.hold, s.change)
   let before = option.map(s.before, takes) |> option.unwrap(0)
-  use moved <- result.try(port.bigint(takes(hold) - before))
+  let moved = takes(hold) - before
   use _ <- result.try(case moved {
     0 -> Ok(Nil)
-    _ -> port.wrote(sql.take(db, sku, moved), rows: 1)
+    _ -> port.wrote(db, sql.take(_, sku, moved), rows: 1)
   })
-  use quantity <- result.try(port.bigint(hold.quantity))
-  use expires_at <- result.try(port.bigint(hold.expires_at))
   let status = contract.status_tag(hold.status)
-  sql.put_hold(db, sku, id, hold.reference, quantity, expires_at, status)
-  |> port.wrote(rows: 1)
+  port.wrote(
+    db,
+    sql.put_hold(
+      _,
+      sku,
+      id,
+      hold.reference,
+      hold.quantity,
+      hold.expires_at,
+      status,
+    ),
+    rows: 1,
+  )
 }
 
 fn stored_hold(
@@ -407,8 +415,8 @@ pub fn stored(
   sku: String,
 ) -> Result(Option(Sku), Fault) {
   use db <- runtime.read(store)
-  use shelf <- result.try(port.optional(sql.shelf(db, sku)))
-  use rows <- result.try(port.rows(sql.holds(db, sku)))
+  use shelf <- result.try(port.optional(db, sql.shelf(_, sku)))
+  use rows <- result.try(port.rows(db, sql.holds(_, sku)))
   use holds <- result.map(
     list.try_map(rows, fn(row) {
       stored_hold(row.reference, row.quantity, row.expires_at, row.status)
@@ -422,5 +430,5 @@ pub fn stored(
 /// To be run on a schedule: any row means a writer broke the rule.
 pub fn audit(store: Store(Postgres)) -> Result(List(sql.AuditRow), Fault) {
   use db <- runtime.read(store)
-  port.rows(sql.audit(db))
+  port.rows(db, sql.audit)
 }
