@@ -161,9 +161,8 @@ moves, a setting or a lock that it leaves on the session, a row of a foreign
 table behind `port.locking`, or anything it does on another connection. Keep these
 out of `load` yourself.
 
-So a wrong `load` can store something in production that no decision made. The
-receipts, claims and queued work are not touched by that: they belong to the turn
-as before.
+So a wrong `load` can store something in production that no decision made. It is
+committed or rolled back with its turn, as everything on the turn's connection is.
 
 ## A rule over many rows
 
