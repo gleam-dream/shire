@@ -708,22 +708,39 @@ fn cut(admin: Pool) -> Nil {
   let count = fn(table) {
     installed.number(desk, "SELECT count(*) FROM desk." <> table)
   }
-  // 1200 receipts of the person, whose times are numbers in the order of the
-  // IDs. The 700th is on the second page.
+  // 1200 receipts of the person, whose times are their places in the order of
+  // the journal's key. The 700th is on the second page.
   let assert Accepted(Nil) =
     insist(w.asking, "a", w.desk.told, #(person, "told"))
   installed.execute(
     desk,
     "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-      SELECT id || n, owner, machine, command, n, result, detail, trace
+      SELECT id || n, owner, machine, command, moment, result, detail, trace
       FROM desk.folio_journal, generate_series(1001, 2199) n",
   )
+  installed.execute(
+    desk,
+    "UPDATE desk.folio_journal j SET moment = o.place
+      FROM (SELECT id, row_number() OVER (ORDER BY shard, id) AS place FROM desk.folio_journal) o
+      WHERE o.id = j.id",
+  )
+  let placed = fn(place) {
+    let assert [#(id, _)] =
+      owing_check.rows(
+        desk,
+        "SELECT substr(id, 7), '' FROM desk.folio_journal WHERE moment = "
+          <> place,
+      )
+    id
+  }
+  let first = placed("1")
+  let last = placed("1200")
   let reached = process.new_subject()
   let running =
     process.spawn_unlinked(fn() {
       use workflow, command, time <- runtime.erase(w.asking)
       case time {
-        1700 -> {
+        700 -> {
           process.send(reached, Nil)
           process.sleep_forever()
         }
@@ -735,8 +752,8 @@ fn cut(admin: Pool) -> Nil {
   process.kill(running)
   // What is erased is gone, and what is not is as it was.
   let assert #(700, 500) = #(count("folio_journal"), count("folio_erased"))
-  let assert Error(Erased) = runtime.audit(w.asking, "a1001")
-  let assert Ok(Some(_)) = runtime.audit(w.asking, "a2199")
+  let assert Error(Erased) = runtime.audit(w.asking, first)
+  let assert Ok(Some(_)) = runtime.audit(w.asking, last)
   let assert ["desk.folio_journal", "desk.told"] = named(desk, person)
   let assert Ok(Erasure(700, [], [])) = runtime.erase(w.asking, about)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
@@ -781,7 +798,9 @@ fn raced(admin: Pool) -> Nil {
       list.try_each(
         [
           "SET TRANSACTION ISOLATION LEVEL " <> level,
-          "SELECT 1 WHERE EXISTS (SELECT FROM desk.folio_journal WHERE id = 'input:"
+          "SELECT 1 WHERE EXISTS (SELECT FROM desk.folio_journal WHERE shard = get_byte(sha256('input:"
+            <> id
+            <> "'), 0) AND id = 'input:"
             <> id
             <> "') OR EXISTS (SELECT FROM desk.folio_erased WHERE digest = '"
             <> p.digest("input:" <> id)
@@ -797,7 +816,7 @@ fn raced(admin: Pool) -> Nil {
             <> id
             <> "', 'told:"
             <> id
-            <> "', 'told', '', 0, 'ok', '', 'null') ON CONFLICT (id) DO NOTHING",
+            <> "', 'told', '', 0, 'ok', '', 'null') ON CONFLICT (shard, id) DO NOTHING",
         ],
         fn(sql) { pog.query(sql) |> pog.execute(db) },
       )
@@ -823,14 +842,15 @@ fn apart(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "apart")
   let late = standing(desk, "apart_desk")
   let turns = opened(late, w.pool, naming)
-  // Receipts enough that `a` and `z` lie on different pages.
+  // Receipts enough that `a` and `z` lie on different pages, whatever their
+  // numbers in the key: about 400 for each of the 256.
   let assert Accepted(Nil) =
     insist(w.asking, "k", w.desk.told, #("other", "told"))
   installed.execute(
     desk,
     "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
       SELECT 'input:' || chr(98 + n % 24) || n, owner, machine, command, moment, result, detail, trace
-      FROM desk.folio_journal, generate_series(1, 6000) n",
+      FROM desk.folio_journal, generate_series(1, 100000) n",
   )
   installed.execute(desk, "ANALYZE desk.folio_journal")
   // What both had read, and how often one of the two had to run again.
@@ -876,15 +896,16 @@ fn apart(admin: Pool) -> Nil {
   installed.execute(desk, "ANALYZE desk.folio_erased")
   undisturbed("3", "o")
 
-  // The controls. Digests among the receipts are one place for all, where a
-  // turn writes. And an erasure that tracks its reads stops both.
+  // The controls. Digests among the receipts, under one number, are one place
+  // for all, where a turn writes. And an erasure that tracks its reads stops
+  // both.
   let mixed = fn(id) {
     let looked =
       pog.transaction(pog.named_connection(late), fn(db) {
         list.try_each(
           [
             "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-            "SELECT id FROM desk.folio_journal WHERE id IN ('input:"
+            "SELECT id FROM desk.folio_journal WHERE shard = 0 AND id IN ('input:"
               <> id
               <> "', 'erased:"
               <> p.digest(id)

@@ -697,8 +697,10 @@ fn overtaken(
   let db = pog.named_connection(pool)
   let assert Ok(pog.Returned(count: 2000, ..)) =
     fixture.add_history(db, account, 2000)
-  let assert Ok(pog.Returned(count: 2000, ..)) =
-    fixture.spread_journal(db, account, 2000)
+  let assert Ok(pog.Returned(count: receipts, ..)) =
+    fixture.spread_journal(db, account, 100_000)
+  // About 400 at each place, which is two pages.
+  let assert True = receipts > 1000
   let seen = process.new_subject()
   let #(slow_store, slow) =
     reopening(pool, fn(db, c) {

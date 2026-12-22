@@ -623,8 +623,8 @@ const system_tables = [
   ),
   #(
     "folio_journal",
-    "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp()",
-    ["id"],
+    "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp(),shard:smallint=get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)!s",
+    ["shard", "id"],
   ),
   #("folio_erased", "digest:text/C,recorded_at:timestamp with time zone", [
     "digest",
@@ -657,7 +657,9 @@ const system_constraints = [
 /// writes it.
 const recorded_check =
   " BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
       CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END "
 
@@ -757,11 +759,14 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   }
   let keyed = fn(suffix: String, ending: String) {
     list.map(system_tables, fn(t) {
-      let suffix = case t.0 {
-        "folio_deployment" -> ""
-        _ -> suffix
-      }
-      let key = list.map(t.2, fn(k) { k <> suffix })
+      let key =
+        list.map(t.2, fn(column) {
+          case column {
+            // Neither is text, so neither has a collation.
+            "one" | "shard" -> column
+            _ -> column <> suffix
+          }
+        })
       #(t.0, "p|" <> string.join(key, ",") <> ending)
     })
   }

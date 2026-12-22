@@ -1136,7 +1136,7 @@ pub fn erase(
       }
       use seen <- result.try(erase_pending(store, pool, picked, "", #([], [])))
       use #(erased, #(waiting, unread)) <- result.map(
-        erase_recorded(store, pool, picked, "", #(0, seen)),
+        erase_recorded(store, pool, picked, #(0, ""), #(0, seen)),
       )
       #(erased, list.reverse(waiting), list.reverse(unread))
     }
@@ -1179,13 +1179,13 @@ fn erase_recorded(
   store: Store(Postgres),
   pool: pog.Connection,
   about: fn(String, String, Int) -> Result(Bool, Nil),
-  after: String,
+  after: #(Int, String),
   seen: #(Int, #(List(String), List(String))),
 ) -> Result(#(Int, #(List(String), List(String))), Fault) {
   use page <- result.try({
     use call <- upkeep(store, pool)
     use tx <- sql.aside(call)
-    sql.rows(tx, queries.recorded(_, after))
+    sql.rows(tx, queries.recorded(_, after.0, after.1))
   })
   let #(chosen, waiting, unread) =
     list.fold(page, #([], seen.1.0, seen.1.1), fn(seen, row) {
@@ -1207,7 +1207,7 @@ fn erase_recorded(
   })
   let seen = #(seen.0 + erased, #(waiting, unread))
   case list.last(page) {
-    Ok(row) -> erase_recorded(store, pool, about, row.id, seen)
+    Ok(row) -> erase_recorded(store, pool, about, #(row.shard, row.id), seen)
     Error(Nil) -> Ok(seen)
   }
 }

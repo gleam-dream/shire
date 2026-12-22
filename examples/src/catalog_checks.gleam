@@ -136,6 +136,30 @@ const refused = [
     "DROP INDEX $s.folio_ready",
     "CREATE INDEX folio_ready ON $s.folio_pending (due,id text_pattern_ops)",
   ]),
+  // The number in front of the journal's key. A receipt under another number is
+  // not found, and its message would wait for one that is there.
+  #("other_number", [
+    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.folio_journal ADD COLUMN shard smallint NOT NULL GENERATED ALWAYS AS (get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 1)) STORED",
+    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (shard, id)",
+  ]),
+  #("written_number", [
+    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.folio_journal ADD COLUMN shard smallint NOT NULL DEFAULT 0",
+    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (shard, id)",
+  ]),
+  #("no_number", [
+    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id)",
+  ]),
+  #("key_without_number", [
+    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey",
+    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id)",
+  ]),
+  #("key_turned", [
+    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey",
+    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id, shard)",
+  ]),
   // Durability and visibility
   #("unlogged", ["ALTER TABLE $s.folio_pending SET UNLOGGED"]),
   #("row_security", [
@@ -160,7 +184,7 @@ const refused = [
     "CREATE OR REPLACE FUNCTION $s.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
   ]),
   #("fk_extra", [
-    "ALTER TABLE $s.folio_pending ADD FOREIGN KEY (id) REFERENCES $s.folio_journal (id) DEFERRABLE INITIALLY DEFERRED",
+    "ALTER TABLE $s.folio_pending ADD FOREIGN KEY (id) REFERENCES $s.folio_formats (workflow) DEFERRABLE INITIALLY DEFERRED",
   ]),
 ]
 

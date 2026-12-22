@@ -63,20 +63,22 @@ pub fn emptied(pool: process.Name(pog.Message), context: String) -> Nil {
   Nil
 }
 
-/// Put a few pages of receipts between message IDs that sort before "m" and
-/// those that sort after it. A turn looks its ID up and then writes its
-/// receipt, and while the journal is small every ID is on one page of its
-/// index. PostgreSQL then sees a conflict between any two turns at once,
-/// whatever their ports read, so a test of a race would pass without the read
-/// it is about. Give the turns of such a race IDs on both sides. The same
-/// happens on an index page of the application's own tables, if each turn
-/// looks a row up there and adds one.
+/// Put a page or more of receipts between message IDs that sort before "m" and
+/// those that sort after it, also if the two have the same number in the
+/// journal's key: there are 256 numbers, and a page holds about 200 IDs. A turn
+/// looks its ID up and then writes its receipt, and while the journal is small
+/// its index has a few pages. PostgreSQL then often sees a conflict between two
+/// turns at once, whatever their ports read, so a test of a race would pass
+/// without the read it is about. Give the turns of such a race IDs on both
+/// sides. The same happens on an index page of the application's own tables, if
+/// each turn looks a row up there and adds one.
 pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
   let assert Ok(_) =
     pog.query("INSERT INTO " <> context <> ".folio_journal
         (id, owner, machine, command, moment, result, detail, trace)
       SELECT 'input:m' || n, '', '', '', 0, 'ok', '', 'null'
-      FROM generate_series(1, 2000) AS n")
+      FROM generate_series(1, 100000) AS n")
+    |> pog.timeout(30_000)
     |> pog.execute(pog.named_connection(pool))
   Nil
 }

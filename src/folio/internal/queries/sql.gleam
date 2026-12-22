@@ -80,7 +80,8 @@ pub fn asked(
   "-- The command of an outlet's item, delivered or still pending. `$2` is the
 -- digest of its ID.
 SELECT ''::text AS command, true AS \"erased!\" FROM folio_erased WHERE digest = $2
-UNION ALL SELECT command, false FROM folio_journal WHERE id = $1
+UNION ALL SELECT command, false FROM folio_journal
+  WHERE shard = get_byte(sha256(decode(replace($1, '\\'::text, '\\\\'::text), 'escape'::text)), 0) AND id = $1
 UNION ALL SELECT command, false FROM folio_pending WHERE id = $1
 LIMIT 1
 "
@@ -327,7 +328,9 @@ WITH settled AS (
   DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
 ), gone AS (
   DELETE FROM folio_journal
-  WHERE id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+  WHERE (shard, id) IN (
+    SELECT get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0), id
+    FROM (SELECT unnest($1::text[]) AS id UNION ALL SELECT reply FROM settled) AS named)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
@@ -686,12 +689,13 @@ pub fn prune_traces(
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "WITH batch AS (
-  SELECT id FROM folio_journal
+  SELECT shard, id FROM folio_journal
   WHERE trace::text <> 'null'
     AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
   ORDER BY recorded_at, id LIMIT $2 FOR UPDATE SKIP LOCKED
 )
-UPDATE folio_journal j SET trace = 'null'::json FROM batch WHERE j.id = batch.id
+UPDATE folio_journal j SET trace = 'null'::json FROM batch
+WHERE j.shard = batch.shard AND j.id = batch.id
 "
   |> pog.query
   |> pog.parameter(pog.int(arg_1))
@@ -803,7 +807,7 @@ pub fn record(
 INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json
 WHERE current_setting('folio.turn'::text, true) = 'on'
-ON CONFLICT (id) DO NOTHING
+ON CONFLICT (shard, id) DO NOTHING
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -826,6 +830,7 @@ ON CONFLICT (id) DO NOTHING
 ///
 pub type RecordedRow {
   RecordedRow(
+    shard: Int,
     id: String,
     machine: String,
     command: String,
@@ -834,7 +839,7 @@ pub type RecordedRow {
   )
 }
 
-/// A page of receipts after the ID `$1`, whatever their release, each with what
+/// A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 /// it still waits for: itself if its answer is owed, or the reply that the one
 /// who asked has not taken. The receipt of a reply goes with its request.
 ///
@@ -843,30 +848,40 @@ pub type RecordedRow {
 ///
 pub fn recorded(
   db: pog.Connection,
-  arg_1: String,
+  arg_1: Int,
+  arg_2: String,
 ) -> Result(pog.Returned(RecordedRow), pog.QueryError) {
   let decoder = {
-    use id <- decode.field(0, decode.string)
-    use machine <- decode.field(1, decode.string)
-    use command <- decode.field(2, decode.string)
-    use moment <- decode.field(3, decode.int)
-    use waiting <- decode.field(4, decode.optional(decode.string))
-    decode.success(RecordedRow(id:, machine:, command:, moment:, waiting:))
+    use shard <- decode.field(0, decode.int)
+    use id <- decode.field(1, decode.string)
+    use machine <- decode.field(2, decode.string)
+    use command <- decode.field(3, decode.string)
+    use moment <- decode.field(4, decode.int)
+    use waiting <- decode.field(5, decode.optional(decode.string))
+    decode.success(RecordedRow(
+      shard:,
+      id:,
+      machine:,
+      command:,
+      moment:,
+      waiting:,
+    ))
   }
 
-  "-- A page of receipts after the ID `$1`, whatever their release, each with what
+  "-- A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 -- it still waits for: itself if its answer is owed, or the reply that the one
 -- who asked has not taken. The receipt of a reply goes with its request.
-SELECT j.id, j.machine, j.command, j.moment,
+SELECT j.shard, j.id, j.machine, j.command, j.moment,
   CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END AS \"waiting?\"
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
 LEFT JOIN folio_pending p ON p.id = o.reply
-WHERE j.id > $1 AND NOT starts_with(j.machine, 'folio_reply:'::text)
-ORDER BY j.id LIMIT 500
+WHERE (j.shard, j.id) > ($1::smallint, $2) AND NOT starts_with(j.machine, 'folio_reply:'::text)
+ORDER BY j.shard, j.id LIMIT 500
 "
   |> pog.query
-  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.text(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

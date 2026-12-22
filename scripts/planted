@@ -65,9 +65,9 @@ without "a late reply taken and erased is done" taken "$engine" '// Taken before
         Error(error.Obsolete)'
 without "pending work is looked at first" moving "$engine" '      use seen <- result.try(erase_pending(store, pool, picked, "", #([], [])))
       use #(erased, #(waiting, unread)) <- result.map(
-        erase_recorded(store, pool, picked, "", #(0, seen)),
+        erase_recorded(store, pool, picked, #(0, ""), #(0, seen)),
       )' '      use #(erased, seen) <- result.try(
-        erase_recorded(store, pool, picked, "", #(0, #([], []))),
+        erase_recorded(store, pool, picked, #(0, ""), #(0, #([], []))),
       )
       use #(waiting, unread) <- result.map(
         erase_pending(store, pool, picked, "", seen),

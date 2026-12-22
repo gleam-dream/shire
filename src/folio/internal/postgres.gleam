@@ -82,6 +82,9 @@ fn saved() -> d.Decoder(p.Saved) {
 /// looked up by ID in the statement that holds the fence and reads the clock.
 /// It looks for the digest of an erased receipt in the same snapshot, so one of
 /// the two is found whenever the ID was decided before.
+///
+/// The journal's key begins with a number that PostgreSQL makes from the ID, so
+/// a lookup has to name both.
 fn with_receipt(
   call: sql.Call,
   id: String,
@@ -90,7 +93,7 @@ fn with_receipt(
   sql.beside(
     call,
     ",(SELECT id FROM folio_deployment),EXISTS(SELECT FROM folio_erased WHERE digest=$2),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
-    " LEFT JOIN folio_journal j ON j.id=$1",
+    " LEFT JOIN folio_journal j ON j.shard=get_byte(sha256(decode(replace($1, '\\'::text, '\\\\'::text), 'escape'::text)), 0) AND j.id=$1",
     [pog.text(id), pog.text(p.digest(id))],
     {
       use origin <- d.field(2, d.string)

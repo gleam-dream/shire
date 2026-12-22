@@ -15,17 +15,22 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 CREATE SCHEMA IF NOT EXISTS \"loans\";
 CREATE TABLE \"loans\".folio_journal (
-  id text COLLATE \"C\" PRIMARY KEY, owner text NOT NULL, machine text NOT NULL,
+  id text COLLATE \"C\" NOT NULL, owner text NOT NULL, machine text NOT NULL,
   command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
   detail text NOT NULL, trace json NOT NULL,
-  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp());
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED,
+  PRIMARY KEY (shard, id));
 CREATE INDEX folio_trace_age
   ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE \"loans\".folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
   turn text COLLATE \"C\");
 CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal WHERE id = NEW.turn) THEN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
       CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
 CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
@@ -75,7 +80,12 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 LOCK TABLE \"loans\".folio_versions IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE \"loans\".folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
+  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED;
+CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON \"loans\".folio_journal (shard, id);
+ALTER TABLE \"loans\".folio_journal DROP CONSTRAINT folio_journal_pkey,
+  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 ALTER TABLE \"loans\".folio_pending
@@ -85,7 +95,9 @@ ALTER TABLE \"loans\".folio_pending
   ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
 ALTER TABLE \"loans\".folio_instances ADD COLUMN turn text COLLATE \"C\";
 CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal WHERE id = NEW.turn) THEN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
       CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
 CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
@@ -124,6 +136,9 @@ DROP TABLE \"loans\".folio_formats, \"loans\".folio_erased, \"loans\".folio_obli
 DROP TRIGGER folio_turn_recorded ON \"loans\".folio_instances;
 DROP FUNCTION \"loans\".folio_recorded();
 ALTER TABLE \"loans\".folio_instances DROP COLUMN turn;
+CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON \"loans\".folio_journal (id);
+ALTER TABLE \"loans\".folio_journal DROP COLUMN shard,
+  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
 DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 --- migration:end
 "

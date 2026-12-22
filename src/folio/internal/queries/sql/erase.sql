@@ -7,7 +7,9 @@ WITH settled AS (
   DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
 ), gone AS (
   DELETE FROM folio_journal
-  WHERE id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+  WHERE (shard, id) IN (
+    SELECT get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0), id
+    FROM (SELECT unnest($1::text[]) AS id UNION ALL SELECT reply FROM settled) AS named)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (

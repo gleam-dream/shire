@@ -43,17 +43,22 @@ SET LOCAL statement_timeout = '4s';
 const first_up =
   "CREATE SCHEMA IF NOT EXISTS {schema};
 CREATE TABLE {schema}.folio_journal (
-  id text COLLATE \"C\" PRIMARY KEY, owner text NOT NULL, machine text NOT NULL,
+  id text COLLATE \"C\" NOT NULL, owner text NOT NULL, machine text NOT NULL,
   command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
   detail text NOT NULL, trace json NOT NULL,
-  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp());
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED,
+  PRIMARY KEY (shard, id));
 CREATE INDEX folio_trace_age
   ON {schema}.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE {schema}.folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
   turn text COLLATE \"C\");
 CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
       CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
 CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON {schema}.folio_instances
@@ -102,7 +107,12 @@ DROP FUNCTION {schema}.folio_recorded();
 const adopt_up =
   "LOCK TABLE {schema}.folio_versions IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE {schema}.folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
+  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED;
+CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON {schema}.folio_journal (shard, id);
+ALTER TABLE {schema}.folio_journal DROP CONSTRAINT folio_journal_pkey,
+  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON {schema}.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 ALTER TABLE {schema}.folio_pending
@@ -112,7 +122,9 @@ ALTER TABLE {schema}.folio_pending
   ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
 ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\";
 CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal WHERE id = NEW.turn) THEN
+  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
       CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
 CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON {schema}.folio_instances
@@ -150,6 +162,9 @@ DROP TABLE {schema}.folio_formats, {schema}.folio_erased, {schema}.folio_obligat
 DROP TRIGGER folio_turn_recorded ON {schema}.folio_instances;
 DROP FUNCTION {schema}.folio_recorded();
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
+CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON {schema}.folio_journal (id);
+ALTER TABLE {schema}.folio_journal DROP COLUMN shard,
+  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "
 
