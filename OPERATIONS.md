@@ -150,6 +150,8 @@ What fails, and where, with the pilot (`scripts/rehearsal`):
   recorded turn is decided again from what the old `load` gave.
 - **A `codec.custom` or `codec.map` that writes other text under its old
   `format`**, unless pending work shows it.
+- **A changed link.** Its functions run in no turn, so no receipt holds their
+  result.
 - A workflow without a recorded port, and whatever your module does not submit.
 
 ### Copying a large table
