@@ -223,6 +223,7 @@ exist ([OPERATIONS.md](../OPERATIONS.md), "Backup and restore").
 
 **To write a release**, run `gleam run -m folio/migration -- casedesk 2` in this
 folder, add its changes under the marked lines, and set `context.revision(2)`.
+`gleam run -m folio/migration -- check` checks the files.
 
 ## What the gate checks
 

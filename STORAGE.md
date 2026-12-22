@@ -148,13 +148,15 @@ message format. For another change of a rule it is your choice; without a new
 revision, old nodes decide by the old rule until they stop.
 
 A new workflow, an index, or a table that no old code needs takes no new
-revision. Write that migration by hand and apply it before the nodes that need
-it start. `open` does not check your tables: if you forget, the first turn that
-needs the table fails with `Storage("42P01")`.
+revision. Its migration goes [beside running code](#a-file-beside-running-code);
+apply it before the nodes that need it start. `open` does not check your
+tables: if you forget, the first turn that needs the table fails with
+`Storage("42P01")`.
 
 Never use a number again for other tables. If you change only the number in
-the code, or only the view, `open` refuses. **If you forget both, nothing
-detects it**: old and new code run side by side.
+the code, or only the view, `open` refuses. If you forget both, old and new
+code run side by side. [The check](#checking-every-file) finds that when there
+is a migration file. **A changed rule without a file goes unnoticed.**
 
 ### Writing the migration
 
@@ -176,6 +178,47 @@ Add your changes under the marked lines, and undo them in the `down` part.
   the last one applied, but a down undoes the file with the newest stamp.
 
 [OPERATIONS.md](OPERATIONS.md#releases) has the steps of a deployment.
+
+### A file beside running code
+
+```sh
+gleam run -m folio/migration -- loans beside notes
+```
+
+This writes a file that moves no revision. Its first line is
+`-- folio:beside <why the code that runs now may go on beside this file>`.
+Replace what is in the brackets with your reason, such as "the old code does
+not name the table". A column that old code would leave at its default has no
+such reason: write a release.
+
+You can also put the line into a file you wrote yourself. It counts only above
+the first statement of the up part.
+
+### Checking every file
+
+```sh
+gleam run -m folio/migration -- check
+```
+
+Run it in CI. It needs no database, and fails unless every file in
+`priv/migrations` is one of these:
+
+- **Folio's first file for a schema**, exactly as written.
+- **A release**, named `release_<schema>_<revision>`. Each schema's numbers go
+  up by one in the order of the stamps. Both parts start with the lines that
+  the command wrote, so the down turns the revision back. Your own comments may
+  stand between them.
+- **A file with a reason** to go on beside running code. An untouched line, or
+  one without a letter in it, is no reason.
+
+It prints each schema's revision and every reason, for the reviewer. **It
+cannot judge a reason**, and it does not compare the number in the code: `open`
+does that.
+
+It reads Cigogne's files only: `<14 digits>-<name>.sql` with the lines
+`--- migration:up`, `--- migration:down` and `--- migration:end`, in the folder
+`priv/migrations`. Any other file there is an error, as it is for Cigogne. For
+another migration tool there is no check.
 
 ### When a message format changes
 

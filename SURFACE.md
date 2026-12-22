@@ -17,7 +17,7 @@ published 1.0.
 | [`folio/runtime`](#folioruntime) | run a definition, and look at what it recorded |
 | [`folio/error`](#folioerror) | handle what went wrong |
 | [`folio/simulation`](#foliosimulation) | run schedules of a memory store in tests |
-| [`folio/migration`](#foliomigration) | write migration files, from the command line |
+| [`folio/migration`](#foliomigration) | write and check migration files, from the command line |
 
 ## `folio/codec`
 
@@ -123,8 +123,10 @@ the `Scheduled` work.
 
 ## `folio/migration`
 
-`main` is the command that writes a file into `priv/migrations`. `file` gives
-the same name and text without writing it.
+`main` is the command that writes a file into `priv/migrations`, or checks
+every file there. `file` gives the same name and text without writing it, and
+`check` takes names and texts and gives what the command prints. `check` is a
+word of the command, so it writes no files for a context of that name.
 
 ## Decisions
 

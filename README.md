@@ -347,7 +347,7 @@ The modules, each with its own documentation:
 | [`folio/runtime`](src/folio/runtime.gleam) | Stores, `submit` and `deliver`, audit and replay, the worker, operations. |
 | [`folio/codec`](src/folio/codec.gleam) | How commands, answers and keys are written as text. |
 | [`folio/error`](src/folio/error.gleam) | The faults. |
-| [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files. |
+| [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files and checks them. |
 | [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one memory store, each repeatable. |
 
 Examples to read, in [`examples/src/`](examples/src/):

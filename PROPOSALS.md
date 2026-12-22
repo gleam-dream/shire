@@ -44,7 +44,7 @@ Each gap has a sign that would bring the work back.
 | A writer forgets a shared rule | An audit query finds a breach | A check on the context, after `save` |
 | A port's writes survive when it ends the transaction itself | One case outside a test | Give ports a connection that cannot open a transaction |
 | An integer reaches a query without `port.bigint` | One wrapped value | Generate the check with the queries |
-| Nothing detects a release whose number was forgotten in both places | An old writer in production | Compare the last applied migration with the code |
+| Nothing detects a changed rule without a new revision, or a wrong reason in a file beside running code | An old writer in production | Decide recorded turns again with the new code, and run the old code on the new tables |
 | Service pauses at each new revision | A consumer that cannot accept it | Let a definition serve two revisions |
 | A caller can wait 25 s for `Busy` | A caller's own limit passes first | A limit for the whole call |
 | Cigogne gives 5 s to a whole batch | A migration that cannot be split | Ask Cigogne for a setting |

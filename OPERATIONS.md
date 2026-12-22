@@ -32,11 +32,15 @@ files through Cigogne's library, without a Gleam project around it.
 
 A release either only **adds** (a workflow, an index, a table that old code
 does not need), or **raises the revision**, because old code must not write
-beside the new.
+beside the new. In CI, `gleam run -m folio/migration -- check` fails for a
+migration file that does neither
+([STORAGE.md](STORAGE.md#checking-every-file)).
 
 ### A release that only adds
 
-1. Apply its migration, and grant the application role access to new tables.
+1. Apply its migration, which says in its first line [why old code may go on
+   beside it](STORAGE.md#a-file-beside-running-code), and grant the application
+   role access to new tables.
 2. Replace the nodes. Old and new serve side by side.
 
 A missing migration is not found by `open` but by the first turn that needs
@@ -82,8 +86,9 @@ Copying rows into a new table took 1.6 to 2.0 seconds per million on one
 machine, so a large copy does not fit into a release file. With the fleet
 stopped:
 
-1. create the new table, in a migration of its own without the rename, so that
-   a new installation gets it too;
+1. create the new table, in a file [beside running
+   code](STORAGE.md#a-file-beside-running-code), so that a new installation
+   gets it too;
 2. copy the rows as the owner, with `psql` and no statement limit;
 3. apply the release that moves the revision and drops the old table;
 4. start the new nodes.
