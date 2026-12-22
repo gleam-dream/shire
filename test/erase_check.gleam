@@ -708,7 +708,7 @@ fn vanished(admin: Pool) -> Nil {
   // The turns of one outlet follow each other. The first stands still, and
   // the second waits for it with what it has seen.
   let done = process.new_subject()
-  use Nil <- result.map(
+  use Nil <- result.try(
     beside(
       desk,
       [fn() { runtime.deliver(slow, first) |> told }],
@@ -724,13 +724,17 @@ fn vanished(admin: Pool) -> Nil {
   )
   let assert Ok(ended) = process.receive(done, 20_000)
   let assert Ok(_) = process.receive(seen, 0)
-  // On a machine so slow that the second had not looked yet, it was called.
   let called = process.receive(seen, 0)
   let said = string.inspect(#(what, ended, called))
   let assert Ok(kept) = runtime.audit_delivery(asking, id)
   let assert True = option.is_some(kept) == result.is_ok(called) as said
+  let assert Ok(left) = runtime.ready(asking, 10)
   case called {
-    Ok(_) -> Nil
+    // It looked only when the receipt was gone, and so met no gap.
+    Ok(_) -> {
+      let assert #(Ok(Nil), []) = #(ended, left) as said
+      Error(said)
+    }
     Error(Nil) -> {
       let assert Error("Busy") = ended as said
       // Nothing was lost: it is there, and the next delivery calls.
@@ -738,15 +742,15 @@ fn vanished(admin: Pool) -> Nil {
       let assert Ok(call) = process.receive(seen, 0)
       let assert True = call == #(outside, #(who, second))
         as string.inspect(call)
-      Nil
+      let assert Ok([]) = runtime.ready(asking, 10)
+      io.println(
+        "postgres: a receipt of "
+        <> what
+        <> " message vanished inside a delivery, which then wrote none without a call",
+      )
+      Ok(Nil)
     }
   }
-  let assert Ok([]) = runtime.ready(asking, 10)
-  io.println(
-    "postgres: a receipt of "
-    <> what
-    <> " message vanished inside a delivery, which then wrote none without a call",
-  )
 }
 
 /// While `about` reads a page, its receipt is erased and forgotten and the ID

@@ -649,7 +649,7 @@ Every other failure is counted. The item is tried again after 100 ms and after
 | `callback` | An exception in a codec, key function, rule, port or receiver. |
 | `port <text>` | A port's query returned an unexpected number of rows or an integer out of range, or the port broke its transaction. |
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
-| `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, an outlet with no receiver, or another message under an ID that has a receipt. The last can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. |
+| `invalid` | A broken constraint, an effect that cannot be encoded, a slot used twice, an outlet with no receiver, or another message under an ID that has a receipt. The last can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps, because the other context answers `ReusedId`. |
 | `contract` | The work names something this definition does not have. |
 | `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`, or the other context of a [link](#links) met a lasting fault, which the text names. `rejected Erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
@@ -838,8 +838,15 @@ sent again.** What it queues has the same IDs as the first time. If those still
 have receipts, they count as done: a reminder with the same content does not run
 again, and an outlet's receiver is not called. With other content they are
 quarantined as `invalid`. To have all of it run again, erase and forget the
-receipts of what the turn queued together with its own. Choose an age beyond every retry, restored backup and delayed
-message. Until then an erased receipt takes about 235 bytes with its index
+receipts of what the turn queued together with its own.
+
+**Over a link, forget an ID at the sender only after the other context has
+forgotten it, and never use it for another message.** A context that has erased a
+message keeps only its digest and cannot tell another one from a repeat. Over
+`link.forward` the new message then counts as delivered, though the other context
+never took it. Over `link.request` it is paused as `rejected Erased`.
+
+Choose an age beyond every retry, restored backup and delayed message. Until then an erased receipt takes about 235 bytes with its index
 entry. A million went in 2 seconds, 1,000 at a time.
 
 ### What waits, and what was not read
@@ -896,7 +903,8 @@ the whole list of erasures there before it serves. An ID that was erased before
 the backup is still known.
 
 A message that the restored database sends again to a context that has erased it
-runs nothing there, and is paused as `rejected Erased`.
+runs nothing there. Over `link.request` it is paused as `rejected Erased`, and
+over `link.forward`, where nobody waits for an answer, it counts as delivered.
 
 ## Backup and restore
 
