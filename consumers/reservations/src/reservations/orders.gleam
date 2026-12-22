@@ -2,12 +2,11 @@
 ////
 //// One workflow, `order`, owns an order and its lines. Placing an order
 //// publishes one hold request per line through the `hold_commands` outlet.
-//// Replies come back as `Reply` commands on the same address: from the
-//// outlet's receiver (the answer to each command) and from inventory's
-//// `hold_events` outlet (a hold lapsed). When every line is held the order
-//// confirms all of them; when any line is refused or lapses it releases
-//// every line it holds, including lines already confirmed, and releases
-//// late grants as they arrive.
+//// What came of each comes back as a `Reply` command on the same address.
+//// When every line is held the order confirms all of them; when any line is
+//// refused or has lapsed it releases every line it holds, including lines
+//// already confirmed, and releases late grants as they arrive. `PlaceOrder`
+//// is owed its answer until the order is complete or has failed.
 
 import folio/codec.{type Codec}
 import folio/context
@@ -55,7 +54,6 @@ pub type Line {
 pub type HoldReply {
   Granted
   Rejected(reason: String)
-  Expired
   ConfirmAccepted
   ConfirmRejected(reason: String)
   CancelDone
@@ -77,6 +75,8 @@ pub type OrderRefusal {
   EmptyOrder
   InvalidLine(sku: String)
   DuplicateLine(sku: String)
+  /// The order failed, because inventory would not hold this line.
+  Unavailable(sku: String)
   /// A reply that no longer changes anything: a duplicate, or one that
   /// arrived after a later fact about the same line.
   Stale(sku: String)
@@ -210,16 +210,13 @@ pub fn decide(
       case validate(lines, []) {
         Error(refusal) -> workflow.Refuse(refusal)
         Ok(Nil) ->
-          workflow.Accept(
-            Pending,
-            Change(
-              Order(customer, expires_at, Pending),
-              list.map(lines, fn(l) { #(l.0, Line(l.1, Requested)) }),
-              list.map(lines, fn(l) {
-                contract.Place(l.0, order, order, l.1, expires_at)
-              }),
-            ),
-          )
+          workflow.Owe(Change(
+            Order(customer, expires_at, Pending),
+            list.map(lines, fn(l) { #(l.0, Line(l.1, Requested)) }),
+            list.map(lines, fn(l) {
+              contract.Place(l.0, order, l.1, expires_at)
+            }),
+          ))
       }
     Reply(..), None -> workflow.Refuse(UnknownOrder)
     Reply(order, sku, reply), Some(current) ->
@@ -227,7 +224,15 @@ pub fn decide(
         Error(Nil) -> workflow.Refuse(Stale(sku))
         Ok(line) ->
           case answer(order, current, view.lines, sku, line, reply) {
-            Ok(change) -> workflow.Accept(change.order.status, change)
+            Ok(change) -> {
+              let status = change.order.status
+              case status {
+                Complete -> workflow.Settle(Ok(status), status, change)
+                Failed if current.status != Failed ->
+                  workflow.Settle(Error(Unavailable(sku)), status, change)
+                Pending | Confirming | Failed -> workflow.Accept(status, change)
+              }
+            }
             Error(Nil) -> workflow.Refuse(Stale(sku))
           }
       }
@@ -278,12 +283,6 @@ fn answer(
       Ok(Change(order, [set(Releasing)], [contract.Cancel(sku, id)]))
     Rejected(_), Requested, Failed -> Ok(Change(order, [set(Refused)], []))
     Rejected(_), Requested, _ -> Ok(fail(id, order, lines, set(Refused)))
-    Expired, Requested, Failed | Expired, Held, Failed ->
-      Ok(Change(order, [set(Lapsed)], []))
-    Expired, Requested, _ | Expired, Held, _ ->
-      Ok(fail(id, order, lines, set(Lapsed)))
-    // We asked for a release and the hold expired first: it is free.
-    Expired, Releasing, _ -> Ok(Change(order, [set(Released)], []))
     ConfirmAccepted, Held, Confirming -> {
       let after = merge(lines, [set(Confirmed)])
       let status = case
@@ -333,7 +332,6 @@ fn fail(
 fn hold_reply() -> Codec(HoldReply) {
   let granted = codec.constant("granted", Granted)
   let rejected = codec.variant("rejected", codec.text, Rejected)
-  let expired = codec.constant("expired", Expired)
   let confirmed = codec.constant("confirmed", ConfirmAccepted)
   let unconfirmed =
     codec.variant("confirm_rejected", codec.text, ConfirmRejected)
@@ -342,7 +340,6 @@ fn hold_reply() -> Codec(HoldReply) {
     [
       codec.case_of(granted),
       codec.case_of(rejected),
-      codec.case_of(expired),
       codec.case_of(confirmed),
       codec.case_of(unconfirmed),
       codec.case_of(released),
@@ -351,7 +348,6 @@ fn hold_reply() -> Codec(HoldReply) {
       case r {
         Granted -> codec.tag(granted, Nil)
         Rejected(reason) -> codec.tag(rejected, reason)
-        Expired -> codec.tag(expired, Nil)
         ConfirmAccepted -> codec.tag(confirmed, Nil)
         ConfirmRejected(reason) -> codec.tag(unconfirmed, reason)
         CancelDone -> codec.tag(released, Nil)
@@ -397,6 +393,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
   let empty = codec.constant("empty", EmptyOrder)
   let invalid = codec.variant("invalid_line", codec.text, InvalidLine)
   let duplicate = codec.variant("duplicate_line", codec.text, DuplicateLine)
+  let unavailable = codec.variant("unavailable", codec.text, Unavailable)
   let stale = codec.variant("stale", codec.text, Stale)
   codec.initial(
     "order refusal",
@@ -407,6 +404,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
         codec.case_of(empty),
         codec.case_of(invalid),
         codec.case_of(duplicate),
+        codec.case_of(unavailable),
         codec.case_of(stale),
       ],
       fn(r) {
@@ -416,6 +414,7 @@ pub fn order_refusal() -> Codec(OrderRefusal) {
           EmptyOrder -> codec.tag(empty, Nil)
           InvalidLine(sku) -> codec.tag(invalid, sku)
           DuplicateLine(sku) -> codec.tag(duplicate, sku)
+          Unavailable(sku) -> codec.tag(unavailable, sku)
           Stale(sku) -> codec.tag(stale, sku)
         }
       },

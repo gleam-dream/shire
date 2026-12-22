@@ -21,7 +21,7 @@ fn time_cannot_run_backwards() -> Nil {
     runtime.submit(s, "stock", inv.stock, SetStock("A", 1))
   let assert Ok(s) = runtime.at(s, 10)
   let assert Ok(#(s, runtime.Accepted(contract.Placed(0)))) =
-    runtime.submit(s, "p1", inv.hold, Place("A", "h1", "", 1, 100))
+    runtime.submit(s, "p1", inv.hold, Place("A", "h1", 1, 100))
   let assert Ok(s) = runtime.at(s, 150)
   let assert Ok(#(s, runtime.Refused(contract.Lapsed))) =
     runtime.submit(s, "late", inv.hold, Confirm("A", "h1"))
@@ -32,7 +32,7 @@ fn time_cannot_run_backwards() -> Nil {
   let assert Ok(0) = inventory.admit(1, by_time.taken, 1)
   // The state-based rule refuses it.
   let assert Ok(#(s, runtime.Refused(contract.Oversubscribed(1, 0)))) =
-    runtime.submit(s, "p2", inv.hold, Place("A", "h2", "", 1, 400))
+    runtime.submit(s, "p2", inv.hold, Place("A", "h2", 1, 400))
   // The clock cannot go back to before the expiry, so a confirmation after
   // the late one is decided at 150 too, and lapses.
   let assert Error(error.Invalid("time")) = runtime.at(s, 99)

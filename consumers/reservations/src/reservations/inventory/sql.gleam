@@ -89,7 +89,7 @@ FROM inventory.holds WHERE sku = $1 AND status = 'confirmed'
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type HoldRow {
-  HoldRow(reference: String, quantity: Int, expires_at: Int, status: String)
+  HoldRow(quantity: Int, expires_at: Int, status: String)
 }
 
 /// Runs the `hold` query
@@ -104,14 +104,13 @@ pub fn hold(
   hold_id: String,
 ) -> Result(pog.Returned(HoldRow), pog.QueryError) {
   let decoder = {
-    use reference <- decode.field(0, decode.string)
-    use quantity <- decode.field(1, decode.int)
-    use expires_at <- decode.field(2, decode.int)
-    use status <- decode.field(3, decode.string)
-    decode.success(HoldRow(reference:, quantity:, expires_at:, status:))
+    use quantity <- decode.field(0, decode.int)
+    use expires_at <- decode.field(1, decode.int)
+    use status <- decode.field(2, decode.string)
+    decode.success(HoldRow(quantity:, expires_at:, status:))
   }
 
-  "SELECT reference, quantity, expires_at, status
+  "SELECT quantity, expires_at, status
 FROM inventory.holds WHERE sku = $1 AND hold_id = $2
 "
   |> pog.query
@@ -128,13 +127,7 @@ FROM inventory.holds WHERE sku = $1 AND hold_id = $2
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type HoldsRow {
-  HoldsRow(
-    hold_id: String,
-    reference: String,
-    quantity: Int,
-    expires_at: Int,
-    status: String,
-  )
+  HoldsRow(hold_id: String, quantity: Int, expires_at: Int, status: String)
 }
 
 /// Runs the `holds` query
@@ -149,20 +142,13 @@ pub fn holds(
 ) -> Result(pog.Returned(HoldsRow), pog.QueryError) {
   let decoder = {
     use hold_id <- decode.field(0, decode.string)
-    use reference <- decode.field(1, decode.string)
-    use quantity <- decode.field(2, decode.int)
-    use expires_at <- decode.field(3, decode.int)
-    use status <- decode.field(4, decode.string)
-    decode.success(HoldsRow(
-      hold_id:,
-      reference:,
-      quantity:,
-      expires_at:,
-      status:,
-    ))
+    use quantity <- decode.field(1, decode.int)
+    use expires_at <- decode.field(2, decode.int)
+    use status <- decode.field(3, decode.string)
+    decode.success(HoldsRow(hold_id:, quantity:, expires_at:, status:))
   }
 
-  "SELECT hold_id, reference, quantity, expires_at, status
+  "SELECT hold_id, quantity, expires_at, status
 FROM inventory.holds WHERE sku = $1
 "
   |> pog.query
@@ -180,25 +166,23 @@ pub fn put_hold(
   db: pog.Connection,
   arg_1: String,
   arg_2: String,
-  arg_3: String,
+  arg_3: Int,
   arg_4: Int,
-  arg_5: Int,
-  arg_6: String,
+  arg_5: String,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- A new hold, or the next status of one: nothing else about it changes.
-INSERT INTO inventory.holds (sku, hold_id, reference, quantity, expires_at, status)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO inventory.holds (sku, hold_id, quantity, expires_at, status)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (sku, hold_id) DO UPDATE SET status = excluded.status
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
-  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.int(arg_3))
   |> pog.parameter(pog.int(arg_4))
-  |> pog.parameter(pog.int(arg_5))
-  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.text(arg_5))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

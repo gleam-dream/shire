@@ -1,8 +1,7 @@
 //// The published contract of the inventory context: the hold commands
 //// any caller (including the orders context, through its outlet) may send,
-//// their answers and refusals, and the event inventory publishes when a
-//// hold lapses. Both contexts depend on this module and on nothing else of
-//// each other.
+//// their answers and refusals. Both contexts depend on this module and on
+//// nothing else of each other.
 ////
 //// Every codec here is `codec.initial`: its text is kept in receipts and
 //// pending work, and only a wrapped codec can change without losing them.
@@ -27,13 +26,7 @@ pub const hold_statuses = [
 /// the deadline the hold arms for itself; nothing stops another caller
 /// from submitting it (see FRICTION.md).
 pub type HoldCommand {
-  Place(
-    sku: String,
-    hold: String,
-    reference: String,
-    quantity: Int,
-    expires_at: Int,
-  )
+  Place(sku: String, hold: String, quantity: Int, expires_at: Int)
   Confirm(sku: String, hold: String)
   Cancel(sku: String, hold: String)
   Expire(sku: String, hold: String)
@@ -73,11 +66,6 @@ pub type StockRefusal {
   BelowCommitted(committed: Int)
 }
 
-/// Published when a hold that carries a reference expires.
-pub type HoldEvent {
-  HoldLapsed(sku: String, hold: String, reference: String)
-}
-
 pub fn status_tag(status: HoldStatus) -> String {
   case status {
     Held -> "held"
@@ -99,11 +87,8 @@ pub fn hold_command() -> Codec(HoldCommand) {
   let place =
     codec.variant(
       "place",
-      codec.pair(
-        sku_hold(),
-        codec.pair(codec.text, codec.pair(codec.integer, codec.integer)),
-      ),
-      fn(p) { Place(p.0.0, p.0.1, p.1.0, p.1.1.0, p.1.1.1) },
+      codec.pair(sku_hold(), codec.pair(codec.integer, codec.integer)),
+      fn(p) { Place(p.0.0, p.0.1, p.1.0, p.1.1) },
     )
   let confirm =
     codec.variant("confirm", sku_hold(), fn(p) { Confirm(p.0, p.1) })
@@ -120,11 +105,8 @@ pub fn hold_command() -> Codec(HoldCommand) {
       ],
       fn(c) {
         case c {
-          Place(sku, hold, reference, quantity, expires_at) ->
-            codec.tag(place, #(
-              #(sku, hold),
-              #(reference, #(quantity, expires_at)),
-            ))
+          Place(sku, hold, quantity, expires_at) ->
+            codec.tag(place, #(#(sku, hold), #(quantity, expires_at)))
           Confirm(sku, hold) -> codec.tag(confirm, #(sku, hold))
           Cancel(sku, hold) -> codec.tag(cancel, #(sku, hold))
           Expire(sku, hold) -> codec.tag(expire, #(sku, hold))
@@ -251,18 +233,5 @@ pub fn stock_refusal() -> Codec(StockRefusal) {
         }
       },
     ),
-  )
-}
-
-pub fn hold_event() -> Codec(HoldEvent) {
-  let lapsed =
-    codec.variant("lapsed", codec.pair(sku_hold(), codec.text), fn(p) {
-      HoldLapsed(p.0.0, p.0.1, p.1)
-    })
-  codec.initial(
-    "hold event",
-    codec.variants([codec.case_of(lapsed)], fn(e: HoldEvent) {
-      codec.tag(lapsed, #(#(e.sku, e.hold), e.reference))
-    }),
   )
 }

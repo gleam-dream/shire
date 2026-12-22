@@ -7,15 +7,16 @@ runs in a database of its own, and they talk only through messages.
 - **inventory**, rooted on the SKU: the tables `skus` and `holds`. `stock`
   sets and restocks the level; `hold` (keyed by SKU and hold id) places,
   confirms, cancels and expires one hold, arming its own `expiry` deadline
-  at the same address. It publishes `HoldLapsed` through the `hold_events`
-  outlet when a hold with a reference expires.
+  at the same address. It sends nothing: it does not know who asked.
 - **orders**, rooted on the order id: the tables `orders` and `lines`.
   `order` places an order (one hold request per line through the
   `hold_commands` outlet), takes replies, confirms all lines once every line
   is held, and on any refusal or lapse fails the order and releases every
-  held or confirmed line, including grants that arrive late.
+  held or confirmed line, including grants that arrive late. The answer to
+  `PlaceOrder` is owed until then: `Complete`, or the refusal
+  `Unavailable(sku)`.
 
-The links that join them are in `src/reservations/bridge.gleam`. Run
+The link that joins them is in `src/reservations/bridge.gleam`. Run
 `./run.sh` with the toolchain on PATH: build, format check,
 `reservations_memory`, `reservations_probes`, then the migrations and
 `squirrel check`, `reservations_postgres` and the audit query against a
@@ -23,24 +24,24 @@ disposable cluster.
 
 ## What held (evidence)
 
-Five consecutive `./run.sh` runs exited 0. Per run: 42 to 48 serialization
+Five consecutive `./run.sh` runs exited 0. Per run: 54 to 69 serialization
 failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 
 - **No oversubscription under concurrency.** The SKU's row counts what its
   holds take, and a placement reads that row and moves it. 96 processes
   place holds of 1 to 3 units, each on an instance of its own, on one SKU of
-  stock 40: the placed quantity was exactly 40 in every run, 75 to 77 were
+  stock 40: the placed quantity was exactly 40 in every run, 75 or 76 were
   refused `Oversubscribed(requested, available)`, the stored holds add up to
   the placed quantity, and no caller saw `Busy`. A second wave of 55 or 56
   concurrent confirmations, cancellations, new holds and stock changes ends
-  with stock 50 ≥ confirmed + held, while 40 runs of the audit query find
+  with stock of 45 or 50 ≥ confirmed + held, while 40 runs of the audit query find
   the counter equal to the sum of the holds. The same test fails when the
   protection is taken away: with Folio's turns at `READ COMMITTED` it stops
   at `Constraint("skus_not_oversold")`, and without that `CHECK` as well it
   counts 52 units placed out of 40.
 - **Confirm racing expiry has exactly one winner.** 30 confirmations,
   ten early and twenty around the expiry, race the deadline the supervised
-  runtime delivers: 16 to 21 confirmed and 9 to 14 expired in each of five
+  runtime delivers: 15 to 22 confirmed and 8 to 15 expired in each of five
   runs, never both, never neither, and each confirmation's outcome matches the
   stored status. Confirm, cancel and expire share the hold's address, so they
   serialize on one instance and confirm can disarm the deadline.
@@ -49,9 +50,9 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   acknowledgements after the receiver committed are redelivered under the
   same ID, each returns the outcome first recorded, and nothing is held
   twice. A hold that lapses between the two confirmations fails the order and
-  releases the confirmed line. Orders learns it from inventory's event and from
-  the refused confirmation: whichever comes second is answered `Stale`, and
-  both orders are run. A hold request delivered after its expiry is refused; a grant
+  releases the confirmed line: the refused confirmation tells orders. Three
+  units of two are refused with a stop at each of the four transactions, the
+  stock is untouched and the caller hears one refusal. A hold request delivered after its expiry is refused; a grant
   that arrives after its order failed is released at once.
 - **Durability.** Fresh definitions reopen both schemas; every order, line
   and hold reads back as expected, nothing is due or quarantined, and
@@ -59,12 +60,14 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 - **Memory.** A fixed inventory schedule gives the listed answers; 300 explored
   schedules replay identically and keep confirmed + held within stock.
 - **Both contexts in memory.** 500 explored schedules of three orders over the
-  links, with repeated, reordered and cut-off deliveries: every order ends with
+  link, with repeated, reordered and cut-off deliveries: every order ends with
   all its holds or none, and a failed one gives its stock back before any clock
-  moves. In them 490 release a line, 358 see a hold expire and 329 get a late
-  reply. Two wrong decisions planted on purpose are found: an order that
-  forgets its confirmed lines when it fails, by 20 of 100 seeds, and one that
-  leaves a late grant to expire, by 21. The rule reads only what orders holds.
+  moves. After each commit the answer that is owed says what the order says. In
+  them all release a line, 358 see a hold expire, 147 get a late reply, and in
+  34 a cancellation overtakes the confirmation of its hold, which is then
+  refused. Two wrong decisions planted on purpose are found: an order that
+  forgets its confirmed lines when it fails, by 21 of 100 seeds, and one that
+  leaves a late grant to expire, by 42. The rule reads only what orders holds.
 - **Two ports, one behaviour.** `src/reservations/scenario.gleam` holds one
   list of commands for each context, and `folio/conformance` compares the two
   stores after each: receipts, tables and queued work.
@@ -76,7 +79,7 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 ### W1. Unsafe: a number too large for its column passes in memory and faults on PostgreSQL
 
 `orders` accepts any positive quantity. A line of 2^70 units was
-`Accepted(Pending)` in memory and `Error(Port("a parameter does not fit
+accepted in memory and `Error(Port("a parameter does not fit
 int8"))` on PostgreSQL. The driver's check rightly stops the wrapped value, but
 it runs in `save`, which cannot refuse, so a customer's bad number becomes a
 fault: the caller gets no durable answer, and a message carrying it would be
@@ -162,16 +165,15 @@ played the transport by hand and wrote out each message that `react` should have
 published. Compensation, lost acknowledgements and late messages were proven only
 on PostgreSQL, with real waits.
 
-`bridge` is now two links, and `folio/simulation` runs them between the two
+`bridge` is now one link, and `folio/simulation` runs it between the two
 memory stores. What that changed here:
 
-- A schedule is data. "A hold lapses between the two confirmations" is eight
+- A schedule is data. "A hold lapses between the two confirmations" is seven
   steps in `reservations_memory.gleam`, and needs no wait.
 - The rules are written over both contexts at once, which no single store could
   state: an order has all its holds or none.
 - **A rule at the end is not enough.** Orders must release a late grant at once.
-  If it does not, the hold expires, the event comes, and the end looks like an
-  ordinary lapse. Only the rule `idle`, read while nothing is due, sees the
+  If it does not, the hold expires, and the end looks like an ordinary lapse. Only the rule `idle`, read while nothing is due, sees the
   order that still waits.
 - The simulation finds no race and runs no SQL. The oversubscription and
   expiry races above stay on PostgreSQL.
@@ -192,10 +194,10 @@ checks both mappings against the two contracts. What stays:
   that `Requested`.
 - Correlation is in the payload: the hold id is the order id so that the
   reply can find its order.
-- Replies and events are two channels with no relative order, so orders
-  handles `Expired` before `Granted`, `Granted` after `Failed`, and a late
-  confirmation after a lapse. The decision function expresses it well, and the
-  simulation now finds a pairing that is handled wrongly.
+- Messages of one order may overtake each other, so orders handles `Granted`
+  after `Failed`, and inventory a confirmation after its cancellation. The
+  decisions express it, and the simulation finds a pairing that is handled
+  wrongly. No rule here needs the messages in order.
 - A link has no place for a test's faults. `reservations_postgres` keeps a
   receiver "not ready", or loses an acknowledgement, with a trigger that
   refuses one receipt. That is nearer to the real fault than a receiver that
@@ -215,7 +217,7 @@ only information; the receiver's turn is stamped by its own database.
 A receiver answers `RetryLater(reason)`, postponed by a growing delay and
 never quarantined, or `Rejected(reason)`, counted and quarantined on the
 third. A link does the same with inventory's faults: four commands that
-inventory could not take for up to 1.5 s gave 40 to 48 deferred deliveries a
+inventory could not take for up to 1.5 s gave 25 to 30 deferred deliveries a
 run. The receiver cannot choose the delay.
 
 ### R5. Closed: writing a dynamic set of child rows
@@ -253,13 +255,28 @@ forgets the counter itself.
   does not hold, so a stock change also sums the confirmed holds. It is the
   quiet path.
 
-### R8. Fine
+### R8. Fixed: whoever places an order had to ask what became of it
+
+`PlaceOrder` was accepted while the order was `Pending`, so its caller read the
+order again until it ended. Orders also needed a second link for the news that a
+hold had lapsed, and inventory kept a `reference` to its asker for that message
+alone.
+
+The answer is `Owe` now, and the turn that completes or fails the order
+returns `Settle`. `runtime.settlement` gives a caller the end, and another
+context that asked over a `link.request` would be sent it. The lapse needs no
+message: orders hears of it from the refused confirmation. That took away the
+outlet, its link, the event and the column, and a pair of messages that could
+come in either order. The price: an order whose hold lapses while it still waits
+for another line learns of it only when it confirms.
+
+### R9. Fine
 
 - **Expiry race.** Place, confirm, cancel and expire on one address keyed by
   `#(sku, hold)` made the race a non-issue: one instance, one serializable
   turn, disarm works.
-- **Separate deployments.** Two databases, two pools, two `open`, two
-  linked stores and four `runtime.supervised` workers under one
+- **Separate deployments.** Two databases, two pools, two `open`, one
+  linked store and four `runtime.supervised` workers under one
   `static_supervisor`. `runtime.start` refuses a store with an unconnected
   outlet.
 - **Deduplication.** Submitting under the outlet's ID is enough for the

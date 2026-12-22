@@ -26,7 +26,7 @@ const most = 9_223_372_036_854_775_807
 /// Commands about the SKU "S", whose holds expire at `due`.
 pub fn holds(inv: Inventory(mode), due: Int) -> List(#(Step, String)) {
   let place = fn(id, hold, quantity) {
-    call(id, inv.hold, Place("S", hold, "", quantity, due))
+    call(id, inv.hold, Place("S", hold, quantity, due))
   }
   [
     #(place("s1", "h1", 1), "refused UnknownSku"),
@@ -57,9 +57,9 @@ pub fn held(due: Int) -> Option(Sku) {
   Some(Sku(
     stock: 2,
     holds: dict.from_list([
-      #("h1", Hold("", 2, due, contract.Released)),
-      #("h2", Hold("", 3, due, contract.Released)),
-      #("h3", Hold("", 2, due, contract.Held)),
+      #("h1", Hold(2, due, contract.Released)),
+      #("h2", Hold(3, due, contract.Released)),
+      #("h3", Hold(2, due, contract.Held)),
     ]),
   ))
 }
@@ -81,7 +81,7 @@ pub fn placing(ord: Orders(mode)) -> List(#(Step, String)) {
     #(place("s4", [#("b", 1), #("b", 1)]), "refused DuplicateLine(\"b\")"),
     // The order and its first line are written before the line that fails.
     unfit(place("past", [#("a", 1), #("b", most + 1)])),
-    #(place("s5", lines), "accepted Pending"),
+    #(place("s5", lines), "owed"),
     #(place("s6", lines), "refused OrderExists"),
     #(granted("s7", "c"), "accepted Pending"),
     #(granted("s8", "c"), "refused Stale(\"c\")"),

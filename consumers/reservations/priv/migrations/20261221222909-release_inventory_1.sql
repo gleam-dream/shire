@@ -15,8 +15,6 @@ CREATE TABLE inventory.skus (
 CREATE TABLE inventory.holds (
   sku text NOT NULL REFERENCES inventory.skus (sku),
   hold_id text NOT NULL,
-  -- What the hold is for. Empty if nobody is to hear that it lapsed.
-  reference text NOT NULL,
   quantity bigint NOT NULL CHECK (quantity > 0),
   -- Unix milliseconds, as Folio stamps a turn.
   expires_at bigint NOT NULL,

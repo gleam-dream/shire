@@ -28,9 +28,7 @@ import gleam/result
 import gleam/string
 import pog
 import reservations/bridge
-import reservations/contract.{
-  type HoldCommand, Cancel, Confirm, HoldLapsed, Place, SetStock,
-}
+import reservations/contract.{type HoldCommand, Cancel, Confirm, Place, SetStock}
 import reservations/inventory.{type Inventory, type Sku}
 import reservations/orders.{type Orders, type View, View}
 import reservations/readback
@@ -203,11 +201,6 @@ fn command_done(w: World, command: HoldCommand) -> Stop {
   Stop(w.book_pool, written(contract.hold_command(), command))
 }
 
-/// Orders knows of the event and inventory cannot record that.
-fn event_done(w: World, event: contract.HoldEvent) -> Stop {
-  Stop(w.stock_pool, written(contract.hold_event(), event))
-}
-
 fn written(codec: Codec(a), value: a) -> String {
   let assert Ok(text) = codec.encode(codec, value)
   text
@@ -232,19 +225,13 @@ fn go(stop: Stop) -> Nil {
 fn receipts(
   w: World,
   id: String,
-  workflow: String,
 ) -> #(Option(runtime.Audit), Option(runtime.Audit)) {
   let audit = fn(store, id) {
     let assert Ok(audit) = runtime.audit(store, id)
     audit
   }
-  case workflow {
-    "hold_commands" -> {
-      let id = "folio:orders:" <> id
-      #(audit(w.stock, id), audit(w.book, id <> ":reply"))
-    }
-    _ -> #(audit(w.book, "folio:inventory:" <> id), None)
-  }
+  let id = "folio:orders:" <> id
+  #(audit(w.stock, id), audit(w.book, id <> ":reply"))
 }
 
 /// A delivery done again must find exactly what the first one recorded.
@@ -268,32 +255,18 @@ fn same_receipts(
   same("back ", receipts.1)
 }
 
-/// A reply that found its line settled already.
-fn note_stale(receipt: Option(runtime.Audit), reply: String) -> Nil {
-  case receipt {
-    Some(runtime.Audit(
-      recorded: runtime.Recorded(_, runtime.Refused(reason)),
-      command:,
-      ..,
-    )) -> {
-      let assert Ok(orders.Stale(sku)) =
-        codec.decode(orders.order_refusal(), reason)
-      let assert Ok(orders.Reply(order: id, ..)) =
-        codec.decode(orders.order_command(), command)
-      note("stale " <> reply <> ":" <> id <> ":" <> sku)
-    }
-    _ -> Nil
-  }
-}
-
 fn observe(w: World, event: telemetry.Event) -> Nil {
   let lost = telemetry.Failed("storage " <> stopped)
   case event {
     // The sender's own commit failed after the other side's.
-    telemetry.Called(call: telemetry.Deliver(workflow, id, _), ending:, ..)
+    telemetry.Called(
+      call: telemetry.Deliver("hold_commands", id, _),
+      ending:,
+      ..,
+    )
       if ending == lost
     -> {
-      let receipts = receipts(w, id, workflow)
+      let receipts = receipts(w, id)
       let assert Some(_) = receipts.0
       same_receipts(id, receipts)
       case bump("lost:" <> id) {
@@ -329,18 +302,10 @@ fn ended(
   ending: telemetry.Ending,
 ) -> Nil {
   case ending, workflow {
-    telemetry.Accepted, "hold_commands"
-    | telemetry.Repeated, "hold_commands"
-    | telemetry.Accepted, "hold_events"
-    | telemetry.Repeated, "hold_events"
-    -> {
-      let receipts = receipts(w, id, workflow)
+    telemetry.Accepted, "hold_commands" | telemetry.Repeated, "hold_commands" -> {
+      let receipts = receipts(w, id)
       let assert Some(_) = receipts.0
       same_receipts(id, receipts)
-      case workflow {
-        "hold_commands" -> note_stale(receipts.1, "answer")
-        _ -> note_stale(receipts.0, "event")
-      }
       case count("lost:" <> id) > 0 && bump("recovered:" <> id) == 1 {
         True -> note("recovered")
         False -> Nil
@@ -429,7 +394,7 @@ fn place_order_until(
   lines: List(#(String, Int)),
   expires_at: Int,
 ) -> Nil {
-  let assert Ok(#(_, runtime.Accepted(orders.Pending))) =
+  let assert Ok(#(_, runtime.Owed)) =
     runtime.submit(
       w.book,
       id,
@@ -520,31 +485,17 @@ fn lost_acks(w: World) -> Nil {
   )
 }
 
-/// o4 and o7: a hold lapses between the two confirmations. Orders learns it
-/// from inventory's event and from the answer to the late confirmation, which
-/// come in either order: the event first for o4, the answer first for o7. The
-/// first fails the order and the second changes nothing. o5: a hold request is
-/// delivered after the order's expiry. o6: a grant arrives after the order
-/// already failed. All four run at once.
+/// o4: a hold lapses between the two confirmations, and the refused one tells
+/// orders. o5: a hold request is delivered after the order's expiry. o6: a
+/// grant arrives after the order already failed. All three run at once.
 fn late(w: World) -> Nil {
-  set_stock(w, "D", 1)
   let t = now(w)
-  // The second confirmations of o4 and o7 wait, as does o7's event.
   let confirm_o4 = at_inventory(w, Confirm("B", "o4"))
-  let confirm_o7 = at_inventory(w, Confirm("D", "o7"))
-  let event_o7 = at_orders(w, "o7", "D", orders.Expired)
-  // The acknowledgement of o4's event is lost.
-  let event_o4 = event_done(w, HoldLapsed("B", "o4", "o4"))
   // The hold requests of o5 and the first one of o6 wait.
-  let hold_o5 = at_inventory(w, Place("A", "o5", "o5", 1, t + 300))
-  let hold_o6 = at_inventory(w, Place("B", "o6", "o6", 1, t + 60_000))
-  list.each(
-    [confirm_o4, confirm_o7, event_o7, event_o4, hold_o5, hold_o6],
-    stop,
-  )
-  let lost = count("lost-acks")
+  let hold_o5 = at_inventory(w, Place("A", "o5", 1, t + 300))
+  let hold_o6 = at_inventory(w, Place("B", "o6", 1, t + 60_000))
+  list.each([confirm_o4, hold_o5, hold_o6], stop)
   place_order_until(w, "o4", [#("A", 1), #("B", 1)], t + 1500)
-  place_order_until(w, "o7", [#("A", 1), #("D", 1)], t + 1500)
   place_order_until(w, "o5", [#("A", 1)], t + 300)
   place_order_until(w, "o6", [#("B", 1), #("C", 5)], t + 60_000)
   until("o5's expiry", fn() { now(w) >= t + 300 }, 20_000)
@@ -552,32 +503,19 @@ fn late(w: World) -> Nil {
   until("o6 failed", status_is(w, "o6", orders.Failed), 20_000)
   let assert orders.Requested = readback.line(view(w, "o6"), "B")
   go(hold_o6)
-  // The confirmation of o7 goes first, and the event of o4.
   until(
-    "o7's hold expired",
-    fn() { hold_status(w, "D", "o7") == Some(contract.Expired) },
+    "o4's hold expired",
+    fn() { hold_status(w, "B", "o4") == Some(contract.Expired) },
     20_000,
   )
-  go(confirm_o7)
-  until("o7 failed", status_is(w, "o7", orders.Failed), 20_000)
-  go(event_o7)
-  until("o4 failed", status_is(w, "o4", orders.Failed), 20_000)
   go(confirm_o4)
-  until("o4's event lost", fn() { count("lost-acks") > lost }, 20_000)
-  go(event_o4)
-  list.each([#("o4", "B", "answer"), #("o7", "D", "event")], fn(lapsed) {
-    let #(id, on, second) = lapsed
-    until(id <> " failed", status_is(w, id, orders.Failed), 20_000)
-    until(id <> " settled", settled(w, id), 20_000)
-    let stale = "stale " <> second <> ":" <> id <> ":" <> on
-    until(stale, fn() { count(stale) >= 1 }, 20_000)
-    let assert orders.Released = readback.line(view(w, id), "A")
-    let assert orders.Lapsed = readback.line(view(w, id), on)
-    let assert Some(contract.Released) = hold_status(w, "A", id)
-    let assert Some(contract.Expired) = hold_status(w, on, id)
-  })
+  until("o4 failed", status_is(w, "o4", orders.Failed), 20_000)
+  until("o4 settled", settled(w, "o4"), 20_000)
+  let assert orders.Released = readback.line(view(w, "o4"), "A")
+  let assert orders.Lapsed = readback.line(view(w, "o4"), "B")
+  let assert Some(contract.Released) = hold_status(w, "A", "o4")
   io.println(
-    "postgres: a hold lapsed between confirmations; whether its event (once, despite a lost ack) or the refused confirmation reached orders first, the confirmed line was released and the second was answered stale",
+    "postgres: a hold lapsed between confirmations; the refused confirmation failed the order and the confirmed line was released",
   )
   until("o5 failed", status_is(w, "o5", orders.Failed), 20_000)
   let assert orders.Refused = readback.line(view(w, "o5"), "A")
@@ -592,6 +530,48 @@ fn late(w: World) -> Nil {
   let assert Some(contract.Released) = hold_status(w, "B", "o6")
   io.println(
     "postgres: a grant that arrived after its order failed was released at once",
+  )
+}
+
+/// Three units of two. Each of the four transactions is refused once: the
+/// order, inventory's refusal, its reply, and the end of the request.
+fn three_of_two(w: World) -> Nil {
+  set_stock(w, "T", 2)
+  let expires_at = now(w) + 60_000
+  let place = orders.PlaceOrder("o8", "customer-o8", [#("T", 3)], expires_at)
+  let hold = Place("T", "o8", 3, expires_at)
+  let ordered = Stop(w.book_pool, written(orders.order_command(), place))
+  let refused = at_inventory(w, hold)
+  let replied = at_orders(w, "o8", "T", orders.Rejected("oversubscribed"))
+  let done = command_done(w, hold)
+  list.each([ordered, refused, replied, done], stop)
+  let assert Error(error.Storage("53400")) =
+    runtime.submit(w.book, "o8", w.ord.order, place)
+  let assert orders.View(None, []) = view(w, "o8")
+  go(ordered)
+  place_order_until(w, "o8", [#("T", 3)], expires_at)
+  let told = fn() {
+    let assert Ok(told) = runtime.settlement(w.book, "o8", w.ord.order)
+    told
+  }
+  let retry = "inventory.hold failed:storage " <> stopped
+  let waited = count(retry)
+  until("the refusal stopped", fn() { count(retry) > waited }, 20_000)
+  let lost = count("lost-acks")
+  go(refused)
+  until("the reply stopped", fn() { count("lost-acks") > lost }, 20_000)
+  let assert Some(runtime.Open) = told()
+  go(replied)
+  until("o8 failed", status_is(w, "o8", orders.Failed), 20_000)
+  let assert Some(runtime.Settled(Error(orders.Unavailable("T")))) = told()
+  let recovered = count("recovered")
+  go(done)
+  until("o8 recovered", fn() { count("recovered") > recovered }, 20_000)
+  let assert #(2, 0, 0) = within_stock(w, "T")
+  let assert None = hold_status(w, "T", "o8")
+  let assert Ok([]) = runtime.quarantined(w.book, 10)
+  io.println(
+    "postgres: three units of two were refused, with a stop at each of the four transactions; the stock was untouched and the order's caller was told once",
   )
 }
 
@@ -643,10 +623,7 @@ fn hot(w: World) -> Nil {
       let id = "hot-" <> int.to_string(i)
       [
         fn() {
-          #(
-            id,
-            kind(hold_outcome(w, id, Place("HOT", id, "", q, t + 600_000)), q),
-          )
+          #(id, kind(hold_outcome(w, id, Place("HOT", id, q, t + 600_000)), q))
         },
         ..acc
       ]
@@ -707,9 +684,7 @@ fn hot(w: World) -> Nil {
       let q = 1 + i % 3
       let id = "hot2-" <> int.to_string(i)
       [
-        fn() {
-          kind(hold_outcome(w, id, Place("HOT", id, "", q, t2 + 600_000)), q)
-        },
+        fn() { kind(hold_outcome(w, id, Place("HOT", id, q, t2 + 600_000)), q) },
         ..acc
       ]
     })
@@ -795,7 +770,7 @@ fn race(w: World) -> Nil {
   let placed =
     concurrently(
       list.map(ids, fn(id) {
-        fn() { hold_outcome(w, "rp-" <> id, Place("RACE", id, "", 1, e)) }
+        fn() { hold_outcome(w, "rp-" <> id, Place("RACE", id, 1, e)) }
       }),
     )
   let assert True =
@@ -884,10 +859,14 @@ fn durable(before: World) -> Nil {
       #("B", orders.Released, Some(contract.Released)),
       #("C", orders.Refused, None),
     ]),
+    #("o8", orders.Failed, [#("T", orders.Refused, None)]),
   ]
   list.each(expect, fn(order) {
     let #(id, status, lines) = order
     let assert True = readback.order(view(w, id)).status == status as id
+    let assert Ok(Some(runtime.Settled(told))) =
+      runtime.settlement(w.book, id, w.ord.order)
+    let assert True = result.is_ok(told) == { status == orders.Complete } as id
     list.each(lines, fn(l) {
       let assert True = readback.line(view(w, id), l.0) == l.1 as { id <> l.0 }
       let assert True = hold_status(w, l.0, id) == l.2 as { id <> l.0 }
@@ -974,12 +953,10 @@ pub fn main() -> Nil {
     "postgres: memory and PostgreSQL agreed after each stock, hold and order command, in receipts, tables and queued work; two numbers past their column ended the turn on PostgreSQL alone",
   )
   let observer = process.new_name("observer")
-  let stock = runtime.observed(w.stock, by: observer)
+  let stock_rt = runtime.observed(w.stock, by: observer)
   let book = runtime.observed(w.book, by: observer)
-  let assert Ok(stock_rt) =
-    runtime.link(stock, bridge.events(w.inv, w.ord), to: book)
   let assert Ok(book_rt) =
-    runtime.link(book, bridge.commands(w.ord, w.inv), to: stock)
+    runtime.link(book, bridge.commands(w.ord, w.inv), to: stock_rt)
   stoppable(w.stock_pool, "inventory")
   stoppable(w.book_pool, "orders")
   let assert Ok(_) =
@@ -1000,7 +977,7 @@ pub fn main() -> Nil {
   refused_second(w)
   lost_acks(w)
   late(w)
-  until("o4's event", fn() { count("recovered") == count("lost-acks") }, 20_000)
+  three_of_two(w)
   let assert 0 = count("mismatch")
   let assert 5 = count("lost-acks")
   let waited = count("inventory.hold failed:storage " <> stopped)

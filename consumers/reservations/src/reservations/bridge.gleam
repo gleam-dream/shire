@@ -1,14 +1,9 @@
-//// The links that join the two contexts, in memory and on PostgreSQL.
-////
-//// A refusal cannot carry effects, so inventory cannot publish "your hold was
-//// refused" itself. What came of each command, an answer or a refusal, goes
-//// back over the link that brought the command. Only what inventory finds out
-//// by itself, that a hold lapsed, uses inventory's own outlet.
+//// The link that joins the two contexts, in memory and on PostgreSQL. What
+//// came of each command, an answer or a refusal, goes back over it. A hold
+//// that lapsed needs no message of its own: its confirmation is refused.
 
 import folio/link.{type Link}
-import reservations/contract.{
-  type HoldCommand, type HoldEvent, Cancel, Confirm, Expire, Place,
-}
+import reservations/contract.{type HoldCommand, Cancel, Confirm, Expire, Place}
 import reservations/inventory.{type Inventory}
 import reservations/orders.{type Orders}
 
@@ -26,17 +21,9 @@ pub fn commands(ord: Orders(m), inv: Inventory(n)) -> Link {
         Confirm(..), Ok(_) -> orders.ConfirmAccepted
         Confirm(..), Error(r) -> orders.ConfirmRejected(contract.refusal_tag(r))
         // Released now, or already expired or released: nothing is held.
-        Cancel(..), _ -> orders.CancelDone
-        // Orders never send it, but the contract has it.
-        Expire(..), _ -> orders.Expired
+        // Orders never send an expiry, but the contract has it.
+        Cancel(..), _ | Expire(..), _ -> orders.CancelDone
       })
     },
   )
-}
-
-/// Inventory tells orders that a hold lapsed.
-pub fn events(inv: Inventory(m), ord: Orders(n)) -> Link {
-  link.forward(from: inv.events, to: ord.order, command: fn(e: HoldEvent) {
-    orders.Reply(e.reference, e.sku, orders.Expired)
-  })
 }

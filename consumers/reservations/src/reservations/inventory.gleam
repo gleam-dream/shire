@@ -26,14 +26,14 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import reservations/contract.{
-  type HoldAnswer, type HoldCommand, type HoldEvent, type HoldRefusal,
-  type HoldStatus, type StockCommand, type StockRefusal, Cancel, Confirm,
-  Confirmed, Expire, Expired, Held, Place, Released, Restock, SetStock,
+  type HoldAnswer, type HoldCommand, type HoldRefusal, type HoldStatus,
+  type StockCommand, type StockRefusal, Cancel, Confirm, Confirmed, Expire,
+  Expired, Held, Place, Released, Restock, SetStock,
 }
 import reservations/inventory/sql
 
 pub type Hold {
-  Hold(reference: String, quantity: Int, expires_at: Int, status: HoldStatus)
+  Hold(quantity: Int, expires_at: Int, status: HoldStatus)
 }
 
 /// One SKU with everything held on it, by hold id.
@@ -81,7 +81,6 @@ pub type Inventory(mode) {
     definition: context.Definition(mode),
     stock: Address(StockCommand, Int, StockRefusal),
     hold: Address(HoldCommand, HoldAnswer, HoldRefusal),
-    events: workflow.Outlet(HoldEvent),
   )
 }
 
@@ -105,9 +104,6 @@ pub type Ports(mode) {
 /// The context's name is its schema's, which the queries spell out.
 pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
   let ctx = context.rooted("inventory", codec.text) |> context.revision(1)
-  let #(ctx, events) =
-    workflow.outlet(ctx, "hold_events", contract.hold_event())
-
   let #(ctx, stock) =
     workflow.at(
       ctx,
@@ -156,16 +152,7 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
             ),
           ]
           Confirmed | Released -> [workflow.disarm("expiry")]
-          Expired ->
-            case s.change.reference {
-              "" -> []
-              reference -> [
-                workflow.publish(
-                  events,
-                  contract.HoldLapsed(sku, id, reference),
-                ),
-              ]
-            }
+          Expired -> []
         }
       },
     )
@@ -176,7 +163,7 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
     |> context.workflow(holding)
     |> context.build,
   )
-  Inventory(definition:, stock:, hold:, events:)
+  Inventory(definition:, stock:, hold:)
 }
 
 fn decide_stock(
@@ -216,12 +203,12 @@ fn decide_hold(
       workflow.Refuse(contract.AlreadyExpired)
     Place(..), Some(_), _ -> workflow.Refuse(contract.HoldExists)
     Place(..), None, Unknown -> workflow.Refuse(contract.UnknownSku)
-    Place(_, _, reference, quantity, expires_at), None, Shelf(stock, taken) ->
+    Place(_, _, quantity, expires_at), None, Shelf(stock, taken) ->
       case admit(stock, taken, quantity) {
         Ok(left) ->
           workflow.Accept(
             contract.Placed(left),
-            Hold(reference, quantity, expires_at, Held),
+            Hold(quantity, expires_at, Held),
           )
         Error(available) ->
           workflow.Refuse(contract.Oversubscribed(quantity, available))
@@ -251,16 +238,11 @@ fn decide_hold(
 // --- evidence for replay ---------------------------------------------------
 
 fn hold_state() -> Codec(Hold) {
-  codec.pair(
-    codec.pair(codec.text, codec.integer),
-    codec.pair(codec.integer, contract.hold_status()),
-  )
+  codec.pair(codec.integer, codec.pair(codec.integer, contract.hold_status()))
   |> codec.map(
     format: "hold state",
-    into: fn(h: Hold) {
-      #(#(h.reference, h.quantity), #(h.expires_at, h.status))
-    },
-    from: fn(p) { Ok(Hold(p.0.0, p.0.1, p.1.0, p.1.1)) },
+    into: fn(h: Hold) { #(h.quantity, #(h.expires_at, h.status)) },
+    from: fn(p) { Ok(Hold(p.0, p.1.0, p.1.1)) },
   )
 }
 
@@ -354,7 +336,7 @@ fn load_hold(
   use row <- result.try(port.optional(db, sql.hold(_, c.sku, c.hold)))
   use hold <- result.try(case row {
     Some(row) ->
-      stored_hold(row.reference, row.quantity, row.expires_at, row.status)
+      stored_hold(row.quantity, row.expires_at, row.status)
       |> result.map(Some)
     None -> Ok(None)
   })
@@ -385,27 +367,18 @@ fn save_hold(
   let status = contract.status_tag(hold.status)
   port.wrote(
     db,
-    sql.put_hold(
-      _,
-      sku,
-      id,
-      hold.reference,
-      hold.quantity,
-      hold.expires_at,
-      status,
-    ),
+    sql.put_hold(_, sku, id, hold.quantity, hold.expires_at, status),
     rows: 1,
   )
 }
 
 fn stored_hold(
-  reference: String,
   quantity: Int,
   expires_at: Int,
   status: String,
 ) -> Result(Hold, Failure) {
   list.key_find(contract.hold_statuses, status)
-  |> result.map(Hold(reference, quantity, expires_at, _))
+  |> result.map(Hold(quantity, expires_at, _))
   |> result.replace_error(port.unexpected("hold status " <> status))
 }
 
@@ -419,7 +392,7 @@ pub fn stored(
   use rows <- result.try(port.rows(db, sql.holds(_, sku)))
   use holds <- result.map(
     list.try_map(rows, fn(row) {
-      stored_hold(row.reference, row.quantity, row.expires_at, row.status)
+      stored_hold(row.quantity, row.expires_at, row.status)
       |> result.map(fn(hold) { #(row.hold_id, hold) })
     }),
   )

@@ -1,12 +1,14 @@
 //// Memory entry point: `gleam run -m reservations_memory`.
 ////
 //// First inventory alone, under a fixed schedule and under explored ones, and
-//// then orders and inventory together, joined by the links that join them on
+//// then orders and inventory together, joined by the link that joins them on
 //// PostgreSQL. Two decisions of orders that are wrong on purpose show that
 //// the rules can fail.
 
 import folio/runtime
-import folio/schedule.{type Failure, type Run, Advance, Deliver, Settle, Submit}
+import folio/schedule.{
+  type Failure, type Run, Advance, Cut, Deliver, Settle, Submit,
+}
 import folio/simulation.{type Simulation}
 import folio/workflow
 import gleam/bool
@@ -96,7 +98,7 @@ fn shop(
           runtime.data(store)
         }),
       ],
-      links: [simulation.outside(inv.events)],
+      links: [],
       calls: calls(inv),
       always: within_stock,
       idle: anything,
@@ -113,15 +115,15 @@ fn fixed() -> Nil {
         simulation.call(id, inv.stock, SetStock("A", level))
       }
       [
-        hold("p1", Place("A", "h1", "", 3, 100)),
-        hold("p2", Place("A", "h2", "", 3, 100)),
-        hold("p3", Place("A", "h2", "", 2, 100)),
+        hold("p1", Place("A", "h1", 3, 100)),
+        hold("p2", Place("A", "h2", 3, 100)),
+        hold("p3", Place("A", "h2", 2, 100)),
         hold("c1", Confirm("A", "h1")),
         stock("s1", 2),
         stock("s2", 4),
         hold("c2", Confirm("A", "h2")),
         hold("c3", Confirm("A", "h2")),
-        hold("p4", Place("A", "h4", "", 2, 150)),
+        hold("p4", Place("A", "h4", 2, 150)),
         hold("c4", Confirm("A", "h4")),
       ]
     })
@@ -166,7 +168,7 @@ fn explored() -> Nil {
     shop(6, fn(inv) {
       let hold = fn(id, command) { simulation.call(id, inv.hold, command) }
       let place = fn(h, quantity, expires_at) {
-        hold("p-" <> h, Place("A", h, "", quantity, expires_at))
+        hold("p-" <> h, Place("A", h, quantity, expires_at))
       }
       let confirm = fn(h) { hold("c-" <> h, Confirm("A", h)) }
       let cancel = fn(h) { hold("x-" <> h, Cancel("A", h)) }
@@ -201,8 +203,16 @@ fn explored() -> Nil {
 
 /// What the rules see of both contexts.
 type World {
-  World(skus: Skus, book: Dict(String, View))
+  World(
+    skus: Skus,
+    book: Dict(String, View),
+    /// What became of the answers that orders owed, by order.
+    owed: Dict(String, Settlement),
+  )
 }
+
+type Settlement =
+  Option(runtime.Settlement(OrderStatus, OrderRefusal))
 
 type Decide =
   fn(View, OrderCommand, Int) ->
@@ -212,26 +222,43 @@ type Rule =
   fn(World) -> Result(Nil, String)
 
 fn both(decide: Decide, always: Rule, idle: Rule) -> Simulation(World) {
+  joined(decide, always, idle, [
+    #("o1", [#("A", 2), #("B", 1)], 100),
+    #("o2", [#("A", 1), #("C", 5)], 100),
+    #("o3", [#("A", 1), #("B", 1)], 50),
+  ])
+}
+
+fn joined(
+  decide: Decide,
+  always: Rule,
+  idle: Rule,
+  placed: List(#(String, List(#(String, Int)), Int)),
+) -> Simulation(World) {
   let assert Ok(inv) = inventory.new(inventory.memory())
   let assert Ok(ord) = orders.deciding(orders.memory(), decide)
   let stock = stocked(inv, [#("A", 4), #("B", 2), #("C", 1)])
   let book = runtime.memory(ord.definition, dict.new()) |> runtime.checked
-  let order = fn(id, lines, expires_at) {
-    simulation.call(id, ord.order, PlaceOrder(id, "ana", lines, expires_at))
+  let update = fn(w, s) {
+    let owed = {
+      use owed, #(id, _, _) <- list.fold(placed, dict.new())
+      let assert Ok(found) = runtime.settlement(s, id, ord.order)
+      dict.insert(owed, id, found)
+    }
+    World(..w, book: runtime.data(s), owed:)
   }
   let assert Ok(sim) =
     simulation.new(
-      world: World(dict.new(), dict.new()),
+      world: World(dict.new(), dict.new(), dict.new()),
       contexts: [
         simulation.context(stock, fn(w, s) { World(..w, skus: runtime.data(s)) }),
-        simulation.context(book, fn(w, s) { World(..w, book: runtime.data(s)) }),
+        simulation.context(book, update),
       ],
-      links: [bridge.commands(ord, inv), bridge.events(inv, ord)],
-      calls: [
-        order("o1", [#("A", 2), #("B", 1)], 100),
-        order("o2", [#("A", 1), #("C", 5)], 100),
-        order("o3", [#("A", 1), #("B", 1)], 50),
-      ],
+      links: [bridge.commands(ord, inv)],
+      calls: {
+        use #(id, lines, expires_at) <- list.map(placed)
+        simulation.call(id, ord.order, PlaceOrder(id, "ana", lines, expires_at))
+      },
       always:,
       idle:,
       settled: anything,
@@ -260,10 +287,25 @@ fn lines(world: World) -> List(Held) {
   Held(id <> "/" <> sku, readback.order(view).status, line.status, hold)
 }
 
-/// After every commit of either context: no SKU is oversold, and a line that
-/// orders calls confirmed is confirmed.
+/// Whoever placed an order hears what became of it, in the same commit.
+fn answered(world: World) -> Result(Nil, String) {
+  use #(id, view) <- list.try_each(dict.to_list(world.book))
+  let told = dict.get(world.owed, id) |> result.unwrap(None)
+  case readback.order(view).status, told {
+    orders.Complete, Some(runtime.Settled(Ok(orders.Complete)))
+    | orders.Failed, Some(runtime.Settled(Error(orders.Unavailable(_))))
+    | orders.Pending, Some(runtime.Open)
+    | orders.Confirming, Some(runtime.Open)
+    -> Ok(Nil)
+    status, _ -> Error(id <> string.inspect(#(status, told)))
+  }
+}
+
+/// After every commit of either context: no SKU is oversold, a line that
+/// orders calls confirmed is confirmed, and the owed answers are right.
 fn agreed(world: World) -> Result(Nil, String) {
   use _ <- result.try(within_stock(world.skus))
+  use _ <- result.try(answered(world))
   use line <- list.try_each(lines(world))
   case line {
     Held(line: orders.Confirmed, hold: Some(contract.Confirmed), ..) -> Ok(Nil)
@@ -320,14 +362,13 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
     Deliver("o1.1"),
     Deliver("o1.1:reply.0"),
     Advance("inventory", 100),
-    // B expires, orders hears of it, and only then comes B's confirmation.
+    // B expires, and only then comes its confirmation.
     Deliver("o1.1.0"),
-    Deliver("o1.1.0.0"),
     Deliver("o1.1:reply.1"),
   ]
   let assert Ok(run) = simulation.run(sim, steps)
   let assert Ok(late) = list.last(run.trace)
-  let assert ["refused NotHeld(Expired)", "refused Stale(\"B\")", _] =
+  let assert ["refused NotHeld(Expired)", "accepted Failed", _] =
     list.map(late.commits, fn(c) { c.outcome })
     as string.inspect(run.trace)
   let assert Ok(run) = simulation.run(sim, list.append(steps, [Settle]))
@@ -336,7 +377,7 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
     Held("o1/B", orders.Failed, orders.Lapsed, Some(contract.Expired)),
   ] = lines(run.world)
   io.println(
-    "memory: a confirmation after the expiry was refused, its reply was stale, and the confirmed line was released",
+    "memory: a confirmation after the expiry was refused, that told orders of it, and the confirmed line was released",
   )
 }
 
@@ -344,7 +385,7 @@ fn lapsed_between(sim: Simulation(World)) -> Nil {
 /// forgotten, and only the held ones are released.
 fn forgetful(view: View, command: OrderCommand, now: Int) {
   case orders.decide(view, command, now) {
-    workflow.Accept(orders.Failed as status, change) -> {
+    workflow.Settle(Error(_) as owed, status, change) -> {
       let kept = fn(sku) {
         case list.key_find(view.lines, sku) {
           Ok(line) -> line.status != orders.Confirmed
@@ -353,7 +394,7 @@ fn forgetful(view: View, command: OrderCommand, now: Int) {
       }
       let lines = list.filter(change.lines, fn(l) { kept(l.0) })
       let send = list.filter(change.send, fn(c) { kept(c.sku) })
-      workflow.Accept(status, orders.Change(..change, lines:, send:))
+      workflow.Settle(owed, status, orders.Change(..change, lines:, send:))
     }
     decision -> decision
   }
@@ -368,6 +409,52 @@ fn deaf(view: View, command: OrderCommand, now: Int) {
     -> workflow.Refuse(orders.Stale(sku))
     _, _ -> orders.decide(view, command, now)
   }
+}
+
+/// Three units of two, beside a line that fits. The work stops after each
+/// commit of each delivery, alone and together, and is done again.
+fn three_of_two() -> Nil {
+  let sim =
+    joined(orders.decide, agreed, rested, [
+      #("o1", [#("A", 1), #("B", 3)], 100),
+    ])
+  let cuts = fn(item) { [[], [Cut(item, 1)], [Cut(item, 2)]] }
+  let schedules = {
+    use a <- list.flat_map(cuts("o1.0"))
+    use b <- list.flat_map(cuts("o1.1"))
+    // Until B is refused there is nothing to release.
+    use c <- list.flat_map(cuts("o1.1:reply.0"))
+    let start = list.flatten([[Submit("o1")], a, [Deliver("o1.0")], b])
+    use again <- list.map([[], [Submit("o1")]])
+    list.flatten([start, [Deliver("o1.1")], c, again, [Settle]])
+  }
+  list.each(schedules, fn(steps) {
+    let assert Ok(run) = simulation.run(sim, steps) as string.inspect(steps)
+    let commits = list.flat_map(run.trace, fn(f) { f.commits })
+    let first = fn(outcome) {
+      list.count(commits, fn(c) { !c.again && c.outcome == outcome })
+    }
+    let replies =
+      list.filter(commits, fn(c) { !c.again && c.turn == "o1.1:reply" })
+    let assert #(1, 1, 1) = #(
+      first("refused Oversubscribed(3, 2)"),
+      list.length(replies),
+      first("accepted Now(Released)"),
+    )
+    let assert Ok(Some(runtime.Settled(Error(orders.Unavailable("B"))))) =
+      dict.get(run.world.owed, "o1")
+    let assert #(4, 0, 0) = shelf(run.world, "A")
+    let assert #(2, 0, 0) = shelf(run.world, "B")
+  })
+  io.println(
+    "memory: three units of two were refused once and the order's caller told once, in "
+    <> int.to_string(list.length(schedules))
+    <> " schedules that stop after every commit",
+  )
+}
+
+fn shelf(world: World, sku: String) -> #(Int, Int, Int) {
+  dict.get(world.skus, sku) |> option.from_result |> readback.within_stock
 }
 
 fn failures(sim: Simulation(World)) -> List(Failure) {
@@ -418,6 +505,10 @@ fn together() -> Nil {
     any_line(fn(l) { l.hold == Some(contract.Expired) }),
   )
   seen(runs, "a late reply answered stale", ended(_, "refused Stale"))
+  seen(runs, "a cancellation overtook its confirmation", ended(
+    _,
+    "refused NotHeld(Released)",
+  ))
   seen(runs, "a step repeated after a lost acknowledgement", fn(run) {
     list.any(run.trace, fn(f) { list.any(f.commits, fn(c) { c.again }) })
   })
@@ -433,5 +524,6 @@ fn together() -> Nil {
 pub fn main() -> Nil {
   fixed()
   explored()
+  three_of_two()
   together()
 }
