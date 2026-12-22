@@ -4,6 +4,7 @@
 //// rejection (a missing privilege) is counted and quarantined after three
 //// attempts.
 
+import adversity_support as s
 import check
 import folio/codec
 import folio/context
@@ -11,11 +12,11 @@ import folio/error
 import folio/port
 import folio/runtime
 import folio/workflow
-import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import installed
+import pog
 
 @external(erlang, "delivery_faults_ffi", "setup")
 fn setup() -> Nil
@@ -25,6 +26,9 @@ fn bump(key: String) -> Int
 
 @external(erlang, "delivery_faults_ffi", "count")
 fn count(key: String) -> Int
+
+@external(erlang, "delivery_faults_ffi", "times")
+fn times(key: String) -> List(Int)
 
 fn receive(kind: String) -> Result(Nil, error.Declined) {
   let calls = bump(kind)
@@ -75,14 +79,29 @@ pub fn main() {
       runtime.submit(store, kind, emit, kind)
   })
   let assert Ok(runner) = runtime.start(store, 10)
-  process.sleep(1500)
+  s.until(
+    fn() {
+      count("busy") >= 8
+      && count("connection") >= 8
+      && case runtime.backlog(store) {
+        Ok(runtime.Backlog(pending: 3, paused: 1, ..)) -> True
+        _ -> False
+      }
+    },
+    30_000,
+    "each receiver called as often as it takes",
+  )
   let assert Ok(Nil) = runtime.stop(runner.data)
 
-  let busy = count("busy")
-  let connection = count("connection")
-  // At a 10 ms poll an undeferred item would be retried about 150 times.
-  let assert True = busy >= 3 && busy <= 20
-  let assert True = connection >= 3 && connection <= 20
+  list.each(["busy", "connection"], fn(kind) { deferred(times(kind), kind) })
+  // Nor is an item put off for longer than that.
+  let assert 2 =
+    s.scalar(
+      pog.named_connection(pool),
+      "SELECT count(*) FROM delivery_faults.folio_pending,
+        (SELECT extract(epoch FROM clock_timestamp()) * 1000 AS now) AS clock
+      WHERE NOT paused AND available <= now + greatest((now - due) / 4, 100)",
+    )
   let assert 3 = count("privilege")
   let assert 3 = count("flaky")
   let assert Ok([
@@ -92,9 +111,27 @@ pub fn main() {
     runtime.backlog(store)
   io.println(
     "Delivery faults: a busy receiver was called "
-    <> int.to_string(busy)
+    <> int.to_string(count("busy"))
     <> " times and a disconnected one "
-    <> int.to_string(connection)
-    <> " in 1.5 s without quarantine; a missing privilege was quarantined after 3; a flaky receiver delivered on its third call",
+    <> int.to_string(count("connection"))
+    <> ", each after a growing delay and without quarantine; a missing privilege was quarantined after 3; a flaky receiver delivered on its third call",
   )
+}
+
+/// The worker polls every 10 ms, but calls an item again only after 100 ms, or
+/// a quarter of the time that it is late if that is more. A slow machine makes
+/// a delay longer and never shorter, so this holds at any pace. The database
+/// and this program each round their clock to a millisecond.
+fn deferred(calls: List(Int), kind: String) -> Nil {
+  let assert [first, ..] = calls
+  use #(call, next) <- list.each(list.window_by_2(calls))
+  let least = int.max(100, { call - first } / 4)
+  let assert True = next - call >= least - 2
+    as {
+      kind
+      <> " was called again after "
+      <> int.to_string(next - call)
+      <> " ms, not "
+      <> int.to_string(least)
+    }
 }
