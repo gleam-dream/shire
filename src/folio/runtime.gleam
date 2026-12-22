@@ -90,11 +90,18 @@ pub fn data(store: Store(Memory(db))) -> db {
   engine.data(store)
 }
 
-/// The same store, checking its ports: after each `save` the turn loads
-/// again and faults with `Port` unless the state is the evolved one. Wrap
-/// the store in every test that runs a port, on both backends; not in
-/// production, where it doubles the reads. It does not see:
+/// The same store, checking its ports and rules. After each `save` the turn
+/// loads again and faults with `Port` unless the state is the evolved one.
+/// `key`, `decide`, `evolve` and `react` run twice in a turn, and one that
+/// gives something else the second time is the fault
+/// `Port("react of order gave something else the second time")`: it reads a
+/// clock, a random number or what another process changes, so a retry or a
+/// replay would differ too. Wrap the store in every test that runs a port, on
+/// both backends; not in production, where it doubles the reads and the rules.
+/// It does not see:
 ///
+/// - a rule that gives the same twice by chance, such as one that reads a
+///   clock in whole seconds;
 /// - a fact that `load` missed or read wrongly;
 /// - a mistake that `load` and `save` share;
 /// - anything that `save` writes beside the state, such as a counter on

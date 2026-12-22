@@ -879,10 +879,15 @@ two contexts of one name, so it does not show
 
 Wrap the store in every test that runs a port. After each `save` the turn loads
 again and ends with `Port(reason)` unless the state is the evolved one. Without
-it a wrong `save` is silent. In production it would double the reads.
+it a wrong `save` is silent. It also runs `key`, `decide`, `evolve` and `react`
+twice, and ends with `Port("react of order gave something else the second time")`
+if one of them reads a clock or a random number. In production it would double
+the reads and the rules.
 
 It does not see:
 
+- a rule that gives the same twice by chance, such as one that reads a clock in
+  whole seconds;
 - a fact that `load` missed or read wrongly. The
   [comparison of both stores](#one-list-of-commands-both-stores) does;
 - a mistake that `load` and `save` share;

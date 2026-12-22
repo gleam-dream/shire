@@ -241,7 +241,7 @@ pub opaque type Effect(by) {
   Post(target: Identity, encoded: Result(String, Fault))
   /// With the event's key beside its text.
   Tell(event: Identity, encoded: Result(#(String, String), Fault))
-  Arm(timer: Timer, encoded: Result(String, Fault), due: Int)
+  Arm(timer: Timer, encoded: Result(String, Fault), due: Timestamp)
   Disarm(timer: Timer)
 }
 
@@ -260,7 +260,7 @@ pub fn arm(
   command: c,
   due: Timestamp,
 ) -> Effect(by) {
-  Arm(deadline.timer, deadline.encode(command), moment.unix(due))
+  Arm(deadline.timer, deadline.encode(command), due)
 }
 
 pub fn disarm(deadline: Deadline(by, c)) -> Effect(by) {
@@ -433,6 +433,7 @@ fn compile_effects(
       }
       Arm(timer, encoded, due) -> {
         use <- owned(timer)
+        let due = moment.unix(due)
         use <- bool.guard(
           !p.time_ok(due),
           Error(error.Invalid("due time of " <> called(timer))),
@@ -461,6 +462,25 @@ type Plan(c, s, d, r) {
   )
 }
 
+/// Run a rule, and in a checked turn once more: it has to give the same.
+fn same(
+  check: Bool,
+  rule: String,
+  of: Identity,
+  run: fn() -> a,
+  next: fn(a) -> Result(b, Fault),
+) -> Result(b, Fault) {
+  let first = run()
+  case check && run() != first {
+    True -> changed(rule, of)
+    False -> next(first)
+  }
+}
+
+fn changed(rule: String, of: Identity) -> Result(a, Fault) {
+  Error(error.Port(part(rule, of) <> " gave something else the second time"))
+}
+
 /// Bind pure decide, evolve and react functions to a port. A refusal never
 /// saves.
 pub fn define(
@@ -474,16 +494,19 @@ pub fn define(
     use body <- result.map(checked(ep.reason, reason, "refusal", ep.id))
     Plan(p.No(body), None, [], [], broken)
   }
-  let plan = fn(state, facts, command, input: Input) {
+  let plan = fn(state, facts, command, input: Input, check) {
     let now = moment.timestamp(input.now)
-    let #(choice, unless) = decide(state, facts, command, now)
+    use #(choice, unless) <- same(check, "decide", ep.id, fn() {
+      decide(state, facts, command, now)
+    })
     let apply = fn(answer, change) {
       use reply <- result.try(case answer {
         Some(a) -> result.map(checked(ep.answer, a, "answer", ep.id), p.Yes)
         None -> Ok(p.Later)
       })
-      let step = Step(command, state, change, evolve(state, change))
-      let effects = react(step, now)
+      use after <- same(check, "evolve", ep.id, fn() { evolve(state, change) })
+      let step = Step(command, state, change, after)
+      use effects <- same(check, "react", ep.id, fn() { react(step, now) })
       use actions <- result.map(compile_effects(ep.id, input, effects))
       Plan(reply, Some(step), actions, unless, None)
     }
@@ -557,6 +580,11 @@ pub fn define(
   }
   let run = fn(session: p.Session(mode), input: Input, check) {
     use command <- result.try(decode(ep.command, input.body, "command", ep.id))
+    let moved = check && owner(ep, input.body) != Ok(input.owner)
+    use _ <- result.try(case moved {
+      True -> changed("key", ep.id)
+      False -> Ok(Nil)
+    })
     use #(#(state, facts), locked) <- result.try(port.load(
       over,
       session.data,
@@ -566,7 +594,7 @@ pub fn define(
       True -> session.unwritten(locked) |> result.replace(None)
       False -> Ok(Some(locked))
     })
-    use plan <- result.try(plan(state, facts, command, input))
+    use plan <- result.try(plan(state, facts, command, input, check))
     use #(plan, data) <- result.try(save(session, plan, locked))
     use _ <- result.try(case plan.step {
       Some(step) if check -> {
@@ -596,7 +624,7 @@ pub fn define(
         ))
         use state <- result.try(decode(codecs.0, kept.state, "state", ep.id))
         use facts <- result.try(decode(codecs.1, kept.facts, "facts", ep.id))
-        use plan <- result.try(plan(state, facts, command, input))
+        use plan <- result.try(plan(state, facts, command, input, False))
         // Nothing is saved here, so the record says what broke. Rules that do
         // not name it any more accept the change, which differs from the record.
         use plan <- result.try(

@@ -93,7 +93,7 @@ outside a turn and answers with a `Fault`.
 | `memory`, `at`, `data` | Make a memory store, move its clock, read its value |
 | `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver, or serve it by a link |
 | `unopened` | A store that is opened by its first call: the other side of a link |
-| `checked` | Check every `save`, in tests |
+| `checked` | Check every `save`, and that each rule gives the same twice, in tests |
 | `within`, `observed` | The same store with another limit for each call, or with an observer |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
 | `settlement` → `Settlement` (`Open`, `Settled`) | What became of a command that was `Owed` |
@@ -124,7 +124,7 @@ The rest takes both.
 | `Busy`, `Uncertain` | Nothing was committed within the limit, or COMMIT got no answer: send the same ID again |
 | `Standby` | The server takes no writes: send the same ID again |
 | `Storage(sqlstate)`, `Constraint(name)` | PostgreSQL refused a statement |
-| `Port(reason)` | A port broke its contract |
+| `Port(reason)` | A port broke its contract, or a rule that a checked store ran twice |
 | `Corrupt(resource)` | Stored text or a stored row cannot be read: `"refusal of order"` |
 | `CallbackFailed` | The application's code raised in a delivery |
 | `SchemaChanged` | The database is at another release than the definition |

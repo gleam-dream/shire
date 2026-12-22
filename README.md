@@ -282,7 +282,8 @@ pub fn memory() -> LoanPort(Memory(Shelves)) {
 
 Each call returns a new store, `runtime.at` moves its clock, and `runtime.data`
 returns the value. `runtime.checked` loads again after each save and faults
-unless the state is the evolved one; use it in every test:
+unless the state is the evolved one. It also runs each rule twice, and faults if
+one reads a clock or a random number. Use it in every test:
 
 ```gleam
 let assert Ok(app) = loans.new(loans.memory())
