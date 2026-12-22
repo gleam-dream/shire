@@ -43,7 +43,8 @@ pub type Named =
 
 pub const both = [#("room_not_full", "full"), #("seat_free", "taken")]
 
-/// What `use_named` said last in this process.
+/// What `use_named` said last in this process. With `refuse` the decision itself
+/// refuses, for that reason, and names the others all the same.
 @external(erlang, "replay_test_ffi", "writer")
 pub fn named() -> List(Named)
 
@@ -72,9 +73,10 @@ pub fn new(port: TakePort(mode), named: fn() -> List(Named)) -> Rooms(mode) {
       port,
       decide: fn(seats, open, c: Take, _) {
         let loaded = " of " <> int.to_string(list.length(seats))
-        let seated = case c.1 {
-          "later" <> _ -> workflow.Owe(c.1)
-          _ -> workflow.Accept(list.length(seats) + 1, c.1)
+        let seated = case list.key_find(named(), "refuse"), c.1 {
+          Ok(reason), _ -> workflow.Refuse(reason)
+          _, "later" <> _ -> workflow.Owe(c.1)
+          _, _ -> workflow.Accept(list.length(seats) + 1, c.1)
         }
         case open {
           False -> workflow.Refuse("closed")
@@ -296,6 +298,10 @@ pub fn replays(s: runtime.Store(m)) -> Nil {
   check([#("room_not_full", "no place")], "two", runtime.Diverged)
   check([#("room_full", "full")], "two", runtime.Diverged)
   check([], "two", runtime.Diverged)
+  // Rules that refuse by themselves save nothing, so nothing breaks. That
+  // differs from the record, also with the same words.
+  check([#("refuse", "shut"), ..both], "two", runtime.Diverged)
+  check([#("refuse", "full of 1"), ..both], "two", runtime.Diverged)
   // An accepted turn broke nothing, so it does not depend on the names.
   check([], "one", runtime.Reproduced)
   use_named(both)

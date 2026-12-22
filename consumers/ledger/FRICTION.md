@@ -111,7 +111,11 @@ controls run, and then exactly their seven accounts. With it, it finds nothing.
   scenario stopped with `Port("the state loaded after the save is not the
   evolved state")`.
 - **`Step.before`** lets the payment port leave the account row alone when its
-  credit did not change.
+  credit did not change. The trigger behind the credit limit writes that row
+  all the same, since a payment changes what the account owes. So payments on
+  different invoices of one account now wait for each other. That is the price
+  of the constraint, and a reason to keep a total this way only for a rule that
+  is worth it.
 - **Enum columns** need no error case: Squirrel makes a Gleam type of each, and
   the compiler checks both directions of the mapping.
 
