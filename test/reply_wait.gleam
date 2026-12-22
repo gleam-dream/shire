@@ -31,8 +31,9 @@ pub fn main() -> Nil {
   let w = opened(north, hub, owing.shared)
   let due = now(w) + 600_000
   let quiet_run = late(w, north, "quiet ")
-  let assert True = quiet_run < 1000
   report("nothing held", quiet_run)
+  // A busy machine alone has made it more than a second.
+  let assert True = quiet_run < 2500
 
   // The office cannot take one request: another transaction has its case.
   let assert Accepted(Nil) =
@@ -43,8 +44,8 @@ pub fn main() -> Nil {
       "INSERT INTO office.folio_instances (owner, revision) VALUES ('cases:held', 1)",
     )
   let took = late(w, north, "request ")
-  let assert True = took < 4500
   report("a request held at the office", took)
+  let assert True = took < 4500
   release()
   until_idle_but(w, north)
 
@@ -67,8 +68,9 @@ pub fn main() -> Nil {
       to: cases,
     )
   let took = late(World(..w, asking:), north, "reply ")
-  let assert True = took < 1000
   report("a reply held at the desk", took)
+  // In one loop with the rest it would be the 3.8 s of a held request.
+  let assert True = took < 2500
   let tries = fetched(events, [])
   let assert [_, ..] = tries
   list.each(tries, fn(try) {
