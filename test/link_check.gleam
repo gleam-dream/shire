@@ -16,10 +16,12 @@ import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
+import gleam/result
 import gleam/string
 import installed
 import pair.{type Asker, type Helper}
 import pog
+import rounds.{until_in_time}
 
 type World {
   World(
@@ -209,25 +211,38 @@ fn failing(w: World, context: String, code: String, work: fn() -> a) -> a {
 /// can clear it, and counted if somebody has to repair it, by the rules the
 /// worker has for its own. A fault of the asker's own turn stays its own.
 fn faults(w: World) -> Nil {
-  let there = fn(code) {
-    let ticket = asked(w, "yes " <> code)
+  let there = fn(code, text) {
+    let ticket = asked(w, "yes " <> text)
+    let started = clock()
     let fault = failing(w, "helper", code, fn() { delivered(w, ticket) })
-    let assert Ok(Nil) = delivered(w, ticket)
-    fault
+    let ms = clock() - started
+    let said = string.inspect(fault) <> " after " <> int.to_string(ms) <> " ms"
+    let assert Ok(Nil) = delivered(w, ticket) as said
+    #(fault, ms, said)
   }
-  let postponed = fn(code, why: Fault) {
-    let assert True =
-      there(code) == Error(Unacknowledged(RetryLater(string.inspect(why))))
-      as code
+  let postponed = fn(why: Fault) {
+    Error(Unacknowledged(RetryLater(string.inspect(why))))
   }
   let counted = fn(code) {
+    let #(fault, _, said) = there(code, code)
     let assert True =
-      there(code)
-      == Error(Unacknowledged(Rejected(string.inspect(Storage(code)))))
-      as code
+      fault == Error(Unacknowledged(Rejected(string.inspect(Storage(code)))))
+      as { code <> ": " <> said }
   }
-  postponed("40001", error.Busy)
-  postponed("53100", Storage("53100"))
+  let #(fault, _, said) = there("53100", "53100")
+  let assert True = fault == postponed(Storage("53100")) as said
+  // The helper tries again until its 5 s are nearly over, so a busy machine can
+  // be too late here as in `limited`.
+  until_in_time("a delivery to a contended helper", fn(round) {
+    let #(fault, ms, said) = there("40001", "40001" <> round)
+    let in_time = fault == postponed(error.Busy)
+    let ended = fault == Error(error.Uncertain) && ms > 4900
+    let assert True = in_time || ended as said
+    case in_time {
+      True -> Ok(Nil)
+      False -> Error(said)
+    }
+  })
   counted("42501")
   counted("57014")
   // The reply is the asker's own turn.
@@ -245,36 +260,81 @@ fn faults(w: World) -> Nil {
 /// A turn over a link has what is left of its delivery's limit. If it took a
 /// full one of its own, the delivery would end it, and answer `Uncertain`
 /// where nothing was committed.
+///
+/// A turn gives up 100 ms before its delivery would end it. A machine that
+/// stands still for longer than that gives the other answers here, and they are
+/// right: none says that something was committed or refused, so the worker
+/// postpones the item, and the next delivery finishes it. Each round holds
+/// Folio to that. The answer of a machine that is in time is asked of one.
 fn limited(w: World) -> Nil {
   let patient = runtime.within(w.asking, 1200)
-  let try = fn(context) {
-    let ticket = asked(w, "yes, contended " <> context)
-    use <- failing(w, context, "40001")
-    let started = clock()
-    let assert Error(fault) = runtime.deliver(patient, ticket)
-    let ms = clock() - started
-    let assert True = ms > 900 && ms < 1500 as int.to_string(ms)
-    discarded(w)
-    #(fault, ms)
+  let later = fn(fault) { Unacknowledged(RetryLater(string.inspect(fault))) }
+  let try = fn(context, in_time: Fault, late: List(Fault)) {
+    use round <- until_in_time("a delivery to a contended " <> context)
+    let ticket = asked(w, "yes, contended " <> context <> round)
+    let #(ended, ms) =
+      failing(w, context, "40001", fn() {
+        let started = clock()
+        let ended = runtime.deliver(patient, ticket) |> result.replace(Nil)
+        #(ended, clock() - started)
+      })
+    let #(there, back) = both(w, ticket)
+    let said =
+      string.inspect(ended)
+      <> " after "
+      <> int.to_string(ms)
+      <> " ms, with "
+      <> string.inspect(there)
+      <> " at the helper"
+    // On any machine. No receipt could be written where turns contend, and
+    // nobody gives up before the limit.
+    let known = list.map([in_time, ..late], Error)
+    let assert True = list.contains(known, ended) && ms > 900 as said
+    let assert True = back == None && { there == None || context == "asker" }
+      as said
+    let assert Ok(Nil) = delivered(w, ticket) as said
+    let assert #(Some(Accepted(_)), Some(Accepted(_))) = both(w, ticket)
+    let arrived = there != None || context == "helper"
+    case ended == Error(in_time) && ms < 1500 && arrived {
+      True -> Ok(ms)
+      False -> Error(said)
+    }
   }
-  let #(fault, there) = try("helper")
-  let assert True =
-    fault == Unacknowledged(RetryLater(string.inspect(error.Busy)))
-  let #(fault, back) = try("asker")
-  let assert True = fault == error.Busy
-  // The other store's own limit counts too, if it is shorter.
+  // Late, the delivery ends while it looks at its own item, or is ended while
+  // the helper still tries.
+  let there = try("helper", later(error.Busy), [error.Busy, error.Uncertain])
+  // Late, the delivery is ended while the reply still tries, or the helper has
+  // had no time to answer or to hear that its answer was committed.
+  let back =
+    try("asker", error.Busy, [
+      error.Uncertain,
+      later(error.Busy),
+      later(error.Uncertain),
+    ])
+  // The other store's own limit counts too, if it is shorter. Without it the
+  // delivery would take 5 s.
   let hasty = runtime.within(w.helping, 300)
   let asking = installed.open(w.asker.definition, w.pool)
   let asking = linked(w.asker, w.helper, asking, hasty)
-  let ticket = asked(World(..w, asking:), "yes, in haste")
-  let started = clock()
-  let assert Error(Unacknowledged(RetryLater(_))) =
-    failing(w, "helper", "40001", fn() { runtime.deliver(asking, ticket) })
-  let assert True = clock() - started < 1000
-  discarded(w)
+  {
+    use round <- until_in_time("a delivery to a hasty helper")
+    let ticket = asked(World(..w, asking:), "yes, in haste" <> round)
+    let #(ended, ms) =
+      failing(w, "helper", "40001", fn() {
+        let started = clock()
+        let ended = runtime.deliver(asking, ticket) |> result.replace(Nil)
+        #(ended, clock() - started)
+      })
+    let said = string.inspect(ended) <> " after " <> int.to_string(ms) <> " ms"
+    let assert True = ended == Error(later(error.Busy)) as said
+    discarded(w)
+    case ms < 1000 {
+      True -> Ok(Nil)
+      False -> Error(said)
+    }
+  }
   // A worker hands on its few attempts too, so that a contended receiver does
-  // not keep its page.
-  let _ = asked(w, "yes, by a worker")
+  // not keep its page. Without them it would keep it for 5 s.
   let postponed = fn() {
     installed.number(
       w.pool,
@@ -282,17 +342,24 @@ fn limited(w: World) -> Nil {
     )
     == 1
   }
-  let gave_up =
-    failing(w, "helper", "40001", fn() {
-      let started = clock()
-      let assert Ok(worker) = runtime.start(w.asking, 5)
-      until("the postponement", postponed)
-      let ms = clock() - started
-      let assert Ok(Nil) = runtime.stop(worker.data)
-      ms
-    })
-  let assert True = gave_up < 1500 as int.to_string(gave_up)
-  discarded(w)
+  let gave_up = {
+    use round <- until_in_time("a worker's postponement")
+    let _ = asked(w, "yes, by a worker" <> round)
+    let ms =
+      failing(w, "helper", "40001", fn() {
+        let started = clock()
+        let assert Ok(worker) = runtime.start(w.asking, 5)
+        until("the postponement", postponed)
+        let ms = clock() - started
+        let assert Ok(Nil) = runtime.stop(worker.data)
+        ms
+      })
+    discarded(w)
+    case ms < 1500 {
+      True -> Ok(ms)
+      False -> Error("after " <> int.to_string(ms) <> " ms")
+    }
+  }
   io.println(
     "postgres: a delivery over a link with a limit of 1200 ms ended after "
     <> int.to_string(there)
