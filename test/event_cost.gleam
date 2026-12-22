@@ -204,7 +204,7 @@ fn copied(pool: Pool, store: Store, told, say) -> Nil {
   }
 }
 
-fn pct(times: List(Int), part: Int) -> String {
+pub fn pct(times: List(Int), part: Int) -> String {
   let sorted = list.sort(times, int.compare)
   list.drop(sorted, list.length(sorted) * part / 100)
   |> list.first

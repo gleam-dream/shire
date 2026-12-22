@@ -5,6 +5,7 @@
 # Usage: scripts/planted erasure      the guards of an erasure
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
+#        scripts/planted chains       those of an order, a chain and a refusal
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -21,6 +22,11 @@ queries=src/folio/internal/queries/sql.gleam
 runtime=src/folio/runtime.gleam
 subscription=src/folio/internal/subscription.gleam
 sql=src/folio/internal/sql.gleam
+poller=src/folio_poller.erl
+
+# A loop for each queue of a worker, and one for all of them.
+apart='[taking(own), ..list.map(others, fn(one) { taking([one]) })]'
+together='[taking(list.append(own, others))]'
 
 # The module that has the scenarios, and what its cluster needs besides.
 module=erase_check
@@ -67,9 +73,9 @@ without "a taken reply's receipt goes with its request" late "$queries" 'FROM se
 without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)' 'Ok(works)'
 without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count(reason)' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" orphaned "$postgres" 'erased: True' 'erased: False'
-without "a message without a reply is done" linked "$engine" 'Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(Nil)' 'Error(error.Obsolete), Some(Route(reply: None, ..)) -> Ok(Nil)'
-without "a reply taken and erased is done" linked "$engine" 'case accept(from, id, message, None) {
-        Error(error.Erased)' 'case accept(from, id, message, None) {
+without "a message without a reply is done" linked "$engine" 'Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(p.Taken)' 'Error(error.Obsolete), Some(Route(reply: None, ..)) -> Ok(p.Taken)'
+without "a reply taken and erased is done" linked "$engine" 'case accept(from, id, message, p.Asked(depth + 1, None)) {
+        Error(error.Erased)' 'case accept(from, id, message, p.Asked(depth + 1, None)) {
         Error(error.Obsolete)'
 without "a late reply taken and erased is done" taken "$engine" '// Taken before, and erased since.
         Error(error.Erased)' '// Taken before, and erased since.
@@ -83,9 +89,9 @@ without "pending work is looked at first" moving "$engine" '      use seen <- re
       use #(waiting, unread) <- result.map(
         erase_pending(store, pool, picked, "", seen),
       )'
-without "an item whose turn is known goes" renewed "$engine" 'case option.map(dispatch.source, session.take) {' 'case option.map(None, session.take) {'
+without "an item whose turn is known goes" renewed "$engine" 'case option.map(p.source(dispatch.cause), session.take) {' 'case option.map(None, session.take) {'
 without "an outlet's receipt is looked at first" renewed "$postgres" 'Some(_) -> Ok(#(now, Delivered))' 'Some(_) -> Ok(#(now, Waiting))'
-without "only a call is recorded as delivered" vanished "$engine" 'None if dispatch.known -> Error(error.Busy)' 'None if False -> Error(error.Busy)'
+without "only a call is recorded as delivered" vanished "$engine" 'p.Item(_, p.Known) -> Error(error.Busy)' 'p.Item(_, p.Known) if False -> Error(error.Busy)'
 without "a receipt is erased by its time too" reused "$queries" ' AND j.moment = named.moment' ''
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
       sql.count(tx, queries.erase' '      use tx <- sql.serial(call)
@@ -94,7 +100,7 @@ without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(
 
 listeners() {
   module=apart_check
-  without "a loop for each outlet" stopped "$runtime" 'list.map(engine.loops(store))' 'list.map([store])'
+  without "a loop for each outlet" stopped "$engine" "$apart" "$together"
   without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
   module=behind_check
   without "a store is checked at its first call" damaged "$engine" 'use _ <- result.try(opened(store, call))' ''
@@ -117,7 +123,7 @@ events() {
   without "an ended subscription gets no copy" ended "$subscription" 'one.ended == None' 'True'
   without "an ended subscription gets no import" ended "$engine" 'use <- bool.guard(one.ended != None, Error(error.Obsolete))' ''
   without "a subscriber is served by its link" fan "$engine" 'p.Copies(event, name) -> Ok(ASubscriber(event, name, queue))' 'p.Copies(_, _) -> Error(Nil)'
-  without "a loop for each subscriber" slow "$runtime" 'list.map(engine.loops(store))' 'list.map([store])'
+  without "a loop for each subscriber" slow "$engine" "$apart" "$together"
   without "a copied database holds events back" clone "$engine" 'm.id.kind == Decides })
     |> list.map(fn(m) { m.id.name })
   use tx' 'm.id.kind != Forwards })
@@ -129,4 +135,42 @@ events() {
   without "an import can be waited for" imported "$sql" 'use _ <- result.try(lock(tx, call.schema, "ROW EXCLUSIVE", 750))' ''
 }
 
-"${1:?name the guards: erasure, listeners or events}"
+chains() {
+  module=chains_check
+  without "a turn looks for what comes before its item" early "$engine" 'use _ <- result.try(its_turn(on, work))' ''
+  without "a page leaves out what waits" early "$queries" '($4 OR place = 0 OR NOT EXISTS' '(true OR $4 OR place = 0 OR NOT EXISTS'
+  without "a worker leaves out what waits" behind "$queries" 'AND (place = 0 OR NOT EXISTS' 'AND (true OR place = 0 OR NOT EXISTS'
+  without "a look that is not tracked" untracked "$engine" 'On(call, _) -> sql.aside(call, pg.waits(_, work))' 'On(call, _) -> sql.serial(call, pg.waits(_, work))'
+  without "other loops are woken" at_once "$runtime" 'Some(_) -> woken()' 'Some(_) -> Nil'
+  without "a loop that is looking looks again" woken "$poller" 'Wait = case Loop#loop.woken of true' 'Wait = case false of true'
+  without "another context is not woken" woken "$poller" '{Tick, false}' '{Tick, true}'
+  without "a long chain is stopped" endless "$engine" 'work.depth > p.longest_chain' 'work.depth < 0'
+  without "a long chain is paused at once" endless "$queries" 'paused = failures >= 2 OR depth > $4' 'paused = failures >= 2 OR depth > $4 + 100'
+  without "a resume begins a chain anew" endless "$queries" "failures = 0, depth = 0,
+  reason = ''
+WHERE id = \$1" "failures = 0,
+  reason = ''
+WHERE id = \$1"
+  without "so does a resume of all" endless "$queries" "failures = 0, depth = 0,
+    reason" "failures = 0,
+    reason"
+  without "a wait begins a chain anew" honest "$engine" 'case due > input.now {
+          True -> 0' 'case due > input.now {
+          True -> next'
+  without "a deadline for now is no wait" honest "$engine" 'case due > input.now {
+          True -> 0
+          False -> next' 'case due > input.now {
+          True -> 0
+          False -> 0'
+  without "a link hands on how long a chain is" circle "$engine" 'accept(to, id, message, p.Asked(depth, asker))' 'accept(to, id, message, p.Asked(0, asker))'
+  without "an answer goes on with the chain" circle "$engine" 'case accept(from, id, message, p.Asked(depth + 1, None))' 'case accept(from, id, message, p.Asked(0, None))'
+  without "a late answer does too" circle "$engine" 'p.Asked(offer.depth, None)' 'p.Asked(0, None)'
+  without "the copy of an event does too" circle "$engine" 'None, None, input.depth + 1)' 'None, None, 0)'
+  without "a receiver's refusal is told" told "$engine" 'Ok(p.No(_)) -> p.Refused' 'Ok(p.No(_)) -> p.Taken'
+  without "a replay knows a refusal" told "$engine" 'refused: kept.facts == refused' 'refused: False'
+  without "who answers late hears of a refusal" elsewhere "$engine" 'done -> result.map(done, fn(done) { handed(done.1) })' 'done -> result.replace(done, p.Taken)'
+  module=chains_crash
+  without "a turn looks for what comes before its item" receiver "$engine" 'use _ <- result.try(its_turn(on, work))' ''
+}
+
+"${1:?name the guards: erasure, listeners, events or chains}"

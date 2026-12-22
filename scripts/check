@@ -160,6 +160,25 @@ part_unheard() {
   scripts/planted events
 }
 
+# What follows a turn: an order that a rule asked for, a chain that does not end
+# and a refusal, and programs that are killed on the way.
+part_chains() {
+  local module
+  disposable
+  start_cluster
+  for module in chains_check chains_crash; do
+    if ! gleam run -m "$module" > "$tmp/$module.log" 2>&1; then
+      tail -n 80 "$tmp/$module.log"
+      exit 1
+    fi
+    grep -E "^(postgres|poller):" "$tmp/$module.log"
+  done
+}
+
+part_unchained() {
+  scripts/planted chains
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -180,6 +199,7 @@ part_turns() {
   gleam run -m quickstart
   gleam run -m ids
   gleam run -m announced
+  gleam run -m ordered
   example reminders
   example billing
   gleam run
@@ -512,13 +532,14 @@ part_upgrades() {
   (cd "$tmp/layout" && gleam run -m layout_refused)
 }
 
-# What the look for owed replies costs, and what an event does. Only
+# What the look for owed replies costs, and what an event and an order do. Only
 # `scripts/qualify` runs it.
 part_looks() {
   disposable
   start_cluster
   gleam run -m return_cost
   gleam run -m event_cost
+  gleam run -m order_cost
 }
 
 # --- One part ---------------------------------------------------------------
@@ -535,7 +556,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard newcomer delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard chains unchained newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
