@@ -17,6 +17,7 @@ import gleam/dynamic/decode as d
 import gleam/json as j
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 
 const version = 2
 
@@ -47,16 +48,29 @@ pub fn trace(
   actions: List(p.Action),
   broken: Option(String),
 ) -> String {
+  let evidence =
+    option.map(evidence, fn(evidence) {
+      Evidence(..evidence, after: option.map(evidence.after, digest))
+    })
+  write(revision, rules, origin, evidence, actions, broken)
+}
+
+/// The same with the digest of the state after, and not that state.
+fn write(
+  revision: Int,
+  rules: Int,
+  origin: String,
+  evidence: Option(Evidence),
+  actions: List(p.Action),
+  broken: Option(String),
+) -> String {
   let kept = case evidence {
     None -> []
     Some(evidence) -> [
       #("formats", j.string(evidence.formats)),
       #("state", j.string(evidence.state)),
       #("facts", j.string(evidence.facts)),
-      #(
-        "after",
-        j.nullable(evidence.after, fn(after) { j.string(digest(after)) }),
-      ),
+      #("after", j.nullable(evidence.after, j.string)),
       #("effects", j.array(actions, action)),
     ]
   }
@@ -134,6 +148,65 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
     }
   }
   j.parse(trace, decoder) |> result.replace_error(error.Corrupt("journal"))
+}
+
+/// The effects in a trace with evidence, if Folio wrote all of it: read and
+/// written again it is the same text. A state after is only a digest.
+pub fn effects(trace: String) -> Result(List(p.Action), Fault) {
+  let read = {
+    use after <- d.field("after", d.optional(d.string))
+    use effects <- d.field("effects", d.list(effect()))
+    d.success(#(after, effects))
+  }
+  let corrupt = Error(error.Corrupt("journal"))
+  case kept(trace), j.parse(trace, read) {
+    Ok(Some(kept)), Ok(#(after, effects)) -> {
+      let Kept(revision:, rules:, origin:, formats:, state:, facts:, broken:) =
+        kept
+      let evidence = Evidence(formats:, state:, facts:, after:)
+      let whole =
+        option.map(after, string.length) |> option.unwrap(digits) == digits
+      let again =
+        write(revision, rules, origin, Some(evidence), effects, broken)
+      case whole && again == trace {
+        True -> Ok(effects)
+        False -> corrupt
+      }
+    }
+    _, _ -> corrupt
+  }
+}
+
+/// Of a digest.
+const digits = 64
+
+/// Copies and events were written as other work is.
+fn effect() -> d.Decoder(p.Action) {
+  let cancel = d.at(["cancel"], d.string) |> d.map(p.Cancel)
+  let settle = {
+    use result <- d.field("settle", d.string)
+    use detail <- d.field("body", d.string)
+    case p.read_reply(result, detail) {
+      Ok(reply) -> d.success(p.Settle(reply))
+      Error(_) -> d.failure(p.Settle(p.Later), "a reply")
+    }
+  }
+  let line = {
+    use id <- d.field("line", d.string)
+    use place <- d.field("place", d.int)
+    d.success(p.Line(id:, place:))
+  }
+  let work = {
+    use id <- d.field("id", d.string)
+    use target <- d.field("target", d.string)
+    use body <- d.field("body", d.string)
+    use due <- d.field("due", d.int)
+    use slot <- d.field("slot", d.optional(d.string))
+    use line <- d.then(d.one_of(d.map(line, Some), or: [d.success(None)]))
+    // How long its chain was is not in the record.
+    d.success(p.Queue(p.Work(id, due, p.Envelope(target, body), slot, line, 0)))
+  }
+  d.one_of(cancel, or: [settle, work])
 }
 
 /// The constraint whose violation became this turn's refusal.

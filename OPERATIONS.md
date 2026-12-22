@@ -113,7 +113,7 @@ at any revision, and needs no right that the application's role lacks.
 | `Revision(database:)` | The database is at another revision. Expected before a release and before its down | Any other time, apply the release or deploy the matching code |
 | `Formats(workflow:)` | A message format changed under the same number | Raise the revision, or restore the format |
 | `Unread(id:, workflow:)` | Pending work that this code cannot take | Restore the format or the workflow, or let the work run out first |
-| `Turn(id:, workflow:, replay:)` | A recorded turn comes to another result. Only the latest of each workflow is named | Raise [the revision or the rules' number](STORAGE.md#when-only-a-rule-changes), or restore the rule |
+| `Turn(id:, workflow:, replay:)` | A recorded turn comes to another result (`Diverged`), or this code cannot read all of its record (`InsufficientEvidence`). Only the latest of each workflow is named | Raise [the revision or the rules' number](STORAGE.md#when-only-a-rule-changes), or restore the rule or the format. If neither changed, the row is damaged |
 
 `decided` says how many of the latest `turns` receipts were decided again. A
 receipt counts only if its port is `recorded`, its trace was not pruned, and it

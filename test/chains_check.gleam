@@ -7,7 +7,7 @@ import folio/error.{TooEarly}
 import folio/internal/engine
 import folio/port.{type Postgres}
 import folio/runtime.{
-  Accepted, Outlet, Own, Queued, Recorded, Refused, Reproduced,
+  Accepted, Diverged, Outlet, Own, Queued, Recorded, Refused, Reproduced,
 }
 import folio/telemetry
 import gate.{gated, held, session}
@@ -60,6 +60,7 @@ const scenarios = [
   #("circle", circle),
   #("honest", honest),
   #("told", told),
+  #("damaged", damaged),
   #("elsewhere", elsewhere),
   #("agreed", agreed),
   #("older", older),
@@ -744,6 +745,80 @@ fn told(w: World) -> Nil {
     runtime.compare(w.near.definition, w.pool, 100)
   io.println(
     "postgres: the receipts and the observer said of a message, here and over a link, that it was refused, and an older receipt replayed as it did",
+  )
+}
+
+/// What a record of an order or of an outlet says is read, or it is corrupt. It
+/// diverges only if it can be read.
+fn damaged(w: World) -> Nil {
+  go(w, "a", "across")
+  go(w, "b", "refused")
+  working(w.here, 5, fn() {
+    until("an empty queue", 1000, fn() {
+      installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
+    })
+  })
+  // One receipt with these edits, one at a time.
+  let edited = fn(which, edits) {
+    let row = "FROM near.folio_journal WHERE " <> which
+    let assert [id] = texts(w, "SELECT id " <> row)
+    let assert [trace] = texts(w, "SELECT trace::text " <> row)
+    let assert [result] = texts(w, "SELECT result " <> row)
+    let write = fn(result, detail, trace) {
+      let assert Ok(pog.Returned(1, _)) =
+        pog.query(
+          "UPDATE near.folio_journal SET result = $2, detail = $3, trace = $4::text::json WHERE id = $1",
+        )
+        |> pog.parameter(pog.text(id))
+        |> pog.parameter(pog.text(result))
+        |> pog.parameter(pog.text(detail))
+        |> pog.parameter(pog.text(trace))
+        |> pog.execute(pog.named_connection(w.pool))
+      Nil
+    }
+    let replayed = fn() {
+      case id {
+        "input:" <> id -> runtime.replay(w.here, id)
+        _ -> runtime.replay_delivery(w.here, id)
+      }
+    }
+    let assert Ok(Reproduced) = replayed()
+    list.each(edits, fn(edit) {
+      let #(result, detail, from, to, expected) = edit
+      let assert Ok(#(before, rest)) = string.split_once(trace, from)
+      write(result, detail, before <> to <> rest)
+      let found = replayed()
+      let assert True = found == expected
+        as string.inspect(#(which, edit, found))
+    })
+    write(result, "", trace)
+    let assert Ok(Reproduced) = replayed()
+    Nil
+  }
+  let journal = Error(error.Corrupt("journal"))
+  let receipt = Error(error.Corrupt("receipt"))
+  edited("id = 'input:a'", [
+    #("ok", "", "\"place\":1", "\"place\":2", Ok(Diverged)),
+    #("ok", "", "\"line\":\"", "\"line\":\"x", Ok(Diverged)),
+    #("ok", "", "\"place\":1", "\"place\":\"1\"", journal),
+    #("ok", "", "\"line\":", "\"lime\":", journal),
+    #("ok", "", ",\"place\":1", "", journal),
+  ])
+  edited("machine = 'out' AND result = 'no'", [
+    #("no", "", "\"facts\":\"refused\"", "\"facts\":\"gone\"", journal),
+    #("no", "", "\"state\":\"\"", "\"state\":\"x\"", journal),
+    #("no", "", "\"facts\":\"refused\"", "\"facts\":\"\"", Ok(Diverged)),
+    #("no", "x", "{", "{", receipt),
+    #("maybe", "", "{", "{", receipt),
+    #("ok", "", "{", "{", Ok(Diverged)),
+  ])
+  edited("machine = 'out' AND result = 'ok' AND command = 'a 1'", [
+    #("ok", "", "\"facts\":\"\"", "\"facts\":\"gone\"", journal),
+    #("ok", "x", "{", "{", receipt),
+    #("no", "", "{", "{", Ok(Diverged)),
+  ])
+  io.println(
+    "postgres: a recorded order, and what an outlet's receipt says, were corrupt to replay if they cannot be read, and diverged if they say something else",
   )
 }
 

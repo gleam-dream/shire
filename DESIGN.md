@@ -567,12 +567,16 @@ effects. They read none of your tables, write nothing and call no receiver.
 | Answer | Meaning |
 | --- | --- |
 | `Reproduced` | The current rules come to the same result. |
-| `Diverged` | They do not. A recorded result that was damaged since looks the same: it is compared, not read. |
+| `Diverged` | They do not, and all that the record says can be read. |
 | `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision or number of the rules, in other formats, or under an older Folio that kept no such evidence. |
 | `NotRecorded` | There is no turn with this ID. |
 | `Error(TraceExpired)` | Its trace was pruned. |
 | `Error(Erased)` | Its receipt was erased. |
-| `Error(Corrupt("journal"))` | Its evidence does not decode. |
+| `Error(Corrupt(what))` | The record cannot be read: `journal` for the evidence, the state after or the effects, `receipt` for the reply, or the text that a format of this definition does not read, such as `answer of order`. |
+
+A record is read only when the rules come to something else, because equal text
+was not damaged. Damage that leaves readable text, such as another number, still
+looks like `Diverged`. A turn at another revision is not looked at.
 
 Whatever replay answers, the ID still returns its recorded outcome, or
 `Erased`.

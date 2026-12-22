@@ -308,8 +308,8 @@ pub fn audit_delivery(
 /// effects with the record.
 ///
 /// Replay writes nothing, queues nothing and calls no receiver. A pruned
-/// trace is `Error(TraceExpired)`; evidence that does not decode is
-/// `Error(Corrupt("journal"))`.
+/// trace is `Error(TraceExpired)`. A record of which any part cannot be read is
+/// `Error(Corrupt(_))`, and not `Diverged`.
 pub type Replay {
   Reproduced
   Diverged
@@ -412,8 +412,8 @@ pub type Difference {
   /// pauses it, and `resume` releases it after a repair.
   Unread(id: String, workflow: String)
   /// A recorded turn that the definition decides differently (`Diverged`), or
-  /// whose recorded state or facts it reads in another format
-  /// (`InsufficientEvidence`), under the same revision and rules. It is the
+  /// whose recorded state or facts it reads in another format, or whose record
+  /// it cannot read (`InsufficientEvidence`), under the same revision and rules. It is the
   /// latest one of its workflow, by its ID in the journal.
   Turn(id: String, workflow: String, replay: Replay)
 }

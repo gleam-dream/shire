@@ -321,6 +321,8 @@ pub opaque type Member(mode) {
     run: fn(p.Session(mode), Input, Bool) -> Result(#(Turn, mode), Fault),
     rerun: fn(Input, ledger.Kept) -> Result(Option(Turn), Fault),
     describe: fn(p.Saved) -> #(String, String),
+    /// Whether the workflow's formats can read a recorded reply.
+    reads: fn(p.Reply) -> Result(Nil, Fault),
     /// Of an event: the turn that a copy for this subscriber ends in.
     copy: Option(fn(String) -> Member(mode)),
   )
@@ -702,7 +704,16 @@ pub fn define(
       None -> Ok(None)
     }
   }
-  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), None)
+  let reads = fn(reply) {
+    case reply {
+      p.Yes(body) ->
+        decode(ep.answer, body, "answer", ep.id) |> result.replace(Nil)
+      p.No(body) ->
+        decode(ep.reason, body, "refusal", ep.id) |> result.replace(Nil)
+      p.Later -> Ok(Nil)
+    }
+  }
+  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), reads, None)
 }
 
 fn shown(c: Codec(t), body: String, what: String, of: Identity) -> String {
@@ -1684,20 +1695,50 @@ fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
       use member <- result.try(resolve(program, e.message.target))
       use owner <- result.try(member.owner(e.message.body))
       let input = input(program, e.id, owner, e.time, e.message, kept.origin)
-      use turn <- result.map(member.rerun(input, kept))
-      case turn {
-        None -> InsufficientEvidence
-        Some(turn) ->
-          case
-            p.receipt(e.id, owner, e.message, e.time, turn.reply, turn.trace)
-            == e
-          {
-            True -> Same
-            False -> Different
-          }
+      use turn <- result.try(member.rerun(input, kept))
+      let same = fn(turn: Turn) {
+        p.receipt(e.id, owner, e.message, e.time, turn.reply, turn.trace) == e
+      }
+      case option.map(turn, same) {
+        None -> Ok(InsufficientEvidence)
+        Some(True) -> Ok(Same)
+        // The rules differ from a record only if there is one.
+        Some(False) -> legible(program, member, e) |> result.replace(Different)
       }
     }
     _ -> Ok(InsufficientEvidence)
+  }
+}
+
+/// Whether everything that this turn came to can still be read: its reply, and
+/// its state after and effects.
+fn legible(
+  program: Program(mode),
+  member: Member(mode),
+  e: p.Saved,
+) -> Result(Nil, Fault) {
+  use reply <- result.try(p.reply(e))
+  use <- bool.guard(
+    p.written(reply) != #(e.result, e.detail),
+    Error(error.Corrupt("receipt")),
+  )
+  use _ <- result.try(member.reads(reply))
+  use effects <- result.try(ledger.effects(e.trace))
+  use effect <- list.try_each(effects)
+  case effect {
+    p.Settle(reply) -> member.reads(reply)
+    p.Cancel(_) -> Ok(Nil)
+    p.Queue(work) | p.Announce(work) | p.Copy(work) ->
+      case resolve(program, work.message.target) {
+        // A key that is refused now, or a workflow that is gone, is a change of
+        // the definition.
+        Ok(to) ->
+          case to.owner(work.message.body) {
+            Error(error.Corrupt(_) as fault) -> Error(fault)
+            _ -> Ok(Nil)
+          }
+        Error(_) -> Ok(Nil)
+      }
   }
 }
 
@@ -1832,6 +1873,7 @@ fn again(program: Program(mode), e: p.Saved) -> Option(Replayed) {
       // This runs the application's codecs and rules, which can raise.
       case protect(fn() { reproduce(program, e) }) {
         Ok(Ok(replayed)) -> Some(replayed)
+        Ok(Error(error.Corrupt(_))) -> Some(InsufficientEvidence)
         Ok(Error(_)) | Error(Nil) -> Some(Different)
       }
     _, _ -> None
@@ -2000,10 +2042,21 @@ fn route(outlet: Outlet(c)) -> Member(mode) {
   }
   let rerun = fn(input: Input, kept: ledger.Kept) {
     use <- bool.guard(kept.formats != formats, Ok(None))
-    use _ <- result.map(decode(ep.command, input.body, "command", ep.id))
-    Some(turn(Input(..input, refused: kept.facts == refused)))
+    use _ <- result.try(decode(ep.command, input.body, "command", ep.id))
+    case kept.state, kept.facts {
+      "", "" -> Ok(Some(turn(input)))
+      "", facts if facts == refused ->
+        Ok(Some(turn(Input(..input, refused: True))))
+      _, _ -> Error(error.Corrupt("journal"))
+    }
   }
-  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), None)
+  let reads = fn(reply) {
+    case reply {
+      p.Yes("") | p.No("") -> Ok(Nil)
+      _ -> Error(error.Corrupt("receipt"))
+    }
+  }
+  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), reads, None)
 }
 
 const refused = "refused"
@@ -2811,7 +2864,9 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
     let id = Identity(..ep.id, name:, kind: Forwards)
     route(Outlet(Endpoint(..ep, id:, key: fn(_) { Ok("") })))
   }
-  Member(ep.id, owner(ep, _), run, rerun, describe, Some(copy))
+  // Its answer is words for a person.
+  let reads = fn(_) { Ok(Nil) }
+  Member(ep.id, owner(ep, _), run, rerun, describe, reads, Some(copy))
 }
 
 /// Send a subscriber's copies of an event to an address of its context.

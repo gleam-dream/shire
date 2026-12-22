@@ -113,6 +113,123 @@ fn untouched(
   Nil
 }
 
+/// One scenario, for `scripts/planted`.
+pub fn main() -> Nil {
+  let pool = installed.connect("postgres", pog.pool_size(_, 2))
+  installed.new(pool, "replays", 1, capped.tables)
+  case scenario() {
+    "unread" -> unread(pool)
+    other -> panic as other
+  }
+}
+
+@external(erlang, "folio_test_ffi", "scenario")
+fn scenario() -> String
+
+/// Whatever is wrong with what a turn came to, a record that cannot be read is
+/// corrupt. One that can be read and says something else diverged.
+fn unread(pool: process.Name(pog.Message)) -> Nil {
+  let rules = Rules(..first, level: 9)
+  let #(app, s) = reopen(pool, rules, process.new_subject())
+  let assert Ok(#(_, Accepted(Nil))) =
+    runtime.submit(s, "read", app.set, "read")
+  let assert Ok(Some(audit)) = runtime.audit(s, "read")
+  let assert Ok(#(_, after)) = string.split_once(audit.trace, "\"after\":\"")
+  let digest = string.slice(after, 0, 64)
+  let is = fn(expected: Result(runtime.Replay, error.Fault), label) {
+    let found = runtime.replay(s, "read")
+    let assert True = found == expected
+      as { label <> ": " <> string.inspect(found) }
+    // The comparison names it either way.
+    let how = result.unwrap(expected, runtime.InsufficientEvidence)
+    let assert Comparison([Turn("input:read", "set", named)], _) =
+      compared(pool, rules)
+    let assert True = named == how as label
+    Nil
+  }
+  let journal = Error(error.Corrupt("journal"))
+  let edits = [
+    // The state after.
+    #(digest, "gone", journal),
+    #("\"" <> digest <> "\"", "7", journal),
+    #("\"after\":", "\"later\":", journal),
+    #("\"" <> digest <> "\"", "null", Ok(Diverged)),
+    #(digest, string.repeat("0", 64), Ok(Diverged)),
+    // The effects.
+    #("\"effects\":[", "\"effects\":42,\"was\":[", journal),
+    #("\"effects\":[", "\"effects\":[7,", journal),
+    #("\"effects\":[", "\"effects\":[{\"cancel\":\"slot\"},", Ok(Diverged)),
+    #("\"effects\":[", "\"effects\":[{\"cancel\":\"a\",\"b\":1},", journal),
+    #(
+      "\"effects\":[",
+      "\"effects\":[{\"settle\":\"maybe\",\"body\":\"\"},",
+      journal,
+    ),
+    #(
+      "\"effects\":[",
+      "\"effects\":[{\"settle\":\"ok\",\"body\":\"x\"},",
+      Error(error.Corrupt("answer of set")),
+    ),
+    #(
+      "\"effects\":[",
+      "\"effects\":[{\"settle\":\"no\",\"body\":\"x\"},",
+      Ok(Diverged),
+    ),
+    #("\"slot\":null", "\"slot\":0", journal),
+    #("\"target\":\"note\"", "\"target\":\"gone\"", Ok(Diverged)),
+    #(
+      "\"target\":\"note\"",
+      "\"target\":\"alias\"",
+      Error(error.Corrupt("command of alias")),
+    ),
+    #("\"body\":\"n\"", "\"body\":\"m\"", Ok(Diverged)),
+  ]
+  list.each(edits, fn(edit) {
+    let #(from, to, expected) = edit
+    let assert Ok(#(before, rest)) = string.split_once(audit.trace, from)
+    rewrite(pool, "read", before <> to <> rest)
+    is(expected, from <> " " <> to)
+  })
+  rewrite(pool, "read", audit.trace)
+  // The reply.
+  let replies = [
+    #("ok", "x", Error(error.Corrupt("answer of set"))),
+    #("no", "x", Ok(Diverged)),
+    #("owe", "", Ok(Diverged)),
+    #("owe", "x", Error(error.Corrupt("receipt"))),
+    #("maybe", "", Error(error.Corrupt("receipt"))),
+  ]
+  list.each(replies, fn(reply) {
+    let #(result, detail, expected) = reply
+    came_to(pool, result, detail)
+    is(expected, result <> " " <> detail)
+  })
+  came_to(pool, "ok", "")
+  let assert Ok(Reproduced) = runtime.replay(s, "read")
+  let assert Ok(tickets) = runtime.ready(s, 10)
+  list.each(tickets, fn(ticket) {
+    let assert Ok(_) = runtime.deliver(s, ticket)
+  })
+  io.println(
+    "postgres: a recorded reply, state after or effect that cannot be read was corrupt to replay, and one that says something else diverged",
+  )
+}
+
+fn came_to(
+  pool: process.Name(pog.Message),
+  result: String,
+  detail: String,
+) -> Nil {
+  let assert Ok(pog.Returned(1, _)) =
+    pog.query(
+      "UPDATE replays.folio_journal SET result=$1, detail=$2 WHERE id='input:read'",
+    )
+    |> pog.parameter(pog.text(result))
+    |> pog.parameter(pog.text(detail))
+    |> pog.execute(pog.named_connection(pool))
+  Nil
+}
+
 pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let calls = process.new_subject()
   installed.new(pool, "replays", 1, capped.tables)
@@ -201,6 +318,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Error(Nil) = process.receive(calls, 0)
   let assert Ok(Reproduced) = runtime.replay(s, "fresh")
   foreign_results(pool, lowered, s)
+  unread(pool)
   io.println(
     "postgres: replay of refused turns under seven reopened rules wrote nothing, queued nothing and called no receiver; duplicates kept their outcome; damaged evidence was corrupt, and a trace from before ports had insufficient evidence",
   )

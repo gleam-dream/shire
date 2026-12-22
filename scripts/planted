@@ -6,7 +6,8 @@
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
 #        scripts/planted chains       those of an order, a chain and a refusal
-#        scripts/planted memory       those of the simulation, and of a replay
+#        scripts/planted replay       how a damaged record is told from other rules
+#        scripts/planted memory       those of the simulation
 #        scripts/planted ports        what a port writes in `load`, and how it raises
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -178,7 +179,7 @@ WHERE id = \$1"
   without "a late answer does too" circle "$engine" 'p.Asked(offer.depth, None)' 'p.Asked(0, None)'
   without "the copy of an event does too" circle "$engine" 'None, None, input.depth + 1)' 'None, None, 0)'
   without "a receiver's refusal is told" told "$engine" 'Ok(p.No(_)) -> p.Refused' 'Ok(p.No(_)) -> p.Taken'
-  without "a replay knows a refusal" told "$engine" 'refused: kept.facts == refused' 'refused: False'
+  without "a replay knows a refusal" told "$engine" 'Input(..input, refused: True)' 'Input(..input, refused: False)'
   without "who answers late hears of a refusal" elsewhere "$engine" 'done -> result.map(done, fn(done) { handed(done.1) })' 'done -> result.replace(done, p.Taken)'
   module=chains_crash
   without "a turn looks for what comes before its item" receiver "$engine" 'use _ <- result.try(its_turn(on, work))' ''
@@ -193,6 +194,25 @@ ports() {
   without "an error is the driver's if its transaction is over" lookalikes src/folio/internal/port.gleam 'fn() { sql.over(connection) }' 'fn() { True }'
   without "a failed transaction is over" retried "$sql" 'Ok(Error(_)) | Error(Nil) -> True' 'Ok(Error(_)) | Error(Nil) -> False'
   without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
+}
+
+replay() {
+  module=replay_check
+  ledger=src/folio/internal/ledger.gleam
+  without "a record is read before it differs" unread "$engine" 'legible(program, member, e) |> result.replace(Different)' 'Ok(Different)'
+  without "all of a trace is Folio's" unread "$ledger" 'whole && again == trace' 'whole'
+  without "a state after is a digest" unread "$ledger" 'whole && again == trace' 'again == trace'
+  without "an effect's command is read" unread "$engine" 'Error(error.Corrupt(_) as fault) -> Error(fault)
+            _ -> Ok(Nil)' '_ -> Ok(Nil)'
+  without "a settlement is read" unread "$engine" 'p.Settle(reply) -> member.reads(reply)' 'p.Settle(_) -> Ok(Nil)'
+  without "an answer is read" unread "$engine" 'use _ <- result.try(member.reads(reply))' ''
+  without "what is owed has no text" unread "$engine" 'p.written(reply) != #(e.result, e.detail)' 'False'
+  module=chains_check
+  without "an outlet's facts are read" damaged "$engine" '"", "" -> Ok(Some(turn(input)))' '"", facts if facts != refused -> Ok(Some(turn(input)))'
+  without "an outlet's answer is read" damaged "$engine" 'p.Yes("") | p.No("") -> Ok(Nil)' '_ if True -> Ok(Nil)'
+  without "an order is read" damaged "$ledger" 'use line <- d.then(d.one_of(d.map(line, Some), or: [d.success(None)]))' 'use line <- d.then(d.success(None))'
+  module=replay_check
+  without "a comparison does not blame the rules" unread "$engine" 'Ok(Error(error.Corrupt(_))) -> Some(InsufficientEvidence)' ''
 }
 
 # What needs no database.
@@ -212,4 +232,4 @@ memory() {
   without "a repeat is one by the store's receipt" every_cut_and_resumption_test "$simulator" 'before.recorded(saved.id)' 'saved.id == ""'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains, ports or memory}"
+"${1:?name the guards: erasure, listeners, events, chains, ports, replay or memory}"
