@@ -49,6 +49,8 @@ fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
 
 fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
   case action {
+    // Done by `settle`, which has the turn's receipt.
+    p.Settle(_) -> Ok(0)
     p.Cancel(slot) -> sql.count(tx, queries.cancel(_, slot))
     p.Queue(p.Work(id, due, p.Envelope(target, body), held)) ->
       sql.count(tx, queries.queue(_, id, due, target, body, slot(held)))
@@ -178,8 +180,62 @@ pub fn transact(
     }
     p.Commit(receipt, actions, _) -> {
       use _ <- result.try(record(tx, receipt))
+      use _ <- result.try(owe(tx, receipt))
+      use _ <- result.try(settle(tx, receipt, actions))
       use _ <- result.map(list.try_each(actions, pending(tx, _)))
       receipt
+    }
+  }
+}
+
+fn owe(tx: Tx, receipt: p.Saved) -> Result(Nil, Fault) {
+  case p.reply(receipt) {
+    Ok(p.Later) ->
+      sql.count(tx, queries.owe(_, receipt.id, receipt.owner))
+      |> result.replace(Nil)
+    _ -> Ok(Nil)
+  }
+}
+
+/// Settle what the instance owes. A turn that settles nothing commits
+/// nothing: its decision took a settled state for an open one.
+fn settle(
+  tx: Tx,
+  receipt: p.Saved,
+  actions: List(p.Action),
+) -> Result(Nil, Fault) {
+  case actions {
+    [p.Settle(reply), ..] -> {
+      let #(result, detail) = p.written(reply)
+      use rows <- result.try(
+        sql.rows(tx, queries.settle(
+          _,
+          receipt.owner,
+          receipt.id,
+          result,
+          detail,
+        )),
+      )
+      case rows {
+        [] -> Error(error.Invalid("settlement"))
+        _ -> Ok(Nil)
+      }
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {
+  use rows <- result.try(sql.rows(tx, queries.obligation(_, id)))
+  case rows {
+    [] -> Ok(None)
+    [row, ..] -> {
+      use settled <- result.map(case row.result, row.detail {
+        Some(result), Some(detail) ->
+          result.map(p.read_reply(result, detail), Some)
+        _, _ -> Ok(None)
+      })
+      Some(p.Obligation(id, row.owner, settled))
     }
   }
 }

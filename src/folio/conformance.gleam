@@ -74,7 +74,8 @@ pub fn side(
 /// - the state and the facts that the turn loaded, if its port is `recorded`;
 /// - the outcome or the fault, and the rest of the receipt;
 /// - what each side's `read` gives;
-/// - the queued work with its due times, up to the 1000 items due first.
+/// - the queued work with its due times, up to the 1000 items due first;
+/// - what became of each step that was owed.
 ///
 /// Nothing is left out for the clock. PostgreSQL runs a step first, and the
 /// memory store then runs it at the time that PostgreSQL gave the turn.
@@ -99,21 +100,26 @@ pub fn run(
   )
   let memory = Side(..memory, store:)
   let steps = list.zip(postgres.steps, memory.steps)
-  list.try_fold(steps, #(memory, []), fn(so_far, step) {
-    let #(memory, before) = so_far
+  list.try_fold(steps, #(memory, [], []), fn(so_far, step) {
+    let #(memory, owed, before) = so_far
     use turn <- result.try(
       take(postgres.store, memory.store, step.0.task, step.1.task)
       |> result.map_error(report("at a delivery", _, before)),
     )
-    let ended = {
+    let compared = {
       use #(store, outcome) <- result.try(judge(step.0.alone, turn))
       let memory = Side(..memory, store:)
-      use _ <- result.map(at_rest(postgres, memory))
-      #(memory, [#(turn.name, outcome), ..before])
+      let owed = case turn.postgres {
+        Ok(#(_, p.Saved(id:, result: "owe", ..))) -> [#(id, turn.name), ..owed]
+        _ -> owed
+      }
+      use _ <- result.try(at_rest(postgres, memory))
+      use _ <- result.map(list.try_each(owed, ended(postgres, memory, _)))
+      #(memory, owed, [#(turn.name, outcome), ..before])
     }
-    result.map_error(ended, report("at " <> turn.name, _, before))
+    result.map_error(compared, report("at " <> turn.name, _, before))
   })
-  |> result.map(fn(done) { list.reverse(done.1) |> list.map(fn(d) { d.1 }) })
+  |> result.map(fn(done) { list.reverse(done.2) |> list.map(fn(d) { d.1 }) })
 }
 
 /// A step without the address, which differs from side to side.
@@ -135,6 +141,19 @@ fn at_rest(
     memory.read(memory.store),
   ))
   queues(postgres.store, memory.store)
+}
+
+/// An obligation, by its receipt and the name of the step that owed.
+fn ended(
+  postgres: Side(Postgres, state),
+  memory: Side(Memory(db), state),
+  owed: #(String, String),
+) -> Result(Nil, Problem) {
+  let ours = engine.owing(postgres.store, owed.0)
+  use ours <- result.try(result.map_error(ours, unread))
+  let theirs = engine.owing(memory.store, owed.0)
+  use theirs <- result.try(result.map_error(theirs, unread))
+  same("what became of " <> owed.1, ours, theirs)
 }
 
 // --- one step --------------------------------------------------------------

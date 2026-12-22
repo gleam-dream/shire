@@ -328,11 +328,11 @@ older() { # older <commit> <module>...: that release's tree, with modules added
   cp "${@:2}" "$tree/test/"
 }
 older 5e8e15a scripts/previous.gleam scripts/previous_seed.gleam
-older 125af44 scripts/adopted_seed.gleam scripts/adopted_refused.gleam scripts/adopted_again.gleam
+older 125af44 scripts/owed_seed.gleam scripts/adopted_seed.gleam scripts/adopted_refused.gleam scripts/adopted_again.gleam
 (cd "$tmp/5e8e15a" && gleam run -m previous_seed)
-(cd "$tmp/125af44" && gleam run -m adopted_seed)
+(cd "$tmp/125af44" && gleam run -m adopted_seed && gleam run -m owed_seed)
 export PGDATABASE=postgres
-schemas="legacy legacy_links alarms"
+schemas="legacy legacy_links alarms office"
 keep() { # keep <label>: what the older installations hold now
   local schema
   for schema in $schemas; do
@@ -357,7 +357,8 @@ createdb -T postgres large
 export PGDATABASE=large
 sql -c "ALTER TABLE legacy.folio_journal SET (autovacuum_enabled = off)" \
   -c "INSERT INTO legacy.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-    SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
+    SELECT 'input:load'||i, 'load:'||i, machine, command, moment,
+      CASE WHEN i % 100 = 0 THEN 'owe' ELSE result END, detail, trace
     FROM legacy.folio_journal, generate_series(1, 500000) AS i WHERE id = 'input:start'" \
   -c "INSERT INTO legacy.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1, 500000) AS i"
 turns > "$tmp/turns"
@@ -372,7 +373,12 @@ refuses "canceling statement due to statement timeout" cigogne all
 shape legacy > "$tmp/again"
 same "a large journal after the refused adoption" "$tmp/before" "$tmp/again"
 sql -f scripts/large_journal.sql
+# 0.1 goes on until the file, and owes one turn more.
+sql -c "UPDATE legacy.folio_journal SET result = 'owe' WHERE id = 'input:load1'"
+turns > "$tmp/turns"
 does cigogne all
+expect 5001 "SELECT count(*) FROM legacy.folio_obligations o JOIN legacy.folio_journal j USING (id, owner)
+  WHERE o.turn IS NULL AND j.result = 'owe'"
 shape legacy > "$tmp/again"
 same "a large journal, adopted," "$tmp/new" "$tmp/again"
 turns > "$tmp/again"
@@ -400,7 +406,7 @@ for round in once again; do
     same "the formats of $schema" "$tmp/machines" "$tmp/formats"
   done
   (cd "$tmp/125af44" && gleam run -m adopted_refused)
-  does cigogne down --count 3
+  does cigogne down --count 4
   keep down
   for schema in $schemas; do
     # The columns that 125af44 had added to 0.1 stay: they hold no less.
@@ -411,5 +417,5 @@ for round in once again; do
 done
 (cd "$tmp/125af44" && gleam run -m adopted_again)
 does cigogne all
-(cd "$root" && gleam run -m adopted_check)
+(cd "$root" && gleam run -m adopted_check && gleam run -m owed_check)
 echo "Adoption: 0.1 and 125af44 became a new installation, twice, and kept every row, up and down"

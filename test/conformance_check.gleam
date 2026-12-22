@@ -18,6 +18,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import installed
+import owing
 import pog
 
 type Pool =
@@ -330,6 +331,10 @@ pub fn run(pool: Pool) -> Nil {
   io.println(
     "postgres: controls, ports with swapped columns, a forgotten fact, a NULL read as 0, another order and a write without a row: each was reported at its first difference",
   )
+  obligations(pool)
+  io.println(
+    "postgres: what a turn owed, its one settlement and a second one agreed on both stores; control, a settlement changed in one of them was reported",
+  )
   statements(pool)
   io.println(
     "postgres: controls, a difference that was not stated or did not occur, another deadline, another start, an ID used before and a delivery with nothing to deliver stopped the comparison",
@@ -474,4 +479,75 @@ fn statements(pool: Pool) -> Nil {
     memory: side(runtime.memory(reference, dict.new()), runtime.data, []),
   )
   |> reports(["before the first step\nthe steps\n"])
+}
+
+/// The office of `owing`, with several who ask for one case, and a last turn
+/// that settles what is settled.
+fn obligations(pool: Pool) -> Nil {
+  installed.new(pool, "office", 1, [owing.case_table])
+  let status = fn() {
+    let assert Ok(cases) =
+      pog.query("SELECT id, status FROM office.cases")
+      |> pog.returning({
+        use id <- d.field(0, d.string)
+        use status <- d.field(1, d.string)
+        d.success(#(id, [status]))
+      })
+      |> pog.execute(pog.named_connection(pool))
+    dict.from_list(cases.rows)
+  }
+  let told = fn(prefix, read) {
+    let shared = fn(status, command) {
+      case command {
+        owing.Expire(_) -> owing.blind(status, command)
+        _ -> owing.shared(status, command)
+      }
+    }
+    let postgres = owing.office(owing.case_postgres(), shared)
+    let memory = owing.office(owing.case_memory(), shared)
+    let steps = fn(cases) {
+      let call = fn(id, command) { call(prefix <> id, cases, command) }
+      [
+        call("one", owing.Open(prefix, 0)),
+        call("two", owing.Open(prefix, 0)),
+        call("yes", owing.Approve(prefix)),
+        call("no", owing.Cancel(prefix)),
+        call("late", owing.Expire(prefix)),
+        call("one", owing.Open(prefix, 0)),
+      ]
+    }
+    conformance.run(
+      postgres: side(
+        installed.open(postgres.definition, pool),
+        fn(_) { read() },
+        steps(postgres.cases),
+      ),
+      memory: side(
+        runtime.memory(memory.definition, status()),
+        runtime.data,
+        steps(memory.cases),
+      ),
+    )
+  }
+  let told_right = told("a ", status)
+  let assert True =
+    told_right
+    == Ok([
+      "owed",
+      "owed",
+      "accepted \"approved\"",
+      "refused \"closed\"",
+      "failed Invalid(\"settlement\")",
+      "owed",
+    ])
+    as string.inspect(told_right)
+  let changed = fn() {
+    installed.execute(
+      pool,
+      "UPDATE office.folio_obligations SET detail = 'other' WHERE id = 'input:b two' AND turn IS NOT NULL",
+    )
+    status()
+  }
+  told("b ", changed)
+  |> reports(["at b yes:", "what became of b two:", "Yes(\"other\")"])
 }

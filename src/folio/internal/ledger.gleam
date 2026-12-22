@@ -73,6 +73,10 @@ pub fn trace(
 fn action(a: p.Action) -> j.Json {
   case a {
     p.Cancel(slot) -> j.object([#("cancel", j.string(slot))])
+    p.Settle(reply) -> {
+      let #(result, detail) = p.written(reply)
+      j.object([#("settle", j.string(result)), #("body", j.string(detail))])
+    }
     p.Queue(w) ->
       j.object([
         #("id", j.string(w.id)),

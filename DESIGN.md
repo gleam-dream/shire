@@ -229,6 +229,7 @@ to the versions whose pool and connection it knows, and
 | --- | --- |
 | `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. |
 | `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
+| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. |
 | `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 

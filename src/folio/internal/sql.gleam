@@ -626,6 +626,11 @@ const system_tables = [
     "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp()",
     ["id"],
   ),
+  #(
+    "folio_obligations",
+    "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default",
+    ["id"],
+  ),
 ]
 
 // Indexes that serve correctness or the engine's hot paths. Extra ordinary
@@ -634,6 +639,7 @@ const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
+  #("folio_obligations", "i|owner/C|btree|partial"),
 ]
 
 const system_constraints = [

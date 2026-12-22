@@ -334,6 +334,63 @@ ORDER BY recorded_at DESC, id DESC LIMIT $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `obligation` query
+/// defined in `./src/folio/internal/queries/sql/obligation.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ObligationRow {
+  ObligationRow(owner: String, result: Option(String), detail: Option(String))
+}
+
+/// Runs the `obligation` query
+/// defined in `./src/folio/internal/queries/sql/obligation.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn obligation(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(ObligationRow), pog.QueryError) {
+  let decoder = {
+    use owner <- decode.field(0, decode.string)
+    use result <- decode.field(1, decode.optional(decode.string))
+    use detail <- decode.field(2, decode.optional(decode.string))
+    decode.success(ObligationRow(owner:, result:, detail:))
+  }
+
+  "SELECT owner, result, detail FROM folio_obligations WHERE id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Open the obligation of a turn that owes its answer.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn owe(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Open the obligation of a turn that owes its answer.
+INSERT INTO folio_obligations (id, owner) VALUES ($1, $2)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `poll` query
 /// defined in `./src/folio/internal/queries/sql/poll.sql`.
 ///
@@ -582,6 +639,48 @@ WHERE id = $1 AND paused
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `settle` query
+/// defined in `./src/folio/internal/queries/sql/settle.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type SettleRow {
+  SettleRow(id: String, asker: Option(String))
+}
+
+/// Settle what the instance owes, once: a settled row is never written again.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn settle(
+  db: pog.Connection,
+  owner: String,
+  arg_2: String,
+  arg_3: String,
+  detail: String,
+) -> Result(pog.Returned(SettleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use asker <- decode.field(1, decode.optional(decode.string))
+    decode.success(SettleRow(id:, asker:))
+  }
+
+  "-- Settle what the instance owes, once: a settled row is never written again.
+UPDATE folio_obligations SET turn = $2, result = $3, detail = $4
+WHERE owner = $1 AND turn IS NULL
+RETURNING id, asker
+"
+  |> pog.query
+  |> pog.parameter(pog.text(owner))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(detail))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

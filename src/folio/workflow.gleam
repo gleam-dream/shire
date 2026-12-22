@@ -33,6 +33,12 @@ pub type Outlet(c) =
 /// What `decide` chose. `Accept` answers now and records a change, `Owe`
 /// records a change and answers later, `Refuse` changes nothing.
 ///
+/// `Settle` is `Accept` for a turn that also ends what its instance owes:
+/// `owed` is the answer or the refusal of every command that this instance
+/// answered with `Owe` and has not settled. If there is none, the turn ends
+/// with `Invalid("settlement")` and changes nothing: the state must say
+/// whether the instance owes.
+///
 /// `Unless` names a constraint of the application's tables, and the refusal to
 /// give if the save breaks it:
 ///
@@ -41,7 +47,7 @@ pub type Outlet(c) =
 ///
 /// The turn then runs once more from the start, on a new snapshot. If the save
 /// breaks a named constraint again, it is undone and the refusal is recorded,
-/// like one of `Refuse`: nothing is saved or sent. The refusal is made from
+/// like one of `Refuse`: nothing is saved, settled or sent. The refusal is made from
 /// what `load` returned, so it cannot say what `load` did not read.
 ///
 /// A constraint that no `Unless` names is the fault `Constraint(name)`, and so
@@ -49,6 +55,7 @@ pub type Outlet(c) =
 pub type Decision(answer, change, refusal) {
   Accept(answer, change)
   Owe(change)
+  Settle(owed: Result(answer, refusal), answer: answer, change: change)
   Refuse(refusal)
   Unless(
     decision: Decision(answer, change, refusal),
@@ -65,6 +72,10 @@ fn chosen(
   case decision {
     Accept(answer, change) -> #(engine.Chose(answer, change), unless)
     Owe(change) -> #(engine.Deferred(change), unless)
+    Settle(owed:, answer:, change:) -> #(
+      engine.Discharged(owed, answer, change),
+      unless,
+    )
     Refuse(refusal) -> #(engine.Declined(refusal), unless)
     Unless(decision, constraint:, refusal:) ->
       chosen(decision, [#(constraint, refusal), ..unless])

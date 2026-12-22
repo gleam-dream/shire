@@ -34,6 +34,11 @@ CREATE TABLE \"loans\".folio_pending (
 CREATE INDEX folio_ready ON \"loans\".folio_pending (due, id);
 CREATE TABLE \"loans\".folio_formats (
   workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE TABLE \"loans\".folio_obligations (
+  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
+  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -46,7 +51,8 @@ DO $folio$ BEGIN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
-DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats;
+DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
+  \"loans\".folio_obligations;
 --- migration:end
 "
 
@@ -76,6 +82,16 @@ CREATE TABLE \"loans\".folio_formats (
 INSERT INTO \"loans\".folio_formats (workflow, revision, shape)
   SELECT substr(resource, 9), 0, shape FROM \"loans\".folio_versions
   WHERE starts_with(resource, 'machine:');
+CREATE TABLE IF NOT EXISTS \"loans\".folio_obligations (
+  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
+  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX IF NOT EXISTS folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
+CREATE INDEX IF NOT EXISTS folio_owing ON \"loans\".folio_journal (id) WHERE result = 'owe';
+INSERT INTO \"loans\".folio_obligations (id, owner)
+  SELECT id, owner FROM \"loans\".folio_journal WHERE result = 'owe'
+  ON CONFLICT (id) DO NOTHING;
+DROP INDEX \"loans\".folio_owing;
 CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -83,7 +99,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
-DROP TABLE \"loans\".folio_formats;
+DROP TABLE \"loans\".folio_formats, \"loans\".folio_obligations;
 ALTER TABLE \"loans\".folio_instances DROP COLUMN turn;
 DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 --- migration:end

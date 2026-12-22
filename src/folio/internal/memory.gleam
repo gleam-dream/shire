@@ -1,5 +1,6 @@
 import folio/error.{type Fault}
 import folio/internal/protocol as p
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -9,11 +10,16 @@ import gleam/result
 import gleam/string
 
 pub opaque type State {
-  State(entries: Dict(String, p.Saved), pending: Dict(String, p.Work))
+  State(
+    entries: Dict(String, p.Saved),
+    pending: Dict(String, p.Work),
+    /// What turns owed, by receipt.
+    owed: Dict(String, p.Obligation),
+  )
 }
 
 pub fn empty() -> State {
-  State(dict.new(), dict.new())
+  State(dict.new(), dict.new(), dict.new())
 }
 
 fn clear(pending: Dict(String, p.Work), slot: String) -> Dict(String, p.Work) {
@@ -25,6 +31,7 @@ fn change(
   action: p.Action,
 ) -> Dict(String, p.Work) {
   case action {
+    p.Settle(_) -> pending
     p.Cancel(slot) -> clear(pending, slot)
     p.Queue(work) -> {
       let remaining = case work.slot {
@@ -58,22 +65,58 @@ pub fn transact(
       undo: fn() { Ok(Nil) },
       now:,
     )
-  use attempt <- result.map(run(session))
+  use attempt <- result.try(run(session))
   case attempt {
-    p.Replay(receipt) -> #(state, data, receipt)
+    p.Replay(receipt) -> Ok(#(state, data, receipt))
     p.Commit(receipt, actions, data) -> {
       let remaining = case request.source {
         None -> state.pending
         Some(work) -> dict.delete(state.pending, work.id)
       }
+      let owed = case p.reply(receipt) {
+        Ok(p.Later) -> {
+          let owing = p.Obligation(receipt.id, receipt.owner, None)
+          dict.insert(state.owed, receipt.id, owing)
+        }
+        _ -> state.owed
+      }
+      use owed <- result.map(list.try_fold(actions, owed, settle(receipt)))
       let state =
         State(
           entries: dict.insert(state.entries, receipt.id, receipt),
           pending: list.fold(actions, remaining, change),
+          owed:,
         )
       #(state, data, receipt)
     }
   }
+}
+
+fn settle(receipt: p.Saved) {
+  fn(owed: Dict(String, p.Obligation), action) {
+    case action {
+      p.Queue(_) | p.Cancel(_) -> Ok(owed)
+      p.Settle(reply) -> {
+        let open =
+          dict.filter(owed, fn(_, one) {
+            one.owner == receipt.owner && one.settled == None
+          })
+        use <- bool.guard(
+          open == dict.new(),
+          Error(error.Invalid("settlement")),
+        )
+        dict.map_values(open, fn(_, one) {
+          p.Obligation(..one, settled: Some(reply))
+        })
+        |> dict.merge(owed, _)
+        |> Ok
+      }
+    }
+  }
+}
+
+pub fn obligation(state: State, id: String) -> Option(p.Obligation) {
+  option.from_result(dict.get(state.owed, id))
 }
 
 pub fn due(

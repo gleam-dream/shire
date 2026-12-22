@@ -191,6 +191,36 @@ pub fn read(
   engine.read(store, query)
 }
 
+/// How a command that was `Owed` ended.
+pub type Settlement(answer, refusal) {
+  Open
+  Settled(Result(answer, refusal))
+}
+
+/// What became of a submission that was `Owed`, by its message ID. None if
+/// its turn owed nothing, or there is no such turn.
+pub fn settlement(
+  store: Store(m),
+  id: String,
+  address: workflow.Address(c, a, r),
+) -> Result(Option(Settlement(a, r)), Fault) {
+  use found <- result.try(engine.obligation(store, id))
+  case found {
+    None -> Ok(None)
+    Some(found) ->
+      case engine.owes(address, found), found.settled {
+        False, _ -> Error(error.ReusedId)
+        True, None | True, Some(p.Later) -> Ok(Some(Open))
+        True, Some(p.Yes(body)) ->
+          engine.decode(engine.answer_codec(address), body)
+          |> result.map(fn(answer) { Some(Settled(Ok(answer))) })
+        True, Some(p.No(body)) ->
+          engine.decode(engine.refusal_codec(address), body)
+          |> result.map(fn(refusal) { Some(Settled(Error(refusal))) })
+      }
+  }
+}
+
 /// Work due by the store's time, oldest first.
 pub fn ready(store: Store(m), limit: Int) -> Result(List(Ticket), Fault) {
   engine.ready(store, limit)

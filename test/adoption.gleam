@@ -19,6 +19,7 @@ import gleam/io
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import installed
+import owed_check
 import pog
 import previous
 import timing
@@ -201,6 +202,8 @@ fn broken_reference(pool: process.Name(pog.Message)) -> Nil {
 fn last_release(pool: process.Name(pog.Message)) -> Nil {
   let adopted = timed(fn() { installed.adopt(pool, "alarms") })
   adopted_check.run(pool)
+  installed.adopt(pool, "office")
+  owed_check.run(pool)
   let assert 1_000_000 =
     installed.number(
       pool,

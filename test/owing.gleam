@@ -1,0 +1,281 @@
+//// Two contexts for the checks of obligations. The `desk` asks the `office`
+//// to open a case. The office owes the answer until the case is approved,
+//// cancelled or past its time, whichever turn comes first.
+
+import folio/codec
+import folio/context
+import folio/link.{type Link}
+import folio/port.{type Memory, type Port, type Postgres}
+import folio/workflow.{type Address, type Decision, type Outlet}
+import gleam/dict.{type Dict}
+import gleam/dynamic/decode as d
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import pog
+
+pub type Command {
+  Open(id: String, due: Int)
+  Approve(id: String)
+  Cancel(id: String)
+  Expire(id: String)
+}
+
+pub type Office(mode) {
+  Office(
+    definition: context.Definition(mode),
+    cases: Address(Command, String, String),
+  )
+}
+
+pub type Desk(mode) {
+  Desk(
+    definition: context.Definition(mode),
+    ask: Address(#(String, Int), Nil, Nil),
+    told: Address(#(String, String), Nil, Nil),
+    questions: Outlet(#(String, Int)),
+  )
+}
+
+/// The status of each case, or what the desk was told, by case.
+pub type Rows =
+  Dict(String, List(String))
+
+pub type CasePort(mode) =
+  Port(mode, Command, Option(String), Nil, String)
+
+pub type ToldPort(mode) =
+  Port(mode, #(String, String), List(String), Nil, String)
+
+pub type Rule =
+  fn(Option(String), Command) -> Decision(String, String, String)
+
+/// A case is settled once, because only an open one is.
+pub fn rule(status: Option(String), command: Command) {
+  case command, status {
+    Open(..), None -> workflow.Owe("open")
+    Open(..), Some(_) -> workflow.Refuse("exists")
+    _, Some("open") -> settle(command)
+    _, _ -> workflow.Refuse("closed")
+  }
+}
+
+/// Who opens an open case hears of its end too.
+pub fn shared(status: Option(String), command: Command) {
+  case command, status {
+    Open(..), Some("open") -> workflow.Owe("open")
+    _, _ -> rule(status, command)
+  }
+}
+
+/// WRONG ON PURPOSE: the first to look at the state is not asked for it.
+pub fn blind(status: Option(String), command: Command) {
+  case command {
+    Open(..) -> rule(status, command)
+    _ -> settle(command)
+  }
+}
+
+fn settle(command: Command) -> Decision(String, String, String) {
+  let #(status, owed) = case command {
+    Open(..) -> panic as "opening settles nothing"
+    Approve(_) -> #("approved", Ok("approved"))
+    Cancel(_) -> #("cancelled", Error("cancelled"))
+    Expire(_) -> #("expired", Error("expired"))
+  }
+  workflow.Settle(owed:, answer: status, change: status)
+}
+
+fn command() {
+  let open =
+    codec.variant("open", codec.pair(codec.text, codec.integer), fn(p) {
+      Open(p.0, p.1)
+    })
+  let approve = codec.variant("approve", codec.text, Approve)
+  let cancel = codec.variant("cancel", codec.text, Cancel)
+  let expire = codec.variant("expire", codec.text, Expire)
+  codec.variants(
+    [
+      codec.case_of(open),
+      codec.case_of(approve),
+      codec.case_of(cancel),
+      codec.case_of(expire),
+    ],
+    fn(c) {
+      case c {
+        Open(id, due) -> codec.tag(open, #(id, due))
+        Approve(id) -> codec.tag(approve, id)
+        Cancel(id) -> codec.tag(cancel, id)
+        Expire(id) -> codec.tag(expire, id)
+      }
+    },
+  )
+}
+
+pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
+  let ctx = context.new("office") |> context.revision(1)
+  let #(ctx, cases) =
+    workflow.apart(
+      ctx,
+      "cases",
+      identity: codec.text,
+      key: fn(c: Command) { c.id },
+      command: command(),
+      answer: codec.text,
+      refusal: codec.text,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        cases,
+        port
+          |> port.recorded(state: codec.option(codec.text), facts: codec.unit),
+        decide: fn(status, _, command, _) { rule(status, command) },
+        evolve: fn(_, status) { Some(status) },
+        react: fn(s, _) {
+          case s.command {
+            Open(id, due) -> [
+              workflow.arm(cases, Expire(id), slot: "expiry", due:),
+            ]
+            _ -> [workflow.disarm("expiry")]
+          }
+        },
+      ),
+    )
+    |> context.build
+  Office(definition:, cases:)
+}
+
+pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
+  let ctx = context.new("desk") |> context.revision(1)
+  let question = codec.pair(codec.text, codec.integer)
+  let by_id = fn(ctx, name, command) {
+    workflow.apart(
+      ctx,
+      name,
+      identity: codec.text,
+      key: fn(c: #(String, a)) { c.0 },
+      command:,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  }
+  let #(ctx, questions) = workflow.outlet(ctx, "questions", question)
+  let #(ctx, ask) = by_id(ctx, "ask", question)
+  let #(ctx, told) = by_id(ctx, "told", codec.pair(codec.text, codec.text))
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        ask,
+        port.none() |> port.recorded(state: codec.unit, facts: codec.unit),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
+        react: fn(s, _) { [workflow.publish(questions, s.command)] },
+      ),
+    )
+    |> context.workflow(
+      workflow.define(
+        told,
+        port,
+        decide: fn(_, _, c: #(String, String), _) { workflow.Accept(Nil, c.1) },
+        evolve: fn(before, told) { list.append(before, [told]) },
+        react: fn(_, _) { [] },
+      ),
+    )
+    |> context.build
+  Desk(definition:, ask:, told:, questions:)
+}
+
+pub fn questions(desk: Desk(m), office: Office(n)) -> Link {
+  link.request(
+    from: desk.questions,
+    to: office.cases,
+    command: fn(q: #(String, Int)) { Open(q.0, q.1) },
+    reply: desk.told,
+    with: fn(q, outcome) {
+      #(q.0, case outcome {
+        Ok(end) | Error(end) -> end
+      })
+    },
+  )
+}
+
+pub fn case_memory() -> CasePort(Memory(Rows)) {
+  port.memory(
+    load: fn(rows, c: Command) {
+      let status = dict.get(rows, c.id) |> result.try(list.first)
+      #(option.from_result(status), Nil)
+    },
+    save: fn(rows, s) { dict.insert(rows, s.command.id, [s.change]) },
+  )
+}
+
+pub fn told_memory() -> ToldPort(Memory(Rows)) {
+  port.memory(
+    load: fn(rows, c: #(String, String)) {
+      #(dict.get(rows, c.0) |> result.unwrap([]), Nil)
+    },
+    save: fn(rows, s) { dict.insert(rows, s.command.0, s.after) },
+  )
+}
+
+pub const case_table =
+  "CREATE TABLE office.cases (id text PRIMARY KEY, status text NOT NULL)"
+
+pub const told_table =
+  "CREATE TABLE desk.told (n bigint GENERATED ALWAYS AS IDENTITY, id text NOT NULL, told text NOT NULL)"
+
+pub fn case_postgres() -> CasePort(Postgres) {
+  port.postgres(
+    load: fn(db, c: Command) {
+      use status <- result.map(
+        port.optional(db, texts(
+          _,
+          "SELECT status FROM office.cases WHERE id = $1",
+          c.id,
+        )),
+      )
+      #(status, Nil)
+    },
+    save: fn(db, s) {
+      use db <- port.wrote(db, rows: 1)
+      pog.query(
+        "INSERT INTO office.cases VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET status = excluded.status",
+      )
+      |> pog.parameter(pog.text(s.command.id))
+      |> pog.parameter(pog.text(s.change))
+      |> pog.execute(db)
+    },
+  )
+}
+
+pub fn told_postgres() -> ToldPort(Postgres) {
+  port.postgres(
+    load: fn(db, c: #(String, String)) {
+      use told <- result.map(
+        port.rows(db, texts(
+          _,
+          "SELECT told FROM desk.told WHERE id = $1 ORDER BY n",
+          c.0,
+        )),
+      )
+      #(told, Nil)
+    },
+    save: fn(db, s) {
+      use db <- port.wrote(db, rows: 1)
+      pog.query("INSERT INTO desk.told (id, told) VALUES ($1, $2)")
+      |> pog.parameter(pog.text(s.command.0))
+      |> pog.parameter(pog.text(s.change))
+      |> pog.execute(db)
+    },
+  )
+}
+
+fn texts(db, sql, id) {
+  pog.query(sql)
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(d.at([0], d.string))
+  |> pog.execute(db)
+}

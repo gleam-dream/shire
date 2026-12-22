@@ -195,7 +195,7 @@ part_pilot() {
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
 GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal TO desk_app;
-GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 SQL
@@ -318,8 +318,8 @@ part_upgrades() {
   (cd "$tmp/layout" && gleam run -m layout_seed)
   mkdir "$tmp/last"
   git archive 125af44 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/last"
-  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam "$tmp/last/test/"
-  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again)
+  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam scripts/owed_seed.gleam "$tmp/last/test/"
+  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again && gleam run -m owed_seed)
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
     -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
     -c "ANALYZE legacy.totals"

@@ -75,6 +75,8 @@ pub fn register(
 pub type Choice(answer, change, refusal) {
   Chose(answer, change)
   Deferred(change)
+  /// Answer, and settle what the instance owes.
+  Discharged(owed: Result(answer, refusal), answer: answer, change: change)
   Declined(refusal)
 }
 
@@ -385,6 +387,14 @@ pub fn define(
       Declined(reason) -> refusal(reason, None)
       Chose(answer, change) -> apply(Some(answer), change)
       Deferred(change) -> apply(None, change)
+      Discharged(owed, answer, change) -> {
+        use settled <- result.try(case owed {
+          Ok(answer) -> result.map(checked(ep.answer, answer), p.Yes)
+          Error(reason) -> result.map(checked(ep.reason, reason), p.No)
+        })
+        use plan <- result.map(apply(Some(answer), change))
+        Plan(..plan, actions: [p.Settle(settled), ..plan.actions])
+      }
     }
   }
   // The plan in place of one whose save broke this constraint.
@@ -1010,6 +1020,32 @@ fn find_record(
     Snapshot(s, _, _) -> Ok(mem.entry(s, id))
     Pool(pool, _) -> upkeep(store, pool, pg.receipt(_, id))
   }
+}
+
+/// What a submission's turn owed, by its message ID.
+pub fn obligation(
+  store: Store(mode),
+  id: String,
+) -> Result(Option(p.Obligation), Fault) {
+  owing(store, "input:" <> id)
+}
+
+/// The same by the turn's receipt.
+pub fn owing(
+  store: Store(mode),
+  id: String,
+) -> Result(Option(p.Obligation), Fault) {
+  case store.db {
+    Snapshot(s, _, _) -> Ok(mem.obligation(s, id))
+    Pool(pool, _) -> {
+      use call <- upkeep(store, pool)
+      sql.serial(call, pg.obligation(_, id))
+    }
+  }
+}
+
+pub fn owes(ep: Endpoint(c, a, r), obligation: p.Obligation) -> Bool {
+  string.starts_with(obligation.owner, ep.id.name <> ":")
 }
 
 /// The recorded turn of a submission, by its message ID.

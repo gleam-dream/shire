@@ -19,6 +19,13 @@ pub type Work {
 pub type Action {
   Queue(Work)
   Cancel(String)
+  /// Settle what the turn's instance owes.
+  Settle(Reply)
+}
+
+/// What a turn owed under the receipt `id`, and how it was settled.
+pub type Obligation {
+  Obligation(id: String, owner: String, settled: Option(Reply))
 }
 
 pub type Reply {
@@ -83,22 +90,30 @@ pub fn receipt(
   reply: Reply,
   trace: String,
 ) -> Saved {
-  let #(result, detail) = case reply {
+  let #(result, detail) = written(reply)
+  Saved(id, owner, message, time, result, detail, trace)
+}
+
+pub fn written(reply: Reply) -> #(String, String) {
+  case reply {
     Yes(body) -> #("ok", body)
     Later -> #("owe", "")
     No(body) -> #("no", body)
   }
-  Saved(id, owner, message, time, result, detail, trace)
 }
 
 /// Older releases recorded results that no turn comes to any more:
 /// `reference` with a table and `invariant` with a name.
 pub fn reply(saved: Saved) -> Result(Reply, Fault) {
-  case saved.result {
-    "ok" -> Ok(Yes(saved.detail))
+  read_reply(saved.result, saved.detail)
+}
+
+pub fn read_reply(result: String, detail: String) -> Result(Reply, Fault) {
+  case result {
+    "ok" -> Ok(Yes(detail))
     "owe" -> Ok(Later)
-    "no" -> Ok(No(saved.detail))
-    other -> Error(error.Corrupt(other <> " " <> saved.detail))
+    "no" -> Ok(No(detail))
+    other -> Error(error.Corrupt(other <> " " <> detail))
   }
 }
 

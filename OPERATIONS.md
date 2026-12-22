@@ -203,18 +203,26 @@ An old receipt of a broken reference or a broken invariant has no outcome in
 this version: its ID answers with the fault `Corrupt`, and the turn never runs
 again.
 
+Every turn that an older version owed is open here, also if the application
+has answered it in a way of its own since. It stays open until a turn of its
+instance settles it.
+
 The down of the `adopt` file keeps every receipt and leaves the tables of
-`125af44`, which can then serve again. 0.1 cannot: to go back to it, restore a
-backup.
+`125af44`, which can then serve again. It drops the settlements, so a second
+adoption finds every owed turn open. 0.1 cannot serve again: to go back to it,
+restore a backup.
 
 ### Adopting a large journal of 0.1
 
 The `adopt` file builds an index over the journal of a 0.1 installation, and
 one statement of a migration may take 4 seconds. Building it took 0.6 s for a
-million small turns and 9 s for ten million on one machine. A file that takes
+million small turns and 9 s for ten million on one machine. The file also
+copies the ID of each turn that owed its answer: finding them took 0.5 s in
+five million turns, and copying 0.2 s for 50,000 of them. A file that takes
 longer fails whole and changes nothing. For a journal of more than a few
-million turns, run its two slow statements first, as the schema owner, with
-the fleet stopped and no limit. This is for the schema `legacy`:
+million turns, or with several hundred thousand owed ones, run its slow
+statements first, as the schema owner, with the fleet stopped and no limit.
+This is for the schema `legacy`:
 
 ```sql
 SET statement_timeout = 0;
@@ -222,11 +230,22 @@ ALTER TABLE legacy.folio_journal
   ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp();
 CREATE INDEX IF NOT EXISTS folio_trace_age
   ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE INDEX IF NOT EXISTS folio_owing ON legacy.folio_journal (id) WHERE result = 'owe';
+CREATE TABLE IF NOT EXISTS legacy.folio_obligations (
+  id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
+  asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX IF NOT EXISTS folio_owed ON legacy.folio_obligations (owner) WHERE turn IS NULL;
+INSERT INTO legacy.folio_obligations (id, owner)
+  SELECT id, owner FROM legacy.folio_journal WHERE result = 'owe'
+  ON CONFLICT (id) DO NOTHING;
 ```
 
-Then apply the `adopt` file: it finds both and takes milliseconds. 0.1 still
-runs on a schema prepared this way. An installation of `125af44` has both
-already. `scripts/migrations` proves these steps on a journal of 0.1.
+Then apply the `adopt` file: it finds these, adds what was owed since, and
+takes milliseconds. 0.1 still runs on a schema prepared this way. An
+installation of `125af44` has the first two already. `scripts/migrations`
+proves these steps on a journal of 0.1; they are the ones of
+`scripts/large_journal.sql`.
 
 ## Database roles
 
@@ -238,7 +257,7 @@ For a context `casedesk` with one table, `cases`:
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
 GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1 TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal TO desk_app;
-GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 ```

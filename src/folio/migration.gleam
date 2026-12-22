@@ -62,6 +62,11 @@ CREATE TABLE {schema}.folio_pending (
 CREATE INDEX folio_ready ON {schema}.folio_pending (due, id);
 CREATE TABLE {schema}.folio_formats (
   workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE TABLE {schema}.folio_obligations (
+  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
+  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
 CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
@@ -75,11 +80,13 @@ DO $folio$ BEGIN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
-DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats;
+DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
+  {schema}.folio_obligations;
 "
 
 // The lock keeps out the older engines that read their fence from this table.
 // It stays, for them only: the engine it now names is one they do not know.
+// What `IF NOT EXISTS` and `ON CONFLICT` pass over ran ahead of the file.
 const adopt_up =
   "LOCK TABLE {schema}.folio_versions IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE {schema}.folio_journal
@@ -102,13 +109,23 @@ CREATE TABLE {schema}.folio_formats (
 INSERT INTO {schema}.folio_formats (workflow, revision, shape)
   SELECT substr(resource, 9), 0, shape FROM {schema}.folio_versions
   WHERE starts_with(resource, 'machine:');
+CREATE TABLE IF NOT EXISTS {schema}.folio_obligations (
+  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
+  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX IF NOT EXISTS folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
+CREATE INDEX IF NOT EXISTS folio_owing ON {schema}.folio_journal (id) WHERE result = 'owe';
+INSERT INTO {schema}.folio_obligations (id, owner)
+  SELECT id, owner FROM {schema}.folio_journal WHERE result = 'owe'
+  ON CONFLICT (id) DO NOTHING;
+DROP INDEX {schema}.folio_owing;
 CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
 
 const adopt_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
-DROP TABLE {schema}.folio_formats;
+DROP TABLE {schema}.folio_formats, {schema}.folio_obligations;
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "

@@ -23,6 +23,11 @@ CREATE TABLE "loans".folio_pending (
 CREATE INDEX folio_ready ON "loans".folio_pending (due, id);
 CREATE TABLE "loans".folio_formats (
   workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE TABLE "loans".folio_obligations (
+  id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
+  asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX folio_owed ON "loans".folio_obligations (owner) WHERE turn IS NULL;
 CREATE VIEW "loans".folio_engine_4 AS SELECT 4 AS engine;
 CREATE VIEW "loans".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -35,5 +40,6 @@ DO $folio$ BEGIN
     RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
   END IF;
 END $folio$;
-DROP TABLE "loans".folio_instances, "loans".folio_pending, "loans".folio_journal, "loans".folio_formats;
+DROP TABLE "loans".folio_instances, "loans".folio_pending, "loans".folio_journal, "loans".folio_formats,
+  "loans".folio_obligations;
 --- migration:end
