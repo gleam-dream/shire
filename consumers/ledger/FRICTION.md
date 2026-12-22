@@ -27,7 +27,7 @@ what Folio keeps. `about` decodes the command of each workflow with its codec;
 a workflow that is not listed is reported as `unread`.
 
 - Before, six tables name the person. After the first pass only `folio_pending`
-  does, with the two deadlines that are still to come, which the erasure lists.
+  does, with the two deadlines not delivered yet, which the erasure lists.
   They are delivered, refused, and gone with the second pass.
 - `public.named` (`scripts/named.sql`) then finds the person in no table. A
   repeated message, a second delivery and an audit answer `Erased`, and the

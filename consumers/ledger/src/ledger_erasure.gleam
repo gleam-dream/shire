@@ -75,7 +75,8 @@ fn seed(store: Store, app: App, db: pog.Connection) -> Nil {
       let command = wire.Issue(who, id, 100, due)
       accepted(store, "issue-" <> id <> "-" <> who, app.invoice, command)
     }
-    // One deadline is due now, and two after the account is closed.
+    // One deadline is due now, and two are due later. `erase` takes them in
+    // that order, whatever the time is when it runs.
     issue("now", now)
     issue("later", now + 4000)
     issue("gone", now + 4000)
@@ -115,12 +116,14 @@ fn forget_person(store: Store, app: App) -> runtime.Erasure {
 }
 
 fn erase(store: Store, app: App, db: pog.Connection) -> Nil {
-  let assert Ok([first, second]) = runtime.ready(store, 10)
-  // One of them is the person's: its second delivery comes after the erasure.
+  // The two that were due first, one of them the person's: its second delivery
+  // comes after the erasure.
+  let assert Ok([first, second]) = runtime.ready(store, 2)
+  let assert True = runtime.due(first) == runtime.due(second)
   let assert Ok(_) = runtime.deliver(store, first)
   let assert Ok(_) = runtime.deliver(store, second)
 
-  // Two deadlines are still to come, and the erasure says so.
+  // Two deadlines are not delivered yet, and the erasure says so.
   let assert Erasure(erased, [_, _], []) = forget_person(store, app)
   let assert True = erased > 8
   let assert ["ledger.folio_pending"] = named(db)
