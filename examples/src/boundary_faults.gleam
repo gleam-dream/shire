@@ -414,7 +414,12 @@ fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
         <> string.inspect(other)
       }
   }
-  s.sql_eventually(admin, "DROP TRIGGER slow ON boundary.folio_journal", 20_000)
+  // The answer to a DROP that went through can be lost as well.
+  s.sql_eventually(
+    admin,
+    "DROP TRIGGER IF EXISTS slow ON boundary.folio_journal",
+    20_000,
+  )
   settle(app, "x")
   s.check(steps(admin) == 1, "settled once")
   io.println(
