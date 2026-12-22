@@ -114,6 +114,8 @@ pub fn read_late(body: String) -> Result(#(String, Reply), Fault) {
 /// memory uses the store's explicit clock. `origin` is the deployment's
 /// identity.
 ///
+/// `unwritten` ends the turn if anything was written since the session took its
+/// work, apart from this many reads that lock rows.
 /// `mark` comes before a save that may break a constraint the decision names,
 /// and `undo` after one that did: nothing is saved then, and the turn goes on.
 /// Where `undo` does not return, the turn runs again from the start.
@@ -122,7 +124,9 @@ pub type Session(mode) {
     data: mode,
     receipt: fn() -> Result(Option(Saved), Fault),
     take: fn(Work) -> Result(Nil, Fault),
-    mark: fn() -> Result(Nil, Fault),
+    unwritten: fn(Int) -> Result(Nil, Fault),
+    // With the number for `unwritten`, unless that was asked already.
+    mark: fn(Option(Int)) -> Result(Nil, Fault),
     undo: fn() -> Result(Nil, Fault),
     now: Int,
     origin: String,
@@ -132,8 +136,9 @@ pub type Session(mode) {
 pub type Attempt(mode) {
   Replay(Saved)
   /// The receipt to write, the outgoing work, and the session's data after
-  /// the port's save.
-  Commit(receipt: Saved, actions: List(Action), data: mode)
+  /// the port's save. Of a turn that saved nothing also the number for
+  /// `unwritten`, unless that was asked already.
+  Commit(receipt: Saved, actions: List(Action), data: mode, locked: Option(Int))
 }
 
 pub type Run(mode) =

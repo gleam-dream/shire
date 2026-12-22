@@ -532,6 +532,26 @@ fn failures(on: Pools) -> Nil {
   )
   faults(
     on,
+    "another failure after a dropped one",
+    saving(fn(db) {
+      let _ = port.wrote(db, ported.put("a", -1), rows: 1)
+      Error(port.unexpected("the second"))
+    }),
+    error.Constraint("tally_kept"),
+  )
+  faults(
+    on,
+    "one key twice after a dropped failure",
+    saving(fn(db) {
+      let _ = port.wrote(db, ported.put("a", -1), rows: 1)
+      port.each(db, [1, 1], key: fn(_) { "a" }, query: fn(raw, n) {
+        ported.put("a", n)(raw)
+      })
+    }),
+    error.Constraint("tally_kept"),
+  )
+  faults(
+    on,
     "a write in load",
     loading(fn(db) { port.rows(db, ported.put("a", 1)) |> result.replace(0) }),
     refused("a read wrote rows"),
@@ -593,6 +613,19 @@ fn failures(on: Pools) -> Nil {
           Ok(0)
         }),
       ),
+      #("a handle of an earlier call", {
+        let kept = process.new_subject()
+        port.postgres(
+          load: fn(db, _) {
+            process.send(kept, db)
+            Ok(#(0, False))
+          },
+          save: fn(_, _) {
+            let assert Ok(db) = process.receive(kept, 0)
+            port.one(db, number("SELECT 1")) |> result.replace(Nil)
+          },
+        )
+      }),
       // A dropped failure does not hide the raise that follows it.
       #(
         "a raise after a dropped failure",
@@ -611,6 +644,79 @@ fn failures(on: Pools) -> Nil {
     },
   )
   forgetful(on)
+  written(on)
+}
+
+/// A load that writes and hides it. A turn that refuses would commit the write
+/// although nothing was saved, so it ends in a fault. One that accepts does so
+/// only when it is checked.
+fn written(on: Pools) -> Nil {
+  let fault = error.Port("load wrote, or locked rows without `port.locking`")
+  let ended = fn(label, load, amount, check: fn(_) -> _) {
+    clear(on)
+    execute(on.look, "INSERT INTO ported.tallies VALUES ('there', 1)")
+    let #(app, s) = open(on, loading(load))
+    let answer =
+      runtime.submit(check(s), "x", app.add, #("a", amount))
+      |> result.map(fn(pair) { pair.1 })
+    #(label <> ": " <> string.inspect(answer), answer, left(on))
+  }
+  let kept = #([#("there", 1)], #(0, 0, 0))
+  let as_it_is = fn(s) { s }
+  execute(
+    on.look,
+    "CREATE FUNCTION ported.sneak() RETURNS bigint LANGUAGE plpgsql AS $$ BEGIN
+      UPDATE ported.tallies SET n = 7 WHERE id = 'there'; RETURN 0; END $$",
+  )
+  let there = "SELECT n FROM ported.tallies WHERE id = 'there' FOR SHARE"
+  list.each(
+    [
+      #("insert", "INSERT INTO ported.tallies VALUES ('b', 0) RETURNING n"),
+      #("no row", "DELETE FROM ported.tallies WHERE id = 'ghost' RETURNING n"),
+      #("function", "SELECT ported.sneak()"),
+      #(
+        "with",
+        "WITH w AS (UPDATE ported.tallies SET n = 7 RETURNING n) SELECT 0::bigint FROM w",
+      ),
+      #("lock", there),
+    ],
+    fn(case_) {
+      let load = fn(db) { port.rows(db, number(case_.1)) |> result.replace(0) }
+      let #(label, answer, found) = ended(case_.0, load, 0, as_it_is)
+      let assert True = answer == Error(fault) && found == kept as label
+      let #(label, answer, found) = ended(case_.0, load, 5, runtime.checked)
+      let assert True = answer == Error(fault) && found == kept as label
+    },
+  )
+  // Reads that say that they lock, and reads that do not lock.
+  let ghost = "SELECT n FROM ported.tallies WHERE id = 'ghost' FOR SHARE"
+  let load = fn(db) {
+    use _ <- result.try(port.rows(port.locking(db), number(ghost)))
+    use _ <- result.try(port.one(port.locking(db), number(there)))
+    port.one(
+      db,
+      number(
+        "SELECT coalesce((SELECT n FROM ported.tallies WHERE id = 'a'), 0)::bigint",
+      ),
+    )
+  }
+  let #(label, answer, found) = ended("locking", load, 0, as_it_is)
+  let assert Ok(Refused("nothing")) = answer as label
+  let assert True = found == #([#("there", 1)], #(1, 1, 0)) as label
+  let #(label, answer, _) = ended("locking", load, 5, runtime.checked)
+  let assert Ok(Accepted(5)) = answer as label
+  // A locking read does not cover a write beside it.
+  let beside = fn(db) {
+    use _ <- result.try(port.one(port.locking(db), number(there)))
+    port.one(db, number("SELECT ported.sneak()"))
+  }
+  let #(label, answer, found) = ended("beside a lock", beside, 0, as_it_is)
+  let assert True = answer == Error(fault) && found == kept as label
+  execute(on.look, "DROP FUNCTION ported.sneak()")
+  clear(on)
+  io.println(
+    "postgres: a load that wrote, whatever its query returned, ended a turn that refused and every checked one; a read that locks said so and passed",
+  )
 }
 
 /// A save that stores something else is silent unless the store is checked.
@@ -731,7 +837,7 @@ fn crossed(
   }
   // Folio's lock timeout is 750 ms, and the server looks after a second.
   let usual = Pools(..on, turn: connect(pog.pool_size(_, 2)))
-  let assert ["55P03", ..] = met(usual, "crossed", one_by_one)
+  let assert ["55P03", ..] = met(usual, "crossed", one_by_one, 4000)
   let sooner =
     Pools(..on, turn: {
       use config <- connect
@@ -739,12 +845,14 @@ fn crossed(
       |> pog.pool_size(2)
       |> pog.connection_parameter("deadlock_timeout", "50ms")
     })
-  let assert ["40P01", ..] = met(sooner, "crossed sooner", one_by_one)
-  let assert False = list.contains(met(sooner, "ordered", ordered), "40P01")
+  let assert ["40P01", ..] = met(sooner, "crossed sooner", one_by_one, 4000)
+  let assert False =
+    list.contains(met(sooner, "ordered", ordered, 500), "40P01")
   Nil
 }
 
-/// The SQLSTATEs that the writes of the two turns met.
+/// The SQLSTATEs that the writes of the two turns met. The first waits so long
+/// for the other's first write before it goes on.
 fn met(
   on: Pools,
   label: String,
@@ -753,6 +861,7 @@ fn met(
     List(String),
     fn(pog.Connection, String) -> Result(pog.Returned(Nil), pog.QueryError),
   ) -> Result(Nil, port.Failure),
+  patience: Int,
 ) -> List(String) {
   clear(on)
   let failed = process.new_subject()
@@ -794,9 +903,10 @@ fn met(
       process.send(done, runtime.submit(s, label <> id, app.add, #(id, 5)))
     })
   })
-  // In one order the second turn cannot write before the first has committed.
+  // In one order the second turn cannot write before the first has committed,
+  // and waiting for it is in vain.
   let assert Ok(first) = process.receive(between, 5000)
-  let second = process.receive(between, 500)
+  let second = process.receive(between, patience)
   process.send(first, Nil)
   let assert Ok(second) =
     result.lazy_or(second, fn() { process.receive(between, 5000) })
@@ -840,7 +950,7 @@ fn slow(on: Pools) -> Nil {
 
 // --- statements that are not queries ---------------------------------------
 
-/// A row that a `load` writes and returns, which nothing notices.
+/// A row that a `load` writes and returns, which the helper does not notice.
 fn insert(id: String) -> port.Query(Int) {
   number(
     "INSERT INTO ported.tallies (id, n) VALUES ('" <> id <> "', 1) RETURNING n",

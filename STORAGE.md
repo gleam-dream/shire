@@ -39,7 +39,9 @@ the top of [`folio/port`](src/folio/port.gleam); read them first.
   [names it](#a-rule-that-every-writer-must-keep). Put a `CHECK` or a foreign key
   behind each rule that SQL can state: it catches the writer that forgot.
 - **Pin a fact that another program changes** with `SELECT … FOR SHARE` in
-  `load`. The row then cannot change until the turn commits. The application
+  `load`, through `port.locking(db)`. A row that is there then cannot change until
+  the turn commits. A row that is missing can still appear: for that the other
+  program must write in a serializable transaction, or through a workflow. The application
   role needs `UPDATE` on that table. `examples/src/booking.gleam` pins a room
   this way. Between workflows this is rarely needed, because serializable
   turns already have an order.
@@ -89,7 +91,7 @@ already open.
 None of these records anything: the message ID stays unused, except perhaps
 after `Uncertain`. After the first failure of `rows`, `optional`, `one`, `wrote` or
 `each`, nothing more is sent and the turn ends with that failure, even if the
-port drops it. An error dropped inside one query function ends it with
+port drops it or returns another. An error dropped inside one query function ends it with
 `Storage("25P02")`.
 
 Some mistakes the transaction cannot repair:
@@ -98,14 +100,14 @@ Some mistakes the transaction cannot repair:
 | --- | --- |
 | A query function uses its connection for more than one query, and commits or rolls back with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **What that function writes afterwards commits by itself and stays**, unless the [pool is read-only by default](OPERATIONS.md#a-pool-that-only-turns-can-write-through). |
 | It changes the session with `SELECT set_config(…, false)` or `SELECT pg_advisory_lock(…)::text` | Not detected. The setting or the lock stays on the pool's connection. |
-| `load` writes in a query that returns every row it wrote | Not detected. |
-| A port keeps a handle and uses it inside another turn's port | Not detected. The query runs on the connection of the turn that the handle came from. Outside of any port's function a handle fails. |
+| `load` writes in a query that returns every row it wrote | A turn that refuses ends with `Port(reason)`, and nothing stays. One that accepts keeps the write: only `runtime.checked` finds it, in a test. Not detected in a query through `port.locking`. |
+| A port keeps a handle and uses it later | It raises. A handle works only in the call of `load` or `save` that was given it. |
 | It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`, so test on one. |
 | `decide` relies on a fact that `load` did not read | Not detected. Only a [race test](#a-race-test) shows it. |
 | `save` writes something other than the evolved state | Not detected in production. `runtime.checked` finds it in a test. |
 
-`test/port_check.gleam` runs the failures of the first table, and the first,
-the fifth and the seventh of the second. `examples/src/faults.gleam` cuts the
+`test/port_check.gleam` runs the failures of the first table, and of the
+second the first, the third to the fifth and the seventh. `examples/src/faults.gleam` cuts the
 connection during COMMIT.
 
 ## A rule over many rows

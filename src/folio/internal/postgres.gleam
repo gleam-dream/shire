@@ -122,15 +122,27 @@ pub fn dated_receipt(
   Ok(#(now, found))
 }
 
-fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
+/// PostgreSQL numbers the commands of a transaction that write, and gives a row
+/// the number of its own. So the distance between the claim's row and a later
+/// one tells how many wrote, whatever they returned and to whom.
+fn unwritten(commands: Int, allowed: Int) -> Result(Nil, Fault) {
+  case commands <= allowed {
+    True -> Ok(Nil)
+    False ->
+      Error(error.Port("load wrote, or locked rows without `port.locking`"))
+  }
+}
+
+/// `commands` are those that may have written since the claim, if it is known.
+fn record(tx: Tx, e: p.Saved, commands: Option(Int)) -> Result(Nil, Fault) {
   // The guard: `folio.turn` was set for the turn's own transaction only, so
   // it is gone once a port has committed or rolled that transaction back.
   // This is Folio's first write after the port, and every later one follows
   // it. The turn's search_path went with the setting, so the name itself
   // may resolve to nothing.
   let ended = error.Port("the port ended the turn's transaction")
-  use count <- result.try(
-    sql.count(tx, queries.record(
+  use written <- result.try(
+    sql.rows(tx, queries.record(
       _,
       e.id,
       e.owner,
@@ -148,8 +160,12 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
       }
     }),
   )
-  case count {
-    1 -> Ok(Nil)
+  case written {
+    [row] ->
+      case commands {
+        Some(allowed) -> unwritten(row.commands, allowed)
+        None -> Ok(Nil)
+      }
     _ -> {
       use inside <- result.try(sql.rows(tx, queries.in_turn))
       case inside {
@@ -179,12 +195,28 @@ pub fn transact(
       }
     }
   }
+  // The commands of a turn that saves nothing: its item, its receipt, and the
+  // reads that lock.
+  let allowed = fn(locked) {
+    list.length(option.values([dispatch.source])) + 1 + locked
+  }
+  let still = fn(locked) {
+    use rows <- result.try(sql.rows(tx, queries.touch(_, dispatch.owner)))
+    case rows {
+      [row] -> unwritten(row.commands, allowed(locked))
+      _ -> Error(error.Port("the port ended the turn's transaction"))
+    }
+  }
   use attempt <- result.try(
     run(p.Session(
       data: data(sql.connection(tx)),
       receipt: claim,
       take: take(tx, now, _),
-      mark: fn() { sql.mark(tx) },
+      unwritten: still,
+      mark: fn(locked) {
+        use <- sql.mark(tx)
+        option.map(locked, still) |> option.unwrap(Ok(Nil))
+      },
       undo: fn() { sql.undo(tx) },
       now:,
       origin:,
@@ -195,8 +227,8 @@ pub fn transact(
       meter.repeated(call.spent)
       ask_again(tx, e, dispatch.asker)
     }
-    p.Commit(receipt, actions, _) -> {
-      use _ <- result.try(record(tx, receipt))
+    p.Commit(receipt, actions, _, locked) -> {
+      use _ <- result.try(record(tx, receipt, option.map(locked, allowed)))
       use _ <- result.try(owe(tx, receipt, dispatch.asker))
       use replies <- result.try(settle(tx, receipt, actions))
       use _ <- result.map(

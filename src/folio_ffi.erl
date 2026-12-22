@@ -1,6 +1,6 @@
 -module(folio_ffi).
 -export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, attempt/1, driver/1,
-         digest/1, clock/0, left/1, watch/2, remember/1, standing/0]).
+         digest/1, clock/0, left/1, watch/2, remember/1, standing/1, locked/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Origin, Parent, Index) ->
@@ -143,41 +143,52 @@ clock() -> erlang:monotonic_time(millisecond).
 %% what a timer takes.
 left(Until) -> min(max(Until - clock(), 0), 16#ffffffff).
 
-%% Run a port's function: {returned, Result, FirstFailure}, or unreadable if
-%% the driver raised on a value. The first failure a port helper makes is
+%% Run a port's function: {returned, Result, FirstFailure, Locked}, or unreadable
+%% if the driver raised on a value. Work is given a reference that names this
+%% call. The first failure a port helper makes and the number of locking reads are
 %% kept in the process dictionary while the function runs, so a port that
-%% drops one cannot commit. Raised(FirstFailure, AssertedError) may throw to
+%% drops a failure cannot commit. Raised(FirstFailure, AssertedError) may throw to
 %% end the attempt; if it returns, the exception goes on unchanged.
 watch(Work, Raised) ->
-    Outer = put(folio_port_failure, none),
-    try Work() of
-        Result -> {returned, Result, get(folio_port_failure)}
+    Call = make_ref(),
+    Outer = put(folio_port, {Call, none, 0}),
+    try Work(Call) of
+        Result ->
+            {_, Failure, Locked} = get(folio_port),
+            {returned, Result, Failure, Locked}
     catch
         error:Reason:Stack ->
             case unreadable(Stack) of
                 true -> unreadable;
                 false ->
-                    Raised(get(folio_port_failure), asserted(Reason)),
+                    {_, Failure, _} = get(folio_port),
+                    Raised(Failure, asserted(Reason)),
                     erlang:raise(error, Reason, Stack)
             end
     after
-        put(folio_port_failure, Outer)
+        put(folio_port, Outer)
     end.
 
 %% Outside a port's function nothing is kept.
 remember(Failure) ->
-    case get(folio_port_failure) of
-        none -> put(folio_port_failure, {some, Failure});
+    case get(folio_port) of
+        {Call, none, Locked} -> put(folio_port, {Call, {some, Failure}, Locked});
         _ -> ok
     end,
     Failure.
 
-%% The failure kept so far, or an error outside a port's function.
-standing() ->
-    case get(folio_port_failure) of
-        undefined -> {error, nil};
-        Kept -> {ok, Kept}
+%% The failure kept so far, or an error if this is not the call that Call names.
+standing(Call) ->
+    case get(folio_port) of
+        {Call, Kept, _} -> {ok, Kept};
+        _ -> {error, nil}
     end.
+
+%% One more read of this call that locks rows.
+locked() ->
+    {Call, Kept, Locked} = get(folio_port),
+    put(folio_port, {Call, Kept, Locked + 1}),
+    nil.
 
 asserted(#{gleam_error := let_assert, value := {error, Error}}) -> {some, Error};
 asserted(_) -> none.

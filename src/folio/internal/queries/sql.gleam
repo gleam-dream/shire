@@ -795,8 +795,19 @@ ON CONFLICT (slot) DO UPDATE
   |> pog.execute(db)
 }
 
+/// A row you get from running the `record` query
+/// defined in `./src/folio/internal/queries/sql/record.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type RecordRow {
+  RecordRow(commands: Int)
+}
+
 /// Write the receipt, unless the port has ended the turn's transaction:
-/// `folio.turn` was set for that transaction only.
+/// `folio.turn` was set for that transaction only. Gives how many commands of
+/// the transaction wrote since its claim, this one included.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -811,15 +822,21 @@ pub fn record(
   arg_6: String,
   arg_7: String,
   arg_8: String,
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+) -> Result(pog.Returned(RecordRow), pog.QueryError) {
+  let decoder = {
+    use commands <- decode.field(0, decode.int)
+    decode.success(RecordRow(commands:))
+  }
 
   "-- Write the receipt, unless the port has ended the turn's transaction:
--- `folio.turn` was set for that transaction only.
+-- `folio.turn` was set for that transaction only. Gives how many commands of
+-- the transaction wrote since its claim, this one included.
 INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json
 WHERE current_setting('folio.turn'::text, true) = 'on'
 ON CONFLICT (shard, id) DO NOTHING
+RETURNING cmin::text::bigint
+  - (SELECT i.cmin::text::bigint FROM folio_instances i WHERE i.owner = $2) AS \"commands!\"
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))

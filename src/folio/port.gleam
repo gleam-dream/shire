@@ -13,8 +13,10 @@
 ////
 //// 1. `load` and `save` may run several times for one turn. Do nothing in
 ////    them that a rollback cannot undo.
-//// 2. `load` never writes. Its handle has no `wrote` and no `each`, but
-////    nothing notices a query that writes and returns every row it wrote.
+//// 2. `load` never writes. Its handle has no `wrote` and no `each`. A query
+////    that writes all the same ends every turn that would refuse, with the
+////    fault `Port`, so a refusal leaves nothing. A turn that accepts ends so
+////    only under `runtime.checked`: use it in tests.
 //// 3. A query function runs one query on the connection it is given, and does
 ////    nothing else with it. The query leaves nothing on the session: no
 ////    `set_config` that is not local, and no session lock.
@@ -24,8 +26,9 @@
 ////    context's own schema and nothing else, not even `public`.
 //// 6. Any other program that writes a table a decision reads must write it
 ////    in a serializable transaction, or through a workflow. Where it does
-////    not, read that fact with `SELECT … FOR SHARE`: the row then cannot
-////    change until the turn commits.
+////    not, read that fact with `SELECT … FOR SHARE` through `port.locking`: a
+////    row that is there then cannot change until the turn commits. It does not
+////    keep a missing row from appearing.
 //// 7. The state holds no value the database generates, such as a default
 ////    timestamp.
 //// 8. A duplicate-key fault means some writer did not read that key first.
@@ -73,7 +76,7 @@ pub type Failure =
   port.Failure
 
 /// The turn's transaction, as a port reaches it. It goes only to the functions
-/// here, and only while the port's function runs.
+/// here, and only in the call of the port's function that was given it.
 ///
 /// After the first failure they send nothing more and return that failure, so
 /// the turn ends with it even if the port drops it.
@@ -137,6 +140,17 @@ pub fn recorded(
   facts facts: Codec(f),
 ) -> Port(mode, c, s, f, d) {
   port.recorded(port, state, facts)
+}
+
+/// The handle for a query that locks the rows it reads, such as `SELECT … FOR
+/// SHARE`:
+///
+///     port.one(port.locking(db), sql.pinned_room(_, name))
+///
+/// PostgreSQL counts a lock as a write, so without this the turn ends as one
+/// whose `load` wrote. Nothing notices a query that writes through this handle.
+pub fn locking(db: Db(Reading)) -> Db(Reading) {
+  port.locking(db)
 }
 
 /// Every row a query returned.

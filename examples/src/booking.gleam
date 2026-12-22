@@ -4,7 +4,9 @@
 import booking/sql
 import folio/codec
 import folio/context
-import folio/port.{type Db, type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
@@ -331,8 +333,10 @@ pub fn postgres() -> Ports(Postgres) {
 }
 
 /// The room, which stays as it was read until the turn commits.
-fn vacancy(db: Db(access), room: String, held: Bool) -> Result(Room, Failure) {
-  use row <- result.map(port.optional(db, sql.pinned_room(_, room)))
+fn vacancy(db: Db(Reading), room: String, held: Bool) -> Result(Room, Failure) {
+  use row <- result.map(
+    port.optional(port.locking(db), sql.pinned_room(_, room)),
+  )
   case row, held {
     None, _ -> Missing
     Some(sql.PinnedRoomRow(open: False)), _ -> Shut

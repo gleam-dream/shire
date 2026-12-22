@@ -570,10 +570,13 @@ fn fence(
 /// Most saves break nothing, so an unmarked attempt pays nothing here and ends
 /// in `undo`. That one also decided on a snapshot that may be older than the
 /// row it ran into. The marked attempt has a new snapshot, decides again, and
-/// can take its save back and go on.
-pub fn mark(tx: Tx) -> Result(Nil, Fault) {
+/// can take its save back and go on. `before` runs only there.
+pub fn mark(tx: Tx, before: fn() -> Result(Nil, Fault)) -> Result(Nil, Fault) {
   case tx.marked {
-    True -> exec(tx, "SAVEPOINT folio_save", []) |> result.replace(Nil)
+    True -> {
+      use _ <- result.try(before())
+      exec(tx, "SAVEPOINT folio_save", []) |> result.replace(Nil)
+    }
     False -> Ok(Nil)
   }
 }

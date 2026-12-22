@@ -66,8 +66,10 @@ pub fn transact(
           False -> Error(error.Obsolete)
         }
       },
-      // A save returns a new value, so one that is refused left nothing.
-      mark: fn() { Ok(Nil) },
+      // A load cannot write, and a save returns a new value, so one that is
+      // refused left nothing.
+      unwritten: fn(_) { Ok(Nil) },
+      mark: fn(_) { Ok(Nil) },
       undo: fn() { Ok(Nil) },
       now:,
       origin: state.origin,
@@ -78,7 +80,7 @@ pub fn transact(
       let #(owed, receipt) = ask_again(state.owed, receipt, request.asker)
       Ok(#(State(..state, owed:), data, receipt))
     }
-    p.Commit(receipt, actions, data) -> {
+    p.Commit(receipt, actions, data, _) -> {
       let remaining = case request.source {
         None -> state.pending
         Some(work) -> dict.delete(state.pending, work.id)

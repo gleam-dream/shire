@@ -254,7 +254,13 @@ pub opaque type Member(mode) {
 
 /// What a turn records and sends.
 type Turn {
-  Turn(reply: p.Reply, trace: String, actions: List(p.Action))
+  Turn(
+    reply: p.Reply,
+    trace: String,
+    actions: List(p.Action),
+    /// As in `p.Commit`.
+    locked: Option(Int),
+  )
 }
 
 fn checked(c: Codec(t), value: t) -> Result(String, Fault) {
@@ -427,7 +433,7 @@ pub fn define(
     refusal(reason, Some(constraint))
   }
   let recorded = port.codecs(over)
-  let turn = fn(state, facts, plan: Plan(c, s, d, r), input: Input) {
+  let turn = fn(state, facts, plan: Plan(c, s, d, r), input: Input, locked) {
     use evidence <- result.map(case recorded {
       None -> Ok(None)
       Some(codecs) -> {
@@ -444,17 +450,21 @@ pub fn define(
         plan.actions,
         plan.broken,
       )
-    Turn(plan.reply, trace, plan.actions)
+    let locked = case plan.step, plan.broken {
+      None, None -> locked
+      _, _ -> None
+    }
+    Turn(plan.reply, trace, plan.actions, locked)
   }
   // Carry the plan out. What was done is the plan, or the refusal of a
   // constraint that its save broke.
-  let save = fn(session: p.Session(mode), plan: Plan(c, s, d, r)) {
+  let save = fn(session: p.Session(mode), plan: Plan(c, s, d, r), locked) {
     case plan.step {
       None -> Ok(#(plan, session.data))
       Some(step) -> {
         use _ <- result.try(case plan.unless {
           [] -> Ok(Nil)
-          _ -> session.mark()
+          _ -> session.mark(locked)
         })
         case port.save(over, session.data, step) {
           Ok(data) -> Ok(#(plan, data))
@@ -471,12 +481,20 @@ pub fn define(
   }
   let run = fn(session: p.Session(mode), input: Input, check) {
     use command <- result.try(decode(ep.command, input.body))
-    use #(state, facts) <- result.try(port.load(over, session.data, command))
+    use #(#(state, facts), locked) <- result.try(port.load(
+      over,
+      session.data,
+      command,
+    ))
+    use locked <- result.try(case check {
+      True -> session.unwritten(locked) |> result.replace(None)
+      False -> Ok(Some(locked))
+    })
     use plan <- result.try(plan(state, facts, command, input))
-    use #(plan, data) <- result.try(save(session, plan))
+    use #(plan, data) <- result.try(save(session, plan, locked))
     use _ <- result.try(case plan.step {
       Some(step) if check -> {
-        use #(again, _) <- result.try(port.load(over, data, command))
+        use #(#(again, _), _) <- result.try(port.load(over, data, command))
         case again == step.after {
           True -> Ok(Nil)
           False ->
@@ -487,7 +505,7 @@ pub fn define(
       }
       _ -> Ok(Nil)
     })
-    use turn <- result.map(turn(state, facts, plan, input))
+    use turn <- result.map(turn(state, facts, plan, input, locked))
     #(turn, data)
   }
   let rerun = fn(input: Input, kept: ledger.Kept) {
@@ -505,7 +523,7 @@ pub fn define(
           |> result.try(instead(plan, _))
           |> result.unwrap(Ok(plan)),
         )
-        result.map(turn(state, facts, plan, input), Some)
+        result.map(turn(state, facts, plan, input, None), Some)
       }
       None -> Ok(None)
     }
@@ -924,6 +942,7 @@ fn attempt(
         ),
         turn.actions,
         data,
+        turn.locked,
       )
     }
   }

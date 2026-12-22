@@ -73,6 +73,7 @@ given the `Step`, as `save` is, and the time.
 | `recorded` | Keep what each turn loaded, for `runtime.replay` |
 | `rows`, `optional`, `one` | Run a query that reads |
 | `wrote`, `each` | Run one that writes: a number of rows, or one row for each item |
+| `locking` | The handle for a read that locks its rows |
 | `unexpected` | Report a stored row that makes no sense |
 | `Port(mode, command, state, facts, change)`, `Step(command, state, change)`, `Failure`, `Memory(db)`, `Postgres`, `Db(access)`, `Reading`, `Writing`, `Query(a)` | Types for annotations |
 

@@ -133,6 +133,27 @@ fn faults(pool: Pool) -> Nil {
   }
   ends([], "b", full)
   ends([#("seat_free", "taken")], "b", full)
+  // What a load wrote does not outlive the undone save either.
+  emptied(pool)
+  let writes =
+    port.postgres(
+      load: fn(db, c) {
+        use _ <- result.try(
+          port.rows(db, fn(db) {
+            pog.query("UPDATE hotel.house SET open = true RETURNING 1")
+            |> pog.execute(db)
+          }),
+        )
+        rooms.load(db, c)
+      },
+      save: rooms.save,
+    )
+  let #(writing, w) = opened(pool, writes)
+  let assert Ok(#(_, Accepted(_))) =
+    runtime.submit(w, "one", writing.take, #("small", "a"))
+  let assert Error(error.Port("load wrote" <> _)) =
+    runtime.submit(w, "two", writing.take, #("small", "b"))
+  let assert Ok(None) = runtime.audit(w, "two")
   // PostgreSQL checks this one at COMMIT, in a room with places.
   emptied(pool)
   use_named([#("guest_known", "unknown"), ..both])
