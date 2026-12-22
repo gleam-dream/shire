@@ -165,10 +165,10 @@ reject 'a link connected between memory stores' 'import folio/link
 import folio/port
 import folio/runtime
 pub fn bad(l:link.Link,s:runtime.Store(port.Memory(Int))){runtime.link(s,l,to:s)}' 'Type mismatch' 'runtime.Store(port.Postgres)' 'runtime.Store(port.Memory(Int))'
-reject 'the pending work of a memory definition' 'import folio/context
+reject 'a comparison of a memory definition' 'import folio/context
 import folio/port
 import folio/runtime
-pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.unreadable(d,pool)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
+pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.compare(d,pool,turns:1)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
 reject 'a memory definition on PostgreSQL' 'import folio/context
 import folio/port
 import folio/runtime
