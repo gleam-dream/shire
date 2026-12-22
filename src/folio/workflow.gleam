@@ -83,7 +83,7 @@ pub fn apart(
 ///
 /// - `decide(state, facts, command, now)` sees what the port loaded and the
 ///   turn's time. It must refuse a number that the port cannot store: see
-///   `port.bigint`.
+///   `port.wrote`.
 /// - `evolve(state, change)` gives the state after an accepted or owed change.
 /// - `react(step, now)` lists the effects. The step is what `save` is given:
 ///   the `command`, the state `before`, the `change` and the state `after`.

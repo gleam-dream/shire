@@ -6,7 +6,7 @@
 import folio/codec
 import folio/context
 import folio/error
-import folio/port.{type Failure, type Postgres, type Step}
+import folio/port.{type Db, type Failure, type Postgres, type Step}
 import folio/runtime.{Accepted}
 import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
@@ -51,10 +51,10 @@ fn words() -> #(context.Definition(Postgres), Address(String, Nil, Nil)) {
         port.postgres(
           load: fn(_, _) { Ok(#(Nil, Nil)) },
           save: fn(db, s: Step(String, Nil, Nil)) {
+            use db <- port.wrote(db, rows: 1)
             pog.query(insert)
             |> pog.parameter(pog.text(s.command))
             |> pog.execute(db)
-            |> port.wrote(rows: 1)
           },
         ),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
@@ -66,14 +66,14 @@ fn words() -> #(context.Definition(Postgres), Address(String, Nil, Nil)) {
   #(definition, keep)
 }
 
-fn number(db: pog.Connection, sql: String) -> Result(Int, Failure) {
+fn number(db: Db(access), sql: String) -> Result(Int, Failure) {
+  use db <- port.one(db)
   pog.query(sql)
   |> pog.returning(d.at([0], d.int))
   |> pog.execute(db)
-  |> port.one
 }
 
-fn size(db: pog.Connection) -> Result(Int, Failure) {
+fn size(db: Db(access)) -> Result(Int, Failure) {
   // Unqualified: a read resolves names as a port does.
   number(db, "SELECT count(*) FROM words")
 }
@@ -103,15 +103,16 @@ pub fn run(
     })
   let assert Ok(2) = runtime.read(s, size)
 
-  // PostgreSQL refuses a write, also one whose failure the function drops.
+  // A read has no `wrote`. PostgreSQL refuses a write through another function,
+  // also one whose failure is dropped.
   let write = fn(db) {
     pog.query(insert) |> pog.parameter(pog.text("written")) |> pog.execute(db)
   }
   let assert Error(error.Storage("25006")) =
-    runtime.read(s, fn(db) { port.wrote(write(db), rows: 1) })
+    runtime.read(s, port.rows(_, write))
   let assert Error(error.Storage("25006")) =
     runtime.read(s, fn(db) {
-      let _ = port.wrote(write(db), rows: 1)
+      let _ = port.rows(db, write)
       Ok(Nil)
     })
   let assert Ok(2) = runtime.read(s, size)
@@ -158,9 +159,10 @@ fn retried(
     runtime.read(s, fn(db) {
       case count(label) {
         1 ->
-          pog.query(statement)
-          |> pog.execute(db)
-          |> port.rows
+          port.rows(db, fn(db) {
+            pog.query(statement)
+            |> pog.execute(db)
+          })
           |> result.replace(0)
         _ -> size(db)
       }
@@ -172,7 +174,7 @@ fn retried(
 }
 
 /// What a transaction of Folio's sets, as the pool's session has it now.
-fn settings(pool: process.Name(pog.Message)) -> List(String) {
+pub fn settings(pool: process.Name(pog.Message)) -> List(String) {
   let assert Ok(pog.Returned(_, [found])) =
     pog.query(
       "SELECT ARRAY[current_setting('search_path'), current_setting('lock_timeout'),

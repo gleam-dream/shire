@@ -148,45 +148,53 @@ pub fn postgres(name: String) -> Ports(Postgres) {
   Ports(
     set: port.postgres(
       load: fn(db, k) {
-        use found <- result.map(port.one(
-          pog.query(
-            "SELECT EXISTS (SELECT FROM " <> name <> ".alarms WHERE id = $1)",
-          )
-          |> pog.parameter(pog.text(k))
-          |> pog.returning(d.at([0], d.bool))
-          |> pog.execute(db),
-        ))
+        use found <- result.map(
+          port.one(db, fn(db) {
+            pog.query(
+              "SELECT EXISTS (SELECT FROM " <> name <> ".alarms WHERE id = $1)",
+            )
+            |> pog.parameter(pog.text(k))
+            |> pog.returning(d.at([0], d.bool))
+            |> pog.execute(db)
+          }),
+        )
         #(found, Nil)
       },
       save: fn(db, s) {
         case s.before {
           True -> Ok(Nil)
           False ->
-            pog.query("INSERT INTO " <> name <> ".alarms (id) VALUES ($1)")
-            |> pog.parameter(pog.text(s.command))
-            |> pog.execute(db)
-            |> port.wrote(rows: 1)
+            port.wrote(
+              db,
+              fn(db) {
+                pog.query("INSERT INTO " <> name <> ".alarms (id) VALUES ($1)")
+                |> pog.parameter(pog.text(s.command))
+                |> pog.execute(db)
+              },
+              rows: 1,
+            )
         }
       },
     ),
     ring: port.postgres(
       load: fn(db, k) {
-        use rings <- result.map(port.optional(
-          pog.query("SELECT rings FROM " <> name <> ".counts WHERE id = $1")
-          |> pog.parameter(pog.text(k))
-          |> pog.returning(d.at([0], d.int))
-          |> pog.execute(db),
-        ))
+        use rings <- result.map(
+          port.optional(db, fn(db) {
+            pog.query("SELECT rings FROM " <> name <> ".counts WHERE id = $1")
+            |> pog.parameter(pog.text(k))
+            |> pog.returning(d.at([0], d.int))
+            |> pog.execute(db)
+          }),
+        )
         #(option.unwrap(rings, 0), Nil)
       },
       save: fn(db, s) {
-        use rings <- result.try(port.bigint(s.after))
+        use db <- port.wrote(db, rows: 1)
         pog.query("INSERT INTO " <> name <> ".counts (id, rings) VALUES ($1, $2)
             ON CONFLICT (id) DO UPDATE SET rings = excluded.rings")
         |> pog.parameter(pog.text(s.command))
-        |> pog.parameter(pog.int(rings))
+        |> pog.parameter(pog.int(s.after))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     ),
   )

@@ -6,7 +6,7 @@
 
 import folio/codec
 import folio/context
-import folio/port.{type Port, type Postgres}
+import folio/port.{type Db, type Port, type Postgres, type Reading}
 import folio/runtime.{type Outcome, Accepted, Refused}
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dynamic/decode as d
@@ -79,27 +79,29 @@ fn rooms(port: RoomPort) -> Rooms {
 
 /// `hold` runs between a turn's `load` and its writes.
 fn entering(
-  guests: fn(pog.Connection, Enter) -> Result(Int, port.Failure),
+  guests: fn(Db(Reading), Enter) -> Result(Int, port.Failure),
   hold: fn() -> Nil,
 ) -> RoomPort {
   port.postgres(
     load: fn(db, c: Enter) {
-      use inside <- result.try(port.one(
-        pog.query("SELECT EXISTS (SELECT FROM rooms.guests WHERE guest = $1)")
-        |> pog.parameter(pog.text(c.guest))
-        |> pog.returning(d.at([0], d.bool))
-        |> pog.execute(db),
-      ))
+      use inside <- result.try(
+        port.one(db, fn(db) {
+          pog.query("SELECT EXISTS (SELECT FROM rooms.guests WHERE guest = $1)")
+          |> pog.parameter(pog.text(c.guest))
+          |> pog.returning(d.at([0], d.bool))
+          |> pog.execute(db)
+        }),
+      )
       use guests <- result.map(guests(db, c))
       #(inside, guests)
     },
     save: fn(db, s) {
       hold()
+      use db <- port.wrote(db, rows: 1)
       pog.query("INSERT INTO rooms.guests (guest, room) VALUES ($1, $2)")
       |> pog.parameter(pog.text(s.command.guest))
       |> pog.parameter(pog.text(s.command.room))
       |> pog.execute(db)
-      |> port.wrote(rows: 1)
     },
   )
 }
@@ -111,11 +113,11 @@ fn inside(db: pog.Connection, room: String) {
   |> pog.execute(db)
 }
 
-fn reads(db: pog.Connection, c: Enter) -> Result(Int, port.Failure) {
-  port.one(inside(db, c.room))
+fn reads(db: Db(access), c: Enter) -> Result(Int, port.Failure) {
+  port.one(db, inside(_, c.room))
 }
 
-fn believes(_: pog.Connection, c: Enter) -> Result(Int, port.Failure) {
+fn believes(_: Db(access), c: Enter) -> Result(Int, port.Failure) {
   Ok(c.seen)
 }
 
@@ -188,7 +190,9 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       enter(guests, fn() { Nil }, room, guest, seen(room))
     outcome
   }
-  let elsewhere = fn(_, c: Enter) { port.one(inside(look, c.room)) }
+  let elsewhere = fn(db, c: Enter) {
+    port.one(db, fn(_) { inside(look, c.room) })
+  }
   let ports = [
     #("reads", reads, 1),
     #("believes", believes, 2),

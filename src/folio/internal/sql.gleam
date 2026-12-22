@@ -60,7 +60,7 @@ pub opaque type Tx {
   Tx(conn: pog.Connection)
 }
 
-/// The turn's own connection, for a port.
+/// The turn's own connection, for a port's handle.
 pub fn connection(tx: Tx) -> pog.Connection {
   tx.conn
 }
@@ -285,6 +285,9 @@ fn revision_view(revision: Int) -> String {
 
 /// Like `stamped`, with more columns from a join in the same statement:
 /// `columns` start with a comma, and `decoder` reads them from index 2.
+///
+/// The transaction says that it writes, so a pool whose sessions are read-only
+/// by default serves turns and refuses every write outside of one.
 pub fn beside(
   pool: pog.Connection,
   schema: p.Schema,
@@ -298,7 +301,7 @@ pub fn beside(
   use <- slot(#(pool, schema.name))
   use tx <- transaction(pool)
   use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", []),
+    exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE", []),
   )
   use #(now, value) <- result.try(fence(
     tx,

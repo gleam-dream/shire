@@ -1,12 +1,12 @@
 //// Written ports on PostgreSQL, run by `postgres_check`: the scenarios
-//// `port_test` runs in memory, every way a port can fail, and ports that
-//// end the turn's transaction themselves, in a submission and in a
-//// delivery. Every turn runs on a pool of one connection, so a fault that
-//// spoiled the connection would fail the next turn.
+//// `port_test` runs in memory, every way a port can fail, and ports that try
+//// to end the turn's transaction, in a submission and in a delivery. Every
+//// turn runs on a pool of one connection, so a fault that spoiled the
+//// connection would fail the next turn.
 
 import folio/codec
 import folio/error.{type Fault}
-import folio/port.{type Postgres}
+import folio/port.{type Db, type Postgres, type Reading, type Writing}
 import folio/runtime.{Accepted, Refused}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -19,6 +19,7 @@ import gleam/string
 import installed
 import pog
 import ported.{type AddPort, type Ported, Rules, plain}
+import read_check
 import timing
 
 @external(erlang, "replay_test_ffi", "writer")
@@ -67,19 +68,46 @@ pub fn run(
   )
   slow(on)
   io.println("postgres: a turn past the driver's 5 s ended with 57014, once")
-  ended(on)
+  commands(on)
+  io.println(
+    "postgres: 14 statements that are not queries, such as COMMIT and SET, ended the turn and the read that sent them, left no row, and left the session as it was",
+  )
+  each(on)
+  io.println(
+    "postgres: each wrote in the order of its keys, refused one key twice, and stopped at the first failure",
+  )
+  let escaped = error.Port("the port ended the turn's transaction")
+  ended(on, escaped, True)
   // Where the session itself finds Folio's tables, only the guard on the
   // receipt tells that the turn's transaction is over.
-  ended(
+  let found =
+    connect(fn(config) {
+      config
+      |> pog.pool_size(1)
+      |> pog.connection_parameter("search_path", "ported")
+    })
+  ended(Pools(..on, turn: found), escaped, True)
+  io.println(
+    "postgres: a query that committed or rolled back early on the raw connection left no receipt, claim or pending row, and its ticket stayed pending; what it wrote afterwards stayed",
+  )
+  let reading =
     Pools(..on, turn: {
       use config <- connect
       config
       |> pog.pool_size(1)
-      |> pog.connection_parameter("search_path", "ported")
-    }),
-  )
+      |> pog.connection_parameter("default_transaction_read_only", "on")
+    })
+  let assert Error(pog.PostgresqlError("25006", ..)) =
+    ported.put("beside", 1)(pog.named_connection(reading.turn))
+  // The first `open` of a revision records its formats.
+  execute(on.look, "TRUNCATE ported.folio_formats")
+  ended(reading, error.Storage("25006"), False)
+  shared(reading)
+  counted(reading)
+  let #(_, s) = open(reading, ported.postgres())
+  let assert Ok(2) = runtime.prune_traces(s, 1, 100)
   io.println(
-    "postgres: a port that committed or rolled back early left no receipt, claim or pending row, and its ticket stayed pending",
+    "postgres: on a pool that is read-only by default the same query left nothing, and open, turns, reads, the worker, a resume and pruning ran as on any other",
   )
   counted(on)
   io.println(
@@ -165,12 +193,13 @@ fn left(on: Pools) -> #(List(#(String, Int)), #(Int, Int, Int)) {
 // --- the shared scenarios --------------------------------------------------
 
 fn shared(on: Pools) -> Nil {
+  clear(on)
   let #(app, s) = open(on, ported.postgres())
   let _ =
     ported.scenario(s, app, fn(s, limit) { timing.ready(s, limit, limit) })
   let assert #([#("a", 16), #("b", 1)], #(6, 3, 0)) = left(on)
   let assert Ok(pog.Returned(_, [1])) =
-    number("SELECT n FROM ported.notes WHERE id = 'b'", on.look)
+    number("SELECT n FROM ported.notes WHERE id = 'b'")(on.look)
   execute(on.look, "INSERT INTO ported.freezes VALUES ('now')")
   let assert Ok(#(_, Refused("frozen"))) =
     runtime.submit(s, "frozen", app.add, #("a", 5))
@@ -246,7 +275,7 @@ fn unused(on: Pools, label: String) -> Nil {
 }
 
 fn loading(
-  load: fn(pog.Connection) -> Result(Int, port.Failure),
+  load: fn(Db(Reading)) -> Result(Int, port.Failure),
 ) -> AddPort(Postgres) {
   port.postgres(
     load: fn(db, _) { result.map(load(db), fn(n) { #(n, False) }) },
@@ -255,30 +284,33 @@ fn loading(
 }
 
 fn saving(
-  save: fn(pog.Connection) -> Result(Nil, port.Failure),
+  save: fn(Db(Writing)) -> Result(Nil, port.Failure),
 ) -> AddPort(Postgres) {
   port.postgres(load: ported.load, save: fn(db, _) { save(db) })
 }
 
-fn query(
-  sql: String,
-  db: pog.Connection,
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  pog.query(sql) |> pog.execute(db)
+fn query(sql: String) -> port.Query(Nil) {
+  fn(db) { pog.query(sql) |> pog.execute(db) }
 }
 
 /// A statement that fails with this SQLSTATE.
-fn raising(db: pog.Connection, code: String) {
+fn raising(code: String) -> port.Query(Nil) {
   query(
     "DO $$ BEGIN RAISE EXCEPTION 'raised' USING ERRCODE='"
-      <> code
-      <> "'; END $$",
-    db,
+    <> code
+    <> "'; END $$",
   )
 }
 
-fn number(sql: String, db: pog.Connection) {
-  pog.query(sql) |> pog.returning(d.at([0], d.int)) |> pog.execute(db)
+fn number(sql: String) -> port.Query(Int) {
+  fn(db) {
+    pog.query(sql) |> pog.returning(d.at([0], d.int)) |> pog.execute(db)
+  }
+}
+
+/// A query whose one parameter has this value.
+fn given(sql: String, value: pog.Value) -> port.Query(Nil) {
+  fn(db) { pog.query(sql) |> pog.parameter(value) |> pog.execute(db) }
 }
 
 const huge = 18_446_744_073_709_551_621
@@ -289,42 +321,45 @@ fn failures(on: Pools) -> Nil {
   faults(
     on,
     "a constraint",
-    saving(fn(db) { port.wrote(ported.put(db, "a", -1), rows: 1) }),
+    saving(fn(db) { port.wrote(db, ported.put("a", -1), rows: 1) }),
     error.Constraint("tally_kept"),
   )
   faults(
     on,
     "a deferred constraint",
     saving(fn(db) {
-      query("INSERT INTO ported.marks VALUES ('ghost')", db)
-      |> port.wrote(rows: 1)
+      port.wrote(
+        db,
+        query("INSERT INTO ported.marks VALUES ('ghost')"),
+        rows: 1,
+      )
     }),
     error.Constraint("mark_tally"),
   )
   faults(
     on,
     "another SQLSTATE",
-    loading(fn(db) { port.one(number("SELECT 1/0", db)) }),
+    loading(fn(db) { port.one(db, number("SELECT 1/0")) }),
     error.Storage("22012"),
   )
   // The number of rows.
   faults(
     on,
     "no row for one",
-    loading(fn(db) { port.one(number("SELECT 1 WHERE false", db)) }),
+    loading(fn(db) { port.one(db, number("SELECT 1 WHERE false")) }),
     refused("read 0 rows, expected 1"),
   )
   faults(
     on,
     "two rows for one",
-    loading(fn(db) { port.one(number("VALUES (1),(2)", db)) }),
+    loading(fn(db) { port.one(db, number("VALUES (1),(2)")) }),
     refused("read 2 rows, expected 1"),
   )
   faults(
     on,
     "two rows for optional",
     loading(fn(db) {
-      port.optional(number("VALUES (1),(2)", db))
+      port.optional(db, number("VALUES (1),(2)"))
       |> result.map(option.unwrap(_, 0))
     }),
     refused("read 2 rows, expected at most 1"),
@@ -333,8 +368,11 @@ fn failures(on: Pools) -> Nil {
     on,
     "a write that missed",
     saving(fn(db) {
-      query("UPDATE ported.tallies SET n = 1 WHERE id = 'ghost'", db)
-      |> port.wrote(rows: 1)
+      port.wrote(
+        db,
+        query("UPDATE ported.tallies SET n = 1 WHERE id = 'ghost'"),
+        rows: 1,
+      )
     }),
     refused("wrote 0 rows, expected 1"),
   )
@@ -344,18 +382,39 @@ fn failures(on: Pools) -> Nil {
     loading(fn(_) { Error(port.unexpected("a status nobody knows")) }),
     error.Corrupt("a status nobody knows"),
   )
-  // Integers. The driver would store the first as 5.
+  // Integers. The driver would by itself store the first as 5.
   faults(
     on,
     "a tally past bigint",
     loading(fn(_) { Ok(huge) }),
-    refused("an integer does not fit bigint"),
+    refused("a parameter does not fit int8"),
   )
   faults(
     on,
     "a number past integer",
-    saving(fn(_) { port.integer(2_147_483_648) |> result.replace(Nil) }),
-    refused("an integer does not fit integer"),
+    saving(fn(db) {
+      port.wrote(
+        db,
+        given("SELECT 1 WHERE $1 = 1::int4", pog.int(2_147_483_648)),
+        rows: 1,
+      )
+    }),
+    refused("a parameter does not fit int4"),
+  )
+  faults(
+    on,
+    "a number past bigint in an array",
+    loading(fn(db) {
+      port.rows(
+        db,
+        given(
+          "SELECT 1 WHERE 1 = ANY ($1::int8[])",
+          pog.array(pog.int, [1, huge]),
+        ),
+      )
+      |> result.replace(0)
+    }),
+    refused("a parameter does not fit _int8"),
   )
   // Values.
   let unreadable = refused("a value the driver cannot read or write")
@@ -363,8 +422,7 @@ fn failures(on: Pools) -> Nil {
     on,
     "a void result",
     loading(fn(db) {
-      query("SELECT pg_catalog.pg_advisory_xact_lock(1)", db)
-      |> port.rows
+      port.rows(db, query("SELECT pg_catalog.pg_advisory_xact_lock(1)"))
       |> result.replace(0)
     }),
     unreadable,
@@ -373,22 +431,16 @@ fn failures(on: Pools) -> Nil {
     on,
     "text for a bigint parameter",
     loading(fn(db) {
-      pog.query("SELECT 1 WHERE $1 = 1::bigint")
-      |> pog.parameter(pog.text("one"))
-      |> pog.execute(db)
-      |> port.rows
+      port.rows(db, given("SELECT 1 WHERE $1 = 1::bigint", pog.text("one")))
       |> result.replace(0)
     }),
-    refused("query parameters"),
+    refused("a parameter does not fit int8"),
   )
   faults(
     on,
     "an integer for a text parameter",
     loading(fn(db) {
-      pog.query("SELECT 1 WHERE $1 = 'one'::text")
-      |> pog.parameter(pog.int(1))
-      |> pog.execute(db)
-      |> port.rows
+      port.rows(db, given("SELECT 1 WHERE $1 = 'one'::text", pog.int(1)))
       |> result.replace(0)
     }),
     unreadable,
@@ -396,13 +448,13 @@ fn failures(on: Pools) -> Nil {
   faults(
     on,
     "a missing parameter",
-    loading(fn(db) { port.one(number("SELECT $1::bigint", db)) }),
+    loading(fn(db) { port.one(db, number("SELECT $1::bigint")) }),
     refused("query parameters"),
   )
   faults(
     on,
     "a row that does not decode",
-    loading(fn(db) { port.one(number("SELECT 'one'", db)) }),
+    loading(fn(db) { port.one(db, number("SELECT 'one'")) }),
     error.Corrupt("sql row"),
   )
   // Failures the port drops.
@@ -410,7 +462,7 @@ fn failures(on: Pools) -> Nil {
     on,
     "a dropped helper failure",
     saving(fn(db) {
-      let _ = port.wrote(ported.put(db, "a", 1), rows: 2)
+      let _ = port.wrote(db, ported.put("a", 1), rows: 2)
       Ok(Nil)
     }),
     refused("wrote 1 rows, expected 2"),
@@ -419,26 +471,47 @@ fn failures(on: Pools) -> Nil {
     on,
     "a dropped constraint",
     saving(fn(db) {
-      let _ = port.wrote(ported.put(db, "a", -1), rows: 1)
+      let _ = port.wrote(db, ported.put("a", -1), rows: 1)
       Ok(Nil)
     }),
     error.Constraint("tally_kept"),
   )
+  // The first failure stands, and nothing more is sent.
   faults(
     on,
     "a dropped failure before another",
     saving(fn(db) {
-      let _ = port.integer(huge)
-      port.wrote(ported.put(db, "a", 1), rows: 2)
+      let _ = port.wrote(db, ported.put("a", huge), rows: 1)
+      port.wrote(db, ported.put("a", 1), rows: 2)
+    }),
+    refused("a parameter does not fit int8"),
+  )
+  faults(
+    on,
+    "a write after a dropped failure",
+    saving(fn(db) {
+      let _ = port.wrote(db, ported.put("a", 1), rows: 2)
+      port.wrote(db, fn(_) { panic as "sent after a failure" }, rows: 1)
     }),
     refused("wrote 1 rows, expected 2"),
   )
   faults(
     on,
+    "a write in load",
+    loading(fn(db) { port.rows(db, ported.put("a", 1)) |> result.replace(0) }),
+    refused("a read wrote rows"),
+  )
+  // Inside one query function an error can still be lost, and then PostgreSQL
+  // refuses the rest of the transaction.
+  faults(
+    on,
     "a dropped raw error",
     saving(fn(db) {
-      let _ = ported.put(db, "a", -1)
-      Ok(Nil)
+      let hiding = fn(raw) {
+        let _ = ported.put("a", -1)(raw)
+        query("SELECT 1")(raw)
+      }
+      port.rows(db, hiding) |> result.replace(Nil)
     }),
     error.Storage("25P02"),
   )
@@ -446,8 +519,8 @@ fn failures(on: Pools) -> Nil {
   faults(
     on,
     "another connection",
-    loading(fn(_) {
-      port.one(number("SELECT 1", pog.named_connection(on.turn)))
+    loading(fn(db) {
+      port.one(db, fn(_) { number("SELECT 1")(pog.named_connection(on.turn)) })
     }),
     error.Busy,
   )
@@ -458,22 +531,38 @@ fn failures(on: Pools) -> Nil {
       #(
         "a raise in save",
         saving(fn(db) {
-          let _ = ported.put(db, "a", 1)
+          let _ = port.wrote(db, ported.put("a", 1), rows: 1)
           panic as "a raise in save"
+        }),
+      ),
+      #(
+        "a raise in a query function",
+        saving(fn(db) {
+          let raises = fn(raw) {
+            let _ = ported.put("a", 1)(raw)
+            panic as "a raise in a query function"
+          }
+          port.wrote(db, raises, rows: 1)
         }),
       ),
       #(
         "a let assert on another error",
         loading(fn(db) {
-          let assert Ok(_) = raising(db, "42P01")
+          port.rows(db, asserted(raising("42P01"))) |> result.replace(0)
+        }),
+      ),
+      #(
+        "a let assert on another failure",
+        loading(fn(db) {
+          let assert Ok(_) = port.rows(db, raising("42P01"))
           Ok(0)
         }),
       ),
       // A dropped failure does not hide the raise that follows it.
       #(
         "a raise after a dropped failure",
-        loading(fn(_) {
-          let _ = port.integer(huge)
+        loading(fn(db) {
+          let _ = port.one(db, number("SELECT 1 WHERE false"))
           panic as "a raise in load"
         }),
       ),
@@ -505,20 +594,27 @@ fn forgetful(on: Pools) -> Nil {
 
 // --- a failure worth another attempt ---------------------------------------
 
+/// The same query, with a `let assert` on its result.
+fn asserted(query: port.Query(a)) -> port.Query(a) {
+  fn(db) {
+    let assert Ok(returned) = query(db)
+    Ok(returned)
+  }
+}
+
 /// The helper's failure returned, dropped, and behind a `let assert`.
 fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
   let shapes = [
-    #("returned", fn(result) { port.rows(result) |> result.replace(0) }),
-    #("dropped", fn(result) {
-      let _ = port.rows(result)
+    #("returned", fn(db, query) { port.rows(db, query) |> result.replace(0) }),
+    #("dropped", fn(db, query) {
+      let _ = port.rows(db, query)
       Ok(0)
     }),
-    #("asserted", fn(result) {
-      let assert Ok(_) = result
-      Ok(0)
+    #("asserted", fn(db, query) {
+      port.rows(db, asserted(query)) |> result.replace(0)
     }),
-    #("asserted after a helper", fn(result) {
-      let assert Ok(_) = port.rows(result)
+    #("asserted after a helper", fn(db, query) {
+      let assert Ok(_) = port.rows(db, query)
       Ok(0)
     }),
   ]
@@ -531,7 +627,7 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
           on,
           loading(fn(db) {
             case count(label) {
-              n if n < 3 -> { shape.1 }(raising(db, code))
+              n if n < 3 -> { shape.1 }(db, raising(code))
               _ -> Ok(0)
             }
           }),
@@ -546,7 +642,7 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
       label,
       loading(fn(db) {
         count(label)
-        { shape.1 }(raising(db, "40001"))
+        { shape.1 }(db, raising("40001"))
       }),
       error.Busy,
     )
@@ -565,10 +661,12 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
         loading(fn(db) {
           case count(label) {
             1 ->
-              { shape.1 }(query(
-                "SELECT pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())::text",
+              { shape.1 }(
                 db,
-              ))
+                query(
+                  "SELECT pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())::text",
+                ),
+              )
             _ -> Ok(0)
           }
         }),
@@ -582,42 +680,260 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
 }
 
 fn slow(on: Pools) -> Nil {
+  let zero = number("SELECT 0")
+  use #(label, load) <- list.each([
+    #("a slow turn", fn(db) {
+      process.sleep(5200)
+      port.one(db, zero)
+    }),
+    #("a slow query function", fn(db) {
+      port.one(db, fn(raw) {
+        process.sleep(5200)
+        zero(raw)
+      })
+    }),
+  ])
   let from = micros()
   faults(
     on,
-    "a slow turn",
+    label,
     loading(fn(db) {
-      count("slow")
-      process.sleep(5200)
-      port.one(number("SELECT 0", db))
+      count(label)
+      load(db)
     }),
     error.Storage("57014"),
   )
-  let assert 2 = count("slow")
+  let assert 2 = count(label)
   let assert True = micros() - from < 8_000_000
   Nil
 }
 
-// --- a port that ends the transaction --------------------------------------
+// --- statements that are not queries ---------------------------------------
 
-/// End the turn's transaction from inside it, then write again. The first
-/// write is lost with the turn; the second commits by itself.
-fn spoiled(db: pog.Connection, commit: Bool) -> Nil {
-  let _ = ported.put(db, "before", 1)
-  let _ =
-    pog.transaction(db, fn(tx) {
-      let _ = ported.put(tx, "inside", 1)
-      case commit {
-        True -> Ok(Nil)
-        False -> Error(Nil)
-      }
-    })
-  let _ = ported.put(db, "stray", 1)
+/// A row that a `load` writes and returns, which nothing notices.
+fn insert(id: String) -> port.Query(Int) {
+  number(
+    "INSERT INTO ported.tallies (id, n) VALUES ('" <> id <> "', 1) RETURNING n",
+  )
+}
+
+/// Write, send this statement, and write again, whatever came of it.
+fn disturbed(db: Db(access), statement: String) -> Nil {
+  let assert Ok(1) = port.one(db, insert("before"))
+  let _ = port.rows(db, query(statement))
+  let _ = port.one(db, insert("stray"))
   Nil
 }
 
-fn ended(on: Pools) -> Nil {
-  let fault = error.Port("the port ended the turn's transaction")
+/// The session of the pool's one connection: its process, what it holds as
+/// another session sees it, and what a turn or a port could have set.
+fn session(on: Pools) -> #(Int, List(String)) {
+  let turn = pog.named_connection(on.turn)
+  let assert Ok(pog.Returned(_, [pid])) =
+    number("SELECT pg_backend_pid()")(turn)
+  let texts = fn(db, sql) {
+    let assert Ok(pog.Returned(_, [found])) =
+      pog.query(sql)
+      |> pog.returning(d.at([0], d.list(d.string)))
+      |> pog.execute(db)
+      as sql
+    found
+  }
+  let pid_text = int.to_string(pid)
+  let held =
+    texts(
+      on.look,
+      "SELECT ARRAY[state, (SELECT count(*) FROM pg_locks WHERE pid = "
+        <> pid_text
+        <> ")::text,
+        (SELECT count(*) FROM pg_prepared_xacts)::text]
+      FROM pg_stat_activity WHERE pid = "
+        <> pid_text,
+    )
+  let own =
+    texts(
+      turn,
+      "SELECT ARRAY[session_user::text, (SELECT count(*) FROM pg_listening_channels())::text]",
+    )
+  #(pid, list.flatten([held, own, read_check.settings(on.turn)]))
+}
+
+/// Each statement ends the turn or the read that sends it, before the next one
+/// is sent.
+fn commands(on: Pools) -> Nil {
+  let refused = error.Port("a statement that is not a query")
+  let #(good, before) = open(on, ported.postgres())
+  let untouched = session(on)
+  let assert #(_, ["idle", "0", "0", "folio_test", "0", ..]) = untouched
+  use #(statement, fault) <- list.each([
+    #("COMMIT", refused),
+    #("ROLLBACK", refused),
+    #("END", refused),
+    #("ABORT", refused),
+    #("COMMIT AND CHAIN", refused),
+    #("ROLLBACK AND CHAIN", refused),
+    #("BEGIN", refused),
+    #("SAVEPOINT s", refused),
+    #("SET search_path = public", refused),
+    #("SET CONSTRAINTS ALL IMMEDIATE", refused),
+    #("PREPARE TRANSACTION 'x'", refused),
+    #("LISTEN x", refused),
+    #("LOCK TABLE ported.tallies", refused),
+    #("DO $$ BEGIN COMMIT; END $$", error.Storage("2D000")),
+  ])
+  let same = fn(label) {
+    let found = session(on)
+    let assert True = found == untouched
+      as { label <> ": " <> string.inspect(#(found, untouched)) }
+    Nil
+  }
+  let ports = [
+    port.postgres(
+      load: fn(db, c) {
+        disturbed(db, statement)
+        ported.load(db, c)
+      },
+      save: ported.save,
+    ),
+    port.postgres(load: ported.load, save: fn(db, s) {
+      disturbed(db, statement)
+      ported.save(db, s)
+    }),
+  ]
+  list.each(ports, fn(port) {
+    clear(on)
+    let #(app, s) = open(on, port)
+    let answer = result.map(submitted(s, app), fn(pair) { pair.1 })
+    let assert True = answer == Error(fault)
+      as { statement <> ": " <> string.inspect(answer) }
+    let found = left(on)
+    let assert True = found == #([], #(0, 0, 0))
+      as { statement <> " left " <> string.inspect(found) }
+    same(statement)
+    unused(on, statement)
+    // A delivery, which leaves the ticket for a good port.
+    clear(on)
+    let assert Ok(#(_, Accepted(10))) =
+      runtime.submit(before, "ten", good.add, #("a", 10))
+    let assert [ticket] = timing.ready(s, 1, 2)
+    let answer = result.map(runtime.deliver(s, ticket), fn(pair) { pair.1 })
+    let assert True = answer == Error(fault)
+      as { statement <> " delivered: " <> string.inspect(answer) }
+    let found = left(on)
+    let assert True = found == #([#("a", 10)], #(1, 1, 1))
+      as { statement <> " delivered left " <> string.inspect(found) }
+    same(statement)
+    let assert Ok([ticket]) = runtime.ready(before, 2)
+    let assert Ok(#(_, runtime.Recorded("add", Accepted("11")))) =
+      runtime.deliver(before, ticket)
+    Nil
+  })
+  // A read has no receipt whose key would refuse an early COMMIT.
+  let answer =
+    runtime.read(before, fn(db) {
+      let _ = port.rows(db, query(statement))
+      port.one(db, number("SELECT 1"))
+    })
+  let fault = case statement {
+    // This server allows none.
+    "PREPARE TRANSACTION 'x'" -> error.Storage("55000")
+    _ -> fault
+  }
+  let assert True = answer == Error(fault)
+    as { statement <> " read: " <> string.inspect(answer) }
+  same(statement)
+}
+
+// --- several rows of one table ---------------------------------------------
+
+fn each(on: Pools) -> Nil {
+  let writing = fn(items: List(#(String, Int)), sent) {
+    saving(fn(db) {
+      port.each(db, items, key: fn(item) { item.0 }, query: fn(raw, item) {
+        process.send(sent, item.0)
+        ported.put(item.0, item.1)(raw)
+      })
+    })
+  }
+  let drained = fn(sent) { drain(sent, []) }
+  // The order of the keys, which is the database's own for COLLATE "C".
+  let sent = process.new_subject()
+  clear(on)
+  let items = [#("b", 1), #("é", 2), #("B", 3), #("a", 4), #("", 5), #("ab", 6)]
+  let #(app, s) = open(on, writing(items, sent))
+  let assert Ok(#(_, Accepted(5))) = submitted(s, app)
+  let assert ["", "B", "a", "ab", "b", "é"] as order = drained(sent)
+  let assert #(rows, #(1, 1, 0)) = left(on)
+  let assert True = list.map(rows, fn(row) { row.0 }) == order
+  // Nothing to write is no write.
+  clear(on)
+  let #(app, s) = open(on, writing([], sent))
+  let assert Ok(#(_, Accepted(5))) = submitted(s, app)
+  let assert #([], #(1, 1, 0)) = left(on)
+  let assert [] = drained(sent)
+  // One key twice is found before anything is sent.
+  let twice = [#("b", 1), #("a", 1), #("b", 1)]
+  let once = error.Port("two writes of one key")
+  faults(on, "one key twice", writing(twice, sent), once)
+  let assert [] = drained(sent)
+  // A failure in the middle ends the turn, and the rest is not sent.
+  let middle = [#("d", 1), #("c", -1), #("b", 1), #("a", 1)]
+  let kept = error.Constraint("tally_kept")
+  faults(on, "a failure in the middle", writing(middle, sent), kept)
+  let assert ["a", "b", "c"] = drained(sent)
+  faults(
+    on,
+    "a write that missed in the middle",
+    saving(fn(db) {
+      port.each(db, ["1", "2", "3"], key: fn(id) { id }, query: fn(raw, id) {
+        process.send(sent, id)
+        case id {
+          "2" ->
+            query("UPDATE ported.tallies SET n = 1 WHERE id = 'ghost'")(raw)
+          _ -> ported.put(id, 1)(raw)
+        }
+      })
+    }),
+    error.Port("wrote 0 rows, expected 1"),
+  )
+  let assert ["1", "2"] = drained(sent)
+  Nil
+}
+
+fn drain(from: process.Subject(a), found: List(a)) -> List(a) {
+  case process.receive(from, 0) {
+    Ok(item) -> drain(from, [item, ..found])
+    Error(Nil) -> list.reverse(found)
+  }
+}
+
+// --- the raw connection ----------------------------------------------------
+
+/// The control. The helpers cannot see what one query function does with its
+/// connection: this one ends the turn's transaction and writes again. The
+/// first write is lost with the turn; the second commits by itself.
+fn spoiled(db: Db(access), commit: Bool) -> Nil {
+  let assert Ok([Nil]) =
+    port.rows(db, fn(raw) {
+      let _ = ported.put("before", 1)(raw)
+      let _ =
+        pog.transaction(raw, fn(tx) {
+          let _ = ported.put("inside", 1)(tx)
+          case commit {
+            True -> Ok(Nil)
+            False -> Error(Nil)
+          }
+        })
+      let _ = ported.put("stray", 1)(raw)
+      query("SELECT 1")(raw)
+    })
+  Nil
+}
+
+/// On a session that writes by itself, what the port wrote after its
+/// transaction had ended stays, and Folio's receipt does not. On a read-only
+/// one that write is refused too.
+fn ended(on: Pools, fault: Fault, escapes: Bool) -> Nil {
   use commit <- list.each([True, False])
   let ports = [
     port.postgres(
@@ -634,12 +950,19 @@ fn ended(on: Pools) -> Nil {
   ]
   use port <- list.each(ports)
   let label = "ended early: " <> string.inspect(commit)
-  // A submission. The port's own later writes escape, Folio's do not.
+  let after = fn(tally, more) {
+    case escapes {
+      True -> [#("a", tally + more), #("stray", 1)]
+      False if tally == 0 -> []
+      False -> [#("a", tally)]
+    }
+  }
+  // A submission.
   clear(on)
   let #(app, s) = open(on, port)
   let assert Error(found) = submitted(s, app) as label
   let assert True = found == fault as label
-  let assert #([#("a", 5), #("stray", 1)], #(0, 0, 0)) = left(on) as label
+  let assert True = left(on) == #(after(0, 5), #(0, 0, 0)) as label
   // A delivery, whose turn would also arm nothing and consume the ticket.
   clear(on)
   let #(good, before) = open(on, ported.postgres())
@@ -648,12 +971,17 @@ fn ended(on: Pools) -> Nil {
   let assert [ticket] = timing.ready(s, 1, 2)
   let assert Error(found) = runtime.deliver(s, ticket) as label
   let assert True = found == fault as label
-  let assert #([#("a", 11), #("stray", 1)], #(1, 1, 1)) = left(on) as label
+  let assert True = left(on) == #(after(10, 1), #(1, 1, 1)) as label
   let assert Ok(None) = runtime.audit_delivery(s, runtime.id(ticket))
   // The ticket is still there for a good port, which adds again.
   let assert Ok([ticket]) = runtime.ready(before, 2)
-  let assert Ok(#(_, runtime.Recorded("add", Accepted("12")))) =
+  let last = case escapes {
+    True -> "12"
+    False -> "11"
+  }
+  let assert Ok(#(_, runtime.Recorded("add", Accepted(tally)))) =
     runtime.deliver(before, ticket)
+  let assert True = tally == last as label
   let assert #(_, #(2, 1, 0)) = left(on) as label
   Nil
 }
@@ -683,11 +1011,11 @@ fn counted(on: Pools) -> Nil {
   }
   repaired(
     "port wrote 1 rows, expected 2",
-    saving(fn(db) { port.wrote(ported.put(db, "a", 1), rows: 2) }),
+    saving(fn(db) { port.wrote(db, ported.put("a", 1), rows: 2) }),
   )
   repaired(
     "invalid",
-    saving(fn(db) { port.wrote(ported.put(db, "a", -1), rows: 1) }),
+    saving(fn(db) { port.wrote(db, ported.put("a", -1), rows: 1) }),
   )
   repaired(
     "corrupt",

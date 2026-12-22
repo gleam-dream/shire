@@ -70,24 +70,25 @@ fn clocks() -> Clocks {
 fn turns() -> port.Port(port.Postgres, #(String, Int), Int, Nil, Nil) {
   port.postgres(
     load: fn(db, c: #(String, Int)) {
-      use n <- result.map(port.optional(
-        pog.query("SELECT n FROM clocks.turns WHERE id = $1")
-        |> pog.parameter(pog.text(c.0))
-        |> pog.returning(d.at([0], d.int))
-        |> pog.execute(db),
-      ))
+      use n <- result.map(
+        port.optional(db, fn(db) {
+          pog.query("SELECT n FROM clocks.turns WHERE id = $1")
+          |> pog.parameter(pog.text(c.0))
+          |> pog.returning(d.at([0], d.int))
+          |> pog.execute(db)
+        }),
+      )
       #(option.unwrap(n, 0), Nil)
     },
     save: fn(db, s) {
-      use n <- result.try(port.bigint(s.after))
+      use db <- port.wrote(db, rows: 1)
       pog.query(
         "INSERT INTO clocks.turns (id, n) VALUES ($1, $2)
           ON CONFLICT (id) DO UPDATE SET n = excluded.n",
       )
       |> pog.parameter(pog.text(s.command.0))
-      |> pog.parameter(pog.int(n))
+      |> pog.parameter(pog.int(s.after))
       |> pog.execute(db)
-      |> port.wrote(rows: 1)
     },
   )
 }

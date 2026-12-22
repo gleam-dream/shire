@@ -142,17 +142,3 @@ pub fn an_unrecorded_turn_is_insufficient_test() -> Nil {
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "five")
   Nil
 }
-
-pub fn integers_that_fit_test() -> Nil {
-  let assert Ok(9_223_372_036_854_775_807) =
-    port.bigint(9_223_372_036_854_775_807)
-  let assert Ok(-9_223_372_036_854_775_808) =
-    port.bigint(-9_223_372_036_854_775_808)
-  let assert Error(_) = port.bigint(9_223_372_036_854_775_808)
-  let assert Error(_) = port.bigint(-9_223_372_036_854_775_809)
-  let assert Ok(2_147_483_647) = port.integer(2_147_483_647)
-  let assert Ok(-2_147_483_648) = port.integer(-2_147_483_648)
-  let assert Error(_) = port.integer(2_147_483_648)
-  let assert Error(_) = port.integer(-2_147_483_649)
-  Nil
-}

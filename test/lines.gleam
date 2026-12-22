@@ -180,35 +180,31 @@ fn stored(
 ) -> Port(Postgres, c, List(Line), Nil, Changes) {
   port.postgres(
     load: fn(db, c) {
-      use lines <- result.map(port.rows(select(db, order(c))))
+      use lines <- result.map(port.rows(db, select(_, order(c))))
       #(lines, Nil)
     },
-    // Only the rows that differ, in the order of their SKUs.
+    // Only the rows that differ.
     save: fn(db, s: Step(c, List(Line), Changes)) {
       let order = order(s.command)
-      let changes = list.sort(s.change, fn(a, b) { string.compare(a.0, b.0) })
-      use #(sku, quantity) <- list.try_each(changes)
-      let before = list.key_find(s.before, sku) |> option.from_result
+      let changed =
+        list.filter(s.change, fn(change) {
+          change.1 != option.from_result(list.key_find(s.before, change.0))
+        })
+      use db, #(sku, quantity) <- port.each(db, changed, key: fn(c) { c.0 })
       case quantity {
-        _ if quantity == before -> Ok(Nil)
-        Some(quantity) -> {
-          use quantity <- result.try(port.bigint(quantity))
+        Some(quantity) ->
           pog.query(
             "INSERT INTO shop.lines (order_id, sku, quantity) VALUES ($1, $2, $3) ON CONFLICT (order_id, sku) DO UPDATE SET quantity = excluded.quantity",
           )
           |> pog.parameter(pog.text(order))
           |> pog.parameter(pog.text(sku))
           |> pog.parameter(pog.int(quantity))
-          |> pog.execute(db)
-          |> port.wrote(rows: 1)
-        }
         None ->
           pog.query("DELETE FROM shop.lines WHERE order_id = $1 AND sku = $2")
           |> pog.parameter(pog.text(order))
           |> pog.parameter(pog.text(sku))
-          |> pog.execute(db)
-          |> port.wrote(rows: 1)
       }
+      |> pog.execute(db)
     },
   )
 }

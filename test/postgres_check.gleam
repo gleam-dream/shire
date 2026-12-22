@@ -47,23 +47,24 @@ pub fn main() -> Nil {
 fn counts() -> port.Port(Postgres, String, Int, Nil, Int) {
   port.postgres(
     load: fn(db, word) {
-      use n <- result.map(port.optional(
-        pog.query("SELECT n FROM first.counts WHERE word = $1")
-        |> pog.parameter(pog.text(word))
-        |> pog.returning(d.at([0], d.int))
-        |> pog.execute(db),
-      ))
+      use n <- result.map(
+        port.optional(db, fn(db) {
+          pog.query("SELECT n FROM first.counts WHERE word = $1")
+          |> pog.parameter(pog.text(word))
+          |> pog.returning(d.at([0], d.int))
+          |> pog.execute(db)
+        }),
+      )
       #(option.unwrap(n, 0), Nil)
     },
     save: fn(db, s) {
-      use n <- result.try(port.bigint(s.after))
+      use db <- port.wrote(db, rows: 1)
       pog.query(
         "INSERT INTO first.counts (word, n) VALUES ($1, $2) ON CONFLICT (word) DO UPDATE SET n = excluded.n",
       )
       |> pog.parameter(pog.text(s.command))
-      |> pog.parameter(pog.int(n))
+      |> pog.parameter(pog.int(s.after))
       |> pog.execute(db)
-      |> port.wrote(rows: 1)
     },
   )
 }

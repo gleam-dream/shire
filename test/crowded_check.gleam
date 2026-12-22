@@ -88,36 +88,43 @@ fn look_alikes(pool: process.Name(pog.Message)) -> Nil {
 fn notes() -> Port(Postgres, String, Int, Nil, Int) {
   port.postgres(
     load: fn(db, id) {
-      use n <- result.map(port.optional(
-        pog.query("SELECT n FROM crowded.notes WHERE id = $1")
-        |> pog.parameter(pog.text(id))
-        |> pog.returning(d.at([0], d.int))
-        |> pog.execute(db),
-      ))
+      use n <- result.map(
+        port.optional(db, fn(db) {
+          pog.query("SELECT n FROM crowded.notes WHERE id = $1")
+          |> pog.parameter(pog.text(id))
+          |> pog.returning(d.at([0], d.int))
+          |> pog.execute(db)
+        }),
+      )
       #(option.unwrap(n, 0), Nil)
     },
     save: fn(db, s) {
-      use n <- result.try(port.bigint(s.after))
+      use db <- port.wrote(db, rows: 1)
       pog.query(
         "INSERT INTO crowded.notes (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
       )
       |> pog.parameter(pog.text(s.command))
-      |> pog.parameter(pog.int(n))
+      |> pog.parameter(pog.int(s.after))
       |> pog.execute(db)
-      |> port.wrote(rows: 1)
     },
   )
   |> port.recorded(state: codec.integer, facts: codec.unit)
 }
 
-/// Leaves the turn's transaction for one of its own in the same schema, so
-/// that Folio must ask whether the turn is over.
+/// Misuses the connection of a query to leave the turn's transaction for one of
+/// its own in the same schema, so that Folio must ask whether the turn is over.
 fn leaver() -> Port(Postgres, String, Nil, Nil, Int) {
   port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(db, _) {
-    list.each(["ROLLBACK", "BEGIN", "SET LOCAL search_path = crowded"], fn(sql) {
-      let assert Ok(_) = pog.query(sql) |> pog.execute(db)
+    port.rows(db, fn(raw) {
+      list.each(
+        ["ROLLBACK", "BEGIN", "SET LOCAL search_path = crowded"],
+        fn(sql) {
+          let assert Ok(_) = pog.query(sql) |> pog.execute(raw)
+        },
+      )
+      pog.query("SELECT 1") |> pog.execute(raw)
     })
-    Ok(Nil)
+    |> result.replace(Nil)
   })
 }
 
@@ -222,10 +229,10 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(#(_, Accepted(4))) = runtime.submit(s, "3", write, "a")
   let assert Ok([4]) =
     runtime.read(s, fn(db) {
+      use db <- port.rows(db)
       pog.query("SELECT n FROM notes WHERE n >= 4")
       |> pog.returning(d.at([0], d.int))
       |> pog.execute(db)
-      |> port.rows
     })
   let assert 1 = installed.number(pool, "SELECT writes FROM crowded.notes")
   let assert Error(error.Port("the port ended the turn's transaction")) =

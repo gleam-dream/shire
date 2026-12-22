@@ -5,7 +5,10 @@
 
 import folio/codec
 import folio/context
-import folio/port.{type Failure, type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Writing,
+}
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
@@ -308,7 +311,8 @@ pub const audit =
   "SELECT count(*) FROM crew.shifts s WHERE taken <>
   (SELECT count(*) FROM crew.staff WHERE shift = s.id)"
 
-fn shift(db: pog.Connection, id: String) -> Result(Option(Shift), Failure) {
+fn shift(db: Db(access), id: String) -> Result(Option(Shift), Failure) {
+  use db <- port.optional(db)
   pog.query("SELECT cap, taken FROM crew.shifts WHERE id = $1")
   |> pog.parameter(pog.text(id))
   |> pog.returning({
@@ -317,10 +321,10 @@ fn shift(db: pog.Connection, id: String) -> Result(Option(Shift), Failure) {
     d.success(Shift(cap, taken))
   })
   |> pog.execute(db)
-  |> port.optional
 }
 
-fn on(db: pog.Connection, place: Place) -> Result(Bool, Failure) {
+fn on(db: Db(access), place: Place) -> Result(Bool, Failure) {
+  use db <- port.one(db)
   pog.query(
     "SELECT EXISTS (SELECT FROM crew.staff WHERE shift = $1 AND person = $2)",
   )
@@ -328,31 +332,30 @@ fn on(db: pog.Connection, place: Place) -> Result(Bool, Failure) {
   |> pog.parameter(pog.text(place.1))
   |> pog.returning(d.at([0], d.bool))
   |> pog.execute(db)
-  |> port.one
 }
 
-fn arrive(db: pog.Connection, place: Place) -> Result(Nil, Failure) {
+fn arrive(db: Db(Writing), place: Place) -> Result(Nil, Failure) {
   edit(db, "INSERT INTO crew.staff (shift, person) VALUES ($1, $2)", place)
 }
 
-fn depart(db: pog.Connection, place: Place) -> Result(Nil, Failure) {
+fn depart(db: Db(Writing), place: Place) -> Result(Nil, Failure) {
   edit(db, "DELETE FROM crew.staff WHERE shift = $1 AND person = $2", place)
 }
 
-fn edit(db: pog.Connection, sql: String, place: Place) -> Result(Nil, Failure) {
+fn edit(db: Db(Writing), sql: String, place: Place) -> Result(Nil, Failure) {
+  use db <- port.wrote(db, rows: 1)
   pog.query(sql)
   |> pog.parameter(pog.text(place.0))
   |> pog.parameter(pog.text(place.1))
   |> pog.execute(db)
-  |> port.wrote(rows: 1)
 }
 
-fn count(db: pog.Connection, shift: String, by: Int) -> Result(Nil, Failure) {
+fn count(db: Db(Writing), shift: String, by: Int) -> Result(Nil, Failure) {
+  use db <- port.wrote(db, rows: 1)
   pog.query("UPDATE crew.shifts SET taken = taken + $2 WHERE id = $1")
   |> pog.parameter(pog.text(shift))
   |> pog.parameter(pog.int(by))
   |> pog.execute(db)
-  |> port.wrote(rows: 1)
 }
 
 pub fn postgres() -> Ports(Postgres) {
@@ -375,7 +378,7 @@ pub fn forgetful() -> Ports(Postgres) {
 }
 
 fn joining(
-  join: fn(pog.Connection, Place) -> Result(#(Bool, Option(Shift)), Failure),
+  join: fn(Db(Reading), Place) -> Result(#(Bool, Option(Shift)), Failure),
 ) -> Ports(Postgres) {
   Ports(
     open: port.postgres(
@@ -387,14 +390,13 @@ fn joining(
         }
       },
       save: fn(db, s) {
-        use cap <- result.try(port.bigint(s.change))
+        use db <- port.wrote(db, rows: 1)
         pog.query(
           "INSERT INTO crew.shifts (id, cap) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET cap = excluded.cap",
         )
         |> pog.parameter(pog.text(s.command.0))
-        |> pog.parameter(pog.int(cap))
+        |> pog.parameter(pog.int(s.change))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     ),
     join: port.postgres(load: join, save: fn(db, s) {

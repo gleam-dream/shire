@@ -146,12 +146,14 @@ fn recorded(saved: p.Saved) -> Result(Recorded, Fault) {
 /// `query` follows the rules that `folio/port` gives `load`, and may run
 /// several times. Its failures end as a port's do.
 ///
+///     runtime.read(store, port.rows(_, sql.accounts))
+///
 /// A plain query on the pool stays allowed and costs about a fifth. Use
 /// `read` where old code could meet the tables of a new release, where a lost
 /// connection must be retried, or where several queries must agree.
 pub fn read(
   store: Store(Postgres),
-  query: fn(pog.Connection) -> Result(a, port.Failure),
+  query: fn(port.Db(port.Reading)) -> Result(a, port.Failure),
 ) -> Result(a, Fault) {
   engine.read(store, query)
 }
@@ -266,6 +268,11 @@ pub fn replay_delivery(
 /// commands, answers and refusals; a later one with other formats at the same
 /// revision is refused, because the new number was forgotten. Pending work is
 /// not read: ask `unreadable`.
+///
+/// The pool must have started after the application `folio`, as one that the
+/// application's own supervisor starts has. Folio makes the driver refuse an
+/// integer that its column cannot hold, and a pool from before would store
+/// another number: it is refused with `Internal`.
 pub fn open(
   definition: context.Definition(Postgres),
   pool: process.Name(pog.Message),

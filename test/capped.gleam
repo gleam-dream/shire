@@ -6,7 +6,7 @@
 
 import folio/codec
 import folio/context
-import folio/port.{type Memory, type Port, type Postgres, type Step}
+import folio/port.{type Db, type Memory, type Port, type Postgres, type Step}
 import folio/workflow.{type Address, type Outlet, Accept, Owe, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
@@ -235,56 +235,59 @@ pub const tables = [
     owner text NOT NULL CONSTRAINT alias_owner REFERENCES replays.owners (id))",
 ]
 
-fn exists(db: pog.Connection, owner: String) -> Result(Bool, port.Failure) {
+fn exists(db: Db(access), owner: String) -> Result(Bool, port.Failure) {
+  use db <- port.one(db)
   pog.query("SELECT EXISTS (SELECT FROM replays.owners WHERE id = $1)")
   |> pog.parameter(pog.text(owner))
   |> pog.returning(d.at([0], d.bool))
   |> pog.execute(db)
-  |> port.one
 }
 
 pub fn postgres() -> Ports(Postgres) {
   Ports(
     set: port.postgres(
       load: fn(db, k) {
-        use level <- result.map(port.optional(
-          pog.query("SELECT level FROM replays.levels WHERE id = $1")
-          |> pog.parameter(pog.text(k))
-          |> pog.returning(d.at([0], d.int))
-          |> pog.execute(db),
-        ))
+        use level <- result.map(
+          port.optional(db, fn(db) {
+            pog.query("SELECT level FROM replays.levels WHERE id = $1")
+            |> pog.parameter(pog.text(k))
+            |> pog.returning(d.at([0], d.int))
+            |> pog.execute(db)
+          }),
+        )
         #(level, Nil)
       },
       save: fn(db, s: Step(String, Option(Int), Rules)) {
-        use level <- result.try(port.bigint(s.change.level))
+        use db <- port.wrote(db, rows: 1)
         pog.query(
           "INSERT INTO replays.levels (id, level) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET level = excluded.level",
         )
         |> pog.parameter(pog.text(s.command))
-        |> pog.parameter(pog.int(level))
+        |> pog.parameter(pog.int(s.change.level))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     ),
     alias: port.postgres(
       load: fn(db, c: Alias) {
-        use owner <- result.try(port.optional(
-          pog.query("SELECT owner FROM replays.aliases WHERE id = $1")
-          |> pog.parameter(pog.text(c.0))
-          |> pog.returning(d.at([0], d.string))
-          |> pog.execute(db),
-        ))
+        use owner <- result.try(
+          port.optional(db, fn(db) {
+            pog.query("SELECT owner FROM replays.aliases WHERE id = $1")
+            |> pog.parameter(pog.text(c.0))
+            |> pog.returning(d.at([0], d.string))
+            |> pog.execute(db)
+          }),
+        )
         use owned <- result.map(exists(db, c.1))
         #(owner, owned)
       },
       save: fn(db, s) {
+        use db <- port.wrote(db, rows: 1)
         pog.query(
           "INSERT INTO replays.aliases (id, owner) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET owner = excluded.owner",
         )
         |> pog.parameter(pog.text(s.command.0))
         |> pog.parameter(pog.text(s.command.1))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     ),
     own: port.postgres(
@@ -293,10 +296,10 @@ pub fn postgres() -> Ports(Postgres) {
         #(owned, Nil)
       },
       save: fn(db, s) {
+        use db <- port.wrote(db, rows: 1)
         pog.query("INSERT INTO replays.owners (id) VALUES ($1)")
         |> pog.parameter(pog.text(s.command))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     ),
   )

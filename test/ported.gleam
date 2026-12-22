@@ -5,7 +5,9 @@
 
 import folio/codec
 import folio/context
-import folio/port.{type Memory, type Port, type Postgres}
+import folio/port.{
+  type Db, type Memory, type Port, type Postgres, type Reading, type Writing,
+}
 import folio/runtime.{Accepted, Refused}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
@@ -158,41 +160,42 @@ pub const tables = [
   "CREATE TABLE ported.notes (id text PRIMARY KEY, n bigint NOT NULL)",
 ]
 
-pub fn load(db: pog.Connection, c: Add) -> Result(#(Int, Bool), port.Failure) {
-  use tally <- result.try(port.optional(
-    pog.query("SELECT n FROM ported.tallies WHERE id = $1")
-    |> pog.parameter(pog.text(c.0))
-    |> pog.returning(d.at([0], d.int))
-    |> pog.execute(db),
-  ))
-  use freezes <- result.map(port.rows(
-    pog.query("SELECT at FROM ported.freezes")
-    |> pog.returning(d.at([0], d.string))
-    |> pog.execute(db),
-  ))
+pub fn load(db: Db(Reading), c: Add) -> Result(#(Int, Bool), port.Failure) {
+  use tally <- result.try(
+    port.optional(db, fn(db) {
+      pog.query("SELECT n FROM ported.tallies WHERE id = $1")
+      |> pog.parameter(pog.text(c.0))
+      |> pog.returning(d.at([0], d.int))
+      |> pog.execute(db)
+    }),
+  )
+  use freezes <- result.map(
+    port.rows(db, fn(db) {
+      pog.query("SELECT at FROM ported.freezes")
+      |> pog.returning(d.at([0], d.string))
+      |> pog.execute(db)
+    }),
+  )
   #(option.unwrap(tally, 0), !list.is_empty(freezes))
 }
 
-/// The raw query, whose result a port may misuse.
-pub fn put(
-  db: pog.Connection,
-  id: String,
-  n: Int,
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  pog.query(
-    "INSERT INTO ported.tallies (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
-  )
-  |> pog.parameter(pog.text(id))
-  |> pog.parameter(pog.int(n))
-  |> pog.execute(db)
+/// Set a tally.
+pub fn put(id: String, n: Int) -> port.Query(Nil) {
+  fn(db) {
+    pog.query(
+      "INSERT INTO ported.tallies (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.parameter(pog.int(n))
+    |> pog.execute(db)
+  }
 }
 
 pub fn save(
-  db: pog.Connection,
+  db: Db(Writing),
   s: port.Step(Add, Int, Int),
 ) -> Result(Nil, port.Failure) {
-  use n <- result.try(port.bigint(s.after))
-  port.wrote(put(db, s.command.0, n), rows: 1)
+  port.wrote(db, put(s.command.0, s.after), rows: 1)
 }
 
 pub fn postgres() -> AddPort(Postgres) {
@@ -202,23 +205,24 @@ pub fn postgres() -> AddPort(Postgres) {
 pub fn postgres_notes() -> NotePort(Postgres) {
   port.postgres(
     load: fn(db, c) {
-      use n <- result.map(port.optional(
-        pog.query("SELECT n FROM ported.notes WHERE id = $1")
-        |> pog.parameter(pog.text(c))
-        |> pog.returning(d.at([0], d.int))
-        |> pog.execute(db),
-      ))
+      use n <- result.map(
+        port.optional(db, fn(db) {
+          pog.query("SELECT n FROM ported.notes WHERE id = $1")
+          |> pog.parameter(pog.text(c))
+          |> pog.returning(d.at([0], d.int))
+          |> pog.execute(db)
+        }),
+      )
       #(option.unwrap(n, 0), Nil)
     },
     save: fn(db, s) {
-      use n <- result.try(port.bigint(s.after))
+      use db <- port.wrote(db, rows: 1)
       pog.query(
         "INSERT INTO ported.notes (id, n) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET n = excluded.n",
       )
       |> pog.parameter(pog.text(s.command))
-      |> pog.parameter(pog.int(n))
+      |> pog.parameter(pog.int(s.after))
       |> pog.execute(db)
-      |> port.wrote(rows: 1)
     },
   )
 }

@@ -4,10 +4,12 @@
 import folio/error.{type Fault}
 import folio/internal/coding.{type Codec}
 import folio/internal/sql
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import pog
 
 pub type Memory(db) {
@@ -17,6 +19,21 @@ pub type Memory(db) {
 pub type Postgres {
   Postgres(connection: pog.Connection)
 }
+
+/// What `load` and `runtime.read` may do.
+pub type Reading
+
+/// What `save` may do.
+pub type Writing
+
+/// The turn's transaction, as a port reaches it.
+pub opaque type Db(access) {
+  Db(connection: pog.Connection)
+}
+
+/// One query of the application, as Squirrel generates it.
+pub type Query(a) =
+  fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError)
 
 pub type Step(c, s, d) {
   Step(command: c, before: s, change: d, after: s)
@@ -77,17 +94,17 @@ pub fn memory(
 }
 
 pub fn postgres(
-  load: fn(pog.Connection, c) -> Result(#(s, f), Failure),
-  save: fn(pog.Connection, Step(c, s, d)) -> Result(Nil, Failure),
+  load: fn(Db(Reading), c) -> Result(#(s, f), Failure),
+  save: fn(Db(Writing), Step(c, s, d)) -> Result(Nil, Failure),
 ) -> Port(Postgres, c, s, f, d) {
   Port(
     load: fn(data: Postgres, command) {
       use <- watched
-      load(data.connection, command)
+      load(Db(data.connection), command)
     },
     save: fn(data: Postgres, step) {
       use <- watched
-      save(data.connection, step) |> result.replace(data)
+      save(Db(data.connection), step) |> result.replace(data)
     },
     recorded: None,
   )
@@ -122,7 +139,7 @@ fn watch(
 @external(erlang, "folio_ffi", "remember")
 fn remember(failure: Failure) -> Failure
 
-pub fn watched(work: fn() -> Result(a, Failure)) -> Result(a, Fault) {
+fn watched(work: fn() -> Result(a, Failure)) -> Result(a, Fault) {
   case watch(work, retry_raised) {
     // A failure a helper made ends the turn even if the port dropped it.
     Returned(Error(failure), _) | Returned(Ok(_), Some(failure)) ->
@@ -162,27 +179,69 @@ pub fn unexpected(reason: String) -> Failure {
   Failure(sql.Refusal(error.Corrupt(reason)))
 }
 
+/// The first failure that a helper made in this call of a port's function, or
+/// an error outside of one.
+@external(erlang, "folio_ffi", "standing")
+fn standing() -> Result(Option(Failure), Nil)
+
+/// Whether the driver counted rows. Its type says Int, but it gives an atom for
+/// COMMIT, ROLLBACK, SET, a savepoint and every other command that neither
+/// reads nor writes rows.
+@external(erlang, "erlang", "is_integer")
+fn counts(count: Int) -> Bool
+
+/// Folio's own key from the claim to the receipt, checked at COMMIT. A port
+/// meets it only by ending the transaction or by checking constraints early.
+const turn_recorded = "folio_turn_recorded"
+
+/// Run one query. After a failure nothing more is sent: the transaction may be
+/// over, and a write would then commit by itself.
+fn run(db: Db(access), query: Query(a)) -> Result(pog.Returned(a), Failure) {
+  case standing() {
+    Error(Nil) -> panic as "a port's database was used outside its turn"
+    Ok(Some(failure)) -> Error(failure)
+    Ok(None) ->
+      case query(db.connection) {
+        Ok(returned) ->
+          case counts(returned.count) {
+            True -> Ok(returned)
+            False -> Error(odd("a statement that is not a query"))
+          }
+        Error(e) -> Error(failed(e))
+      }
+  }
+}
+
+/// A function of `runtime.read`, watched as a port's `load` is.
+pub fn reading(
+  connection: pog.Connection,
+  query: fn(Db(Reading)) -> Result(a, Failure),
+) -> Result(a, Fault) {
+  use <- watched
+  query(Db(connection))
+}
+
 fn failed(e: pog.QueryError) -> Failure {
   case e {
-    pog.UnexpectedArgumentCount(..) | pog.UnexpectedArgumentType(..) ->
-      odd("query parameters")
+    pog.UnexpectedArgumentCount(..) -> odd("query parameters")
+    pog.UnexpectedArgumentType(expected:, ..) ->
+      odd("a parameter does not fit " <> expected)
+    pog.ConstraintViolated(constraint:, ..) if constraint == turn_recorded ->
+      odd("a statement that is not a query")
     _ -> remember(Failure(sql.ending(e)))
   }
 }
 
-pub fn rows(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(List(a), Failure) {
-  case result {
-    Ok(returned) -> Ok(returned.rows)
-    Error(e) -> Error(failed(e))
+pub fn rows(db: Db(access), query: Query(a)) -> Result(List(a), Failure) {
+  use returned <- result.try(run(db, query))
+  case returned.count == list.length(returned.rows) {
+    True -> Ok(returned.rows)
+    False -> Error(odd("a read wrote rows"))
   }
 }
 
-pub fn optional(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(Option(a), Failure) {
-  use found <- result.try(rows(result))
+pub fn optional(db: Db(access), query: Query(a)) -> Result(Option(a), Failure) {
+  use found <- result.try(rows(db, query))
   case found {
     [] -> Ok(None)
     [row] -> Ok(Some(row))
@@ -190,10 +249,8 @@ pub fn optional(
   }
 }
 
-pub fn one(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(a, Failure) {
-  use found <- result.try(rows(result))
+pub fn one(db: Db(access), query: Query(a)) -> Result(a, Failure) {
+  use found <- result.try(rows(db, query))
   case found {
     [row] -> Ok(row)
     _ -> Error(counted("read", list.length(found), "1"))
@@ -201,32 +258,33 @@ pub fn one(
 }
 
 pub fn wrote(
-  result: Result(pog.Returned(a), pog.QueryError),
+  db: Db(Writing),
   expected: Int,
+  query: Query(a),
 ) -> Result(Nil, Failure) {
-  case result {
-    Ok(returned) if returned.count == expected -> Ok(Nil)
-    Ok(returned) ->
-      Error(counted("wrote", returned.count, int.to_string(expected)))
-    Error(e) -> Error(failed(e))
+  use returned <- result.try(run(db, query))
+  case returned.count == expected {
+    True -> Ok(Nil)
+    False -> Error(counted("wrote", returned.count, int.to_string(expected)))
   }
+}
+
+pub fn each(
+  db: Db(Writing),
+  items: List(a),
+  key: fn(a) -> String,
+  query: fn(pog.Connection, a) -> Result(pog.Returned(b), pog.QueryError),
+) -> Result(Nil, Failure) {
+  let keyed =
+    list.map(items, fn(item) { #(key(item), item) })
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  let twice =
+    list.window_by_2(keyed) |> list.any(fn(pair) { pair.0.0 == pair.1.0 })
+  use <- bool.lazy_guard(twice, fn() { Error(odd("two writes of one key")) })
+  use #(_, item) <- list.try_each(keyed)
+  wrote(db, 1, query(_, item))
 }
 
 fn counted(verb: String, rows: Int, expected: String) -> Failure {
   odd(verb <> " " <> int.to_string(rows) <> " rows, expected " <> expected)
-}
-
-pub fn bigint(n: Int) -> Result(Int, Failure) {
-  within(n, 9_223_372_036_854_775_807, "bigint")
-}
-
-pub fn integer(n: Int) -> Result(Int, Failure) {
-  within(n, 2_147_483_647, "integer")
-}
-
-fn within(n: Int, most: Int, column: String) -> Result(Int, Failure) {
-  case n >= -most - 1 && n <= most {
-    True -> Ok(n)
-    False -> Error(odd("an integer does not fit " <> column))
-  }
 }

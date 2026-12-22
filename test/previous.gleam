@@ -37,23 +37,24 @@ pub fn definition() -> #(
   let summing =
     port.postgres(
       load: fn(db, c: #(String, Int)) {
-        use sum <- result.map(port.optional(
-          pog.query("SELECT sum FROM legacy.sums WHERE id = $1")
-          |> pog.parameter(pog.text(c.0))
-          |> pog.returning(d.at([0], d.int))
-          |> pog.execute(db),
-        ))
+        use sum <- result.map(
+          port.optional(db, fn(db) {
+            pog.query("SELECT sum FROM legacy.sums WHERE id = $1")
+            |> pog.parameter(pog.text(c.0))
+            |> pog.returning(d.at([0], d.int))
+            |> pog.execute(db)
+          }),
+        )
         #(option.unwrap(sum, 0), Nil)
       },
       save: fn(db, s) {
-        use sum <- result.try(port.bigint(s.after))
+        use db <- port.wrote(db, rows: 1)
         pog.query(
           "INSERT INTO legacy.sums (id, sum) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET sum = excluded.sum",
         )
         |> pog.parameter(pog.text(s.command.0))
-        |> pog.parameter(pog.int(sum))
+        |> pog.parameter(pog.int(s.after))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     )
   let assert Ok(definition) =
@@ -118,30 +119,34 @@ pub fn linked() -> #(
   let assigning =
     port.postgres(
       load: fn(db, c: #(String, String)) {
-        use owner <- result.try(port.optional(
-          pog.query("SELECT owner FROM legacy_links.aliases WHERE id = $1")
-          |> pog.parameter(pog.text(c.0))
-          |> pog.returning(d.at([0], d.string))
-          |> pog.execute(db),
-        ))
-        use exists <- result.map(port.one(
-          pog.query(
-            "SELECT EXISTS (SELECT FROM legacy_links.owners WHERE id = $1)",
-          )
-          |> pog.parameter(pog.text(c.1))
-          |> pog.returning(d.at([0], d.bool))
-          |> pog.execute(db),
-        ))
+        use owner <- result.try(
+          port.optional(db, fn(db) {
+            pog.query("SELECT owner FROM legacy_links.aliases WHERE id = $1")
+            |> pog.parameter(pog.text(c.0))
+            |> pog.returning(d.at([0], d.string))
+            |> pog.execute(db)
+          }),
+        )
+        use exists <- result.map(
+          port.one(db, fn(db) {
+            pog.query(
+              "SELECT EXISTS (SELECT FROM legacy_links.owners WHERE id = $1)",
+            )
+            |> pog.parameter(pog.text(c.1))
+            |> pog.returning(d.at([0], d.bool))
+            |> pog.execute(db)
+          }),
+        )
         #(owner, exists)
       },
       save: fn(db, s) {
+        use db <- port.wrote(db, rows: 1)
         pog.query(
           "INSERT INTO legacy_links.aliases (id, owner) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET owner = excluded.owner",
         )
         |> pog.parameter(pog.text(s.command.0))
         |> pog.parameter(pog.text(s.command.1))
         |> pog.execute(db)
-        |> port.wrote(rows: 1)
       },
     )
   let assert Ok(definition) =

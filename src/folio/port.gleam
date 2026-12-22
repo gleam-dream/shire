@@ -4,43 +4,44 @@
 //// owns its tables and queries; Folio owns the transaction.
 ////
 //// A definition is built for one backend with its ports inside. The
-//// PostgreSQL port is given the turn's own connection. The memory port is
-//// given the application's own value and returns the next one; it is needed
-//// only for `runtime.memory` and `simulation`.
+//// PostgreSQL port is given a handle on the turn's transaction, `Db`, and asks
+//// it one query at a time: `port.one(db, sql.member_exists(_, member))`. The
+//// memory port is given the application's own value and returns the next one;
+//// it is needed only for `runtime.memory` and `simulation`.
 ////
 //// Rules for a port's author:
 ////
 //// 1. `load` and `save` may run several times for one turn. Do nothing in
 ////    them that a rollback cannot undo.
-//// 2. `load` never writes.
-//// 3. Never open a transaction or savepoint, `SET` a session setting,
-////    `LISTEN`, or take a session lock. Use only the connection given.
-//// 4. Send every query result through `rows`, `optional`, `one` or `wrote`,
-////    and every integer parameter through `bigint` or `integer`. Never
-////    `let assert` on one.
-//// 5. Every query returns a type the driver can read. `void` cannot be read:
+//// 2. `load` never writes. Its handle has no `wrote` and no `each`, but
+////    nothing notices a query that writes and returns every row it wrote.
+//// 3. A query function runs one query on the connection it is given, and does
+////    nothing else with it. The query leaves nothing on the session: no
+////    `set_config` that is not local, and no session lock.
+//// 4. Every query returns a type the driver can read. `void` cannot be read:
 ////    write `SELECT f()::text`.
-//// 6. Name the schema in the SQL. An unqualified name resolves to the
+//// 5. Name the schema in the SQL. An unqualified name resolves to the
 ////    context's own schema and nothing else, not even `public`.
-//// 7. Any other program that writes a table a decision reads must write it
+//// 6. Any other program that writes a table a decision reads must write it
 ////    in a serializable transaction, or through a workflow. Where it does
 ////    not, read that fact with `SELECT … FOR SHARE`: the row then cannot
 ////    change until the turn commits.
-//// 8. The state holds no value the database generates, such as a default
+//// 7. The state holds no value the database generates, such as a default
 ////    timestamp.
-//// 9. A duplicate-key fault means some writer did not read that key first.
+//// 8. A duplicate-key fault means some writer did not read that key first.
 ////    If both turns read the missing row, the loser is retried instead.
-//// 10. Changing a column's type is never safe while nodes run.
-//// 11. A command may name one row twice, such as a transfer to the same
+//// 9. Changing a column's type is never safe while nodes run.
+//// 10. A command may name one row twice, such as a transfer to the same
 ////     account. Two writes then leave the last one. `decide` must refuse
 ////     such a command.
-//// 12. A list in the state needs one order on both sides: `COLLATE "C"` with
+//// 11. A list in the state needs one order on both sides: `COLLATE "C"` with
 ////     `ORDER BY` in SQL, and a sort in `evolve`.
-//// 13. Write several rows in one fixed order, such as by key. Two turns that
-////     write the same rows in different orders wait for each other: transfers
-////     between two accounts took about 770 ms at the 95th percentile, against
-////     14 ms with the accounts in one order.
-//// 14. Where a command may leave the state as it was, compare `before` with
+//// 12. Write several rows in one fixed order. `each` does so for the rows of
+////     one table; the order of the tables is yours. Two turns that write the
+////     same rows in different orders wait for each other: transfers between
+////     two accounts took about 770 ms at the 95th percentile, against 14 ms
+////     with the accounts in one order.
+//// 13. Where a command may leave the state as it was, compare `before` with
 ////     `after` and skip the write. A write that changes nothing can still
 ////     conflict with other turns.
 
@@ -71,6 +72,28 @@ pub type Step(command, state, change) =
 pub type Failure =
   port.Failure
 
+/// The turn's transaction, as a port reaches it. It goes only to the functions
+/// here, and only while the port's function runs.
+///
+/// After the first failure they send nothing more and return that failure, so
+/// the turn ends with it even if the port drops it.
+pub type Db(access) =
+  port.Db(access)
+
+/// The access of `load` and of `runtime.read`: `rows`, `optional` and `one`.
+pub type Reading =
+  port.Reading
+
+/// The access of `save`, which also has `wrote` and `each`.
+pub type Writing =
+  port.Writing
+
+/// One query, as Squirrel generates it: a function of the connection. A
+/// statement that neither reads nor writes rows, such as `COMMIT`, `SET`,
+/// `SAVEPOINT` or `LOCK TABLE`, ends the turn with a `Port` fault.
+pub type Query(a) =
+  fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError)
+
 pub fn memory(
   load load: fn(db, c) -> #(s, f),
   save save: fn(db, Step(c, s, d)) -> db,
@@ -79,8 +102,8 @@ pub fn memory(
 }
 
 pub fn postgres(
-  load load: fn(pog.Connection, c) -> Result(#(s, f), Failure),
-  save save: fn(pog.Connection, Step(c, s, d)) -> Result(Nil, Failure),
+  load load: fn(Db(Reading), c) -> Result(#(s, f), Failure),
+  save save: fn(Db(Writing), Step(c, s, d)) -> Result(Nil, Failure),
 ) -> Port(Postgres, c, s, f, d) {
   port.postgres(load, save)
 }
@@ -105,48 +128,48 @@ pub fn recorded(
 }
 
 /// Every row a query returned.
-pub fn rows(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(List(a), Failure) {
-  port.rows(result)
+pub fn rows(db: Db(access), query: Query(a)) -> Result(List(a), Failure) {
+  port.rows(db, query)
 }
 
 /// The row of a query that finds one or none.
-pub fn optional(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(Option(a), Failure) {
-  port.optional(result)
+pub fn optional(db: Db(access), query: Query(a)) -> Result(Option(a), Failure) {
+  port.optional(db, query)
 }
 
 /// The row of a query that always finds exactly one.
-pub fn one(
-  result: Result(pog.Returned(a), pog.QueryError),
-) -> Result(a, Failure) {
-  port.one(result)
+pub fn one(db: Db(access), query: Query(a)) -> Result(a, Failure) {
+  port.one(db, query)
 }
 
-/// A write that must have touched exactly this many rows.
-pub fn wrote(
-  result: Result(pog.Returned(a), pog.QueryError),
-  rows expected: Int,
-) -> Result(Nil, Failure) {
-  port.wrote(result, expected)
-}
-
-/// An integer for a `bigint` parameter. The driver silently wraps one that
-/// does not fit in 64 bits, so pass every such parameter through this.
+/// A write that must touch exactly this many rows.
 ///
-/// `save` cannot refuse, so a number that does not fit ends the turn with the
-/// fault `Port`, and nothing is recorded. In memory the same number is
-/// accepted. `decide` must therefore bound every number that a command brings,
-/// and refuse the others.
-pub fn bigint(n: Int) -> Result(Int, Failure) {
-  port.bigint(n)
+/// `save` cannot refuse. A number that does not fit its parameter's type ends
+/// the turn with the fault `Port`, before the statement is sent, and nothing is
+/// recorded. In memory the same number is accepted. `decide` must therefore
+/// bound every number that a command brings, and refuse the others.
+pub fn wrote(
+  db: Db(Writing),
+  rows expected: Int,
+  query query: Query(a),
+) -> Result(Nil, Failure) {
+  port.wrote(db, expected, query)
 }
 
-/// Like `bigint`, for an `integer` parameter, which holds 32 bits.
-pub fn integer(n: Int) -> Result(Int, Failure) {
-  port.integer(n)
+/// Write exactly one row for each item, in the byte order of the keys, which is
+/// that of `COLLATE "C"`. Two items with one key end the turn before anything
+/// is sent.
+///
+///     port.each(db, lines, key: fn(line) { line.sku }, query: fn(db, line) {
+///       sql.put_line(db, order, line.sku, line.quantity)
+///     })
+pub fn each(
+  db: Db(Writing),
+  items: List(a),
+  key key: fn(a) -> String,
+  query query: fn(pog.Connection, a) -> Result(pog.Returned(b), pog.QueryError),
+) -> Result(Nil, Failure) {
+  port.each(db, items, key, query)
 }
 
 /// A stored row that the port can read but not make sense of, such as a

@@ -1,6 +1,6 @@
 -module(folio_ffi).
 -export([child_id/2, checkout_guard/1, contend/0, lose/0, attempt/1, driver/1,
-         digest/1, clock/0, watch/2, remember/1]).
+         digest/1, clock/0, watch/2, remember/1, standing/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Parent, Index) ->
@@ -101,6 +101,13 @@ remember(Failure) ->
         _ -> ok
     end,
     Failure.
+
+%% The failure kept so far, or an error outside a port's function.
+standing() ->
+    case get(folio_port_failure) of
+        undefined -> {error, nil};
+        Kept -> {ok, Kept}
+    end.
 
 asserted(#{gleam_error := let_assert, value := {error, Error}}) -> {some, Error};
 asserted(_) -> none.

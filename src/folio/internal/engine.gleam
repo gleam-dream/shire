@@ -933,13 +933,12 @@ pub fn database(
 
 pub fn read(
   store: Store(Postgres),
-  query: fn(pog.Connection) -> Result(a, port.Failure),
+  query: fn(port.Db(port.Reading)) -> Result(a, port.Failure),
 ) -> Result(a, Fault) {
   case store.db {
     Pool(pool, _) -> {
       use tx <- sql.snapshot(pool, store.program.schema)
-      use <- port.watched
-      query(sql.connection(tx))
+      port.reading(sql.connection(tx), query)
     }
     Snapshot(_, _, _) -> Error(error.Mismatch("postgres"))
   }
