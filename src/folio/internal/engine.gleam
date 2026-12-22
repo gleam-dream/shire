@@ -1537,7 +1537,7 @@ pub fn erase(
       })
       use seen <- result.try(erase_pending(store, pool, picked, "", #([], [])))
       use #(erased, #(waiting, unread)) <- result.map(
-        erase_recorded(store, pool, picked, #(0, ""), #(0, seen)),
+        erase_recorded(store, pool, picked, #(0, ""), #(0, seen), []),
       )
       #(erased, list.reverse(waiting), list.reverse(unread))
     }
@@ -1600,12 +1600,15 @@ fn erase_pending(
   }
 }
 
+/// `refused` is what was chosen from this page the last time, if some of it was
+/// left over.
 fn erase_recorded(
   store: Store(Postgres),
   pool: pog.Connection,
   about: fn(String, String, Int) -> Result(Bool, Nil),
   after: #(Int, String),
   seen: #(Int, #(List(String), List(String))),
+  refused: List(queries.RecordedRow),
 ) -> Result(#(Int, #(List(String), List(String))), Fault) {
   use page <- result.try({
     use call <- upkeep(store, pool)
@@ -1642,10 +1645,15 @@ fn erase_recorded(
   // that waits. `about` has not judged it, so it hears of the page again.
   let changed = list.count(erased, fn(row) { row.chosen }) < list.length(chosen)
   case list.last(page) {
-    _ if changed -> erase_recorded(store, pool, about, after, #(total, seen.1))
-    Ok(row) ->
-      #(total, #(waiting, unread))
-      |> erase_recorded(store, pool, about, #(row.shard, row.id), _)
+    // Nothing changed, and it was left over again: it never ends.
+    _ if changed && chosen == refused ->
+      Error(error.Internal("a receipt that waits for nothing was not erased"))
+    _ if changed ->
+      erase_recorded(store, pool, about, after, #(total, seen.1), chosen)
+    Ok(row) -> {
+      let seen = #(total, #(waiting, unread))
+      erase_recorded(store, pool, about, #(row.shard, row.id), seen, [])
+    }
     Error(Nil) -> Ok(seen)
   }
 }
