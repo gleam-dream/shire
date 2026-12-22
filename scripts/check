@@ -1,108 +1,90 @@
 #!/usr/bin/env bash
+# The gate. It passes or fails as a whole.
+# Usage: scripts/check          every part, several at a time
+#        scripts/check <part>   one part alone, to look into a failure
+#
+# A part is a function `part_<name>` below. Parts that run at the same time
+# never share a cluster, and inside a part one thing runs after another. So a
+# check that stops its server, counts sessions or kills them meets only its
+# own work. What measures runs at the end, beside nothing.
+#
+# At most one part runs for every two cores: a part is a program and its
+# PostgreSQL server. FOLIO_PARTS=1 runs them one after another.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if ! command -v gleam >/dev/null || ! command -v initdb >/dev/null || ! command -v rebar3 >/dev/null; then
   pkg="github:NixOS/nixpkgs/f20cd90e28fe0403873f473b29e42662cd86e8c4"
-  exec nix shell "$pkg#gleam" "$pkg#beam29Packages.erlang" "$pkg#beam29Packages.rebar3" "$pkg#postgresql_17" --command bash scripts/check
+  exec nix shell "$pkg#gleam" "$pkg#beam29Packages.erlang" "$pkg#beam29Packages.rebar3" "$pkg#postgresql_17" --command bash scripts/check "$@"
 fi
-gleam format --check src test
-scripts/packages
-scripts/excerpts
-gleam build --warnings-as-errors
-gleam test
-tmp=$(mktemp -d /tmp/folio.XXXXXXXX)
-cleanup() {
-  if [[ -f "$tmp/db/postmaster.pid" ]]; then
-    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
-  fi
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
-scripts/rejections "$tmp"
-export FOLIO_SOCKET="$tmp"
 source scripts/cluster
-start_cluster
-# Folio's own queries and each project's match their migrations, and Folio's files hold in Cigogne.
-# The examples run in copies of the database that this makes for their project.
-squirrel . check
-squirrel examples check
-squirrel pilot check
-scripts/migrations
-if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
-  # Only operate on the disposable, locally owned cluster started above.
-  mkdir "$tmp/previous"
-  git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
-  cp scripts/previous.gleam scripts/previous_seed.gleam "$tmp/previous/test/"
-  (cd "$tmp/previous" && gleam run -m previous_seed)
-  mkdir "$tmp/layout"
-  git archive afa6f21 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/layout"
-  cp scripts/layout_seed.gleam scripts/layout_refused.gleam "$tmp/layout/test/"
-  (cd "$tmp/layout" && gleam run -m layout_seed)
-  mkdir "$tmp/last"
-  git archive 125af44 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/last"
-  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam "$tmp/last/test/"
-  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again)
-  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
-    -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
-    -c "ANALYZE legacy.totals"
-  # A million turns more, with the trace of a real one.
-  for old in "legacy input:start" "alarms input:quiet"; do
-    read -r schema turn <<< "$old"
-    psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
-      -c "INSERT INTO $schema.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-        SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
-        FROM $schema.folio_journal, generate_series(1,1000000) AS i WHERE id = '$turn'" \
-      -c "INSERT INTO $schema.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1,1000000) AS i"
-  done
-  pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
-  resume_cluster
-  gleam run -m adoption
-  (cd "$tmp/layout" && gleam run -m layout_refused)
-  (cd examples && gleam run -m qualify)
-fi
-gleam run -m postgres_check
-# Replay evidence survives a dump and restore of the schema it was recorded in.
-pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/replays.dump" postgres
-createdb -h "$tmp" -p 5432 -U folio_test replays_restored
-pg_restore -h "$tmp" -p 5432 -U folio_test -d replays_restored --exit-on-error "$tmp/replays.dump"
-gleam run -m replay_restored
-(
+
+# --- Parts that need no PostgreSQL ------------------------------------------
+
+part_library() {
+  gleam test
+}
+
+part_rejections() {
+  disposable
+  scripts/rejections "$tmp"
+}
+
+# 100,000 simulated schedules. Only `scripts/qualify` runs it.
+part_schedules() {
   cd examples
-  gleam format --check src
-  gleam build --warnings-as-errors
+  gleam run -m qualify
+}
+
+# --- Parts with a cluster of their own --------------------------------------
+
+part_migrations() {
+  scripts/migrations
+}
+
+part_store() {
+  disposable
+  start_cluster
+  # Folio's own queries match the tables that `folio/migration` writes.
+  squirrel . check
+  gleam run -m postgres_check
+  # Replay evidence survives a dump and restore of the schema it was recorded in.
+  pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/replays.dump" postgres
+  createdb -h "$tmp" -p 5432 -U folio_test replays_restored
+  pg_restore -h "$tmp" -p 5432 -U folio_test -d replays_restored --exit-on-error "$tmp/replays.dump"
+  gleam run -m replay_restored
+}
+
+# Start a cluster for example modules, which run in copies of the database
+# that this makes, and go to their folder.
+examples() {
+  disposable
+  start_cluster
+  migrated examples
+  cd examples
+}
+
+part_turns() {
+  disposable
+  start_cluster
+  # The examples' queries match their migrations. The modules run in copies
+  # of the database that this makes.
+  squirrel examples check
+  cd examples
   gleam run -m quickstart
   example reminders
   example billing
   gleam run
-  copied worker
-  FOLIO_ROLE=a again worker & first=$!
-  FOLIO_ROLE=b again worker & second=$!
-  status=0
-  wait "$first" || status=$?
-  wait "$second" || status=$?
-  if [[ "$status" -ne 0 ]]; then exit "$status"; fi
-  FOLIO_ROLE=verify again worker
   example check
-  example stress
   example faults
   example deployment
   # Releases: the fence, and changed formats.
   example upgrade_safety
   example release_fence
   example formats
-  example supervision
   example catalog_checks
   example handoff
-  example automatic
-  example runtime_checks
-  example lanes
-  example delivery_faults
-  example delivery_isolation
-  example delivery_pages
   example boundary_faults
   example doc_readme
-  # One short window of mixed load: every scheduled reminder delivered once.
-  FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 example sustained
   FOLIO_ROLE=seed example recovery
   pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n recovery -f "$tmp/recovery.dump" recovery
   createdb -h "$tmp" -p 5432 -U folio_test restored
@@ -114,7 +96,22 @@ gleam run -m replay_restored
     exit 1
   fi
   grep -E "^(Terminating|Disconnect during)" "$tmp/network.log"
-  # Adversity: invariants and durable outcomes under contention and faults.
+}
+
+part_delivery() {
+  examples
+  example supervision
+  example automatic
+  example runtime_checks
+  example lanes
+  example delivery_faults
+  example delivery_isolation
+  example delivery_pages
+}
+
+# Invariants and durable outcomes under contention and faults.
+part_adversity() {
+  examples
   example adversity_capacity
   example adversity_deadlines
   example adversity_admission
@@ -128,15 +125,25 @@ gleam run -m replay_restored
   example adversity_observers
   example adversity_memory
   FOLIO_ROLE=setup example adversity_twin
-  FOLIO_ROLE=a again adversity_twin & first=$!
-  FOLIO_ROLE=b again adversity_twin & second=$!
-  status=0
+  twice adversity_twin
+  FOLIO_ROLE=verify again adversity_twin
+}
+
+# twice <module>: two programs, roles a and b, at once on its database.
+twice() {
+  local first second status=0
+  FOLIO_ROLE=a again "$1" & first=$!
+  FOLIO_ROLE=b again "$1" & second=$!
   wait "$first" || status=$?
   wait "$second" || status=$?
-  if [[ "$status" -ne 0 ]]; then exit "$status"; fi
-  FOLIO_ROLE=verify again adversity_twin
-  # Only the disposable cluster started above is stopped and restarted.
-  # The driver logs every dropped connection, so keep that log aside.
+  return "$status"
+}
+
+# Only this part's disposable cluster is stopped and restarted. The driver
+# logs every dropped connection, so keep that log aside.
+part_restart() {
+  local load
+  examples
   example adversity_restart > "$tmp/restart.log" 2>&1 & load=$!
   for _ in {1..600}; do
     if [[ -f "$tmp/restart.ready" ]]; then break; fi
@@ -155,8 +162,12 @@ gleam run -m replay_restored
     exit 1
   fi
   grep "^Immediate PostgreSQL restart" "$tmp/restart.log"
-)
-(
+}
+
+part_pilot() {
+  disposable
+  start_cluster
+  squirrel pilot check
   cd pilot
   unset PGPASSWORD
   export PGPORT=5432 PGDATABASE=casedesk PGUSER=desk_owner PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
@@ -251,7 +262,151 @@ SQL
   kill -TERM "$old"
   wait "$old" || { cat "$tmp/old.log"; exit 1; }
   echo "Packaged pilot: a release refused the older program, and its rollback served it again"
-)
-# An independent consumer with its own disposable cluster.
-consumers/ledger/run.sh
-consumers/reservations/run.sh
+}
+
+# Two independent consumers, each with its own disposable cluster.
+part_ledger() {
+  consumers/ledger/run.sh
+}
+
+part_reservations() {
+  consumers/reservations/run.sh
+}
+
+# --- Parts that measure -----------------------------------------------------
+
+part_load() {
+  examples
+  example stress
+  copied worker
+  twice worker
+  FOLIO_ROLE=verify again worker
+  # One short window of mixed load: every scheduled reminder delivered once.
+  FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 example sustained
+}
+
+# Three older installations, two of them with a million receipts, upgraded
+# after an abrupt stop. Only `scripts/qualify` runs it.
+part_upgrades() {
+  disposable
+  start_cluster
+  mkdir "$tmp/previous"
+  git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
+  cp scripts/previous.gleam scripts/previous_seed.gleam "$tmp/previous/test/"
+  (cd "$tmp/previous" && gleam run -m previous_seed)
+  mkdir "$tmp/layout"
+  git archive afa6f21 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/layout"
+  cp scripts/layout_seed.gleam scripts/layout_refused.gleam "$tmp/layout/test/"
+  (cd "$tmp/layout" && gleam run -m layout_seed)
+  mkdir "$tmp/last"
+  git archive 125af44 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/last"
+  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam "$tmp/last/test/"
+  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again)
+  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+    -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
+    -c "ANALYZE legacy.totals"
+  # A million turns more, with the trace of a real one.
+  for old in "legacy input:start" "alarms input:quiet"; do
+    read -r schema turn <<< "$old"
+    psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+      -c "INSERT INTO $schema.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+        SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
+        FROM $schema.folio_journal, generate_series(1,1000000) AS i WHERE id = '$turn'" \
+      -c "INSERT INTO $schema.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1,1000000) AS i"
+  done
+  pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
+  resume_cluster
+  gleam run -m adoption
+  (cd "$tmp/layout" && gleam run -m layout_refused)
+}
+
+# --- One part ---------------------------------------------------------------
+
+if [[ $# -gt 0 ]]; then
+  if [[ $# -gt 1 ]] || ! declare -F "part_$1" > /dev/null; then
+    echo "check: no part \"$*\"; the parts are" $(declare -F | sed -n 's/.* part_//p') >&2
+    exit 2
+  fi
+  "part_$1"
+  exit
+fi
+
+# --- Every part -------------------------------------------------------------
+
+# What fails soonest, then the longest, so that none runs on alone at the end.
+beside="library migrations restart turns store delivery adversity pilot reservations ledger rejections"
+alone="load"
+if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
+  beside="schedules $beside"
+  alone="$alone upgrades"
+fi
+cores=$(getconf _NPROCESSORS_ONLN)
+places=${FOLIO_PARTS:-$(((cores + 1) / 2))}
+
+gleam format --check src test
+(cd examples && gleam format --check src)
+scripts/excerpts
+scripts/packages
+# Several parts run the library's or the examples' modules: compile them once.
+gleam build --warnings-as-errors
+(cd examples && gleam build --warnings-as-errors)
+
+logs=$(mktemp -d /tmp/folio-check.XXXXXXXX)
+# Each part is a process group, so an interrupted gate can end the programs
+# of its parts, and each part then discards its cluster.
+stop() {
+  local group
+  for group in $(jobs -p); do kill -TERM -- "-$group" 2> /dev/null || true; done
+  wait
+  rm -rf -- "$logs"
+}
+trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# begin <part>: run it in the background, with its output in a file.
+begin() {
+  set -m
+  (
+    SECONDS=0
+    if bash scripts/check "$1" > "$logs/$1" 2>&1 < /dev/null; then
+      echo "passed $1 (${SECONDS} s)"
+    else
+      mv "$logs/$1" "$logs/$1.failed"
+      echo "FAILED $1 (${SECONDS} s)"
+    fi
+  ) &
+  set +m
+}
+
+echo "Running $(wc -w <<< "$beside" | tr -d ' ') parts, at most $places at a time, on $cores cores"
+for part in $beside; do
+  while [[ $(jobs -pr | wc -l) -ge $places ]]; do sleep 0.1; done
+  begin "$part"
+done
+wait
+for part in $alone; do
+  if ls "$logs"/*.failed > /dev/null 2>&1; then break; fi
+  begin "$part"
+  wait
+done
+
+# What each part said, and what failed last.
+failed=
+for part in $beside $alone; do
+  if [[ -f "$logs/$part.failed" ]]; then
+    failed="$failed $part"
+  elif [[ -f "$logs/$part" ]]; then
+    printf '\n== %s\n' "$part"
+    cat "$logs/$part"
+  fi
+done
+for part in $failed; do
+  printf '\n== %s FAILED\n' "$part"
+  cat "$logs/$part.failed"
+done
+if [[ -n "$failed" ]]; then
+  echo "check: failed:$failed" >&2
+  exit 1
+fi
+echo "check: every part passed (${SECONDS} s)"
