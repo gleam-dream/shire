@@ -19,7 +19,12 @@ import hosts/linked
 import hosts/verdict
 import pog
 
+/// The driver logs every connection that a lost server ends.
+@external(erlang, "hosts_ffi", "log_nothing")
+fn log_nothing() -> Nil
+
 pub fn main() -> Nil {
+  log_nothing()
   let asked = string.split(env("HOSTS_SCENARIOS"), " ")
   list.each(asked, fn(name) {
     let from = host.millis()
@@ -32,6 +37,7 @@ pub fn main() -> Nil {
           #("cut", cut),
           #("vanished", vanished),
           #("linked", linked_contexts),
+          #("failover", lost_server),
         ],
         name,
       )
@@ -546,6 +552,8 @@ fn lost(name: String, idle: String) {
       release,
     ])
   over([second])
+  // Another node may get its address.
+  host.heal(first, First)
   #(
     answer.1 <> ", " <> int.to_string(ms) <> " ms after it vanished",
     violations,
@@ -798,4 +806,101 @@ fn whole(
 fn submitted_as(on: host.Host, what: String, id: String, ms: Int) {
   host.tell(on, what <> " " <> id <> " " <> int.to_string(ms))
   answered(on, id)
+}
+
+// --- The first server is lost, and its standby takes its place --------------
+
+fn lost_server() -> Nil {
+  synchronous()
+  asynchronous()
+}
+
+/// COMMIT waits for the standby. The server is lost while two nodes are at
+/// work, so nothing that they were told may be missing.
+fn synchronous() -> Nil {
+  let at = install.desk("sync")
+  host.standby()
+  install.execute(at.db, "ALTER SYSTEM SET synchronous_standby_names = '*'")
+  let assert Ok(_) =
+    pog.execute(pog.query("SELECT pg_reload_conf()::text"), at.db)
+  let in_step =
+    "SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'sync'"
+  verdict.waits(at.db, in_step, 1, 10_000)
+  let assert 1 = verdict.number(at.db, in_step)
+  let hosts =
+    list.map(["-a", "-b"], fn(n) { host.ready("sync" <> n, "sync", "first") })
+  let assert [a, b] = hosts
+  on(hosts, "work")
+  on(hosts, "load n " <> int.to_string(many) <> " 5 8 folio")
+  let early = host.heard(a, "settled n100 ", 60_000)
+  let before =
+    verdict.number(
+      at.db,
+      "SELECT count(*) FROM desk.folio_journal WHERE machine = 'add'",
+    )
+  let from = host.millis()
+  host.failover()
+  let at = install.again(at)
+  let answer = settle(b, "after", "w", from + 60_000)
+  let ms = host.millis() - from
+  let one = list.append(early, host.heard(a, "loaded", 120_000))
+  let other = host.heard(b, "loaded", 120_000)
+  verdict.idle(at, 60_000)
+  over(hosts)
+  holds(
+    "the server was lost when "
+      <> int.to_string(before)
+      <> " IDs were settled, and a synchronous standby took its place: another was settled "
+      <> int.to_string(ms)
+      <> " ms after the loss, and all of them once. "
+      <> string.inspect(list.last(one)),
+    list.flatten([
+      ends(answer, "1", 10_000),
+      verdict.expect("nodes still at work", int.min(many - before, 1), 1),
+      verdict.settled(at, many + 1, 1),
+      verdict.agree(one, other),
+      verdict.serial(one, "n", 5),
+    ]),
+  )
+}
+
+/// COMMIT does not wait, and the standby has not received the last twenty
+/// turns when the server is lost. OPERATIONS.md says what is then lost, and
+/// that the same IDs repair it.
+fn asynchronous() -> Nil {
+  let at = install.desk("async")
+  host.standby()
+  let a = host.ready("async-a", "async", "first")
+  host.tell(a, "work")
+  host.tell(a, "load n 100 5 8 folio")
+  let _ = host.until(a, "loaded", 60_000)
+  verdict.idle(at, 30_000)
+  let caught_up =
+    "SELECT count(*) FROM pg_stat_replication WHERE replay_lsn >= pg_current_wal_lsn()"
+  verdict.waits(at.db, caught_up, 1, 10_000)
+  let assert 1 = verdict.number(at.db, caught_up)
+  host.lag()
+  host.tell(a, "load m 20 5 8 folio")
+  let _ = host.until(a, "loaded", 60_000)
+  verdict.idle(at, 30_000)
+  let assert [] = verdict.settled(at, 120, 1)
+  host.failover()
+  let at = install.again(at)
+  control(
+    "an asynchronous standby that lagged behind, after 120 IDs were answered",
+    verdict.credited(at, 120, 1),
+  )
+  host.tell(a, "load m 20 5 8 folio")
+  let _ = host.until(a, "loaded", 60_000)
+  verdict.idle(at, 60_000)
+  over([a])
+  holds(
+    "the twenty that were lost were sent again under their IDs: the receiver was called "
+      <> int.to_string(verdict.number(
+      at.other,
+      "SELECT count(*) FROM outside.calls",
+    ))
+      <> " times and took 120 payments",
+    verdict.settled(at, 120, 1),
+  )
 }

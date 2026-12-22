@@ -23,12 +23,16 @@ beam() {
 # kill <name>             SIGKILL
 # cut <name> <server>     lose every packet between this node and this server
 # heal <name> <server>    and no more
+# standby                 a streaming copy of the first server
+# lag                     the copy receives no more
+# failover                lose the first server, and put the copy in its place;
+#                         prints the port at which the judge finds it
 if [[ -n "${HOSTS_TOOL:-}" ]]; then
   source "$HOSTS_KIND"
   case "$1" in
     kill) kill_node "$2" ;;
     cut) cut_off "$2" "$3" ;;
-    node | heal) "$@" ;;
+    node | heal | standby | lag | failover) "$@" ;;
     *) echo "hosts: no $1" >&2; exit 1 ;;
   esac
   exit
@@ -42,11 +46,10 @@ if [[ "${1:-}" != --processes ]]; then
 fi
 shift
 export HOSTS_KIND="$root/hosts/processes.sh"
-export HOSTS_SCENARIOS="${*:-shared killed release cut vanished linked}"
+export HOSTS_SCENARIOS="${*:-shared killed release cut vanished linked failover}"
 export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_FIRST_HOST=127.0.0.1 HOSTS_SECOND_HOST=127.0.0.1
 
-source scripts/cluster
 source "$HOSTS_KIND"
 HOSTS_FOLDER=$(mktemp -d /tmp/folio.XXXXXXXX)
 export HOSTS_FOLDER

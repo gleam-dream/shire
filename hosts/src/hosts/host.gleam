@@ -86,6 +86,24 @@ pub fn heal(host: Host, from: Server) -> Nil {
   Nil
 }
 
+/// A streaming copy of the first server.
+pub fn standby() -> Nil {
+  let _ = tool(["standby"])
+  Nil
+}
+
+/// From now on the copy receives nothing more.
+pub fn lag() -> Nil {
+  let _ = tool(["lag"])
+  Nil
+}
+
+/// The first server is lost, and the copy takes its place, for the nodes at the
+/// address they know.
+pub fn failover() -> Nil {
+  database.moved(First, tool(["failover"]))
+}
+
 fn server(server: Server) -> String {
   case server {
     First -> "first"

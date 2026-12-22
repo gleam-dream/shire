@@ -27,6 +27,11 @@ pub fn places(name: String) -> Place {
   )
 }
 
+/// The same databases, once another server has the first one's place.
+pub fn again(at: Place) -> Place {
+  Place(..at, db: pog.named_connection(database.pool(First, at.name, 2)))
+}
+
 /// With the first release of the desk, and its receiver's tables on the second
 /// server.
 pub fn desk(name: String) -> Place {

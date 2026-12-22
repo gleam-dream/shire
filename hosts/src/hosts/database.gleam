@@ -22,25 +22,12 @@ pub fn pool(
   database: String,
   size: Int,
 ) -> process.Name(pog.Message) {
-  let at = case server {
-    First -> "FIRST"
-    Second -> "SECOND"
-  }
-  let port = env("HOSTS_" <> at <> "_PORT")
-  pool_at(env("HOSTS_" <> at <> "_HOST"), port, database, size)
-}
-
-pub fn pool_at(
-  host: String,
-  port: String,
-  database: String,
-  size: Int,
-) -> process.Name(pog.Message) {
   let name = process.new_name("hosts_pool")
-  let assert Ok(port) = int.parse(port)
+  let port = port(server)
+  let assert Ok(port) = int.parse(get(port, env(port)))
   let assert Ok(actor.Started(..)) =
     pog.default_config(name)
-    |> pog.host(host)
+    |> pog.host(env("HOSTS_" <> at(server) <> "_HOST"))
     |> pog.port(port)
     |> pog.user("folio_test")
     |> pog.password(Some(env("HOSTS_PASSWORD")))
@@ -50,3 +37,25 @@ pub fn pool_at(
     |> pog.start
   name
 }
+
+fn at(server: Server) -> String {
+  case server {
+    First -> "FIRST"
+    Second -> "SECOND"
+  }
+}
+
+fn port(server: Server) -> String {
+  "HOSTS_" <> at(server) <> "_PORT"
+}
+
+/// For the judge: a server is at another port from now on.
+pub fn moved(server: Server, to: String) -> Nil {
+  set(port(server), to)
+}
+
+@external(erlang, "hosts_ffi", "set")
+fn set(key: String, value: String) -> Nil
+
+@external(erlang, "hosts_ffi", "get")
+fn get(key: String, default: String) -> String

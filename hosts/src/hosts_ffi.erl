@@ -2,7 +2,7 @@
 %% and other programs.
 -module(hosts_ffi).
 -export([env/1, read_line/0, halt/1, millis/0, set/2, get/2,
-         start/2, tell/2, receive_line/2, run/2]).
+         start/2, tell/2, receive_line/2, run/2, log_nothing/0]).
 
 env(Name) ->
     list_to_binary(os:getenv(binary_to_list(Name), "")).
@@ -14,6 +14,8 @@ read_line() ->
             {ok, string:trim(unicode:characters_to_binary(Line))};
         _ -> {error, nil}
     end.
+
+log_nothing() -> logger:set_primary_config(level, none), nil.
 
 halt(Code) -> erlang:halt(Code).
 

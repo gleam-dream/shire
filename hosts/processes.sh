@@ -3,8 +3,9 @@
 # node and server (`hosts_wire.erl`).
 #
 # In $HOSTS_FOLDER: <server>.folder and <server>.port say which cluster has the
-# place of the first or second server, <node>.<server>.port where the relay
+# place of the first or second server, or is the copy, `next`; <node>.<server>.port where the relay
 # listens, and <node>.<server>.cut that it holds everything back.
+source "${BASH_SOURCE%/*}/../scripts/cluster"
 
 node() {
   local server
@@ -35,6 +36,39 @@ server() {
     -c "ALTER ROLE folio_test PASSWORD '$HOSTS_PASSWORD'"
   echo "$tmp" > "$HOSTS_FOLDER/$1.folder"
   echo "$port" > "$HOSTS_FOLDER/$1.port"
+}
+
+standby() {
+  local tmp port attempt
+  tmp=$(mktemp -d "$HOSTS_FOLDER/standby.XXXX")
+  pg_basebackup -h "$(cat "$HOSTS_FOLDER/first.folder")" -p 5432 -U folio_test \
+    -D "$tmp/db" -R -X stream -c fast
+  echo "unix_socket_directories = '$tmp'" >> "$tmp/db/postgresql.conf"
+  for attempt in 1 2 3 4 5; do
+    port=$((10000 + RANDOM % 20000))
+    echo "port = $port" >> "$tmp/db/postgresql.conf"
+    if resume_cluster; then
+      ln -s ".s.PGSQL.$port" "$tmp/.s.PGSQL.5432"
+      echo "$tmp" > "$HOSTS_FOLDER/next.folder"
+      echo "$port" > "$HOSTS_FOLDER/next.port"
+      return
+    fi
+  done
+  cat "$tmp/log" >&2
+  return 1
+}
+
+lag() {
+  psql -X -q -h "$(cat "$HOSTS_FOLDER/next.folder")" -p 5432 -U folio_test postgres \
+    -c "ALTER SYSTEM SET primary_conninfo = ''" -c "SELECT pg_reload_conf()" > /dev/null
+}
+
+failover() {
+  pg_ctl -D "$(cat "$HOSTS_FOLDER/first.folder")/db" -m immediate -w stop > /dev/null
+  pg_ctl -D "$(cat "$HOSTS_FOLDER/next.folder")/db" -w promote > /dev/null
+  mv "$HOSTS_FOLDER/next.folder" "$HOSTS_FOLDER/first.folder"
+  mv "$HOSTS_FOLDER/next.port" "$HOSTS_FOLDER/first.port"
+  cat "$HOSTS_FOLDER/first.port"
 }
 
 servers() {
