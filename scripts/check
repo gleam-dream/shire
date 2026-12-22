@@ -286,13 +286,17 @@ SQL
   # An operator's repair: a right that was missing, and the item it paused.
   "$pilot" run submit held open held-case 100 | grep '^accepted'
   psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "REVOKE UPDATE ON casedesk.cases FROM desk_app"
-  "$pilot" run serve 2 > "$tmp/held.log" 2>&1
+  "$pilot" run serve 60 > "$tmp/held.log" 2>&1 & server=$!
+  logged '^paused id=' "$tmp/held.log"
   held=$("$pilot" run inspect | sed -n 's/^quarantined id=\([^ ]*\) .* reason=storage 42501$/\1/p')
   [[ "$held" == work:* ]]
   psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "GRANT UPDATE ON casedesk.cases TO desk_app"
   "$pilot" run resume "$held" | grep '^resumed'
   refused 'no item is paused' "$pilot" run resume "$held"
-  "$pilot" run serve 1
+  # The worker that runs beside it takes the item.
+  logged "^delivered id=$held " "$tmp/held.log"
+  kill -TERM "$server"
+  wait "$server" || { cat "$tmp/held.log"; exit 1; }
   "$pilot" run inspect held-case | grep 'status=escalated revision=2'
   # A case erased by the owner. Its request is known, and runs nothing.
   PGUSER=desk_owner refused 'resolve it first' "$pilot" run erase held-case
