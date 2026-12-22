@@ -151,11 +151,12 @@ with overlapping transfers, each request sent twice.
 **Read the other caller's p95 with care.** It rests on 48 calls, so it is about
 the third slowest of them. Neither is a wait for the hot instance:
 
-- Beside 64 keys it is the wait for a place. The run's message IDs sort next to
-  each other, so turns that share nothing meet on one page of the journal's
-  index and conflict. The context then narrows to one or two turns at a time.
-  The program now runs the 64 keys with neighbouring and with random IDs, on a
-  journal of 100,000 turns; the table above is from before that.
+- Beside 64 keys it was the wait for a place. The run's message IDs sort next to
+  each other, so turns that share nothing met on one page of the journal's
+  index and conflicted. The context then narrowed to one or two turns at a
+  time. The table is from before the key [began with a
+  number](DESIGN.md#folios-tables); the program now also runs the 64 keys with
+  random IDs, on a journal of 100,000 turns.
 - Beside one key it is the pause before the caller's own retry, after such a
   conflict. Taken again, on a busy machine, it was 1.6 to 9.3 ms.
 
@@ -168,35 +169,67 @@ or six runs, with the range of the p95; one pool and two ran by turns.
 
 | Load | Store of the load | Other caller p50 / p95 / p99 ms | Served |
 | --- | --- | --- | ---: |
-| 2,500 commands a second, 64 accounts, IDs in order | the same pool | 35.1 / 38.1 (36–39) / 70.8 | 1,682 a second |
-| | a pool of its own | 0.8 / 5.6 (3.6–8.5) / 19.1 | 1,737 a second |
-| The same, random IDs | the same pool | 0.9 / 1.2 (1.1–1.4) / 1.9 | 2,499 a second |
-| | a pool of its own | 0.9 / 1.2 (1.1–2.1) / 1.6 | 2,498 a second |
-| 6,000 items due at once | the same pool | 1.0 / 4.2 (3.5–6.6) / 5.8 | 3,969 in the window |
-| | a pool of its own | 1.0 / 1.7 (1.5–1.8) / 1.9 | 3,857 in the window |
-| The same, new installation | the same pool | 1.0 / 6.9 (6.8–7.1) / 7.6 | 2,131 in the window |
-| | a pool of its own | 0.8 / 1.4 (1.3–1.5) / 3.9 | 2,177 in the window |
+| 2,500 commands a second, 64 accounts, IDs in order | the same pool | 0.8 / 1.1 (1.1–1.3) / 1.4 | 2,498 a second |
+| | a pool of its own | 0.9 / 1.6 (1.4–2.0) / 2.5 | 2,498 a second |
+| The same, random IDs | the same pool | 0.8 / 1.1 (1.0–1.5) / 1.5 | 2,498 a second |
+| | a pool of its own | 0.9 / 1.4 (1.3–1.6) / 1.8 | 2,498 a second |
+| 6,000 items due at once | the same pool | 0.9 / 3.3 (3.1–4.0) / 4.8 | 4,282 in the window |
+| | a pool of its own | 1.0 / 1.7 (1.6–1.8) / 1.9 | 4,312 in the window |
+| The same, new installation | the same pool | 1.2 / 7.8 (7.1–8.4) / 8.8 | 2,098 in the window |
+| | a pool of its own | 0.9 / 3.4 (1.7–3.9) / 5.6 | 2,162 in the window |
 
-None of these calls ended `Busy`. With IDs in order 7% of the flood's attempts
-were lost to conflicts, with random IDs 0.2%. On two pools the other caller
-does not wait for a place, but it still loses 18% of its attempts, because its
-own IDs sort next to the flood's. In three runs in which only its IDs were
-random it lost none, and its p95 was 1.2 ms.
+None of these calls ended `Busy`. The flood lost 0.9% of its attempts to
+conflicts with IDs in order, and 0.2% with random ones.
+
+**Before the [number in the journal's key](DESIGN.md#folios-tables)** the first
+load, in the same hour, left the other caller at 38.1 / 43.5 (41–47) / 80.1 ms and
+was served 1,537 times a second; 7% of its attempts were lost. On a pool of its
+own the other caller had 0.8 / 4.2 (3.7–5.7) / 16.6 ms, and still lost 17% of its
+attempts, because its own IDs sorted next to the flood's.
+
+On a new installation, commands and deliveries now share the few pages that
+the index has. With two pools the other caller lost 10% of its attempts there,
+and 5% with the old key, whose p95 was 1.6 ms (1.5–3.7).
 
 300 callers a second and 4,000 due items, all of one account:
 
 | Store of the worker | Those callers p50 / p95 / p99 ms | Their attempts lost | Delivered in the window |
 | --- | --- | ---: | ---: |
-| the same pool | 0.9 / 1.5 (1.4–1.6) / 1.9 | 0% | 2,512 |
-| a pool of its own | 7.2 / 122 (43–541) / 172 | 23% | 2,104 |
+| the same pool | 0.9 / 1.4 (1.3–1.5) / 1.9 | 0% | 2,410 |
+| a pool of its own | 11.9 / 238 (63–375) / 309 | 21% | 2,276 |
+
+### What the journal's key costs
+
+One caller, one small command after the other, on ten million receipts: 30
+rounds, in each of them 3,000 commands right after a checkpoint and 3,000 later,
+for each of three builds. The load average was 1.8 to 3.8. Ratios are by round,
+with the 95% interval of the median:
+
+| Build | p50 ms | p50 | p95 | Commands a second | WAL a turn, bytes |
+| --- | ---: | --- | --- | --- | ---: |
+| Before erasure | 0.503 | 1 | 1 | 1 | 1,150 |
+| With erasure | 0.517 | 1.03 (1.02–1.03) | 1.03 (1.01–1.03) | 0.97 (0.97–0.98) | 1,046 |
+| With erasure and the key | 0.540 | 1.08 (1.07–1.09) | 1.08 (1.06–1.08) | 0.92 (0.91–0.93) | 1,476 |
+
+The key alone cost 1.05 (1.04–1.06) at the p50. The same build against itself
+gave 1.00. Right after a checkpoint, when each page is written whole, a turn
+wrote 1,740 bytes of WAL instead of 1,090, because its receipts go to 256 parts
+of the index.
+
+Turns that owe an answer and turns that settle one, 1,250 a second each and for
+different instances, lost 1% of their attempts, as many as plain turns. The
+other caller's p95 was 1.0 ms in both cases.
 
 ### Adopting a journal of ten million turns
 
-An installation of 0.1 with ten million small turns. The `adopt` file alone
-failed after 5 seconds and changed nothing. The
-[statements to run first](OPERATIONS.md#adopting-a-large-journal-of-01) took
-0.4 s for the column and 9.3 s for the index, and the file then 0.7 s. Every
-row was kept.
+An installation of 0.1 with ten million small turns, before the journal's key
+had its number. The `adopt` file alone failed after 5 seconds and changed
+nothing. The [statements to run first](OPERATIONS.md#adopting-a-large-journal)
+took 0.4 s for the time of each receipt and 9.3 s for its index, and the file then
+0.7 s. Every row was kept.
+
+The number and its key took 24 s for ten million receipts, and 2.2 s for one
+million. `scripts/migrations` adopts four million, up and down, on every run.
 
 ## Not covered
 

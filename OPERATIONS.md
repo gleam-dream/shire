@@ -211,8 +211,8 @@ instance settles it. Nobody is told, unless the request comes again over a
 The down of the `adopt` file keeps every receipt and leaves the tables of
 `125af44`, which can then serve again. It drops the settlements, so a second
 adoption finds every owed turn open. For more than a few million receipts,
-build the old key first, with the fleet stopped and no limit; it took 1.6 s for
-four million:
+build the old key first, with the fleet stopped and no limit. It took 1.6 s for
+four million. For the schema `legacy`:
 
 ```sql
 SET statement_timeout = 0;
@@ -233,9 +233,9 @@ million small turns and 24 s for ten million, with the key's index. For 0.1 it
 also builds an index by time, in 0.6 s for a million and 9 s for ten million, and
 it copies the ID of each turn that owed its answer: finding them took 0.5 s in
 five million turns, and copying 0.2 s for 50,000 of them. A file that takes
-longer fails whole and changes nothing. For a journal of more than a million
-turns, or with several hundred thousand owed ones, run its slow statements
-first, as the schema owner, with the fleet stopped and no limit. The table needs
+longer fails whole and changes nothing. For a journal of more than half a
+million turns, or with several hundred thousand owed ones, run its slow
+statements first, as the schema owner, with the fleet stopped and no limit. The table needs
 its size again on disk meanwhile. This is for the schema `legacy`:
 
 ```sql
@@ -439,30 +439,30 @@ that meets many conflicts. Measured side by side, in ms
 
 | In the way | The other caller's p95, one pool | Two pools |
 | --- | ---: | ---: |
-| 2,500 commands a second that conflict | 38.1 | 5.6 |
-| 6,000 due items, filled database | 4.2 | 1.7 |
-| 6,000 due items, new database | 6.9 | 1.4 |
+| 6,000 due items, filled database | 3.3 | 1.7 |
+| 6,000 due items, new database | 7.8 | 3.4 |
+| 2,500 commands a second that conflicted, before a cure | 43.5 | 4.2 |
 
 What it costs:
 
 - **Connections.** Four were enough for a worker. They count towards
   PostgreSQL's `max_connections`.
-- **Perhaps somewhat fewer deliveries.** The median was between 3% less and 2%
+- **Perhaps somewhat fewer deliveries.** The median was between 3% less and 3%
   more, which is within what the runs differ by; on a busy machine it was up to
   17% less.
 - **The queue of an instance is per pool as well.** Turns of one instance that
   come through both pools no longer wait in the VM. They meet in PostgreSQL,
   where one of them conflicts and runs again. With callers and deliveries all
-  on *one* account, 23% of the callers' attempts were lost, against none on one
-  pool. Their p95 rose from 1.5 ms to 122, and a sixth fewer items were
-  delivered. Keep one pool if callers and the worker mostly use the same
-  instances.
+  on *one* account, 21% of the callers' attempts were lost, against none on one
+  pool. Their p95 rose from 1.4 ms to 238. Keep one pool if callers and the
+  worker mostly use the same instances.
 
 A second pool does not make the flood itself faster, and does not help when
 PostgreSQL or the machine has no capacity left. Nor does it keep a call from
-conflicts of its own: in the first row above the caller's message IDs sort next
-to those of the flood, so 18% of its attempts were lost and ran again. Where
-its IDs were random, its p95 was 1.2 ms.
+conflicts of its own: in the last row the caller read the page that the flood
+wrote to, so 17% of its attempts were lost and ran again. Folio's journal was
+that page, and its key [has been changed](DESIGN.md#folios-tables) since. A table
+of the application can do the same.
 
 ### Conflicts between turns that share nothing
 
@@ -482,9 +482,9 @@ If the commands do write the same row, the conflicts are real: the narrowing is
 right, and the cure is in the model. If they do not, look for a table where
 many commands create rows whose
 [keys sort by arrival](STORAGE.md#keys-of-rows-that-many-commands-create).
-A new database has such conflicts until its tables outgrow a few pages. Folio's
-journal has them too, for message IDs that sort next to each other
-([measured](RESULTS.md#beside-a-flood)).
+A new database has such conflicts until its tables outgrow a few pages. Message
+IDs may sort as they like: the journal's key
+[scatters them](DESIGN.md#folios-tables).
 
 ## Monitoring
 
