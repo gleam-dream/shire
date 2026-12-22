@@ -177,6 +177,9 @@ fn corrupt(name: process.Name(pog.Message)) -> Nil {
   )
 }
 
+@external(erlang, "check_ffi", "micros")
+fn micros() -> Int
+
 fn deferred(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   // Holds outlast the check, so only the notice ever becomes due.
@@ -191,9 +194,13 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   let trigger =
     "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON booking.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION faulty.fail()"
   sql(pool, trigger)
+  // A conflict is tried again until the limit.
+  let limited = runtime.within(s, 1000)
+  let from = micros()
   let assert Error(error.Busy) =
-    runtime.submit(s, "go", app.booking, booking.Hold("r", "b"))
-  let assert 5 = scalar(pool, "SELECT last_value FROM faulty.tries")
+    runtime.submit(limited, "go", app.booking, booking.Hold("r", "b"))
+  let assert True = micros() - from < 1_100_000
+  let assert True = scalar(pool, "SELECT last_value FROM faulty.tries") > 5
   let assert True = dict.is_empty(booking.stored(name).holds)
   // Neither the notice nor the expiry a minute out survived a failed commit.
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
@@ -205,7 +212,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   // The notice is due; the expiry is the one future item.
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
   sql(pool, trigger)
-  let assert Error(error.Busy) = runtime.deliver(s, work)
+  let assert Error(error.Busy) = runtime.deliver(limited, work)
   let assert Ok([same]) = runtime.ready(s, 10)
   let assert True = same == work
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
@@ -214,7 +221,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   let assert Ok(_) = runtime.deliver(s, work)
   let assert Ok(runtime.Backlog(pending: 1, due: 0, ..)) = runtime.backlog(s)
   io.println(
-    "Ten failed commits rolled back rows, effects, receipts and delivery acknowledgements",
+    "Commits that failed until the limit rolled back rows, effects, receipts and delivery acknowledgements",
   )
 }
 

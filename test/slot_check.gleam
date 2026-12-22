@@ -28,12 +28,12 @@ const texts = [
 pub fn run(name: process.Name(pog.Message)) -> Nil {
   installed.new(name, schema.name, schema.revision, [])
   let pool = pog.named_connection(name)
+  let call = fn() { sql.call(pool, schema, 10_000) }
   let slots = [None, ..list.map(texts, Some)]
   let works = list.index_map(slots, work)
   let assert Ok(_) = turn(pool, "queue", list.map(works, p.Queue), None)
   // Each comes back as it was given, and one of them has no slot.
-  let assert Ok(found) =
-    sql.serial(pool, schema, pg.due(_, ["w"], 0, 100, -1, ""))
+  let assert Ok(found) = sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
   let assert True =
     list.sort(found, fn(a, b) { string.compare(a.id, b.id) }) == works
   let assert 1 = without_slot(name)
@@ -41,7 +41,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   list.each(works, fn(item) {
     use slot <- list.each(slots)
     let assert Ok(eligible) =
-      sql.serial(pool, schema, pg.eligible(_, p.Work(..item, slot:), 0))
+      sql.serial(call(), pg.eligible(_, p.Work(..item, slot:), 0))
     let assert True = eligible == { slot == item.slot }
       as string.inspect(#(item.slot, slot))
   })
@@ -53,7 +53,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
     })
     let assert Ok(_) = turn(pool, "take " <> item.id, [], Some(item))
   })
-  let assert Ok([]) = sql.serial(pool, schema, pg.due(_, ["w"], 0, 100, -1, ""))
+  let assert Ok([]) = sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
   // Items without a slot do not replace each other. Items of one slot do, and
   // cancelling the empty text leaves those without a slot.
   let queue = fn(n, slot) { p.Queue(work(slot, n)) }
@@ -70,7 +70,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
       None,
     )
   let assert Ok([_, _, p.Work(id: "work-23", ..)]) =
-    sql.serial(pool, schema, pg.due(_, ["w"], 0, 100, -1, ""))
+    sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
   let assert Ok(_) = turn(pool, "cancel", [p.Cancel("")], None)
   let assert 2 = without_slot(name)
   io.println(
@@ -101,7 +101,9 @@ fn turn(
 ) -> Result(p.Saved, error.Fault) {
   let message = p.Envelope("w", "command")
   let dispatch = p.Dispatch(id, "one", message, source)
-  use session <- pg.transact(pool, schema, dispatch, fn(_) { Nil })
+  use session <- pg.transact(sql.call(pool, schema, 10_000), dispatch, fn(_) {
+    Nil
+  })
   use _ <- result.try(session.receipt())
   use _ <- result.map(case source {
     Some(work) -> session.take(work)

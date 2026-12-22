@@ -1,5 +1,6 @@
 -module(folio_test_ffi).
--export([socket/0, micros/0, raises/1, count/1, quietly/1]).
+-export([socket/0, micros/0, raises/1, count/1, quietly/1, raised/1]).
+-export([pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
 micros() -> erlang:monotonic_time(microsecond).
 
@@ -16,3 +17,29 @@ quietly(Work) ->
     #{level := Level} = logger:get_primary_config(),
     logger:set_primary_config(level, none),
     try Work() after logger:set_primary_config(level, Level) end.
+
+raised(Work) ->
+    try {returned, Work()} catch _:Reason -> Reason end.
+
+%% Compare with what `folio_ffi:with_connection` reads and makes. A mismatch
+%% raises with what was found.
+pool_shape({pool, Name}, Name) -> nil;
+pool_shape(Other, _) -> erlang:error({pog_writes_a_pool_as, Other}).
+
+%% The connection that pog holds, and one that pgo's checkout gives with the
+%% options Folio uses. Its holder is a table that the caller owns.
+connection_shape({single_connection, Conn}, Name) ->
+    Until = erlang:monotonic_time(millisecond) + 5000,
+    case pgo:checkout(Name, [{timeout, infinity}, {deadline, Until}]) of
+        {ok, {_, _, _, Holder} = Held, Other}
+          when element(1, Other) =:= element(1, Conn), tuple_size(Other) =:= tuple_size(Conn) ->
+            Self = self(),
+            Self = ets:info(Holder, owner),
+            pgo:checkin(Held, Other),
+            nil;
+        Found -> erlang:error({pgo_answers_a_checkout_with, Found})
+    end;
+connection_shape(Other, _) -> erlang:error({pog_writes_a_connection_as, Other}).
+
+other_pool() -> {pool_of_another_version, folio}.
+unknown_pool() -> {folio_unknown_driver, {pool, other_pool()}}.

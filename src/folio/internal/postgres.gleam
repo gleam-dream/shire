@@ -9,12 +9,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import pog
 
-@external(erlang, "folio_admission", "with_key")
-fn queued(
-  key: #(pog.Connection, String, String),
-  work: fn() -> Result(a, Fault),
-) -> Result(a, Fault)
-
 /// A slot as the parameter of a generated query, which cannot be null: an
 /// array of at most one. The query reads its first element, and that is null
 /// if there is none, so no text stands for "no slot".
@@ -84,14 +78,12 @@ fn saved() -> d.Decoder(p.Saved) {
 /// A transaction that starts with a receipt, looked up by ID in the statement
 /// that holds the fence and reads the clock.
 fn with_receipt(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: sql.Call,
   id: String,
   run: fn(Tx, Int, Option(p.Saved)) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   sql.beside(
-    pool,
-    schema,
+    call,
     ",j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
     " LEFT JOIN folio_journal j ON j.id=$1",
     [pog.text(id)],
@@ -106,12 +98,8 @@ fn with_receipt(
   )
 }
 
-pub fn receipt(
-  pool: pog.Connection,
-  schema: p.Schema,
-  id: String,
-) -> Result(Option(p.Saved), Fault) {
-  use _, _, found <- with_receipt(pool, schema, id)
+pub fn receipt(call: sql.Call, id: String) -> Result(Option(p.Saved), Fault) {
+  use _, _, found <- with_receipt(call, id)
   Ok(found)
 }
 
@@ -146,7 +134,7 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
     _ -> {
       use inside <- result.try(sql.rows(tx, queries.in_turn))
       case inside {
-        [queries.InTurnRow(True)] -> sql.contend()
+        [queries.InTurnRow(True)] -> sql.contend(sql.Overtaken)
         _ -> Error(ended)
       }
     }
@@ -154,14 +142,13 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
 }
 
 pub fn transact(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: sql.Call,
   dispatch: p.Dispatch,
   data: fn(pog.Connection) -> mode,
   run: p.Run(mode),
 ) -> Result(p.Saved, Fault) {
-  use <- queued(#(pool, schema.name, dispatch.owner))
-  use tx, now, recorded <- with_receipt(pool, schema, dispatch.id)
+  use <- sql.instance(call, dispatch.owner)
+  use tx, now, recorded <- with_receipt(call, dispatch.id)
   let claim = fn() {
     case recorded {
       Some(_) -> Ok(recorded)

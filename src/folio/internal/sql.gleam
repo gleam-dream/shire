@@ -35,7 +35,7 @@ import pog
 /// it to narrow a lane. No fault an attempt returns, whatever its text, can
 /// be taken for contention.
 @external(erlang, "folio_ffi", "contend")
-pub fn contend() -> a
+pub fn contend(conflict: Conflict) -> a
 
 /// The connection failed before COMMIT was sent, so nothing was committed:
 /// raised like `contend`, retried like it, but not read by admission as
@@ -43,11 +43,32 @@ pub fn contend() -> a
 @external(erlang, "folio_ffi", "lose")
 fn lose() -> a
 
+/// What an attempt met that another one may not.
+pub type Conflict {
+  Serialization
+  Deadlock
+  Lock
+  /// Another transaction's row or release came between.
+  Overtaken
+}
+
 /// How one transaction attempt ended.
 type Attempt(a) {
   Done(Result(a, Fault))
-  Contended
+  Contended(Conflict)
   Lost
+}
+
+/// Where a call's transactions run, and when it gives up: a time of `clock`.
+/// One call has one deadline for everything it waits for, and for every
+/// attempt.
+pub type Call {
+  Call(pool: pog.Connection, schema: p.Schema, until: Int)
+}
+
+/// A call that may take `limit` milliseconds from now.
+pub fn call(pool: pog.Connection, schema: p.Schema, limit: Int) -> Call {
+  Call(pool, schema, clock() + limit)
 }
 
 @external(erlang, "folio_ffi", "driver")
@@ -57,7 +78,7 @@ fn driver(work: fn() -> a) -> Result(a, Nil)
 fn attempt(work: fn() -> Result(a, Fault)) -> Attempt(a)
 
 pub opaque type Tx {
-  Tx(conn: pog.Connection)
+  Tx(conn: pog.Connection, until: Int)
 }
 
 /// The turn's own connection, for a port's handle.
@@ -67,16 +88,16 @@ pub fn connection(tx: Tx) -> pog.Connection {
 
 /// What a query error means for the attempt it happened in.
 pub type Ending {
-  Contention
+  Contention(Conflict)
   Loss
   Refusal(Fault)
 }
 
 pub fn ending(e: pog.QueryError) -> Ending {
   case e {
-    pog.PostgresqlError("40001", _, _)
-    | pog.PostgresqlError("40P01", _, _)
-    | pog.PostgresqlError("55P03", _, _) -> Contention
+    pog.PostgresqlError("40001", _, _) -> Contention(Serialization)
+    pog.PostgresqlError("40P01", _, _) -> Contention(Deadlock)
+    pog.PostgresqlError("55P03", _, _) -> Contention(Lock)
     _ ->
       case connection_lost(e) {
         True -> Loss
@@ -88,7 +109,7 @@ pub fn ending(e: pog.QueryError) -> Ending {
 /// End the attempt for a retry, or give the fault that ends the turn.
 pub fn conclude(ending: Ending) -> Fault {
   case ending {
-    Contention -> contend()
+    Contention(conflict) -> contend(conflict)
     Loss -> lose()
     Refusal(fault) -> fault
   }
@@ -165,56 +186,66 @@ fn quoted(name: String) -> String {
   "\"" <> string.replace(name, "\"", "\"\"") <> "\""
 }
 
-@external(erlang, "folio_ffi", "checkout_guard")
-fn checkout_guard(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
+@external(erlang, "folio_ffi", "with_connection")
+fn with_connection(
+  pool: pog.Connection,
+  until: Int,
+  work: fn(pog.Connection) -> a,
+) -> Result(a, Nil)
 
-/// How long the driver lets one checkout last before it closes the socket.
-const checkout_ms = 5000
+/// How long one attempt may hold its connection, whatever the call's budget.
+/// One that reaches it takes too long by itself: running it again would only
+/// take as long again.
+const turn_ms = 5000
 
 @external(erlang, "folio_ffi", "clock")
 fn clock() -> Int
 
-/// The driver reports a socket it closed at its checkout deadline like any
-/// other closed socket. A connection lost after that long is a turn that
-/// takes too long: running it again would only take as long again.
-///
-/// Both clocks start when a connection is asked for, so time in the pool's
-/// queue counts. With the driver's own queue settings a waiting turn is
-/// turned away, and retried, after about 2.5 s; only a turn that itself runs
-/// for seconds can end here.
-fn transaction(
-  pool: pog.Connection,
-  work: fn(Tx) -> Result(a, Fault),
-) -> Attempt(a) {
-  let checkout = clock()
-  case connected(pool, work) {
+@external(erlang, "folio_ffi", "left")
+fn left(until: Int) -> Int
+
+/// One attempt, until the call's deadline or its own, whichever is first.
+/// The server cancels a statement a little before that, so the connection
+/// stays good; the driver closes the connection when it comes, whatever is
+/// outstanding. Nothing was committed then, or COMMIT was outstanding and the
+/// answer is `Uncertain`.
+fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
+  let own = clock() + turn_ms
+  let until = int.min(call.until, own)
+  let over = case call.until <= own {
+    True -> error.Busy
+    False -> error.Storage("57014")
+  }
+  case connected(call.pool, until, work) {
     Lost ->
-      case clock() - checkout >= checkout_ms {
-        True -> Done(Error(error.Storage("57014")))
+      case clock() >= until {
+        True -> Done(Error(over))
         False -> Lost
       }
+    Done(Error(error.Storage("57014"))) -> Done(Error(over))
     ended -> ended
   }
 }
 
 fn connected(
   pool: pog.Connection,
+  until: Int,
   work: fn(Tx) -> Result(a, Fault),
 ) -> Attempt(a) {
   use <- attempt()
-  use <- checkout_guard()
   // Only a callback that returned Ok can have sent COMMIT. The callback
   // runs synchronously in this process. Drain its private marker on every
   // return, including a failed BEGIN or ROLLBACK and a driver raise.
   let marker = process.new_subject()
   let response =
     driver(fn() {
-      pog.transaction(pool, fn(c) {
-        use value <- result.map(work(Tx(c)))
-        process.send(marker, Nil)
-        value
-      })
+      use conn <- with_connection(pool, until)
+      use tx <- pog.transaction(conn)
+      use value <- result.map(work(Tx(tx, until)))
+      process.send(marker, Nil)
+      value
     })
+    |> result.flatten
   let committing = process.receive(marker, 0) == Ok(Nil)
   // One rule for a failure on the way to the database, returned or raised:
   // before COMMIT was sent nothing was committed, so the attempt is retried;
@@ -237,41 +268,64 @@ fn connected(
   }
 }
 
-fn retry(remaining: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
+/// Run attempts until one is done or the call's time is over. `tries` only
+/// spaces them: up to 100 ms apart.
+fn retry(call: Call, tries: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
   case run() {
-    Contended | Lost if remaining > 1 -> {
-      process.sleep(int.random(2 + { 6 - remaining } * { 6 - remaining }))
-      retry(remaining - 1, run)
-    }
-    Contended | Lost -> Error(error.Busy)
     Done(result) -> result
+    Contended(_) | Lost -> {
+      let pause = int.random(2 + int.min(tries * tries, 100))
+      process.sleep(int.min(pause, left(call.until)))
+      case left(call.until) {
+        0 -> Error(error.Busy)
+        _ -> retry(call, tries + 1, run)
+      }
+    }
   }
 }
 
 @external(erlang, "folio_admission", "with_slot")
 fn slot(
   scope: #(pog.Connection, String),
+  until: Int,
   work: fn() -> Attempt(a),
 ) -> Attempt(a)
 
-/// A serializable transaction behind the release fence.
-pub fn serial(
-  pool: pog.Connection,
-  schema: p.Schema,
-  run: fn(Tx) -> Result(a, Fault),
+@external(erlang, "folio_admission", "with_key")
+fn queued(
+  key: #(pog.Connection, String, String),
+  until: Int,
+  work: fn() -> Result(a, Fault),
+) -> Result(a, Fault)
+
+/// Wait for an instance's turn.
+pub fn instance(
+  call: Call,
+  owner: String,
+  work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx, _ <- stamped(pool, schema)
+  queued(#(call.pool, call.schema.name, owner), call.until, work)
+}
+
+fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
+  use <- retry(call, 1)
+  use <- slot(#(call.pool, call.schema.name), call.until)
+  transaction(call, work)
+}
+
+/// A serializable transaction behind the release fence.
+pub fn serial(call: Call, run: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
+  use tx, _ <- stamped(call)
   run(tx)
 }
 
 /// Like `serial`, and also give the transaction's time: the database clock
 /// in Unix milliseconds, read in the statement that holds the fence.
 pub fn stamped(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: Call,
   run: fn(Tx, Int) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx, now, _ <- beside(pool, schema, "", "", [], d.success(Nil))
+  use tx, now, _ <- beside(call, "", "", [], d.success(Nil))
   run(tx, now)
 }
 
@@ -289,23 +343,20 @@ fn revision_view(revision: Int) -> String {
 /// The transaction says that it writes, so a pool whose sessions are read-only
 /// by default serves turns and refuses every write outside of one.
 pub fn beside(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: Call,
   columns: String,
   join: String,
   args: List(pog.Value),
   decoder: d.Decoder(b),
   run: fn(Tx, Int, b) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use <- retry(5)
-  use <- slot(#(pool, schema.name))
-  use tx <- transaction(pool)
+  use tx <- attempts(call)
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE", []),
   )
   use #(now, value) <- result.try(fence(
     tx,
-    schema,
+    call.schema,
     columns,
     join,
     args,
@@ -318,18 +369,17 @@ pub fn beside(
 /// write. Nothing depends on its COMMIT, so one that is lost is a lost
 /// connection like any other.
 pub fn snapshot(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: Call,
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use <- retry(5)
-  use <- slot(#(pool, schema.name))
+  use <- retry(call, 1)
+  use <- slot(#(call.pool, call.schema.name), call.until)
   let ended = {
-    use tx <- transaction(pool)
+    use tx <- transaction(call)
     use _ <- result.try(
       exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY", []),
     )
-    use _ <- result.try(fence(tx, schema, "", "", [], d.success(Nil)))
+    use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
     run(tx)
   }
   case ended {
@@ -392,20 +442,30 @@ fn fence(
   )
   case rows {
     [#(now, Some(True), value)] -> #(now, value)
-    _ -> contend()
+    _ -> contend(Overtaken)
   }
 }
 
 /// Set the transaction's limits and scope. This names no table, so it never
 /// waits: the lock timeout holds before anything can.
+///
+/// A statement gets nine tenths of what is left, so that its cancellation
+/// arrives before the driver closes the connection. PostgreSQL reads 0 as no
+/// limit.
 fn prelude(tx: Tx, schema: p.Schema) -> Result(Int, Fault) {
+  let statement = int.max(1, left(tx.until) * 9 / 10)
+  let lock = int.min(750, statement)
   exec(
     tx,
-    "SELECT pg_catalog.set_config('lock_timeout','750ms',true),
-      pg_catalog.set_config('statement_timeout','5s',true),
+    "SELECT pg_catalog.set_config('lock_timeout',$2::text,true),
+      pg_catalog.set_config('statement_timeout',$3::text,true),
       pg_catalog.set_config('search_path',$1::text,true),
       pg_catalog.set_config('folio.turn','on',true)",
-    [pog.text(quoted(schema.name) <> ",pg_temp")],
+    [
+      pog.text(quoted(schema.name) <> ",pg_temp"),
+      pog.text(int.to_string(lock)),
+      pog.text(int.to_string(statement)),
+    ],
   )
 }
 
@@ -568,11 +628,11 @@ fn catalog(tx: Tx, schema: p.Schema) -> Result(Nil, Fault) {
   }
 }
 
-pub fn verify(pool: pog.Connection, schema: p.Schema) -> Result(Nil, Fault) {
-  use tx <- serial(pool, schema)
+pub fn verify(call: Call) -> Result(Nil, Fault) {
+  use tx <- serial(call)
   use _ <- result.try(integers(tx))
-  use _ <- result.try(catalog(tx, schema))
-  formats(tx, schema)
+  use _ <- result.try(catalog(tx, call.schema))
+  formats(tx, call.schema)
 }
 
 /// Whether the driver refuses an integer past each type on this pool.
@@ -649,12 +709,12 @@ pub type Installed {
 /// Look at a schema from code of any revision, and if Folio's tables are in
 /// order, `read` them: one snapshot, in which PostgreSQL refuses every write.
 pub fn survey(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: Call,
   read: fn(Tx) -> Result(List(a), Fault),
 ) -> Result(#(Installed, List(a)), Fault) {
-  use <- retry(5)
-  use tx <- transaction(pool)
+  let schema = call.schema
+  use <- retry(call, 1)
+  use tx <- transaction(call)
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
   )
@@ -695,13 +755,12 @@ pub fn survey(
 /// asked by code of another revision than the database's, so it checks the
 /// engine's name only.
 pub fn waiting(
-  pool: pog.Connection,
-  schema: p.Schema,
+  call: Call,
   after: String,
 ) -> Result(List(#(String, String, String)), Fault) {
-  use <- retry(5)
-  use tx <- transaction(pool)
-  use _ <- result.try(prelude(tx, schema))
+  use <- retry(call, 1)
+  use tx <- transaction(call)
+  use _ <- result.try(prelude(tx, call.schema))
   query(
     tx,
     "SELECT id,machine,command FROM "

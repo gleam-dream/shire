@@ -100,6 +100,25 @@ pub fn checked(store: Store(m)) -> Store(m) {
   engine.check_saves(store)
 }
 
+/// The same store, whose calls take at most about `ms` milliseconds each: the
+/// wait for the instance's turn, for a place and for a connection, the turn
+/// itself with its COMMIT, and every further attempt with its pause. A new
+/// store has 10,000. At the limit a call answers
+///
+/// - `Busy` if nothing was committed, which it knows until COMMIT is sent;
+/// - `Uncertain` if COMMIT was outstanding. The same ID tells which.
+///
+/// Folio waits no longer, but it does not interrupt your code: a port that
+/// computes for a second without a query makes its call that much longer.
+/// With 0 or less a call answers `Busy` at once, so what is left of a
+/// request's own time can be passed as it is.
+///
+/// Give a caller its own: `runtime.submit(runtime.within(store, 800), ..)`.
+/// `supervised` does not use the limit of its store.
+pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
+  engine.within(store, ms)
+}
+
 /// Move a memory store's clock to `now`. An earlier time than its clock is
 /// `Invalid("time")`. A PostgreSQL store has no settable clock: the database
 /// stamps each turn with its own time, in Unix milliseconds.
@@ -769,6 +788,7 @@ pub fn supervised(
   poll_ms: Int,
   observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
+  let store = engine.unhurried(store)
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
     start_worker(fresh, observe, fn(poll, emit, halted) {

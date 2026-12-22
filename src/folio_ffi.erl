@@ -1,25 +1,72 @@
 -module(folio_ffi).
--export([child_id/2, checkout_guard/1, contend/0, lose/0, attempt/1, driver/1,
-         digest/1, clock/0, watch/2, remember/1, standing/0]).
+-export([child_id/2, with_connection/3, contend/1, lose/0, attempt/1, driver/1,
+         digest/1, clock/0, left/1, watch/2, remember/1, standing/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
 child_id(Parent, Index) ->
     Digest = crypto:hash(sha256, <<Index:64, Parent/binary>>),
     <<"work:", (binary:encode_hex(Digest, lowercase))/binary>>.
 
-%% PGO exits if its supervised pool disappears before checkout. Restrict
-%% recovery to checkout itself. Do not translate a panic in application code.
-checkout_guard(Work) ->
-    try Work()
-    catch
-        exit:{noproc,{pgo_pool,checkout,_}} -> {error,busy};
-        exit:{timeout,{pgo_pool,checkout,_}} -> {error,busy}
+%% Run Work on a connection of the pool: {ok, Result}, or {error, nil} if none
+%% was to be had by Until. The driver closes the connection at Until if it is
+%% still out then, whatever it is waiting for, COMMIT included.
+%%
+%% pog's own checkout takes no limit, and pgo's has none for its queue: it
+%% waits for the pool's answer. So a process of its own waits there, and gives
+%% the connection's holder to the caller. Killed while it waits, it leaves an
+%% entry that the pool skips. From then on the caller owns the holder, as after
+%% pog's checkout: if the caller dies, the pool closes the connection.
+%%
+%% This knows how pog 4.1 writes a pool and a connection, and what pgo 0.20
+%% gives for a checkout. Another version of either must not look like a pool
+%% that is always busy: a shape that is not known raises, through `driver` too.
+%% `test/driver_check` compares the shapes with the driver's own.
+with_connection({pool, Name}, Until, Work) ->
+    case checkout(Name, Until) of
+        {ok, Held, Conn} ->
+            try {ok, Work({single_connection, Conn})}
+            after pgo:checkin(Held, Conn)
+            end;
+        error -> {error, nil}
+    end;
+with_connection(Pool, _, _) -> unknown({pool, Pool}).
+
+unknown(Shape) -> erlang:error({folio_unknown_driver, Shape}).
+
+checkout(Name, Until) ->
+    Self = self(),
+    Tag = make_ref(),
+    {Pid, Ref} = spawn_monitor(fun() -> fetch(Name, Until, Self, Tag) end),
+    receive
+        {'ETS-TRANSFER', _, _, {Tag, Held, Conn}} ->
+            erlang:demonitor(Ref, [flush]),
+            {ok, Held, Conn};
+        {'DOWN', Ref, process, Pid, {{folio_unknown_driver, Shape}, _}} -> unknown(Shape);
+        {'DOWN', Ref, process, Pid, _} -> error
+    after left(Until) ->
+        exit(Pid, kill),
+        receive {'DOWN', Ref, process, Pid, _} -> ok end,
+        receive {'ETS-TRANSFER', _, _, {Tag, Held, Conn}} -> pgo:checkin(Held, Conn)
+        after 0 -> ok
+        end,
+        error
+    end.
+
+fetch(Name, Until, Caller, Tag) ->
+    try pgo:checkout(Name, [{timeout, infinity}, {deadline, Until}]) of
+        {ok, {_, _, _, Holder} = Held, Conn} ->
+            try ets:give_away(Holder, Caller, {Tag, Held, Conn})
+            catch error:badarg -> pgo:checkin(Held, Conn)
+            end;
+        {error, _} -> ok;
+        Other -> unknown({checkout, Other})
+    catch exit:_ -> ok
     end.
 
 %% Contention ends a transaction attempt: PostgreSQL has already aborted it.
 %% It is thrown as a private term and caught only where the attempt ends, so
 %% no returned fault can be mistaken for it. The driver rolls back first.
-contend() -> throw(folio_contention).
+contend(Conflict) -> throw({folio_contention, Conflict}).
 
 %% The connection failed before COMMIT was sent: nothing was committed.
 lose() -> throw(folio_lost).
@@ -28,7 +75,7 @@ attempt(Work) ->
     try Work() of
         Result -> {done, Result}
     catch
-        throw:folio_contention -> contended;
+        throw:{folio_contention, Conflict} -> {contended, Conflict};
         throw:folio_lost -> lost
     end.
 
@@ -37,7 +84,7 @@ attempt(Work) ->
 %% convert (function_clause in pog_ffi:convert_error/1, for instance on
 %% einval or enotconn after a restart) and when its own rollback fails
 %% (a let assert in pog). Exceptions raised by application code, Folio's
-%% private signals and checkout exits pass through unchanged.
+%% private signals and a driver of an unknown version pass through unchanged.
 driver(Work) ->
     try Work() of
         Result -> {ok, Result}
@@ -50,7 +97,7 @@ driver(Work) ->
     end.
 
 driver_fault(throw, _, _) -> false;
-driver_fault(exit, {_, {pgo_pool, checkout, _}}, _) -> false;
+driver_fault(error, {folio_unknown_driver, _}, _) -> false;
 driver_fault(error, #{gleam_error := _, module := <<"pog">>}, _) -> true;
 driver_fault(_, _, Stack) ->
     case [M || {M, _, _, _} <- Stack, not plumbing(M)] of
@@ -72,6 +119,10 @@ plumbing(M) ->
 digest(Text) -> binary:encode_hex(crypto:hash(sha256, Text), lowercase).
 
 clock() -> erlang:monotonic_time(millisecond).
+
+%% Milliseconds until a time of `clock`, as a wait: never below 0, and within
+%% what a timer takes.
+left(Until) -> min(max(Until - clock(), 0), 16#ffffffff).
 
 %% Run a port's function: {returned, Result, FirstFailure}, or unreadable if
 %% the driver raised on a value. The first failure a port helper makes is

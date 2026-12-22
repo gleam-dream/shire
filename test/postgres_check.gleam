@@ -5,6 +5,7 @@ import clock_check
 import crew_check
 import crowded_check
 import delivery_check
+import driver_check
 import folio/codec
 import folio/context
 import folio/error
@@ -30,6 +31,7 @@ import unread_check
 pub fn main() -> Nil {
   let configured = installed.connect("postgres", _)
   let pool = configured(pog.pool_size(_, 12))
+  driver_check.run(pool)
   reopened(pool)
   crew_check.run(pool)
   delivery_check.run(pool)

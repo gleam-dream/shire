@@ -255,6 +255,11 @@ fn faults(
 ) -> Nil {
   clear(on)
   let #(app, s) = open(on, port)
+  // Contention is retried until the limit. Another fault takes its own time.
+  let s = case fault {
+    error.Busy -> runtime.within(s, 1000)
+    _ -> s
+  }
   let answer = result.map(submitted(s, app), fn(pair) { pair.1 })
   let assert True = answer == Error(fault)
     as { label <> ": " <> string.inspect(answer) }
@@ -646,7 +651,7 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
       }),
       error.Busy,
     )
-    let assert 6 = count(label) as label
+    let assert True = count(label) > 6 as label
   })
   // The server ends the session under the port. The next attempt needs
   // another connection of the pool.

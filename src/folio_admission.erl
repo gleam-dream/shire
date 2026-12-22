@@ -2,7 +2,7 @@
 %% VMs. No command payload or pool connection is sent to the queue manager.
 -module(folio_admission).
 -behaviour(gen_server).
--export([start_link/0, with_key/2, with_slot/2, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([start_link/0, with_key/3, with_slot/3, init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 
@@ -11,17 +11,18 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 %% A key lane wraps a Result; a schema lane wraps one transaction attempt,
 %% {done, Result}, contended, whose contention narrows the lane, or lost,
 %% a connection failure before COMMIT, which leaves the lane as it is.
-with_key(Key, Work) -> enter({key,Key}, Work, {error,busy}).
-with_slot(Scope, Work) -> enter({schema,Scope}, Work, {done,{error,busy}}).
+%% Until is when the caller's budget ends, in monotonic milliseconds.
+with_key(Key, Until, Work) -> enter({key,Key}, Until, Work, {error,busy}).
+with_slot(Scope, Until, Work) -> enter({schema,Scope}, Until, Work, {done,{error,busy}}).
 
-enter(Key, Work, Busy) ->
+enter(Key, Until, Work, Busy) ->
     Token = make_ref(),
-    case acquire(Key,Token) of
+    case acquire(Key,Token,folio_ffi:left(Until)) of
         {ok,Server} ->
             try Work() of
                 Result ->
                     Feedback = case Result of
-                        contended -> conflict;
+                        {contended,_} -> conflict;
                         {done,{ok,_}} -> success;
                         {ok,_} -> success;
                         _ -> neutral
@@ -46,11 +47,12 @@ manager() ->
         P -> P
     end.
 
-acquire(Key,Token) ->
+acquire(_,_,0) -> busy;
+acquire(Key,Token,Ms) ->
     case manager() of
         undefined -> busy;
         Server ->
-            try gen_server:call(Server,{take,Key,Token},5000) of
+            try gen_server:call(Server,{take,Key,Token},Ms) of
                 granted -> {ok,Server};
                 busy -> busy
             catch exit:_ -> gen_server:cast(Server,{remove,Key,Token,neutral}), busy end

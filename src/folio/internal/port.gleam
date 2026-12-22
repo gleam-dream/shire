@@ -160,7 +160,7 @@ fn retry_raised(
   ]
   use ending <- list.each(option.values(endings))
   case ending {
-    sql.Contention | sql.Loss -> {
+    sql.Contention(_) | sql.Loss -> {
       sql.conclude(ending)
       Nil
     }

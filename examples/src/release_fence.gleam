@@ -295,7 +295,8 @@ pub fn stalled(admin: process.Name(pog.Message)) -> Nil {
     list.map(["a", "b"], fn(_) {
       let assert Ok(store) =
         runtime.open(app.definition, connect("fence_node", 16))
-      store
+      // Less than the name is held.
+      runtime.within(store, 3000)
     })
   let assert [first, ..] = nodes
   let assert Ok(_) = runtime.submit(first, "due", app.tick, "twice")

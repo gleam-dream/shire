@@ -793,7 +793,7 @@ pub fn undone(old: Name, new: Name) -> Nil {
   // Stalled until the caller gave up, then rolled back: the ID is free.
   let busy = process.new_subject()
   let assert #(Error(_), _) =
-    meet(0, 1, zero, h0, "b", fn(reply) {
+    meet(0, 1, zero, runtime.within(h0, 2000), "b", fn(reply) {
       process.send(busy, releases.answer(reply))
       rolls_back(reply)
     })

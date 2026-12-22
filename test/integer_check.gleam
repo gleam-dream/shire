@@ -214,15 +214,15 @@ fn folios_own(pool: Pool) -> Nil {
   // Behind the bounds of Folio's own functions: its statements take the same
   // refusal, and no number that is not the one they were given.
   let schema = Schema("integers", [], 1)
-  let connection = pog.named_connection(pool)
+  let call = fn() { sql.call(pog.named_connection(pool), schema, 10_000) }
   let postponed = fn(at) {
-    use tx <- sql.serial(connection, schema)
+    use tx <- sql.serial(call())
     sql.count(tx, queries.postpone(_, "nothing", at))
   }
   let assert Ok(0) = postponed(most)
   let assert Error(error.Internal("query parameters")) = postponed(most + 1)
   let queued = fn(id, due) {
-    use tx <- sql.serial(connection, schema)
+    use tx <- sql.serial(call())
     sql.count(tx, queries.queue(_, id, due, "mark", "0", []))
   }
   let assert Error(error.Internal("query parameters")) =
