@@ -42,8 +42,8 @@ pub fn new(port: ChangePort(mode)) -> Result(Roster(mode), context.Problem) {
       ctx,
       "change",
       identity: codec.text,
-      key: fn(c: Change) { c.0 },
       command: codec.pair(codec.text, codec.boolean),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )

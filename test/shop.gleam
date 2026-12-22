@@ -48,12 +48,9 @@ pub fn at(
 ) -> Shop(mode) {
   let ctx = context.new("shop") |> context.revision(revision)
   let #(ctx, placed) =
-    event.declare(
-      ctx,
-      "order_placed",
-      key: fn(order: Order) { order.id },
-      command: order(),
-    )
+    event.declare(ctx, "order_placed", command: order(), key: fn(order) {
+      order.id
+    })
   let #(definition, place) =
     placing(ctx, orders, fn(order) { [event.announce(placed, order)] })
   Shop(definition:, place:, placed:)
@@ -77,8 +74,8 @@ fn placing(
       ctx,
       "place",
       identity: codec.text,
-      key: fn(order: Order) { order.id },
       command: order(),
+      key: fn(order) { order.id },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -120,8 +117,8 @@ pub fn listener(
       ctx,
       "hear",
       identity: codec.text,
-      key: fn(order: Order) { order.id },
       command: order(),
+      key: fn(order) { order.id },
       answer: codec.integer,
       refusal: codec.text,
     )

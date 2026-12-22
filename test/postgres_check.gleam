@@ -95,8 +95,8 @@ fn counting(
     ctx,
     name,
     identity: codec.text,
-    key: fn(k) { k },
     command: codec.text,
+    key: fn(k) { k },
     answer:,
     refusal: codec.unit,
   )

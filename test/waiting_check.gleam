@@ -22,8 +22,8 @@ pub fn main() -> Nil {
     workflow.at(
       ctx,
       "order",
-      key: fn(c: #(String, Int)) { c.0 },
       command:,
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.unit,
     )

@@ -86,8 +86,8 @@ fn shop(serves: List(String), tells: List(String), rules: Int) -> Shop {
       ctx,
       "tell",
       identity: codec.pair(codec.text, codec.text),
-      key: fn(c) { c },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -137,8 +137,8 @@ fn keyed(ctx, name: String, sale) {
     ctx,
     name,
     identity: codec.text,
-    key: fn(sale: Sale) { sale.0 },
     command: sale,
+    key: fn(sale: Sale) { sale.0 },
     answer: codec.unit,
     refusal: codec.unit,
   )

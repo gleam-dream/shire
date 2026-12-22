@@ -60,8 +60,8 @@ pub fn new(
       ctx,
       "add",
       identity: codec.text,
-      key: fn(c: Add) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -70,8 +70,8 @@ pub fn new(
       ctx,
       "note",
       identity: codec.text,
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )

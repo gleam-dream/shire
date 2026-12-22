@@ -51,8 +51,8 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
     workflow.at(
       ctx,
       "loan",
-      key: fn(c: Command) { c.book },
       command: codec.initial("loan", command()),
+      key: fn(c) { c.book },
       answer: codec.initial("loan answer", codec.unit),
       refusal: codec.initial("loan refusal", codec.text),
     )

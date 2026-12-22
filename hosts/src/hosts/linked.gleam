@@ -45,8 +45,8 @@ pub fn clerk(saved: fn(String) -> Nil) -> Clerk {
       ctx,
       "ask",
       identity: codec.text,
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -55,8 +55,8 @@ pub fn clerk(saved: fn(String) -> Nil) -> Clerk {
       ctx,
       "told",
       identity: codec.text,
-      key: fn(c: #(String, String)) { c.0 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -104,8 +104,8 @@ pub fn office(saved: fn(String) -> Nil) -> Office {
       ctx,
       "cases",
       identity: codec.text,
-      key: fn(c: Case) { c.id },
       command:,
+      key: fn(c) { c.id },
       answer: codec.text,
       refusal: codec.text,
     )

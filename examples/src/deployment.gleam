@@ -178,8 +178,8 @@ fn statements() -> Statements {
       ctx,
       "close",
       identity: codec.text,
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -188,8 +188,8 @@ fn statements() -> Statements {
       ctx,
       "write",
       identity: codec.text,
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )

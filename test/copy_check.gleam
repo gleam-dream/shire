@@ -105,8 +105,8 @@ fn by_text(ctx, name) {
     ctx,
     name,
     identity: codec.text,
-    key: fn(k) { k },
     command: codec.text,
+    key: fn(k) { k },
     answer: codec.unit,
     refusal: codec.unit,
   )

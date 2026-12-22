@@ -126,8 +126,8 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
     workflow.at(
       ctx,
       "door",
-      key: fn(c: #(String, Bool)) { c.0 },
       command: codec.pair(codec.text, codec.boolean),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -136,8 +136,8 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       ctx,
       "booking",
       part: codec.text,
-      key: fn(c: Request) { #(c.room, c.guest) },
       command: request(),
+      key: fn(c) { #(c.room, c.guest) },
       answer: codec.unit,
       refusal: refusal(),
     )
@@ -146,8 +146,8 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       ctx,
       "notice",
       identity: codec.text,
-      key: fn(guest) { guest },
       command: codec.text,
+      key: fn(guest) { guest },
       answer: codec.integer,
       refusal: codec.unit,
     )

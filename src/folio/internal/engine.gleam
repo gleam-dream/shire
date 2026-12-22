@@ -147,8 +147,8 @@ fn endpoint(
 pub fn at(
   builder: Builder(Root(k), mode),
   name: String,
-  key: fn(c) -> k,
   command: Codec(c),
+  key: fn(c) -> k,
   answer: Codec(a),
   reason: Codec(r),
 ) -> #(Builder(Root(k), mode), Endpoint(c, a, r)) {
@@ -169,8 +169,8 @@ pub fn under(
   builder: Builder(Root(k), mode),
   name: String,
   part: Codec(i),
-  key: fn(c) -> #(k, i),
   command: Codec(c),
+  key: fn(c) -> #(k, i),
   answer: Codec(a),
   reason: Codec(r),
 ) -> #(Builder(Root(k), mode), Endpoint(c, a, r)) {
@@ -191,8 +191,8 @@ pub fn apart(
   builder: Builder(root, mode),
   name: String,
   identity: Codec(k),
-  key: fn(c) -> k,
   command: Codec(c),
+  key: fn(c) -> k,
   answer: Codec(a),
   reason: Codec(r),
 ) -> #(Builder(root, mode), Endpoint(c, a, r)) {
@@ -2544,8 +2544,8 @@ pub opaque type Event(c) {
 pub fn event(
   builder: Builder(r, mode),
   name: String,
-  key: fn(c) -> String,
   command: Codec(c),
+  key: fn(c) -> String,
 ) -> #(Builder(r, mode), Event(c)) {
   let #(builder, ep) =
     endpoint(

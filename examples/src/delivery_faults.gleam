@@ -54,8 +54,8 @@ pub fn main() {
     workflow.at(
       ctx,
       "emit",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )

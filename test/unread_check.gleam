@@ -51,8 +51,8 @@ fn rooms(port: RoomPort) -> Rooms {
       context.new("rooms") |> context.revision(1),
       "enter",
       identity: codec.text,
-      key: fn(c: Enter) { c.guest },
       command:,
+      key: fn(c) { c.guest },
       answer: codec.unit,
       refusal: codec.text,
     )

@@ -42,8 +42,8 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
     workflow.at(
       ctx,
       "reminder",
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -51,8 +51,8 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
     workflow.at(
       ctx,
       "start",
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.unit,
       refusal: codec.text,
     )

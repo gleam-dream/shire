@@ -31,8 +31,8 @@ fn app(
       ctx,
       "pay",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.initial("payment", codec.integer),
+      key: fn(_) { Nil },
       answer: answer.0,
       refusal: refusal.0,
     )

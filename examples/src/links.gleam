@@ -63,8 +63,8 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
     workflow.at(
       ctx,
       "request",
-      key: fn(c: Create) { c.0 },
       command:,
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -72,8 +72,8 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
     workflow.at(
       ctx,
       "create",
-      key: fn(c: Create) { c.0 },
       command:,
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -81,8 +81,8 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
     workflow.at(
       ctx,
       "remove",
-      key: fn(name) { name },
       command: codec.text,
+      key: fn(name) { name },
       answer: codec.unit,
       refusal: codec.text,
     )

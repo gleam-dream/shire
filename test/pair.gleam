@@ -36,8 +36,8 @@ fn by_text(ctx, name) {
     ctx,
     name,
     identity: codec.text,
-    key: fn(text) { text },
     command: codec.text,
+    key: fn(text) { text },
     answer: codec.unit,
     refusal: codec.unit,
   )
@@ -69,8 +69,8 @@ pub fn asker_in(name: String) -> Asker(mode) {
       ctx,
       "told",
       identity: codec.text,
-      key: fn(reply: #(String, String)) { reply.0 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(reply) { reply.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -112,8 +112,8 @@ pub fn helper_at(name: String, revision: Int) -> Helper(mode) {
       ctx,
       "answer",
       identity: codec.text,
-      key: fn(text) { text },
       command: codec.text,
+      key: fn(text) { text },
       answer: codec.integer,
       refusal: codec.text,
     )

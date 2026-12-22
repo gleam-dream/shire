@@ -110,8 +110,8 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
     workflow.at(
       ctx,
       "step",
-      key: fn(k: String) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -119,8 +119,8 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
     workflow.at(
       ctx,
       "bare",
-      key: fn(k: String) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -128,8 +128,8 @@ fn app(pool, hook: fn(String) -> Nil) -> App {
     workflow.at(
       ctx,
       "kick",
-      key: fn(k: String) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )

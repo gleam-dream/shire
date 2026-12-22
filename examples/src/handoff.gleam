@@ -41,8 +41,8 @@ fn awards(given: Port(mode, String, Bool, Nil, Nil)) -> Awards(mode) {
     workflow.at(
       ctx,
       "grant",
-      key: fn(s) { s },
       command: codec.text,
+      key: fn(s) { s },
       answer: codec.unit,
       refusal: codec.unit,
     )

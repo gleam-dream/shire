@@ -31,8 +31,8 @@ pub fn definition() -> #(
     workflow.at(
       ctx,
       "step",
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -120,8 +120,8 @@ pub fn linked() -> #(
     workflow.at(
       ctx,
       "assign",
-      key: fn(c: #(String, String)) { c.0 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )

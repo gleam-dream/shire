@@ -26,8 +26,8 @@ fn counter(
     |> workflow.apart(
       "count",
       identity: codec.integer,
-      key: fn(n) { n },
       command: codec.integer,
+      key: fn(n) { n },
       answer: codec.unit,
       refusal: codec.unit,
     )

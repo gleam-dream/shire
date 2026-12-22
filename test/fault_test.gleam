@@ -39,8 +39,8 @@ fn order() {
       context.new("shop"),
       "order",
       identity: picky(),
-      key: bad(_, "key"),
       command: picky(),
+      key: bad(_, "key"),
       answer: picky(),
       refusal: picky(),
     )

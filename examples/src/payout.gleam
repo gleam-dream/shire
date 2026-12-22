@@ -47,8 +47,8 @@ fn awards(ports: Ports(mode)) -> Awards(mode) {
       ctx,
       "grant",
       identity: codec.text,
-      key: fn(c: #(String, Award)) { c.0 },
       command: codec.pair(codec.text, body),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -57,8 +57,8 @@ fn awards(ports: Ports(mode)) -> Awards(mode) {
       ctx,
       "receipt",
       identity: codec.text,
-      key: fn(s) { s },
       command: codec.text,
+      key: fn(s) { s },
       answer: codec.unit,
       refusal: codec.text,
     )

@@ -120,8 +120,8 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
     workflow.at(
       ctx,
       "stock",
-      key: fn(c: StockCommand) { c.sku },
       command: contract.stock_command(),
+      key: fn(c) { c.sku },
       answer: contract.stock_answer(),
       refusal: contract.stock_refusal(),
     )
@@ -130,8 +130,8 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
       ctx,
       "hold",
       part: codec.text,
-      key: fn(c: HoldCommand) { #(c.sku, c.hold) },
       command: contract.hold_command(),
+      key: fn(c) { #(c.sku, c.hold) },
       answer: contract.hold_answer(),
       refusal: contract.hold_refusal(),
     )

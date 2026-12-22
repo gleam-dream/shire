@@ -40,7 +40,7 @@ accept() {
 reject 'a root-relative address without a root' 'import folio/codec
 import folio/context
 import folio/workflow
-pub fn bad(){workflow.at(context.new("shop"),"sale",fn(i){i},codec.integer,codec.unit,codec.unit)}' 'Rootless'
+pub fn bad(){workflow.at(context.new("shop"),"sale",codec.integer,fn(i){i},codec.unit,codec.unit)}' 'Rootless'
 reject 'wrong message type' 'import folio/workflow
 pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mismatch'
 # A declaration returns the builder beside the address, so its result is not
@@ -49,16 +49,22 @@ reject 'a declaration result used as its address' 'import folio/codec
 import folio/context
 import folio/workflow
 pub fn bad(){
-  let sale = workflow.apart(context.new("shop"),"sale",codec.text,fn(k){k},codec.text,codec.unit,codec.unit)
+  let sale = workflow.apart(context.new("shop"),"sale",codec.text,codec.text,fn(k){k},codec.unit,codec.unit)
   workflow.send(sale,"x")
 }' 'Type mismatch' 'workflow.Address(String, a, b)' '#(context.Builder(context.Rootless, c), workflow.Address(String, Nil, Nil))'
 accept 'declaration taken apart' 'import folio/codec
 import folio/context
 import folio/workflow
 pub fn good(){
-  let #(shop, sale) = workflow.apart(context.new("shop"),"sale",codec.text,fn(k){k},codec.text,codec.unit,codec.unit)
+  let #(shop, sale) = workflow.apart(context.new("shop"),"sale",codec.text,codec.text,fn(k){k},codec.unit,codec.unit)
   #(shop, workflow.send(sale,"x"))
 }'
+# The command comes before the key, so its type is known there.
+accept 'key without a type' 'import folio/codec
+import folio/context
+import folio/workflow
+pub type Sale{Sale(order:String,total:Int)}
+pub fn good(sale:codec.Codec(Sale)){workflow.apart(context.new("shop"),"sale",identity:codec.text,command:sale,key:fn(s){s.order},answer:codec.unit,refusal:codec.unit)}'
 # A deadline is declared for one workflow and one target. The workflow `order`
 # takes an `Int`, and what may arm or cancel it is typed by that.
 over_deadline() { # over_deadline <the command of the workflow> <its effect>

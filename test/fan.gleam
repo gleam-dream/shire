@@ -79,8 +79,8 @@ fn by_key(ctx, name, command, key) {
     ctx,
     name,
     identity: codec.text,
-    key:,
     command:,
+    key:,
     answer: codec.unit,
     refusal: codec.unit,
   )

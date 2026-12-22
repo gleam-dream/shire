@@ -64,8 +64,8 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
       ctx,
       "credit",
       identity: codec.text,
-      key: fn(c: Credit) { c.0 },
       command: amount,
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -74,8 +74,8 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
       ctx,
       "move",
       identity: codec.text,
-      key: fn(c: Move) { c.0 },
       command: codec.pair(codec.text, amount),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -84,8 +84,8 @@ pub fn new(ports: Ports(mode)) -> Result(Bank(mode), context.Problem) {
       ctx,
       "assign",
       identity: codec.text,
-      key: fn(c: Assign) { c.1 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c.1 },
       answer: codec.unit,
       refusal: codec.text,
     )

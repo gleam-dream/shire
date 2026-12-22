@@ -213,8 +213,8 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
     workflow.at(
       ctx,
       "manage",
-      key: fn(c: Command) { c.case_id },
       command: manage_command(),
+      key: fn(c) { c.case_id },
       answer: codec.initial("casedesk.reply", reply_codec()),
       refusal:,
     )
@@ -222,8 +222,8 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
     workflow.at(
       ctx,
       "deadline",
-      key: fn(c: Deadline) { c.case_id },
       command: deadline_command(),
+      key: fn(c) { c.case_id },
       answer: codec.initial("casedesk.deadline.reply", codec.unit),
       refusal:,
     )

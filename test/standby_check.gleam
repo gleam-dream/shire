@@ -174,8 +174,8 @@ fn lasting(admin: Pool) -> Nil {
       ctx,
       name,
       identity: codec.text,
-      key: fn(text) { text },
       command: codec.text,
+      key: fn(text) { text },
       answer: codec.unit,
       refusal: codec.unit,
     )

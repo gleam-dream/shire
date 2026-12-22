@@ -25,8 +25,8 @@ fn ticking(calls, always, idle) {
       ctx,
       "tick",
       identity: codec.text,
-      key: fn(_) { "clock" },
       command: codec.integer,
+      key: fn(_) { "clock" },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -171,8 +171,8 @@ fn crowd(size: Int) {
       ctx,
       "go",
       identity: codec.text,
-      key: fn(_) { "go" },
       command: codec.integer,
+      key: fn(_) { "go" },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -391,8 +391,8 @@ pub fn names_of_items_test() -> Nil {
       ctx,
       "step",
       identity: codec.text,
-      key: fn(_) { "chain" },
       command: codec.integer,
+      key: fn(_) { "chain" },
       answer: codec.unit,
       refusal: codec.unit,
     )

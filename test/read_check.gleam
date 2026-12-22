@@ -38,8 +38,8 @@ fn words() -> #(context.Definition(Postgres), Address(String, Nil, Nil)) {
       ctx,
       "keep",
       identity: codec.text,
-      key: fn(word) { word },
       command: codec.text,
+      key: fn(word) { word },
       answer: codec.unit,
       refusal: codec.unit,
     )

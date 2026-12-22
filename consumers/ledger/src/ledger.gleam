@@ -101,8 +101,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
     workflow.at(
       ctx,
       "credit",
-      key: fn(c: CreditCommand) { c.account },
       command: wire.credit_command(),
+      key: fn(c) { c.account },
       answer: wire.cents(),
       refusal: reason,
     )
@@ -111,8 +111,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ctx,
       "invoice",
       part: codec.text,
-      key: fn(c: InvoiceCommand) { #(c.account, c.invoice) },
       command: wire.invoice_command(),
+      key: fn(c) { #(c.account, c.invoice) },
       answer: wire.invoice_answer(),
       refusal: reason,
     )
@@ -121,8 +121,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ctx,
       "payment",
       part: codec.text,
-      key: fn(c: Pay) { #(c.account, c.invoice) },
       command: wire.pay(),
+      key: fn(c) { #(c.account, c.invoice) },
       answer: wire.receipt(),
       refusal: reason,
     )
@@ -131,8 +131,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ctx,
       "collection",
       part: codec.text,
-      key: fn(c: Collect) { #(c.account, c.invoice) },
       command: wire.collect(),
+      key: fn(c) { #(c.account, c.invoice) },
       answer: wire.stage(),
       refusal: reason,
     )
@@ -141,8 +141,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       ctx,
       "reopen",
       part: codec.text,
-      key: fn(c: Reopen) { #(c.account, c.invoice) },
       command: wire.reopen(),
+      key: fn(c) { #(c.account, c.invoice) },
       answer: wire.cents(),
       refusal: reason,
     )
@@ -150,8 +150,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
     workflow.at(
       ctx,
       "closing",
-      key: fn(c: Close) { c.account },
       command: wire.close(),
+      key: fn(c) { c.account },
       answer: codec.unit,
       refusal: reason,
     )

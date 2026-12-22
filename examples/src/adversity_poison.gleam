@@ -82,8 +82,8 @@ fn app() -> App {
     workflow.at(
       ctx,
       "relay",
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -91,8 +91,8 @@ fn app() -> App {
     workflow.at(
       ctx,
       "credit",
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, lossy()),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.unit,
     )

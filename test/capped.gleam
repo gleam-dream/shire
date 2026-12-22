@@ -84,8 +84,8 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
     workflow.at(
       ctx,
       "set",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -94,8 +94,8 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
       ctx,
       "alias",
       identity: codec.text,
-      key: fn(c: Alias) { c.0 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -104,8 +104,8 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
       ctx,
       "own",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -114,8 +114,8 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
       ctx,
       "note",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.text,
     )

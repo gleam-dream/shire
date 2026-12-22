@@ -103,12 +103,12 @@ fn chosen(
 pub fn at(
   builder: Builder(Root(k), mode),
   name: String,
-  key key: fn(c) -> k,
   command command: Codec(c),
+  key key: fn(c) -> k,
   answer answer: Codec(a),
   refusal refusal: Codec(r),
 ) -> #(Builder(Root(k), mode), Address(c, a, r)) {
-  engine.at(builder, name, key, command, answer, refusal)
+  engine.at(builder, name, command, key, answer, refusal)
 }
 
 /// An address whose instance is a part under a root: `key` finds the root
@@ -117,12 +117,12 @@ pub fn under(
   builder: Builder(Root(k), mode),
   name: String,
   part part: Codec(i),
-  key key: fn(c) -> #(k, i),
   command command: Codec(c),
+  key key: fn(c) -> #(k, i),
   answer answer: Codec(a),
   refusal refusal: Codec(r),
 ) -> #(Builder(Root(k), mode), Address(c, a, r)) {
-  engine.under(builder, name, part, key, command, answer, refusal)
+  engine.under(builder, name, part, command, key, answer, refusal)
 }
 
 /// An address whose instances stand apart from any root: `key` finds the
@@ -131,12 +131,12 @@ pub fn apart(
   builder: Builder(root, mode),
   name: String,
   identity identity: Codec(k),
-  key key: fn(c) -> k,
   command command: Codec(c),
+  key key: fn(c) -> k,
   answer answer: Codec(a),
   refusal refusal: Codec(r),
 ) -> #(Builder(root, mode), Address(c, a, r)) {
-  engine.apart(builder, name, identity, key, command, answer, refusal)
+  engine.apart(builder, name, identity, command, key, answer, refusal)
 }
 
 /// Bind an address to its port and its pure rules, which run in this order:

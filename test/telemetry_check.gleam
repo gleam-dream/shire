@@ -90,8 +90,8 @@ fn told() {
       ctx,
       "note",
       identity: codec.text,
-      key: fn(command) { command },
       command: codec.text,
+      key: fn(command) { command },
       answer: codec.text,
       refusal: codec.text,
     )

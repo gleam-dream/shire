@@ -45,8 +45,8 @@ fn app() -> Lease {
     workflow.at(
       ctx,
       "lease",
-      key: fn(c: Change) { c.0 },
       command: command,
+      key: fn(c) { c.0 },
       answer: codec.text,
       refusal: codec.unit,
     )
@@ -54,8 +54,8 @@ fn app() -> Lease {
     workflow.at(
       ctx,
       "fire",
-      key: fn(c: Change) { c.0 },
       command: command,
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.unit,
     )

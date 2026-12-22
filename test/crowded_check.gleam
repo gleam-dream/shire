@@ -260,6 +260,7 @@ pub fn run(
       ctx,
       name,
       identity: codec.text,
+      command: codec.text,
       key: fn(id) {
         case id {
           "slow" -> process.sleep(2)
@@ -267,7 +268,6 @@ pub fn run(
         }
         id
       },
-      command: codec.text,
       answer: codec.integer,
       refusal: codec.unit,
     )

@@ -181,8 +181,8 @@ fn marking(revision: Int) {
       ctx,
       "mark",
       identity: codec.text,
-      key: fn(_) { "one" },
       command: codec.integer,
+      key: fn(_) { "one" },
       answer: codec.unit,
       refusal: codec.unit,
     )

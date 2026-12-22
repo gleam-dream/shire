@@ -70,8 +70,8 @@ fn source(pool, names: List(String)) -> Source {
     workflow.at(
       ctx,
       "kick",
-      key: fn(c: #(String, String)) { c.0 <> "/" <> c.1 },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c.0 <> "/" <> c.1 },
       answer: codec.unit,
       refusal: codec.unit,
     )

@@ -62,8 +62,8 @@ pub fn seats(port: Port(mode, #(String, String), Option(Int), Int, Int)) {
       ctx,
       "seat",
       part: codec.text,
-      key: fn(c: Claim) { c },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c },
       answer: codec.integer,
       refusal: codec.text,
     )

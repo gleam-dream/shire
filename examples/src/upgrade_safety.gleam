@@ -160,8 +160,8 @@ fn items(second: Bool) -> Items {
     workflow.at(
       ctx,
       "place",
-      key: same,
       command: codec.text,
+      key: same,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -169,8 +169,8 @@ fn items(second: Bool) -> Items {
     workflow.at(
       ctx,
       "drop",
-      key: same,
       command: codec.text,
+      key: same,
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -178,8 +178,8 @@ fn items(second: Bool) -> Items {
     workflow.at(
       ctx,
       "retire",
-      key: same,
       command: codec.text,
+      key: same,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -235,8 +235,8 @@ fn items(second: Bool) -> Items {
     workflow.at(
       ctx,
       "claim",
-      key: first_of,
       command: codec.pair(codec.text, codec.text),
+      key: first_of,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -244,8 +244,8 @@ fn items(second: Bool) -> Items {
     workflow.at(
       later,
       "unclaim",
-      key: first_of,
       command: codec.pair(codec.text, codec.text),
+      key: first_of,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -367,8 +367,8 @@ fn totals(
       ctx,
       "propose",
       identity: codec.text,
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -496,8 +496,8 @@ fn painted(revision: Int, tag: String) -> Painted {
       ctx,
       "paint",
       identity: codec.text,
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -596,8 +596,8 @@ fn queue(revision: Int) -> Queue {
       ctx,
       "item",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.integer,
+      key: fn(_) { Nil },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -606,8 +606,8 @@ fn queue(revision: Int) -> Queue {
       ctx,
       "fill",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.integer,
+      key: fn(_) { Nil },
       answer: codec.unit,
       refusal: codec.unit,
     )

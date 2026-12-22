@@ -46,8 +46,8 @@ fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
     workflow.at(
       ctx,
       "record",
-      key: key,
       command: command,
+      key: key,
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -55,8 +55,8 @@ fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
     workflow.at(
       ctx,
       "schedule",
-      key: key,
       command: command,
+      key: key,
       answer: codec.unit,
       refusal: codec.unit,
     )

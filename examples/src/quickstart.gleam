@@ -15,8 +15,8 @@ pub fn main() -> Nil {
     workflow.at(
       ctx,
       "receive",
-      key: fn(sku) { sku },
       command: codec.text,
+      key: fn(sku) { sku },
       answer: codec.integer,
       refusal: codec.unit,
     )

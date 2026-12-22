@@ -56,8 +56,8 @@ fn takes(ctx, name, answer, refusal) {
     ctx,
     name,
     identity: codec.pair(codec.text, codec.text),
-    key: fn(c: Take) { c },
     command: codec.pair(codec.text, codec.text),
+    key: fn(c) { c },
     answer:,
     refusal:,
   )

@@ -175,8 +175,8 @@ pub fn deciding(
     workflow.at(
       ctx,
       "order",
-      key: fn(c: OrderCommand) { c.order },
       command: order_command(),
+      key: fn(c) { c.order },
       answer: codec.initial("order answer", codec.enum(order_statuses)),
       refusal: order_refusal(),
     )

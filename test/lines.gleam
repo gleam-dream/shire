@@ -97,11 +97,11 @@ pub fn new(ports: Ports(mode)) -> Lines(mode) {
     workflow.at(
       ctx,
       "edit",
-      key: fn(c: Edit) { c.0 },
       command: codec.pair(
         codec.text,
         codec.list(codec.pair(codec.text, codec.option(codec.integer))),
       ),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -110,8 +110,8 @@ pub fn new(ports: Ports(mode)) -> Lines(mode) {
       ctx,
       "add",
       part: codec.text,
-      key: fn(c) { c },
       command: codec.pair(codec.text, codec.text),
+      key: fn(c) { c },
       answer: codec.integer,
       refusal: codec.text,
     )

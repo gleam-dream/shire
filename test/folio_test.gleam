@@ -28,8 +28,8 @@ pub fn transactional_memory_test() -> Nil {
     workflow.at(
       ctx,
       "add",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -68,8 +68,8 @@ pub fn journal_test() -> Nil {
       ctx,
       "timer",
       identity: codec.integer,
-      key: fn(i) { i },
       command: codec.integer,
+      key: fn(i) { i },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -120,8 +120,8 @@ pub fn cross_context_and_slot_test() -> Nil {
       other,
       "post",
       identity: codec.text,
-      key: fn(s) { s },
       command: codec.text,
+      key: fn(s) { s },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -130,8 +130,8 @@ pub fn cross_context_and_slot_test() -> Nil {
       ctx,
       "post",
       identity: codec.text,
-      key: fn(s) { s },
       command: codec.text,
+      key: fn(s) { s },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -181,8 +181,8 @@ pub fn absent_pool_test() -> Nil {
       ctx,
       "inbox",
       identity: codec.text,
-      key: fn(s) { s },
       command: codec.text,
+      key: fn(s) { s },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -221,8 +221,8 @@ pub fn lossy_codec_test() -> Nil {
       context.new("safe"),
       "bad",
       identity: codec.integer,
-      key: fn(n) { n },
       command: lossy,
+      key: fn(n) { n },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -251,8 +251,8 @@ fn stamped() -> #(
       ctx,
       "stamp",
       identity: codec.text,
-      key: fn(_) { "one" },
       command: codec.integer,
+      key: fn(_) { "one" },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -355,8 +355,8 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
       ctx,
       "first",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -365,8 +365,8 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
       ctx,
       "second",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -394,8 +394,8 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
       ctx,
       "third",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -411,8 +411,8 @@ pub fn every_address_needs_a_workflow_test() -> Nil {
       ctx,
       "first",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -449,8 +449,8 @@ pub fn document_timer_test() -> Nil {
       ctx,
       "edit",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.text,
+      key: fn(_) { Nil },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -523,8 +523,8 @@ pub fn react_is_given_the_whole_step_test() -> Nil {
       context.new("steps"),
       "note",
       identity: codec.text,
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -533,8 +533,8 @@ pub fn react_is_given_the_whole_step_test() -> Nil {
       ctx,
       "add",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.integer,
+      key: fn(_) { Nil },
       answer: codec.unit,
       refusal: codec.unit,
     )

@@ -45,8 +45,8 @@ fn app() -> App {
       ctx,
       "say",
       identity: codec.text,
-      key: fn(text) { text },
       command: codec.text,
+      key: fn(text) { text },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -55,8 +55,8 @@ fn app() -> App {
       ctx,
       "tick",
       identity: codec.text,
-      key: fn(command: #(String, Int)) { command.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(command) { command.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )

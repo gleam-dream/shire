@@ -74,13 +74,13 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
     workflow.at(
       ctx,
       "bump",
+      command: probe,
       key: fn(k) {
         case k {
           "key-raises" -> panic as "key function raised"
           _ -> k
         }
       },
-      command: probe,
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -88,8 +88,8 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
     workflow.at(
       ctx,
       "kick",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -239,8 +239,8 @@ fn destination(pool, name: String) {
     workflow.at(
       ctx,
       "take",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -269,8 +269,8 @@ fn source(pool, admin: pog.Connection) {
     workflow.at(
       ctx,
       "kick",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )

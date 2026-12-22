@@ -33,8 +33,8 @@ fn foreign_disarm() -> Nil {
     workflow.at(
       ctx,
       "fire",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -42,8 +42,8 @@ fn foreign_disarm() -> Nil {
     workflow.at(
       ctx,
       "start",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -51,8 +51,8 @@ fn foreign_disarm() -> Nil {
     workflow.at(
       ctx,
       "stop",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -146,8 +146,8 @@ fn lossy_refusal() -> Nil {
     workflow.at(
       ctx,
       "refuse",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: reason,
     )
@@ -176,8 +176,8 @@ fn unregistered_target() -> Nil {
     workflow.at(
       ctx,
       "target",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -185,8 +185,8 @@ fn unregistered_target() -> Nil {
     workflow.at(
       ctx,
       "start",
-      key: fn(c) { c },
       command: codec.text,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.unit,
     )

@@ -87,8 +87,8 @@ fn new(
     |> workflow.apart(
       "change",
       identity: codec.text,
-      key: fn(c: Change) { c.name },
       command: change(),
+      key: fn(c) { c.name },
       answer: codec.integer,
       refusal: codec.integer,
     )

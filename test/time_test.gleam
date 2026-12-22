@@ -52,8 +52,8 @@ fn waking() {
       context.new("waking"),
       "wake",
       identity: codec.unit,
-      key: fn(_) { Nil },
       command: codec.option(codec.timestamp),
+      key: fn(_) { Nil },
       answer: codec.timestamp,
       refusal: codec.unit,
     )

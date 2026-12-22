@@ -45,16 +45,16 @@ fn shop() -> Shop {
     event.declare(
       shop,
       "order_placed",
-      key: fn(placed: Placed) { placed.order },
       command: placed_codec(),
+      key: fn(placed) { placed.order },
     )
   let #(shop, place) =
     workflow.apart(
       shop,
       "place",
       identity: codec.text,
-      key: fn(order: Order) { order.id },
       command: order_codec(),
+      key: fn(order) { order.id },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -90,8 +90,8 @@ fn listener(name: String, holds: Codec(c)) -> Listener(c) {
       context.new(name) |> context.revision(1),
       "take",
       identity: codec.text,
-      key: fn(told: #(String, c)) { told.0 },
       command: codec.pair(codec.text, holds),
+      key: fn(told) { told.0 },
       answer: codec.unit,
       refusal: codec.text,
     )

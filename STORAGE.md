@@ -400,8 +400,8 @@ of its own. The pieces are from
 event.declare(
   shop,
   "order_placed",
-  key: fn(placed: Placed) { placed.order },
   command: placed_codec(),
+  key: fn(placed) { placed.order },
 )
 ```
 

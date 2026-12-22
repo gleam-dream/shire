@@ -104,8 +104,8 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
     workflow.at(
       ctx,
       "issue",
-      key: fn(c: Issue) { c.0 },
       command: codec.pair(codec.text, codec.pair(codec.text, amount)),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -114,8 +114,8 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
       ctx,
       "collect",
       part: codec.text,
-      key: fn(c: Payment) { c },
       command: pair,
+      key: fn(c) { c },
       answer: amount,
       refusal: codec.text,
     )
@@ -124,8 +124,8 @@ pub fn new(ports: Ports(mode)) -> Result(Billing(mode), context.Problem) {
       ctx,
       "edit",
       part: codec.text,
-      key: fn(c: Rename) { #(c.0, c.1.0) },
       command: codec.pair(codec.text, pair),
+      key: fn(c) { #(c.0, c.1.0) },
       answer: codec.boolean,
       refusal: codec.text,
     )

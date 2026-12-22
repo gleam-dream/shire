@@ -57,8 +57,8 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
       ctx,
       "pay",
       identity: formats.key,
-      key: fn(c) { formats.payment(c).0 },
       command: formats.command,
+      key: fn(c) { formats.payment(c).0 },
       answer: formats.answer,
       refusal: formats.refusal,
     )
@@ -360,7 +360,12 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
       let assert Ok(worker) =
         runtime.start(found.store, duration.milliseconds(10))
       let assert [
-        runtime.Quarantined(workflow: "pay", failures: 3, reason: "corrupt command of pay", ..),
+        runtime.Quarantined(
+          workflow: "pay",
+          failures: 3,
+          reason: "corrupt command of pay",
+          ..,
+        ),
       ] = quarantined(found.store, 200)
       let assert Ok(Nil) = runtime.stop(worker.data)
     },

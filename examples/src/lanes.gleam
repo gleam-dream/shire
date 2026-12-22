@@ -85,8 +85,8 @@ pub fn main() {
     workflow.at(
       ctx,
       "log",
-      key: fn(c: #(String, Int)) { c.0 },
       command: item(),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -94,8 +94,8 @@ pub fn main() {
     workflow.at(
       ctx,
       "seed",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.unit,
     )

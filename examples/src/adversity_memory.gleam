@@ -109,8 +109,8 @@ fn app() -> App {
     workflow.at(
       ctx,
       "hop",
-      key: fn(c: #(String, Int)) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -118,8 +118,8 @@ fn app() -> App {
     workflow.at(
       ctx,
       "total",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.integer,
       refusal: codec.unit,
     )
@@ -127,8 +127,8 @@ fn app() -> App {
     workflow.at(
       ctx,
       "bounded",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.integer,
       refusal: codec.unit,
     )

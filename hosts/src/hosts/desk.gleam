@@ -79,8 +79,8 @@ pub fn new(
       ctx,
       name,
       identity: codec.text,
-      key: fn(account) { account },
       command: codec.text,
+      key: fn(account) { account },
       answer: codec.unit,
       refusal: codec.unit,
     )
@@ -96,8 +96,8 @@ pub fn new(
       ctx,
       "add",
       identity: codec.text,
-      key: fn(c: Add) { c.0 },
       command: amount,
+      key: fn(c) { c.0 },
       answer: codec.integer,
       refusal: codec.text,
     )
@@ -106,8 +106,8 @@ pub fn new(
       ctx,
       "wait",
       identity: amount,
-      key: fn(nth) { nth },
       command: amount,
+      key: fn(nth) { nth },
       answer: codec.unit,
       refusal: codec.unit,
     )

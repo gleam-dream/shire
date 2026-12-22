@@ -7,7 +7,7 @@
 ////
 ////     // in the context
 ////     let #(shop, placed) =
-////       event.declare(shop, "order_placed", key: fn(o) { o.id }, command: order())
+////       event.declare(shop, "order_placed", command: order(), key: fn(o) { o.id })
 ////     react: fn(step, _) { [event.announce(placed, step.change)] }
 ////
 ////     // where the contexts are connected
@@ -58,10 +58,10 @@ pub type Event(c) =
 pub fn declare(
   builder: Builder(r, mode),
   name: String,
-  key key: fn(c) -> String,
   command command: Codec(c),
+  key key: fn(c) -> String,
 ) -> #(Builder(r, mode), Event(c)) {
-  engine.event(builder, name, key, command)
+  engine.event(builder, name, command, key)
 }
 
 /// Tell every subscriber, once the turn commits. The turn costs the same

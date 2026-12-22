@@ -47,8 +47,8 @@ pub fn new(
     workflow.at(
       ctx,
       "set",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -56,8 +56,8 @@ pub fn new(
     workflow.at(
       ctx,
       "ring",
-      key: fn(k) { k },
       command: codec.text,
+      key: fn(k) { k },
       answer: codec.integer,
       refusal: codec.text,
     )

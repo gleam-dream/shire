@@ -58,8 +58,8 @@ fn ticks(schema: String, revision: Int, wrong: process.Subject(Int)) -> Tick {
       ctx,
       "tick",
       identity: codec.text,
-      key: fn(id) { id },
       command: codec.text,
+      key: fn(id) { id },
       answer: codec.integer,
       refusal: codec.unit,
     )

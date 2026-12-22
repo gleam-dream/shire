@@ -88,8 +88,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
     workflow.at(
       ctx,
       "open",
-      key: fn(c: Open) { c.0 },
       command: codec.pair(codec.text, codec.integer),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -98,8 +98,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       ctx,
       "join",
       part: codec.text,
-      key: fn(c) { c },
       command: place,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -108,8 +108,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       ctx,
       "leave",
       part: codec.text,
-      key: fn(c) { c },
       command: place,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -118,8 +118,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       ctx,
       "move",
       identity: codec.text,
-      key: fn(c: Move) { c.0 },
       command: codec.pair(codec.text, place),
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -128,8 +128,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       ctx,
       "invite",
       identity: place,
-      key: fn(c) { c },
       command: place,
+      key: fn(c) { c },
       answer: codec.unit,
       refusal: codec.text,
     )
@@ -138,8 +138,8 @@ pub fn new(ports: Ports(mode)) -> Crew(mode) {
       ctx,
       "note",
       identity: codec.text,
-      key: fn(c: Place) { c.0 },
       command: place,
+      key: fn(c) { c.0 },
       answer: codec.unit,
       refusal: codec.text,
     )

@@ -167,8 +167,8 @@ pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
       ctx,
       "cases",
       identity: codec.text,
-      key: fn(c: Command) { c.id },
       command: command(),
+      key: fn(c) { c.id },
       answer: codec.text,
       refusal: codec.text,
     )
@@ -204,8 +204,8 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
       ctx,
       name,
       identity: codec.text,
-      key: fn(c: #(String, a)) { c.0 },
       command:,
+      key: fn(c: #(String, a)) { c.0 },
       answer: codec.unit,
       refusal: codec.unit,
     )
