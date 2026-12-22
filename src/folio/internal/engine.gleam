@@ -1242,9 +1242,9 @@ fn erase_recorded(
   use erased <- result.try(case chosen {
     [] -> Ok(0)
     _ -> {
+      let #(ids, moments) = list.unzip(chosen)
       use call <- upkeep(store, pool)
       use tx <- sql.aside(call)
-      let #(ids, moments) = list.unzip(chosen)
       sql.count(tx, queries.erase(_, ids, moments))
     }
   })
