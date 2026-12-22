@@ -110,7 +110,7 @@ const refused = [
     "ALTER TABLE $s.folio_formats ALTER COLUMN shape DROP NOT NULL",
   ]),
   // The fence's names
-  #("missing_engine", ["DROP VIEW $s.folio_engine_4"]),
+  #("missing_engine", ["DROP VIEW $s.folio_engine_5"]),
   #("missing_revision", ["DROP VIEW $s.folio_revision_0"]),
   // Uniqueness
   #("extra_unique", ["CREATE UNIQUE INDEX ON $s.folio_pending (command)"]),

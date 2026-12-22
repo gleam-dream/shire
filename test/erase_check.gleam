@@ -803,7 +803,7 @@ fn granted(admin: Pool) -> Nil {
     [
       "CREATE ROLE keeper LOGIN",
       "GRANT USAGE ON SCHEMA desk TO keeper",
-      "GRANT SELECT ON desk.folio_engine_4, desk.folio_revision_1, desk.folio_erased TO keeper",
+      "GRANT SELECT ON desk.folio_engine_5, desk.folio_revision_1, desk.folio_erased TO keeper",
       "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
       "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",

@@ -267,11 +267,12 @@ part_pilot() {
   "$pilot" run migrate
   "$pilot" run rollback
   "$pilot" run rollback
+  "$pilot" run rollback
   "$pilot" run migrate
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" <<'SQL'
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_5, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_subscriptions TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
@@ -375,9 +376,12 @@ SQL
   "$pilot" run inspect next-case | grep 'status=resolved revision=2'
   logged '^delivered' "$tmp/old.log"
   "$pilot" run inspect timed-case | grep 'status=escalated revision=2'
-  PGUSER=desk_owner refused 'the case desk holds cases' "$pilot" run rollback
   kill -TERM "$old"
   wait "$old" || { cat "$tmp/old.log"; exit 1; }
+  # Folio's upgrade is the last file, and nobody has subscribed to anything.
+  PGUSER=desk_owner "$pilot" run rollback
+  PGUSER=desk_owner refused 'the case desk holds cases' "$pilot" run rollback
+  PGUSER=desk_owner "$pilot" run migrate
   echo "Packaged pilot: a release refused the older program, and its rollback served it again"
 }
 

@@ -6,7 +6,7 @@ document covers what that example leaves out: what to load, a rule over many
 rows, sending to another context, a new release, and tests.
 
 A **port** is how one workflow reaches its data. Folio owns the transaction
-and seven tables in the context's schema (`folio_…`). You own every other table
+and eight tables in the context's schema (`folio_…`). You own every other table
 there, its migrations and its queries. The rules for a port's author are at
 the top of [`folio/port`](src/folio/port.gleam); read them first.
 
@@ -554,7 +554,8 @@ gleam run -m folio/migration -- check
 Run it in CI. It needs no database, and fails unless every file in
 `priv/migrations` is one of these:
 
-- **Folio's first file for a schema**, exactly as written.
+- **Folio's own files for a schema**, `folio_<schema>_4` and `_5`, exactly as
+  written.
 - **A release**, named `release_<schema>_<revision>`. Each schema's numbers go
   up by one in the order of the stamps. Both parts start with the lines that
   the command wrote, so the down turns the revision back. Your own comments may

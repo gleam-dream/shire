@@ -135,15 +135,15 @@ lets a codec change in a later release.
 
 ### The tables
 
-Folio writes two migration files: one with its own seven tables, and one for your
-first release.
+Folio writes the migration files: two with its own eight tables, and one for
+your first release.
 
 ```sh
 gleam run -m folio/migration -- loans
 gleam run -m folio/migration -- loans 1
 ```
 
-Your tables go into the second, under its marked lines:
+Your tables go into the last, under its marked lines:
 
 ```sql
 --- migration:up
@@ -171,7 +171,7 @@ DROP TABLE loans.loans, loans.members;
 --- migration:end
 ```
 
-[Cigogne](https://hex.pm/packages/cigogne) applies both:
+[Cigogne](https://hex.pm/packages/cigogne) applies them:
 `gleam run -m cigogne all`.
 
 ### The port

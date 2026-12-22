@@ -480,7 +480,7 @@ pub fn stamped(
 
 /// The view that names this engine's tables. The migration of a newer engine
 /// renames it.
-const engine_view = "folio_engine_4"
+const engine_view = "folio_engine_5"
 
 fn revision_view(revision: Int) -> String {
   "folio_revision_" <> int.to_string(revision)
@@ -677,6 +677,11 @@ const system_tables = [
     "folio_obligations",
     "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default,reply:text?/C",
     ["id"],
+  ),
+  #(
+    "folio_subscriptions",
+    "event:text/C,subscriber:text/C,names:text[]/C,listener:text/C,since:bigint,ended:bigint?",
+    ["event", "subscriber"],
   ),
   #("folio_deployment", "one:boolean,id:text/default,copy:text?/default", [
     "one",

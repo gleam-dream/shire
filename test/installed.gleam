@@ -56,6 +56,7 @@ pub fn new(
   tables: List(String),
 ) -> Nil {
   up(pool, [context], [])
+  up(pool, [context, "upgrade"], [])
   int.range(from: 1, to: revision, with: Nil, run: fn(_, n) {
     release(pool, context, n, [])
   })
@@ -75,6 +76,7 @@ pub fn release(
 /// Take over an installation of an older Folio, in place.
 pub fn adopt(pool: process.Name(pog.Message), context: String) -> Nil {
   up(pool, [context, "adopt"], [])
+  up(pool, [context, "upgrade"], [])
 }
 
 fn up(

@@ -25,7 +25,7 @@ squirrel . check
 # them again, and run the checks on a copy.
 (
   export DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/generate_ledger"
-  gleam run -m cigogne down --count 3
+  gleam run -m cigogne down --count 4
   gleam run -m cigogne all
 )
 export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test
@@ -34,7 +34,7 @@ cigogne() { DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1
 # The file that protects the credit limit, over accounts that are there. It
 # counts what they owe, and fails whole if one is over its limit.
 createdb -T generate_ledger used
-cigogne used down --count 1
+cigogne used down --count 2
 sql -d used \
   -c "INSERT INTO ledger.accounts VALUES ('a', 500, 0), ('b', 100, 0), ('none', 0, 0)" \
   -c "INSERT INTO ledger.invoices VALUES
@@ -47,10 +47,12 @@ sql -d used -c "UPDATE ledger.accounts SET limit_cents = 101 WHERE id = 'b'"
 cigogne used all
 [[ $(sql -d used -c 'SELECT id, open_cents FROM ledger.accounts ORDER BY id' | xargs) == 'a|250 b|101 none|0' ]]
 echo "migration: refused an account over its limit, and then counted what the accounts owe"
-# The controls run without that file.
+# The controls run without that file, and with Folio's upgrade that came later.
 createdb -T generate_ledger ledger
 createdb -T generate_ledger unprotected
-cigogne unprotected down --count 1
+awk '/^--- migration:end/ { down = 0 } down; /^--- migration:down/ { down = 1 }' \
+  priv/migrations/*-beside_ledger_limit.sql | sql -1 -d unprotected
+[[ $(sql -d unprotected -c "SELECT to_regprocedure('ledger.keep_open_total()') IS NULL") == t ]]
 gleam run -m ledger_postgres
 # The audit as an operator schedules it. The controls' accounts are in it.
 [[ -z $(sql -d ledger -f src/ledger/sql/over_limit.sql) ]]

@@ -170,12 +170,12 @@ pub fn snapshot(admin: process.Name(pog.Message)) -> Nil {
       schema,
       0,
       1,
-      ["LOCK TABLE $s.folio_engine_4 IN ACCESS EXCLUSIVE MODE", ..data(1)],
+      ["LOCK TABLE $s.folio_engine_5 IN ACCESS EXCLUSIVE MODE", ..data(1)],
       fn() {
         process.spawn(fn() {
           process.send(reply, runtime.submit(s, "early", one.tick, "x"))
         })
-        releases.blocked(db, schema, "folio_engine_4")
+        releases.blocked(db, schema, "folio_engine_5")
         Ok(Nil)
       },
     )
@@ -435,7 +435,7 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
     [
       "CREATE ROLE fence_app LOGIN",
       "GRANT USAGE ON SCHEMA fence_role TO fence_app",
-      "GRANT SELECT ON fence_role.folio_engine_4, fence_role.folio_revision_0, fence_role.folio_erased TO fence_app",
+      "GRANT SELECT ON fence_role.folio_engine_5, fence_role.folio_revision_0, fence_role.folio_erased TO fence_app",
       "GRANT SELECT, INSERT ON fence_role.folio_journal, fence_role.folio_deployment TO fence_app",
       "GRANT SELECT, INSERT, UPDATE ON fence_role.folio_instances, fence_role.folio_formats, fence_role.folio_obligations TO fence_app",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON fence_role.folio_pending TO fence_app",

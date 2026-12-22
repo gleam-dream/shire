@@ -17,8 +17,9 @@ owner applies them, for example with Cigogne:
 gleam run -m cigogne all
 ```
 
-The first file, `folio_loans_4`, creates the schema, Folio's seven tables
-and two views. The next, `release_loans_1`, creates the application's tables. Then
+The first file, `folio_loans_4`, creates the schema, seven of Folio's tables and
+two views, and `folio_loans_5` adds the eighth. The next, `release_loans_1`,
+creates the application's tables. Then
 [grant the application role](#database-roles) its rights and start the
 application. `runtime.open` changes no table: it checks that Folio's tables
 are as this version of Folio made them and that the database is at the
@@ -186,8 +187,25 @@ A copy beside running nodes misses what they write after it.
 ### An upgrade of Folio itself
 
 A Folio with other tables of its own brings a migration that renames the view
-`folio_engine_4`. It works like a raised revision: every node with the older
-Folio is refused from its commit.
+`folio_engine_<n>`. It works like a raised revision: it waits for the turns in
+flight, and every node with the older Folio is refused from its commit.
+
+An installation at `folio_engine_4` needs one file for each schema:
+
+```sh
+gleam run -m folio/migration -- loans upgrade   # writes folio_loans_5
+```
+
+1. Write it with the new Folio, and check it in as it is.
+   `folio/migration -- check` fails as long as it is missing.
+2. Apply it. It adds the empty table `folio_subscriptions` and reads no row, so
+   its time does not depend on what the schema holds.
+3. Grant the application role `SELECT` and `INSERT` on that table
+   ([roles](#database-roles)). The grants on the view stay with it.
+4. Replace the nodes.
+
+Its down is refused while the table holds a subscription, because the older
+Folio would copy no event for it.
 
 ## Adopting an older Folio
 
@@ -283,8 +301,8 @@ For a context `casedesk` with one table, `cases`:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_4, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_5, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_subscriptions TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
@@ -1084,7 +1102,7 @@ formats:
 | `folio_revision_<n>` with another number than the code's | The release was not applied, or the node is of another release | Apply the release, or deploy the code that matches the database. |
 | The same number, but another format in `folio_formats` | A message format changed and nobody raised the revision | Restore the format, or raise the revision and release it. |
 | Another `folio_engine_<n>` | Another version of Folio made these tables | Deploy the matching Folio. |
-| All of these match | One of Folio's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the first migration file and undo the change. An extra index that is not unique does no harm. |
+| All of these match | One of Folio's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the migration files `folio_<schema>_4` and `_5` and undo the change. An extra index that is not unique does no harm. |
 
 On a node that was already running, `SchemaChanged` means that a release was
 applied or undone. Replace the node.

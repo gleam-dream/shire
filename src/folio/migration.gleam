@@ -5,26 +5,31 @@
 //// ```sh
 //// gleam run -m folio/migration -- loans         # a new installation
 //// gleam run -m folio/migration -- loans adopt   # the same over an older Folio
+//// gleam run -m folio/migration -- loans upgrade # the second file alone
 //// gleam run -m folio/migration -- loans 7       # a release, revision 6 to 7
 //// gleam run -m folio/migration -- loans beside notes   # running code goes on
 //// gleam run -m folio/migration -- check         # every file, for CI
 //// ```
 ////
-//// Apply the first two as they are. Add a release's own changes under the
-//// marked lines, below the rename: turns wait for the rename, and the timeouts
-//// bound that wait, also if the host that applies the file vanishes in it. A
-//// file beside running code needs a reason in its first line, for whoever
-//// reviews it.
+//// A new installation and an adoption are two files: Folio's tables as engine 4
+//// has them, and the step to engine 5. An installation that has the first gets
+//// the second with `upgrade`. Apply them as they are.
+////
+//// Add a release's own changes under the marked lines, below the rename: turns
+//// wait for the rename, and the timeouts bound that wait, also if the host that
+//// applies the file vanishes in it. A file beside running code needs a reason in
+//// its first line, for whoever reviews it.
 
 import folio/context
 import gleam/bool
+import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
 
-// The templates of engine 4. A template never changes once a release of
+// The templates up to engine 5. A template never changes once a release of
 // Folio has carried it: `test/migration_test.gleam` holds each file whole.
 
 const up_guard = "--- migration:up"
@@ -170,6 +175,27 @@ ALTER TABLE {schema}.folio_journal DROP COLUMN shard,
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "
 
+// The rename keeps out the older engine, and waits for its turns in flight.
+const upgrade_up =
+  "ALTER VIEW {schema}.folio_engine_4 RENAME TO folio_engine_5;
+CREATE TABLE {schema}.folio_subscriptions (
+  event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
+  names text[] COLLATE \"C\" NOT NULL, listener text COLLATE \"C\" NOT NULL,
+  since bigint NOT NULL, ended bigint,
+  PRIMARY KEY (event, subscriber));
+"
+
+// The older engine copies no event, so its listeners would miss what follows.
+const upgrade_down =
+  "ALTER VIEW {schema}.folio_engine_5 RENAME TO folio_engine_4;
+DO $folio$ BEGIN
+  IF EXISTS (SELECT FROM {schema}.folio_subscriptions) THEN
+    RAISE EXCEPTION 'the schema holds subscriptions to its events';
+  END IF;
+END $folio$;
+DROP TABLE {schema}.folio_subscriptions;
+"
+
 const release_up =
   "ALTER VIEW {schema}.folio_revision_{old} RENAME TO folio_revision_{new};
 -- Add this release's changes below.
@@ -194,7 +220,7 @@ const beside_down =
 "
 
 const usage =
-  "Usage: gleam run -m folio/migration -- <schema> [adopt | <revision> | beside <name>]
+  "Usage: gleam run -m folio/migration -- <schema> [adopt | upgrade | <revision> | beside <name>]
        gleam run -m folio/migration -- check"
 
 /// The migration that the command's arguments ask for, as its name and text,
@@ -212,6 +238,10 @@ pub fn file(arguments: List(String)) -> Result(#(String, String), String) {
     [schema, "adopt"] -> {
       use Nil <- result.map(context_name(schema))
       #(installs(schema), migration(adopt_up, adopt_down, schema))
+    }
+    [schema, "upgrade"] -> {
+      use Nil <- result.map(context_name(schema))
+      #(upgrades(schema), migration(upgrade_up, upgrade_down, schema))
     }
     [schema, revision] -> {
       use Nil <- result.try(context_name(schema))
@@ -259,16 +289,19 @@ fn file_name(name: String) -> Result(Nil, String) {
 // --- The check ---------------------------------------------------------------
 
 type Step {
-  /// Folio's tables, at revision 0.
+  /// Folio's tables as engine 4 has them, at revision 0.
   Creates(schema: String)
+  /// Those tables as this engine has them.
+  Upgrades(schema: String)
   Moves(schema: String, revision: Int)
   Beside(reason: String)
 }
 
 /// Check an application's migrations, each given by its file name and text.
-/// Each is a file with Folio's tables as this module writes it, a release to
-/// the next revision, or a file that says why running code may go on beside
-/// it. The answer says what was found, or each file that is wrong and why.
+/// Each is a file with Folio's tables or their upgrade as this module writes
+/// it, a release to the next revision, or a file that says why running code may
+/// go on beside it. The answer says what was found, or each file that is wrong
+/// and why.
 ///
 /// It reads the files as Cigogne does, and only Cigogne's: a name
 /// `<14 digits>-<name>.sql`, and the three `--- migration:` lines.
@@ -279,12 +312,12 @@ pub fn check(files: List(#(String, String))) -> Result(String, String) {
     |> list.fold(#([], [], []), fn(seen, file) {
       let #(reached, found, problems) = seen
       let #(name, text) = file
-      case step(name, text, reached) {
+      case step(name, text, reached, found) {
         Ok(step) -> {
           let reached = case step {
             Creates(schema) -> list.key_set(reached, schema, 0)
             Moves(schema, revision) -> list.key_set(reached, schema, revision)
-            Beside(_) -> reached
+            Upgrades(_) | Beside(_) -> reached
           }
           #(reached, [#(name, step), ..found], problems)
         }
@@ -294,14 +327,27 @@ pub fn check(files: List(#(String, String))) -> Result(String, String) {
         ])
       }
     })
-  case problems, reached {
-    [_, ..], _ -> Error(string.join(list.reverse(problems), "\n"))
-    [], [] ->
+  let behind = list.find(reached, fn(at) { !upgraded(at.0, found) })
+  case problems, reached, behind {
+    [_, ..], _, _ -> Error(string.join(list.reverse(problems), "\n"))
+    [], _, Ok(#(schema, _)) ->
+      Error(
+        "No file brings Folio's tables in \""
+        <> schema
+        <> "\" to this version of Folio. Write it: gleam run -m folio/migration -- "
+        <> schema
+        <> " upgrade",
+      )
+    [], [], _ ->
       Error(
         "There is no file that creates Folio's tables in priv/migrations, so there is nothing to check",
       )
-    [], _ -> Ok(summary(list.sort(reached, by_schema), list.reverse(found)))
+    [], _, _ -> Ok(summary(list.sort(reached, by_schema), list.reverse(found)))
   }
+}
+
+fn upgraded(schema: String, found: List(#(String, Step))) -> Bool {
+  list.any(found, fn(file) { file.1 == Upgrades(schema) })
 }
 
 fn by_schema(a: #(String, Int), b: #(String, Int)) {
@@ -348,15 +394,42 @@ fn step(
   file: String,
   text: String,
   reached: List(#(String, Int)),
+  found: List(#(String, Step)),
 ) -> Result(Step, String) {
   use name <- result.try(name(file))
   use parts <- result.try(parts(text))
-  case installed(name), released_name(name, reached) {
-    Ok(schema), _ -> creates(schema, text, reached)
-    _, Ok(#(schema, last, revision)) -> moves(parts, schema, last, revision)
-    _, _ -> beside(parts, text)
+  case
+    named(name, installs),
+    named(name, upgrades),
+    released_name(name, reached)
+  {
+    Ok(schema), _, _ -> creates(schema, text, reached)
+    _, Ok(schema), _ -> brings_up(schema, text, reached, found)
+    _, _, Ok(#(schema, last, revision)) -> moves(parts, schema, last, revision)
+    _, _, _ -> beside(parts, text)
   }
 }
+
+fn brings_up(
+  schema: String,
+  text: String,
+  reached: List(#(String, Int)),
+  found: List(#(String, Step)),
+) -> Result(Step, String) {
+  let text = string.replace(text, "\r\n", "\n")
+  let whole = text == migration(upgrade_up, upgrade_down, schema)
+  case list.key_find(reached, schema), upgraded(schema, found), whole {
+    Error(Nil), _, _ ->
+      Error("no file before it creates Folio's tables in \"" <> schema <> "\"")
+    _, True, _ ->
+      Error("a file before it upgrades Folio's tables in \"" <> schema <> "\"")
+    _, _, False -> Error(rewritten)
+    _, _, True -> Ok(Upgrades(schema))
+  }
+}
+
+const rewritten =
+  "it is not the file that `folio/migration` writes. Restore it, and put changes into a release"
 
 fn name(file: String) -> Result(String, String) {
   let digits = string.to_graphemes("0123456789")
@@ -399,13 +472,14 @@ fn parts(text: String) -> Result(Parts, String) {
   }
 }
 
-/// The schema of a first file, by the name this module gives it.
-fn installed(name: String) -> Result(String, Nil) {
+/// The schema of a file with Folio's tables, by the name that this module
+/// gives it.
+fn named(name: String, gives: fn(String) -> String) -> Result(String, Nil) {
   use schema <- result.try(case name {
     "folio_" <> rest -> Ok(string.drop_end(rest, 2))
     _ -> Error(Nil)
   })
-  case installs(schema) == name && context_name(schema) == Ok(Nil) {
+  case gives(schema) == name && context_name(schema) == Ok(Nil) {
     True -> Ok(schema)
     False -> Error(Nil)
   }
@@ -442,10 +516,7 @@ fn creates(
   case list.key_find(reached, schema), whole {
     Ok(_), _ ->
       Error("a file before it creates Folio's tables in \"" <> schema <> "\"")
-    _, False ->
-      Error(
-        "it is not the file that `folio/migration` writes. Restore it, and put changes into a release",
-      )
+    _, False -> Error(rewritten)
     _, True -> Ok(Creates(schema))
   }
 }
@@ -585,6 +656,10 @@ fn installs(schema: String) -> String {
   "folio_" <> schema <> "_4"
 }
 
+fn upgrades(schema: String) -> String {
+  "folio_" <> schema <> "_5"
+}
+
 fn migration(up: String, down: String, schema: String) -> String {
   {
     up_guard
@@ -644,13 +719,22 @@ fn read() -> Result(List(#(String, String)), String)
 @external(erlang, "folio_migration_ffi", "has_letter")
 fn has_letter(text: String) -> Bool
 
+fn written(arguments: List(String)) -> Result(String, String) {
+  use #(name, text) <- result.try(file(arguments))
+  write(name, text) |> result.map(string.append("Wrote ", _))
+}
+
 pub fn main() -> Nil {
   let done = case arguments() {
     ["check"] -> result.try(read(), check)
-    arguments -> {
-      use #(name, text) <- result.try(file(arguments))
-      write(name, text) |> result.map(string.append("Wrote ", _))
+    [schema] | [schema, "adopt"] -> {
+      use first <- result.try(written(arguments()))
+      // Cigogne orders files by their second.
+      process.sleep(1000)
+      use second <- result.map(written([schema, "upgrade"]))
+      first <> "\n" <> second
     }
+    arguments -> written(arguments)
   }
   case done {
     Ok(said) -> io.println(said)

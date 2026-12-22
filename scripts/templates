@@ -28,7 +28,7 @@ write() {
   cd "$1"
   mkdir build written
   if [[ -d "$root/build/packages" ]]; then cp -R "$root/build/packages" build/; fi
-  for step in "loans" "loans 1" "loans 2" "older adopt" "loans beside notes"; do
+  for step in "loans" "loans 1" "loans 2" "older adopt" "newer upgrade" "loans beside notes"; do
     # shellcheck disable=SC2086
     if gleam run -m folio/migration -- $step > log 2>&1; then continue; fi
     # A release answers with its usage to a step that came after it.

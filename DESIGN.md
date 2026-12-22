@@ -271,7 +271,7 @@ index wrote 795 bytes of WAL instead of 645. After 100,000 turns of one instance
 the table and its indexes held 4 to 5 MB instead of 25 kB.
 
 Two views hold no data. Their names say which engine and which release the
-schema is at: `folio_engine_4` and `folio_revision_<n>`.
+schema is at: `folio_engine_5` and `folio_revision_<n>`.
 [`folio/migration`](src/folio/migration.gleam) writes the files that make them.
 A schema adopted from an older Folio also keeps `folio_versions`, which makes
 that older Folio refuse.

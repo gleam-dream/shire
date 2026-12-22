@@ -147,6 +147,33 @@ DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
 --- migration:end
 "
 
+const upgrade =
+  "--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+ALTER VIEW \"loans\".folio_engine_4 RENAME TO folio_engine_5;
+CREATE TABLE \"loans\".folio_subscriptions (
+  event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
+  names text[] COLLATE \"C\" NOT NULL, listener text COLLATE \"C\" NOT NULL,
+  since bigint NOT NULL, ended bigint,
+  PRIMARY KEY (event, subscriber));
+--- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+ALTER VIEW \"loans\".folio_engine_5 RENAME TO folio_engine_4;
+DO $folio$ BEGIN
+  IF EXISTS (SELECT FROM \"loans\".folio_subscriptions) THEN
+    RAISE EXCEPTION 'the schema holds subscriptions to its events';
+  END IF;
+END $folio$;
+DROP TABLE \"loans\".folio_subscriptions;
+--- migration:end
+"
+
 const release =
   "--- migration:up
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
@@ -193,6 +220,11 @@ pub fn adoption_file_test() {
   assert text == adoption
 }
 
+pub fn upgrade_file_test() {
+  let assert Ok(#("folio_loans_5", text)) = migration.file(["loans", "upgrade"])
+  assert text == upgrade
+}
+
 pub fn release_file_test() {
   let assert Ok(#("release_loans_7", text)) = migration.file(["loans", "7"])
   assert text == release
@@ -236,6 +268,7 @@ pub fn schema_name_test() {
       let assert Error(reason) = migration.file([name])
       assert string.contains(reason, "is not a context name")
       let assert Error(_) = migration.file([name, "adopt"])
+      let assert Error(_) = migration.file([name, "upgrade"])
       let assert Error(_) = migration.file([name, "1"])
     },
   )
@@ -263,10 +296,13 @@ pub fn usage_test() {
 /// `check` is a word of the command, so it writes no files for a context of
 /// that name.
 pub fn command_word_test() {
-  list.each([["check"], ["check", "1"], ["check", "adopt"]], fn(arguments) {
-    let assert Error(reason) = migration.file(arguments)
-    assert string.contains(reason, "a word of this command")
-  })
+  list.each(
+    [["check"], ["check", "1"], ["check", "adopt"], ["check", "upgrade"]],
+    fn(arguments) {
+      let assert Error(reason) = migration.file(arguments)
+      assert string.contains(reason, "a word of this command")
+    },
+  )
 }
 
 // --- check -------------------------------------------------------------------
@@ -329,11 +365,13 @@ pub fn check_several_schemas_test() {
     own(7, up, "-- folio:beside the old code does not name the column\n"),
     written(5, ["loans", "2"]),
     written(3, ["orders", "adopt"]),
+    written(4, ["orders", "upgrade"]),
+    written(8, ["loans", "upgrade"]),
     ..base()
   ]
   assert migration.check(files)
     == Ok(
-      "Checked 6 files in priv/migrations. Schemas: 2, releases: 3, files beside running code: 1
+      "Checked 8 files in priv/migrations. Schemas: 2, releases: 3, files beside running code: 1
   loans is at revision 2
   orders is at revision 1
   20260101000007-block_members.sql goes on beside running code: the old code does not name the column",
@@ -343,7 +381,8 @@ pub fn check_several_schemas_test() {
 pub fn check_accepts_test() {
   let assert [install, release] = base()
   let accepted = fn(files) {
-    let assert Ok(_) = migration.check(files)
+    let assert Ok(_) =
+      migration.check([written(9, ["loans", "upgrade"]), ..files])
     Nil
   }
   // A release with changes, comments of its own and the line ends of Windows.
@@ -568,6 +607,19 @@ pub fn check_first_file_test() {
   assert string.contains(problems, "is not the file that")
   let file = written(3, ["loans", "adopt"])
   refused([file, ..base()], file, "a file before it creates")
+}
+
+pub fn check_upgrade_test() {
+  let file = written(3, ["loans", "upgrade"])
+  // Without it no release of this version starts.
+  let assert Error(problem) = migration.check(base())
+  assert string.contains(problem, "folio/migration -- loans upgrade")
+  let wrong = edited(file, "since bigint NOT NULL", "since bigint")
+  refused([wrong, ..base()], wrong, "is not the file that")
+  let early = written(0, ["loans", "upgrade"])
+  refused([early, ..base()], early, "no file before it creates")
+  let again = written(4, ["loans", "upgrade"])
+  refused([file, again, ..base()], again, "a file before it upgrades")
 }
 
 /// Only what Cigogne reads.
