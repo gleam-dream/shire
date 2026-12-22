@@ -108,6 +108,61 @@ pub fn blind_rule_test() {
   assert failure.problem == schedule.Faulted(error.Invalid("settlement"))
 }
 
+/// A simulation of stores that have a past: the request was delivered in an
+/// earlier one, and its reply waits. What follows is as in one run, also when
+/// the reply is cut after its commit.
+pub fn resumed_test() {
+  let #(office, cases) = office(owing.rule)
+  let desk = owing.desk(owing.told_memory())
+  let told = runtime.memory(desk.definition, dict.new())
+  let start = fn(world) {
+    let assert Ok(sim) =
+      simulation.new(
+        world:,
+        contexts: [
+          simulation.context(told_in(world), fn(w, s) { #(s, cases_in(w)) }),
+          simulation.context(cases_in(world), fn(w, s) { #(told_in(w), s) }),
+        ],
+        links: [owing.questions(desk, office)],
+        calls: [
+          simulation.call("ask", desk.ask, #("a", 100)),
+          simulation.call("approve", office.cases, Approve("a")),
+        ],
+        always: fn(_) { Ok(Nil) },
+        idle: fn(_) { Ok(Nil) },
+        settled: fn(_) { Ok(Nil) },
+      )
+    sim
+  }
+  let before = [Submit("ask"), Deliver("ask.0"), Submit("approve")]
+  let assert Ok(first) = simulation.run(start(#(told, cases)), before)
+  let assert Ok(whole) =
+    simulation.run(start(#(told, cases)), list.append(before, [Settle]))
+  // Work of an earlier run is named by its context.
+  let reply = "office.0"
+  let ends = fn(schedule) {
+    let assert Ok(run) = simulation.run(start(first.world), schedule)
+    #(runtime.data(told_in(run.world)), runtime.data(cases_in(run.world)))
+  }
+  let expected = #(
+    runtime.data(told_in(whole.world)),
+    runtime.data(cases_in(whole.world)),
+  )
+  assert dict.to_list(expected.0) == [#("a", ["approved"])]
+  assert ends([Settle]) == expected
+  assert ends([Cut(reply, 1), Settle]) == expected
+  let assert Ok(cut) = simulation.run(start(first.world), [Cut(reply, 1)])
+  assert list.map(cut.trace, fn(frame) { list.length(frame.commits) }) == [1]
+}
+
+fn told_in(world: #(a, b)) -> a {
+  world.0
+}
+
+fn cases_in(world: #(a, b)) -> b {
+  world.1
+}
+
 /// Stop after every commit of an owed request, and do it again.
 pub fn every_boundary_test() {
   let sim = simulated(owing.rule)

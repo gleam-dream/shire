@@ -990,7 +990,8 @@ copy a new identity and pauses what waits in its outlets, with the reason
 `copied`: the original sends that. Deadlines and messages for the definition's own
 workflows go on. Anything else is paused too, so a definition older than the
 copy's data holds back more, and never sends what it does not know: if one of
-those was for a workflow, `resume` it. If it is stopped, nothing of it stays, so run it again. The same name again
+those was for a workflow, `resume` it. To hold back what waits in a copy that is
+already detached, detach it again under another name. If it is stopped, nothing of it stays, so run it again. The same name again
 changes nothing, so the program that serves the copy may call it at every
 start. A copy made anew from the original is detached anew under the same name.
 Give each other copy a name of its own, also a copy of a copy.
