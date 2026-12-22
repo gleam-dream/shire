@@ -108,7 +108,8 @@ part_listeners() {
   local module
   disposable
   start_cluster
-  for module in apart_check behind_check; do
+  start_standby
+  for module in apart_check behind_check standby_check; do
     if ! gleam run -m "$module" > "$tmp/$module.log" 2>&1; then
       tail -n 80 "$tmp/$module.log"
       exit 1

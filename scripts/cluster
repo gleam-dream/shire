@@ -14,9 +14,12 @@ disposable() {
 }
 
 discard() {
-  if [[ -f "$tmp/db/postmaster.pid" ]]; then
-    pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
-  fi
+  local server
+  for server in standby db; do
+    if [[ -f "$tmp/$server/postmaster.pid" ]]; then
+      pg_ctl -D "$tmp/$server" -m fast -w stop > /dev/null || return
+    fi
+  done
   rm -rf -- "$tmp"
 }
 
@@ -45,6 +48,20 @@ start_cluster() {
 # Start the cluster again after a stop, at the same addresses.
 resume_cluster() {
   pg_ctl -D "$tmp/db" -l "$tmp/log" -w start > /dev/null
+}
+
+# Start a standby of the cluster, in $tmp/standby. $tmp/address is a second
+# address of the cluster, which `test/standby_check.gleam` leads to the standby.
+start_standby() {
+  mkdir "$tmp/address"
+  ln -s "../.s.PGSQL.$port" "$tmp/address/.s.PGSQL.5432"
+  pg_basebackup -h "$tmp" -p 5432 -U folio_test -D "$tmp/standby" -R -X stream -c fast
+  # It listens on no port, so it can have the number of its primary.
+  mkdir "$tmp/other"
+  printf "unix_socket_directories = '%s'\nlisten_addresses = ''\n" "$tmp/other" \
+    >> "$tmp/standby/postgresql.conf"
+  pg_ctl -D "$tmp/standby" -l "$tmp/standby.log" -w start > /dev/null
+  ln -s ".s.PGSQL.$port" "$tmp/other/.s.PGSQL.5432"
 }
 
 # generated <project folder>: the name of the database that `migrated` makes.

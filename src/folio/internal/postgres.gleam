@@ -191,7 +191,7 @@ pub fn transact(
       Some(_) -> Ok(recorded)
       None -> {
         use _ <- result.map(
-          sql.count(tx, queries.claim(_, dispatch.owner, dispatch.id)),
+          sql.first(tx, queries.claim(_, dispatch.owner, dispatch.id)),
         )
         None
       }

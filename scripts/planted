@@ -19,8 +19,9 @@ postgres=src/folio/internal/postgres.gleam
 queries=src/folio/internal/queries/sql.gleam
 runtime=src/folio/runtime.gleam
 
-# The module that has the scenarios.
+# The module that has the scenarios, and what its cluster needs besides.
 module=erase_check
+prepare=true
 
 # without <what> <scenario> <file> <text> <what stands there instead>
 without() {
@@ -38,6 +39,7 @@ without() {
   if (
     disposable
     start_cluster
+    "$prepare"
     cd "$copy"
     FOLIO_SCENARIO="$2" gleam run -m "$module"
   ) > "$tmp/planted" 2>&1; then
@@ -93,6 +95,12 @@ listeners() {
   without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
   module=behind_check
   without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.answers(name)'
+  module=standby_check
+  prepare=start_standby
+  without "a standby is a passing fault" failover src/folio/internal/sql.gleam 'Error(pog.PostgresqlError("0A000", _, _)) -> astray()' ''
+  without "a connection to a standby is closed" called src/folio_ffi.erl 'pgo_pool:disconnect(Held, {error, standby}, Conn, [])' 'pgo:checkin(Held, Conn)'
+  # The simpler rule, by the code alone.
+  without "a port's own 25006 is counted" lasting "$engine" '|| code == "55P03"' '|| code == "55P03" || code == "25006"'
 }
 
 "${1:?name the guards: erasure or listeners}"

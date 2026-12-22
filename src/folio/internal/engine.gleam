@@ -2191,7 +2191,7 @@ fn rest(delivery: sql.Pace, own: Int, end: Int) -> sql.Pace {
 fn answered(fault: Fault) -> Fault {
   let reason = string.inspect(fault)
   error.Unacknowledged(case fault {
-    error.Busy | error.Uncertain | error.SchemaChanged ->
+    error.Busy | error.Uncertain | error.Standby | error.SchemaChanged ->
       error.RetryLater(reason)
     error.Storage(code) ->
       case transient(code) {

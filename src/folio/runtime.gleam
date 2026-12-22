@@ -789,7 +789,7 @@ fn handling(fault: Fault) -> Handling {
     error.Obsolete -> Skip
     error.SchemaChanged -> Halt
     // Contention is retried inside the attempt and surfaces as Busy.
-    error.Busy | error.Uncertain -> Postpone(meter.label(fault))
+    error.Busy | error.Uncertain | error.Standby -> Postpone(meter.label(fault))
     error.Storage(code) ->
       case engine.transient(code) {
         True -> Postpone("storage " <> code)

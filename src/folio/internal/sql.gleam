@@ -47,6 +47,11 @@ fn lose() -> a
 @external(erlang, "folio_ffi", "broke")
 fn broke() -> a
 
+/// The server takes no writes: the attempt ends as `Standby`, and its
+/// connection is closed.
+@external(erlang, "folio_ffi", "astray")
+fn astray() -> a
+
 /// What an attempt met that another one may not.
 pub type Conflict {
   Serialization
@@ -199,6 +204,32 @@ pub fn rows(
 ) -> Result(List(a), Fault) {
   use returned <- result.map(run(tx, ask))
   returned.rows
+}
+
+/// Like `count`, for the first statement of a turn that writes, before any code
+/// of the application has run. If the server takes no writes, it is a standby.
+///
+/// Later the same code is a fault like any other: this server takes writes, so
+/// the port made its own transaction read only, and will the next time too.
+pub fn first(
+  tx: Tx,
+  ask: fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError),
+) -> Result(Int, Fault) {
+  case ask(tx.conn) {
+    Ok(returned) -> Ok(returned.count)
+    Error(pog.PostgresqlError("25006", _, _)) -> astray()
+    Error(e) -> Error(classify(e))
+  }
+}
+
+/// A standby has no serializable transactions and none that write, and says
+/// 0A000 to either.
+fn begin(tx: Tx, mode: String) -> Result(Nil, Fault) {
+  let set = pog.query("SET TRANSACTION ISOLATION LEVEL " <> mode)
+  case pog.execute(set, tx.conn) {
+    Error(pog.PostgresqlError("0A000", _, _)) -> astray()
+    answer -> first(tx, fn(_) { answer }) |> result.replace(Nil)
+  }
 }
 
 /// Like `rows`, for how many rows a statement wrote.
@@ -469,9 +500,7 @@ pub fn beside(
   run: fn(Tx, Int, b) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use tx <- attempts(call)
-  use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE", []),
-  )
+  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
   use #(now, value) <- result.try(fence(
     tx,
     call.schema,
@@ -495,9 +524,7 @@ pub fn snapshot(
   use <- slot(#(call.pool, call.schema.name), call.begin)
   let ended = {
     use tx <- transaction(call)
-    use _ <- result.try(
-      exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY", []),
-    )
+    use _ <- result.try(begin(tx, "SERIALIZABLE, READ ONLY"))
     use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
     run(tx)
   }
@@ -952,9 +979,7 @@ pub fn survey(
 /// both of them write, and then one of the two runs again.
 pub fn aside(call: Call, run: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
   use tx <- attempts(call)
-  use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE", []),
-  )
+  use _ <- result.try(begin(tx, "REPEATABLE READ, READ WRITE"))
   use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
   run(tx)
 }

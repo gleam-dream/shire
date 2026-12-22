@@ -1,8 +1,15 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
--export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
+-export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
 scenario() -> list_to_binary(os:getenv("FOLIO_SCENARIO","")).
+%% Lead the address of `start_standby` in `scripts/cluster` to a server.
+lead(Server) ->
+    Socket = filename:join([socket(), "address", ".s.PGSQL.5432"]),
+    Next = <<Socket/binary, ".next">>,
+    ok = file:make_symlink(filename:join(["..", Server, ".s.PGSQL.5432"]), Next),
+    ok = file:rename(Next, Socket),
+    nil.
 micros() -> erlang:monotonic_time(microsecond).
 
 raises(Work) ->

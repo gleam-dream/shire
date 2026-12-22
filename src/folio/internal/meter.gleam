@@ -134,6 +134,7 @@ pub fn label(fault: Fault) -> String {
   case fault {
     error.Busy -> "busy"
     error.Uncertain -> "uncertain"
+    error.Standby -> "standby"
     error.SchemaChanged -> "schema changed"
     error.Storage(code) -> named("storage", code, sqlstate(code))
     error.Constraint(name) -> named("constraint", name, identifier(name))

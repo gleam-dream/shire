@@ -1,5 +1,5 @@
 -module(folio_ffi).
--export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, attempt/1, driver/1,
+-export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, astray/0, attempt/1, driver/1,
          digest/1, clock/0, left/1, watch/2, remember/1, standing/1, locked/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
@@ -28,8 +28,15 @@ child_id(Origin, Parent, Index) ->
 with_connection({pool, Name}, Until, Work) ->
     case checkout(Name, Until) of
         {ok, Held, Conn} ->
-            try {ok, Work({single_connection, Conn})}
-            after pgo:checkin(Held, Conn)
+            try Work({single_connection, Conn}) of
+                Value -> pgo:checkin(Held, Conn), {ok, Value}
+            catch
+                throw:folio_standby ->
+                    pgo_pool:disconnect(Held, {error, standby}, Conn, []),
+                    throw(folio_standby);
+                Class:Reason:Stack ->
+                    pgo:checkin(Held, Conn),
+                    erlang:raise(Class, Reason, Stack)
             end;
         error -> {error, nil}
     end;
@@ -89,12 +96,17 @@ lose() -> throw(folio_lost).
 %% cannot undo it.
 broke() -> throw(folio_broken).
 
+%% The server takes no writes. The address can lead to another one a moment later,
+%% but a connection stays with its server, so this one is not given back.
+astray() -> throw(folio_standby).
+
 attempt(Work) ->
     try Work() of
         Result -> {done, Result}
     catch
         throw:{folio_contention, Conflict} -> {contended, Conflict};
         throw:folio_lost -> lost;
+        throw:folio_standby -> {done, {error, standby}};
         throw:folio_broken -> broken
     end.
 

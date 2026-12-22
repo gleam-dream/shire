@@ -16,6 +16,11 @@ pub type Fault {
   /// committed, or commits after this answer.
   /// Redeliver with the same id and payload to learn which.
   Uncertain
+  /// The address of the database leads to a server that takes no writes: a
+  /// standby, for the seconds of a failover, or for good if the address is
+  /// wrong. Nothing was committed. Folio closed the connection, so that the
+  /// next one looks the address up again. Redeliver later.
+  Standby
   /// PostgreSQL refused a statement with this SQLSTATE. A connection
   /// failure (classes 08 and 57P0, 25P03, a closed socket, or a driver raise)
   /// never surfaces here: before COMMIT is sent it is retried within the

@@ -26,11 +26,20 @@ pub fn connect(
   database: String,
   configure: fn(pog.Config) -> pog.Config,
 ) -> process.Name(pog.Message) {
+  connect_at("", database, configure)
+}
+
+/// The same, by the socket in this folder of the cluster's.
+pub fn connect_at(
+  folder: String,
+  database: String,
+  configure: fn(pog.Config) -> pog.Config,
+) -> process.Name(pog.Message) {
   let assert True = socket() != ""
   let name = process.new_name("folio_tests")
   let config =
     pog.default_config(name)
-    |> pog.host(socket())
+    |> pog.host(socket() <> folder)
     |> pog.user("folio_test")
     |> pog.database(database)
     |> pog.port(5432)
