@@ -24,7 +24,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import reservations/contract.{type HoldCommand}
+import reservations/contract.{type HoldCommand, most}
 import reservations/orders/sql
 
 pub type OrderStatus {
@@ -76,6 +76,9 @@ pub type OrderRefusal {
   OrderExists
   UnknownOrder
   EmptyOrder
+  /// A line that inventory could not hold. It has no SKU, or its quantity is
+  /// not positive or past `contract.most`, or the expiry, which every line has
+  /// from the order, is negative or past it.
   InvalidLine(sku: String)
   DuplicateLine(sku: String)
   /// The order failed, because inventory would not hold this line.
@@ -228,7 +231,7 @@ pub fn decide(
     PlaceOrder(..), Some(_) -> workflow.Refuse(OrderExists)
     PlaceOrder(lines: [], ..), None -> workflow.Refuse(EmptyOrder)
     PlaceOrder(order, customer, lines, expires_at), None ->
-      case validate(lines, []) {
+      case validate(lines, expires_at, []) {
         Error(refusal) -> workflow.Refuse(refusal)
         Ok(Nil) ->
           workflow.Owe(
@@ -286,16 +289,22 @@ fn removal(
 
 fn validate(
   lines: List(#(String, Int)),
+  expires_at: Int,
   seen: List(String),
 ) -> Result(Nil, OrderRefusal) {
   case lines {
     [] -> Ok(Nil)
-    [#(sku, quantity), ..] if quantity <= 0 || sku == "" ->
-      Error(InvalidLine(sku))
+    [#(sku, quantity), ..]
+      if quantity <= 0
+      || quantity > most
+      || expires_at < 0
+      || expires_at > most
+      || sku == ""
+    -> Error(InvalidLine(sku))
     [#(sku, _), ..rest] ->
       case list.contains(seen, sku) {
         True -> Error(DuplicateLine(sku))
-        False -> validate(rest, [sku, ..seen])
+        False -> validate(rest, expires_at, [sku, ..seen])
       }
   }
 }

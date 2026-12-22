@@ -942,17 +942,19 @@ fn agreed(w: World) -> Nil {
   let assert True = sku(w, "S") == scenario.held(due)
 
   let assert Ok(ord) = orders.new(orders.memory())
+  let both = fn(read) { #(read("s"), read("u")) }
   let order = fn(store) {
-    dict.get(runtime.data(store), "s") |> result.unwrap(View(None, []))
+    use id <- both
+    dict.get(runtime.data(store), id) |> result.unwrap(View(None, []))
   }
   let #(steps, outcomes) = list.unzip(scenario.placing(w.ord))
   let #(same, _) = list.unzip(scenario.placing(ord))
   conformance.run(
-    postgres: conformance.side(w.book, fn(_) { view(w, "s") }, steps),
+    postgres: conformance.side(w.book, fn(_) { both(view(w, _)) }, steps),
     memory: conformance.side(modelled(ord.definition), order, same),
   )
   |> came_to(outcomes)
-  let assert True = view(w, "s") == scenario.placed()
+  let assert True = both(view(w, _)) == #(scenario.placed(), scenario.vast())
   Nil
 }
 
@@ -979,7 +981,7 @@ pub fn main() -> Nil {
   // Before the workers start: they would answer the order's messages.
   agreed(w)
   io.println(
-    "postgres: memory and PostgreSQL agreed after each stock, hold and order command, in receipts, tables and queued work; two numbers past their column ended the turn on PostgreSQL alone",
+    "postgres: memory and PostgreSQL agreed after each stock, hold and order command, in receipts, tables and queued work, and refused the same numbers and sums past their column",
   )
   let observer = process.new_name("observer")
   let stock_rt = runtime.observed(w.stock, by: observer)

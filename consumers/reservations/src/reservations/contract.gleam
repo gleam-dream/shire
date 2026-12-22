@@ -8,6 +8,11 @@
 
 import folio/codec.{type Codec}
 
+/// The largest number that a `bigint` column holds. Memory has no columns, so
+/// the rules of both contexts bound what they accept, and each refuses the same
+/// commands on both of its stores.
+pub const most = 9_223_372_036_854_775_807
+
 pub type HoldStatus {
   Held
   Confirmed
@@ -46,6 +51,7 @@ pub type HoldRefusal {
   UnknownSku
   UnknownHold
   HoldExists
+  /// A quantity that is not positive, or a quantity or an expiry past `most`.
   InvalidQuantity
   /// A placement whose expiry is not in the future.
   AlreadyExpired
@@ -64,6 +70,7 @@ pub type StockCommand {
 }
 
 pub type StockRefusal {
+  /// A restock of nothing, or a level below zero or past `most`.
   InvalidStock
   BelowConfirmed(confirmed: Int)
   BelowCommitted(committed: Int)

@@ -98,20 +98,29 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 
 ## Findings on written ports
 
-### W1. Unsafe: a number too large for its column passes in memory and faults on PostgreSQL
+### W1. Fixed here, unsafe for the next author: a number too large for its column passed in memory and faulted on PostgreSQL
 
-`orders` accepts any positive quantity. A line of 2^70 units was
+`orders` accepted any positive quantity. A line of 2^70 units was
 accepted in memory and `Error(Port("a parameter does not fit
 int8"))` on PostgreSQL. The driver's check rightly stops the wrapped value, but
-it runs in `save`, which cannot refuse, so a customer's bad number becomes a
-fault: the caller gets no durable answer, and a message carrying it would be
-counted and quarantined. The memory port has no column, so neither
+it runs in `save`, which cannot refuse, so a customer's bad number became a
+fault: the caller got no durable answer, and a message carrying it would have
+been counted and quarantined. The memory port has no column, so neither
 `checked` nor a simulation shows it. The comparison of both stores does, for a
-number that its commands try; the scenario states two such differences.
+number that its commands try.
 
-The documentation of `port.wrote` now says that `decide` must bound every
-number a command brings. Proposal: offer the bound as a plain predicate it can
-call.
+Both contexts now compare with `contract.most` in `decide`, as the documentation
+of `port.wrote` asks: quantities, stock levels, expiry times, and the level that
+a restock would make. What the holds take needs no bound of its own, because it
+stays within the stock. The refusals are `InvalidLine`, `InvalidQuantity` and
+`InvalidStock`, recorded and equal on both stores. The scenario tries the largest
+number, one past it and a restock that would pass it, and has no exception left.
+
+- An expiry past the column is refused as `InvalidQuantity` or `InvalidLine`. A
+  refusal of its own would say it better, but it is another stored format, and
+  so a new release.
+- Nothing reminds an author of a new number. Proposal: offer the bound as a plain
+  predicate it can call.
 
 ### W2. Unsafe: `checked` does not see the counter
 

@@ -29,7 +29,7 @@ import gleam/result
 import reservations/contract.{
   type HoldAnswer, type HoldCommand, type HoldRefusal, type HoldStatus,
   type StockCommand, type StockRefusal, Cancel, Confirm, Confirmed, Expire,
-  Expired, Held, Place, Released, Remove, Restock, SetStock,
+  Expired, Held, Place, Released, Remove, Restock, SetStock, most,
 }
 import reservations/inventory/sql
 
@@ -182,9 +182,13 @@ fn decide_stock(
       workflow.Refuse(contract.InvalidStock)
     Restock(quantity:, ..) -> {
       let stock = option.unwrap(current, 0) + quantity
-      workflow.Accept(stock, stock)
+      case stock <= most {
+        True -> workflow.Accept(stock, stock)
+        False -> workflow.Refuse(contract.InvalidStock)
+      }
     }
-    SetStock(stock:, ..) if stock < 0 -> workflow.Refuse(contract.InvalidStock)
+    SetStock(stock:, ..) if stock < 0 || stock > most ->
+      workflow.Refuse(contract.InvalidStock)
     SetStock(stock:, ..) if stock < used.confirmed ->
       workflow.Refuse(contract.BelowConfirmed(used.confirmed))
     SetStock(stock:, ..) ->
@@ -205,8 +209,9 @@ fn decide_hold(
     workflow.Accept(contract.Now(status), Some(Hold(..h, status:)))
   }
   case command, current, shelf {
-    Place(quantity:, ..), _, _ if quantity <= 0 ->
-      workflow.Refuse(contract.InvalidQuantity)
+    Place(quantity:, expires_at:, ..), _, _
+      if quantity <= 0 || quantity > most || expires_at > most
+    -> workflow.Refuse(contract.InvalidQuantity)
     Place(expires_at:, ..), _, _ if expires_at <= now ->
       workflow.Refuse(contract.AlreadyExpired)
     Place(..), Some(_), _ -> workflow.Refuse(contract.HoldExists)
