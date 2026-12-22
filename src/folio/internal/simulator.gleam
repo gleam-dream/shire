@@ -396,7 +396,10 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
       }
     Advance(name, to) ->
       case find(state, fn(c) { c.name == name }) {
-        Ok(c) if to > c.now -> Ok(#(replace(state, c.at(to)), []))
+        Ok(c) if to > c.now -> {
+          let c = c.at(to)
+          Ok(#(State(..replace(state, c), world: c.see(state.world)), []))
+        }
         _ -> nothing
       }
     Settle -> nothing
@@ -635,9 +638,10 @@ fn choices(sim: Simulation(w), state: State(w)) -> List(List(Action)) {
         _ -> []
       }
     })
-  let again = case pending {
-    [] -> []
-    _ -> list.map(made, fn(call) { Submit(call.0) })
+  // With nothing else left, repeating calls would go on for ever.
+  let again = case unmade, pending {
+    [], [] -> []
+    _, _ -> list.map(made, fn(call) { Submit(call.0) })
   }
   [submits, submits, delivers, delivers, delivers, cuts, clocks, again]
   |> list.filter(fn(kind) { kind != [] })

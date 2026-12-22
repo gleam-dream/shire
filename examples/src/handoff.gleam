@@ -1,36 +1,40 @@
-//// Sender and receiver have independent transaction boundaries. The
-//// receiver commits even when the sender loses the acknowledgement.
+//// An award in one context credits an account in another. Sender and receiver
+//// commit apart, so the receiver may have committed when the sender loses the
+//// acknowledgement: the next delivery has the same message ID and gets the
+//// receipt. One link joins the two, in memory and on PostgreSQL.
 
-import bank
+import bank.{type Bank}
 import check
 import folio/codec
 import folio/context
 import folio/error
-import folio/port
+import folio/link.{type Link}
+import folio/port.{type Memory, type Port, type Postgres}
 import folio/runtime
-import folio/workflow
+import folio/schedule
+import folio/simulation
+import folio/workflow.{type Address, type Outlet}
 import gleam/dict
+import gleam/int
 import gleam/io
+import gleam/list
 import gleam/result
+import gleam/set.{type Set}
 import handoff/sql
 import installed
 
-/// The receiver decides what the bank's own fault means for the sender: a
-/// busy or unsure bank is retried later; anything else, including a bank
-/// handle that no longer matches its schema, is rejected and counted.
-fn declined(fault: error.Fault) -> error.Declined {
-  case fault {
-    error.Busy | error.Uncertain -> error.RetryLater("bank busy")
-    _ -> error.Rejected("bank refused the delivery")
-  }
+type Awards(mode) {
+  Awards(
+    program: context.Definition(mode),
+    grant: Address(String, Nil, Nil),
+    pay: Outlet(#(String, Int)),
+  )
 }
 
-pub fn main() {
-  let pool = check.connect()
-  let assert Ok(receiver) = bank.new(bank.postgres())
-  let dest = installed.open(receiver.program, pool)
+/// Everybody gets one award. The state is whether it was given.
+fn awards(given: Port(mode, String, Bool, Nil, Nil)) -> Awards(mode) {
   let ctx = context.rooted("award_source", codec.text) |> context.revision(1)
-  let #(ctx, credit) =
+  let #(ctx, pay) =
     workflow.outlet(ctx, "pay", codec.pair(codec.text, codec.integer))
   let #(ctx, grant) =
     workflow.at(
@@ -41,16 +45,10 @@ pub fn main() {
       answer: codec.unit,
       refusal: codec.unit,
     )
-  let m =
+  let granting =
     workflow.define(
       grant,
-      port.postgres(
-        load: fn(db, recipient) {
-          use row <- result.map(port.one(db, sql.given(_, recipient)))
-          #(row.given, Nil)
-        },
-        save: fn(db, s) { port.wrote(db, sql.give(_, s.command), rows: 1) },
-      ),
+      given,
       decide: fn(given, _, _, _) {
         case given {
           True -> workflow.Refuse(Nil)
@@ -58,39 +56,118 @@ pub fn main() {
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(s, _) { [workflow.publish(credit, #(s.command, 10))] },
+      react: fn(s, _) { [workflow.publish(pay, #(s.command, 10))] },
     )
-  let assert Ok(p) =
-    ctx
-    |> context.workflow(m)
-    |> context.build
-  let db = runtime.checked(installed.open(p, pool))
-  let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "a", grant, "user")
-  let assert Ok([w]) = runtime.ready(db, 5)
-  let assert Error(error.Unbound("pay")) = runtime.deliver(db, w)
+  let assert Ok(program) = ctx |> context.workflow(granting) |> context.build
+  Awards(program:, grant:, pay:)
+}
+
+fn memory() -> Port(Memory(Set(String)), String, Bool, Nil, Nil) {
+  port.memory(
+    load: fn(given, recipient) { #(set.contains(given, recipient), Nil) },
+    save: fn(given, s) { set.insert(given, s.command) },
+  )
+}
+
+fn postgres() -> Port(Postgres, String, Bool, Nil, Nil) {
+  port.postgres(
+    load: fn(db, recipient) {
+      use row <- result.map(port.one(db, sql.given(_, recipient)))
+      #(row.given, Nil)
+    },
+    save: fn(db, s) { port.wrote(db, sql.give(_, s.command), rows: 1) },
+  )
+}
+
+/// What an award pays is a credit at the bank.
+fn pays(awards: Awards(m), bank: Bank(n)) -> Link {
+  link.forward(from: awards.pay, to: bank.credit, command: fn(credit) { credit })
+}
+
+pub fn main() -> Nil {
+  simulated()
+  delivered()
+}
+
+type World {
+  World(given: Set(String), balances: dict.Dict(String, Int))
+}
+
+/// However the deliveries are ordered, repeated or cut off after a commit, an
+/// account never has more than its award, and in the end has it.
+fn simulated() -> Nil {
+  let awards = awards(memory())
+  let assert Ok(bank) = bank.new(bank.memory())
+  let balance = fn(world: World, who) {
+    dict.get(world.balances, who) |> result.unwrap(0)
+  }
+  let people = ["ana", "bia"]
+  let every = fn(world, holds, problem) {
+    list.try_each(people, fn(who) {
+      case holds(balance(world, who)) {
+        True -> Ok(Nil)
+        False -> Error(who <> problem)
+      }
+    })
+  }
+  let assert Ok(sim) =
+    simulation.new(
+      world: World(set.new(), dict.new()),
+      contexts: [
+        simulation.context(runtime.memory(awards.program, set.new()), fn(w, s) {
+          World(..w, given: runtime.data(s))
+        }),
+        simulation.context(
+          runtime.memory(bank.program, bank.no_books()),
+          fn(w, s) { World(..w, balances: runtime.data(s).balances) },
+        ),
+      ],
+      links: [pays(awards, bank)],
+      calls: list.map(people, fn(who) {
+        simulation.call(who, awards.grant, who)
+      }),
+      always: every(_, fn(balance) { balance <= 10 }, " was paid twice"),
+      idle: fn(_) { Ok(Nil) },
+      settled: every(_, fn(balance) { balance == 10 }, " was not paid"),
+    )
+  let runs =
+    int.range(from: 0, to: 100, with: [], run: fn(runs, seed) {
+      case simulation.explore(sim, seed, 20) {
+        Ok(run) -> [run, ..runs]
+        Error(failure) -> panic as schedule.show(failure)
+      }
+    })
+  // In some of them the bank had committed before its answer was lost.
+  let assert True =
+    list.any(runs, fn(run) {
+      use frame <- list.any(run.trace)
+      use commit <- list.any(frame.commits)
+      commit.context == "bank" && commit.again
+    })
+  io.println("Handoff in memory paid every award once across 100 schedules")
+}
+
+fn delivered() -> Nil {
+  let pool = check.connect()
+  let awards = awards(postgres())
+  let assert Ok(bank) = bank.new(bank.postgres())
+  let books = installed.open(bank.program, pool)
+  let db = runtime.checked(installed.open(awards.program, pool))
+  let assert Ok(#(_, runtime.Owed)) =
+    runtime.submit(db, "a", awards.grant, "user")
+  let assert Ok([payment]) = runtime.ready(db, 5)
+  // Without a receiver nothing is delivered, and no worker starts.
+  let assert Error(error.Unbound("pay")) = runtime.deliver(db, payment)
   let assert Error(_) = runtime.start(db, 10)
-  // The bank credits, then the acknowledgement is lost: the receiver asks
-  // to be called again.
-  let assert Ok(first) =
-    runtime.connect(db, credit, fn(id, cmd, _) {
-      case runtime.submit(dest, id, receiver.credit, cmd) {
-        Ok(_) -> Error(error.RetryLater("acknowledgement lost"))
-        Error(fault) -> Error(declined(fault))
-      }
-    })
-  let assert Error(error.Unacknowledged(error.RetryLater("acknowledgement lost"))) =
-    runtime.deliver(first, w)
+  // A delivery that got as far as the bank's commit and no further: the link
+  // submits under this ID.
+  let id = "folio:award_source:" <> runtime.id(payment)
+  let assert Ok(#(_, runtime.Accepted(10))) =
+    runtime.submit(books, id, bank.credit, #("user", 10))
   let assert Ok(#(_, runtime.Accepted(11))) =
-    runtime.submit(dest, "other", receiver.credit, #("user", 1))
-  let reopened = installed.open(p, pool)
-  let assert Ok(next) =
-    runtime.connect(reopened, credit, fn(id, cmd, _) {
-      case runtime.submit(dest, id, receiver.credit, cmd) {
-        Ok(#(_, runtime.Accepted(10))) -> Ok(Nil)
-        Ok(_) -> Error(error.Rejected("unexpected credit outcome"))
-        Error(fault) -> Error(declined(fault))
-      }
-    })
+    runtime.submit(books, "other", bank.credit, #("user", 1))
+  let reopened = installed.open(awards.program, pool)
+  let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
   let assert Ok([again]) = runtime.ready(next, 1)
   let assert Ok(_) = runtime.deliver(next, again)
   let assert Ok(_) = runtime.deliver(next, again)

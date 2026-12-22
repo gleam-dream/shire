@@ -97,7 +97,8 @@ pub fn one_context_test() -> Nil {
   assert run.world == 2
   let assert [_, Frame(_, [again]), Frame(_, []), ..] = run.trace
   assert again.again
-  let assert Ok(explored) = simulation.explore(sim, 1, 30)
+  use seed <- list.each(int.range(0, 100, [], fn(all, n) { [n, ..all] }))
+  let assert Ok(explored) = simulation.explore(sim, seed, 64)
   assert explored.world == 5
   assert simulation.run(sim, explored.schedule) == Ok(explored)
 }
@@ -309,4 +310,51 @@ pub fn link_cut_test() -> Nil {
       list.map(frame.commits, fn(c) { c.again })
     })
     == [[False], [False], [True, False], [True, True, False], []]
+}
+
+/// Callers lose answers in a context that queues no work, too.
+pub fn repeated_calls_test() -> Nil {
+  let helper = pair.helper()
+  let assert Ok(sim) =
+    simulation.new(
+      world: Nil,
+      contexts: [
+        simulation.context(runtime.memory(helper.definition, Nil), fn(_, _) {
+          Nil
+        }),
+      ],
+      links: [],
+      calls: [
+        simulation.call("a", helper.answer, "yes"),
+        simulation.call("b", helper.answer, "no"),
+      ],
+      always: fn(_) { Ok(Nil) },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+  let repeated =
+    int.range(from: 0, to: 20, with: [], run: fn(all, seed) {
+      let assert Ok(run) = simulation.explore(sim, seed, 20)
+      list.append(all, list.flat_map(run.trace, fn(frame) { frame.commits }))
+    })
+    |> list.filter(fn(commit) { commit.again })
+  assert repeated != []
+}
+
+/// A world that is the store itself shows its clock, not only its commits.
+pub fn world_sees_the_clock_test() -> Nil {
+  let store = runtime.memory(pair.helper().definition, Nil)
+  let anything = fn(_) { Ok(Nil) }
+  let assert Ok(sim) =
+    simulation.new(
+      world: store,
+      contexts: [simulation.context(store, fn(_, store) { store })],
+      links: [],
+      calls: [],
+      always: anything,
+      idle: anything,
+      settled: anything,
+    )
+  let assert Ok(run) = simulation.run(sim, [Advance("helper", 7)])
+  assert runtime.now(run.world) == Ok(7)
 }

@@ -8,7 +8,8 @@ import folio/port.{
   type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
 }
 import folio/runtime
-import folio/stepping as sim
+import folio/schedule.{Submit}
+import folio/simulation.{type Simulation}
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
@@ -70,10 +71,17 @@ fn on_duty(members: Dict(String, Bool)) -> Int {
 }
 
 pub fn memory() -> ChangePort(Memory(Dict(String, Bool))) {
+  memory_counting(on_duty)
+}
+
+/// The port with another way to count who is on duty.
+fn memory_counting(
+  people: fn(Dict(String, Bool)) -> Int,
+) -> ChangePort(Memory(Dict(String, Bool))) {
   port.memory(
     load: fn(members, c: Change) {
       let people = case c.1 {
-        False -> on_duty(members)
+        False -> people(members)
         True -> 0
       }
       #(dict.get(members, c.0) |> result.unwrap(False), people)
@@ -130,33 +138,61 @@ pub fn sweep() -> Nil {
   qualify(1000)
 }
 
-pub fn qualify(count: Int) -> Nil {
-  let assert Ok(app) = new(memory())
-  let requests = [
-    sim.request("away-a", app.change, #("a", False)),
-    sim.request("away-b", app.change, #("b", False)),
-    sim.request("away-b", app.change, #("b", False)),
-    sim.request("return", app.change, #("b", True)),
-    sim.request("late", app.change, #("c", True)),
-    sim.request("stay", app.change, #("c", False)),
-  ]
-  let fresh = fn() {
+/// Two people on duty, and calls that send them home and back.
+fn simulated(
+  port: ChangePort(Memory(Dict(String, Bool))),
+) -> Simulation(Dict(String, Bool)) {
+  let assert Ok(app) = new(port)
+  let start =
     runtime.memory(app.program, dict.new()) |> runtime.checked |> prepare(app)
-  }
-  let start = fresh()
-  list.each(list.index_map(list.repeat(Nil, count), fn(_, i) { i }), fn(seed) {
-    let assert Ok(run) = sim.explore(start, requests, seed, 100)
-    let assert Ok(replay) = sim.run(fresh(), run.schedule)
-    let members = runtime.data(run.store)
-    let assert True = on_duty(members) >= 1 as int.to_string(seed)
-    let assert True = run.trace == replay.trace as int.to_string(seed)
-    let assert True = runtime.data(replay.store) == members
-    let assert Ok(record) = runtime.audit(run.store, "away-b")
-    let assert True = record != None
-    Nil
+  let call = fn(id, change) { simulation.call(id, app.change, change) }
+  let assert Ok(sim) =
+    simulation.new(
+      world: dict.new(),
+      contexts: [simulation.context(start, fn(_, s) { runtime.data(s) })],
+      links: [],
+      calls: [
+        call("away-a", #("a", False)),
+        call("away-b", #("b", False)),
+        call("return", #("b", True)),
+        call("late", #("c", True)),
+        call("stay", #("c", False)),
+      ],
+      always: fn(members) {
+        case on_duty(members) {
+          0 -> Error("nobody is on duty")
+          _ -> Ok(Nil)
+        }
+      },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+  sim
+}
+
+pub fn qualify(count: Int) -> Nil {
+  let #(sim, fresh) = #(simulated(memory()), simulated(memory()))
+  let seeds = list.index_map(list.repeat(Nil, count), fn(_, i) { i })
+  list.each(seeds, fn(seed) {
+    case simulation.explore(sim, seed, 100) {
+      Error(failure) -> panic as schedule.show(failure)
+      Ok(run) -> {
+        let assert True = simulation.run(fresh, run.schedule) == Ok(run)
+        let assert True = list.contains(run.schedule, Submit("away-b"))
+      }
+    }
   })
+  // The control: a departure that does not count who is left.
+  let careless = simulated(memory_counting(fn(_) { 2 }))
+  let assert Ok(schedule.Failure(schedule.Broken("nobody is on duty"), ..)) =
+    list.find_map(list.take(seeds, 100), fn(seed) {
+      case simulation.explore(careless, seed, 100) {
+        Error(failure) -> Ok(failure)
+        Ok(_) -> Error(Nil)
+      }
+    })
   io.println(
     int.to_string(count)
-    <> " roster schedules preserved coverage and replayed on fresh stores",
+    <> " roster schedules preserved coverage and replayed on fresh stores; a departure that did not count left nobody on duty",
   )
 }

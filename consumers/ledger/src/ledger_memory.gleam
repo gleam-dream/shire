@@ -1,11 +1,11 @@
 //// Memory entry point: `gleam run -m ledger_memory`. Runs the scenario on
-//// the reference store, a fixed schedule with lost replies and duplicate
-//// deadline deliveries, and replays explored schedules on fresh stores.
+//// the reference store, a fixed schedule with a lost reply and a deadline
+//// delivered twice, and replays explored schedules on fresh stores.
 
-import folio/error
 import folio/port.{type Memory}
 import folio/runtime
-import folio/stepping as sim
+import folio/schedule.{Advance, Deliver, Submit}
+import folio/simulation.{type Simulation}
 import gleam/dict
 import gleam/int
 import gleam/io
@@ -15,8 +15,8 @@ import gleam/string
 import ledger.{type Ledger, type Ports, Ports}
 import ledger/memory.{type Books}
 import ledger/policy.{
-  type Book, Account, Cancelled, Current, Open, OutOfStep, OverLimit, Overdue,
-  Reminded, Standing,
+  type Book, Account, Cancelled, Current, Open, OverLimit, Overdue, Reminded,
+  Standing,
 }
 import ledger/scenario
 import ledger/wire.{
@@ -59,76 +59,117 @@ fn fresh(app: App) -> Store {
   s
 }
 
-fn requests(app: App) -> List(sim.Request(Books)) {
-  [
-    sim.request("a", app.invoice, Issue("acme", "a", 100, 5)),
-    sim.request("b", app.invoice, Issue("acme", "b", 150, 8)),
-    sim.request("c", app.invoice, Issue("acme", "c", 120, 3)),
-    sim.request("pay-a", app.payment, Pay("acme", "a", "p1", 100)),
-    sim.request("pay-b", app.payment, Pay("acme", "b", "p2", 200)),
-    sim.request("cancel-c", app.invoice, Cancel("acme", "c")),
-    sim.request("limit", app.credit, SetLimit("acme", 200)),
-    sim.request("again", app.invoice, Issue("acme", "d", 90, 2)),
-    sim.request("reopen-c", app.reopen, Reopen("acme", "c")),
-  ]
+/// The world is the store, so that a check can go on from where a run ended.
+fn simulated(
+  app: App,
+  calls: List(simulation.Call),
+  always: fn(Store) -> Result(Nil, String),
+) -> Simulation(Store) {
+  let start = fresh(app)
+  let anything = fn(_) { Ok(Nil) }
+  let assert Ok(sim) =
+    simulation.new(
+      world: start,
+      contexts: [simulation.context(start, fn(_, store) { store })],
+      links: [],
+      calls:,
+      always:,
+      idle: anything,
+      settled: anything,
+    )
+  sim
 }
 
-/// A hand-written schedule: the issue's reply is lost and it is retried,
-/// the due deadline is delivered twice, the overdue step fires after grace.
-fn fixed(app: App) -> Nil {
-  let issue = sim.request("x", app.invoice, Issue("acme", "x", 100, 10))
-  let schedule = [
-    sim.DropReply(issue),
-    sim.Submit(issue),
-    sim.Speculate(sim.request("y", app.invoice, Issue("acme", "y", 250, 10))),
-    sim.Advance(10),
-    sim.Redeliver(0),
-    sim.Advance(ledger.grace),
-    sim.Deliver(0),
-    sim.Submit(sim.request(
-      "late",
-      app.collection,
-      Collect("acme", "x", MarkOverdue),
-    )),
+fn within_limit(store: Store) -> Result(Nil, String) {
+  let assert Some(book) = book(store, "acme")
+  case policy.open_total(book) <= book.account.limit {
+    True -> Ok(Nil)
+    False -> Error("acme is over its limit")
+  }
+}
+
+fn explored(app: App) -> Simulation(Store) {
+  let calls = [
+    simulation.call("a", app.invoice, Issue("acme", "a", 100, 5)),
+    simulation.call("b", app.invoice, Issue("acme", "b", 150, 8)),
+    simulation.call("c", app.invoice, Issue("acme", "c", 120, 3)),
+    simulation.call("pay-a", app.payment, Pay("acme", "a", "p1", 100)),
+    simulation.call("pay-b", app.payment, Pay("acme", "b", "p2", 200)),
+    simulation.call("cancel-c", app.invoice, Cancel("acme", "c")),
+    simulation.call("limit", app.credit, SetLimit("acme", 200)),
+    simulation.call("again", app.invoice, Issue("acme", "d", 90, 2)),
+    simulation.call("reopen-c", app.reopen, Reopen("acme", "c")),
   ]
-  let assert Ok(run) = sim.run(fresh(app), schedule)
-  let assert Ok(again) = sim.run(fresh(app), schedule)
-  let assert True = run.trace == again.trace
-  // What each stage saved, read back after the schedule's prefix up to it.
-  let saved = fn(steps) {
-    let assert Ok(prefix) = sim.run(fresh(app), list.take(schedule, steps))
-    let invoice = scenario.invoice(book(prefix.store, "acme"), "x")
-    #(invoice.status, invoice.stage)
-  }
-  let assert #(Open, Current) = saved(3)
-  let assert #(Open, Reminded) = saved(5)
-  let assert #(Open, Overdue) = saved(7)
-  let assert #(Open, Overdue) = saved(8)
-  // The speculative issue left no row behind.
-  let assert #(100, 300) = scenario.within_limit(book(run.store, "acme"))
+  simulated(app, calls, within_limit)
+}
+
+/// A hand-written schedule: the issue is submitted again because its reply was
+/// lost, and the overdue step fires after grace.
+fn fixed(app: App) -> Nil {
+  let sim =
+    simulated(
+      app,
+      [
+        simulation.call("x", app.invoice, Issue("acme", "x", 100, 10)),
+        simulation.call(
+          "late",
+          app.collection,
+          Collect("acme", "x", MarkOverdue),
+        ),
+      ],
+      within_limit,
+    )
+  let schedule = [
+    Submit("x"),
+    Submit("x"),
+    Advance("ledger", 10),
+    Deliver("x.0"),
+    Advance("ledger", 10 + ledger.grace),
+    Deliver("x.0.0"),
+    Submit("late"),
+  ]
+  let assert Ok(run) = simulation.run(sim, schedule)
+  let assert True = simulation.run(sim, schedule) == Ok(run)
+  let told =
+    list.map(run.trace, fn(frame) {
+      list.map(frame.commits, fn(c) {
+        #(c.time, c.workflow, c.outcome, c.again)
+      })
+    })
   let assert [
-    sim.Frame(_, sim.Lost("x"), _),
-    sim.Frame(_, sim.Answer("x", issued), _),
-    sim.Frame(_, sim.Tentative("y", over), _),
-    sim.Frame(10, sim.Advanced, [_]),
-    sim.Frame(10, sim.Delivered(_, reminded), []),
-    sim.Frame(1010, sim.Advanced, [_]),
-    sim.Frame(1010, sim.Delivered(_, overdue), []),
-    sim.Frame(1010, sim.Answer("late", late), []),
-  ] = run.trace
-  let answered = fn(recorded: runtime.Recorded) {
-    let assert "invoice" = recorded.workflow
-    scenario.decoded(recorded.outcome, wire.invoice_answer(), wire.refusal())
+    [#(0, "invoice", "accepted IssuedWithin(200)", False)],
+    [#(0, "invoice", "accepted IssuedWithin(200)", True)],
+    [],
+    [#(10, "collection", "accepted Reminded", False)],
+    [],
+    [#(1010, "collection", "accepted Overdue", False)],
+    [#(1010, "collection", "refused OutOfStep", False)],
+  ] = told
+    as string.inspect(told)
+  // What each stage saved, and what it left due.
+  let stage = fn(steps) {
+    let assert Ok(prefix) = simulation.run(sim, list.take(schedule, steps))
+    let assert Ok(due) = runtime.ready(prefix.world, 10)
+    let invoice = scenario.invoice(book(prefix.world, "acme"), "x")
+    #(prefix.world, #(invoice.status, invoice.stage), due)
   }
-  let assert runtime.Accepted(IssuedWithin(200)) = answered(issued)
-  let assert runtime.Refused(OverLimit(100, 300)) = answered(over)
-  let assert "collection" = late.workflow
-  let assert runtime.Refused(OutOfStep) = scenario.collected(late.outcome)
-  // The deadlines' own outcomes: the duplicate delivered once, then overdue.
-  let assert "collection" = reminded.workflow
-  let assert runtime.Accepted(Reminded) = scenario.collected(reminded.outcome)
-  let assert "collection" = overdue.workflow
-  let assert runtime.Accepted(Overdue) = scenario.collected(overdue.outcome)
+  let assert #(issued, #(Open, Current), []) = stage(2)
+  let assert #(waiting, #(Open, Current), [deadline]) = stage(3)
+  let assert #(_, #(Open, Reminded), []) = stage(4)
+  let assert #(_, #(Open, Reminded), [_]) = stage(5)
+  let assert #(_, #(Open, Overdue), []) = stage(6)
+  let assert #(_, #(Open, Overdue), []) = stage(7)
+  // A second issue tried on a copy of the store is refused, and leaves no row.
+  let assert Ok(#(tried, runtime.Refused(OverLimit(100, 300)))) =
+    runtime.submit(issued, "y", app.invoice, Issue("acme", "y", 250, 10))
+  let assert #(100, 300) = scenario.within_limit(book(tried, "acme"))
+  let assert #(100, 300) = scenario.within_limit(book(run.world, "acme"))
+  // A deadline delivered twice is recorded once.
+  let assert Ok(#(once, reminded)) = runtime.deliver(waiting, deadline)
+  let assert Ok(#(twice, again)) = runtime.deliver(once, deadline)
+  let assert True =
+    again == reminded && runtime.data(twice) == runtime.data(once)
+  let assert Ok([]) = runtime.ready(twice, 10)
   Nil
 }
 
@@ -175,14 +216,6 @@ fn reopening() -> Nil {
   )
 }
 
-/// A schedule may name work that is not there, but no port may fail.
-fn sound(frame: sim.Frame) -> Bool {
-  case frame.observation {
-    sim.Failed(error.Port(_)) -> False
-    _ -> True
-  }
-}
-
 pub fn main() -> Nil {
   let assert Ok(app) = ledger.new(memory.ports())
   let _ =
@@ -195,27 +228,36 @@ pub fn main() -> Nil {
   reopening()
   let seeds =
     int.range(from: 0, to: 300, with: [], run: fn(acc, i) { [i, ..acc] })
+  // The limit holds after every commit, and no port fails: a fault is a
+  // failure of the run.
+  let #(sim, again) = #(explored(app), explored(app))
   list.each(seeds, fn(seed) {
-    let assert Ok(run) = sim.explore(fresh(app), requests(app), seed, 80)
-    let assert Ok(replay) = sim.run(fresh(app), run.schedule)
-    let assert True = run.trace == replay.trace as int.to_string(seed)
-    let assert True = list.all(run.trace, sound) as string.inspect(run.trace)
-    let _ = scenario.within_limit(book(run.store, "acme"))
-    let _ = scenario.within_limit(book(replay.store, "acme"))
-    Nil
+    case simulation.explore(sim, seed, 80) {
+      Error(failure) -> panic as schedule.show(failure)
+      Ok(run) -> {
+        let assert Ok(replay) = simulation.run(again, run.schedule)
+        let assert True = run.trace == replay.trace as int.to_string(seed)
+        Nil
+      }
+    }
   })
-  // One of the same seeds breaks the limit where `reopen` forgets the total.
+  // The same seeds break the limit where `reopen` forgets the total.
   let assert Ok(control) = ledger.new(forgetful())
-  let assert True =
-    list.any(seeds, fn(seed) {
-      let assert Ok(run) =
-        sim.explore(fresh(control), requests(control), seed, 80)
-      let assert Some(book) = book(run.store, "acme")
-      policy.open_total(book) > book.account.limit
+  let broken =
+    list.count(seeds, fn(seed) {
+      case simulation.explore(explored(control), seed, 80) {
+        Error(schedule.Failure(schedule.Broken("acme is over its limit"), ..)) ->
+          True
+        Error(failure) -> panic as schedule.show(failure)
+        Ok(_) -> False
+      }
     })
+  let assert True = broken > 0
   io.println(
     "memory: "
     <> int.to_string(list.length(seeds))
-    <> " explored schedules replayed and kept open total within limit; without the read one of them ended over it",
+    <> " explored schedules replayed and kept the open total within the limit; without the read "
+    <> int.to_string(broken)
+    <> " of them broke it",
   )
 }

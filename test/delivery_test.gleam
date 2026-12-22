@@ -2,7 +2,8 @@ import alarm
 import folio/context
 import folio/port
 import folio/runtime
-import folio/stepping as sim
+import folio/schedule.{Advance, Deliver, Frame, Submit}
+import folio/simulation
 import gleam/dict
 import gleam/option.{None, Some}
 import gleam/set
@@ -94,22 +95,27 @@ pub fn delivery_audit_finds_the_outcome_test() -> Nil {
 
 pub fn simulation_observes_the_outcome_test() -> Nil {
   let assert Ok(app) = alarm.new("alarm", alarm.memory())
-  let s = checked(app.definition)
+  let anything = fn(_) { Ok(Nil) }
+  let assert Ok(sim) =
+    simulation.new(
+      world: alarm.silent(),
+      contexts: [
+        simulation.context(checked(app.definition), fn(_, s) { runtime.data(s) }),
+      ],
+      links: [],
+      calls: [simulation.call("quiet", app.set, "quiet")],
+      always: anything,
+      idle: anything,
+      settled: anything,
+    )
   let assert Ok(run) =
-    sim.run(s, [
-      sim.Submit(sim.request("quiet", app.set, "quiet")),
-      sim.Advance(10),
-      sim.Deliver(0),
+    simulation.run(sim, [
+      Submit("quiet"),
+      Advance("alarm", 10),
+      Deliver("quiet.0"),
     ])
-  let assert [
-    _,
-    _,
-    sim.Frame(
-      10,
-      sim.Delivered(_, runtime.Recorded(_, runtime.Refused(reason))),
-      [],
-    ),
-  ] = run.trace
-  let assert True = reason == alarm.muted
-  Nil
+  let assert [_, _, Frame(_, [ring])] = run.trace
+  assert ring.time == 10
+  assert ring.workflow == "ring"
+  assert ring.outcome == "refused \"muted\""
 }

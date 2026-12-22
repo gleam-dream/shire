@@ -23,7 +23,8 @@ pub type Call =
 
 /// A context of the simulation, at its store's present state and clock. `see`
 /// puts what the rules read of it, such as `runtime.data`, into the
-/// application's own view of all contexts. It runs after each commit.
+/// application's own view of all contexts. It runs after each commit and each
+/// step of the clock.
 pub fn context(
   store: Store(Memory(db)),
   see: fn(world, Store(Memory(db))) -> world,

@@ -13,7 +13,8 @@ import folio/port.{
   type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
 }
 import folio/runtime
-import folio/stepping as simulation
+import folio/schedule.{type Run, Submit}
+import folio/simulation.{type Simulation}
 import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
@@ -409,49 +410,78 @@ fn calls(seed: Int) -> List(#(String, Call)) {
   |> list.map(fn(call) { #(call.0 <> "-" <> seed, call.1) })
 }
 
-fn request(
-  a: Billing(Memory(Books)),
-  call: #(String, Call),
-) -> simulation.Request(Books) {
+fn called(a: Billing(m), call: #(String, Call)) -> simulation.Call {
   case call.1 {
-    Issuing(c) -> simulation.request(call.0, a.issue, c)
-    Paying(c) -> simulation.request(call.0, a.pay, c)
-    Renaming(c) -> simulation.request(call.0, a.rename, c)
+    Issuing(c) -> simulation.call(call.0, a.issue, c)
+    Paying(c) -> simulation.call(call.0, a.pay, c)
+    Renaming(c) -> simulation.call(call.0, a.rename, c)
   }
+}
+
+/// Every balance is the total of the customer's open invoices.
+fn balanced(books: Books) -> Result(Nil, String) {
+  use #(customer, balance) <- list.try_each(dict.to_list(books.balances))
+  let open =
+    dict.filter(books.invoices, fn(id, line) {
+      id.0 == customer && line.status == Open
+    })
+    |> dict.values
+    |> list.map(fn(line) { line.cents })
+    |> int.sum
+  case balance == open {
+    True -> Ok(Nil)
+    False -> Error("the balance of " <> customer <> " is not its open total")
+  }
+}
+
+/// One seed's calls in memory. The world is the store, for its receipts.
+fn simulated(
+  ports: Ports(Memory(Books)),
+  seed: Int,
+) -> Simulation(runtime.Store(Memory(Books))) {
+  let assert Ok(a) = new(ports)
+  let start = runtime.memory(a.program, no_books()) |> runtime.checked
+  let anything = fn(_) { Ok(Nil) }
+  let assert Ok(sim) =
+    simulation.new(
+      world: start,
+      contexts: [simulation.context(start, fn(_, store) { store })],
+      links: [],
+      calls: list.map(calls(seed), called(a, _)),
+      always: fn(store) { balanced(runtime.data(store)) },
+      idle: anything,
+      settled: anything,
+    )
+  sim
 }
 
 /// Explore one seed's calls in memory, and run its schedule again on a fresh
 /// store.
-fn explored(a: Billing(Memory(Books)), seed: Int) -> simulation.Run(Books) {
-  let start = runtime.memory(a.program, no_books()) |> runtime.checked
-  let requests = list.map(calls(seed), request(a, _))
-  let assert Ok(run) = simulation.explore(start, requests, seed, 60)
-  let assert Ok(again) = simulation.run(start, run.schedule)
-  let assert True = run.trace == again.trace
-  let books = runtime.data(run.store)
-  let open =
-    dict.values(books.invoices)
-    |> list.filter(fn(line) { line.status == Open })
-    |> list.map(fn(line) { line.cents })
-    |> int.sum
-  let assert True = dict.values(books.balances) == [open]
-  run
+fn explored(seed: Int) -> Run(runtime.Store(Memory(Books))) {
+  case simulation.explore(simulated(memory(), seed), seed, 60) {
+    Error(failure) -> panic as schedule.show(failure)
+    Ok(run) -> {
+      let assert Ok(again) =
+        simulation.run(simulated(memory(), seed), run.schedule)
+      let assert True = run.trace == again.trace
+      run
+    }
+  }
 }
 
 /// Submit what each schedule kept, in its order, to PostgreSQL. Every receipt
 /// and every row must be the one the memory store holds.
 pub fn agreement(pool: process.Name(pog.Message)) -> Nil {
-  let assert Ok(memory) = new(memory())
   let assert Ok(a) = new(postgres())
   installed.emptied(pool, "billing")
   let db = installed.open(a.program, pool) |> runtime.checked
   let books = {
     use books, seed <- list.fold(support.range(0, seeds - 1), no_books())
-    let run = explored(memory, seed)
+    let run = explored(seed)
     let commands = calls(seed)
     list.each(run.trace, fn(frame) {
-      case frame.observation {
-        simulation.Answer(id, _) | simulation.Lost(id) -> {
+      case frame.action {
+        Submit(id) -> {
           let assert Ok(call) = list.key_find(commands, id)
           let assert Ok(Nil) = send(db, a, id, call)
           Nil
@@ -463,9 +493,9 @@ pub fn agreement(pool: process.Name(pog.Message)) -> Nil {
       let assert Ok(Some(_)) = runtime.audit(db, call.0)
       let assert True =
         timing.untimed(runtime.audit(db, call.0))
-        == timing.untimed(runtime.audit(run.store, call.0))
+        == timing.untimed(runtime.audit(run.world, call.0))
     })
-    let own = runtime.data(run.store)
+    let own = runtime.data(run.world)
     Books(
       balances: dict.merge(books.balances, own.balances),
       invoices: dict.merge(books.invoices, own.invoices),
@@ -581,7 +611,7 @@ fn burst(
 pub fn main() -> Nil {
   let assert Ok(a) = new(memory())
   let _ = scenario(runtime.memory(a.program, no_books()), a)
-  list.each(support.range(0, seeds - 1), explored(a, _))
+  list.each(support.range(0, seeds - 1), explored)
   io.println(
     "Balances matched the open invoices across "
     <> int.to_string(seeds)
