@@ -73,7 +73,7 @@ without "pending work is looked at first" moving "$engine" '      use seen <- re
         erase_pending(store, pool, picked, "", seen),
       )'
 without "an item whose turn is known goes" renewed "$engine" 'case option.map(dispatch.source, session.take) {' 'case option.map(None, session.take) {'
-without "an outlet's receipt is looked at first" renewed "$postgres" 'Some(receipt) -> Ok(#(now, Delivered(receipt.message)))' 'Some(_) -> Ok(#(now, Waiting))'
+without "an outlet's receipt is looked at first" renewed "$postgres" 'Some(_) -> Ok(#(now, Delivered))' 'Some(_) -> Ok(#(now, Waiting))'
 without "a receipt is erased by its time too" reused "$queries" ' AND j.moment = named.moment' ''
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
       sql.count(tx, queries.erase' '      use tx <- sql.serial(call)
