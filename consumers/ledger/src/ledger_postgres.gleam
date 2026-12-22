@@ -905,7 +905,6 @@ fn protected(
   let assert Ok(#(_, runtime.Refused(OverLimit(0, 200)))) = again()
   let assert Ok(runtime.Reproduced) = runtime.replay(store, id)
 
-  careless(pool, read)
   written(db)
   let assert [] = audited(db)
   let assert Ok(pog.Returned(rows: [], ..)) = fixture.miscounted(db)
@@ -967,9 +966,10 @@ fn alike(pool: process.Name(pog.Message), read: Read) -> Nil {
 const far = 9_000_000_000_000
 
 /// A new writer that forgets the total, in a workflow whose decision does not
-/// name the constraint either: the limit holds, and the turn is a fault.
+/// name the constraint either. Each store ends its turn as a fault, and the
+/// comparison finds it if only one of its ports forgets.
 fn careless(pool: process.Name(pog.Message), read: Read) -> Nil {
-  let invoice =
+  let tables =
     port.postgres(
       load: fn(db, c: wire.InvoiceCommand) {
         use account <- result.map(postgres.account(db, c.account))
@@ -990,19 +990,95 @@ fn careless(pool: process.Name(pog.Message), read: Read) -> Nil {
         ))
       },
     )
-  let assert Ok(app) = ledger.new(Ports(..postgres.ports(), invoice:))
-  let assert Ok(s) = runtime.open(app.definition, pool)
-  let assert Ok(#(s, runtime.Accepted(100))) =
-    runtime.submit(s, "careless", app.credit, OpenAccount("careless", 100))
-  let assert Ok(#(s, runtime.Accepted(_))) =
-    runtime.submit(s, "careless-1", app.invoice, Issue("careless", "1", 60, 9))
-  let assert Error(error.Constraint("accounts_within_limit")) =
-    runtime.submit(s, "careless-2", app.invoice, Issue("careless", "2", 60, 9))
-  let assert Ok(option.None) = runtime.audit(s, "careless-2")
+  let books =
+    port.memory(
+      load: fn(books, c: wire.InvoiceCommand) {
+        let standing = memory.standing(books, c.account)
+        #(option.None, Some(Standing(..standing, open: 0)))
+      },
+      save: fn(books, s) {
+        let c = s.command
+        memory.put_invoice(books, c.account, c.invoice, s.change)
+      },
+    )
+  let assert Ok(app) = ledger.new(Ports(..postgres.ports(), invoice: tables))
+  let assert Ok(store) = runtime.open(app.definition, pool)
+  let model = fn(ports) {
+    let assert Ok(app) = ledger.new(ports)
+    #(app, runtime.memory(app.definition, dict.new()))
+  }
+  let kept =
+    model(Ports(..memory.ports(), invoice: memory.within_limits(books)))
+
+  // A comparison needs an empty queue. The right port takes back the invoice
+  // that was issued, and with it the deadline.
+  let assert Ok(right) = ledger.new(postgres.ports())
+  let assert Ok(repair) = runtime.open(right.definition, pool)
+  let cancel = fn(account) {
+    let assert Ok(#(_, runtime.Accepted(Released(60)))) =
+      runtime.submit(
+        repair,
+        account <> "-cancel",
+        right.invoice,
+        Cancel(account, "1"),
+      )
+    Nil
+  }
+
+  // Each store by itself.
+  issues_twice(store, app, "careless")
   let assert #(60, 100) = scenario.within_limit(read("careless"))
+  cancel("careless")
+  issues_twice(kept.1, kept.0, "careless")
+
+  // The new port on one side, and what the application has on the other.
+  let compared = fn(account, model: #(Ledger(_), runtime.Store(_))) {
+    let steps = fn(app: Ledger(mode)) {
+      [
+        conformance.call(account, app.credit, OpenAccount(account, 100)),
+        conformance.call(account <> "-1", app.invoice, issue(account, "1")),
+        conformance.call(account <> "-2", app.invoice, issue(account, "2")),
+      ]
+    }
+    conformance.run(
+      postgres: conformance.side(store, fn(_) { read(account) }, steps(app)),
+      memory: conformance.side(
+        model.1,
+        fn(store) {
+          dict.get(runtime.data(store), account) |> option.from_result
+        },
+        steps(model.0),
+      ),
+    )
+  }
+  let differs = fn(account, model) {
+    let assert Error(difference) = compared(account, model)
+    let assert True = string.contains(difference, "accounts_within_limit")
+      as difference
+    cancel(account)
+  }
+  differs("careless-tables", model(memory.ports()))
+  // A memory port that was not given the rule.
+  differs("careless-books", model(Ports(..memory.ports(), invoice: books)))
   io.println(
-    "postgres: a workflow that neither reads the total nor names the constraint ended with the fault, and the limit held",
+    "careless: a writer that neither reads the total nor names the constraint ended with the fault in memory and on PostgreSQL, the limit held, and the comparison found it beside the right port and beside one without the rule",
   )
+}
+
+fn issue(account: String, id: String) -> wire.InvoiceCommand {
+  Issue(account, id, 60, far)
+}
+
+/// Both fit the limit alone, and not together.
+fn issues_twice(store, app: Ledger(mode), account: String) -> Nil {
+  let assert Ok(#(s, runtime.Accepted(100))) =
+    runtime.submit(store, account, app.credit, OpenAccount(account, 100))
+  let assert Ok(#(s, runtime.Accepted(_))) =
+    runtime.submit(s, account <> "-1", app.invoice, issue(account, "1"))
+  let assert Error(error.Constraint("accounts_within_limit")) =
+    runtime.submit(s, account <> "-2", app.invoice, issue(account, "2"))
+  let assert Ok(option.None) = runtime.audit(s, account <> "-2")
+  Nil
 }
 
 /// Writers that are no workflows, at READ COMMITTED.
@@ -1077,6 +1153,7 @@ pub fn main() -> Nil {
   io.println("with the constraint:")
   let #(pool, db, read) = connected("ledger")
   alike(pool, read)
+  careless(pool, read)
   checks(pool, db, read)
   protected(pool, db, read)
   io.println("postgres: all checks passed")

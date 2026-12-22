@@ -54,7 +54,7 @@ compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.
   consumers/reservations/src/reservations/orders.gleam \
   consumers/reservations/src/reservations_postgres.gleam \
   consumers/ledger/priv/migrations/*-beside_ledger_limit.sql \
-  consumers/ledger/src/ledger.gleam \
+  consumers/ledger/src/ledger.gleam consumers/ledger/src/ledger/memory.gleam \
   test/past_check.gleam test/event_check.gleam test/shop.gleam \
   examples/src/announced.gleam examples/src/handoff.gleam \
   examples/src/ordered.gleam

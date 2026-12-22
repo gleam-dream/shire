@@ -17,7 +17,8 @@ import ledger/wire.{
 pub type Books =
   Dict(String, Book)
 
-/// The ports, over books that keep the credit limit as the tables do.
+/// The ports, over books that keep the credit limit as the tables do. A port
+/// that is added to `Ports` does not compile here until it has its line.
 pub fn ports() -> Ports(Memory(Books)) {
   let Ports(credit:, invoice:, payment:, collection:, reopen:, closing:) =
     unkept()
@@ -27,7 +28,7 @@ pub fn ports() -> Ports(Memory(Books)) {
     payment: within_limits(payment),
     collection: within_limits(collection),
     reopen: within_limits(reopen),
-    closing:,
+    closing: within_limits(closing),
   )
 }
 
@@ -147,7 +148,7 @@ fn put_account(books: Books, id: String, account: Account) -> Books {
   dict.insert(books, id, book)
 }
 
-fn put_invoice(
+pub fn put_invoice(
   books: Books,
   account: String,
   id: String,

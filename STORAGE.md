@@ -337,11 +337,73 @@ What to know before you write such a trigger:
 Without the trigger it breaks the limit, one turn after another and in a race.
 With it, it is refused.
 
-**Nothing makes a new workflow keep the rule.** Every workflow that can break
-it must load the same total. Use one function for that read, a `CHECK` where
-SQL can state the rule, and a scheduled query that finds a breach. The
-inventory's `audit.sql` compares the counter with the sum; the ledger's
+**A new workflow must load the same total to refuse with the right numbers.**
+Nothing makes it do that, so use one function for that read, let the
+[factory](#one-factory-both-stores) put the rule on every port, and schedule a
+query that finds a breach. The inventory's `audit.sql` compares the counter with the sum; the ledger's
 `over_limit.sql` lists the accounts above their limit.
+
+### One factory, both stores
+
+Make a context in one function, and give it all its ports at once. The workflows,
+their rules and formats are then written once, and a store cannot be opened with
+half of them. The ledger's record has a field for each workflow:
+
+```gleam
+pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
+```
+
+`ledger.new(postgres.ports())` is the application, and `ledger.new(memory.ports())`
+its tests. `mode` keeps the two apart: a memory port among those of PostgreSQL
+does not compile.
+
+A rule that every writer must keep stands in one place on each side. On
+PostgreSQL that is the constraint. In memory it is one function, which the
+factory of the ports puts on each of them:
+
+```gleam
+pub fn ports() -> Ports(Memory(Books)) {
+  let Ports(credit:, invoice:, payment:, collection:, reopen:, closing:) =
+    unkept()
+  Ports(
+    credit: within_limits(credit),
+    invoice: within_limits(invoice),
+    payment: within_limits(payment),
+    collection: within_limits(collection),
+    reopen: within_limits(reopen),
+    closing: within_limits(closing),
+  )
+}
+```
+
+```gleam
+pub fn within_limits(
+  port: Port(Memory(Books), c, s, f, d),
+) -> Port(Memory(Books), c, s, f, d) {
+  use books: Books <- port.constrained(port)
+  let over = fn(book: Book) { policy.open_total(book) > book.account.limit }
+  case list.any(dict.values(books), over) {
+    True -> Error("accounts_within_limit")
+    False -> Ok(Nil)
+  }
+}
+```
+
+A workflow more is a field more, and the ports of neither side compile until it
+has its line there. **The compiler does not see a line without `within_limits`.** A test with a
+writer that forgets the total does. `careless` in
+[`ledger_postgres.gleam`](consumers/ledger/src/ledger_postgres.gleam) puts one in
+place of `invoice` and issues two invoices that fit alone and not together:
+
+| Where | What comes of the second |
+| --- | --- |
+| In memory, with the rule | `Constraint("accounts_within_limit")`, and nothing is saved |
+| On PostgreSQL | the same |
+| [Compared](#one-list-of-commands-both-stores), if one side's port forgets the total | The stores differ: one refuses, the other ends with the fault |
+| Compared, if the memory port was not given the rule | The stores differ: memory accepts |
+
+If both ports forget it in the same way, the two stores agree on the fault. So
+look at what each step came to.
 
 ## Reading outside a turn
 
