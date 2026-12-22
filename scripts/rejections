@@ -95,23 +95,41 @@ port_of() { # port_of <load's result> <the step's state> <save's result>
 import folio/workflow
 import gleam/result
 import pog
-pub fn client(ask:fn(pog.Connection)->Result(pog.Returned(Int),pog.QueryError)){
-  port.postgres(load:fn(db,c:String){let found=ask(db) $1},save:fn(db,s:port.Step(String,$2,Nil)){let made=ask(db) $3})
+pub fn client(ask:fn(pog.Connection)->Result(pog.Returned(Int),pog.QueryError),raw:pog.Connection){
+  port.postgres(load:fn(db,c:String){let found=ask(raw) $1},save:fn(db,s:port.Step(String,$2,Nil)){let made=ask(raw) $3})
 }"
 }
-loads='result.map(port.one(found),fn(n){#(n,c)})'
-saves='port.wrote(made,rows:1)'
+loads='result.map(port.one(db,ask),fn(n){#(n,c)})'
+saves='port.wrote(db,ask,rows:1)'
 accept 'PostgreSQL port' "$(port_of "$loads" Int "$saves")"
 reject 'a save of another state than the load' "$(port_of "$loads" String "$saves")" 'Type mismatch' 'port.Step(String, Int, a)' 'port.Step(String, String, Nil)'
-reject 'a query error as the failure of a load' "$(port_of 'result.map(found,fn(n){#(n.count,c)})' Int "$saves")" 'Type mismatch' 'fn(pog.Connection, String) -> Result(#(Int, String), port.Failure)' 'fn(pog.Connection, String) -> Result(#(Int, String), pog.QueryError)'
-reject 'a query error as the failure of a save' "$(port_of "$loads" Int 'result.replace(made,Nil)')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, pog.QueryError)'
-reject 'a refusal from a save' "$(port_of "$loads" Int 'workflow.Refuse(Nil)')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> workflow.Decision(a, b, Nil)'
-reject 'a reason as the failure of a save' "$(port_of "$loads" Int 'Error("no")')" 'Type mismatch' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(pog.Connection, port.Step(String, Int, Nil)) -> Result(Nil, String)'
-reject 'a PostgreSQL function in a memory port' 'import folio/port
+reject 'a query error as the failure of a load' "$(port_of 'result.map(found,fn(n){#(n.count,c)})' Int "$saves")" 'Type mismatch' 'fn(port.Db(port.Reading), String) -> Result(#(Int, String), port.Failure)' 'fn(port.Db(port.Reading), String) -> Result(#(Int, String), pog.QueryError)'
+reject 'a query error as the failure of a save' "$(port_of "$loads" Int 'result.replace(made,Nil)')" 'Type mismatch' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> Result(Nil, pog.QueryError)'
+reject 'a refusal from a save' "$(port_of "$loads" Int 'workflow.Refuse(Nil)')" 'Type mismatch' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> workflow.Decision(a, b, Nil)'
+reject 'a reason as the failure of a save' "$(port_of "$loads" Int 'Error("no")')" 'Type mismatch' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> Result(Nil, port.Failure)' 'fn(port.Db(port.Writing), port.Step(String, Int, Nil)) -> Result(Nil, String)'
+# The turn's transaction is a handle: a port can neither end it, nor give it to
+# the driver, nor write with the one that only reads.
+handled() { # handled <the handle's access> <what a port does with it>
+  printf '%s\n' "import folio/port
+import folio/runtime
 import pog
-pub fn bad(load:fn(pog.Connection,Int)->Result(#(Int,Nil),port.Failure),save:fn(pog.Connection,port.Step(Int,Int,Nil))->Result(Nil,port.Failure)){
+pub fn ask(db){pog.query(\"SELECT 1\")|>pog.execute(db)}
+pub fn client(db:port.Db($1),raw:pog.Connection,s:runtime.Store(port.Postgres)){#(db,raw,s,$2)}"
+}
+accept 'writes one after the other' "$(handled port.Writing '{let _=port.wrote(db,ask,rows:1) let _=port.wrote(db,ask,rows:1) port.wrote(db,ask,rows:1)}')"
+reject 'a transaction between two writes' "$(handled port.Writing '{let _=port.wrote(db,ask,rows:1) let _=pog.transaction(db,fn(tx){ask(tx)}) port.wrote(db,ask,rows:1)}')" 'Type mismatch' 'pog.Connection' 'port.Db(port.Writing)'
+reject 'a query on the handle itself' "$(handled port.Writing 'ask(db)')" 'Type mismatch' 'pog.Connection' 'port.Db(port.Writing)'
+reject 'a transaction as a query' "$(handled port.Writing 'port.rows(db,fn(c){pog.transaction(c,fn(tx){ask(tx)})})')" 'Type mismatch' 'fn(pog.Connection) -> Result(pog.Returned(Nil), pog.QueryError)' 'fn(pog.Connection) -> Result(pog.Returned(Nil), pog.TransactionError(pog.QueryError))'
+reject 'a handle made from a connection' "$(handled port.Writing 'port.wrote(port.Db(raw),ask,rows:1)')" 'Unknown module value'
+accept 'read of a load' "$(handled port.Reading 'port.rows(db,ask)')"
+reject 'a write in a load' "$(handled port.Reading 'port.wrote(db,ask,rows:1)')" 'Type mismatch' 'port.Db(port.Writing)' 'port.Db(port.Reading)'
+reject 'several writes in a load' "$(handled port.Reading 'port.each(db,[""],key:fn(k){k},query:fn(c,_){ask(c)})')" 'Type mismatch' 'port.Db(port.Writing)' 'port.Db(port.Reading)'
+accept 'read of a store' "$(handled port.Reading 'runtime.read(s,port.rows(_,ask))')"
+reject 'a write in a read of a store' "$(handled port.Reading 'runtime.read(s,port.wrote(_,ask,rows:1))')" 'Type mismatch' 'port.Db(port.Writing)' 'port.Db(port.Reading)'
+reject 'a PostgreSQL function in a memory port' 'import folio/port
+pub fn bad(load:fn(port.Db(port.Reading),Int)->Result(#(Int,Nil),port.Failure),save:fn(port.Db(port.Writing),port.Step(Int,Int,Nil))->Result(Nil,port.Failure)){
   port.memory(load,save)
-}' 'Type mismatch' 'fn(pog.Connection, Int) -> #(Int, a)' 'fn(pog.Connection, Int) -> Result(#(Int, Nil), port.Failure)'
+}' 'Type mismatch' 'fn(port.Db(port.Reading), Int) -> #(a, b)' 'fn(port.Db(port.Reading), Int) -> Result(#(Int, Nil), port.Failure)'
 reject 'evidence in the format of another state' 'import folio/codec
 import folio/port
 pub fn bad(p:port.Port(port.Postgres,Int,Int,Nil,Nil)){port.recorded(p,state:codec.text,facts:codec.unit)}' 'Type mismatch' 'codec.Codec(Int)' 'codec.Codec(String)'
@@ -124,7 +142,7 @@ pub fn bad(s:runtime.Store(port.Memory(Int))){runtime.read(s,fn(_){Ok(Nil)})}' '
 reject 'a query error as the failure of a read' 'import folio/port
 import folio/runtime
 import pog
-pub fn bad(s:runtime.Store(port.Postgres),ask:fn(pog.Connection)->Result(Int,pog.QueryError)){runtime.read(s,ask)}' 'Type mismatch' 'fn(pog.Connection) -> Result(Int, port.Failure)' 'fn(pog.Connection) -> Result(Int, pog.QueryError)'
+pub fn bad(s:runtime.Store(port.Postgres),ask:fn(port.Db(port.Reading))->Result(Int,pog.QueryError)){runtime.read(s,ask)}' 'Type mismatch' 'fn(port.Db(port.Reading)) -> Result(Int, port.Failure)' 'fn(port.Db(port.Reading)) -> Result(Int, pog.QueryError)'
 reject 'a request to a memory store of another value' 'import folio/port
 import folio/runtime
 import folio/simulation
