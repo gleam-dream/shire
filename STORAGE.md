@@ -173,6 +173,14 @@ does not search. From which rate on it matters was not measured.
 [OPERATIONS](OPERATIONS.md#conflicts-between-turns-that-share-nothing) says how
 the events show it.
 
+**Updates do it too, right after a table was filled in bulk.** Its pages are
+full, so an updated row moves to another page and gets a new index entry, beside
+the keys that other turns have just looked up. Among 100,000 such rows with keys
+in order, 2,500 unrelated updates a second lost 3 to 4% of their attempts, and
+under 1% if the table had room: `ALTER TABLE … SET (fillfactor = 80)` before the
+fill. Without it, at 1,400 a second, the first update of each row lost 2% and the
+second under 1%: by then the pages have room.
+
 ## A rule that every writer must keep
 
 An account of the [ledger](consumers/ledger/src/ledger.gleam) may not owe more
