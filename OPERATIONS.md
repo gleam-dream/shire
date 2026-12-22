@@ -817,8 +817,11 @@ command, and nothing runs.
   are digests too.
 - It is safe beside turns, workers and a second erasure. It makes a turn run
   again only if both write the same row.
-- It may be interrupted: each page of receipts is one transaction, and the next
-  call finishes.
+- It may be interrupted: each page of receipts is erased in one transaction, and
+  the next call finishes.
+- It reads a page in one transaction, asks `about` outside of any, and erases in
+  another. It erases the receipts that it asked about and no others: if an ID was
+  forgotten and used again in between, what stands there now stays.
 - It reads every receipt, in pages of 500, and ends after the last one. On one
   machine a million took 3 seconds with an `about` that compares the text, 9 in
   a run beside other programs, and 13, in an earlier build, with one that decodes

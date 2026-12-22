@@ -888,7 +888,16 @@ fn attempt(
   case previous {
     Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
       Error(error.ReusedId)
-    Some(e) -> Ok(p.Replay(e))
+    // An item can be queued again after its turn: its sender was forgotten and
+    // ran again. The turn that is known stands for it, so the item goes.
+    Some(e) ->
+      case option.map(dispatch.source, session.take) {
+        None
+        | Some(Ok(Nil))
+        | Some(Error(error.Obsolete))
+        | Some(Error(error.TooEarly)) -> Ok(p.Replay(e))
+        Some(Error(fault)) -> Error(fault)
+      }
     None -> {
       use _ <- result.try(case dispatch.source {
         None -> Ok(Nil)
@@ -1205,16 +1214,19 @@ fn erase_recorded(
       case about(row.machine, row.command, row.moment), row.waiting {
         Ok(False), _ -> seen
         Ok(True), Some(id) -> #(chosen, [id, ..waiting], unread)
-        Ok(True), None -> #([row.id, ..chosen], waiting, unread)
+        Ok(True), None -> #([#(row.id, row.moment), ..chosen], waiting, unread)
         Error(Nil), _ -> #(chosen, waiting, noted(unread, row.machine))
       }
     })
+  // Each by its time as well. Since the page was read an ID can have been erased,
+  // forgotten and used again, and `about` has not seen what it stands for now.
   use erased <- result.try(case chosen {
     [] -> Ok(0)
     _ -> {
       use call <- upkeep(store, pool)
       use tx <- sql.aside(call)
-      sql.count(tx, queries.erase(_, chosen))
+      let #(ids, moments) = list.unzip(chosen)
+      sql.count(tx, queries.erase(_, ids, moments))
     }
   })
   let seen = #(seen.0 + erased, #(waiting, unread))
@@ -1642,24 +1654,15 @@ fn forward(
   work: p.Work,
 ) -> Result(sql.Call, Fault) {
   use sink <- result.try(sink(store, work.message.target))
-  use #(pending, now) <- result.try(
-    sql.stamped(call, fn(tx, now) {
-      use pending <- result.map(pg.eligible(tx, work, now))
-      #(pending, now)
-    }),
-  )
-  case pending, now < work.due {
+  use #(now, found) <- result.try(pg.outgoing(call, work))
+  case found, now < work.due {
     _, True -> Error(error.TooEarly)
-    True, False ->
+    // Delivered before. The second half gives that receipt.
+    pg.Delivered(message), False if message == work.message -> Ok(call)
+    pg.Waiting, False ->
       offer(store, call, sink, work.id, work.message.body, now)
       |> result.replace(sql.acknowledged(call))
-    False, False -> {
-      use record <- result.try(pg.receipt(call, work.id))
-      case record {
-        Some(r) if r.message == work.message -> Ok(call)
-        _ -> Error(error.Obsolete)
-      }
-    }
+    _, False -> Error(error.Obsolete)
   }
 }
 

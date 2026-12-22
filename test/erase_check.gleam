@@ -7,7 +7,7 @@ import folio/conformance.{call}
 import folio/error.{Erased, Rejected, Unacknowledged}
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
-import folio/runtime.{Accepted, Erasure, Owed}
+import folio/runtime.{Accepted, Erasure, Owed, Refused}
 import folio/workflow
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
@@ -35,6 +35,8 @@ const scenarios = [
   #("repeated", repeated),
   #("settling", settling),
   #("worker", worker),
+  #("renewed", renewed),
+  #("reused", reused),
   #("adopted", adopted),
   #("granted", granted),
   #("copied", copied),
@@ -561,6 +563,78 @@ fn worker(admin: Pool) -> Nil {
   )
 }
 
+/// Only the sender is erased and forgotten. When it runs again its items have
+/// their IDs of before, and what these did stands: each goes at its next
+/// delivery, and the receiver of the outlet is not called again.
+fn renewed(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "renewed")
+  let seen = process.new_subject()
+  let assert Ok(asking) =
+    runtime.connect(
+      installed.open(w.desk.definition, desk),
+      w.desk.questions,
+      fn(id, _, _) {
+        process.send(seen, id)
+        Ok(Nil)
+      },
+    )
+  let send = fn() {
+    let assert Accepted(Nil) =
+      insist(asking, "later", w.desk.later, #(person, True))
+    let assert Accepted(Nil) = insist(asking, "ask", w.desk.ask, #(person, 1))
+    process.sleep(20)
+    let assert Ok([_, _] as tickets) = runtime.ready(asking, 10)
+    list.map(tickets, fn(ticket) {
+      let assert Ok(#(_, outcome)) = runtime.deliver(asking, ticket)
+      #(runtime.id(ticket), outcome)
+    })
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  }
+  let first = send()
+  let assert Ok(_) = process.receive(seen, 0)
+  let commands = [
+    codec.encode(codec.pair(codec.text, codec.boolean), #(person, True)),
+    codec.encode(codec.pair(codec.text, codec.integer), #(person, 1)),
+  ]
+  let senders = fn(name, body, _) {
+    Ok(name != "questions" && list.contains(commands, Ok(body)))
+  }
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(asking, senders)
+  process.sleep(5)
+  let assert Ok(2) = runtime.forget(asking, 1, 10)
+  let assert True = send() == first
+  let assert Error(Nil) = process.receive(seen, 0)
+  let assert Ok(left) = runtime.backlog(asking)
+  let assert #(0, 0) = #(left.pending, left.paused)
+  io.println(
+    "postgres: items that a forgotten turn queued again were done at their next delivery, and called no receiver",
+  )
+}
+
+/// While `about` reads a page, its receipt is erased and forgotten and the ID
+/// used again. What stands there now was not asked about, and is still open.
+fn reused(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "reused")
+  let assert Refused(_) = insist(w.cases, "id", w.office.cases, Approve(person))
+  let about = owing.about(person)
+  let assert Ok(Erasure(0, [], [])) =
+    runtime.erase(w.cases, fn(name, body, at) {
+      let assert Ok(True) = about(name, body, at)
+      let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
+      process.sleep(5)
+      let assert Ok(1) = runtime.forget(w.cases, 1, 1)
+      let assert Owed =
+        insist(w.cases, "id", w.office.cases, Open("new", now(w) + 600_000))
+      Ok(True)
+    })
+  let assert runtime.Open = owing_check.settled(w, "id")
+  approve(w, "new")
+  let assert runtime.Settled(Ok("approved new")) = owing_check.settled(w, "id")
+  io.println(
+    "postgres: an erasure left a request alone that had taken the ID of a receipt it had read",
+  )
+}
+
 /// The rows that an older Folio left of its instances name no turn.
 fn adopted(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "adopted")
@@ -922,6 +996,11 @@ fn apart(admin: Pool) -> Nil {
   let assert #(["folio_journal_pkey"], 0) = both(mixed, fn() { Nil })
   let assert Accepted(Nil) =
     insist(w.asking, "p", w.desk.told, #(person, "told"))
+  let moment =
+    installed.number(
+      desk,
+      "SELECT moment FROM desk.folio_journal WHERE id = 'input:p'",
+    )
   let tracked = fn() {
     let assert Ok(1) =
       pog.transaction(pog.named_connection(desk), fn(db) {
@@ -934,7 +1013,7 @@ fn apart(admin: Pool) -> Nil {
             fn(sql) { pog.query(sql) |> pog.execute(db) },
           ),
         )
-        queries.erase(db, ["input:p"])
+        queries.erase(db, ["input:p"], [moment])
         |> result.map(fn(returned) { returned.count })
       })
     Nil

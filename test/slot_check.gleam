@@ -48,9 +48,8 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   // An item is itself only with the slot it has.
   list.each(works, fn(item) {
     use slot <- list.each(slots)
-    let assert Ok(eligible) =
-      sql.serial(call(), pg.eligible(_, p.Work(..item, slot:), 0))
-    let assert True = eligible == { slot == item.slot }
+    let assert Ok(#(_, found)) = pg.outgoing(call(), p.Work(..item, slot:))
+    let assert True = { found == pg.Waiting } == { slot == item.slot }
       as string.inspect(#(item.slot, slot))
   })
   list.each(works, fn(item) {

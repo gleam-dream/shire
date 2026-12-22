@@ -304,10 +304,11 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
-/// Leave of these receipts the digest of the ID and the time it was written.
-/// With each goes what it owed, the receipt of the reply to that, and the row
-/// of its instance if the latest turn there goes too or is not known, as in an
-/// adopted installation. What one of them settled for another receipt stays,
+/// Leave of these receipts the digest of the ID and the time it was written. Each
+/// is named by its ID and the time of its turn: under one ID there can be another
+/// by now. With each goes what it owed, the receipt of the reply to that, and the
+/// row of its instance if the latest turn there goes too or is not known, as in
+/// an adopted installation. What one of them settled for another receipt stays,
 /// and names it by the digest.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -316,21 +317,31 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
 pub fn erase(
   db: pog.Connection,
   arg_1: List(String),
+  arg_2: List(Int),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Leave of these receipts the digest of the ID and the time it was written.
--- With each goes what it owed, the receipt of the reply to that, and the row
--- of its instance if the latest turn there goes too or is not known, as in an
--- adopted installation. What one of them settled for another receipt stays,
+  "-- Leave of these receipts the digest of the ID and the time it was written. Each
+-- is named by its ID and the time of its turn: under one ID there can be another
+-- by now. With each goes what it owed, the receipt of the reply to that, and the
+-- row of its instance if the latest turn there goes too or is not known, as in
+-- an adopted installation. What one of them settled for another receipt stays,
 -- and names it by the digest.
-WITH settled AS (
-  DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
+WITH chosen AS (
+  SELECT j.shard, j.id
+  FROM unnest($1::text[], $2::bigint[]) AS named (id, moment)
+  JOIN folio_journal j
+    ON j.shard = get_byte(sha256(decode(replace(named.id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+    AND j.id = named.id AND j.moment = named.moment
+), settled AS (
+  DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.reply
 ), gone AS (
   DELETE FROM folio_journal
   WHERE (shard, id) IN (
-    SELECT get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0), id
-    FROM (SELECT unnest($1::text[]) AS id UNION ALL SELECT reply FROM settled) AS named)
+    SELECT shard, id FROM chosen
+    UNION ALL
+    SELECT get_byte(sha256(decode(replace(reply, '\\'::text, '\\\\'::text), 'escape'::text)), 0), reply
+    FROM settled)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
@@ -339,12 +350,13 @@ WITH settled AS (
     AND (i.turn IS NULL OR i.turn = gone.id)
 ), settling AS (
   UPDATE folio_obligations o SET turn = gone.digest
-  FROM gone WHERE o.turn = gone.id AND o.id <> ALL ($1::text[])
+  FROM gone WHERE o.turn = gone.id AND o.id NOT IN (SELECT id FROM chosen)
 )
 INSERT INTO folio_erased (digest, recorded_at) SELECT digest, recorded_at FROM gone
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
+  |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

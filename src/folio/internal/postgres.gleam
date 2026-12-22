@@ -340,14 +340,35 @@ pub fn latest(tx: Tx, limit: Int) -> Result(List(p.Saved), Fault) {
   )
 }
 
-/// Confirm the delivery is still pending before calling an external sink.
-/// This read commits before any I/O. It is not an exclusive lease.
-pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {
+/// What there is of an outlet's item before its receiver is called.
+pub type Outgoing {
+  /// It has a receipt, for this message. The receiver took it.
+  Delivered(p.Envelope)
+  Waiting
+  /// It is gone, or held back.
+  Gone
+}
+
+/// Look at an outlet's item before its receiver is called, with the time. This
+/// read commits before any I/O. It is not an exclusive lease.
+pub fn outgoing(
+  call: sql.Call,
+  work: p.Work,
+) -> Result(#(Int, Outgoing), Fault) {
   let p.Work(id, due, p.Envelope(target, body), held) = work
-  use rows <- result.map(
-    sql.rows(tx, queries.eligible(_, id, due, target, body, slot(held), now)),
-  )
-  rows != []
+  use tx, now, #(_, found) <- with_receipt(call, id)
+  case found {
+    Some(receipt) -> Ok(#(now, Delivered(receipt.message)))
+    None -> {
+      use rows <- result.map(
+        sql.rows(tx, queries.eligible(_, id, due, target, body, slot(held), now)),
+      )
+      case rows {
+        [] -> #(now, Gone)
+        _ -> #(now, Waiting)
+      }
+    }
+  }
 }
 
 /// Stamp each batch with the same database instant used to select due
