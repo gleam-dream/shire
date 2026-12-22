@@ -1,5 +1,5 @@
-//// A listener is added to a context that has a past, is sent that past, and is
-//// removed again. STORAGE.md quotes it. `scripts/check` runs it.
+//// An outlet more for a context that has a past, which is sent through it, and
+//// the outlet's removal, which STORAGE.md quotes. `scripts/check` runs it.
 
 import fan.{numbered}
 import folio/codec

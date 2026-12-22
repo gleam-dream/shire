@@ -53,7 +53,9 @@ the table: `Storage("42P01")`. Work for a workflow that only the new release
 knows waits in the queue, counted by `backlog`, until a new node takes it. To
 go back, deploy the older release; it opens as before. Before you remove a
 workflow or an outlet, let its pending work run out, because nothing takes it
-afterwards. `runtime.queues` shows what is left as `Unserved(name)`.
+afterwards. `runtime.queues` shows what is left as `Unserved(name)`. A new
+subscriber needs only its link; an event needs the grants on
+`folio_subscriptions`.
 `examples/src/deployment.gleam` runs these cases.
 
 ### A release that raises the revision
@@ -321,6 +323,11 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
   `folio_journal`, `folio_instances` and `folio_obligations`, and `INSERT` on
   `folio_erased`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
   Run them as the owner or a maintenance role.
+- `folio_subscriptions` belongs to contexts that declare [events](#subscribers).
+  With `SELECT` the application's role copies events, and with `INSERT` it
+  subscribes and imports. It cannot end a subscription. `event.unsubscribe`,
+  `resubscribe` and `rename` need `UPDATE` there, and so does `runtime.erase` for
+  a context with events. Give that to the operator's role only.
 
 Only the application's workflows should write the tables that a decision reads.
 Another program must do it in a serializable transaction. A trigger can change
@@ -603,10 +610,12 @@ IDs may sort as they like: the journal's key
 | Signal | Source | Watch for |
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all, including future and paused), `due` (can be delivered now), `paused`, `oldest_due` | `now - oldest_due` growing: delivery falls behind. `paused > 0`: see [quarantine](#quarantine-and-repair). |
-| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each reply not fetched, and each outlet or workflow that this release does not have (`Unserved`): `pending`, `late`, `paused`, `oldest`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `SchemaChanged` or `Standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
+| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each event to copy, each [subscriber](#subscribers), each reply not fetched, and each queue that this process does not serve (`Unserved`): `pending`, `late`, `paused`, `oldest`, `untaken`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `SchemaChanged` or `Standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
+| A subscriber that nobody serves | `event.overview(store)`: `queued.untaken`, since when the next copy has been there to take | `now - untaken` over a time of your choice: see [subscribers](#subscribers). |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
 | Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
 | Lateness | `late_ms` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
+| An event that nobody hears | `Unheard` | Any, if somebody should listen. An import brings such events later. |
 | Worker | `WorkerStarted`, `PageLost`, `Quarantined`, `Dropped(n)` | Starts that repeat. Any `Quarantined`. `Dropped`: the observer was too slow, or not running, and `n` events are lost. |
 | One delivered item | `runtime.audit_delivery(store, id)`, with the ID from an event or the quarantine | Its command, time and outcome. Sensitive data. |
 | Clock | `runtime.now(store)` | A jump against the clock of the hosts. |
@@ -813,6 +822,46 @@ Several deployments of one context may send to one receiver
 ([STORAGE.md](STORAGE.md#two-deployments-one-receiver)). A **copy** of a
 database is the exception until you [detach it](#a-copy-beside-the-original).
 
+### Subscribers
+
+A subscription is a row of `folio_subscriptions` in the sender's database. The
+first `runtime.link` that names a subscriber writes it, and no later start writes
+there. **It ends only by hand.** STORAGE.md says how to
+[add](STORAGE.md#a-listener-more) and [remove](STORAGE.md#a-listener-less) one.
+
+`event.overview(store)` lists every event with its subscribers: the name and the
+former ones, the listener's address, `since`, `ended`, whether this process has the
+link, and what waits.
+
+**A subscriber that no process serves** keeps its copies, and they add up. Folio
+does not guess when that is too long. `queued.untaken` is since when the next copy has
+been there to take. A worker takes it within a few polls, so warn when `now - untaken` passes a time
+of your choice. An old value means one of two things:
+
+- no process has the link. `pending` only grows. Deploy one that has it, or end the
+  subscription;
+- the process that has it is that far behind. Then `pending` falls.
+
+While nothing waits there is nothing to see from the queue. Then only
+`linked: False` in every process says that nobody would serve it.
+
+| To | Call | It answers |
+| --- | --- | --- |
+| end a subscription | `event.unsubscribe` | `Obsolete` if it has ended |
+| delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended |
+| begin it again, from now on | `event.resubscribe`, then `import_past` | |
+| give it another name | `event.rename`, **before** the release with the new name | |
+| send what it has lost once more | `runtime.send_again` with the ID of each copy | also for a copy made under an old name |
+
+`import_past` does not help a listener that was restored to an older backup: for
+the sender these copies are delivered. Send them again by their receipts, in the
+sender's `folio_journal` under the `machine` `<event>/<first name>`.
+
+A copy waits as an outlet's item does, and is paused and resumed like one. An
+event that waits to be copied stands in the context's own work. If its copying is
+paused, no listener has it. A cause is the missing `SELECT` on
+`folio_subscriptions` (`storage 42501`): grant it, then `resume_all`.
+
 ## Time
 
 Every turn is stamped with the clock of the database server, in Unix
@@ -855,7 +904,7 @@ WHERE shard = get_byte(sha256(convert_to(id, 'UTF8')), 0);
 ### Erasing a person
 
 `runtime.erase(store, about)` removes what Folio keeps of the turns and messages
-that `about` picks. `about` gets the name of a workflow or outlet, a command as
+that `about` picks. `about` gets the name of a workflow, outlet or event, a command as
 text, and a time; it decodes the command with the address's codec and answers
 whether it concerns the person, or `Error(Nil)` if it cannot tell.
 `ledger.about` in `consumers/ledger` is an example.
@@ -864,13 +913,29 @@ whether it concerns the person, or `Error(Nil)` if it cannot tell.
    the IDs of their orders, for example, which only the rows that go next hold.
    The list belongs to the application. Keep it outside this database's backups.
 2. Delete the application's own rows, in a workflow. Its message ID must not name
-   the person.
+   the person. **In a context with events this must come before step 3**, because
+   an [import](STORAGE.md#the-past-of-a-new-listener) reads those rows.
 3. Call `runtime.erase` until it returns `Erasure(0, [], [])`.
 4. If the person's data crosses a [link](#links), do the same in the other
    context. **Erase the sender first**, until nothing waits there: a message that
    is still queued brings the person back, or meets its own erased receipt.
 5. Run the list again now and then. A message about the person that comes later
    is a new one, and its receipt, also of a refusal, names them again.
+
+**Events.** `about` gets an event's name both for the event and for every copy of
+it. So the erasing program needs the event, and no link. It finds a person whose
+event waits, is being copied, or was copied. Beside an import the erasure waits
+until the open page has been queued, and then finds it; a page that is read later
+does not have the rows that you deleted. That holds only if `page` reads with the
+`Db` that it is given.
+
+Two cases Folio cannot close:
+
+- If the application's rows are deleted after the erasure, an import knows only
+  what was announced or copied before, by its digest. For a listener that never had
+  the person's events it brings them. Delete the rows first.
+- After `runtime.forget` nothing here knows the ID. Only your own tables, and your
+  list of erasures, keep an import from bringing the person back.
 
 Of a receipt are left the SHA-256 digest of its ID and the time it was written,
 in `folio_erased`. The command, outcome, trace and instance key are gone. So are
@@ -1018,7 +1083,8 @@ ID that it had. Whoever still has it takes it for a repeat, so send again too
 many rather than too few.
 
 1. **What this context received.** For each context that sends here, list what
-   its outlet delivered from some minutes before the backup **began** on, and call
+   its outlet or subscription (`<event>/<first name>`) delivered from some minutes before
+   the backup **began** on, and call
    `send_again` **there** for each ID, with a store that has the link:
 
    ```sql
@@ -1065,8 +1131,9 @@ sends later can be lost, or make the original's message a repeat.
 **Before a copy starts a worker, detach it, or give it no way to the
 receivers.** Call `runtime.detach(store, copy: "staging")` on the copy, before
 `link`, `connect` and the worker. In one transaction it gives the
-copy a new identity and pauses what waits in its outlets, with the reason
-`copied`: the original sends that. Deadlines and messages for the definition's own
+copy a new identity and pauses what waits in its outlets, the events that wait to
+be copied and the copies for subscribers, with the reason `copied`: the original
+sends that. Deadlines and messages for the definition's own
 workflows go on. Anything else is paused too, so a definition older than the
 copy's data holds back more, and never sends what it does not know: if one of
 those was for a workflow, `resume` it. To hold back what waits in a copy that is

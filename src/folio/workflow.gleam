@@ -33,6 +33,16 @@ pub type Outlet(c) =
 /// What `decide` chose. `Accept` answers now and records a change, `Owe`
 /// records a change and answers later, `Refuse` changes nothing.
 ///
+/// **One change names the whole transition.** What happens together stands in one
+/// record, so `decide` cannot name half of it, and `save` and `evolve` read the
+/// same value:
+///
+///     Placed(order: String, total: Int, lines: List(Line))
+///
+/// The order and its total always come together, so they are fields. Only the
+/// number of lines is open, so only those are a list. A list of small changes,
+/// `[Created(id), Totalled(9)]`, would also allow an order without a total.
+///
 /// `Settle` is `Accept` for a turn that also ends what its instance owes:
 /// `owed` is the answer or the refusal of every command that this instance
 /// answered with `Owe` and has not settled. If there is none, the turn ends

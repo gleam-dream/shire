@@ -346,7 +346,22 @@ each call ended and where its time went
 
 ### To another context
 
-A context reaches another one through an outlet, and a **link** joins the two:
+What others may want to know, a context announces as an **event**. Each listener
+subscribes where the contexts are connected, and gets a copy of its own, with its
+own queue, retries and receipt. The sender changes nothing for a new one. From
+[`announced`](examples/src/announced.gleam):
+
+```gleam
+react: fn(step, _) { [event.announce(placed, step.change)] },
+```
+
+```gleam
+event.subscribe(placed, "billing", to: billing.take, command: fn(placed) {
+  #(placed.order, placed.total)
+}),
+```
+
+What one other context shall do goes through an **outlet**. A link joins the two:
 pure functions between their types. In
 [`handoff`](examples/src/handoff.gleam) an award in one context is a credit at
 the bank:
@@ -367,7 +382,7 @@ let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
 
 and in memory, where `folio/simulation` runs many orders of the deliveries,
 repeats them, and stops them after each commit. Each side commits by itself, so
-[read what a link does and does not promise](STORAGE.md#sending-to-another-context).
+[read which of the two to use, and what they do not promise](STORAGE.md#sending-to-another-context).
 
 ## Where to go next
 
@@ -392,6 +407,7 @@ The modules, each with its own documentation:
 | [`folio/error`](src/folio/error.gleam) | The faults. |
 | [`folio/telemetry`](src/folio/telemetry.gleam) | The events of an observed store, and the process that handles them. |
 | [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files and checks them. |
+| [`folio/event`](src/folio/event.gleam) | What a context announces, who subscribes to it, and the past for a new listener. |
 | [`folio/link`](src/folio/link.gleam) | How an outlet of one context reaches an address of another. |
 | [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |
 | [`folio/schedule`](src/folio/schedule.gleam) | A schedule, its trace and its failure, as plain values. |
@@ -404,6 +420,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | `quickstart` | The smallest context, in memory |
 | `reminders` | The smallest use of a deadline |
 | `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
+| `announced` | An event with two listeners, in memory |
 | `handoff`, `payout` | A link to another context, in memory and on PostgreSQL; a receiver written by hand. In both an acknowledgement is lost |
 | `automatic` | The worker, quarantine, repair and resume |
 | `formats`, `replies`, `upgrade_safety` | Changed message formats; a release beside open nodes |

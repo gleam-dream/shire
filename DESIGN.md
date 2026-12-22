@@ -247,7 +247,8 @@ to the versions whose pool and connection it knows, and
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
-| `folio_deployment` | One row: the identity in the IDs of work for an outlet, and the name of a detached copy. |
+| `folio_subscriptions` | One row for each subscriber of an event: its names, the listener's address, since when, and when it ended. |
+| `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
 **The journal's key is a number and then the ID.** Every turn looks its ID up
@@ -325,9 +326,11 @@ of the fence is taken away. Folio 0.1 and `125af44` do not know this fence.
   cancel it, and disarming it there does nothing. Where that matters, let the
   target decide from the stored state.
 - `workflow.publish(outlet, command)` queues work for another system.
+- `event.announce(event, command)` queues one item, whoever listens.
 
 The ID of a work item comes from its parent's ID and the effect's position, so
-the same message always queues the same IDs. For an outlet the deployment's
+the same message always queues the same IDs. An event's ID comes from its name and
+key instead. For an outlet and an event the deployment's
 identity is part of it, so that a receiver can tell two deployments apart. The
 trace keeps the identity, and a copied database replays its original's turns.
 
@@ -351,7 +354,8 @@ sees its items in due order, but a postponed item can be overtaken by later
 items of the same instance.
 
 **One listener holds up no other.** A page waits for its slowest item. So the
-worker has one loop for the context's own work, one for each outlet, and one for
+worker has one loop for the context's own work, one for each outlet, one for each
+subscriber, and one for
 each other context that may owe it a reply. Each has its own pages, its own way
 back to the oldest item, and its own pauses. What they share is the machine, the
 sender's 16 places and pool, and the 8 seconds in which a worker stops. While a
@@ -369,7 +373,7 @@ seconds. Several workers, on one VM or many, may serve one schema.
 [OPERATIONS.md](OPERATIONS.md#quarantine-and-repair) says which failures are
 postponed, which are counted, and when an item is paused.
 
-### Events
+### Telemetry
 
 Each call of a store that is `runtime.observed` sends one typed event
 (`folio/telemetry`) when it has given back its connection and its place. The
@@ -446,6 +450,47 @@ release. A link between the wrong definitions is refused at once.
 
 PostgreSQL and the simulation take the steps, the mappings and the IDs from the
 same code.
+
+### Events
+
+An event passes three transactions, and each does one thing:
+
+1. **The turn** queues one item under an ID that follows from the event's name, its
+   key and the deployment. It reads neither the subscriptions nor whether the event
+   was announced before, so it costs the same for any number of listeners and
+   meets no other turn there. `event_check` reads its locks in `pg_locks`.
+2. **The copying**, by a worker, reads the subscriptions in the database and queues a
+   copy for each that has not ended, in one transaction with the receipt that names
+   them. A copy's ID follows from the event's ID and the subscriber's first name.
+3. **The delivery** of each copy is that of a [link](#links), in a queue and a loop
+   of its own.
+
+**The copying goes by the database, not by what its process has linked.** So a node
+of an older release, which does not know a new listener, copies for it too. That
+is why a listener is served from the commit of its subscription on, and why no old
+node has to stop first. `scripts/event_race` runs two releases and kills both.
+Its control goes by the links of the process, and loses orders.
+
+**The subscriptions are read in the copying's snapshot.** A copying that was open when
+a subscription committed does not know it. Nobody waits for that: an import after
+the subscription finds the event in the application's own table, because the turn
+that announced it committed there.
+
+**An import is the same copying from another source.** It reads a page of the
+application's tables, makes the IDs from the keys, and queues what has no pending
+item, receipt or digest, in one serializable transaction. So beside a live copying
+one of the two is a repeat.
+
+**An erasure waits for the imports under way.** An import that had read a person and
+not yet queued the event would bring them back after the erasure looked. So an
+import takes a lock on `folio_subscriptions` before its snapshot, and an erasure
+first takes one that waits for it. An import that begins later reads the
+application's tables after the person's rows went. A copying needs no such lock: it
+moves an item from one queue to others in one transaction, and `erase` finds
+either the event, its copies, or its receipt.
+
+**A name is not an identity.** The first name of a subscriber stays in its queue and in the
+IDs. `event.rename` adds a name in front, and any of them finds the row.
 
 ## Time
 
@@ -529,7 +574,13 @@ at `REPEATABLE READ`, and the message runs a second time.
 - Work for a context that stays at another release, or whose address stays on a
   standby, waits for as long as that lasts. It is never quarantined.
   `runtime.queues` shows it with its reason.
-- An outlet has one receiver.
+- An outlet has one receiver. An event has any number, and brings back no answer.
+- Events and their copies have no order, and none is kept for a listener that
+  subscribes later.
+- A second event under a used key is found by its copying, not by the turn that
+  announces it, unless the first still waits.
+- Nothing ends a subscription but an operator. Copies for a listener that is gone
+  add up until then.
 - A node that cannot reach a listener, or has old code for it, postpones items
   that another node could have delivered at once.
 - Every new revision interrupts service until the new nodes run.

@@ -55,6 +55,28 @@ that `runtime.replay` can run the decision again later. The journal then grows
 by the size of the state on every turn. Without it, a receipt still holds the
 command, the time and the outcome.
 
+### One change names a whole transition
+
+`decide` returns one change, and `evolve`, `save` and `react` all read it. Make it
+say everything that happens in this turn, once:
+
+- **Use a record for what happens together.** Its fields cannot be left out.
+- **Use a list only where the number of rows is open.**
+- Use a variant for each kind of transition, not for each column.
+
+```gleam
+/// One change for the whole transition. The order and its total come to be
+/// together, so they are fields of one record. An order has any number of
+/// lines, so those are a list.
+pub type Placed {
+  Placed(order: String, total: Int, lines: List(Line))
+}
+```
+
+A list of small changes, such as `[Created(id), Totalled(9), LineAdded(tea)]`,
+could be returned without the total, or with two. Then `evolve`, `save` and every
+reader of the trace has to think of cases that never happen.
+
 ## Integers
 
 The driver alone writes an integer that does not fit as another number: 2^63
@@ -308,6 +330,12 @@ lost connection. Use it:
 
 ## Sending to another context
 
+There are two ways. An [event](#events-what-others-may-want-to-know) tells
+whoever listens what happened. An outlet sends a request to one receiver. Both
+queue their message in the turn's own transaction, and a worker delivers it.
+
+### An outlet: a request to one context
+
 Declare an outlet, `publish` to it from `react`, and join it to the other
 context with `folio/link`. [`handoff.gleam`](examples/src/handoff.gleam) shows
 `forward`, and [`bridge.gleam`](consumers/reservations/src/reservations/bridge.gleam)
@@ -361,77 +389,175 @@ instance owes; the others are those of `Accept`, for the command that ends it.
 - **A constraint can refuse a settlement.** With `Unless` around `Settle`, a
   broken constraint settles nothing, and the instance owes as before.
 
-### A listener more, and one less
+### Events: what others may want to know
 
-An outlet has one receiver. So each listener gets an outlet of its own, and the
-worker serves each apart: one that is stopped, slow or new holds up no other. The
-examples are from [`past_check.gleam`](test/past_check.gleam), where a shop tells
-other contexts of its sales.
-
-**To add one:**
-
-1. Release the listener first, with its tables. Its rule must take what it
-   already knows as a repeat and refuse it, by a key of the domain: it can hear
-   of one sale as it happens and again as part of the past.
-2. Declare the outlet, publish to it from `react`, and link it to
-   `runtime.unopened(definition, pool)`. That
-   [only adds](OPERATIONS.md#a-release-that-only-adds), but `react` has another
-   result, so raise [`context.rules`](#when-only-a-rule-changes).
-3. Wait until the last old node has stopped. An old node does not know the
-   outlet, so what it decides goes past the new listener.
-4. Send the past. It includes what the old nodes did.
-
-**To send it the past**, take the rows of your own table, not the messages of
-that time. Folio keeps no log to read again, and the rows say what holds now. A
-workflow loads one row and publishes it to the outlet that the command names:
+A context **announces an event** once, and does not know who listens. Each
+listener subscribes where the application connects its contexts, and gets a copy
+of its own. The pieces are from
+[`announced.gleam`](examples/src/announced.gleam). In the context:
 
 ```gleam
-decide: fn(sold, _, command: #(String, String), _) {
-  case sold, list.key_find(outlets, command.0) {
-    Some(total), Ok(_) -> workflow.Accept(Nil, total)
-    _, _ -> workflow.Refuse(Nil)
-  }
-},
+event.declare(
+  shop,
+  "order_placed",
+  key: fn(placed: Placed) { placed.order },
+  command: placed_codec(),
+)
 ```
 
-A command of the application goes through the table and submits one for each
-row. The message ID is made of the listener and the row, so it may be stopped
-and run again:
+```gleam
+react: fn(step, _) { [event.announce(placed, step.change)] },
+```
+
+Beside it, one link for each listener:
 
 ```gleam
-fn send_past(shop: Shop, store: Store(Postgres), to: String, after: String) {
-  let assert Ok(page) =
-    runtime.read(store, fn(db) {
-      use conn <- port.rows(db)
-      pog.query("SELECT id FROM sales WHERE id > $1 ORDER BY id LIMIT 100")
-      |> pog.parameter(pog.text(after))
-      |> pog.returning(d.at([0], d.string))
-      |> pog.execute(conn)
+event.subscribe(placed, "billing", to: billing.take, command: fn(placed) {
+  #(placed.order, placed.total)
+}),
+event.subscribe(placed, "shipping", to: shipping.take, command: fn(placed) {
+  #(placed.order, list.map(placed.lines, fn(line) { line.sku }))
+}),
+```
+
+**Which one to use:**
+
+| | Event | Outlet |
+| --- | --- | --- |
+| It says | what happened | what one receiver shall do |
+| Who receives it | any number of contexts, or none | one, and the worker does not start without it |
+| An answer | none | `link.request` brings it back |
+| A listener more | a link | a request that is part of the sender's rules |
+| Another system, not in Folio | no | a receiver, with `runtime.connect` |
+
+**The key says which occurrence it is, for ever.** An event's ID follows from it,
+so what is announced and what is [imported](#the-past-of-a-new-listener) later is
+one event.
+
+- What happens once to a thing has the thing's ID: the order, for "order
+  placed". What can happen again needs more, such as the address and its
+  version, for "address changed".
+- It must follow from what your tables keep. An import makes it again from a row.
+- Two events with one key are a mistake. While the first waits to be copied, the
+  turn that announces the second fails with `ReusedId`. After that the turn
+  commits, the copying of the second goes to the quarantine as `invalid`, and
+  nobody hears of it. The same event again is no second one.
+
+**From which event on a listener is served.** The first `runtime.link` that names
+a subscriber writes a row in the sender's database. Every event whose copying
+begins after that commit reaches the listener. So:
+
+- every event that is announced after it, whichever node copies it, also one of
+  an older release that does not know the listener;
+- an event that was announced before it and still waited to be copied;
+- **not** an event that was copied before, or was being copied at that moment.
+  The import brings those.
+
+**What is not promised:**
+
+- **No order**, neither between two events nor between two listeners. If a later
+  event changes what an earlier one said, send a version, and let the listener
+  refuse an older one.
+- The listener knows of it later than the sender. Between two contexts of Folio
+  each copy has its effect once; what a listener does outside its database can
+  happen twice.
+- Nothing is kept to be read again. An event that nobody hears ends with a
+  receipt `unheard` and the telemetry event `Unheard`.
+- A listener's refusal does not come back. It is a receipt there.
+
+#### A listener more
+
+1. Release the listener's context with its tables.
+2. Add its link to the sender's connections. That is all. It
+   [only adds](OPERATIONS.md#a-release-that-only-adds): no rule of the sender
+   changes, so its `context.rules` stays, and old nodes may run on.
+3. Import the past, if the listener needs it.
+
+A second name for an address that hears the event already is refused at the start
+with `Invalid`, because it would hear everything twice. The refusal names the two
+ways on: `event.rename` if the name changed, and `event.subscribe_again` if one
+event means two commands to that listener.
+
+**The name is for ever.** To call it something else, let an operator run
+`event.rename(store, event, from:, to:)` before the release that has the new
+name. Nodes with either name then serve the same queue, and nothing is delivered
+twice.
+
+#### The past of a new listener
+
+`event.import_past` takes it from your own tables, not from the messages of that
+time: the rows say what holds now.
+
+```gleam
+event.import_past(new, w.selling.placed, "loyalty", shop.past(10))
+```
+
+It asks for a page after a page. Read with the `Db` that you are given, in a fixed
+order ([`shop.gleam`](test/shop.gleam)):
+
+```gleam
+fn(db, after: Option(Order)) {
+  let after = option.map(after, fn(order) { order.id }) |> option.unwrap("")
+  port.rows(db, fn(conn) {
+    pog.query(
+      "SELECT id, total FROM orders WHERE id > $1::text ORDER BY id LIMIT "
+      <> int.to_string(size),
+    )
+    |> pog.parameter(pog.text(after))
+    |> pog.returning({
+      use id <- d.field(0, d.string)
+      use total <- d.field(1, d.int)
+      d.success(Order(id, total))
     })
-  list.each(page, fn(sale) {
-    insist(store, "past " <> to <> " " <> sale, shop.tell, #(to, sale))
+    |> pog.execute(conn)
   })
-  case list.last(page) {
-    Ok(last) -> send_past(shop, store, to, last)
-    Error(Nil) -> Nil
-  }
 }
 ```
 
-- The past and the present mix. **There is no order**: a row can arrive after a
-  later message about the same thing. If rows change, send their version too, and
-  let the listener refuse an older one.
-- The past waits in the same outlet as the present, and delays it for this
-  listener only. `runtime.queues` shows how much is left.
-- Sending it a second time under the same IDs sends nothing. For a listener that
-  lost its data use other IDs, such as `past 2 …`.
+- Call it **after** the link has subscribed. Then nothing falls between the past
+  and the present.
+- It may run beside turns and workers, be stopped, and be run again. An event
+  that came live too is one with the imported one, also if the row has changed
+  since: the first that was queued counts.
+- It waits in the listener's own queue and delays no other.
+- It does not repeat what the listener has had. For one that lost its data, see
+  [`send_again`](OPERATIONS.md#subscribers).
 
-**To remove one**, take two releases:
+#### A listener less
+
+A subscription ends only by hand. Taking the link out of the code, or stopping
+the listener, does not end it: copies wait for it, and
+[`event.overview`](OPERATIONS.md#subscribers) shows since when.
+
+1. Let an operator run `event.unsubscribe(store, event, "loyalty")`. No event is
+   copied for it from then on, and an old node that still has the link does not
+   bring it back.
+2. Let its queue run out, or delete what waits with `event.discard`.
+3. Take the link out of the code.
+
+`event.resubscribe` begins it again from that moment, and an import closes the gap.
+
+#### From an outlet to an event
+
+Do it in one release: `react` announces the event where it published to the
+outlet, the receiver subscribes to the event, and the outlet stays with its link.
+Give the event **another name** than the outlet, and raise
+[`context.rules`](#when-only-a-rule-changes). Each turn then tells the receiver
+one way: an old node by the outlet, a new one by the event. When the last old node
+has stopped, take [the outlet out](#an-outlet-less).
+
+An import for that receiver would bring it all again, under new IDs. Do that only
+if its rule knows by a key of the domain what it has.
+
+### An outlet less
+
+Take two releases:
 
 1. Stop publishing to it, and keep the outlet and its link. Raise
    `context.rules`.
 2. When the last old node has stopped and nothing waits in the outlet, paused
-   items included, remove the outlet:
+   items included, remove the outlet
+   ([`past_check.gleam`](test/past_check.gleam)):
 
 ```gleam
 fn drained(store: Store(Postgres), name: String) -> Bool {

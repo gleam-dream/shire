@@ -4,7 +4,7 @@ For the library's owner and contributors: what an application may import, and
 why it has this shape. The documentation of each function is in its module
 (`gleam docs build`).
 
-Twelve modules are public. Everything under `folio/internal` is not, although
+Thirteen modules are public. Everything under `folio/internal` is not, although
 Gleam cannot stop another package from importing it. Nothing is frozen before a
 published 1.0.
 
@@ -16,6 +16,7 @@ published 1.0.
 | [`folio/port`](#folioport) | let a workflow reach its data |
 | [`folio/runtime`](#folioruntime) | run a definition, and look at what it recorded |
 | [`folio/error`](#folioerror) | handle what went wrong |
+| [`folio/event`](#folioevent) | announce what happened, and subscribe to it |
 | [`folio/link`](#foliolink) | join an outlet to an address of another context |
 | [`folio/simulation`](#foliosimulation) | run schedules of one or several contexts in memory, in tests |
 | [`folio/schedule`](#folioschedule) | write such a schedule, and read what it did |
@@ -102,7 +103,7 @@ outside a turn and answers with a `Fault`.
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
 | `backlog`, `quarantined`, `resume`, `resume_all`, `send_again`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
-| `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Reply`, `Unserved`) | What waits for whom, and why |
+| `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Event`, `Subscriber`, `Reply`, `Unserved`) | What waits for whom, and why |
 | `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
 
@@ -131,6 +132,20 @@ The rest takes both.
 | `Internal(reason)` | Folio could not complete an attempt |
 
 `Declined` (`RetryLater`, `Rejected`) is what a receiver answers.
+
+## `folio/event`
+
+| Items | |
+| --- | --- |
+| `declare` → `Event(c)`; `announce` | An event of a context, with its key; the `Effect` that says it happened |
+| `subscribe`, `subscribe_again` | A `Link` that gives a listener its copies. The second allows a listener that hears the event already |
+| `import_past` → `Imported` | The past for one subscriber, from the application's tables |
+| `overview` → `Announced`, `Subscriber` | Who gets which event, since when, and how far behind |
+| `unsubscribe`, `resubscribe`, `rename`, `discard` | Operations, with the operator's rights |
+
+The functions that ask a database take only a PostgreSQL store: in memory the
+links of a simulation are the subscriptions. An `Event` is not an `Outlet`, so the
+compiler refuses to publish one or to give it a receiver by hand.
 
 ## `folio/link`
 
@@ -167,7 +182,7 @@ needs these types, and an alias carries no constructors.
 | Items | |
 | --- | --- |
 | `observer` | The process that handles events, for your supervisor |
-| `Event` (`Called`, `Quarantined`, `WorkerStarted`, `PageLost`, `Dropped`) | What it is given |
+| `Event` (`Called`, `Quarantined`, `Unheard`, `WorkerStarted`, `PageLost`, `Dropped`) | What it is given |
 | `Call` (`Submit`, `Deliver`, `Read`, `Upkeep`), `Ending`, `Conflicts`, `Spent` | Which call, how it ended, why it ran again, and where its time went |
 | `Message` | The observer's name is a `Name(Message)` |
 

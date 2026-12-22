@@ -35,6 +35,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and two deployments with one receiver. |
 | Owed answers | `test/owing_test.gleam`; `reply_check`, `named_check`, `owing_check` (part `obligations`), `reply_wait` | One settlement ends all that an instance owes, and each asker hears of it once: two requests of one desk, one of another deployment, and a caller. Also in a race during which the server stops. See [FAILURES.md](FAILURES.md). |
 | Listeners | `test/apart_check.gleam`, `behind_check.gleam`, `past_check.gleam`, `standby_check.gleam` (parts `listeners` and `unguarded`) | One that is stopped, slow, failing, on a standby, away at the start or a release ahead holds up nothing else, pauses nothing that can pass, and is named with its reason. One call resumes 1,200 items paused for one reason and leaves the others. A listener is added, sent the past and removed. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
+| Announced events | `test/event_test.gleam`, `event_check.gleam`, `event_crash.gleam`, `scripts/event_race`, `scripts/planted events` (parts `library`, `events`, `newcomer` and `unheard`); `examples/src/announced.gleam` | Each listener has each event once, under 300 simulated schedules and on PostgreSQL, also one that subscribes late, comes back, is renamed or is sent the past. The same event queues the same copies on both stores. The application's role can subscribe and not end. Thirteen guards are taken out one at a time, and the scenario for each fails. See [FAILURES.md](FAILURES.md). |
 | Erasure | `test/erase_check.gleam` (parts `erasure` and `planted`); `ledger_erasure`, `reservations_erasure` in the consumers | A person is in no table after it, and what is not over is listed and kept: pending work, open requests and replies not taken. Rows of an adopted installation go too, and a detached copy has its own. The four rights it needs. One that was ended between two pages is finished by the next call. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
@@ -215,6 +216,24 @@ seconds (`test/apart_check.gleam`):
 | stopped, with 2,000 events waiting | none in 15 s | 100, the last after 30 ms |
 | takes 1 s for a turn, with 400 waiting | none in 15 s | 100, the last after 27 ms |
 | fails 20 events each time after 2 s | 38 in 15 s, up to 13 s late | 100, the last after 27 to 68 ms |
+
+### Announcing an event
+
+`test/event_cost.gleam`, one run on a machine with other work (load 14 to 18). The
+turn writes one row and announces it:
+
+| Listeners | One caller, median / p95 µs | WAL of a turn, bytes | 16 callers, turns/s | One worker copies, events/s | WAL of a copying, bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 656 / 730 | 1,592 | 3,661 | 975 | 1,153 |
+| 1 | 657 / 1,015 | 1,590 | 3,284 | 998 | 1,973 |
+| 10 | 754 / 991 | 1,594 | 3,311 | 751 | 9,175 |
+
+**A turn that announces nothing costs what it did.** The version before and this one
+ran side by side, each with one caller for 10 s, four times: 845 and 847 µs, 908
+and 903, 1,167 and 1,170, 663 and 665, at a load of 20 to 23.
+
+A poll walks past copies that nobody takes: 0.8 ms beside none, 1.5 ms beside 10,000
+and 10 ms beside 100,000.
 
 ### Beside a flood
 
