@@ -109,6 +109,11 @@ receipt counts only if its port is `recorded`, its trace was not pruned, and it
 ran at the definition's own revision and rules. **With `decided: 0` nothing is
 known about the rules**, so print the number.
 
+Reading the views and the latest turns, and each page of 500 pending items, has
+the 10 seconds of a call; the whole has no limit. 20,000 pending items took
+under 0.2 s, 500,000 took 2 s, and a lock that another session kept ended it
+with `Busy`.
+
 ### Rehearsing a release in CI
 
 The last release's code and the new one's take turns on one empty database.
