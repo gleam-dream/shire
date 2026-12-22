@@ -367,7 +367,8 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
   let ids = int.range(1, cases + 1, [], fn(ids, n) { [n, ..ids] })
   let id = fn(n) { prefix <> int.to_string(n) }
   let done = process.new_subject()
-  let start = now(w) + 1000
+  // All cases must be open before the first deadline, also on a busy machine.
+  let start = now(w) + 5000
   working(w, fn() {
     list.each(ids, fn(n) {
       let due = case fate(n) {

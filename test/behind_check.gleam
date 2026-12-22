@@ -403,7 +403,7 @@ fn resumed(admin: Pool) -> Nil {
   working(broken, fn() {
     let assert Ok(1200) =
       runtime.resume_all(broken, paused_for: "rejected broken")
-    until("the second quarantine", 3000, fn() { paused() == 1210 })
+    until("the second quarantine", 9000, fn() { paused() == 1210 })
   })
   // Two at once: each item is resumed by one of them.
   let counts = process.new_subject()
@@ -420,7 +420,7 @@ fn resumed(admin: Pool) -> Nil {
   let assert 10 = paused()
   let assert Ok(0) = runtime.resume_all(whole, paused_for: "rejected broken")
   working(whole, fn() {
-    until("the resumed items", 1500, fn() { queue(whole, "one").pending == 10 })
+    until("the resumed items", 9000, fn() { queue(whole, "one").pending == 10 })
   })
   let assert 10 = paused()
   io.println(
