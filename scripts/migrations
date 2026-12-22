@@ -217,6 +217,56 @@ wait "$reader" || true
 does cigogne up
 echo "Releases: one that cannot get its lock fails whole, frees the name and applies later"
 
+# --- Files beside running code, and the check of every file -----------------
+says() { # says <text>: the last command printed it
+  grep -Fqe "$1" "$tmp/out" || { cat "$tmp/out" >&2; fail "it did not print '$1'"; }
+}
+does step check
+says "Schemas: 1, releases: 2, files beside running code: 0"
+says "loans is at revision 2"
+refuses "is not a name for a file" step loans beside ../notes
+does step loans beside notes
+notes=$(ls "$files"/*-beside_loans_notes.sql)
+refuses "gives no reason" step check
+sed -i.bak 's/<why the code.*/the old code does not name the column/' "$notes"
+# Cigogne reads every file of the folder, and so does the check.
+refuses "is not a .sql file" cigogne up
+refuses "is not a name that Cigogne reads" step check
+rm "$notes.bak"
+sed -i.bak 's/^-- Add the changes below.$/&\
+ALTER TABLE loans.members ADD COLUMN note text;/; s/^-- Undo them below.$/&\
+ALTER TABLE loans.members DROP COLUMN note;/' "$notes"
+rm "$notes.bak"
+does step check
+says "beside_loans_notes.sql goes on beside running code: the old code does not name the column"
+noted="SELECT count(*) FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attname = 'note'"
+does cigogne up
+expect 1 "$noted"
+does cigogne down
+expect 0 "$noted"
+does cigogne up
+expect t "SELECT to_regclass('loans.folio_revision_2') IS NOT NULL"
+# An index that must not block writers is built outside a transaction.
+printf '%s\n' '--- migration:up disable_transaction' '-- folio:beside an index changes no answer' \
+  'CREATE INDEX CONCURRENTLY noted ON loans.members (note);' '--- migration:down' 'DROP INDEX loans.noted;' \
+  '--- migration:end' > "$files/29990101000000-noted.sql"
+does step check
+does cigogne up
+expect t "SELECT indisvalid FROM pg_index WHERE indexrelid = 'loans.noted'::regclass"
+# Nothing to read is not a pass, and neither is another folder.
+mkdir "$files/later"
+does step check
+mv "$files" "$tmp/kept"
+refuses "priv/migrations: no such file or directory" step check
+mkdir "$files"
+refuses "There is no file that creates Folio's tables" step check
+rmdir "$files"
+mv "$tmp/kept" "$files"
+printf '\377' > "$files/29990101000001-bytes.sql"
+refuses "it is not UTF-8 text" step check
+rm "$files/29990101000001-bytes.sql"
+echo "Check: it passed the files as applied, and refused an untouched reason, a stray file, bytes that are no text and an empty folder"
+
 # --- Queries ----------------------------------------------------------------
 # One query, from its file through Squirrel to a program on the socket.
 sql -c "INSERT INTO loans.members VALUES ('ana')" -c "INSERT INTO loans.loans VALUES ('emma', 'ana', 5, false)"

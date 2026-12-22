@@ -28,9 +28,13 @@ write() {
   cd "$1"
   mkdir build written
   if [[ -d "$root/build/packages" ]]; then cp -R "$root/build/packages" build/; fi
-  for step in "loans" "loans 1" "loans 2" "older adopt"; do
+  for step in "loans" "loans 1" "loans 2" "older adopt" "loans beside notes"; do
     # shellcheck disable=SC2086
-    gleam run -m folio/migration -- $step > log 2>&1 || { cat log >&2; return 1; }
+    if gleam run -m folio/migration -- $step > log 2>&1; then continue; fi
+    # A release answers with its usage to a step that came after it.
+    if [[ "$1" != "$tmp/present" ]] && grep -q '^Usage:' log; then continue; fi
+    cat log >&2
+    return 1
   done
   for file in priv/migrations/*.sql; do mv "$file" "written/${file#priv/migrations/??????????????-}"; done
 }
